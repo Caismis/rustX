@@ -30,6 +30,110 @@ pub(super) fn peer_json_matches(
     }
 }
 
+// Only traverse schema-bearing keywords as schemas. Values of `const`,
+// `enum`, annotations and extensions are peer data, even when they happen to
+// contain objects with names such as `maxItems`.
+fn schema_matches(
+    schema: &serde_json::Value,
+    matches_text: &impl Fn(&str) -> bool,
+    matches_scalar: &impl Fn(&str) -> bool,
+) -> bool {
+    use serde_json::Value;
+    let Value::Object(entries) = schema else {
+        return if schema.is_boolean() {
+            false // JSON Schema permits a boolean schema.
+        } else {
+            peer_json_matches(schema, matches_text, matches_scalar)
+        };
+    };
+    entries.iter().any(|(key, value)| {
+        if matches_text(key) {
+            return true;
+        }
+        match key.as_str() {
+            "multipleOf" | "maximum" | "minimum" | "exclusiveMaximum" | "exclusiveMinimum"
+                if value.is_number() =>
+            {
+                false
+            }
+            "maxLength" | "minLength" | "maxItems" | "minItems" | "maxContains" | "minContains"
+            | "maxProperties" | "minProperties"
+                if value.as_u64().is_some() =>
+            {
+                false
+            }
+            "uniqueItems" | "readOnly" | "writeOnly" | "deprecated" | "$recursiveAnchor"
+            | "exclusiveMaximum" | "exclusiveMinimum"
+                if value.is_boolean() =>
+            {
+                false
+            }
+            "properties" | "patternProperties" | "$defs" | "definitions" | "dependentSchemas" => {
+                if let Value::Object(schemas) = value {
+                    schemas.iter().any(|(name, child)| {
+                        matches_text(name) || schema_matches(child, matches_text, matches_scalar)
+                    })
+                } else {
+                    peer_json_matches(value, matches_text, matches_scalar)
+                }
+            }
+            "$vocabulary" => {
+                if let Value::Object(vocabulary) = value {
+                    vocabulary.iter().any(|(uri, required)| {
+                        matches_text(uri)
+                            || (!required.is_boolean()
+                                && peer_json_matches(required, matches_text, matches_scalar))
+                    })
+                } else {
+                    peer_json_matches(value, matches_text, matches_scalar)
+                }
+            }
+            // Draft 4-7 dependencies can be either schemas or property-name arrays.
+            "dependencies" => {
+                if let Value::Object(dependencies) = value {
+                    dependencies.iter().any(|(name, child)| {
+                        matches_text(name)
+                            || if child.is_object() || child.is_boolean() {
+                                schema_matches(child, matches_text, matches_scalar)
+                            } else {
+                                peer_json_matches(child, matches_text, matches_scalar)
+                            }
+                    })
+                } else {
+                    peer_json_matches(value, matches_text, matches_scalar)
+                }
+            }
+            "allOf" | "anyOf" | "oneOf" | "prefixItems" => {
+                if let Value::Array(schemas) = value {
+                    schemas
+                        .iter()
+                        .any(|child| schema_matches(child, matches_text, matches_scalar))
+                } else {
+                    peer_json_matches(value, matches_text, matches_scalar)
+                }
+            }
+            "items" if value.is_array() => value
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|child| schema_matches(child, matches_text, matches_scalar)),
+            "items"
+            | "additionalItems"
+            | "additionalProperties"
+            | "unevaluatedProperties"
+            | "unevaluatedItems"
+            | "contains"
+            | "propertyNames"
+            | "not"
+            | "if"
+            | "then"
+            | "else"
+            | "contentSchema" => schema_matches(value, matches_text, matches_scalar),
+            _ => peer_json_matches(value, matches_text, matches_scalar),
+        }
+    })
+}
+
 pub(super) fn check_tool_client_grants(
     tool: &super::CanonicalMcpTool,
     credentials: &SourceCredentials,
@@ -56,14 +160,14 @@ pub(super) fn check_tool_client_grants(
     let contains_grant = |text: &str| matches_grant(&|value| text.contains(value));
     let equals_grant = |text: &str| matches_grant(&|value| text == value);
     let schema_echoes_grant =
-        |schema: &serde_json::Value| peer_json_matches(schema, &contains_grant, &equals_grant);
+        |schema: &serde_json::Value| schema_matches(schema, &contains_grant, &equals_grant);
     if contains_grant(&tool.name)
         || contains_grant(&tool.description)
         || schema_echoes_grant(&tool.input_schema)
         || tool.output_schema.as_ref().is_some_and(schema_echoes_grant)
     {
-        return Err(super::McpError::Discovery(
-            "MCP tool declaration contains a Client credential".into(),
+        return Err(super::McpError::Configuration(
+            "Client MCP credential matches tool declaration content; use a distinct grant or change the matching declaration".into(),
         ));
     }
     Ok(())
@@ -189,6 +293,34 @@ pub(super) fn initialize_error(
 mod tests {
     use super::*;
     use crate::model::catalog::ResolvedCredential;
+
+    #[test]
+    fn schema_controls_are_typed_and_only_recognized_in_schema_positions() {
+        let matches_text = |text: &str| text.contains("10") || text.contains("true");
+        let matches_scalar = |text: &str| matches!(text, "10" | "true");
+        let clean = serde_json::json!({
+            "$defs": {"entry": {"allOf": [{"minItems": 10}, true]}},
+            "properties": {"maxItems": {"type": "array", "uniqueItems": true}},
+            "additionalProperties": true,
+            "$vocabulary": {"urn:fixture": true},
+            "dependencies": {"foo": {"maxItems": 10}},
+            "exclusiveMinimum": 10,
+        });
+        assert!(!schema_matches(&clean, &matches_text, &matches_scalar));
+        for reflected in [
+            serde_json::json!({"const": 10}),
+            serde_json::json!({"enum": [true]}),
+            serde_json::json!({"default": {"maxItems": 10}}),
+            serde_json::json!({"x-extra": {"uniqueItems": true}}),
+            serde_json::json!({"maxItems": "10"}),
+            serde_json::json!({"properties": {"foo": {"const": true}}}),
+        ] {
+            assert!(
+                schema_matches(&reflected, &matches_text, &matches_scalar),
+                "{reflected}"
+            );
+        }
+    }
 
     #[test]
     fn typed_peer_errors_redact_json_before_escaping_and_preserve_native_facts() {

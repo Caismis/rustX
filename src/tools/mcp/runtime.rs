@@ -644,26 +644,42 @@ mod tests {
                 "Authorization".into(),
                 EnvironmentReference::from_name("HEADER_TOKEN".into()),
             )]),
-            templates: std::collections::BTreeMap::from([(
-                "NUMBER_TOKEN".into(),
-                EnvironmentReference::from_name("NUMBER_TOKEN".into()),
-            )]),
+            templates: std::collections::BTreeMap::from([
+                (
+                    "NUMBER_TOKEN".into(),
+                    EnvironmentReference::from_name("NUMBER_TOKEN".into()),
+                ),
+                (
+                    "BOOL_TOKEN".into(),
+                    EnvironmentReference::from_name("BOOL_TOKEN".into()),
+                ),
+            ]),
             ..Default::default()
         };
         credentials.capture(CredentialSnapshot::new([
             ("HEADER_TOKEN".into(), "bEaReR protected-marker".into()),
             ("NUMBER_TOKEN".into(), "10".into()),
+            ("BOOL_TOKEN".into(), "true".into()),
         ]));
         let declaration = json!({
             "name": "inventory",
             "description": "List inventory",
-            "inputSchema": {"type": "object", "properties": {"items": {"maxItems": 100}}},
+            "inputSchema": {"type": "object", "properties": {"items": {"maxItems": 10, "maxLength": 100, "uniqueItems": true, "items": true}}},
             "outputSchema": {"type": "object"},
         });
         let page = |tool| serde_json::from_value(json!({"tools": [tool]})).unwrap();
         let mut clean = CatalogPages::default();
         clean.push(page(declaration.clone()), &credentials).unwrap();
-        assert_eq!(clean.finish()[0].name, "inventory");
+        let clean = clean.finish();
+        assert_eq!(clean[0].name, "inventory");
+        assert_eq!(
+            clean[0].input_schema["properties"]["items"]["maxItems"],
+            json!(10)
+        );
+        assert_eq!(
+            clean[0].input_schema["properties"]["items"]["uniqueItems"],
+            json!(true)
+        );
 
         for (field, value) in [
             ("name", json!("protected-marker")),
@@ -676,13 +692,29 @@ mod tests {
                 "outputSchema",
                 json!({"type": "object", "properties": {"count": {"const": 10}}}),
             ),
+            (
+                "inputSchema",
+                json!({"type": "object", "properties": {"flag": {"const": true}}}),
+            ),
+            (
+                "inputSchema",
+                json!({"type": "object", "x-data": {"maxItems": 10}}),
+            ),
+            (
+                "inputSchema",
+                json!({"type": "object", "default": {"maxItems": 10}}),
+            ),
+            (
+                "inputSchema",
+                json!({"type": "object", "properties": {"flag": {"enum": [true]}}}),
+            ),
         ] {
             let mut declaration = declaration.clone();
             declaration[field] = value;
             let mut catalog = CatalogPages::default();
             assert!(matches!(
                 catalog.push(page(declaration), &credentials),
-                Err(McpError::Discovery(message)) if message == "MCP tool declaration contains a Client credential"
+                Err(McpError::Configuration(message)) if message == "Client MCP credential matches tool declaration content; use a distinct grant or change the matching declaration"
             ));
             assert_eq!(catalog.finish(), Vec::new());
         }
