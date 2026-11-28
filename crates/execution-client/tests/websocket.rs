@@ -465,6 +465,140 @@ fn skill_transfer(
 #[test]
 #[allow(
     clippy::too_many_lines,
+    reason = "one real transfer and bounded cache eviction lifecycle"
+)]
+fn websocket_skill_eviction_respects_low_client_descriptor_limit() {
+    use base64::Engine as _;
+    use rustx_execution_protocol::DecimalU64;
+    use rustx_execution_protocol::skills::{MAX_SKILL_BYTES, Reply, Request};
+    use std::time::UNIX_EPOCH;
+
+    let rig = ws_rig();
+    let (_home, home) = private_dir();
+    // The low limit applies to the actual Client, not to this test process.
+    // In particular, no child of the unit-test harness can inherit its locks.
+    let mut child = Command::new("sh")
+        .args(["-c", "ulimit -S -n 64 && exec \"$@\"", "skill-eviction"])
+        .arg(env!("CARGO_BIN_EXE_rustx-execution-client"))
+        .arg("--binding-file")
+        .arg(&rig.bundle)
+        .arg("--workspace")
+        .arg(&rig.workspace_path)
+        .env_clear()
+        .env("HOME", &home)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut connection = accept_connection(&rig, &mut child);
+    let authority = "a".repeat(64);
+    assert_eq!(
+        skill_transfer(
+            &mut connection,
+            &Request::BeginSync {
+                authority: authority.clone()
+            }
+        ),
+        Reply::SyncStarted
+    );
+    assert_eq!(
+        skill_transfer(&mut connection, &Request::EndSync { lease: None }),
+        Reply::SyncEnded
+    );
+
+    let collection = home.join("rustx/.agents/skills");
+    let owner = collection.join(".rustx-sync").join(&authority);
+    let small_versions: Vec<_> = (0..80).map(|index| format!("{index:064x}")).collect();
+    // Eight large metadata records bring the cache to 4 GiB when combined
+    // with the 80 one-byte records. Their payloads need not be materialized:
+    // admission uses the verified, bounded size metadata.
+    for index in 0..88 {
+        let version = format!("{index:064x}");
+        let path = owner.join(&version);
+        fs::create_dir(&path).unwrap();
+        fs::write(path.join(".version"), b"rustx user skill cache v1\n").unwrap();
+        fs::write(path.join(".lease"), b"").unwrap();
+        let size = match index {
+            0..80 => 1,
+            80..87 => MAX_SKILL_BYTES,
+            _ => MAX_SKILL_BYTES - 80,
+        };
+        let size_path = path.join(".bytes");
+        fs::write(&size_path, size.to_string()).unwrap();
+        let timestamp = UNIX_EPOCH
+            + Duration::from_secs(if index < 80 {
+                1_700_000_000
+            } else {
+                1_700_000_100
+            });
+        fs::OpenOptions::new()
+            .write(true)
+            .open(size_path)
+            .unwrap()
+            .set_times(fs::FileTimes::new().set_modified(timestamp))
+            .unwrap();
+    }
+    assert_eq!(
+        skill_transfer(&mut connection, &Request::BeginSync { authority }),
+        Reply::SyncStarted
+    );
+    let new_version = "f".repeat(64);
+    assert_eq!(
+        skill_transfer(
+            &mut connection,
+            &Request::BeginPackage {
+                version: new_version
+            }
+        ),
+        Reply::Accepted
+    );
+    assert_eq!(
+        skill_transfer(
+            &mut connection,
+            &Request::BeginFile {
+                path: "SKILL.md".into(),
+                length: DecimalU64::new(80),
+                executable: false,
+            }
+        ),
+        Reply::Accepted
+    );
+    assert_eq!(
+        skill_transfer(
+            &mut connection,
+            &Request::Chunk {
+                offset: DecimalU64::new(0),
+                data_base64: base64::engine::general_purpose::STANDARD.encode([b'x'; 80]),
+            }
+        ),
+        Reply::Accepted
+    );
+    assert_eq!(
+        skill_transfer(&mut connection, &Request::EndFile),
+        Reply::Accepted
+    );
+    let Reply::Published { package } = skill_transfer(&mut connection, &Request::Publish) else {
+        panic!("package must publish under the low descriptor limit");
+    };
+    assert_eq!(
+        fs::read(collection.join(package).join("SKILL.md")).unwrap(),
+        [b'x'; 80]
+    );
+    assert!(small_versions.iter().all(|name| !owner.join(name).exists()));
+    assert!((80..88).all(|index| owner.join(format!("{index:064x}")).is_dir()));
+    assert_eq!(
+        skill_transfer(&mut connection, &Request::EndSync { lease: None }),
+        Reply::SyncEnded
+    );
+    drop(connection);
+    rig.binding.revoke();
+    expect_success(&mut child);
+}
+
+#[test]
+#[allow(
+    clippy::too_many_lines,
     reason = "one staged transfer across lane recovery"
 )]
 fn websocket_skill_transfer_recovers_after_a_staged_chunk() {

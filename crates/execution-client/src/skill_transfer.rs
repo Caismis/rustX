@@ -890,13 +890,13 @@ fn plan_prune(
     }
     // Reserve every cleanup intent before retiring any version.
     let mut reservations = Vec::new();
-    let (stage_device, stage_inode) = directory_identity(stage)?;
+    let (_, stage_inode) = directory_identity(stage)?;
     for original in &selected {
         let token = stage_name
             .strip_prefix(".stage-")
             .ok_or(io::ErrorKind::InvalidInput)?;
         let original = original.to_str().ok_or(io::ErrorKind::InvalidInput)?;
-        let name = format!(".prune-{token}-{version}-{original}-{stage_device:x}-{stage_inode:x}");
+        let name = format!(".prune-{token}-{version}-{original}-{stage_inode:x}");
         match reserve_prune(owner, stage, &name) {
             Ok(name) => reservations.push(name),
             Err(error) => {
@@ -1057,13 +1057,18 @@ fn directory_identity(directory: &PackageDirectory) -> io::Result<(u64, u64)> {
     Ok((metadata.dev(), metadata.ino()))
 }
 
+// Device IDs can change between mounts. The journal and replacement must
+// share their current device; only the staged inode persists across reopen.
+fn same_stage_directory(stage_inode: u64, directory: (u64, u64), journal_device: u64) -> bool {
+    directory == (journal_device, stage_inode)
+}
+
 // Decode only the names that this implementation can have reserved.
-fn prune_parts(name: &str) -> Option<(&str, &str, &str, u64, u64)> {
+fn prune_parts(name: &str) -> Option<(&str, &str, &str, u64)> {
     let mut parts = name.strip_prefix(".prune-")?.split('-');
     let token = parts.next()?;
     let replacement = parts.next()?;
     let original = parts.next()?;
-    let device = u64::from_str_radix(parts.next()?, 16).ok()?;
     let inode = u64::from_str_radix(parts.next()?, 16).ok()?;
     if parts.next().is_some()
         || !work_name(&format!(".stage-{token}"), ".stage-")
@@ -1072,7 +1077,7 @@ fn prune_parts(name: &str) -> Option<(&str, &str, &str, u64, u64)> {
     {
         return None;
     }
-    Some((token, replacement, original, device, inode))
+    Some((token, replacement, original, inode))
 }
 
 fn cleanup_prune_item(owner: &PackageDirectory, name: &str) -> io::Result<()> {
@@ -1134,7 +1139,7 @@ fn recover_pruning(owner: &PackageDirectory) -> io::Result<()> {
         let Some(name) = intent.strip_suffix(INTENT_SUFFIX) else {
             continue;
         };
-        let Some((token, replacement, original, device, inode)) = prune_parts(name) else {
+        let Some((token, replacement, original, inode)) = prune_parts(name) else {
             continue;
         };
         verify_marker(owner, intent)?;
@@ -1160,7 +1165,7 @@ fn recover_pruning(owner: &PackageDirectory) -> io::Result<()> {
                 }
                 Ok(_) => {
                     let directory = owner.child(OsStr::new(replacement))?;
-                    if directory_identity(&directory)? == (device, inode) {
+                    if same_stage_directory(inode, directory_identity(&directory)?, proof.dev()) {
                         match directory.file(Path::new(VERSION_MARKER)) {
                             Ok(marker) => {
                                 let published = marker.metadata()?;
@@ -1666,64 +1671,6 @@ mod tests {
     }
 
     #[test]
-    fn publish_evicts_many_versions_with_a_low_descriptor_limit() {
-        const CHILD: &str = "RUSTX_TEST_SKILL_EVICTION_CHILD";
-        if std::env::var_os(CHILD).is_none() {
-            let (_, module) = module_path!().split_once("::").unwrap();
-            let output = std::process::Command::new("sh")
-                .args(["-c", "ulimit -S -n 64 && exec \"$@\"", "skill-eviction"])
-                .arg(std::env::current_exe().unwrap())
-                .args(["--exact", "--nocapture"])
-                .arg(format!(
-                    "{module}::publish_evicts_many_versions_with_a_low_descriptor_limit"
-                ))
-                .env(CHILD, "1")
-                .output()
-                .unwrap();
-            assert!(
-                output.status.success()
-                    && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
-                "{}\n{}",
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr),
-            );
-            return;
-        }
-
-        let home = tempfile::tempdir().unwrap();
-        let root = home.path().join("rustx");
-        let collection = super::super::skills::UserSkills::collection_path(&root).unwrap();
-        let authority = authority();
-        let mut transfer = Transfer::default();
-        transfer.begin_sync(&root, &collection, &authority).unwrap();
-        let owner = &transfer.sync.as_ref().unwrap().owner;
-        let old_versions: Vec<_> = (0..80).map(|index| format!("{index:064x}")).collect();
-        for name in &old_versions {
-            let version = ensure_directory(owner, OsStr::new(name)).unwrap().0;
-            write_new(&version, VERSION_MARKER, MARKER_CONTENT).unwrap();
-            write_new(&version, LEASE, b"").unwrap();
-            write_new(&version, SIZE, b"1").unwrap();
-        }
-        transfer.begin_package(&version('c')).unwrap();
-        transfer
-            .begin_file(Path::new("SKILL.md"), 1, false)
-            .unwrap();
-        transfer.chunk(0, "eA==").unwrap();
-        transfer.end_file().unwrap();
-        let Reply::Published { package } =
-            transfer.publish_with_limit(&Arbitration::new(), 1).unwrap()
-        else {
-            panic!("expected a published version");
-        };
-        assert_eq!(
-            fs::read(collection.join(package).join("SKILL.md")).unwrap(),
-            b"x"
-        );
-        let owner = collection.join(CACHE).join(authority);
-        assert!(old_versions.iter().all(|name| !owner.join(name).exists()));
-    }
-
-    #[test]
     fn interrupted_authority_retirement_allows_the_same_authority_to_bind() {
         let temporary = tempfile::tempdir().unwrap();
         let root = temporary.path().canonicalize().unwrap().join("rustx");
@@ -2223,54 +2170,97 @@ mod tests {
     }
 
     #[test]
+    fn committed_proof_uses_current_device_after_remapping() {
+        let stage_inode = 0x1234;
+        let creation_device = 0x50;
+        let reopened_device = 0x60;
+        assert_ne!(creation_device, reopened_device);
+        assert!(same_stage_directory(
+            stage_inode,
+            (creation_device, stage_inode),
+            creation_device
+        ));
+        assert!(same_stage_directory(
+            stage_inode,
+            (reopened_device, stage_inode),
+            reopened_device
+        ));
+        assert!(!same_stage_directory(
+            stage_inode,
+            (reopened_device, stage_inode),
+            creation_device
+        ));
+        assert!(!same_stage_directory(
+            stage_inode,
+            (reopened_device, stage_inode + 1),
+            reopened_device
+        ));
+    }
+
+    #[test]
     fn interrupted_pruning_cleans_committed_retirement_after_partial_cleanup() {
-        let home = tempfile::tempdir().unwrap();
-        let root = home.path().join("rustx");
-        let collection = super::super::skills::UserSkills::collection_path(&root).unwrap();
-        let authority = authority();
-        let mut transfer = Transfer::default();
-        transfer.begin_sync(&root, &collection, &authority).unwrap();
-        let owner = &transfer.sync.as_ref().unwrap().owner;
-        let original = version('b');
-        let directory = ensure_directory(owner, OsStr::new(&original)).unwrap().0;
-        write_new(&directory, VERSION_MARKER, MARKER_CONTENT).unwrap();
-        write_new(&directory, LEASE, b"").unwrap();
-        write_new(&directory, SIZE, b"1").unwrap();
-        let data = ensure_directory(&directory, OsStr::new("data")).unwrap().0;
-        write_new(&data, "SKILL.md", b"x").unwrap();
-        let replacement = version('c');
-        transfer.begin_package(&replacement).unwrap();
-        let sync = transfer.sync.as_mut().unwrap();
-        let stage = sync.stage.take().unwrap();
-        let directory = sync.owner.child(OsStr::new(&stage.name)).unwrap();
-        let reservations =
-            plan_prune(&sync.owner, &directory, &stage.name, &replacement, 1, 1).unwrap();
-        retire_versions(&sync.owner, &reservations, &mut 0).unwrap();
-        rustix::fs::renameat_with(
-            sync.owner.descriptor(),
-            stage.name.as_str(),
-            sync.owner.descriptor(),
-            replacement.as_str(),
-            rustix::fs::RenameFlags::NOREPLACE,
-        )
-        .unwrap();
-        let owner_path = collection.join(CACHE).join(&authority);
-        fs::remove_file(owner_path.join(&reservations[0].1).join("data/SKILL.md")).unwrap();
-        drop(stage);
-        drop(transfer);
-        let mut resumed = Transfer::default();
-        assert_eq!(
-            resumed.begin_sync(&root, &collection, &authority).unwrap(),
-            Reply::SyncStarted
-        );
-        assert!(!owner_path.join(&reservations[0].1).exists());
-        assert!(
-            !owner_path
-                .join(format!("{}{INTENT_SUFFIX}", reservations[0].1))
-                .exists()
-        );
-        assert!(owner_path.join(replacement).is_dir());
-        assert_eq!(resumed.begin_package(&original).unwrap(), Reply::Accepted);
+        for marker_removed in [false, true] {
+            let home = tempfile::tempdir().unwrap();
+            let root = home.path().join("rustx");
+            let collection = super::super::skills::UserSkills::collection_path(&root).unwrap();
+            let authority = authority();
+            let mut transfer = Transfer::default();
+            transfer.begin_sync(&root, &collection, &authority).unwrap();
+            let owner = &transfer.sync.as_ref().unwrap().owner;
+            let original = version('b');
+            let directory = ensure_directory(owner, OsStr::new(&original)).unwrap().0;
+            write_new(&directory, VERSION_MARKER, MARKER_CONTENT).unwrap();
+            write_new(&directory, LEASE, b"").unwrap();
+            write_new(&directory, SIZE, b"1").unwrap();
+            let data = ensure_directory(&directory, OsStr::new("data")).unwrap().0;
+            write_new(&data, "SKILL.md", b"x").unwrap();
+            let replacement = version('c');
+            transfer.begin_package(&replacement).unwrap();
+            let sync = transfer.sync.as_mut().unwrap();
+            let stage = sync.stage.take().unwrap();
+            let directory = sync.owner.child(OsStr::new(&stage.name)).unwrap();
+            let (_, stage_inode) = directory_identity(&directory).unwrap();
+            let reservations =
+                plan_prune(&sync.owner, &directory, &stage.name, &replacement, 1, 1).unwrap();
+            let token = stage.name.strip_prefix(".stage-").unwrap();
+            assert_eq!(
+                reservations[0].1,
+                format!(".prune-{token}-{replacement}-{original}-{stage_inode:x}")
+            );
+            retire_versions(&sync.owner, &reservations, &mut 0).unwrap();
+            rustix::fs::renameat_with(
+                sync.owner.descriptor(),
+                stage.name.as_str(),
+                sync.owner.descriptor(),
+                replacement.as_str(),
+                rustix::fs::RenameFlags::NOREPLACE,
+            )
+            .unwrap();
+            let owner_path = collection.join(CACHE).join(&authority);
+            let retired = owner_path.join(&reservations[0].1);
+            fs::remove_file(retired.join("data/SKILL.md")).unwrap();
+            if marker_removed {
+                fs::remove_dir(retired.join("data")).unwrap();
+                fs::remove_file(retired.join(LEASE)).unwrap();
+                fs::remove_file(retired.join(SIZE)).unwrap();
+                fs::remove_file(retired.join(VERSION_MARKER)).unwrap();
+            }
+            drop(stage);
+            drop(transfer);
+            let mut resumed = Transfer::default();
+            assert_eq!(
+                resumed.begin_sync(&root, &collection, &authority).unwrap(),
+                Reply::SyncStarted
+            );
+            assert!(!retired.exists());
+            assert!(
+                !owner_path
+                    .join(format!("{}{INTENT_SUFFIX}", reservations[0].1))
+                    .exists()
+            );
+            assert!(owner_path.join(replacement).is_dir());
+            assert_eq!(resumed.begin_package(&original).unwrap(), Reply::Accepted);
+        }
     }
 
     #[test]
