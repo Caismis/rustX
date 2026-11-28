@@ -134,30 +134,7 @@ impl McpServerRuntime {
             }
             cursor = Some(next);
         }
-        // Only peer-owned fields cross the credential boundary. Native DTO
-        // keys, capability flags and kind remain accurate even when a literal
-        // input happens to equal "name", "tools" or a single character.
-        for tool in &mut page.tools {
-            tool.name = self.credentials.redact(&tool.name);
-            tool.description = self.credentials.redact(&tool.description);
-            super::diagnostics::peer_json(&mut tool.input_schema, &self.credentials);
-            if let Some(schema) = &mut tool.output_schema {
-                super::diagnostics::peer_json(schema, &self.credentials);
-            }
-            super::diagnostics::check_tool_client_grants(tool, &self.credentials)?;
-        }
-        for resource in &mut page.resources {
-            resource.uri = self.credentials.redact(&resource.uri);
-            resource.name = self.credentials.redact(&resource.name);
-            redact_optional(&mut resource.description, &self.credentials);
-            redact_optional(&mut resource.mime_type, &self.credentials);
-        }
-        for template in &mut page.templates {
-            template.uri_template = self.credentials.redact(&template.uri_template);
-            template.name = self.credentials.redact(&template.name);
-            redact_optional(&mut template.description, &self.credentials);
-            redact_optional(&mut template.mime_type, &self.credentials);
-        }
+        project_catalog(&mut page, &self.credentials)?;
         if !rustx_bounded_file::json_fits(&page, 65_536) {
             return Err(McpError::Discovery(
                 "redacted MCP inventory exceeds bounds".into(),
@@ -165,6 +142,34 @@ impl McpServerRuntime {
         }
         Ok(page)
     }
+}
+// Project the same data returned by catalog_inventory; keep native DTO fields.
+fn project_catalog(
+    page: &mut CatalogPage,
+    credentials: &crate::credentials::SourceCredentials,
+) -> Result<(), McpError> {
+    for tool in &mut page.tools {
+        tool.name = credentials.redact(&tool.name);
+        tool.description = credentials.redact(&tool.description);
+        super::diagnostics::redact_schema(&mut tool.input_schema, credentials);
+        if let Some(schema) = &mut tool.output_schema {
+            super::diagnostics::redact_schema(schema, credentials);
+        }
+        super::diagnostics::check_tool_client_grants(tool, credentials)?;
+    }
+    for resource in &mut page.resources {
+        resource.uri = credentials.redact(&resource.uri);
+        resource.name = credentials.redact(&resource.name);
+        redact_optional(&mut resource.description, credentials);
+        redact_optional(&mut resource.mime_type, credentials);
+    }
+    for template in &mut page.templates {
+        template.uri_template = credentials.redact(&template.uri_template);
+        template.name = credentials.redact(&template.name);
+        redact_optional(&mut template.description, credentials);
+        redact_optional(&mut template.mime_type, credentials);
+    }
+    Ok(())
 }
 fn redact_optional(
     value: &mut Option<String>,
@@ -176,6 +181,151 @@ fn redact_optional(
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn catalog_inventory_projection_preserves_schema_grammar_and_redacts_peer_data() {
+        use crate::credentials::{CredentialSnapshot, EnvironmentReference, SourceCredentials};
+        use crate::tools::mcp::{CanonicalMcpTool, McpNegotiatedCapabilities};
+        use serde_json::json;
+
+        let mut credentials = SourceCredentials {
+            client_owned: true,
+            templates: std::collections::BTreeMap::from([
+                (
+                    "TOKEN".into(),
+                    EnvironmentReference::from_name("TOKEN".into()),
+                ),
+                (
+                    "NUMBER".into(),
+                    EnvironmentReference::from_name("NUMBER".into()),
+                ),
+            ]),
+            ..Default::default()
+        };
+        credentials.capture(CredentialSnapshot::new([
+            ("TOKEN".into(), "object".into()),
+            ("NUMBER".into(), "10".into()),
+        ]));
+        credentials.resolve().unwrap();
+        let schema = json!({
+            "type": "object", "maxItems": 10,
+            "properties": {
+                "object-key": {
+                    "type": ["object", "null"],
+                    "description": "object", "const": "object",
+                    "default": {"type": "object"},
+                    "x-extension": {"type": "object"}
+                },
+                "malformed": {"type": ["object", "object"]}
+            }
+        });
+        let tool = CanonicalMcpTool {
+            name: "inventory".into(),
+            description: "object".into(),
+            input_schema: schema,
+            output_schema: Some(json!({"type": ["object", "null"]})),
+        };
+        let mut page = super::CatalogPage {
+            capabilities: McpNegotiatedCapabilities {
+                tools: true,
+                resources: false,
+            },
+            kind: super::CatalogKind::Tools,
+            tools: vec![tool],
+            resources: vec![],
+            templates: vec![],
+        };
+        super::project_catalog(&mut page, &credentials).unwrap();
+        let tool = &page.tools[0];
+        assert_eq!(tool.name, "inventory");
+        assert_eq!(tool.description, "<redacted>");
+        assert_eq!(tool.input_schema["type"], json!("object"));
+        assert_eq!(tool.input_schema["maxItems"], json!(10));
+        let property = &tool.input_schema["properties"]["<redacted>-key"];
+        assert_eq!(property["type"], json!(["object", "null"]));
+        assert_eq!(property["description"], json!("<redacted>"));
+        assert_eq!(property["const"], json!("<redacted>"));
+        assert_eq!(property["default"]["type"], json!("<redacted>"));
+        assert_eq!(property["x-extension"]["type"], json!("<redacted>"));
+        assert_eq!(
+            tool.input_schema["properties"]["malformed"]["type"],
+            json!(["<redacted>", "<redacted>"])
+        );
+        assert_eq!(
+            tool.output_schema.as_ref().unwrap()["type"],
+            json!(["object", "null"])
+        );
+
+        // Numeric peer data is not rewritten, so Client grants still block it.
+        page.tools[0].input_schema = json!({"type": "object", "const": 10});
+        assert!(matches!(
+            super::project_catalog(&mut page, &credentials),
+            Err(super::McpError::Configuration(_))
+        ));
+
+        // Host literal credentials use the same peer-data redaction without
+        // applying the Client-only declaration refusal.
+        let host = SourceCredentials {
+            literal_redactions: vec![crate::model::catalog::ResolvedCredential::new("object")],
+            ..Default::default()
+        };
+        page.tools[0].input_schema = json!({"type": "object", "const": "object"});
+        super::project_catalog(&mut page, &host).unwrap();
+        assert_eq!(
+            page.tools[0].input_schema,
+            json!({"type": "object", "const": "<redacted>"})
+        );
+    }
+
+    #[test]
+    fn catalog_inventory_projection_preserves_public_keywords_but_redacts_names_and_data() {
+        use crate::credentials::{CredentialSnapshot, EnvironmentReference, SourceCredentials};
+        use crate::tools::mcp::{CanonicalMcpTool, McpNegotiatedCapabilities};
+        use serde_json::json;
+
+        let mut credentials = SourceCredentials {
+            client_owned: true,
+            templates: std::collections::BTreeMap::from([(
+                "TOKEN".into(),
+                EnvironmentReference::from_name("TOKEN".into()),
+            )]),
+            ..Default::default()
+        };
+        credentials.capture(CredentialSnapshot::new([("TOKEN".into(), "type".into())]));
+        credentials.resolve().unwrap();
+        let mut page = super::CatalogPage {
+            capabilities: McpNegotiatedCapabilities {
+                tools: true,
+                resources: false,
+            },
+            kind: super::CatalogKind::Tools,
+            tools: vec![CanonicalMcpTool {
+                name: "inventory".into(),
+                description: String::new(),
+                input_schema: json!({
+                    "type": "object",
+                    "properties": {"type": {"type": "string", "const": "type", "default": {"type": "type"}}},
+                    "x-type": {"type": "type"}
+                }),
+                output_schema: Some(json!({"type": ["object", "null"]})),
+            }],
+            resources: vec![],
+            templates: vec![],
+        };
+        super::project_catalog(&mut page, &credentials).unwrap();
+        assert_eq!(
+            page.tools[0].input_schema,
+            json!({
+                "type": "object",
+                "properties": {"<redacted>": {"type": "string", "const": "<redacted>", "default": {"<redacted>": "<redacted>"}}},
+                "x-<redacted>": {"<redacted>": "<redacted>"}
+            })
+        );
+        assert_eq!(
+            page.tools[0].output_schema.as_ref().unwrap()["type"],
+            json!(["object", "null"])
+        );
+    }
+
     #[test]
     fn native_catalog_projection_redacts_credential_values_and_keys() {
         let mut credentials: crate::credentials::SourceCredentials =

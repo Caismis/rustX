@@ -54,9 +54,80 @@ fn valid_schema_type(value: &serde_json::Value) -> bool {
     }
 }
 
-// Only traverse schema-bearing keywords as schemas. Values of `const`,
-// `enum`, annotations and extensions are peer data, even when they happen to
-// contain objects with names such as `maxItems`.
+// Classify only standard schema positions. `const`, `enum`, annotations and
+// extensions remain data even when they contain schema-shaped objects.
+#[derive(Clone, Copy)]
+enum SchemaRole {
+    Control,
+    Schema,
+    SchemaMap,
+    SchemaArray,
+    Vocabulary,
+    Dependencies,
+    KeywordData,
+    Data,
+}
+
+fn schema_role(key: &str, value: &serde_json::Value) -> SchemaRole {
+    use SchemaRole::{
+        Control, Data, Dependencies, KeywordData, Schema, SchemaArray, SchemaMap, Vocabulary,
+    };
+    match key {
+        // These closed vocabulary tokens are public grammar, even when a
+        // grant coincides with one. Invalid or custom values remain peer data.
+        "type" if valid_schema_type(value) => Control,
+        "multipleOf" | "maximum" | "minimum" | "exclusiveMaximum" | "exclusiveMinimum"
+            if value.is_number() =>
+        {
+            Control
+        }
+        "maxLength" | "minLength" | "maxItems" | "minItems" | "maxContains" | "minContains"
+        | "maxProperties" | "minProperties"
+            if value.as_u64().is_some() =>
+        {
+            Control
+        }
+        "uniqueItems" | "readOnly" | "writeOnly" | "deprecated" | "$recursiveAnchor"
+        | "exclusiveMaximum" | "exclusiveMinimum"
+            if value.is_boolean() =>
+        {
+            Control
+        }
+        "properties" | "patternProperties" | "$defs" | "definitions" | "dependentSchemas"
+            if value.is_object() =>
+        {
+            SchemaMap
+        }
+        "$vocabulary" if value.is_object() => Vocabulary,
+        "dependencies" if value.is_object() => Dependencies,
+        "allOf" | "anyOf" | "oneOf" | "prefixItems" | "items" if value.is_array() => SchemaArray,
+        "items"
+        | "additionalItems"
+        | "additionalProperties"
+        | "unevaluatedProperties"
+        | "unevaluatedItems"
+        | "contains"
+        | "propertyNames"
+        | "not"
+        | "if"
+        | "then"
+        | "else"
+        | "contentSchema" => Schema,
+        // Standard keyword names are public grammar even when their values
+        // are peer data or malformed; unknown keyword names remain peer data.
+        "$schema" | "$id" | "$anchor" | "$dynamicAnchor" | "$ref" | "$dynamicRef" | "$defs"
+        | "$vocabulary" | "$comment" | "$recursiveAnchor" | "$recursiveRef" | "type" | "enum"
+        | "const" | "multipleOf" | "maximum" | "minimum" | "exclusiveMaximum"
+        | "exclusiveMinimum" | "maxLength" | "minLength" | "pattern" | "maxItems" | "minItems"
+        | "uniqueItems" | "maxContains" | "minContains" | "maxProperties" | "minProperties"
+        | "required" | "dependentRequired" | "allOf" | "anyOf" | "oneOf" | "properties"
+        | "patternProperties" | "dependentSchemas" | "prefixItems" | "contentEncoding"
+        | "contentMediaType" | "format" | "title" | "description" | "default" | "examples"
+        | "deprecated" | "readOnly" | "writeOnly" | "definitions" | "dependencies" => KeywordData,
+        _ => Data,
+    }
+}
+
 fn schema_matches(
     schema: &serde_json::Value,
     matches_text: &impl Fn(&str) -> bool,
@@ -64,99 +135,97 @@ fn schema_matches(
 ) -> bool {
     use serde_json::Value;
     let Value::Object(entries) = schema else {
-        return if schema.is_boolean() {
-            false // JSON Schema permits a boolean schema.
-        } else {
-            peer_json_matches(schema, matches_text, matches_scalar)
-        };
+        return !schema.is_boolean() && peer_json_matches(schema, matches_text, matches_scalar);
     };
     entries.iter().any(|(key, value)| {
-        if matches_text(key) {
+        let role = schema_role(key, value);
+        if matches!(role, SchemaRole::Data) && matches_text(key) {
             return true;
         }
-        match key.as_str() {
-            "type" if valid_schema_type(value) => false,
-            "multipleOf" | "maximum" | "minimum" | "exclusiveMaximum" | "exclusiveMinimum"
-                if value.is_number() =>
-            {
-                false
-            }
-            "maxLength" | "minLength" | "maxItems" | "minItems" | "maxContains" | "minContains"
-            | "maxProperties" | "minProperties"
-                if value.as_u64().is_some() =>
-            {
-                false
-            }
-            "uniqueItems" | "readOnly" | "writeOnly" | "deprecated" | "$recursiveAnchor"
-            | "exclusiveMaximum" | "exclusiveMinimum"
-                if value.is_boolean() =>
-            {
-                false
-            }
-            "properties" | "patternProperties" | "$defs" | "definitions" | "dependentSchemas" => {
-                if let Value::Object(schemas) = value {
-                    schemas.iter().any(|(name, child)| {
-                        matches_text(name) || schema_matches(child, matches_text, matches_scalar)
-                    })
-                } else {
-                    peer_json_matches(value, matches_text, matches_scalar)
-                }
-            }
-            "$vocabulary" => {
-                if let Value::Object(vocabulary) = value {
-                    vocabulary.iter().any(|(uri, required)| {
-                        matches_text(uri)
-                            || (!required.is_boolean()
-                                && peer_json_matches(required, matches_text, matches_scalar))
-                    })
-                } else {
-                    peer_json_matches(value, matches_text, matches_scalar)
-                }
-            }
-            // Draft 4-7 dependencies can be either schemas or property-name arrays.
-            "dependencies" => {
-                if let Value::Object(dependencies) = value {
-                    dependencies.iter().any(|(name, child)| {
-                        matches_text(name)
-                            || if child.is_object() || child.is_boolean() {
-                                schema_matches(child, matches_text, matches_scalar)
-                            } else {
-                                peer_json_matches(child, matches_text, matches_scalar)
-                            }
-                    })
-                } else {
-                    peer_json_matches(value, matches_text, matches_scalar)
-                }
-            }
-            "allOf" | "anyOf" | "oneOf" | "prefixItems" => {
-                if let Value::Array(schemas) = value {
-                    schemas
-                        .iter()
-                        .any(|child| schema_matches(child, matches_text, matches_scalar))
-                } else {
-                    peer_json_matches(value, matches_text, matches_scalar)
-                }
-            }
-            "items" if value.is_array() => value
+        match role {
+            SchemaRole::Control => false,
+            SchemaRole::Schema => schema_matches(value, matches_text, matches_scalar),
+            SchemaRole::SchemaArray => value
                 .as_array()
                 .unwrap()
                 .iter()
                 .any(|child| schema_matches(child, matches_text, matches_scalar)),
-            "items"
-            | "additionalItems"
-            | "additionalProperties"
-            | "unevaluatedProperties"
-            | "unevaluatedItems"
-            | "contains"
-            | "propertyNames"
-            | "not"
-            | "if"
-            | "then"
-            | "else"
-            | "contentSchema" => schema_matches(value, matches_text, matches_scalar),
-            _ => peer_json_matches(value, matches_text, matches_scalar),
+            SchemaRole::SchemaMap => value.as_object().unwrap().iter().any(|(name, child)| {
+                matches_text(name) || schema_matches(child, matches_text, matches_scalar)
+            }),
+            SchemaRole::Vocabulary => value.as_object().unwrap().iter().any(|(uri, required)| {
+                matches_text(uri)
+                    || (!required.is_boolean()
+                        && peer_json_matches(required, matches_text, matches_scalar))
+            }),
+            SchemaRole::Dependencies => value.as_object().unwrap().iter().any(|(name, child)| {
+                matches_text(name)
+                    || if child.is_object() || child.is_boolean() {
+                        schema_matches(child, matches_text, matches_scalar)
+                    } else {
+                        peer_json_matches(child, matches_text, matches_scalar)
+                    }
+            }),
+            SchemaRole::KeywordData | SchemaRole::Data => {
+                peer_json_matches(value, matches_text, matches_scalar)
+            }
         }
     })
+}
+
+/// Redact peer data without changing valid JSON Schema control values.
+pub(super) fn redact_schema(schema: &mut serde_json::Value, credentials: &SourceCredentials) {
+    use serde_json::Value;
+    let Value::Object(entries) = schema else {
+        peer_json(schema, credentials);
+        return;
+    };
+    for (key, mut value) in std::mem::take(entries) {
+        let role = schema_role(&key, &value);
+        match role {
+            SchemaRole::Control => (),
+            SchemaRole::Schema => redact_schema(&mut value, credentials),
+            SchemaRole::SchemaArray => {
+                for child in value.as_array_mut().unwrap() {
+                    redact_schema(child, credentials);
+                }
+            }
+            SchemaRole::SchemaMap => {
+                let children = value.as_object_mut().unwrap();
+                for (name, mut child) in std::mem::take(children) {
+                    redact_schema(&mut child, credentials);
+                    children.insert(credentials.redact(&name), child);
+                }
+            }
+            SchemaRole::Vocabulary => {
+                let vocabulary = value.as_object_mut().unwrap();
+                for (uri, mut required) in std::mem::take(vocabulary) {
+                    if !required.is_boolean() {
+                        peer_json(&mut required, credentials);
+                    }
+                    vocabulary.insert(credentials.redact(&uri), required);
+                }
+            }
+            SchemaRole::Dependencies => {
+                let dependencies = value.as_object_mut().unwrap();
+                for (name, mut child) in std::mem::take(dependencies) {
+                    if child.is_object() || child.is_boolean() {
+                        redact_schema(&mut child, credentials);
+                    } else {
+                        peer_json(&mut child, credentials);
+                    }
+                    dependencies.insert(credentials.redact(&name), child);
+                }
+            }
+            SchemaRole::KeywordData | SchemaRole::Data => peer_json(&mut value, credentials),
+        }
+        let key = if matches!(role, SchemaRole::Data) {
+            credentials.redact(&key)
+        } else {
+            key
+        };
+        entries.insert(key, value);
+    }
 }
 
 pub(super) fn check_tool_client_grants(
@@ -354,6 +423,33 @@ mod tests {
             "null", "boolean", "object", "array", "number", "string", "integer",
         ] {
             assert!(valid_schema_type(&serde_json::json!(value)));
+        }
+    }
+
+    #[test]
+    fn schema_keyword_names_are_public_but_property_names_and_values_are_data() {
+        let matches_text = |text: &str| text.contains("type");
+        let matches_scalar = |_: &str| false;
+        assert!(!schema_matches(
+            &serde_json::json!({"type": "object"}),
+            &matches_text,
+            &matches_scalar
+        ));
+        assert!(!schema_matches(
+            &serde_json::json!({"type": "object"}),
+            &|text| text.contains("yp"),
+            &matches_scalar
+        ));
+        for schema in [
+            serde_json::json!({"type": "type"}),
+            serde_json::json!({"properties": {"type": {"type": "string"}}}),
+            serde_json::json!({"const": {"type": "string"}}),
+            serde_json::json!({"x-type": {"type": "object"}}),
+        ] {
+            assert!(
+                schema_matches(&schema, &matches_text, &matches_scalar),
+                "{schema}"
+            );
         }
     }
 

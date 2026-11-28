@@ -677,7 +677,7 @@ mod tests {
                 catalog.push(page(rejected), &credentials),
                 Err(McpError::Configuration(_))
             ));
-            assert!(catalog.finish().is_empty());
+            assert_eq!(catalog.finish().as_slice(), &[]);
         }
     }
 
