@@ -637,6 +637,51 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn live_catalog_preserves_type_tokens_but_rejects_reflected_instance_data() {
+        let mut credentials = SourceCredentials {
+            client_owned: true,
+            templates: std::collections::BTreeMap::from([(
+                "TOKEN".into(),
+                EnvironmentReference::from_name("TOKEN".into()),
+            )]),
+            ..Default::default()
+        };
+        credentials.capture(CredentialSnapshot::new([("TOKEN".into(), "object".into())]));
+        let declaration = json!({
+            "name": "inventory",
+            "description": "List inventory",
+            "inputSchema": {"type": "object", "properties": {"record": {"type": ["object", "null"]}}},
+            "outputSchema": {"type": ["object", "null"]},
+        });
+        let page = |tool| serde_json::from_value(json!({"tools": [tool]})).unwrap();
+        let mut clean = CatalogPages::default();
+        clean.push(page(declaration.clone()), &credentials).unwrap();
+        let clean = clean.finish();
+        assert_eq!(clean[0].name, "inventory");
+        assert_eq!(clean[0].input_schema, declaration["inputSchema"]);
+        assert_eq!(
+            clean[0].output_schema.as_ref(),
+            Some(&declaration["outputSchema"])
+        );
+
+        for schema in [
+            json!({"type": "object", "const": "object"}),
+            json!({"type": ["object", "object"]}),
+            json!({"type": "object-suffix"}),
+            json!({"type": "object", "description": "object"}),
+        ] {
+            let mut rejected = declaration.clone();
+            rejected["inputSchema"] = schema;
+            let mut catalog = CatalogPages::default();
+            assert!(matches!(
+                catalog.push(page(rejected), &credentials),
+                Err(McpError::Configuration(_))
+            ));
+            assert!(catalog.finish().is_empty());
+        }
+    }
+
+    #[test]
     fn live_catalog_rejects_declarations_containing_client_grants() {
         let mut credentials = SourceCredentials {
             client_owned: true,

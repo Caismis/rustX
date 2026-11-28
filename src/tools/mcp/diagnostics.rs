@@ -30,6 +30,30 @@ pub(super) fn peer_json_matches(
     }
 }
 
+// JSON Schema's `type` vocabulary is a closed set. Only a valid type or
+// nonempty, unique union is grammar; malformed values remain peer data.
+fn valid_schema_type(value: &serde_json::Value) -> bool {
+    fn token(value: &serde_json::Value) -> bool {
+        value.as_str().is_some_and(|value| {
+            matches!(
+                value,
+                "null" | "boolean" | "object" | "array" | "number" | "string" | "integer"
+            )
+        })
+    }
+    match value {
+        serde_json::Value::String(_) => token(value),
+        serde_json::Value::Array(values) => {
+            !values.is_empty()
+                && values
+                    .iter()
+                    .enumerate()
+                    .all(|(index, value)| token(value) && !values[..index].contains(value))
+        }
+        _ => false,
+    }
+}
+
 // Only traverse schema-bearing keywords as schemas. Values of `const`,
 // `enum`, annotations and extensions are peer data, even when they happen to
 // contain objects with names such as `maxItems`.
@@ -51,6 +75,7 @@ fn schema_matches(
             return true;
         }
         match key.as_str() {
+            "type" if valid_schema_type(value) => false,
             "multipleOf" | "maximum" | "minimum" | "exclusiveMaximum" | "exclusiveMinimum"
                 if value.is_number() =>
             {
@@ -293,6 +318,44 @@ pub(super) fn initialize_error(
 mod tests {
     use super::*;
     use crate::model::catalog::ResolvedCredential;
+
+    #[test]
+    fn schema_type_grammar_is_distinct_from_peer_data() {
+        let matches_text = |text: &str| text.contains("object");
+        let matches_scalar = |_: &str| false;
+        for schema in [
+            serde_json::json!({"type": "object"}),
+            serde_json::json!({"type": ["object", "null"]}),
+            serde_json::json!({"properties": {"nested": {"type": ["object", "string"]}}}),
+        ] {
+            assert!(
+                !schema_matches(&schema, &matches_text, &matches_scalar),
+                "{schema}"
+            );
+        }
+        for schema in [
+            serde_json::json!({"type": "object-suffix"}),
+            serde_json::json!({"type": ["object", "object"]}),
+            serde_json::json!({"type": ["object", 1]}),
+            serde_json::json!({"type": ["object", "object-suffix"]}),
+            serde_json::json!({"type": {"name": "object"}}),
+            serde_json::json!({"const": "object"}),
+            serde_json::json!({"description": "object"}),
+            serde_json::json!({"default": {"type": "object"}}),
+            serde_json::json!({"x-extension": {"type": "object"}}),
+        ] {
+            assert!(
+                schema_matches(&schema, &matches_text, &matches_scalar),
+                "{schema}"
+            );
+        }
+        assert!(!valid_schema_type(&serde_json::json!([])));
+        for value in [
+            "null", "boolean", "object", "array", "number", "string", "integer",
+        ] {
+            assert!(valid_schema_type(&serde_json::json!(value)));
+        }
+    }
 
     #[test]
     fn schema_controls_are_typed_and_only_recognized_in_schema_positions() {
