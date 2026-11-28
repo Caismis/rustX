@@ -327,6 +327,73 @@ mod tests {
     }
 
     #[test]
+    fn catalog_inventory_projection_respects_schema_dialect_and_scope() {
+        use crate::credentials::{CredentialSnapshot, EnvironmentReference, SourceCredentials};
+        use crate::tools::mcp::{CanonicalMcpTool, McpNegotiatedCapabilities};
+        use serde_json::json;
+
+        let mut credentials = SourceCredentials {
+            client_owned: true,
+            templates: std::collections::BTreeMap::from([
+                (
+                    "TOKEN".into(),
+                    EnvironmentReference::from_name("TOKEN".into()),
+                ),
+                (
+                    "DRAFT".into(),
+                    EnvironmentReference::from_name("DRAFT".into()),
+                ),
+            ]),
+            ..Default::default()
+        };
+        credentials.capture(CredentialSnapshot::new([
+            ("TOKEN".into(), "object".into()),
+            ("DRAFT".into(), "2020".into()),
+        ]));
+        credentials.resolve().unwrap();
+        let mut page = super::CatalogPage {
+            capabilities: McpNegotiatedCapabilities {
+                tools: true,
+                resources: false,
+            },
+            kind: super::CatalogKind::Tools,
+            tools: vec![CanonicalMcpTool {
+                name: "inventory".into(),
+                description: String::new(),
+                input_schema: json!({"$schema": "http://json-schema.org/draft-07/schema#", "prefixItems": [{"type": "object"}]}),
+                output_schema: Some(
+                    json!({"$schema": "https://json-schema.org/draft/2020-12/schema", "prefixItems": [{"type": "object"}]}),
+                ),
+            }],
+            resources: vec![],
+            templates: vec![],
+        };
+        super::project_catalog(&mut page, &credentials).unwrap();
+        assert_eq!(
+            page.tools[0].input_schema["prefixItems"][0]["type"],
+            json!("<redacted>")
+        );
+        assert_eq!(
+            page.tools[0].output_schema.as_ref().unwrap()["$schema"],
+            json!("https://json-schema.org/draft/2020-12/schema")
+        );
+        assert_eq!(
+            page.tools[0].output_schema.as_ref().unwrap()["prefixItems"][0]["type"],
+            json!("object")
+        );
+        page.tools[0].input_schema = json!({"properties": {"child": {"$schema": "https://unknown.test/schema", "type": "object"}}, "then": {"type": "object"}});
+        super::project_catalog(&mut page, &credentials).unwrap();
+        assert_eq!(
+            page.tools[0].input_schema["properties"]["child"]["type"],
+            json!("<redacted>")
+        );
+        assert_eq!(
+            page.tools[0].input_schema["then"]["type"],
+            json!("<redacted>")
+        );
+    }
+
+    #[test]
     fn native_catalog_projection_redacts_credential_values_and_keys() {
         let mut credentials: crate::credentials::SourceCredentials =
             serde_json::from_value(serde_json::json!({"headers":{"Authorization":"$KEY"}}))
