@@ -153,8 +153,9 @@ pub enum Request {
     /// Return the locally resolved official collection and inspect only a
     /// reserved, fresh probe directly beneath it when requested.
     Collection { probe: Option<String> },
-    /// Inspect package directory identities and their fixed `SKILL.md` files.
-    /// No arbitrary leaf path or file contents can be requested.
+    /// Inspect package directory identities and their fixed `SKILL.md` files
+    /// when the Client can rule out nested mounts. No arbitrary leaf path or
+    /// file contents can be requested.
     Packages { packages: Vec<PathBuf> },
     /// Inspect only named, collection-root Markdown files; no file body is read.
     Standalone { names: Vec<String> },

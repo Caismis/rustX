@@ -5,7 +5,7 @@ use std::io::{self, Read};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-use rustx_confined_fs::PackageDirectory;
+use rustx_confined_fs::{NestedMounts, PackageDirectory};
 #[cfg(test)]
 use rustx_execution_protocol::is_normalized_absolute_path;
 use rustx_execution_protocol::save::Sha256Hex;
@@ -256,6 +256,7 @@ impl UserSkills {
                     Err(error) => return Err(error),
                 };
                 let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+                let mounts = NestedMounts::inspect(&collection);
                 let mut identities = Vec::with_capacity(packages.len());
                 for package in packages {
                     if let Some(arbitration) = arbitration {
@@ -264,7 +265,24 @@ impl UserSkills {
                     if std::time::Instant::now() >= deadline {
                         return Err(io::ErrorKind::TimedOut.into());
                     }
-                    identities.push(Self::package_identity(&directory, package)?);
+                    let identity = if mounts
+                        .as_ref()
+                        .is_some_and(|mounts| mounts.has_no_mount_below(&collection.join(package)))
+                    {
+                        Self::package_identity(&directory, package)?
+                    } else {
+                        None
+                    };
+                    identities.push(identity);
+                }
+                let mounts = NestedMounts::inspect(&collection);
+                for (package, identity) in packages.iter().zip(&mut identities) {
+                    if !mounts
+                        .as_ref()
+                        .is_some_and(|mounts| mounts.has_no_mount_below(&collection.join(package)))
+                    {
+                        *identity = None;
+                    }
                 }
                 directory.verify()?;
                 if Self::collection_path(root)? != collection
@@ -878,7 +896,11 @@ mod tests {
         else {
             panic!("identity reply")
         };
-        assert!(packages[0].is_some());
+        let collection = collection.canonicalize().unwrap();
+        assert_eq!(
+            packages[0].is_some(),
+            NestedMounts::inspect(&collection).is_some()
+        );
         assert!(packages[1].is_none());
         assert!(
             skills

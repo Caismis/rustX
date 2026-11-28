@@ -189,6 +189,45 @@ async fn readonly_shared_collection_and_product_root_are_admitted() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "real Client mount proof; run test-support/prove_execution_mount_view.sh"]
+async fn client_attachment_mount_requires_copy_even_when_package_and_marker_are_shared() {
+    assert!(std::env::var_os("RUSTX_MOUNT_VIEW_PROOF").is_some());
+    Box::pin(bounded(async {
+        let fixture = Fixture::with_session_count(None, 1).await;
+        let package = write_guide(&home(&fixture));
+        let collection = package.parent().unwrap();
+        let attachment = Path::new("reference files/notes.md");
+        std::fs::create_dir(package.join(attachment.parent().unwrap())).unwrap();
+        std::fs::write(package.join(attachment), "Host attachment").unwrap();
+        let mount = tempfile::tempdir().unwrap();
+        std::fs::create_dir(mount.path().join("isolated")).unwrap();
+        let launch = launcher(
+            mount.path(),
+            r#"--bind "$HOME/rustx/.agents/skills" "$HOME/rustx/.agents/skills" --ro-bind "$bin/isolated" "$HOME/rustx/.agents/skills/guide/reference files""#,
+        );
+        let mut client = fixture.start_execution_via(0, Some(&launch)).await;
+        fixture.load(0).await.unwrap().unwrap();
+        let paths = catalog_paths(&fixture);
+        let location = paths.get("guide").unwrap();
+        assert!(location.starts_with(collection.join(".rustx-sync")));
+        let published_attachment = location.parent().unwrap().join(attachment);
+        assert_eq!(
+            std::fs::read_to_string(&published_attachment).unwrap(),
+            "Host attachment"
+        );
+        if std::env::var_os("RUSTX_PAIRED_RELEASE_PROOF").is_some_and(|value| value == "1") {
+            let storage = tempfile::tempdir().unwrap();
+            let tools = super::paired_release::NativeTools::new(&fixture, storage.path()).await;
+            assert_eq!(tools.read(&published_attachment).await, "Host attachment");
+        }
+        fixture.close().await;
+        let _ = client.kill().await;
+        let _ = client.wait().await;
+    }))
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "real Client bind proof; run test-support/prove_execution_mount_view.sh"]
 async fn standalone_skill_does_not_force_a_shared_package_copy() {
     Box::pin(bounded(async {

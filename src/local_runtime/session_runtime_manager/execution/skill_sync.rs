@@ -14,7 +14,7 @@ use std::time::Instant;
 
 use base64::Engine as _;
 use rustix::fs::{AtFlags, Mode, OFlags};
-use rustx_confined_fs::{FileMetadata, PackageDirectory};
+use rustx_confined_fs::{FileMetadata, NestedMounts, PackageDirectory};
 use rustx_execution_protocol::save::Sha256Hex;
 use rustx_execution_protocol::skills::{
     CACHE_DIRECTORY, CACHE_LOCK, COLLECTION_PROOF_DIRECTORY, COLLECTION_PROOF_MARKER,
@@ -400,6 +400,7 @@ fn host_candidate_identities(
     deadline: Instant,
 ) -> io::Result<Vec<Option<CandidateIdentity>>> {
     let mut identities = Vec::with_capacity(files.len());
+    let mounts = NestedMounts::inspect(root);
     for marker in files {
         crate::package_io::check_cancelled(signal)?;
         if Instant::now() >= deadline {
@@ -411,7 +412,11 @@ fn host_candidate_identities(
             .map_err(|_| io::ErrorKind::InvalidData)?;
         let identity = if relative.file_name().is_some_and(|name| name == "SKILL.md") {
             let package = relative.parent().unwrap_or(Path::new("")).to_owned();
-            if !valid_identity_packages(std::slice::from_ref(&package)) {
+            if !valid_identity_packages(std::slice::from_ref(&package))
+                || !mounts
+                    .as_ref()
+                    .is_some_and(|mounts| mounts.has_no_mount_below(&root.join(&package)))
+            {
                 None
             } else if let Ok(directory) = collection.descend(&package) {
                 regular_file_identity(&directory, Path::new("SKILL.md"))?
