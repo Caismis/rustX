@@ -102,7 +102,11 @@ fn schema_role(
     use referencing::Draft;
     let legacy = matches!(draft, Draft::Draft4 | Draft::Draft6 | Draft::Draft7);
     // These applicators do not evaluate their schema children in this scope.
-    if (legacy && schema.get("$ref").is_some_and(serde_json::Value::is_string) && key != "$ref")
+    // A legacy reference ignores sibling assertions, but dialect metadata
+    // and the definitions it can reference remain part of the schema resource.
+    if (legacy
+        && schema.get("$ref").is_some_and(serde_json::Value::is_string)
+        && !matches!(key, "$ref" | "$schema" | "definitions"))
         || (matches!(key, "then" | "else")
             && !schema.get("if").is_some_and(|v| {
                 (v.is_object() || v.is_boolean()) && schema_draft(v, draft).is_some()
@@ -119,7 +123,8 @@ fn schema_role(
     // The crate covers validation and applicator keywords; these are standard
     // annotations omitted by its keyword list, scoped to their actual drafts.
     let annotation = matches!(key, "title" | "description" | "default")
-        || (matches!(key, "$comment" | "examples" | "readOnly" | "writeOnly")
+        || (key == "examples" && draft != Draft::Draft4)
+        || (matches!(key, "$comment" | "readOnly" | "writeOnly")
             && !matches!(draft, Draft::Draft4 | Draft::Draft6))
         || (key == "deprecated" && matches!(draft, Draft::Draft201909 | Draft::Draft202012));
     if !draft.is_known_keyword(key) && !annotation {
@@ -147,7 +152,9 @@ fn schema_role(
         {
             Control
         }
-        "exclusiveMaximum" | "exclusiveMinimum" if value.is_boolean() && draft == Draft::Draft4 => {
+        "exclusiveMaximum" | "exclusiveMinimum" | "additionalProperties" | "additionalItems"
+            if value.is_boolean() && draft == Draft::Draft4 =>
+        {
             Control
         }
         "properties" | "patternProperties" | "$defs" | "definitions" | "dependentSchemas"
@@ -190,9 +197,11 @@ fn schema_role(
         SchemaArray => value
             .as_array()
             .is_some_and(|items| !items.is_empty() && items.iter().all(child)),
-        SchemaMap | Dependencies => value
+        SchemaMap => value
             .as_object()
             .is_some_and(|items| items.values().all(child)),
+        // Legacy dependencies may mix schema objects and property-name arrays;
+        // the shared walkers classify each member rather than the whole map.
         _ => true,
     };
     if active { role } else { Data }
@@ -529,6 +538,62 @@ mod tests {
         for schema in inactive {
             assert!(schema_matches(&schema, &text, &scalar), "{schema}");
         }
+    }
+
+    #[test]
+    fn legacy_schema_resources_and_mixed_dependencies_keep_their_roles() {
+        let text = |value: &str| value.contains("object") || value.contains("draft-07");
+        let scalar = |value: &str| value == "false";
+        let draft7 = "http://json-schema.org/draft-07/schema#";
+        let safe = serde_json::json!({
+            "$schema": draft7, "$ref": "#/definitions/result",
+            "definitions": {"result": {"type": "object"}}
+        });
+        assert!(!schema_matches(&safe, &text, &scalar));
+        let mut ignored_assertion = safe.clone();
+        ignored_assertion["type"] = serde_json::json!("object");
+        assert!(schema_matches(&ignored_assertion, &text, &scalar));
+        let mut reflected = safe.clone();
+        reflected["definitions"]["result"]["const"] = serde_json::json!("object");
+        assert!(schema_matches(&reflected, &text, &scalar));
+        let mixed = serde_json::json!({"$schema": draft7,
+            "dependencies": {"start": ["end"], "label": {"type": "object"}, "flag": false}});
+        assert!(!schema_matches(&mixed, &text, &scalar));
+        let mut reflected_dependency = mixed.clone();
+        reflected_dependency["dependencies"]["start"] = serde_json::json!(["object"]);
+        assert!(schema_matches(&reflected_dependency, &text, &scalar));
+        let mut reflected_schema = mixed;
+        reflected_schema["dependencies"]["label"]["const"] = serde_json::json!("object");
+        assert!(schema_matches(&reflected_schema, &text, &scalar));
+        let draft4 = "http://json-schema.org/draft-04/schema#";
+        assert!(!schema_matches(
+            &serde_json::json!({"$schema": draft4, "additionalProperties": false,
+            "items": [{"type": "object"}], "additionalItems": false}),
+            &text,
+            &scalar
+        ));
+        assert!(schema_matches(
+            &serde_json::json!({"$schema": draft4, "additionalItems": false}),
+            &text,
+            &scalar
+        ));
+        assert!(schema_matches(
+            &serde_json::json!({"$schema": draft4, "properties": {"x": false}}),
+            &text,
+            &scalar
+        ));
+        let matches_examples = |value: &str| value.contains("examples");
+        let draft6 = "http://json-schema.org/draft-06/schema#";
+        assert!(!schema_matches(
+            &serde_json::json!({"$schema": draft6, "examples": ["safe"]}),
+            &matches_examples,
+            &scalar
+        ));
+        assert!(schema_matches(
+            &serde_json::json!({"$schema": draft6, "examples": ["examples"]}),
+            &matches_examples,
+            &scalar
+        ));
     }
 
     #[test]

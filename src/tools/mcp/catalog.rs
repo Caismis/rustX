@@ -394,6 +394,84 @@ mod tests {
     }
 
     #[test]
+    fn catalog_inventory_preserves_legacy_resources_and_redacts_instance_data() {
+        use crate::credentials::{CredentialSnapshot, EnvironmentReference, SourceCredentials};
+        use crate::tools::mcp::{CanonicalMcpTool, McpNegotiatedCapabilities};
+        use serde_json::json;
+        let mut credentials = SourceCredentials {
+            client_owned: true,
+            templates: ["OBJECT", "DRAFT", "FALSE", "EXAMPLES"]
+                .into_iter()
+                .map(|name| (name.into(), EnvironmentReference::from_name(name.into())))
+                .collect(),
+            ..Default::default()
+        };
+        credentials.capture(CredentialSnapshot::new([
+            ("OBJECT".into(), "object".into()),
+            ("DRAFT".into(), "draft-07".into()),
+            ("FALSE".into(), "false".into()),
+            ("EXAMPLES".into(), "examples".into()),
+        ]));
+        credentials.resolve().unwrap();
+        let draft7 = "http://json-schema.org/draft-07/schema#";
+        let mut page = super::CatalogPage {
+            capabilities: McpNegotiatedCapabilities {
+                tools: true,
+                resources: false,
+            },
+            kind: super::CatalogKind::Tools,
+            tools: vec![CanonicalMcpTool {
+                name: "inventory".into(),
+                description: String::new(),
+                input_schema: json!({"$schema": draft7, "$ref": "#/definitions/result",
+                    "definitions": {"result": {"type": "object", "const": "object"}},
+                    "type": "object"}),
+                output_schema: Some(json!({"$schema": draft7,
+                    "dependencies": {"start": ["end", "object"], "label": {"type": "object", "const": "object"}, "flag": false}})),
+            }],
+            resources: vec![],
+            templates: vec![],
+        };
+        super::project_catalog(&mut page, &credentials).unwrap();
+        let input = &page.tools[0].input_schema;
+        assert_eq!(input["$schema"], json!(draft7));
+        assert_eq!(input["type"], json!("<redacted>"));
+        assert_eq!(input["definitions"]["result"]["type"], json!("object"));
+        assert_eq!(input["definitions"]["result"]["const"], json!("<redacted>"));
+        let output = page.tools[0].output_schema.as_ref().unwrap();
+        assert_eq!(
+            output["dependencies"]["start"],
+            json!(["end", "<redacted>"])
+        );
+        assert_eq!(output["dependencies"]["flag"], json!(false));
+        assert_eq!(output["dependencies"]["label"]["type"], json!("object"));
+        assert_eq!(
+            output["dependencies"]["label"]["const"],
+            json!("<redacted>")
+        );
+        let draft4 = "http://json-schema.org/draft-04/schema#";
+        page.tools[0].input_schema = json!({"$schema": draft4, "additionalProperties": false,
+            "items": [{"type": "object"}], "additionalItems": false});
+        super::project_catalog(&mut page, &credentials).unwrap();
+        assert_eq!(
+            page.tools[0].input_schema["additionalProperties"],
+            json!(false)
+        );
+        assert_eq!(page.tools[0].input_schema["additionalItems"], json!(false));
+        page.tools[0].input_schema = json!({"$schema": draft4, "additionalItems": false});
+        assert!(matches!(
+            super::project_catalog(&mut page, &credentials),
+            Err(super::McpError::Configuration(_))
+        ));
+        page.tools[0].input_schema = json!({"$schema": "http://json-schema.org/draft-06/schema#", "examples": ["examples", "safe"]});
+        super::project_catalog(&mut page, &credentials).unwrap();
+        assert_eq!(
+            page.tools[0].input_schema["examples"],
+            json!(["<redacted>", "safe"])
+        );
+    }
+
+    #[test]
     fn native_catalog_projection_redacts_credential_values_and_keys() {
         let mut credentials: crate::credentials::SourceCredentials =
             serde_json::from_value(serde_json::json!({"headers":{"Authorization":"$KEY"}}))
