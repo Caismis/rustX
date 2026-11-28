@@ -96,6 +96,119 @@ fn replace_skill_marker(package: &Path) {
     std::fs::rename(&next_marker, package.join("SKILL.md")).unwrap();
 }
 
+fn cache_versions(client_home: &Path) -> std::collections::BTreeSet<PathBuf> {
+    let cache = client_home.join("rustx/.agents/skills/.rustx-sync");
+    std::fs::read_dir(cache)
+        .unwrap()
+        .map(Result::unwrap)
+        .filter(|entry| entry.path().is_dir())
+        .flat_map(|entry| std::fs::read_dir(entry.path()).unwrap())
+        .map(Result::unwrap)
+        .map(|entry| entry.path())
+        .filter(|path| path.is_dir())
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn skill_read_revalidates_without_publishing_new_user_skills() {
+    use crate::local_runtime::configuration::settings::{SettingsError, SourceTarget};
+    use crate::local_runtime::skill_management::{SkillContentKind, install_read_page_gate};
+    use base64::Engine as _;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    for change_selected in [false, true] {
+        Box::pin(bounded(async {
+            let fixture = Fixture::with_session_count(None, 1).await;
+            let home = fixture
+                .manager
+                .configuration
+                .source_bindings()
+                .home_directory
+                .clone();
+            let package = write_skill(&home);
+            let expected: u64 = ["SKILL.md", "attachment"]
+                .iter()
+                .map(|name| std::fs::metadata(package.join(name)).unwrap().len())
+                .sum();
+            let temporary = tempfile::tempdir().unwrap();
+            let base = temporary.path().canonicalize().unwrap();
+            let mut client = start_client_with_separate_home(&fixture, &base).await;
+            let endpoint = fixture
+                .manager
+                .execution_endpoint(&fixture.sessions[0].id)
+                .unwrap();
+            let transferred = std::sync::Arc::new(AtomicU64::new(0));
+            let counted = transferred.clone();
+            endpoint.on_user_skill_chunk(move |bytes| {
+                counted.fetch_add(bytes, Ordering::SeqCst);
+            });
+            let (entered, paged) = tokio::sync::oneshot::channel();
+            let (resume, resumed) = std::sync::mpsc::channel();
+            install_read_page_gate(
+                fixture
+                    .manager
+                    .configuration
+                    .source_bindings()
+                    .config_path
+                    .clone(),
+                (entered, resumed),
+            );
+            let manager = fixture.manager.clone();
+            let target = SourceTarget::Workspace {
+                directory: fixture.workspaces[0].clone(),
+            };
+            let read = tokio::spawn(async move {
+                manager
+                    .skill_read(
+                        target,
+                        Some(endpoint),
+                        "guide".into(),
+                        SkillContentKind::Instructions,
+                        0,
+                        32,
+                        None,
+                        (),
+                    )
+                    .await
+            });
+            paged.await.unwrap();
+            assert_eq!(transferred.load(Ordering::SeqCst), expected);
+            let client_home = base.join("client-home");
+            let before = cache_versions(&client_home);
+            assert_eq!(before.len(), 1);
+            let other = home.join("rustx/.agents/skills/other");
+            std::fs::create_dir_all(&other).unwrap();
+            std::fs::write(
+                other.join("SKILL.md"),
+                "---\nname: other\ndescription: New Skill\n---\nNew content\n",
+            )
+            .unwrap();
+            if change_selected {
+                replace_skill_marker(&package);
+            }
+            resume.send(()).unwrap();
+            let result = read.await.unwrap();
+            if change_selected {
+                assert!(matches!(result, Err(SettingsError::Invalid)), "{result:?}");
+            } else {
+                let page = result.unwrap();
+                assert_eq!(
+                    base64::engine::general_purpose::STANDARD
+                        .decode(page.data_base64)
+                        .unwrap(),
+                    &std::fs::read(package.join("SKILL.md")).unwrap()[..32]
+                );
+                assert_eq!(page.next_offset, Some(32));
+            }
+            assert_eq!(transferred.load(Ordering::SeqCst), expected);
+            assert_eq!(cache_versions(&client_home), before);
+            fixture.close().await;
+            let _ = client.kill().await;
+        }))
+        .await;
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn copied_user_skill_is_pinned_until_its_last_snapshot_reader_finishes() {
     use rustix::fs::{FlockOperation, flock};
