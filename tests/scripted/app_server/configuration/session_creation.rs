@@ -13,6 +13,9 @@ mod paired_release;
 #[cfg(target_os = "linux")]
 mod skill_review_regressions;
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod shared_skill_readonly;
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn cold_bound_load_rechecks_user_revision_at_retained_publication() {
     use crate::local_runtime::configuration::settings::SourceTarget;

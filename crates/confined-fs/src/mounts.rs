@@ -31,7 +31,52 @@ impl NestedMounts {
     }
 
     #[must_use]
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
+    #[allow(unsafe_code, reason = "bounded Darwin getfsstat kernel buffer")]
+    pub fn inspect(root: &Path) -> Option<Self> {
+        use nix::libc::{MNT_NOWAIT, c_int, getfsstat, statfs};
+        use std::ffi::OsString;
+        use std::os::unix::ffi::OsStringExt as _;
+
+        const MAX_MOUNTS: usize = 4096;
+        // SAFETY: a null, zero-length buffer is the documented count query.
+        let listed = unsafe { getfsstat(std::ptr::null_mut(), 0, MNT_NOWAIT) };
+        let slots = usize::try_from(listed).ok()?.checked_add(1)?;
+        if listed == 0 || slots > MAX_MOUNTS {
+            return None;
+        }
+        let mut records: Vec<statfs> = Vec::with_capacity(slots);
+        let bytes = c_int::try_from(slots * std::mem::size_of::<statfs>()).ok()?;
+        // SAFETY: the vector has space and alignment for the full byte count
+        // passed to getfsstat. Darwin writes at most that many records.
+        let read =
+            usize::try_from(unsafe { getfsstat(records.as_mut_ptr(), bytes, MNT_NOWAIT) }).ok()?;
+        // Treat a full buffer as an incomplete snapshot (the mount list grew).
+        if read == 0 || read >= slots {
+            return None;
+        }
+        // SAFETY: a successful getfsstat initialized exactly the returned records.
+        unsafe { records.set_len(read) };
+
+        let mut mounts = Vec::new();
+        for record in records {
+            let end = record.f_mntonname.iter().position(|byte| *byte == 0)?;
+            let path = PathBuf::from(OsString::from_vec(
+                record.f_mntonname[..end]
+                    .iter()
+                    .map(|byte| byte.to_ne_bytes()[0])
+                    .collect(),
+            ));
+            if !path.is_absolute() {
+                return None;
+            }
+            add_darwin_mount(&mut mounts, root, path);
+        }
+        Some(Self(mounts))
+    }
+
+    #[must_use]
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     pub fn inspect(_root: &Path) -> Option<Self> {
         None
     }
@@ -61,6 +106,24 @@ impl NestedMounts {
     }
 }
 
+#[cfg(any(target_os = "macos", test))]
+fn add_darwin_mount(mounts: &mut Vec<PathBuf>, root: &Path, mount: PathBuf) {
+    // The APFS Data volume and its firmlinked paths (including /Users) can
+    // spell the same mount through either side of the system volume group.
+    let data_volume = Path::new("/System/Volumes/Data");
+    let alias = if let Ok(relative) = mount.strip_prefix(data_volume) {
+        Path::new("/").join(relative)
+    } else {
+        data_volume.join(mount.strip_prefix("/").expect("absolute Darwin mount"))
+    };
+    if alias.starts_with(root) {
+        mounts.push(alias);
+    }
+    if mount.starts_with(root) {
+        mounts.push(mount);
+    }
+}
+
 #[cfg(target_os = "linux")]
 fn decode_mount_point(mut encoded: &[u8]) -> Option<PathBuf> {
     use std::ffi::OsString;
@@ -86,11 +149,12 @@ fn decode_mount_point(mut encoded: &[u8]) -> Option<PathBuf> {
     path.is_absolute().then_some(path)
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
+    #[cfg(target_os = "linux")]
     fn snapshot_distinguishes_nested_mounts_from_roots_and_siblings() {
         let table = b"11 10 0:1 / /skills rw - tmpfs shared rw\n\
             12 11 0:2 / /skills/guide rw - tmpfs guide rw\n\
@@ -102,5 +166,16 @@ mod tests {
         assert!(mounts.has_no_mount_below(Path::new("/skills/guides-other")));
         assert!(mounts.has_no_mount_below(Path::new("/skills/guides")));
         assert!(NestedMounts::parse(b"11 10 0:1 / /skills\\", Path::new("/skills")).is_none());
+    }
+
+    #[test]
+    fn darwin_mounts_check_both_spellings_of_the_data_volume() {
+        let logical = Path::new("/Users/test/skills");
+        let physical = Path::new("/System/Volumes/Data/Users/test/skills");
+        for (root, mount) in [(logical, physical), (physical, logical)] {
+            let mut mounts = Vec::new();
+            add_darwin_mount(&mut mounts, root, mount.join("guide/assets"));
+            assert!(!NestedMounts(mounts).has_no_mount_below(&root.join("guide")));
+        }
     }
 }
