@@ -5,7 +5,9 @@ use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use rustx_execution_protocol::skills::{CACHE_DIRECTORY, CACHE_LOCK, COLLECTION_PROOF_DIRECTORY};
+use rustx_execution_protocol::skills::{
+    CACHE_DIRECTORY, CACHE_LOCK, COLLECTION_PROOF_DIRECTORY, COLLECTION_PROOF_PUBLICATION,
+};
 
 struct ReadOnlyCollection {
     path: PathBuf,
@@ -114,6 +116,7 @@ async fn readonly_shared_user_package_binds_without_opening_cache() {
             assert_eq!(transferred.load(Ordering::SeqCst), 0);
             assert!(!collection.join(CACHE_DIRECTORY).exists());
             assert!(!collection.join(COLLECTION_PROOF_DIRECTORY).exists());
+            assert!(!collection.join(COLLECTION_PROOF_PUBLICATION).exists());
             if let Some(before) = lock_before {
                 let after = std::fs::metadata(&lock).unwrap();
                 assert_eq!(

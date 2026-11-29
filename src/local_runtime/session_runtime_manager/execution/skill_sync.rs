@@ -18,8 +18,8 @@ use rustx_confined_fs::{FileMetadata, NestedMounts, PackageDirectory};
 use rustx_execution_protocol::save::Sha256Hex;
 use rustx_execution_protocol::skills::{
     CACHE_DIRECTORY, CACHE_LOCK, COLLECTION_PROOF_DIRECTORY, COLLECTION_PROOF_MARKER,
-    COLLECTION_PROOF_MARKER_CONTENT, EntryIdentity, MAX_DIGEST_BYTES, MAX_PACKAGE_ENTRIES,
-    MAX_SKILL_BYTES, MAX_SYNC_BYTES, PackageIdentity, Probe, Reply, Request,
+    COLLECTION_PROOF_MARKER_CONTENT, COLLECTION_PROOF_PUBLICATION, EntryIdentity, MAX_DIGEST_BYTES,
+    MAX_PACKAGE_ENTRIES, MAX_SKILL_BYTES, MAX_SYNC_BYTES, PackageIdentity, Probe, Reply, Request,
     valid_identity_packages, valid_standalone_names,
 };
 use rustx_execution_protocol::{DecimalU64, MAX_RAW_CHUNK_BYTES};
@@ -295,7 +295,6 @@ fn directory_identity(directory: &PackageDirectory) -> io::Result<EntryIdentity>
 }
 
 const COLLECTION_PROOF_LOCK: &str = ".rustx-sync-proof-lock";
-const COLLECTION_PROOF_STAGE: &str = ".rustx-sync-proof-stage";
 const COLLECTION_PROOF_INTENT: &str = ".rustx-sync-proof-intent";
 
 fn private_proof_entry(metadata: &std::fs::Metadata) -> bool {
@@ -328,6 +327,52 @@ fn verify_collection_proof(directory: PackageDirectory) -> io::Result<Option<Pac
     Ok((content == COLLECTION_PROOF_MARKER_CONTENT).then_some(directory))
 }
 
+fn collection_proof_published(collection: &PackageDirectory) -> io::Result<bool> {
+    match rustix::fs::statat(
+        collection.descriptor(),
+        COLLECTION_PROOF_PUBLICATION,
+        AtFlags::SYMLINK_NOFOLLOW,
+    ) {
+        Ok(_) => Ok(true),
+        Err(rustix::io::Errno::NOENT) => Ok(false),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn open_published_collection_proof(
+    collection: &PackageDirectory,
+) -> io::Result<Option<PackageDirectory>> {
+    let path = Path::new(COLLECTION_PROOF_PUBLICATION);
+    let published = match collection.entry_metadata(path) {
+        Ok(metadata) if metadata.is_file => metadata,
+        Ok(_) => return Ok(None),
+        Err(error) if proof_unavailable(&error) => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let publication = match collection.file(path) {
+        Ok(file) => file,
+        Err(error) if proof_unavailable(&error) => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let metadata = publication.metadata()?;
+    if !private_proof_entry(&metadata)
+        || metadata.len() != 0
+        || FileMetadata::of(&publication)? != published
+    {
+        return Ok(None);
+    }
+    let directory = match collection.child(std::ffi::OsStr::new(COLLECTION_PROOF_DIRECTORY)) {
+        Ok(directory) => directory,
+        Err(error) if proof_unavailable(&error) => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let proof = verify_collection_proof(directory)?;
+    if collection.entry_metadata(path).ok() != Some(published) {
+        return Ok(None);
+    }
+    Ok(proof)
+}
+
 // An empty, exclusively created intent precedes staging. Recovery owns only
 // that reserved directory and its single private marker, even if the marker
 // write was interrupted. It does not accept unexpected contents or links.
@@ -337,7 +382,7 @@ fn recover_collection_proof_stage(collection: &PackageDirectory) -> io::Result<b
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             return match rustix::fs::statat(
                 collection.descriptor(),
-                COLLECTION_PROOF_STAGE,
+                COLLECTION_PROOF_DIRECTORY,
                 AtFlags::SYMLINK_NOFOLLOW,
             ) {
                 Ok(_) => Ok(false),
@@ -352,7 +397,7 @@ fn recover_collection_proof_stage(collection: &PackageDirectory) -> io::Result<b
     if !private_proof_entry(&metadata) || metadata.len() != 0 {
         return Ok(false);
     }
-    match collection.child(std::ffi::OsStr::new(COLLECTION_PROOF_STAGE)) {
+    match collection.child(std::ffi::OsStr::new(COLLECTION_PROOF_DIRECTORY)) {
         Ok(stage) => {
             if !private_proof_entry(&File::from(stage.descriptor().try_clone()?).metadata()?) {
                 return Ok(false);
@@ -380,7 +425,7 @@ fn recover_collection_proof_stage(collection: &PackageDirectory) -> io::Result<b
             stage.verify()?;
             rustix::fs::unlinkat(
                 collection.descriptor(),
-                COLLECTION_PROOF_STAGE,
+                COLLECTION_PROOF_DIRECTORY,
                 AtFlags::REMOVEDIR,
             )?;
         }
@@ -439,28 +484,22 @@ fn lock_collection_proof(
     Ok(Some(lock))
 }
 
-/// An ownership-marked child keeps probes out of the collection's source
-/// watches. The final name is only ever published with its complete marker.
+/// Stage the marked probe directory out of sight of the Client. An exclusive
+/// create of the empty publication file makes it usable without rename flags.
 fn collection_proof_directory(
     collection: &PackageDirectory,
     signal: &crate::runtime::CancellationSignal,
     deadline: Instant,
 ) -> io::Result<Option<PackageDirectory>> {
-    let final_name = std::ffi::OsStr::new(COLLECTION_PROOF_DIRECTORY);
-    match collection.child(final_name) {
-        Ok(directory) => return verify_collection_proof(directory),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) if proof_unavailable(&error) => return Ok(None),
-        Err(error) => return Err(error),
+    collection.verify()?;
+    if collection_proof_published(collection)? {
+        return open_published_collection_proof(collection);
     }
     let Some(_lock) = lock_collection_proof(collection, signal, deadline)? else {
         return Ok(None);
     };
-    match collection.child(final_name) {
-        Ok(directory) => return verify_collection_proof(directory),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) if proof_unavailable(&error) => return Ok(None),
-        Err(error) => return Err(error),
+    if collection_proof_published(collection)? {
+        return open_published_collection_proof(collection);
     }
     collection.verify()?;
     if !recover_collection_proof_stage(collection)? {
@@ -482,7 +521,7 @@ fn collection_proof_directory(
     }
     if let Err(error) = rustix::fs::mkdirat(
         collection.descriptor(),
-        COLLECTION_PROOF_STAGE,
+        COLLECTION_PROOF_DIRECTORY,
         Mode::from_raw_mode(0o700),
     ) {
         rustix::fs::unlinkat(
@@ -498,7 +537,7 @@ fn collection_proof_directory(
         }
         return Err(error.into());
     }
-    let stage = collection.child(std::ffi::OsStr::new(COLLECTION_PROOF_STAGE))?;
+    let stage = collection.child(std::ffi::OsStr::new(COLLECTION_PROOF_DIRECTORY))?;
     File::from(rustix::fs::openat(
         stage.descriptor(),
         COLLECTION_PROOF_MARKER,
@@ -508,18 +547,13 @@ fn collection_proof_directory(
     .write_all(COLLECTION_PROOF_MARKER_CONTENT)?;
     stage.verify()?;
     collection.verify()?;
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    let renamed = rustix::fs::renameat_with(
+    match rustix::fs::openat(
         collection.descriptor(),
-        COLLECTION_PROOF_STAGE,
-        collection.descriptor(),
-        final_name,
-        rustix::fs::RenameFlags::NOREPLACE,
-    );
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    let renamed: Result<(), rustix::io::Errno> = Err(rustix::io::Errno::NOTSUP);
-    match renamed {
-        Ok(()) => {
+        COLLECTION_PROOF_PUBLICATION,
+        exclusive,
+        Mode::from_raw_mode(0o600),
+    ) {
+        Ok(_) => {
             // The complete proof is already visible. An interrupted intent
             // cleanup cannot invalidate it.
             let _ = rustix::fs::unlinkat(
@@ -529,11 +563,12 @@ fn collection_proof_directory(
             );
         }
         Err(rustix::io::Errno::EXIST) => {
-            recover_collection_proof_stage(collection)?;
+            return open_published_collection_proof(collection);
         }
+        Err(rustix::io::Errno::ACCESS | rustix::io::Errno::ROFS) => return Ok(None),
         Err(error) => return Err(error.into()),
     }
-    verify_collection_proof(collection.child(final_name)?)
+    open_published_collection_proof(collection)
 }
 
 fn regular_file_identity(
@@ -615,6 +650,14 @@ fn host_candidate_identities(
 }
 
 impl LocalExecutionEndpoint {
+    #[cfg(all(test, target_os = "linux"))]
+    pub(crate) fn verify_remote_skill_collection(&self) {
+        self.test_hooks
+            .lock()
+            .unwrap()
+            .verify_remote_skill_collection = true;
+    }
+
     #[cfg(test)]
     pub(crate) fn on_user_skill_chunk(&self, hook: impl FnMut(u64) + Send + 'static) {
         let was_empty = self
@@ -865,6 +908,13 @@ impl LocalExecutionEndpoint {
             super::EndpointAuthority::Reserved(reserved)
                 if matches!(&reserved.listener, super::ExecutionListener::Unix(_))
         );
+        #[cfg(all(test, target_os = "linux"))]
+        let local_kernel = local_kernel
+            && !self
+                .test_hooks
+                .lock()
+                .unwrap()
+                .verify_remote_skill_collection;
         if local_kernel {
             let expected = directory_identity(&root)?;
             let Reply::RootIdentity { path, identity } =
@@ -1636,7 +1686,7 @@ fn copy_directory(
         CACHE_LOCK,
         COLLECTION_PROOF_DIRECTORY,
         COLLECTION_PROOF_LOCK,
-        COLLECTION_PROOF_STAGE,
+        COLLECTION_PROOF_PUBLICATION,
         COLLECTION_PROOF_INTENT,
     ];
     if relative.components().count() > rustx_execution_protocol::skills::MAX_PACKAGE_DEPTH {
@@ -1803,12 +1853,12 @@ mod tests {
         use std::os::unix::fs::DirBuilderExt as _;
 
         let signal = crate::runtime::CancellationSignal::new();
-        for cut in 0..=3 {
+        for cut in 0..=4 {
             let temp = tempfile::tempdir().unwrap();
             let collection = PackageDirectory::open(temp.path()).unwrap();
             let intent = temp.path().join(COLLECTION_PROOF_INTENT);
-            let stage = temp.path().join(COLLECTION_PROOF_STAGE);
-            let final_path = temp.path().join(COLLECTION_PROOF_DIRECTORY);
+            let stage = temp.path().join(COLLECTION_PROOF_DIRECTORY);
+            let publication = temp.path().join(COLLECTION_PROOF_PUBLICATION);
             std::fs::OpenOptions::new()
                 .write(true)
                 .create_new(true)
@@ -1832,21 +1882,28 @@ mod tests {
                     marker.write_all(b"partial").unwrap();
                 } else {
                     marker.write_all(COLLECTION_PROOF_MARKER_CONTENT).unwrap();
-                    std::fs::rename(&stage, &final_path).unwrap();
                 }
+            }
+            if cut == 4 {
+                std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .mode(0o600)
+                    .open(&publication)
+                    .unwrap();
             }
             let directory = collection_proof_directory(&collection, &signal, wire_deadline())
                 .unwrap()
                 .unwrap();
             assert_eq!(
-                std::fs::read(final_path.join(COLLECTION_PROOF_MARKER)).unwrap(),
+                std::fs::read(stage.join(COLLECTION_PROOF_MARKER)).unwrap(),
                 COLLECTION_PROOF_MARKER_CONTENT
             );
-            assert!(!stage.exists());
+            assert_eq!(std::fs::metadata(&publication).unwrap().len(), 0);
             // A reopened shared collection can issue the fresh probe used
             // when its device differs from the already-proved User root.
             let (probe, expected) = new_probe(&directory).unwrap().unwrap();
-            let bytes = std::fs::read(final_path.join(&probe.name)).unwrap();
+            let bytes = std::fs::read(stage.join(&probe.name)).unwrap();
             assert_eq!(
                 expected.digest,
                 Sha256Hex::from_digest(Sha256::digest(bytes).into())
@@ -1857,7 +1914,7 @@ mod tests {
     #[test]
     fn collection_proof_does_not_adopt_unknown_final_or_stage_directories() {
         let signal = crate::runtime::CancellationSignal::new();
-        for reserved_name in [COLLECTION_PROOF_DIRECTORY, COLLECTION_PROOF_STAGE] {
+        for reserved_name in [COLLECTION_PROOF_PUBLICATION, COLLECTION_PROOF_DIRECTORY] {
             let temp = tempfile::tempdir().unwrap();
             let collection = PackageDirectory::open(temp.path()).unwrap();
             let reserved = temp.path().join(reserved_name);

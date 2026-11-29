@@ -6,7 +6,9 @@ use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use rustx_execution_protocol::skills::{Reply, Request};
+use rustx_execution_protocol::skills::{
+    COLLECTION_PROOF_DIRECTORY, COLLECTION_PROOF_PUBLICATION, Reply, Request,
+};
 use sha2::{Digest as _, Sha256};
 
 const GUIDE: &str = "---\nname: guide\ndescription: Shared guide\n---\nShared instructions.\n";
@@ -147,7 +149,8 @@ async fn assert_readonly_shared_root(product_readonly: bool) {
     assert_eq!(paths.get("guide"), Some(&package.join("SKILL.md")));
     assert!(!collection.join(".rustx-sync").exists());
     assert!(!collection.join(".rustx-sync-lock").exists());
-    assert!(!collection.join(".rustx-sync-proof").exists());
+    assert!(!collection.join(COLLECTION_PROOF_PUBLICATION).exists());
+    assert!(!collection.join(COLLECTION_PROOF_DIRECTORY).exists());
     let expected = rustx_execution_protocol::save::Sha256Hex::from_digest(
         Sha256::digest(GUIDE.as_bytes()).into(),
     );
@@ -186,6 +189,53 @@ async fn readonly_shared_collection_and_product_root_are_admitted() {
         assert_readonly_shared_root(true).await;
     }))
     .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "real Client mount proof; run test-support/prove_execution_mount_view.sh"]
+async fn extra_collection_proof_binds_read_only_client_without_flagged_rename() {
+    assert!(std::env::var_os("RUSTX_MOUNT_VIEW_PROOF").is_some());
+    Box::pin(bounded(async {
+        let fixture = Fixture::with_session_count(None, 1).await;
+        let home = home(&fixture);
+        let collection = home.join("rustx/.agents/skills");
+        let physical = tempfile::tempdir_in("/dev/shm").unwrap();
+        std::fs::create_dir_all(collection.parent().unwrap()).unwrap();
+        if collection.is_dir() {
+            std::fs::remove_dir(&collection).unwrap();
+        }
+        std::os::unix::fs::symlink(physical.path(), &collection).unwrap();
+        assert_ne!(
+            std::fs::metadata(home.join("rustx")).unwrap().dev(),
+            std::fs::metadata(&collection).unwrap().dev()
+        );
+        let package = write_guide(&home);
+        std::fs::write(package.join("reference.md"), "Shared attachment\n").unwrap();
+        let mount = tempfile::tempdir().unwrap();
+        let binary = std::env::current_exe().unwrap().with_file_name("rustx-execution-client");
+        std::os::unix::fs::symlink(binary, mount.path().join("client-real")).unwrap();
+        std::os::unix::fs::symlink(physical.path(), mount.path().join("physical")).unwrap();
+        let launch = mount.path().join("client");
+        let script = format!(r#"#!/bin/sh
+set -eu
+bin=${{0%/*}}
+unset RUSTX_CLIENT_DOMAIN_STAGING
+exec /usr/bin/bwrap --die-with-parent --ro-bind / / --dev /dev --ro-bind "$bin/physical" '{}' -- /bin/sh -c 'test ! -w "$HOME/rustx/.agents/skills"; exec "$@"' skill-proof "$bin/client-real" "$@"
+"#, physical.path().display());
+        std::fs::write(&launch, script).unwrap();
+        std::fs::set_permissions(&launch, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let mut client = fixture.start_execution_via(0, Some(&launch)).await;
+        fixture.manager.execution_endpoint(&fixture.sessions[0].id).unwrap().verify_remote_skill_collection();
+        fixture.load(0).await.unwrap().unwrap();
+        let paths = catalog_paths(&fixture);
+        assert_eq!(paths.get("guide"), Some(&physical.path().join("guide/SKILL.md")));
+        assert!(physical.path().join(COLLECTION_PROOF_PUBLICATION).is_file());
+        assert!(!physical.path().join(".rustx-sync").exists());
+        assert!(!physical.path().join(".rustx-sync-lock").exists());
+        fixture.close().await;
+        let _ = client.kill().await;
+        let _ = client.wait().await;
+    })).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

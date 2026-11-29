@@ -11,8 +11,8 @@ use rustx_execution_protocol::is_normalized_absolute_path;
 use rustx_execution_protocol::save::Sha256Hex;
 use rustx_execution_protocol::skills::{
     COLLECTION_PROOF_DIRECTORY, COLLECTION_PROOF_MARKER, COLLECTION_PROOF_MARKER_CONTENT,
-    EntryIdentity, MAX_DIGEST_BYTES, PackageIdentity, Probe, Reply, Request,
-    valid_identity_packages, valid_package_path, valid_probe_name, valid_standalone_names,
+    COLLECTION_PROOF_PUBLICATION, EntryIdentity, MAX_DIGEST_BYTES, PackageIdentity, Probe, Reply,
+    Request, valid_identity_packages, valid_package_path, valid_probe_name, valid_standalone_names,
 };
 use sha2::{Digest, Sha256};
 
@@ -579,6 +579,18 @@ impl UserSkills {
         name: &str,
         arbitration: Option<&super::mutation::Arbitration>,
     ) -> io::Result<Option<Probe>> {
+        let publication_path = Path::new(COLLECTION_PROOF_PUBLICATION);
+        let named = match collection.entry_metadata(publication_path) {
+            Ok(metadata) if metadata.is_file && metadata.size == 0 => metadata,
+            _ => return Ok(None),
+        };
+        let Ok(publication) = collection.file(publication_path) else {
+            return Ok(None);
+        };
+        let opened = rustx_confined_fs::FileMetadata::of(&publication)?;
+        if opened != named || publication.metadata()?.mode() & 0o077 != 0 {
+            return Ok(None);
+        }
         let directory = match collection.child(std::ffi::OsStr::new(COLLECTION_PROOF_DIRECTORY)) {
             Ok(directory) => directory,
             Err(error)
@@ -607,18 +619,24 @@ impl UserSkills {
             }
             Err(error) => return Err(error),
         };
-        let opened = rustx_confined_fs::FileMetadata::of(&marker)?;
+        let marker_opened = rustx_confined_fs::FileMetadata::of(&marker)?;
         let mut content = Vec::new();
         Read::by_ref(&mut marker)
             .take(128)
             .read_to_end(&mut content)?;
         if content != COLLECTION_PROOF_MARKER_CONTENT
-            || rustx_confined_fs::FileMetadata::of(&marker)? != opened
-            || directory.entry_metadata(Path::new(COLLECTION_PROOF_MARKER))? != opened
+            || rustx_confined_fs::FileMetadata::of(&marker)? != marker_opened
+            || directory.entry_metadata(Path::new(COLLECTION_PROOF_MARKER))? != marker_opened
         {
             return Ok(None);
         }
-        Self::probe_opened(&directory, name, arbitration)
+        let probe = Self::probe_opened(&directory, name, arbitration)?;
+        if rustx_confined_fs::FileMetadata::of(&publication)? != opened
+            || collection.entry_metadata(publication_path).ok().as_ref() != Some(&opened)
+        {
+            return Ok(None);
+        }
+        Ok(probe)
     }
 
     fn probe_opened(
@@ -736,6 +754,43 @@ mod tests {
                 })
                 .is_err()
         );
+    }
+
+    #[test]
+    fn collection_proof_requires_a_private_published_file() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let home = tempfile::tempdir().unwrap();
+        let collection = home.path().join("rustx/.agents/skills");
+        let proof = collection.join(COLLECTION_PROOF_DIRECTORY);
+        fs::create_dir_all(&proof).unwrap();
+        fs::write(
+            proof.join(COLLECTION_PROOF_MARKER),
+            COLLECTION_PROOF_MARKER_CONTENT,
+        )
+        .unwrap();
+        let name = ".rustx-skill-probe-0123456789abcdef0123456789abcdef";
+        fs::write(proof.join(name), b"fresh challenge").unwrap();
+        let skills = UserSkills::from_home(Some(home.path().to_path_buf()));
+        let read = || {
+            skills
+                .inquire(&Request::Collection {
+                    probe: Some(name.into()),
+                })
+                .unwrap()
+        };
+        assert!(matches!(read(), Reply::Collection { probe: None, .. }));
+        let publication = collection.join(COLLECTION_PROOF_PUBLICATION);
+        fs::write(&publication, b"").unwrap();
+        fs::set_permissions(&publication, fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(matches!(read(), Reply::Collection { probe: None, .. }));
+        fs::set_permissions(&publication, fs::Permissions::from_mode(0o600)).unwrap();
+        fs::write(&publication, b"partial").unwrap();
+        assert!(matches!(read(), Reply::Collection { probe: None, .. }));
+        fs::write(&publication, b"").unwrap();
+        assert!(matches!(read(), Reply::Collection { probe: Some(_), .. }));
+        fs::remove_file(&publication).unwrap();
+        std::os::unix::fs::symlink(proof.join(COLLECTION_PROOF_MARKER), &publication).unwrap();
+        assert!(matches!(read(), Reply::Collection { probe: None, .. }));
     }
 
     #[test]

@@ -34,7 +34,9 @@ pub const CACHE_DIRECTORY: &str = ".rustx-sync";
 /// Reserved lock for initializing the cache and its authority directories.
 pub const CACHE_LOCK: &str = ".rustx-sync-lock";
 /// Reserved hidden directory used only for fresh collection identity probes.
-pub const COLLECTION_PROOF_DIRECTORY: &str = ".rustx-sync-proof";
+pub const COLLECTION_PROOF_DIRECTORY: &str = ".rustx-sync-proof-data";
+/// Empty file created atomically after the proof directory is fully marked.
+pub const COLLECTION_PROOF_PUBLICATION: &str = ".rustx-sync-proof";
 /// Ownership marker within the reserved proof directory.
 pub const COLLECTION_PROOF_MARKER: &str = ".rustx-owned";
 /// Exact marker contents, written only when the proof directory is created.

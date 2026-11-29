@@ -704,6 +704,7 @@ async fn collection_root_package_copies_attachments_without_sync_state() {
             .join("rustx/.agents/skills");
         std::fs::create_dir_all(collection.join(".rustx-sync")).unwrap();
         std::fs::create_dir(collection.join(".rustx-sync-proof")).unwrap();
+        std::fs::create_dir(collection.join(".rustx-sync-proof-data")).unwrap();
         std::fs::write(collection.join(".rustx-sync-lock"), []).unwrap();
         std::fs::write(
             collection.join(".rustx-sync/other-version"),
@@ -731,7 +732,12 @@ async fn collection_root_package_copies_attachments_without_sync_state() {
             std::fs::read_to_string(package.join("attachment")).unwrap(),
             "Host attachment"
         );
-        for name in [".rustx-sync", ".rustx-sync-lock", ".rustx-sync-proof"] {
+        for name in [
+            ".rustx-sync",
+            ".rustx-sync-lock",
+            ".rustx-sync-proof",
+            ".rustx-sync-proof-data",
+        ] {
             assert!(!package.join(name).exists());
         }
         fixture.close().await;

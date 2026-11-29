@@ -228,6 +228,8 @@ struct ExecutionTestHooks {
     after_user_skill_capture: Option<Box<dyn FnOnce() + Send>>,
     after_user_skill_transfer: Option<(u64, Box<dyn FnOnce() + Send>)>,
     on_user_skill_chunk: Option<SkillChunkHook>,
+    #[cfg(target_os = "linux")]
+    verify_remote_skill_collection: bool,
     local_startup: Option<super::super::configuration::ConfigurationHooks>,
     before_settlement_cleanup: Option<(
         tokio::sync::oneshot::Sender<()>,
