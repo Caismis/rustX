@@ -1707,6 +1707,8 @@ pub enum ReadError {
     DirectoryEntryLimit,
     /// The read could not be completed for another reason.
     Unavailable,
+    /// The official User Skill collection could not be safely identified.
+    SkillCollectionUnavailable,
     /// Bounded preparation or cleanup remains occupied. The operation
     /// defines whether and how the caller can retry.
     Busy,
@@ -1794,6 +1796,22 @@ pub fn is_normalized_absolute_path(path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn skill_collection_unavailable_reply_round_trips_with_a_distinct_wire_code() {
+        let reply = ClientReply::Error {
+            kind: ReadError::SkillCollectionUnavailable,
+        };
+        let encoded = serde_json::to_value(&reply).unwrap();
+        assert_eq!(
+            encoded,
+            serde_json::json!({"error": {"kind": "skill-collection-unavailable"}})
+        );
+        assert_eq!(
+            serde_json::from_value::<ClientReply>(encoded).unwrap(),
+            reply
+        );
+    }
 
     fn credential() -> BindingCredential {
         BindingCredential::from_bytes([0x5a; BindingCredential::LENGTH])
