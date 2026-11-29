@@ -394,10 +394,9 @@ jobs:
 
     env:
       VERIFICATION_PROFILE: full
-      # Phase-2 experiment: the hosted runner has 4 vCPU; compile-phase
-      # parallelism previously serialized at 1. libtest concurrency,
-      # targets, assertions, and the 90-minute ceiling stay unchanged.
-      CARGO_BUILD_JOBS: "4"
+      # Match the Linux boundary lane's compile budget to limit simultaneous
+      # rustc peaks while preparing the contracts harnesses.
+      CARGO_BUILD_JOBS: "2"
     steps:
       - name: Checkout
         uses: actions/checkout@v7
