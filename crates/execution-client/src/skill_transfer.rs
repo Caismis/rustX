@@ -224,6 +224,7 @@ impl Transfer {
         let setup = (|| {
             let stage = sync.owner.child(OsStr::new(&name))?;
             write_new(&stage, VERSION_MARKER, MARKER_CONTENT)?;
+            open_new(&stage, &publication_name(&name)?)?;
             let lease = open_new(&stage, LEASE)?;
             rustix::fs::flock(&lease, FlockOperation::NonBlockingLockShared)?;
             rustix::fs::mkdirat(stage.descriptor(), "data", Mode::from_raw_mode(0o700))?;
@@ -891,6 +892,7 @@ fn plan_prune(
     // Reserve every cleanup intent before retiring any version.
     let mut reservations = Vec::new();
     let (_, stage_inode) = directory_identity(stage)?;
+    verify_intent(stage, &publication_name(stage_name)?)?;
     for original in &selected {
         let token = stage_name
             .strip_prefix(".stage-")
@@ -944,6 +946,7 @@ fn prune(owner: &PackageDirectory, incoming: u64, byte_limit: u64) -> io::Result
     )?;
     let stage = owner.child(OsStr::new(&name))?;
     write_new(&stage, VERSION_MARKER, MARKER_CONTENT)?;
+    open_new(&stage, &publication_name(&name)?)?;
     let result = (|| {
         let reservations = plan_prune(owner, &stage, &name, &"f".repeat(64), incoming, byte_limit)?;
         retire_versions(owner, &reservations, &mut 0)?;
@@ -956,8 +959,8 @@ fn prune(owner: &PackageDirectory, incoming: u64, byte_limit: u64) -> io::Result
     result
 }
 
-// An atomic hard link is both the ownership intent and a durable proof of
-// the exact staged marker inode. It is installed before any live rename.
+// The reserved name and zero-length regular file form an atomic journal
+// intent; stage publication is proved separately by its publication ID.
 fn reserve_prune(
     owner: &PackageDirectory,
     stage: &PackageDirectory,
@@ -970,13 +973,7 @@ fn reserve_prune(
         Err(rustix::io::Errno::NOENT) => {}
         Err(error) => return Err(error.into()),
     }
-    rustix::fs::linkat(
-        stage.descriptor(),
-        VERSION_MARKER,
-        owner.descriptor(),
-        format!("{name}{INTENT_SUFFIX}").as_str(),
-        AtFlags::empty(),
-    )?;
+    open_new(owner, &format!("{name}{INTENT_SUFFIX}"))?;
     Ok(name.to_owned())
 }
 
@@ -1052,6 +1049,13 @@ fn stage_name(name: &str) -> bool {
     work_name(name, ".stage-")
 }
 
+fn publication_name(stage: &str) -> io::Result<String> {
+    if !stage_name(stage) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    Ok(format!(".publication-{}", &stage[".stage-".len()..]))
+}
+
 fn directory_identity(directory: &PackageDirectory) -> io::Result<(u64, u64)> {
     let metadata = File::from(directory.descriptor().try_clone()?).metadata()?;
     Ok((metadata.dev(), metadata.ino()))
@@ -1081,7 +1085,7 @@ fn prune_parts(name: &str) -> Option<(&str, &str, &str, u64)> {
 }
 
 fn cleanup_prune_item(owner: &PackageDirectory, name: &str) -> io::Result<()> {
-    verify_marker(owner, &format!("{name}{INTENT_SUFFIX}"))?;
+    verify_intent(owner, &format!("{name}{INTENT_SUFFIX}"))?;
     let directory = match owner.child(OsStr::new(name)) {
         Ok(directory) => directory,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return remove_intent(owner, name),
@@ -1130,7 +1134,7 @@ fn cleanup_prune_item(owner: &PackageDirectory, name: &str) -> io::Result<()> {
 }
 
 // Resolve every retirement before deleting any unfinished stage or considering
-// authority retirement. The intent hard link survives loss of the stage name.
+// authority retirement. Publication evidence moves with the staged directory.
 fn recover_pruning(owner: &PackageDirectory) -> io::Result<()> {
     for entry in owner.names(MAX_CACHE_VERSIONS * 2 + 4)? {
         let Some(intent) = entry.to_str() else {
@@ -1142,8 +1146,8 @@ fn recover_pruning(owner: &PackageDirectory) -> io::Result<()> {
         let Some((token, replacement, original, inode)) = prune_parts(name) else {
             continue;
         };
-        verify_marker(owner, intent)?;
-        let proof = owner.file(Path::new(intent))?.metadata()?;
+        verify_intent(owner, intent)?;
+        let journal = owner.file(Path::new(intent))?.metadata()?;
         // A destination may collide while the staged inode still exists.
         // Only the stage-to-final rename removes the authorized stage name.
         let stage_absent = match rustix::fs::statat(
@@ -1165,12 +1169,9 @@ fn recover_pruning(owner: &PackageDirectory) -> io::Result<()> {
                 }
                 Ok(_) => {
                     let directory = owner.child(OsStr::new(replacement))?;
-                    if same_stage_directory(inode, directory_identity(&directory)?, proof.dev()) {
-                        match directory.file(Path::new(VERSION_MARKER)) {
-                            Ok(marker) => {
-                                let published = marker.metadata()?;
-                                (proof.dev(), proof.ino()) == (published.dev(), published.ino())
-                            }
+                    if same_stage_directory(inode, directory_identity(&directory)?, journal.dev()) {
+                        match verify_intent(&directory, &format!(".publication-{token}")) {
+                            Ok(()) => true,
                             Err(error) if error.kind() == io::ErrorKind::NotFound => false,
                             Err(error) => return Err(error),
                         }
@@ -2052,23 +2053,33 @@ mod tests {
             let directory = sync.owner.child(OsStr::new(&stage.name)).unwrap();
             let reservations =
                 plan_prune(&sync.owner, &directory, &stage.name, &replacement, 1, 1).unwrap();
+            // A regular intent and publication ID have independent inodes;
+            // no hard link is needed to persist the pre-publication cut.
+            let journal = sync
+                .owner
+                .file(Path::new(&format!("{}{INTENT_SUFFIX}", reservations[0].1)))
+                .unwrap()
+                .metadata()
+                .unwrap();
+            let proof = directory
+                .file(Path::new(&publication_name(&stage.name).unwrap()))
+                .unwrap()
+                .metadata()
+                .unwrap();
+            assert_eq!((journal.len(), journal.nlink()), (0, 1));
+            assert_eq!((proof.len(), proof.nlink()), (0, 1));
+            assert_ne!((journal.dev(), journal.ino()), (proof.dev(), proof.ino()));
             retire_versions(&sync.owner, &reservations, &mut 0).unwrap();
             let owner_path = collection.join(CACHE).join(&authority);
             assert!(!owner_path.join(&original).exists());
             if cut == 1 {
-                // A hard-linked marker in a different directory is not a
+                // A copied publication ID in another directory is not a
                 // commit, even if the stage name is subsequently removed.
                 let collision = ensure_directory(&sync.owner, OsStr::new(&replacement))
                     .unwrap()
                     .0;
-                rustix::fs::linkat(
-                    directory.descriptor(),
-                    VERSION_MARKER,
-                    collision.descriptor(),
-                    VERSION_MARKER,
-                    AtFlags::empty(),
-                )
-                .unwrap();
+                write_new(&collision, VERSION_MARKER, MARKER_CONTENT).unwrap();
+                open_new(&collision, &publication_name(&stage.name).unwrap()).unwrap();
                 // Even after the stage is removed, the collided directory's
                 // inode differs from the staged directory.
                 remove_tree(
