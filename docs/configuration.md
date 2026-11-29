@@ -721,7 +721,7 @@ environment references and never splice across resource shadowing:
   Spell scripts and other path arguments with an absolute or dot-relative path
   (for example, `./server.py`) so the Host resolves them and the Client
   validates them. Generic option values such as `--config=production` stay
-  unchanged; use `--config=./settings.toml` to declare an input file. Supported
+  unchanged; use `--config=./server-options.toml` to declare an input file. Supported
   launcher options, such as `env --chdir` and Bash `--rcfile`, also accept bare
   paths. URLs remain unchanged.
 - HTTP MCP supports `sensitive_headers` (and `$VAR` references in Workspace

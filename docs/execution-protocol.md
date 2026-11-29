@@ -1177,7 +1177,7 @@ Interpreter scripts must be explicitly path-qualified, and their files must
 exist. Unqualified operands in known script positions are rejected before
 launch; bare operands following an unknown option remain opaque. Generic option
 values such as `--config=production` remain literal. Use an explicit spelling
-such as `--config=./settings.toml` to declare an input file that must exist.
+such as `--config=./server-options.toml` to declare an input file that must exist.
 Supported launcher contracts such as `env --chdir` and Bash `--rcfile` also
 accept bare paths. Other bare arguments, Node loader specifiers, URLs, literal
 option values and inline interpreter programs are passed unchanged.
