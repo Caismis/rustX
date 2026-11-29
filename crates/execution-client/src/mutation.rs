@@ -471,6 +471,26 @@ fn separated_from_unreadable_collection(
     protected: &Path,
     target: &PackageDirectory,
 ) -> Result<bool, ReadError> {
+    separated_from_unreadable_collection_with_mounts(
+        workspace,
+        absolute,
+        protected,
+        target,
+        |path| {
+            rustx_confined_fs::NestedMounts::inspect(path)
+                .map(|mounts| mounts.has_no_mount_below(path))
+        },
+    )
+}
+
+#[cfg(target_os = "linux")]
+fn separated_from_unreadable_collection_with_mounts(
+    workspace: &Path,
+    absolute: &Path,
+    protected: &Path,
+    target: &PackageDirectory,
+    inspect_mounts: impl FnOnce(&Path) -> Option<bool>,
+) -> Result<bool, ReadError> {
     use rustix::fs::{AtFlags, Mode, OFlags, StatxFlags, fstat, openat, statx};
 
     if !absolute.starts_with(workspace) {
@@ -542,6 +562,9 @@ fn separated_from_unreadable_collection(
         Ok(stamp.stx_mnt_id)
     };
     if mount(target)? != mount(&root)? {
+        return Err(ReadError::SkillCollectionUnavailable);
+    }
+    if inspect_mounts(protected) != Some(true) {
         return Err(ReadError::SkillCollectionUnavailable);
     }
     let after = rustix::fs::statat(
@@ -1373,6 +1396,38 @@ mod tests {
             ),
             Err(ReadError::SkillCollectionUnavailable)
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn unreadable_collection_requires_complete_mount_inventory_without_nested_mounts() {
+        let (dir, _) = fixture();
+        let base = dir.path().canonicalize().unwrap();
+        let workspace = base.join("workspace");
+        let protected = base.join("user/rustx/.agents/skills");
+        fs::create_dir_all(&workspace).unwrap();
+        fs::create_dir_all(&protected).unwrap();
+        let file = workspace.join("ordinary.txt");
+        fs::write(&file, b"unchanged").unwrap();
+        let target = PackageDirectory::open(&workspace).unwrap();
+        let _guard = RestorePermissions::deny(&protected);
+        let prove = |evidence| {
+            separated_from_unreadable_collection_with_mounts(
+                &workspace,
+                &file,
+                &protected,
+                &target,
+                |root| {
+                    assert_eq!(root, protected);
+                    evidence
+                },
+            )
+        };
+        assert_eq!(prove(Some(true)), Ok(true));
+        for evidence in [Some(false), None] {
+            assert_eq!(prove(evidence), Err(ReadError::SkillCollectionUnavailable));
+            assert_eq!(fs::read(&file).unwrap(), b"unchanged");
+        }
     }
 
     #[test]

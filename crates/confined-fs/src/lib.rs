@@ -27,10 +27,12 @@
 //! files and directories.
 
 mod links;
+mod mounts;
 mod mutation;
 mod text;
 
 pub use links::{ResolvedEntry, ResourceResolution};
+pub use mounts::NestedMounts;
 pub use mutation::{CommitUnknown, Expectation, PublishedWrite, StagedWrite, WriteTarget};
 pub use text::{PageEnd, PageLimits, TextPage, validate_utf8};
 
