@@ -1175,9 +1175,12 @@ Use an absolute path or a relative path starting with `./` or `../` for
 generic file arguments, including values written as `--option=PATH`.
 Interpreter scripts must be explicitly path-qualified, and their files must
 exist. Unqualified operands in known script positions are rejected before
-launch; bare operands following an unknown option remain opaque. Options that identify input files also accept bare relative paths and
-require them to exist. Other bare arguments, Node loader specifiers, URLs,
-literal option values and inline interpreter programs are passed unchanged.
+launch; bare operands following an unknown option remain opaque. Generic option
+values such as `--config=production` remain literal. Use an explicit spelling
+such as `--config=./settings.toml` to declare an input file that must exist.
+Supported launcher contracts such as `env --chdir` and Bash `--rcfile` also
+accept bare paths. Other bare arguments, Node loader specifiers, URLs, literal
+option values and inline interpreter programs are passed unchanged.
 Path-qualified Node preloads also allow CommonJS file extension lookup. The
 Client checks the directory passed to `env --chdir` before launch.
 A generic output operand may name a new leaf under an existing writable

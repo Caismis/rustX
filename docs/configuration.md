@@ -720,8 +720,10 @@ environment references and never splice across resource shadowing:
   Client `--mcp-env` grants.
   Spell scripts and other path arguments with an absolute or dot-relative path
   (for example, `./server.py`) so the Host resolves them and the Client
-  validates them. Known file-valued options also declare their values as paths;
-  other bare values and URLs remain unchanged.
+  validates them. Generic option values such as `--config=production` stay
+  unchanged; use `--config=./settings.toml` to declare an input file. Supported
+  launcher options, such as `env --chdir` and Bash `--rcfile`, also accept bare
+  paths. URLs remain unchanged.
 - HTTP MCP supports `sensitive_headers` (and `$VAR` references in Workspace
   definitions). User-scoped HTTP services under `~/rustx/` resolve
   `sensitive_headers` from the Host credential snapshot. Workspace-scoped HTTP

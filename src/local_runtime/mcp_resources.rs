@@ -323,7 +323,7 @@ command = "python3"
 args = ["--check-hash-based-pycs", "always", "./server.py"]
 [mcp_servers.feed]
 command = "feed"
-args = ["--input", "https://example.test/feed", "--input=https://example.test/two"]
+args = ["--config=production", "--input", "production", "--input", "./data.json", "--input=https://example.test/two"]
 "#
                 .to_vec(),
             ))
@@ -349,8 +349,11 @@ args = ["--input", "https://example.test/feed", "--input=https://example.test/tw
         assert_eq!(
             args("feed"),
             &[
+                "--config=production",
                 "--input",
-                "https://example.test/feed",
+                "production",
+                "--input",
+                "/work/project/.agents/data.json",
                 "--input=https://example.test/two"
             ]
         );
@@ -477,7 +480,7 @@ command = "fixture-server"
         let mut node: McpAuthoring = toml::from_str(
             r#"
 command = "node"
-args = ["--require", "dotenv/config", "/bin/server.js", "--model=gpt-4.1-mini"]
+args = ["--require", "dotenv/config", "/bin/server.js", "--model=gpt-4.1-mini", "--config=production", "--input", "production"]
 "#,
         )
         .unwrap();

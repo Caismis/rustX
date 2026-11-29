@@ -49,6 +49,7 @@ pub enum StdioPathKind {
 enum Operand {
     Value,
     Input,
+    ExplicitInput,
     Directory,
     Loader,
     CommonJs,
@@ -88,6 +89,8 @@ fn interpreter_operand(name: &str, option: &str) -> Option<Operand> {
         || (python_interpreter(name) && matches!(option, "-W" | "-X"))
     {
         Some(Operand::Opaque)
+    } else if name == "bash" && matches!(option, "--rcfile" | "--init-file") {
+        Some(Operand::Input)
     } else if matches!(name, "node" | "nodejs") {
         match option {
             "-r" | "--require" => Some(Operand::CommonJs),
@@ -172,8 +175,10 @@ fn argument_path<'a>(
     }
     let kind = match role {
         Operand::Input => StdioPathKind::Input,
+        Operand::ExplicitInput | Operand::Loader if explicit_stdio_path(value) => {
+            StdioPathKind::Input
+        }
         Operand::Directory => StdioPathKind::Directory,
-        Operand::Loader if explicit_stdio_path(value) => StdioPathKind::Input,
         Operand::CommonJs if explicit_stdio_path(value) => StdioPathKind::CommonJs,
         Operand::Value if explicit_stdio_path(value) => StdioPathKind::WritableLeaf,
         _ => return None,
@@ -307,13 +312,17 @@ pub fn stdio_argument_paths<'a>(
                             || before_script && shell && arg.starts_with('+'))
                     {
                         let (flag, prefix, value) = split_option(arg);
-                        let role = if before_script {
+                        let launcher_role = if before_script {
                             interpreter_operand(name, flag)
                         } else {
                             None
-                        }
-                        .or_else(|| stdio_input_option(flag).then_some(Operand::Input));
-                        if before_script && role.is_none() && !interpreter_switch(name, flag) {
+                        };
+                        let role = launcher_role
+                            .or_else(|| stdio_input_option(flag).then_some(Operand::ExplicitInput));
+                        if before_script
+                            && launcher_role.is_none()
+                            && !interpreter_switch(name, flag)
+                        {
                             script_position_known = false;
                         }
                         if role == Some(Operand::Inline) {
@@ -328,7 +337,13 @@ pub fn stdio_argument_paths<'a>(
                             )
                             .map(Ok);
                         }
-                        next = role;
+                        next = if role == Some(Operand::ExplicitInput) {
+                            args.get(index + 1)
+                                .filter(|value| explicit_stdio_path(value))
+                                .map(|_| Operand::ExplicitInput)
+                        } else {
+                            role
+                        };
                         return None;
                     }
                     if before_script && script_position_known && arg == "-" {
@@ -378,6 +393,57 @@ mod stdio_path_tests {
     }
 
     #[test]
+    fn generic_input_options_require_explicit_paths() {
+        for program in ["fixture", "python3"] {
+            let args: &[&str] = if program == "python3" {
+                &[
+                    "./server.py",
+                    "--config=production",
+                    "--input",
+                    "production",
+                    "--script",
+                    "owner/repo",
+                ]
+            } else {
+                &[
+                    "--config=production",
+                    "--input",
+                    "production",
+                    "--script",
+                    "owner/repo",
+                ]
+            };
+            let expected: &[(usize, StdioPathKind)] = if program == "python3" {
+                &[(0, Input)]
+            } else {
+                &[]
+            };
+            assert_eq!(path_values(program, args), expected);
+        }
+        assert_eq!(
+            path_values(
+                "fixture",
+                &[
+                    "--config=./settings",
+                    "--input",
+                    "../input",
+                    "--config",
+                    "--input=./more"
+                ]
+            ),
+            [(0, Input), (2, Input), (4, Input)]
+        );
+        assert_eq!(
+            path_values("python3", &["--config", "production", "./server.py"]),
+            [(2, Input)]
+        );
+        assert_eq!(
+            path_values("bash", &["--rcfile", "startup", "./server.sh"]),
+            [(1, Input), (2, Input)]
+        );
+    }
+
+    #[test]
     fn node_preserves_bare_specifiers_and_literal_values() {
         assert_eq!(
             path_values(
@@ -393,7 +459,7 @@ mod stdio_path_tests {
                     "--model=gpt-4.1-mini",
                     "owner/repo",
                     "report.json",
-                    "--config=settings",
+                    "--config=./settings",
                     "--log=./mcp.log",
                 ],
             ),
@@ -420,9 +486,9 @@ mod stdio_path_tests {
                     "python3",
                     "--",
                     "./server.py",
-                    "--config=settings.toml",
+                    "--config=./settings.toml",
                     "--input",
-                    "requests.json",
+                    "./requests.json",
                     "--",
                     "--config=literal",
                 ],
@@ -503,7 +569,10 @@ mod stdio_path_tests {
                 Some(Err(UnqualifiedStdioScript))
             );
             assert_eq!(
-                path_values(program, &["--", "./server.py", "--config", "settings.toml"]),
+                path_values(
+                    program,
+                    &["--", "./server.py", "--config", "./settings.toml"]
+                ),
                 [(1, Input), (3, Input)]
             );
         }

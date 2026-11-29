@@ -905,6 +905,34 @@ mod launch_tests {
     }
 
     #[test]
+    fn generic_input_options_preserve_presets_but_check_explicit_paths() {
+        let temp = tempfile::tempdir().unwrap();
+        let workspace = temp.path().canonicalize().unwrap();
+        let root = rustx_confined_fs::PackageDirectory::open(&workspace).unwrap();
+        let presets = vec![
+            "--config=production".into(),
+            "--input".into(),
+            "production".into(),
+        ];
+        assert_eq!(
+            client_arguments(&root, &workspace, Path::new("fixture"), presets.clone()),
+            Some(presets)
+        );
+        let input = workspace.join("input.json");
+        let args = vec![
+            "--config=production".into(),
+            "--input".into(),
+            input.display().to_string(),
+        ];
+        assert!(client_arguments(&root, &workspace, Path::new("fixture"), args.clone()).is_none());
+        std::fs::write(input, "fixture").unwrap();
+        assert_eq!(
+            client_arguments(&root, &workspace, Path::new("fixture"), args.clone()),
+            Some(args)
+        );
+    }
+
+    #[test]
     #[allow(clippy::too_many_lines)] // One Client-side path and interpreter admission matrix.
     fn path_valued_programs_stay_in_the_client_workspace() {
         let temporary = tempfile::tempdir().unwrap();

@@ -1196,16 +1196,18 @@ async fn stdio_preserves_node_specifiers_and_validates_the_client_script_path() 
 [mcp_servers.inspect]
 command = "../node"
 cwd = ".."
-args = ["--require", "dotenv/config", "--require", "./preload", "../client-input.txt", "--model=gpt-4.1-mini"]
+args = ["--require", "dotenv/config", "--require", "./preload", "../client-input.txt", "--model=gpt-4.1-mini", "--config=production", "--input", "../explicit-input.txt"]
 "#;
         std::fs::write(agents.join("mcp.toml"), document).unwrap();
         std::fs::write(agents.join("preload.js"), "'use strict';\n").unwrap();
         let input = directory.join("client-input.txt");
         std::fs::write(&input, "Client file contents\n").unwrap();
+        let explicit_input = directory.join("explicit-input.txt");
+        std::fs::write(&explicit_input, "Declared input\n").unwrap();
         let peer = directory.join("fixture-peer");
         std::fs::write(
             &peer,
-            "#!/bin/sh\nset -eu\nprintf '%s\\n' \"$@\" > observed-argv\n/bin/cat \"$5\" >> observed-argv\n",
+            "#!/bin/sh\nset -eu\nprintf '%s\\n' \"$@\" > observed-argv\n/bin/cat \"$5\" \"$9\" >> observed-argv\n",
         )
         .unwrap();
         std::fs::set_permissions(&peer, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -1230,18 +1232,19 @@ args = ["--require", "dotenv/config", "--require", "./preload", "../client-input
         assert_eq!(
             std::fs::read_to_string(&observed).unwrap(),
             format!(
-                "--require\ndotenv/config\n--require\n{}\n{}\n--model=gpt-4.1-mini\nClient file contents\n",
+                "--require\ndotenv/config\n--require\n{}\n{}\n--model=gpt-4.1-mini\n--config=production\n--input\n{}\nClient file contents\nDeclared input\n",
                 agents.join("preload").display(),
-                input.display()
+                input.display(),
+                explicit_input.display()
             )
         );
         std::fs::remove_file(&observed).unwrap();
-        std::fs::remove_file(input).unwrap();
+        std::fs::remove_file(explicit_input).unwrap();
         let MethodResult::McpProbe { result } = call(&connection, 2, request()).await else {
-            panic!("Workspace stdio probe with missing script");
+            panic!("Workspace stdio probe with missing explicit input");
         };
         assert_eq!(result.outcome, McpProbeOutcome::ConnectionFailed);
-        assert!(!observed.exists(), "missing script must prevent physical launch");
+        assert!(!observed.exists(), "missing explicit input must prevent physical launch");
         fixture.close().await;
         let _ = client.kill().await;
     }))
