@@ -232,6 +232,8 @@ impl ToolExecutor for McpToolExecutor {
                             tool_id: &invocation.tool_id,
                             tool_name: &invocation.tool_name,
                             catalog_epoch,
+                            origin: context.registered_origin,
+                            standalone: self.binding.is_none(),
                         },
                         invocation.arguments,
                         &context,

@@ -137,6 +137,8 @@ pub struct ToolExecutionContext<'a> {
     /// exactly when this field is present, so a detached background execution
     /// never tells a server that a human can answer it.
     pub(crate) questionnaire_requester: Option<QuestionnaireRequester>,
+    /// Origin resolved from the same registry entry as this invocation.
+    pub(crate) registered_origin: Option<&'a ToolOrigin>,
     /// The task-list authority of the `ToolResult` batch this invocation
     /// belongs to, when it belongs to one.
     ///
@@ -196,6 +198,7 @@ impl<'a> ToolExecutionContext<'a> {
                 .questionnaire_requester
                 .as_ref()
                 .map(|requester| requester.with_cancellation(cancellation)),
+            registered_origin: self.registered_origin,
             todos: self.todos.clone(),
             goal: self.goal.clone(),
             schedule: self.schedule.clone(),
@@ -235,6 +238,7 @@ impl<'a> ToolExecutionContext<'a> {
             model_invocation: None,
             attempt_id: None,
             questionnaire_requester: None,
+            registered_origin: None,
             todos: None,
             goal: None,
             schedule: None,
@@ -2267,6 +2271,7 @@ mod tests {
             environment: &ToolEnvironment::new(),
             questionnaire_requester: None,
             todos: None,
+            registered_origin: None,
             subagent: None,
             bound_mutation: None,
             workspace_changes: None,

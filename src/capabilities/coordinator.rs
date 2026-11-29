@@ -4801,6 +4801,7 @@ mod mcp_race_tests {
                 tool_output: runtime_bundle.tool_output(),
                 environment: runtime_bundle.environment(),
                 questionnaire_requester: None,
+                registered_origin: None,
                 todos: None,
                 subagent: None,
                 bound_mutation: None,

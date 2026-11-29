@@ -486,6 +486,136 @@ fn requester_of(request: &InteractionRequest) -> crate::events::interaction::Int
     }
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[allow(
+    clippy::too_many_lines,
+    reason = "the real HTTP peer, registry preflight, and questionnaire identity form one proof"
+)]
+async fn workspace_http_mrtr_questionnaire_uses_the_registered_tool_origin() {
+    use crate::tools::executor::{PreflightOutcome, ToolRegistry};
+    use crate::tools::types::{ToolCall, ToolOrigin};
+    use rmcp::transport::streamable_http_server::{
+        StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager,
+    };
+
+    if serve_if_fixture_mode(FixtureServer::from_env()).await {
+        return;
+    }
+    let harness = Harness::connect(
+        "boundary_suites::mcp_mrtr::workspace_http_mrtr_questionnaire_uses_the_registered_tool_origin",
+        FixtureOptions::default(),
+    ).await;
+    let (listener, guard) = crate::tools::mcp::streamable_http::WorkspaceFixtureGuard::bind().await;
+    let peer = FixtureServer {
+        mrtr_tools: true,
+        ..Default::default()
+    };
+    let mut server_config = StreamableHttpServerConfig::default();
+    server_config.sse_keep_alive = None;
+    server_config.allowed_hosts = vec![guard.authority()];
+    let service = StreamableHttpService::<FixtureServer, LocalSessionManager>::new(
+        move || Ok(peer.clone()),
+        Arc::default(),
+        server_config,
+    );
+    let endpoint = guard.url("/mcp");
+    let server = tokio::spawn(async move {
+        let _guard = guard;
+        axum::serve(listener, axum::Router::new().nest_service("/mcp", service))
+            .await
+            .unwrap();
+    });
+    let credentials = crate::credentials::SourceCredentials {
+        client_owned: true,
+        workspace_source: true,
+        ..Default::default()
+    };
+    let binding = McpServerBinding {
+        credentials,
+        transport: McpTransportConfig::StreamableHttp {
+            endpoint,
+            headers: std::collections::BTreeMap::new(),
+        },
+        policy: ToolInvocationPolicy::default(),
+        permissions: None,
+        tool_permissions: std::collections::BTreeMap::new(),
+    };
+    let server_id = McpServerId::new("workspace-http-mrtr");
+    let runtime = McpServerRuntime::connect_fixture(
+        &server_id,
+        &binding,
+        harness.tool_runtime.workspace(),
+        Arc::new(McpInvalidationState::new()),
+    )
+    .await
+    .unwrap();
+    let tools = runtime.list_tools().await.unwrap();
+    let (definition, executor) =
+        crate::tools::mcp::definitions(&server_id, binding.policy, &runtime, tools)
+            .into_iter()
+            .find(|(definition, _)| definition.name == MRTR_CONFIRM_TOOL)
+            .unwrap();
+    let registration = crate::tools::mcp::with_binding_permissions(definition, executor, &binding);
+    let expected_origin = registration.definition.origin.clone();
+    assert_eq!(
+        expected_origin,
+        ToolOrigin::Mcp {
+            server_id: server_id.clone(),
+            source: Some("workspace".into())
+        }
+    );
+    let expected_id = registration.definition.id.clone();
+    let expected_name = registration.definition.name.clone();
+    let mut registry = ToolRegistry::new();
+    registry.register_registration(registration).unwrap();
+    let call = ToolCall {
+        id: ToolCallId::new("workspace-http-questionnaire"),
+        tool_id: expected_id.clone(),
+        name: expected_name.clone(),
+        arguments: serde_json::json!({"arguments": {}}),
+    };
+    let outcome = registry.preflight(&call).unwrap();
+    let PreflightOutcome::Ready(prepared) = outcome else {
+        panic!("the registered Workspace tool must preflight: {outcome:?}");
+    };
+    assert_eq!(prepared.origin, expected_origin);
+    let progress = RecordingProgress::default();
+    let mut context = ToolExecutionContext::new(
+        harness.tool_runtime.conversation_id(),
+        None,
+        harness.owner.execution_cancellation(),
+        harness.tool_runtime.workspace(),
+        &progress,
+        harness.tool_runtime.artifacts(),
+        harness.tool_runtime.tool_output(),
+        harness.tool_runtime.environment(),
+    )
+    .with_questionnaire_requester(harness.requester());
+    context.registered_origin = Some(&prepared.origin);
+    let executor = registry.executor(&expected_id);
+    let operation = executor.start(prepared.invocation, context).completion;
+    tokio::pin!(operation);
+    let request = tokio::select! {
+        result = &mut operation => panic!("the Workspace tool settled before asking: {result:?}"),
+        request = harness.next_pending() => request,
+    };
+    let requester = requester_of(&request);
+    assert_eq!(requester.tool_id, expected_id);
+    assert_eq!(requester.tool_name, expected_name);
+    assert_eq!(requester.origin, expected_origin);
+    harness.answer(&request, "stable").await;
+    let result = operation.await;
+    assert!(
+        matches!(result.status, ToolExecutionStatus::Success),
+        "{result:?}"
+    );
+    assert_eq!(text(&result), "rounds=2 choice=stable");
+    runtime.close().await.unwrap();
+    server.abort();
+    let _ = server.await;
+    harness.shutdown().await;
+}
+
 /// The declared options of one typed choice question.
 fn choice_options(question: &QuestionSpecification) -> &[OptionSpecification] {
     match &question.answer {
