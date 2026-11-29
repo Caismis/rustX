@@ -74,11 +74,18 @@ fn python_interpreter(name: &str) -> bool {
     )
 }
 
-fn python_opaque_operand(option: &str) -> bool {
-    matches!(option, "-W" | "-X")
+fn python_short_operand(option: &str) -> Option<Operand> {
+    match option {
+        "-c" | "-m" => Some(Operand::Inline),
+        "-W" | "-X" => Some(Operand::Opaque),
+        _ => None,
+    }
 }
 
 fn interpreter_operand(name: &str, option: &str) -> Option<Operand> {
+    if python_interpreter(name) {
+        return python_short_operand(option);
+    }
     let shell = matches!(name, "sh" | "bash" | "dash" | "zsh");
     if (shell
         && option.strip_prefix('-').is_some_and(|flags| {
@@ -86,12 +93,9 @@ fn interpreter_operand(name: &str, option: &str) -> Option<Operand> {
         }))
         || (matches!(name, "node" | "nodejs")
             && matches!(option, "-e" | "--eval" | "-p" | "--print"))
-        || (python_interpreter(name) && matches!(option, "-c" | "-m"))
     {
         Some(Operand::Inline)
-    } else if (shell && matches!(option, "-o" | "+o" | "-O" | "+O"))
-        || (python_interpreter(name) && python_opaque_operand(option))
-    {
+    } else if shell && matches!(option, "-o" | "+o" | "-O" | "+O") {
         Some(Operand::Opaque)
     } else if name == "bash" && matches!(option, "--rcfile" | "--init-file") {
         Some(Operand::Input)
@@ -202,10 +206,14 @@ fn split_option(arg: &str) -> (&str, &str, Option<&str>) {
         })
 }
 
-// CPython accepts attached operands for the same options that consume a
-// separate opaque operand. Neither form consumes the following script.
+// CPython accepts attached operands for the same short options that consume
+// separate operands. Their shared roles determine what follows the payload.
 fn split_interpreter_option<'a>(name: &str, arg: &'a str) -> (&'a str, &'a str, Option<&'a str>) {
-    if python_interpreter(name) && arg.len() > 2 && arg.get(..2).is_some_and(python_opaque_operand)
+    if python_interpreter(name)
+        && arg.len() > 2
+        && arg
+            .get(..2)
+            .is_some_and(|flag| python_short_operand(flag).is_some())
     {
         (&arg[..2], &arg[..2], Some(&arg[2..]))
     } else {
@@ -474,6 +482,40 @@ mod stdio_path_tests {
         );
         assert_eq!(
             path_values("python3", &["-Zdev", "server.py", "--config=production"]),
+            NO_PATHS
+        );
+    }
+
+    #[test]
+    fn python_inline_option_spellings_preserve_application_path_roles() {
+        for program in ["python3", "python3.13d"] {
+            for (flag, value, attached) in [
+                ("-c", "print('/payload')", "-cprint('/payload')"),
+                ("-m", "package.server", "-mpackage.server"),
+            ] {
+                assert_eq!(
+                    path_values(program, &[flag, value, "./new.log", "--input=./input.json"]),
+                    [(2, WritableLeaf), (3, Input)]
+                );
+                assert_eq!(
+                    path_values(program, &[attached, "./new.log", "--input=./input.json"]),
+                    [(1, WritableLeaf), (2, Input)]
+                );
+            }
+        }
+        assert_eq!(
+            path_values("env", &["python3", "-mpackage.server", "./new.log"]),
+            [(2, WritableLeaf)]
+        );
+        assert_eq!(
+            path_values("python-server", &["-cignored", "./new.log"]),
+            [(1, WritableLeaf)]
+        );
+        assert_eq!(
+            path_values(
+                "python3",
+                &["--unknown=literal", "server.py", "--config=production"]
+            ),
             NO_PATHS
         );
     }
