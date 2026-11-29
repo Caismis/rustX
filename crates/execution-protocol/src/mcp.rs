@@ -198,6 +198,16 @@ fn split_option(arg: &str) -> (&str, &str, Option<&str>) {
         })
 }
 
+// CPython accepts `-W ignore` and `-Wignore`; the attached warning filter
+// is opaque and must not consume the following script argument.
+fn split_interpreter_option<'a>(name: &str, arg: &'a str) -> (&'a str, &'a str, Option<&'a str>) {
+    if python_interpreter(name) && arg.starts_with("-W") && arg.len() > 2 {
+        ("-W", &arg[..2], Some(&arg[2..]))
+    } else {
+        split_option(arg)
+    }
+}
+
 fn env_option(arg: &str) -> (&str, &str, Option<&str>) {
     if let Some(short) = arg
         .strip_prefix('-')
@@ -311,7 +321,11 @@ pub fn stdio_argument_paths<'a>(
                         && (arg.starts_with('-') && arg != "-"
                             || before_script && shell && arg.starts_with('+'))
                     {
-                        let (flag, prefix, value) = split_option(arg);
+                        let (flag, prefix, value) = if before_script {
+                            split_interpreter_option(name, arg)
+                        } else {
+                            split_option(arg)
+                        };
                         let launcher_role = if before_script {
                             interpreter_operand(name, flag)
                         } else {
@@ -390,6 +404,62 @@ mod stdio_path_tests {
                 (arg.index, arg.kind)
             })
             .collect()
+    }
+
+    #[test]
+    fn python_warning_option_spellings_have_the_same_script_roles() {
+        for program in ["python3", "python3.13d"] {
+            for args in [
+                vec!["-W", "ignore", "server.py"],
+                vec!["-Wignore", "server.py"],
+            ] {
+                let args = args.into_iter().map(str::to_owned).collect::<Vec<_>>();
+                assert!(
+                    stdio_argument_paths(Path::new(program), &args)
+                        .any(|arg| arg == Err(UnqualifiedStdioScript))
+                );
+            }
+            assert_eq!(
+                path_values(
+                    program,
+                    &["-W", "ignore", "./server.py", "--config=production"]
+                ),
+                [(2, Input)]
+            );
+            assert_eq!(
+                path_values(program, &["-Wignore", "./server.py", "--config=production"]),
+                [(1, Input)]
+            );
+            assert_eq!(
+                path_values(program, &["-W./opaque", "--", "./server.py"]),
+                [(2, Input)]
+            );
+        }
+        assert_eq!(
+            path_values("env", &["python3", "-Wignore", "./server.py"]),
+            [(2, Input)]
+        );
+        assert_eq!(
+            path_values(
+                "python3",
+                &["./server.py", "-W./opaque", "--config=production"]
+            ),
+            [(0, Input)]
+        );
+        assert_eq!(
+            path_values(
+                "python-server",
+                &["-Wignore", "server.py", "--config=production"]
+            ),
+            NO_PATHS
+        );
+        assert_eq!(
+            path_values(
+                "python3",
+                &["--unknown", "server.py", "--config=production"]
+            ),
+            NO_PATHS
+        );
     }
 
     #[test]
