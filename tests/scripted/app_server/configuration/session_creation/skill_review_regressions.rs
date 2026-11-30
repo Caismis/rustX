@@ -118,6 +118,46 @@ impl Drop for ReadOnlyDirectory {
     }
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn linked_user_package_marker_is_diagnosed_without_a_bind_retry_loop() {
+    Box::pin(bounded(async {
+        let fixture = Fixture::with_session_count(None, 1).await;
+        let home = home(&fixture);
+        let package = write_guide(&home);
+        let instructions = home.join("instructions.md");
+        std::fs::rename(package.join("SKILL.md"), &instructions).unwrap();
+        std::os::unix::fs::symlink(&instructions, package.join("SKILL.md")).unwrap();
+        let mut client = fixture.start_execution(0).await;
+        tokio::time::timeout(Duration::from_secs(5), fixture.load(0))
+            .await
+            .expect("nonregular marker must not consume the bind deadline")
+            .unwrap()
+            .unwrap();
+        assert!(catalog_paths(&fixture).is_empty());
+        let runtime = fixture
+            .manager
+            .configuration_runtime(&fixture.sessions[0].id)
+            .unwrap();
+        assert!(
+            runtime
+                .runtime_resources()
+                .capability()
+                .skills()
+                .diagnostics()
+                .iter()
+                .any(|diagnostic| matches!(
+                    diagnostic,
+                    crate::skills::SkillDiagnostic::PackageInvalid { .. }
+                ))
+        );
+        assert!(!package.parent().unwrap().join(".rustx-sync").exists());
+        fixture.close().await;
+        let _ = client.kill().await;
+        let _ = client.wait().await;
+    }))
+    .await;
+}
+
 async fn assert_readonly_shared_root(product_readonly: bool) {
     let fixture = Fixture::with_session_count(None, 1).await;
     let home = home(&fixture);

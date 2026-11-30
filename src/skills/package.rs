@@ -356,13 +356,36 @@ impl SkillMarkerChanged {
 }
 
 fn bound_user_frontmatter(
-    canonical: &Path,
+    offered: &Path,
     signal: &crate::runtime::CancellationSignal,
 ) -> io::Result<(Vec<u8>, Option<FileMetadata>)> {
     use super::frontmatter::{BUFFER_BYTES, prefix};
-    let parent = canonical.parent().ok_or(io::ErrorKind::InvalidData)?;
-    let name = Path::new(canonical.file_name().ok_or(io::ErrorKind::InvalidData)?);
-    let directory = PackageDirectory::open(parent).map_err(SkillMarkerChanged::if_missing)?;
+    // Package directory aliases are permitted, but the package marker itself
+    // must obey the same no-follow rule as its synchronized attachments.
+    let package = offered.file_name().is_some_and(|name| name == "SKILL.md");
+    let source = if package {
+        offered.to_owned()
+    } else {
+        offered
+            .canonicalize()
+            .map_err(SkillMarkerChanged::if_missing)?
+    };
+    let parent = source.parent().ok_or(io::ErrorKind::InvalidData)?;
+    let parent = parent
+        .canonicalize()
+        .map_err(SkillMarkerChanged::if_missing)?;
+    let name = Path::new(source.file_name().ok_or(io::ErrorKind::InvalidData)?);
+    let directory = PackageDirectory::open(&parent).map_err(SkillMarkerChanged::if_missing)?;
+    if !directory
+        .entry_metadata(name)
+        .map_err(SkillMarkerChanged::if_missing)?
+        .is_file
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "User Skill marker must be a regular file",
+        ));
+    }
     let file = directory
         .file(name)
         .map_err(SkillMarkerChanged::if_missing)?;
@@ -819,7 +842,7 @@ fn collect_automatic_source(
         let location = logical.display().to_string();
         let location_for_tools = if bound { &canonical } else { logical };
         let inspected = if view == CollectionView::BoundUser {
-            bound_user_frontmatter(&canonical, cancellation)
+            bound_user_frontmatter(&file, cancellation)
         } else {
             tree.frontmatter(&canonical, cancellation)
                 .map(|header| (header, None))
@@ -1015,12 +1038,13 @@ fn parse_frontmatter(markdown: &str) -> Result<Frontmatter, String> {
 
 #[cfg(test)]
 mod frontmatter_tests {
+    use std::io;
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
 
     use super::{
-        AutomaticSkillRoot, SkillDiscovery, SkillDiscoveryConfig, SkillPackage, SkillSource,
-        parse_frontmatter,
+        AutomaticSkillRoot, SkillDiscovery, SkillDiscoveryConfig, SkillMarkerChanged, SkillPackage,
+        SkillSource, bound_user_frontmatter, capture_user_skills, parse_frontmatter,
     };
     use crate::skills::diagnostics::SkillDiagnostic;
     use crate::skills::source::automatic_skill_roots;
@@ -1328,6 +1352,60 @@ mod frontmatter_tests {
             outcome.diagnostics.as_slice(),
             [SkillDiagnostic::PackageInvalid { .. }]
         ));
+    }
+
+    #[test]
+    fn bound_user_capture_rejects_linked_marker_without_refreshing_it() {
+        let temp = tempfile::tempdir().unwrap();
+        let collection = temp.path().join("skills");
+        let package = collection.join("linked-marker");
+        std::fs::create_dir_all(&package).unwrap();
+        let instructions = temp.path().join("instructions.md");
+        std::fs::write(
+            &instructions,
+            "---\nname: linked-marker\ndescription: Linked marker\n---\n",
+        )
+        .unwrap();
+        let marker = package.join("SKILL.md");
+        std::os::unix::fs::symlink(&instructions, &marker).unwrap();
+        let signal = crate::runtime::CancellationSignal::new();
+        let error = bound_user_frontmatter(&marker, &signal).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert!(!SkillMarkerChanged::matches(&error));
+        let captured = capture_user_skills(&collection, &signal).unwrap();
+        assert_eq!(captured.candidates.len(), 1);
+        assert!(captured.candidates[0].package.is_none());
+        assert!(matches!(
+            captured.diagnostics.as_slice(),
+            [SkillDiagnostic::PackageInvalid { .. }]
+        ));
+    }
+
+    #[test]
+    fn bound_user_capture_accepts_package_directory_alias_and_standalone_file_alias() {
+        let temp = tempfile::tempdir().unwrap();
+        let collection = temp.path().join("skills");
+        let external = temp.path().join("external");
+        write_skill(&external, "guide", "Guide", "");
+        std::fs::create_dir(&collection).unwrap();
+        std::os::unix::fs::symlink(external.join("guide"), collection.join("guide")).unwrap();
+        let instructions = temp.path().join("standalone.md");
+        std::fs::write(
+            &instructions,
+            "---\nname: standalone\ndescription: Standalone\n---\n",
+        )
+        .unwrap();
+        std::os::unix::fs::symlink(&instructions, collection.join("standalone.md")).unwrap();
+        let captured =
+            capture_user_skills(&collection, &crate::runtime::CancellationSignal::new()).unwrap();
+        assert_eq!(captured.candidates.len(), 2);
+        assert!(captured.candidates.iter().all(|candidate| {
+            candidate
+                .package
+                .as_ref()
+                .is_some_and(|package| package.marker_revision.is_some())
+        }));
+        assert!(captured.diagnostics.is_empty());
     }
 
     #[test]

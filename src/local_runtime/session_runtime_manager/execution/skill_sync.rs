@@ -56,6 +56,12 @@ impl CapturedMarker {
         let actual = source
             .entry_metadata(Path::new(name))
             .map_err(SkillMarkerChanged::if_missing)?;
+        if !actual.is_file {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "User Skill marker must be a regular file",
+            ));
+        }
         if actual != self.revision {
             return Err(SkillMarkerChanged::io_error());
         }
@@ -149,12 +155,14 @@ struct FlightError {
     kind: io::ErrorKind,
     message: String,
     outcome_unknown: bool,
+    cancelled: bool,
 }
 
 impl FlightError {
-    fn from_error(error: &io::Error) -> Self {
+    fn from_error(error: &io::Error, signal: &crate::runtime::CancellationSignal) -> Self {
         Self {
             kind: error.kind(),
+            cancelled: signal.is_cancelled() && error.kind() == io::ErrorKind::Interrupted,
             message: error.to_string(),
             outcome_unknown: error.get_ref().is_some_and(
                 <dyn std::error::Error + Send + Sync>::is::<
@@ -181,38 +189,42 @@ impl SyncFlights {
         deadline: Instant,
         work: impl FnOnce(&SyncFlight) -> io::Result<UserSkillSync>,
     ) -> io::Result<UserSkillSync> {
-        crate::package_io::check_cancelled(signal)?;
-        if Instant::now() >= deadline {
-            return Err(io::ErrorKind::TimedOut.into());
-        }
-        let (flight, leader) = {
-            let mut active = self.active.lock().expect("User Skill flight registry");
-            if let Some(flight) = active.get(key) {
-                (flight.clone(), false)
-            } else {
-                let flight = std::sync::Arc::new(SyncFlight::default());
-                active.insert(key.to_owned(), flight.clone());
-                (flight, true)
+        let mut work = Some(work);
+        loop {
+            crate::package_io::check_cancelled(signal)?;
+            if Instant::now() >= deadline {
+                return Err(io::ErrorKind::TimedOut.into());
             }
-        };
-        if leader {
-            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(&flight)))
+            let (flight, leader) = {
+                let mut active = self.active.lock().expect("User Skill flight registry");
+                if let Some(flight) = active.get(key) {
+                    (flight.clone(), false)
+                } else {
+                    let flight = std::sync::Arc::new(SyncFlight::default());
+                    active.insert(key.to_owned(), flight.clone());
+                    (flight, true)
+                }
+            };
+            if leader {
+                let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    work.take().expect("User Skill flight work")(&flight)
+                }))
                 .unwrap_or_else(|_| {
                     Err(io::Error::other(
                         rustx_execution_server::WriteOutcomeUnknown,
                     ))
                 });
-            let shared = outcome
-                .as_ref()
-                .map(Clone::clone)
-                .map_err(FlightError::from_error);
-            let mut active = self.active.lock().expect("User Skill flight registry");
-            flight.state.lock().expect("User Skill flight state").result = Some(shared);
-            active.remove(key);
-            drop(active);
-            flight.ready.notify_all();
-            outcome
-        } else {
+                let shared = outcome
+                    .as_ref()
+                    .map(Clone::clone)
+                    .map_err(|error| FlightError::from_error(error, signal));
+                let mut active = self.active.lock().expect("User Skill flight registry");
+                flight.state.lock().expect("User Skill flight state").result = Some(shared);
+                active.remove(key);
+                drop(active);
+                flight.ready.notify_all();
+                return outcome;
+            }
             #[cfg(test)]
             flight
                 .waiters
@@ -231,6 +243,11 @@ impl SyncFlights {
                     return Err(io::ErrorKind::TimedOut.into());
                 }
                 if let Some(outcome) = &state.result {
+                    if matches!(outcome, Err(error) if error.cancelled && !error.outcome_unknown) {
+                        // The finished leader has released the registry entry.
+                        // This caller still owns its work and cancellation signal.
+                        break;
+                    }
                     return outcome.clone().map_err(FlightError::into_error);
                 }
                 let wait = cutoff
@@ -242,6 +259,24 @@ impl SyncFlights {
                     .expect("User Skill flight wait")
                     .0;
             }
+        }
+    }
+}
+
+fn with_marker_refresh<T>(
+    signal: &crate::runtime::CancellationSignal,
+    deadline: Instant,
+    mut capture: impl FnMut() -> io::Result<T>,
+) -> io::Result<T> {
+    let mut refreshes = 0;
+    loop {
+        crate::package_io::check_cancelled(signal)?;
+        if Instant::now() >= deadline {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        match capture() {
+            Err(error) if SkillMarkerChanged::matches(&error) && refreshes < 3 => refreshes += 1,
+            result => return result,
         }
     }
 }
@@ -265,7 +300,7 @@ fn new_probe(root: &PackageDirectory) -> io::Result<Option<(ProbeFile<'_>, Probe
         Mode::from_raw_mode(0o600),
     ) {
         Ok(descriptor) => descriptor,
-        Err(error) if error == rustix::io::Errno::ACCESS || error == rustix::io::Errno::ROFS => {
+        Err(rustix::io::Errno::ACCESS | rustix::io::Errno::ROFS | rustix::io::Errno::PERM) => {
             return Ok(None);
         }
         Err(error) => return Err(error.into()),
@@ -309,11 +344,21 @@ fn proof_unavailable(error: &io::Error) -> bool {
     ) || error.raw_os_error() == Some(libc::ELOOP)
 }
 
+fn proof_file(directory: &PackageDirectory, path: &Path) -> io::Result<File> {
+    if !directory.entry_metadata(path)?.is_file {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "collection proof entry must be a regular file",
+        ));
+    }
+    directory.file(path)
+}
+
 fn verify_collection_proof(directory: PackageDirectory) -> io::Result<Option<PackageDirectory>> {
     if !private_proof_entry(&File::from(directory.descriptor().try_clone()?).metadata()?) {
         return Ok(None);
     }
-    let marker = match directory.file(Path::new(COLLECTION_PROOF_MARKER)) {
+    let marker = match proof_file(&directory, Path::new(COLLECTION_PROOF_MARKER)) {
         Ok(marker) => marker,
         Err(error) if proof_unavailable(&error) => return Ok(None),
         Err(error) => return Err(error),
@@ -349,7 +394,7 @@ fn open_published_collection_proof(
         Err(error) if proof_unavailable(&error) => return Ok(None),
         Err(error) => return Err(error),
     };
-    let publication = match collection.file(path) {
+    let publication = match proof_file(collection, path) {
         Ok(file) => file,
         Err(error) if proof_unavailable(&error) => return Ok(None),
         Err(error) => return Err(error),
@@ -377,7 +422,7 @@ fn open_published_collection_proof(
 // that reserved directory and its single private marker, even if the marker
 // write was interrupted. It does not accept unexpected contents or links.
 fn recover_collection_proof_stage(collection: &PackageDirectory) -> io::Result<bool> {
-    let intent = match collection.file(Path::new(COLLECTION_PROOF_INTENT)) {
+    let intent = match proof_file(collection, Path::new(COLLECTION_PROOF_INTENT)) {
         Ok(intent) => intent,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             return match rustix::fs::statat(
@@ -411,7 +456,7 @@ fn recover_collection_proof_stage(collection: &PackageDirectory) -> io::Result<b
                 if child != Path::new(COLLECTION_PROOF_MARKER) {
                     return Ok(false);
                 }
-                let marker = match stage.file(child) {
+                let marker = match proof_file(&stage, child) {
                     Ok(marker) => marker,
                     Err(error) if proof_unavailable(&error) => return Ok(false),
                     Err(error) => return Err(error),
@@ -448,6 +493,12 @@ fn lock_collection_proof(
     deadline: Instant,
 ) -> io::Result<Option<File>> {
     collection.verify()?;
+    match collection.entry_metadata(Path::new(COLLECTION_PROOF_LOCK)) {
+        Ok(metadata) if !metadata.is_file => return Ok(None),
+        Ok(_) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
     let lock = match rustix::fs::openat(
         collection.descriptor(),
         COLLECTION_PROOF_LOCK,
@@ -487,6 +538,27 @@ fn lock_collection_proof(
 /// Stage the marked probe directory out of sight of the Client. An exclusive
 /// create of the empty publication file makes it usable without rename flags.
 fn collection_proof_directory(
+    collection: &PackageDirectory,
+    signal: &crate::runtime::CancellationSignal,
+    deadline: Instant,
+) -> io::Result<Option<PackageDirectory>> {
+    // This proof only skips a copy. Filesystem obstructions must leave the
+    // normal synchronization and its ownership checks available.
+    match initialize_collection_proof(collection, signal, deadline) {
+        Ok(proof) => Ok(proof),
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::Interrupted | io::ErrorKind::TimedOut
+            ) =>
+        {
+            Err(error)
+        }
+        Err(_) => Ok(None),
+    }
+}
+
+fn initialize_collection_proof(
     collection: &PackageDirectory,
     signal: &crate::runtime::CancellationSignal,
     deadline: Instant,
@@ -748,10 +820,13 @@ impl LocalExecutionEndpoint {
             Some(directory)
         };
         let probe = if let Some(directory) = &proof_directory {
-            let Some(probe) = new_probe(directory)? else {
+            let Some((probe, expected)) = new_probe(directory)? else {
                 return Ok(unshared());
             };
-            Some(probe)
+            if expected.device != host_identity.device {
+                return Ok(unshared());
+            }
+            Some((probe, expected))
         } else {
             None
         };
@@ -981,16 +1056,9 @@ impl LocalExecutionEndpoint {
                     state.transfer_remaining = limit;
                     state.after_transfer = Some(hook);
                 }
-                loop {
-                    crate::package_io::check_cancelled(signal)?;
-                    if Instant::now() >= deadline {
-                        return Err(io::ErrorKind::TimedOut.into());
-                    }
-                    match self.sync_user_skills_owned(host_home, signal, deadline, flight) {
-                        Err(error) if SkillMarkerChanged::matches(&error) => {}
-                        result => return result,
-                    }
-                }
+                with_marker_refresh(signal, deadline, || {
+                    self.sync_user_skills_owned(host_home, signal, deadline, flight)
+                })
             })
     }
 
@@ -1229,6 +1297,19 @@ fn read_authority(root: &PackageDirectory) -> io::Result<[u8; 32]> {
     Ok(value)
 }
 
+fn authority_unavailable(error: rustix::io::Errno) -> bool {
+    error == rustix::io::Errno::OPNOTSUPP
+        || matches!(
+            error,
+            rustix::io::Errno::NOSYS
+                | rustix::io::Errno::INVAL
+                | rustix::io::Errno::ROFS
+                | rustix::io::Errno::NOTSUP
+                | rustix::io::Errno::ACCESS
+                | rustix::io::Errno::PERM
+        )
+}
+
 fn standing_root_authority(path: &Path) -> io::Result<[u8; 32]> {
     let root = PackageDirectory::open(&path.canonicalize()?)?;
     match read_authority(&root) {
@@ -1244,9 +1325,7 @@ fn standing_root_authority(path: &Path) -> io::Result<[u8; 32]> {
         Mode::from_raw_mode(0o600),
     ) {
         Ok(fd) => fd,
-        Err(error) if error == rustix::io::Errno::ACCESS || error == rustix::io::Errno::ROFS => {
-            return Ok(process_authority());
-        }
+        Err(error) if authority_unavailable(error) => return Ok(process_authority()),
         Err(error) => return Err(error.into()),
     };
     let _cleanup = ProbeFile {
@@ -1269,11 +1348,16 @@ fn standing_root_authority(path: &Path) -> io::Result<[u8; 32]> {
     );
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     let published: rustix::io::Result<()> = Err(rustix::io::Errno::NOSYS);
+    authority_publication(&root, published)
+}
+
+fn authority_publication(
+    root: &PackageDirectory,
+    published: rustix::io::Result<()>,
+) -> io::Result<[u8; 32]> {
     match published {
-        Ok(()) | Err(rustix::io::Errno::EXIST) => read_authority(&root),
-        Err(rustix::io::Errno::NOSYS | rustix::io::Errno::INVAL | rustix::io::Errno::ROFS) => {
-            Ok(process_authority())
-        }
+        Ok(()) | Err(rustix::io::Errno::EXIST) => read_authority(root),
+        Err(error) if authority_unavailable(error) => Ok(process_authority()),
         Err(error) => Err(error.into()),
     }
 }
@@ -1849,6 +1933,166 @@ mod tests {
     use std::os::unix::fs::symlink;
 
     #[test]
+    fn marker_refresh_is_bounded_and_retries_actual_revisions() {
+        let signal = crate::runtime::CancellationSignal::new();
+        let mut attempts = 0;
+        let result: io::Result<()> = with_marker_refresh(&signal, wire_deadline(), || {
+            attempts += 1;
+            Err(SkillMarkerChanged::io_error())
+        });
+        assert!(SkillMarkerChanged::matches(&result.unwrap_err()));
+        assert_eq!(attempts, 4);
+
+        let mut attempts = 0;
+        let value = with_marker_refresh(&signal, wire_deadline(), || {
+            attempts += 1;
+            if attempts == 1 {
+                Err(SkillMarkerChanged::io_error())
+            } else {
+                Ok("new revision")
+            }
+        })
+        .unwrap();
+        assert_eq!(value, "new revision");
+        assert_eq!(attempts, 2);
+    }
+
+    #[test]
+    fn optional_collection_proof_obstructions_fall_back_without_removing_entries() {
+        use std::os::unix::fs::DirBuilderExt as _;
+        let signal = crate::runtime::CancellationSignal::new();
+        for name in [
+            COLLECTION_PROOF_LOCK,
+            COLLECTION_PROOF_INTENT,
+            COLLECTION_PROOF_MARKER,
+        ] {
+            for kind in ["directory", "fifo", "symlink"] {
+                let temp = tempfile::tempdir().unwrap();
+                let collection = PackageDirectory::open(temp.path()).unwrap();
+                let parent = if name == COLLECTION_PROOF_MARKER {
+                    let stage = temp.path().join(COLLECTION_PROOF_DIRECTORY);
+                    std::fs::DirBuilder::new()
+                        .mode(0o700)
+                        .create(&stage)
+                        .unwrap();
+                    std::fs::OpenOptions::new()
+                        .write(true)
+                        .create_new(true)
+                        .mode(0o600)
+                        .open(temp.path().join(COLLECTION_PROOF_INTENT))
+                        .unwrap();
+                    stage
+                } else {
+                    temp.path().to_owned()
+                };
+                let obstruction = parent.join(name);
+                match kind {
+                    "directory" => std::fs::create_dir(&obstruction).unwrap(),
+                    "fifo" => {
+                        nix::unistd::mkfifo(&obstruction, nix::sys::stat::Mode::S_IRUSR).unwrap()
+                    }
+                    "symlink" => symlink(temp.path().join("missing"), &obstruction).unwrap(),
+                    _ => unreachable!(),
+                }
+                assert!(
+                    collection_proof_directory(&collection, &signal, wire_deadline())
+                        .unwrap()
+                        .is_none(),
+                    "{name}: {kind}"
+                );
+                assert!(std::fs::symlink_metadata(&obstruction).is_ok());
+            }
+        }
+    }
+
+    #[test]
+    fn unavailable_authority_publication_uses_process_identity_and_malformed_owner_fails_closed() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = PackageDirectory::open(temp.path()).unwrap();
+        for error in [
+            rustix::io::Errno::NOSYS,
+            rustix::io::Errno::INVAL,
+            rustix::io::Errno::ROFS,
+            rustix::io::Errno::NOTSUP,
+            rustix::io::Errno::OPNOTSUPP,
+            rustix::io::Errno::ACCESS,
+            rustix::io::Errno::PERM,
+        ] {
+            assert_eq!(
+                authority_publication(&root, Err(error)).unwrap(),
+                process_authority()
+            );
+        }
+        assert!(!temp.path().join(AUTHORITY_FILE).exists());
+        std::fs::write(temp.path().join(AUTHORITY_FILE), b"invalid owner").unwrap();
+        assert!(authority_publication(&root, Err(rustix::io::Errno::EXIST)).is_err());
+    }
+
+    #[test]
+    fn uncancelled_follower_replaces_a_cancelled_leader() {
+        let flights = SyncFlights::default();
+        let key = Path::new("/home/cancelled-leader");
+        let leader_signal = crate::runtime::CancellationSignal::new();
+        let follower_signal = crate::runtime::CancellationSignal::new();
+        let temp = tempfile::tempdir().unwrap();
+        let capture = crate::skills::package::capture_user_skills(
+            &temp.path().join("missing"),
+            &follower_signal,
+        )
+        .unwrap();
+        let (entered, started) = std::sync::mpsc::channel();
+        let (release, released) = std::sync::mpsc::channel();
+        let deadline = wire_deadline();
+        std::thread::scope(|scope| {
+            let leader_flights = &flights;
+            let leader_cancellation = &leader_signal;
+            let leader = scope.spawn(move || {
+                leader_flights.run(key, leader_cancellation, deadline, |_| {
+                    entered.send(()).unwrap();
+                    released.recv().unwrap();
+                    crate::package_io::check_cancelled(leader_cancellation)?;
+                    panic!("leader must observe its cancellation")
+                })
+            });
+            started.recv().unwrap();
+            let follower = scope.spawn(|| {
+                flights.run(key, &follower_signal, deadline, |_| {
+                    Ok(UserSkillSync {
+                        collection: "/client/refreshed".into(),
+                        paths: BTreeMap::new(),
+                        capture,
+                        lease: None,
+                    })
+                })
+            });
+            while flights
+                .active
+                .lock()
+                .unwrap()
+                .get(key)
+                .unwrap()
+                .waiters
+                .load(std::sync::atomic::Ordering::SeqCst)
+                == 0
+            {
+                assert!(Instant::now() < deadline);
+                std::thread::yield_now();
+            }
+            leader_signal.cancel();
+            release.send(()).unwrap();
+            assert_eq!(
+                leader.join().unwrap().err().unwrap().kind(),
+                io::ErrorKind::Interrupted
+            );
+            assert_eq!(
+                follower.join().unwrap().unwrap().collection,
+                Path::new("/client/refreshed")
+            );
+        });
+        assert!(flights.active.lock().unwrap().is_empty());
+    }
+
+    #[test]
     fn extra_collection_proof_recovers_after_interrupted_initialization() {
         use std::os::unix::fs::DirBuilderExt as _;
 
@@ -2101,6 +2345,10 @@ mod tests {
         symlink(&package, &collection_link).unwrap();
         let marker = collection_link.join("SKILL.md");
         let (root, name) = marker_source(&marker, true).unwrap();
+        let captured = CapturedMarker {
+            path: marker.clone(),
+            revision: root.entry_metadata(Path::new(&name)).unwrap(),
+        };
         assert_eq!(
             marker_digest(&root, &name, &crate::runtime::CancellationSignal::new()).unwrap(),
             Some(Sha256Hex::of(b"instructions"))
@@ -2115,6 +2363,9 @@ mod tests {
         std::fs::remove_file(package.join("SKILL.md")).unwrap();
         symlink(temporary.path().join("outside"), package.join("SKILL.md")).unwrap();
         assert!(marker_digest(&root, &name, &crate::runtime::CancellationSignal::new()).is_err());
+        let rejected = captured.verify(&root, &name).unwrap_err();
+        assert_eq!(rejected.kind(), io::ErrorKind::InvalidData);
+        assert!(!SkillMarkerChanged::matches(&rejected));
     }
 
     #[test]

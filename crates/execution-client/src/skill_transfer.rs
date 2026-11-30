@@ -70,6 +70,14 @@ struct PendingFile {
 }
 
 impl Transfer {
+    /// Terminal teardown also releases leases retained across lane recovery.
+    pub(super) fn close(&mut self) -> io::Result<()> {
+        let cleanup = self.lane_lost();
+        self.leases.clear();
+        self.shared_leases.clear();
+        cleanup
+    }
+
     /// Discard unfinished work and keep leases held by catalog readers.
     pub(super) fn lane_lost(&mut self) -> io::Result<()> {
         let cleanup = self.abort();

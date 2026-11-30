@@ -4,6 +4,8 @@ use std::fs::{File, Metadata};
 use std::io::{self, Read};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, TryLockError};
+use std::time::{Duration, Instant};
 
 use rustx_confined_fs::{NestedMounts, PackageDirectory};
 #[cfg(test)]
@@ -20,9 +22,33 @@ pub(super) struct UserSkills {
     root: Option<PathBuf>,
     selected_collection: Option<PathBuf>,
     transfer: super::skill_transfer::Transfer,
+    // Preserve failed terminal cleanup across authenticated recovery.
+    closed: Option<bool>,
 }
 
 impl UserSkills {
+    pub(super) fn close(&mut self) -> bool {
+        *self
+            .closed
+            .get_or_insert_with(|| self.transfer.close().is_ok())
+    }
+
+    /// Wait for an admitted data operation without taking any transport lock.
+    pub(super) fn close_by(registry: &Mutex<Self>, cutoff: Instant) -> bool {
+        loop {
+            match registry.try_lock() {
+                Ok(mut skills) => return skills.close(),
+                Err(TryLockError::Poisoned(_)) => return false,
+                Err(TryLockError::WouldBlock) => {}
+            }
+            let remaining = cutoff.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return false;
+            }
+            std::thread::sleep(remaining.min(Duration::from_millis(5)));
+        }
+    }
+
     pub(super) fn lane_lost(&mut self) -> io::Result<()> {
         self.transfer.lane_lost()
     }
@@ -60,6 +86,7 @@ impl UserSkills {
             root,
             selected_collection: None,
             transfer: super::skill_transfer::Transfer::default(),
+            closed: None,
         }
     }
 
@@ -68,6 +95,9 @@ impl UserSkills {
         request: &Request,
         arbitration: &super::mutation::Arbitration,
     ) -> io::Result<Reply> {
+        if self.closed.is_some() {
+            return Err(io::ErrorKind::NotConnected.into());
+        }
         match request {
             Request::ReleaseLease { lease } => Ok(self.transfer.release_lease(*lease)),
             Request::Root { .. } | Request::RootIdentity => {
