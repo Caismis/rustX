@@ -6532,7 +6532,7 @@
           "treatment": "Role tag geometry/colors, turn label, active-turn rail, request dot and detail header/tab/overview geometry adapted; native seats keep their measured heights."
         }
       ],
-      "local_sha256": "56b674c002a543417c4d6e149fbac33fe972cc576f500facbac230798b689e02"
+      "local_sha256": "1e38ce19d6791c22c63167e711443109bdab58be82f453955c4754e33a724e95"
     }
   ],
   "inspected_only": [
