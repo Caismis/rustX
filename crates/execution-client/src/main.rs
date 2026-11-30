@@ -397,18 +397,37 @@ fn recover_pair(
     }
 }
 
+fn serve_session(
+    pair: Pair,
+    root: &PackageDirectory,
+    reconnect: impl Fn(Instant) -> Result<Pair, PairFailure>,
+) -> Result<(), String> {
+    serve_session_with_cleanup(
+        pair,
+        root,
+        reconnect,
+        Arc::new(Mutex::new(skills::UserSkills::from_environment())),
+        &Arc::new(ClientRevocation::default()),
+        rustx_execution_protocol::DETACHED_CLIENT_RETENTION,
+    )
+}
+
 #[allow(
     clippy::too_many_lines,
     reason = "one Client binding and lane-recovery lifecycle"
 )]
-fn serve_session(
+fn serve_session_with_cleanup(
     mut pair: Pair,
     root: &PackageDirectory,
     reconnect: impl Fn(Instant) -> Result<Pair, PairFailure>,
+    skills: Arc<Mutex<skills::UserSkills>>,
+    revocation: &Arc<ClientRevocation>,
+    recovery_retention: Duration,
 ) -> Result<(), String> {
     let admission = pair.admission.clone();
     let saves = Arc::new(Mutex::new(saves::Saves::new(admission.clone())));
-    let skills = Arc::new(Mutex::new(skills::UserSkills::from_environment()));
+    let mut recovery_cutoff = None;
+    let mut exit_cutoff = None;
     let operations = Arc::new(
         process::Operations::new(admission.clone()).map_err(|error| handshake_error(&error))?,
     );
@@ -429,8 +448,6 @@ fn serve_session(
                     next_ticket: None,
                 };
                 state.workspace_observation.poll(&operations);
-                let revocation = Arc::new(ClientRevocation::default());
-                let mut recovery_cutoff = None;
                 let mut watches = Arc::new(watch::Watches::new());
                 loop {
                     let arbitration = Arc::new(mutation::Arbitration::new());
@@ -458,12 +475,19 @@ fn serve_session(
                         &watches,
                         &saves,
                         &mut state,
-                        &revocation,
+                        revocation,
                     );
                     let now = Instant::now();
-                    let cutoff = now + rustx_execution_protocol::DETACHED_CLIENT_RETENTION;
+                    let cutoff = now + recovery_retention;
                     let control_end = control.stop();
                     pair.data.shutdown();
+                    let cutoff = if revocation.started() {
+                        *recovery_cutoff.get_or_insert(cutoff)
+                    } else {
+                        recovery_cutoff = None;
+                        cutoff
+                    };
+                    exit_cutoff = Some(cutoff);
                     // During terminal revocation the cleanup worker owns the
                     // Skill registry. Re-pairing must not wait for its I/O.
                     if !revocation.started() {
@@ -486,12 +510,6 @@ fn serve_session(
                     {
                         break Err(String::from("execution pair violated the protocol"));
                     }
-                    let cutoff = if revocation.started() {
-                        *recovery_cutoff.get_or_insert(cutoff)
-                    } else {
-                        recovery_cutoff = None;
-                        cutoff
-                    };
                     match recover_pair(&reconnect, &admission, cutoff) {
                         Ok(Some(recovered)) => pair = recovered,
                         Ok(None) => break Ok(()),
@@ -506,7 +524,16 @@ fn serve_session(
     });
     // An unresolved worker is never reported as a clean exit.
     let operations_settled = operations.shutdown();
-    if !skills.lock().expect("User Skills").close() {
+    let cutoff = recovery_cutoff
+        .or(exit_cutoff)
+        .unwrap_or_else(|| Instant::now() + recovery_retention);
+    // A confirmed receipt already proved Skill settlement within its turn.
+    // Closing sessions must still prove cleanup within the recovery budget.
+    if !revocation.settled() && !revocation.skills.close_by(skills.clone(), cutoff) {
+        // Data and control owners are joined. If no worker owns the registry,
+        // leave its verified private stage for recovery instead of doing I/O
+        // in Transfer::drop after the absolute teardown cutoff.
+        revocation.skills.abandon_unowned(skills);
         return Err(String::from("unresolved User Skill transfer cleanup"));
     }
     if !saves.lock().expect("managed output").close() {
@@ -702,6 +729,9 @@ fn settle_revocation(
     let cutoff = std::time::Instant::now() + std::time::Duration::from_secs(4);
     arbitration.revoke();
     operations.revoke();
+    // Transfer physical ownership before another teardown drain can exhaust
+    // this turn's budget; the same worker survives an authenticated re-pair.
+    let _ = revocation.skills.start_by(skills.clone(), cutoff);
     let watches_settled = watches.shutdown();
     let remaining = cutoff.saturating_duration_since(std::time::Instant::now());
     let processes_settled = operations.finish_revocation(remaining);

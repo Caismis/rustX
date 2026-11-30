@@ -70,6 +70,15 @@ struct PendingFile {
 }
 
 impl Transfer {
+    /// Give up only the in-memory owner when no terminal worker remains.
+    /// The owned stage and journal remain for next-bind recovery;
+    /// ordinary Drop still cleans stages while this explicit path performs no I/O.
+    pub(super) fn abandon(&mut self) {
+        self.sync = None;
+        self.leases.clear();
+        self.shared_leases.clear();
+    }
+
     /// Terminal teardown also releases leases retained across lane recovery.
     pub(super) fn close(&mut self) -> io::Result<()> {
         let cleanup = self.lane_lost();
