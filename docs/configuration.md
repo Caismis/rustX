@@ -658,14 +658,12 @@ operator grants the service, HTTP origin and variable at startup. For example,
 for each required variable. Each lookup returns only the requested granted
 values and lives with its service binding. An HTTP `sensitive_headers`
 reference in the Workspace also requires a matching Client grant. The local
-sibling starts with a minimal environment. For installed `rustx web` and
-`rustx tui`, set `RUSTX_CLIENT_MCP_GRANTS_FILE=/absolute/private/mcp-grants.json`
-before launch. The sibling Client reads the operator's private file and applies
-the same service, origin and name gate; the Server passes only the path and
-does not forward ambient values. See the [private grants file format and
-ownership requirements](execution-protocol.md#bound-session-resource-policy).
-An independently started Client can use `--mcp-grants-file PATH` or its own
-environment with explicit `--mcp-env` grants.
+sibling starts with a minimal environment. Automatic installed `rustx web` and
+`rustx tui` support Workspace HTTP services with literal headers. A service
+requiring a scoped credential uses a separately operator-started Client with
+its own environment and explicit `--mcp-env SERVICE ORIGIN NAME` grants. The
+automatic sibling does not forward ambient Host credentials. See the
+[bound Session credential boundary](execution-protocol.md#bound-session-resource-policy).
 Host-authored HTTP services use the Host credential snapshot. Workspace
 stdio runs on the Client with its declared literal environment.
 
@@ -734,8 +732,7 @@ environment references and never splice across resource shadowing:
   definitions). User-scoped HTTP services under `~/rustx/` resolve
   `sensitive_headers` from the Host credential snapshot. Workspace-scoped HTTP
   services resolve referenced `$VAR` and `sensitive_headers` only from explicit
-  Client grants from the [private operator file](execution-protocol.md#bound-session-resource-policy)
-  or `--mcp-env SERVICE ORIGIN NAME` when the service is prepared.
+  Client `--mcp-env SERVICE ORIGIN NAME` grants when the service is prepared.
   A restored Agent requests fresh grants for its frozen service, origin and
   variable references. Credential values remain outside Session durable storage.
   Live tool discovery rejects declarations containing these granted values
@@ -1530,7 +1527,7 @@ ownership and running Session resources are unchanged.
 Ordinary `configuration/sourceWrite` rejects new literal MCP environment/header
 values. For HTTP MCP, use `sensitive_headers` environment references
 (resolved from the Host credential snapshot for User scope, or from explicit
-Client private-file or `--mcp-env SERVICE ORIGIN NAME` grants for Workspace scope;
+Client `--mcp-env SERVICE ORIGIN NAME` grants for Workspace scope;
 see [operator provisioning](execution-protocol.md#bound-session-resource-policy)). For
 `stdio` MCP, bound Sessions run the server on the Client and reject Host
 `sensitive_env`; author non-secret literal `env` directly in `.agents/mcp.toml`

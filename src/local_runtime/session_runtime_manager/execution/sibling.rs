@@ -144,11 +144,6 @@ fn client_arguments(command: &mut Command, endpoint: &LocalExecutionEndpoint) {
         .arg(endpoint.workspace())
         .current_dir("/")
         .env_clear();
-    // Only the operator-selected path crosses this boundary. The Client reads
-    // and validates its private grants; the Server never resolves their values.
-    if let Some(path) = std::env::var_os("RUSTX_CLIENT_MCP_GRANTS_FILE") {
-        command.arg("--mcp-grants-file").arg(path);
-    }
     // Local deployment contributes its trusted runtime discovery paths.
     // The Session and model cannot add process environment entries here.
     for key in ["HOME", "PATH", "XDG_DATA_HOME"] {

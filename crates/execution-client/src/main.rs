@@ -121,7 +121,7 @@ pub(crate) fn client_user_root() -> Option<PathBuf> {
 }
 
 fn main() -> ExitCode {
-    const USAGE: &str = "usage: rustx-client --binding-file PATH --workspace ABSOLUTE_PATH [--tls-ca-file PATH] [--mcp-grants-file PATH] [--mcp-env SERVICE ORIGIN NAME]...";
+    const USAGE: &str = "usage: rustx-client --binding-file PATH --workspace ABSOLUTE_PATH [--tls-ca-file PATH] [--mcp-env SERVICE ORIGIN NAME]...";
     let mut args = env::args_os();
     let _program = args.next();
     let usage = || {
@@ -157,7 +157,6 @@ fn main() -> ExitCode {
         return usage();
     }
     let mut ca_file = None;
-    let mut grants_file = None;
     let mut grants = mcp_environment::Grants::default();
     while let Some(flag) = args.next() {
         if flag == OsStr::new("--tls-ca-file") && ca_file.is_none() {
@@ -165,11 +164,6 @@ fn main() -> ExitCode {
                 return usage();
             };
             ca_file = Some(PathBuf::from(path));
-        } else if flag == OsStr::new("--mcp-grants-file") && grants_file.is_none() {
-            let Some(path) = args.next() else {
-                return usage();
-            };
-            grants_file = Some(PathBuf::from(path));
         } else if flag == OsStr::new("--mcp-env") {
             let (Some(service), Some(origin), Some(name)) = (args.next(), args.next(), args.next())
             else {
@@ -188,12 +182,6 @@ fn main() -> ExitCode {
         } else {
             return usage();
         }
-    }
-    if let Some(path) = grants_file
-        && let Err(message) = grants.load_file(&path)
-    {
-        eprintln!("rustx-execution-client: {message}");
-        return ExitCode::from(2);
     }
     match run(
         &PathBuf::from(binding_path),

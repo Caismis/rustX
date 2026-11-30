@@ -3530,19 +3530,6 @@ async fn installed_web_discovers_workspace_mcp_and_workflow_tools_before_creatin
             .await
             .unwrap();
         let address = listener.local_addr().unwrap();
-        let origin = format!("http://{address}");
-        let client_token = format!("installed-client-{}", uuid::Uuid::new_v4());
-        let private = fixture.root.path().join("client-operator");
-        std::fs::create_dir(&private).unwrap();
-        std::fs::set_permissions(&private, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
-        let grants = private.join("mcp-grants.json");
-        std::fs::write(&grants, serde_json::to_vec(&serde_json::json!([
-            {"service":"inventory", "origin":origin, "name":"INSTALLED_MCP_TOKEN", "value":client_token},
-            {"service":"inventory", "origin":origin, "name":"UNSELECTED_TOKEN", "value":"unselected-client-value"},
-            {"service":"other", "origin":origin, "name":"INSTALLED_MCP_TOKEN", "value":"other-service-value"},
-            {"service":"inventory", "origin":"https://other.invalid", "name":"INSTALLED_MCP_TOKEN", "value":"other-origin-value"}
-        ])).unwrap()).unwrap();
-        std::fs::set_permissions(&grants, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
         let mut mcp_config = StreamableHttpServerConfig::default().with_json_response(true);
         mcp_config.allowed_hosts = vec![address.to_string()];
         let service = StreamableHttpService::<McpFixture, LocalSessionManager>::new(
@@ -3571,23 +3558,13 @@ async fn installed_web_discovers_workspace_mcp_and_workflow_tools_before_creatin
                 },
             ));
         let _peer = tokio_util::task::AbortOnDropHandle::new(tokio::spawn(async move {
-            let expected = format!("Bearer {client_token}");
-            let authorized = axum::Router::new().nest_service("/mcp", service)
-                .route_layer(axum::middleware::from_fn(move |request: axum::extract::Request, next: axum::middleware::Next| {
-                    let expected = expected.clone();
-                    async move {
-                        assert_eq!(request.headers().get(http::header::AUTHORIZATION).and_then(|value| value.to_str().ok()), Some(expected.as_str()));
-                        assert!(!request.headers().contains_key("UNSELECTED_TOKEN"));
-                        next.run(request).await
-                    }
-                }));
-            let router = authorized.merge(slow);
+            let router = axum::Router::new().nest_service("/mcp", service).merge(slow);
             axum::serve(listener, router)
                 .await
                 .unwrap();
         }));
         let document = format!(
-            "[mcp_servers.inventory]\nurl = \"http://{address}/mcp\"\nheaders = {{ Authorization = 'Bearer $INSTALLED_MCP_TOKEN' }}\n\
+            "[mcp_servers.inventory]\nurl = \"http://{address}/mcp\"\n\
              [mcp_servers.slow_inventory]\nurl = \"http://{address}/slow\"\n"
         );
         std::fs::write(resources.join("mcp.toml"), &document).unwrap();
@@ -3598,8 +3575,6 @@ async fn installed_web_discovers_workspace_mcp_and_workflow_tools_before_creatin
         let (_bin, executable) = isolated_server_pair();
         let mut server = fixture
             .command_with_program(executable, "ws://127.0.0.1:0")
-            .env("RUSTX_CLIENT_MCP_GRANTS_FILE", &grants)
-            .env("INSTALLED_MCP_TOKEN", "ambient-server-value-must-not-win")
             .arg("--token-file")
             .arg(fixture.root.path().join("token"))
             .arg("--local-session-root")

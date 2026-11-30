@@ -1169,27 +1169,16 @@ legacy Initialize request crosses origins before establishing a session,
 subsequent requests and cleanup start at the endpoint that issued the session ID.
 Shadowing a User service selects the Workspace service's credentials.
 
-For the installed local Web/TUI composition, an operator can set
-`RUSTX_CLIENT_MCP_GRANTS_FILE=/absolute/private/mcp-grants.json` before starting
-`rustx web` or `rustx tui`. The shared sibling launcher passes only this path;
-the Client reads the values, and ordinary Server environment variables are not
-forwarded to it. The file must be a single-link regular file owned by the
-Client user at mode `0600`, under an owner-only `0700` directory, with no
-symlinked path components. It is a JSON array (maximum 256 KiB, 1024 grants):
-
-```json
-[{"service":"inventory","origin":"https://inventory.example","name":"API_TOKEN","value":"operator-provided-value"}]
-```
-
-Each value is authorized only for that exact service, origin and name. Only
-names referenced by the selected Workspace MCP source are requested; values
-for other names or services remain on the Client. Empty/NUL-containing values,
-values larger than 32 KiB, unknown fields and duplicate/conflicting grants are
-rejected without printing their values. The Client reads the file at startup;
-restart the local composition after changing it. An independently started
-Client accepts the same file via `--mcp-grants-file PATH`, or explicit Client
-environment grants via `--mcp-env SERVICE ORIGIN NAME`. These grants do not use
-the Host credential snapshot.
+The automatic installed Web/TUI sibling uses a minimal environment and supports
+Workspace HTTP services with literal headers. Services requiring a scoped
+credential use a separately operator-started Client, its operator-provided
+environment, and `--mcp-env SERVICE ORIGIN NAME` for each authorized name.
+The Client returns only the names requested by the selected source and granted
+for its exact service and destination origin; other names, services and origins
+are refused. These grants do not use the Host credential snapshot, and the
+automatic sibling does not forward ambient Host credentials. Native absolute
+file reads run as the Client user, and Bash retains the broader filesystem
+access described above; this credential boundary does not add a file-tool jail.
 
 Workspace stdio resolves path operands against the configuration directory
 and checks the executable, cwd and path arguments on the Client before launch.
