@@ -398,7 +398,9 @@ impl FileWritePolicy {
                     {
                         return Ok(false);
                     }
-                    require_mount_separation(&resolved, &descriptor, parent, no_nested_mounts)?;
+                    if !require_mount_separation(&resolved, &descriptor, parent, mounts_separate)? {
+                        return Ok(false);
+                    }
                     directory
                         .verify()
                         .map_err(|_| ReadError::SkillCollectionUnavailable)?;
@@ -432,21 +434,67 @@ fn missing_tails_overlap(protected: &Path, target: &Path) -> bool {
     }
     #[cfg(target_os = "macos")]
     {
-        // The reserved components are ASCII. Darwin volumes can fold case
-        // and normalize Unicode, so only an ASCII mismatch proves separation.
-        protected
-            .components()
-            .zip(target.components())
-            .all(|(a, b)| {
-                let a = a.as_os_str().as_encoded_bytes();
-                let b = b.as_os_str().as_encoded_bytes();
-                a.eq_ignore_ascii_case(b) || !a.is_ascii() || !b.is_ascii()
-            })
+        macos_missing_tails_overlap(protected, target)
     }
 }
 
-fn no_nested_mounts(path: &Path) -> Option<bool> {
-    rustx_confined_fs::NestedMounts::inspect(path).map(|mounts| mounts.has_no_mount_below(path))
+#[cfg(any(target_os = "macos", test))]
+fn macos_missing_tails_overlap(protected: &Path, target: &Path) -> bool {
+    use unicode_normalization::UnicodeNormalization as _;
+
+    // APFS compares canonical normalization variants and (by default) case.
+    // Use canonical caseless matching, plus HFS+'s legacy ignorable characters:
+    // https://developer.apple.com/library/archive/documentation/FileManagement/Conceptual/APFS_Guide/FAQ/FAQ.html
+    // https://github.com/apple-oss-distributions/hfs/blob/main/core/UCStringCompareData.h
+    // This reservation is conservative across volume variants/Unicode versions;
+    // it does not claim filesystem identity or apply compatibility normalization.
+    let fold = |name: &str| -> String {
+        let decomposed: String = name
+            .nfd()
+            .filter(|character| {
+                !matches!(
+                    character,
+                    '\u{200c}'..='\u{200f}'
+                        | '\u{202a}'..='\u{202e}'
+                        | '\u{206a}'..='\u{206f}'
+                        | '\u{feff}'
+                )
+            })
+            .collect();
+        unicase::UniCase::unicode(decomposed)
+            .to_folded_case()
+            .nfd()
+            .collect()
+    };
+    protected
+        .components()
+        .zip(target.components())
+        .all(
+            |(a, b)| match (a.as_os_str().to_str(), b.as_os_str().to_str()) {
+                (Some(a), Some(b)) => fold(a) == fold(b),
+                // APFS requires valid UTF-8. An unrepresentable component does not
+                // provide evidence that a missing reserved path is separate.
+                _ => true,
+            },
+        )
+}
+
+fn mounts_separate(
+    #[cfg_attr(target_os = "linux", allow(unused_variables))] path: &Path,
+    #[cfg_attr(not(target_os = "linux"), allow(unused_variables))] protected_file: &std::fs::File,
+    #[cfg_attr(not(target_os = "linux"), allow(unused_variables))] target: &PackageDirectory,
+) -> Option<bool> {
+    #[cfg(target_os = "linux")]
+    {
+        let target = std::fs::File::from(target.descriptor().try_clone().ok()?);
+        rustx_confined_fs::NestedMounts::separates_directories(protected_file, &target)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        rustx_confined_fs::NestedMounts::inspect(path)
+            .map(|mounts| mounts.has_no_mount_below(path))
+            .filter(|separate| *separate)
+    }
 }
 
 /// Descriptor ancestry covers writes in the same mount. A nested mount in
@@ -454,39 +502,16 @@ fn no_nested_mounts(path: &Path) -> Option<bool> {
 /// ancestry, so those cases need more evidence before a write can proceed.
 fn require_mount_separation(
     protected: &Path,
-    #[cfg_attr(not(target_os = "linux"), allow(unused_variables))] protected_file: &std::fs::File,
+    protected_file: &std::fs::File,
     target: &PackageDirectory,
-    inspect_mounts: impl FnOnce(&Path) -> Option<bool>,
-) -> Result<(), ReadError> {
-    if inspect_mounts(protected) != Some(true) {
-        return Err(ReadError::SkillCollectionUnavailable);
-    }
-    #[cfg(target_os = "linux")]
-    {
-        use rustix::fs::{AtFlags, StatxFlags, fstat, statx};
-        use std::os::fd::AsFd as _;
-
-        let unavailable = |_| ReadError::SkillCollectionUnavailable;
-        let source = fstat(protected_file).map_err(unavailable)?;
-        let target_fd = target.descriptor();
-        let destination = fstat(target_fd).map_err(unavailable)?;
-        if source.st_dev == destination.st_dev {
-            let mount_id = |fd: std::os::fd::BorrowedFd<'_>| {
-                let stamp =
-                    statx(fd, "", AtFlags::EMPTY_PATH, StatxFlags::MNT_ID).map_err(unavailable)?;
-                if stamp.stx_mask & StatxFlags::MNT_ID.bits() == 0 {
-                    return Err(ReadError::SkillCollectionUnavailable);
-                }
-                Ok(stamp.stx_mnt_id)
-            };
-            if mount_id(protected_file.as_fd())? != mount_id(target_fd.as_fd())? {
-                return Err(ReadError::SkillCollectionUnavailable);
-            }
-        }
-    }
+    inspect_mounts: impl FnOnce(&Path, &std::fs::File, &PackageDirectory) -> Option<bool>,
+) -> Result<bool, ReadError> {
+    let separate = inspect_mounts(protected, protected_file, target)
+        .ok_or(ReadError::SkillCollectionUnavailable)?;
     target
         .verify()
-        .map_err(|_| ReadError::SkillCollectionUnavailable)
+        .map_err(|_| ReadError::SkillCollectionUnavailable)?;
+    Ok(separate)
 }
 
 /// A positively identified regular file at the collection leaf has no
@@ -541,7 +566,7 @@ fn separated_from_unreadable_collection(
         absolute,
         protected,
         target,
-        no_nested_mounts,
+        mounts_separate,
     )
 }
 
@@ -551,7 +576,7 @@ fn separated_from_unreadable_collection_with_mounts(
     absolute: &Path,
     protected: &Path,
     target: &PackageDirectory,
-    inspect_mounts: impl FnOnce(&Path) -> Option<bool>,
+    inspect_mounts: impl FnOnce(&Path, &std::fs::File, &PackageDirectory) -> Option<bool>,
 ) -> Result<bool, ReadError> {
     use rustix::fs::{AtFlags, Mode, OFlags, fstat, openat};
 
@@ -608,7 +633,9 @@ fn separated_from_unreadable_collection_with_mounts(
     {
         return Err(ReadError::SkillCollectionUnavailable);
     }
-    require_mount_separation(protected, &protected_file, target, inspect_mounts)?;
+    if !require_mount_separation(protected, &protected_file, target, inspect_mounts)? {
+        return Ok(false);
+    }
     let after = rustix::fs::statat(
         protected_parent.descriptor(),
         name,
@@ -1159,6 +1186,55 @@ mod tests {
         assert!(!base.join("user").exists());
     }
 
+    #[test]
+    fn macos_missing_tail_comparison_reserves_canonical_caseless_aliases() {
+        for (protected, target) in [
+            ("rustx/.agents/skills", "RustX"),
+            ("rustx/.agents/skills", "RUSTX/.AGENTS/SKILLS/pkg/SKILL.md"),
+            ("rustx/.agents/skills", "ruſtx/.agents/skills"),
+            ("rustx/.agents/skills", "rustx/.agents/s\u{212a}ills"),
+            ("café/.agents/skills", "CAFE\u{301}/.agents/skills"),
+            ("cafe\u{301}/.agents/skills", "CAFÉ/.agents/skills/pkg"),
+            ("Straße/.agents/skills", "STRASSE/.agents/skills"),
+        ] {
+            assert!(
+                macos_missing_tails_overlap(Path::new(protected), Path::new(target)),
+                "{protected:?} must reserve {target:?}"
+            );
+        }
+        // HFS+ ignores this exact legacy set even though some APFS variants
+        // distinguish these names. Reserve the aliases on either volume.
+        for character in ('\u{200c}'..='\u{200f}')
+            .chain('\u{202a}'..='\u{202e}')
+            .chain('\u{206a}'..='\u{206f}')
+            .chain(std::iter::once('\u{feff}'))
+        {
+            assert!(macos_missing_tails_overlap(
+                Path::new("rustx/.agents/skills"),
+                Path::new(&format!("ru{character}stx/.agents/skills")),
+            ));
+        }
+    }
+
+    #[test]
+    fn macos_missing_tail_comparison_separates_unrelated_unicode_names() {
+        for target in [
+            "引言.md",
+            "café.md",
+            "📄.md",
+            "rustx/引言.md",
+            "rustx/.agents/笔记.md",
+            "RUSTX/.agents/skills-backup/引言.md",
+            "rustx/.agents/skílls",
+            "ｒｕｓｔｘ/.agents/skills",
+        ] {
+            assert!(
+                !macos_missing_tails_overlap(Path::new("rustx/.agents/skills"), Path::new(target)),
+                "{target:?} is separate from the missing collection"
+            );
+        }
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     fn alternate_case_cannot_claim_missing_official_skill_paths() {
@@ -1173,6 +1249,9 @@ mod tests {
             "RustX",
             "rustx/.AGENTS/SKILLS",
             "RUSTX/.agents/SKILLS/pkg/SKILL.md",
+            "ruſtx/.agents/skills",
+            "rustx/.agents/s\u{212a}ills",
+            "ru\u{200d}stx/.agents/skills",
         ] {
             assert_eq!(
                 writes.prepare(
@@ -1186,15 +1265,23 @@ mod tests {
                 },
             );
         }
-        assert!(matches!(
-            writes.prepare(
-                &root,
-                Path::new("RUSTX/.agents/skills-backup/guide.md"),
-                &WriteExpectation::Absent,
-                &encode(b"allowed"),
-            ),
-            ClientReply::WritePrepared { .. }
-        ));
+        for path in [
+            "引言.md",
+            "café.md",
+            "📄.md",
+            "rustx/引言.md",
+            "RUSTX/.agents/skills-backup/guide.md",
+        ] {
+            assert!(matches!(
+                writes.prepare(
+                    &root,
+                    Path::new(path),
+                    &WriteExpectation::Absent,
+                    &encode(b"allowed"),
+                ),
+                ClientReply::WritePrepared { .. }
+            ));
+        }
     }
 
     #[test]
@@ -1477,20 +1564,122 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
+    #[ignore = "requires Linux unshare, mount, and unprivileged user namespaces"]
+    fn mounted_workspaces_with_read_only_skill_assets_allow_ordinary_mutations() {
+        const CHILD: &str = "RUSTX_MOUNT_SEPARATION_TEST_ROOT";
+        let Some(base) = std::env::var_os(CHILD).map(PathBuf::from) else {
+            let root = tempfile::tempdir().unwrap();
+            let base = root.path().canonicalize().unwrap();
+            for name in [
+                "backing-workspace",
+                "workspace",
+                "separate-workspace",
+                "assets",
+                "skills/package/assets",
+                "skills/package/data",
+            ] {
+                fs::create_dir_all(base.join(name)).unwrap();
+            }
+            fs::write(base.join("assets/reference.txt"), b"protected").unwrap();
+            let result = std::process::Command::new("unshare")
+                .args(["-Urm", "--propagation", "private", "--", "sh", "-ec"])
+                .arg(r#"
+                    mount --bind "$1/backing-workspace" "$1/workspace"
+                    mount -t tmpfs -o size=1m tmpfs "$1/separate-workspace"
+                    mount --bind "$1/assets" "$1/skills/package/assets"
+                    mount -o remount,bind,ro "$1/skills/package/assets"
+                    mount -t tmpfs -o ro,size=1m tmpfs "$1/skills/package/data"
+                    exec "$2" --exact mutation::tests::mounted_workspaces_with_read_only_skill_assets_allow_ordinary_mutations --ignored --nocapture
+                "#)
+                .arg("mount-separation-test")
+                .arg(&base)
+                .arg(std::env::current_exe().unwrap())
+                .env(CHILD, &base)
+                .output().unwrap();
+            assert!(
+                result.status.success(),
+                "namespace test failed: {}\n{}",
+                String::from_utf8_lossy(&result.stdout),
+                String::from_utf8_lossy(&result.stderr)
+            );
+            return;
+        };
+        let protected = base.join("skills");
+        for name in ["workspace", "separate-workspace"] {
+            let workspace_path = base.join(name);
+            let workspace = PackageDirectory::open(&workspace_path).unwrap();
+            let policy = FileWritePolicy {
+                workspace: workspace_path.clone(),
+                protected_roots: vec![protected.clone()],
+            };
+            let mut writes = Writes::new(std::sync::Arc::new(Arbitration::new()), Some(policy));
+            assert_ordinary_write_and_edit(&mut writes, &workspace, &workspace_path);
+            assert_eq!(
+                writes.prepare(
+                    &workspace,
+                    &protected.join("package/assets/reference.txt"),
+                    &WriteExpectation::Current,
+                    &encode(b"unchanged")
+                ),
+                ClientReply::Error {
+                    kind: ReadError::Denied
+                }
+            );
+        }
+        assert_eq!(
+            fs::read(protected.join("package/assets/reference.txt")).unwrap(),
+            b"protected"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    fn assert_ordinary_write_and_edit(
+        writes: &mut Writes,
+        workspace: &PackageDirectory,
+        path: &Path,
+    ) {
+        let ClientReply::WritePrepared { ticket, .. } = writes.prepare(
+            workspace,
+            Path::new("ordinary.txt"),
+            &WriteExpectation::Absent,
+            &encode(b"before edit"),
+        ) else {
+            panic!("disjoint mounted Workspace write must be admitted");
+        };
+        assert!(matches!(writes.commit(ticket), ClientReply::Written { .. }));
+        let ClientReply::EditPrepared { ticket, .. } = writes.prepare_edit(
+            workspace,
+            Path::new("ordinary.txt"),
+            &WriteExpectation::Current,
+            &[TextReplacement {
+                old_text: "before".into(),
+                new_text: "after".into(),
+            }],
+        ) else {
+            panic!("disjoint mounted Workspace edit must be admitted");
+        };
+        assert!(matches!(writes.commit(ticket), ClientReply::Written { .. }));
+        assert_eq!(fs::read(path.join("ordinary.txt")).unwrap(), b"after edit");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
     fn readable_collection_requires_mount_evidence_and_allows_separate_filesystems() {
         let (dir, workspace) = fixture();
         let protected = dir.path().canonicalize().unwrap().join("skills");
         fs::create_dir(&protected).unwrap();
         let collection = fs::File::open(&protected).unwrap();
-        for evidence in [None, Some(false)] {
-            assert_eq!(
-                require_mount_separation(&protected, &collection, &workspace, |_| evidence),
-                Err(ReadError::SkillCollectionUnavailable)
-            );
-        }
         assert_eq!(
-            require_mount_separation(&protected, &collection, &workspace, no_nested_mounts),
-            Ok(())
+            require_mount_separation(&protected, &collection, &workspace, |_, _, _| None),
+            Err(ReadError::SkillCollectionUnavailable)
+        );
+        assert_eq!(
+            require_mount_separation(&protected, &collection, &workspace, |_, _, _| Some(false)),
+            Ok(false)
+        );
+        assert_eq!(
+            require_mount_separation(&protected, &collection, &workspace, mounts_separate),
+            Ok(true)
         );
         let separate = PackageDirectory::open(Path::new("/proc")).unwrap();
         assert_ne!(
@@ -1498,14 +1687,14 @@ mod tests {
             rustix::fs::fstat(separate.descriptor()).unwrap().st_dev,
         );
         assert_eq!(
-            require_mount_separation(&protected, &collection, &separate, no_nested_mounts),
-            Ok(())
+            require_mount_separation(&protected, &collection, &separate, mounts_separate),
+            Ok(true)
         );
     }
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn unreadable_collection_requires_complete_mount_inventory_without_nested_mounts() {
+    fn unreadable_collection_requires_positive_mount_separation() {
         let (dir, _) = fixture();
         let base = dir.path().canonicalize().unwrap();
         let workspace = base.join("workspace");
@@ -1522,17 +1711,16 @@ mod tests {
                 &file,
                 &protected,
                 &target,
-                |root| {
+                |root, _, _| {
                     assert_eq!(root, protected);
                     evidence
                 },
             )
         };
         assert_eq!(prove(Some(true)), Ok(true));
-        for evidence in [Some(false), None] {
-            assert_eq!(prove(evidence), Err(ReadError::SkillCollectionUnavailable));
-            assert_eq!(fs::read(&file).unwrap(), b"unchanged");
-        }
+        assert_eq!(prove(Some(false)), Ok(false));
+        assert_eq!(prove(None), Err(ReadError::SkillCollectionUnavailable));
+        assert_eq!(fs::read(&file).unwrap(), b"unchanged");
     }
 
     #[test]
