@@ -58,6 +58,8 @@ mod terminal;
 mod tree;
 mod watch;
 
+const CLIENT_TEARDOWN_BUDGET: Duration = Duration::from_secs(4);
+
 // The document decoder's policy constants and the wire's must be the
 // same values — the decoder crate cannot depend on the protocol crate,
 // so the build proves the identity here where both are visible.
@@ -409,6 +411,7 @@ fn serve_session(
         Arc::new(Mutex::new(skills::UserSkills::from_environment())),
         &Arc::new(ClientRevocation::default()),
         rustx_execution_protocol::DETACHED_CLIENT_RETENTION,
+        rustx_execution_client::workspace_python::cleanup_process_scratch,
     )
 }
 
@@ -423,11 +426,13 @@ fn serve_session_with_cleanup(
     skills: Arc<Mutex<skills::UserSkills>>,
     revocation: &Arc<ClientRevocation>,
     recovery_retention: Duration,
+    cleanup_scratch: impl FnOnce() -> io::Result<()>,
 ) -> Result<(), String> {
     let admission = pair.admission.clone();
     let saves = Arc::new(Mutex::new(saves::Saves::new(admission.clone())));
     let mut recovery_cutoff = None;
     let mut exit_cutoff = None;
+    let mut failed_reset = None;
     let operations = Arc::new(
         process::Operations::new(admission.clone()).map_err(|error| handshake_error(&error))?,
     );
@@ -495,12 +500,14 @@ fn serve_session_with_cleanup(
                             break Err(String::from("unresolved watch cleanup"));
                         }
                         watches = Arc::new(watch::Watches::new());
-                        state
-                            .skills
-                            .lock()
-                            .expect("User Skills")
-                            .lane_lost()
-                            .map_err(|_| String::from("unresolved User Skill transfer cleanup"))?;
+                        // A recoverable loss discards its private stage while
+                        // preserving catalog leases. Do not admit a replacement
+                        // lane until this physical reset has settled in budget.
+                        let reset = Arc::new(skills::SkillCleanup::default());
+                        if !reset.reset_by(skills.clone(), cutoff) {
+                            failed_reset = Some(reset);
+                            break Err(String::from("unresolved User Skill transfer cleanup"));
+                        }
                     }
                     if control_end == ControlEnd::Revoked {
                         break Ok(());
@@ -522,25 +529,43 @@ fn serve_session_with_cleanup(
         drop(stop);
         result
     });
-    // An unresolved worker is never reported as a clean exit.
+    // Skill teardown and independent outputs must all be attempted before
+    // reporting any failure. Scratch still depends on physical process settlement.
     let operations_settled = operations.shutdown();
-    let cutoff = recovery_cutoff
-        .or(exit_cutoff)
-        .unwrap_or_else(|| Instant::now() + recovery_retention);
-    // A confirmed receipt already proved Skill settlement within its turn.
-    // Closing sessions must still prove cleanup within the recovery budget.
-    if !revocation.settled() && !revocation.skills.close_by(skills.clone(), cutoff) {
-        // Data and control owners are joined. If no worker owns the registry,
-        // leave its verified private stage for recovery instead of doing I/O
-        // in Transfer::drop after the absolute teardown cutoff.
-        revocation.skills.abandon_unowned(skills);
+    let skills_settled = if let Some(reset) = failed_reset {
+        // This reset owns the registry until it settles. A terminal close
+        // would duplicate its work or block on the same outstanding I/O.
+        reset.abandon_unowned(skills);
+        false
+    } else if revocation.settled() {
+        // A confirmed receipt already proved Skill settlement within its turn.
+        true
+    } else {
+        let cutoff = if revocation.started() {
+            recovery_cutoff
+                .or(exit_cutoff)
+                .unwrap_or_else(|| Instant::now() + CLIENT_TEARDOWN_BUDGET)
+        } else {
+            // A successful ordinary reset can outlive re-pair's retention
+            // window. Terminal cleanup gets the existing teardown budget.
+            Instant::now() + CLIENT_TEARDOWN_BUDGET
+        };
+        let settled = revocation.skills.close_by(skills.clone(), cutoff);
+        if !settled {
+            // Data and control owners are joined. If no worker owns the
+            // registry, leave its verified private stage for next-bind recovery.
+            revocation.skills.abandon_unowned(skills);
+        }
+        settled
+    };
+    let saves_settled = saves.lock().expect("managed output").close();
+    let drained = operations_settled.and_then(|()| cleanup_scratch());
+    if !skills_settled {
         return Err(String::from("unresolved User Skill transfer cleanup"));
     }
-    if !saves.lock().expect("managed output").close() {
+    if !saves_settled {
         return Err(String::from("unresolved managed output cleanup"));
     }
-    let drained = operations_settled
-        .and_then(|()| rustx_execution_client::workspace_python::cleanup_process_scratch());
     match (result, drained) {
         (Ok(()), Ok(())) => Ok(()),
         (Err(error), _) => Err(error),
@@ -658,7 +683,7 @@ struct ClientControlWorker {
 #[derive(Default)]
 struct ClientRevocation {
     state: AtomicU8,
-    skills: Arc<skills::TerminalCleanup>,
+    skills: Arc<skills::SkillCleanup>,
 }
 
 impl ClientRevocation {
@@ -726,7 +751,7 @@ fn settle_revocation(
     revocation: &ClientRevocation,
 ) -> bool {
     // Leave time in the Server's command budget for the physical receipt.
-    let cutoff = std::time::Instant::now() + std::time::Duration::from_secs(4);
+    let cutoff = Instant::now() + CLIENT_TEARDOWN_BUDGET;
     arbitration.revoke();
     operations.revoke();
     // Transfer physical ownership before another teardown drain can exhaust

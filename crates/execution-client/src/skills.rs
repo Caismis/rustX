@@ -26,9 +26,9 @@ pub(super) struct UserSkills {
     closed: Option<bool>,
 }
 
-/// A terminal cleanup keeps its physical owner across control-lane timeouts.
+/// A Skill cleanup keeps its physical owner across bounded waits and lane recovery.
 #[derive(Default)]
-pub(super) struct TerminalCleanup {
+pub(super) struct SkillCleanup {
     state: Mutex<CleanupState>,
     finished: Condvar,
 }
@@ -41,13 +41,25 @@ enum CleanupState {
     Finished(bool),
 }
 
-impl TerminalCleanup {
+impl SkillCleanup {
     pub(super) fn close_by(
         self: &Arc<Self>,
         registry: Arc<Mutex<UserSkills>>,
         cutoff: Instant,
     ) -> bool {
         self.start_by(registry, cutoff) && self.wait_by(cutoff)
+    }
+
+    pub(super) fn reset_by(
+        self: &Arc<Self>,
+        registry: Arc<Mutex<UserSkills>>,
+        cutoff: Instant,
+    ) -> bool {
+        self.start_work_by(cutoff, move || {
+            registry
+                .lock()
+                .is_ok_and(|mut skills| skills.lane_lost().is_ok())
+        }) && self.wait_by(cutoff)
     }
 
     pub(super) fn start_by(
@@ -853,7 +865,7 @@ mod tests {
 
     #[test]
     fn terminal_cleanup_does_not_start_after_an_expired_cutoff() {
-        let cleanup = Arc::new(TerminalCleanup::default());
+        let cleanup = Arc::new(SkillCleanup::default());
         let started = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let observed = started.clone();
         assert!(!cleanup.run_by(Instant::now(), move || {
@@ -866,7 +878,7 @@ mod tests {
 
     #[test]
     fn terminal_cleanup_keeps_one_pending_worker_across_turn_timeouts() {
-        let cleanup = Arc::new(TerminalCleanup::default());
+        let cleanup = Arc::new(SkillCleanup::default());
         let (entered, started) = std::sync::mpsc::channel();
         let (release, held) = std::sync::mpsc::channel();
         let (reply, received) = std::sync::mpsc::channel();
@@ -904,13 +916,22 @@ mod tests {
 
     #[test]
     fn terminal_cleanup_preserves_physical_failure_across_turns() {
-        let cleanup = Arc::new(TerminalCleanup::default());
+        let cleanup = Arc::new(SkillCleanup::default());
         assert!(!cleanup.run_by(Instant::now() + Duration::from_secs(5), || false));
         assert!(!cleanup.run_by(Instant::now() + Duration::from_secs(5), || true));
     }
 
+    #[derive(Clone, Copy)]
+    enum SessionCleanupCase {
+        TerminalPending,
+        TerminalUnstarted,
+        LossPending,
+        LossRecovered,
+        LossExpired,
+    }
+
     #[allow(clippy::too_many_lines)] // Exercise the real session and physical cleanup owner together.
-    fn session_exit_with_delayed_or_unstarted_cleanup(pending: bool) {
+    fn session_exit_with_cleanup(scenario: SessionCleanupCase) {
         use rustx_execution_protocol::transport::{read_record, write_record};
         use rustx_execution_protocol::{
             Admission, ClientInstanceId, ControlPoll, ControlReply, ControlTurn, EnvironmentId,
@@ -920,12 +941,66 @@ mod tests {
         use std::os::unix::net::UnixStream;
         use std::sync::atomic::{AtomicUsize, Ordering};
 
+        fn mock_pair(admission: Admission) -> (crate::Pair, std::thread::JoinHandle<()>) {
+            let (data, server_data) = UnixStream::pair().unwrap();
+            let (control, mut server_control) = UnixStream::pair().unwrap();
+            server_control
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let peer = std::thread::spawn(move || {
+                let mut data = Some(server_data);
+                while let Ok(poll) = read_record::<ControlPoll>(&mut server_control) {
+                    assert_ne!(poll.receipt, Some(ControlReply::Revoked));
+                    write_record(
+                        &mut server_control,
+                        &ControlTurn {
+                            sequence: poll.sequence,
+                            health: poll.health,
+                            request: None,
+                        },
+                    )
+                    .unwrap();
+                    drop(data.take());
+                }
+            });
+            (
+                crate::Pair {
+                    data: RecordChannel::unix(data),
+                    control: RecordChannel::unix(control),
+                    challenge: PairingNonce::from_bytes([0; PairingNonce::LENGTH]),
+                    admission,
+                },
+                peer,
+            )
+        }
+
+        let terminal = matches!(
+            scenario,
+            SessionCleanupCase::TerminalPending | SessionCleanupCase::TerminalUnstarted
+        );
+        let pending = matches!(
+            scenario,
+            SessionCleanupCase::TerminalPending | SessionCleanupCase::LossPending
+        );
+        let recovered = matches!(scenario, SessionCleanupCase::LossRecovered);
+        let expired = matches!(scenario, SessionCleanupCase::LossExpired);
+
         let home = tempfile::tempdir().unwrap();
         let workspace = home.path().canonicalize().unwrap();
         let skills = Arc::new(Mutex::new(UserSkills::from_home(Some(workspace.clone()))));
         let authority = "a".repeat(64);
         let arbitration = super::super::mutation::Arbitration::new();
         for request in [
+            Request::BeginSync {
+                authority: authority.clone(),
+            },
+            Request::BeginPackage {
+                version: "c".repeat(64),
+            },
+            Request::Publish,
+            Request::EndSync {
+                lease: Some(rustx_execution_protocol::skills::LeaseId::new_v4()),
+            },
             Request::BeginSync {
                 authority: authority.clone(),
             },
@@ -942,6 +1017,8 @@ mod tests {
         let owner = workspace
             .join("rustx/.agents/skills/.rustx-sync")
             .join(&authority);
+        let version_lease =
+            Arc::new(fs::File::open(owner.join("c".repeat(64)).join(".lease")).unwrap());
         let stage = fs::read_dir(owner)
             .unwrap()
             .map(|entry| entry.unwrap().path())
@@ -954,64 +1031,64 @@ mod tests {
                         .starts_with(".stage-")
             })
             .unwrap();
+        if expired {
+            let mut registry = skills.lock().unwrap();
+            assert!(registry.close());
+            *registry = UserSkills::from_home(Some(workspace.clone()));
+        }
+        let scratch = workspace.join("python-scratch");
+        fs::create_dir(&scratch).unwrap();
+        fs::write(scratch.join("owned"), b"private scratch").unwrap();
         let revocation = Arc::new(crate::ClientRevocation::default());
-        revocation
-            .state
-            .store(crate::ClientRevocation::CLOSING, Ordering::Release);
+        if terminal {
+            revocation
+                .state
+                .store(crate::ClientRevocation::CLOSING, Ordering::Release);
+        }
         let (release, held) = std::sync::mpsc::channel();
+        let mut holder = None;
         if pending {
             let (entered, started) = std::sync::mpsc::channel();
             let registry = skills.clone();
-            assert!(revocation.skills.start_work_by(
-                Instant::now() + Duration::from_secs(5),
-                move || {
-                    let mut skills = registry.lock().unwrap();
+            if terminal {
+                assert!(revocation.skills.start_work_by(
+                    Instant::now() + Duration::from_secs(5),
+                    move || {
+                        let mut skills = registry.lock().unwrap();
+                        entered.send(()).unwrap();
+                        held.recv().unwrap();
+                        skills.close()
+                    },
+                ));
+            } else {
+                // Hold the actual registry before the fresh session loses its
+                // lanes; the loss-reset worker must acquire it before re-pair.
+                holder = Some(std::thread::spawn(move || {
+                    let _guard = registry.lock().unwrap();
                     entered.send(()).unwrap();
                     held.recv().unwrap();
-                    skills.close()
-                },
-            ));
+                }));
+            }
             started.recv_timeout(Duration::from_secs(5)).unwrap();
         }
-        let (data, server_data) = UnixStream::pair().unwrap();
-        let (control, mut server_control) = UnixStream::pair().unwrap();
-        server_control
-            .set_read_timeout(Some(Duration::from_secs(5)))
-            .unwrap();
-        let peer = std::thread::spawn(move || {
-            let mut data = Some(server_data);
-            while let Ok(poll) = read_record::<ControlPoll>(&mut server_control) {
-                assert_ne!(poll.receipt, Some(ControlReply::Revoked));
-                write_record(
-                    &mut server_control,
-                    &ControlTurn {
-                        sequence: poll.sequence,
-                        health: poll.health,
-                        request: None,
-                    },
-                )
-                .unwrap();
-                drop(data.take());
-            }
-        });
-        let pair = crate::Pair {
-            data: RecordChannel::unix(data),
-            control: RecordChannel::unix(control),
-            challenge: PairingNonce::from_bytes([0; PairingNonce::LENGTH]),
-            admission: Admission {
-                version: PROTOCOL_VERSION,
-                server_incarnation: rustx_execution_protocol::process::ServerIncarnation::generate(
-                ),
-                session: SessionId::new("session-cleanup"),
-                environment: EnvironmentId::new("env-cleanup"),
-                instance: ClientInstanceId::new("client-cleanup"),
-                generation: Generation::try_from(1u64).unwrap(),
-                workspace: workspace.clone(),
-            },
+        let identity = Admission {
+            version: PROTOCOL_VERSION,
+            server_incarnation: rustx_execution_protocol::process::ServerIncarnation::generate(),
+            session: SessionId::new("session-cleanup"),
+            environment: EnvironmentId::new("env-cleanup"),
+            instance: ClientInstanceId::new("client-cleanup"),
+            generation: Generation::try_from(1u64).unwrap(),
+            workspace: workspace.clone(),
         };
+        let (pair, peer) = mock_pair(identity.clone());
+        let extra_peers = Arc::new(Mutex::new(Vec::new()));
+        let later_peers = extra_peers.clone();
         let attempts = Arc::new(AtomicUsize::new(0));
         let reconnects = attempts.clone();
         let completion = revocation.clone();
+        let staged = stage.clone();
+        let leased = version_lease.clone();
+        let cleanup_path = scratch.clone();
         let (finished, result) = std::sync::mpsc::channel();
         let session = std::thread::spawn(move || {
             let root = PackageDirectory::open(&workspace).unwrap();
@@ -1019,18 +1096,37 @@ mod tests {
                 pair,
                 &root,
                 |_| {
-                    reconnects.fetch_add(1, Ordering::Relaxed);
-                    Err(crate::PairFailure::Refused(
-                        rustx_execution_protocol::Reject::Revoked,
-                    ))
+                    let attempt = reconnects.fetch_add(1, Ordering::Relaxed);
+                    if recovered {
+                        assert!(!staged.exists(), "re-pair follows physical stage removal");
+                        assert_eq!(
+                            rustix::fs::flock(
+                                &*leased,
+                                rustix::fs::FlockOperation::NonBlockingLockExclusive
+                            ),
+                            Err(rustix::io::Errno::WOULDBLOCK),
+                            "a recoverable lane reset retains its published catalog lease",
+                        );
+                        if attempt == 0 {
+                            let (replacement, peer) = mock_pair(identity.clone());
+                            later_peers.lock().unwrap().push(peer);
+                            return Ok(replacement);
+                        }
+                    }
+                    Err(crate::PairFailure::Refused(if expired {
+                        rustx_execution_protocol::Reject::AlreadyConnected
+                    } else {
+                        rustx_execution_protocol::Reject::Revoked
+                    }))
                 },
                 skills,
                 &revocation,
-                if pending {
-                    Duration::from_millis(250)
-                } else {
+                if matches!(scenario, SessionCleanupCase::TerminalUnstarted) {
                     Duration::ZERO
+                } else {
+                    Duration::from_millis(250)
                 },
+                || fs::remove_dir_all(cleanup_path),
             );
             finished.send(outcome).unwrap();
         });
@@ -1046,27 +1142,64 @@ mod tests {
         }
         assert_eq!(
             outcome.unwrap(),
-            Err("unresolved User Skill transfer cleanup".into())
+            if recovered {
+                Ok(())
+            } else if expired {
+                Err("same-instance recovery expired".into())
+            } else {
+                Err("unresolved User Skill transfer cleanup".into())
+            }
         );
         session.join().unwrap();
         peer.join().unwrap();
-        assert_eq!(attempts.load(Ordering::Relaxed), usize::from(pending));
-        assert!(
-            stage.is_dir(),
-            "exit must not remove a worker-owned or abandoned stage"
-        );
-        if pending {
-            release.send(()).unwrap();
-            assert!(
-                completion
-                    .skills
-                    .wait_by(Instant::now() + Duration::from_secs(5))
-            );
+        for peer in extra_peers.lock().unwrap().drain(..) {
+            peer.join().unwrap();
+        }
+        if expired {
+            assert!(attempts.load(Ordering::Relaxed) > 0);
         } else {
-            let mut recovered = UserSkills::from_home(Some(home.path().to_path_buf()));
-            recovered
-                .dispatch(&Request::BeginSync { authority }, &arbitration)
-                .unwrap();
+            assert_eq!(
+                attempts.load(Ordering::Relaxed),
+                if recovered {
+                    2
+                } else {
+                    usize::from(pending && terminal)
+                }
+            );
+        }
+        assert!(
+            !scratch.exists(),
+            "independent scratch cleanup runs even when Skill cleanup is unresolved"
+        );
+        if !terminal {
+            assert!(!completion.started(), "the loss happened without Revoke");
+        }
+        if !recovered && !expired {
+            assert!(
+                stage.is_dir(),
+                "exit must not remove a worker-owned or abandoned stage"
+            );
+            if pending {
+                release.send(()).unwrap();
+                if terminal {
+                    assert!(
+                        completion
+                            .skills
+                            .wait_by(Instant::now() + Duration::from_secs(5))
+                    );
+                } else {
+                    holder.take().unwrap().join().unwrap();
+                    let cutoff = Instant::now() + Duration::from_secs(5);
+                    while stage.exists() && Instant::now() < cutoff {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                }
+            } else {
+                let mut fresh = UserSkills::from_home(Some(home.path().to_path_buf()));
+                fresh
+                    .dispatch(&Request::BeginSync { authority }, &arbitration)
+                    .unwrap();
+            }
         }
         assert!(
             !stage.exists(),
@@ -1076,12 +1209,27 @@ mod tests {
 
     #[test]
     fn session_exit_after_repair_refusal_does_not_wait_for_pending_cleanup() {
-        session_exit_with_delayed_or_unstarted_cleanup(true);
+        session_exit_with_cleanup(SessionCleanupCase::TerminalPending);
     }
 
     #[test]
     fn session_exit_after_expiry_abandons_unstarted_cleanup_for_recovery() {
-        session_exit_with_delayed_or_unstarted_cleanup(false);
+        session_exit_with_cleanup(SessionCleanupCase::TerminalUnstarted);
+    }
+
+    #[test]
+    fn session_loss_does_not_repair_while_skill_reset_is_pending() {
+        session_exit_with_cleanup(SessionCleanupCase::LossPending);
+    }
+
+    #[test]
+    fn session_loss_reset_preserves_published_leases_before_repair() {
+        session_exit_with_cleanup(SessionCleanupCase::LossRecovered);
+    }
+
+    #[test]
+    fn session_recovery_expiry_with_empty_registry_is_not_a_skill_cleanup_failure() {
+        session_exit_with_cleanup(SessionCleanupCase::LossExpired);
     }
 
     #[test]
