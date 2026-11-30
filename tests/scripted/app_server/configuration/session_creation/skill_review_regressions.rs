@@ -591,7 +591,7 @@ async fn start_wss_client(fixture: &Fixture, bootstrap: &Path) -> tokio::process
         match admission {
             EndpointAdmission::Live => return child,
             EndpointAdmission::Pending => {}
-            other => panic!("WSS admission refused: {other:?}"),
+            other @ EndpointAdmission::Rejected(_) => panic!("WSS admission refused: {other:?}"),
         }
     }
 }
@@ -693,7 +693,7 @@ async fn measure_real_client_eager_cold_and_hit_readiness() {
             let _ = client.kill().await;
             let _ = client.wait().await;
         }
-        let result = serde_json::json!({ "scenario": "one User package, 1 MiB SKILL.md and eight 1 MiB regular attachments; fresh separate Client HOME for each pair; warm OS page cache; admitted Unix Client", "scope": "eager User discovery, marker hashing/revalidation, transfer or retain and Client-visible catalog return after Client admission; excludes artifact preparation, process startup and other Session configuration; no fingerprint wait", "profile": "debug, debug info disabled", "absolute_budget_ms": 120000, "samples": samples });
+        let result = serde_json::json!({ "scenario": "one User package, 1 MiB SKILL.md and eight 1 MiB regular attachments; fresh separate Client HOME for each pair; warm OS page cache; admitted Unix Client", "scope": "eager User discovery, marker hashing/revalidation, transfer or retain and Client-visible catalog return after Client admission; excludes artifact preparation, process startup and other Session configuration; no fingerprint wait", "profile": "debug, debug info disabled", "absolute_budget_ms": 120_000, "samples": samples });
         println!("SKILL_BIND_MEASUREMENT={result}");
         if let Some(path) = std::env::var_os("RUSTX_SKILL_BIND_MEASUREMENT_OUT") { std::fs::write(path, serde_json::to_vec_pretty(&result).unwrap()).unwrap(); }
     })).await;

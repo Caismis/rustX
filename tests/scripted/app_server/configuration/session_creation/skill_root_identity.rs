@@ -820,3 +820,123 @@ async fn package_overlay_is_copied_even_when_collection_is_shared() {
     }))
     .await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn held_host_attachment_timeout_releases_client_lock_and_allows_same_instance_recovery() {
+    use rustix::fs::{FlockOperation, flock};
+    Box::pin(bounded(async {
+        let fixture = Fixture::with_session_count(None, 1).await;
+        let home = fixture
+            .manager
+            .configuration
+            .source_bindings()
+            .home_directory
+            .clone();
+        let package = write_skill(&home);
+        std::fs::write(package.join("attachment"), vec![b'x'; 256 * 1024]).unwrap();
+        let marker_bytes = std::fs::metadata(package.join("SKILL.md")).unwrap().len();
+        let temporary = tempfile::tempdir().unwrap();
+        let base = temporary.path().canonicalize().unwrap();
+        let mut client = start_client_with_separate_home(&fixture, &base).await;
+        let pid = client.id();
+        let endpoint = fixture
+            .manager
+            .execution_endpoint(&fixture.sessions[0].id)
+            .unwrap();
+        let (entered, held) = tokio::sync::oneshot::channel();
+        let (resume, blocked) = std::sync::mpsc::channel();
+        let mut entered = Some(entered);
+        let mut sent = 0;
+        endpoint.on_user_skill_chunk(move |bytes| {
+            sent += bytes;
+            if sent > marker_bytes
+                && let Some(entered) = entered.take()
+            {
+                entered.send(()).unwrap();
+                blocked.recv().unwrap();
+            }
+        });
+        let cutoff = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let copying_endpoint = endpoint.clone();
+        let copying_home = home.clone();
+        let copying = tokio::task::spawn_blocking(move || {
+            copying_endpoint.sync_user_skills(
+                &copying_home,
+                &crate::runtime::CancellationSignal::new(),
+                cutoff,
+            )
+        });
+        held.await.unwrap();
+        let stale_timeout = endpoint.user_skill_pair_timeout_for_test(&home).unwrap();
+        let cache = base.join("client-home/rustx/.agents/skills/.rustx-sync");
+        let lock_path = std::fs::read_dir(&cache)
+            .unwrap()
+            .map(Result::unwrap)
+            .map(|entry| entry.path().join(".lock"))
+            .find(|path| path.is_file())
+            .unwrap();
+        let lock = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(lock_path)
+            .unwrap();
+        assert_eq!(
+            flock(&lock, FlockOperation::NonBlockingLockExclusive),
+            Err(rustix::io::Errno::AGAIN)
+        );
+        let error = copying.await.unwrap().err().unwrap();
+        assert!(
+            error
+                .get_ref()
+                .unwrap()
+                .is::<rustx_execution_server::WriteOutcomeUnknown>()
+        );
+        assert!(endpoint.user_skill_flight_unsettled_for_test(&home));
+        // Client reset must release its physical authority lock while Host
+        // attachment work is still held inside the data checkout.
+        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            loop {
+                match flock(&lock, FlockOperation::NonBlockingLockExclusive) {
+                    Ok(()) => break,
+                    Err(rustix::io::Errno::AGAIN) => {
+                        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                    }
+                    Err(error) => panic!("unexpected cache lock failure: {error}"),
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert!(endpoint.user_skill_flight_unsettled_for_test(&home));
+        flock(&lock, FlockOperation::Unlock).unwrap();
+        assert!(client.try_wait().unwrap().is_none());
+        resume.send(()).unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            while endpoint.user_skill_flight_unsettled_for_test(&home) {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+        Fixture::admit_execution_pair(&endpoint).await;
+        assert_eq!(client.id(), pid);
+        // Replaying the old timeout capability cannot affect the new pair.
+        stale_timeout();
+        let current = endpoint.clone();
+        tokio::task::spawn_blocking(move || {
+            current.user_skills_inquiry(
+                &rustx_execution_protocol::skills::Request::RootIdentity,
+                std::time::Instant::now() + std::time::Duration::from_secs(3),
+            )
+        })
+        .await
+        .unwrap()
+        .unwrap();
+        fixture.load(0).await.unwrap().unwrap();
+        assert!(catalog_path(&fixture).starts_with(cache));
+        fixture.close().await;
+        let _ = client.kill().await;
+        let _ = client.wait().await;
+    }))
+    .await;
+}

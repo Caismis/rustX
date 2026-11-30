@@ -185,8 +185,11 @@ when an admitted mutation remains unresolved. Caller cancellation preserves
 within its deadline, and the registry retains ownership until physical
 settlement. Mutation admission and terminal-state checks use the same flight
 lock.
-A transfer that exhausts the budget retires its data lane instead of leaving
-a synchronization lock stranded while advertising a healthy binding.
+Expiry during an unresolved transfer detaches the exact authenticated pair.
+The Client can release its cache lock while the Host worker still owns its
+remaining work. Same-instance recovery remains available. Acknowledged cache
+contention counts as ordinary waiting and can end with `TimedOut` or
+`Interrupted`.
 
 The real-Client cold/hit measurement is separate from background fingerprint
 and discovery-only benchmarks. Its scenario, exact timing boundary and raw

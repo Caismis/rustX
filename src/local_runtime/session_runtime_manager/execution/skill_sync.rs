@@ -91,9 +91,28 @@ struct SyncFlight {
     waiters: std::sync::atomic::AtomicUsize,
 }
 
+#[derive(Clone)]
+struct FlightPair {
+    endpoint: std::sync::Weak<LocalExecutionEndpoint>,
+    connection: rustx_execution_protocol::ConnectionId,
+}
+
+impl FlightPair {
+    fn disconnect(&self) {
+        if let Some(endpoint) = self.endpoint.upgrade()
+            && let super::EndpointAuthority::Reserved(reserved) = &endpoint.authority
+        {
+            // Exact identity arbitration and seized shutdown handles never
+            // take the endpoint data mutex or touch a replacement pair.
+            reserved.binding.disconnect(&self.connection);
+        }
+    }
+}
+
 struct FlightState {
     result: Option<Result<UserSkillSync, FlightError>>,
-    mutation_started: bool,
+    sync_unresolved: bool,
+    pair: Option<FlightPair>,
     transfer_remaining: u64,
     #[cfg(test)]
     after_transfer: Option<Box<dyn FnOnce() + Send>>,
@@ -108,7 +127,8 @@ impl SyncFlight {
             signal,
             state: std::sync::Mutex::new(FlightState {
                 result: None,
-                mutation_started: false,
+                sync_unresolved: false,
+                pair: None,
                 transfer_remaining: MAX_SYNC_BYTES,
                 #[cfg(test)]
                 after_transfer: None,
@@ -135,8 +155,69 @@ impl SyncFlight {
             });
         }
         check_sync_budget(&self.signal, self.deadline)?;
-        state.mutation_started = true;
+        state.sync_unresolved = true;
         Ok(())
+    }
+
+    fn capture_pair(
+        &self,
+        endpoint: &std::sync::Arc<LocalExecutionEndpoint>,
+        connection: &LocalConnection,
+    ) -> io::Result<()> {
+        let mut state = self.state.lock().expect("User Skill flight state");
+        if let Some(outcome) = &state.result {
+            return Err(match outcome {
+                Err(error) => error.clone().into_error(),
+                Ok(_) => io::ErrorKind::InvalidInput.into(),
+            });
+        }
+        check_sync_budget(&self.signal, self.deadline)?;
+        state.pair = Some(FlightPair {
+            endpoint: std::sync::Arc::downgrade(endpoint),
+            connection: connection.connection_id().clone(),
+        });
+        Ok(())
+    }
+
+    fn disconnect_unresolved(&self) {
+        let pair = {
+            let state = self.state.lock().expect("User Skill flight state");
+            state.sync_unresolved.then(|| state.pair.clone()).flatten()
+        };
+        if let Some(pair) = pair {
+            pair.disconnect();
+        }
+    }
+
+    fn begin_sync_exchange(
+        &self,
+        dispatch: impl FnOnce() -> io::Result<Reply>,
+    ) -> io::Result<Reply> {
+        self.begin_mutation()?;
+        let outcome = dispatch();
+        match &outcome {
+            Ok(Reply::Busy) => self.resolve_sync(),
+            Err(error)
+                if !error.get_ref().is_some_and(
+                    <dyn std::error::Error + Send + Sync>::is::<
+                        rustx_execution_server::WriteOutcomeUnknown,
+                    >,
+                ) =>
+            {
+                self.resolve_sync();
+            }
+            // SyncStarted owns an admitted sync until EndSync is proved.
+            // An unanswered exchange cannot establish no admission.
+            _ => {}
+        }
+        outcome
+    }
+
+    fn resolve_sync(&self) {
+        self.state
+            .lock()
+            .expect("User Skill flight state")
+            .sync_unresolved = false;
     }
 
     fn transfer_remaining(&self) -> u64 {
@@ -202,7 +283,7 @@ impl SyncFlights {
         flight: &std::sync::Arc<SyncFlight>,
         work: impl FnOnce(&SyncFlight) -> io::Result<UserSkillSync> + Send + 'static,
     ) {
-        let active = self.active.clone();
+        let registry = self.active.clone();
         let owned_key = key.to_owned();
         let owned_flight = flight.clone();
         let runtime = tokio::runtime::Handle::try_current().ok();
@@ -217,19 +298,28 @@ impl SyncFlights {
                                 rustx_execution_server::WriteOutcomeUnknown,
                             ))
                         });
-                let mut active = active.lock().expect("User Skill flight registry");
+                let active = registry.lock().expect("User Skill flight registry");
                 let mut state = owned_flight.state.lock().expect("User Skill flight state");
                 if state.result.is_none() {
-                    state.result = Some(if Instant::now() >= owned_flight.deadline {
-                        Err(flight_timeout(state.mutation_started))
+                    state.result = Some(if state.sync_unresolved {
+                        Err(flight_timeout(true))
+                    } else if Instant::now() >= owned_flight.deadline {
+                        Err(flight_timeout(false))
                     } else {
                         outcome
                             .map_err(|error| FlightError::from_error(&error, &owned_flight.signal))
                     });
                 }
-                active.remove(&owned_key);
+                let pair = state.sync_unresolved.then(|| state.pair.clone()).flatten();
                 drop(state);
                 drop(active);
+                if let Some(pair) = pair {
+                    pair.disconnect();
+                }
+                registry
+                    .lock()
+                    .expect("User Skill flight registry")
+                    .remove(&owned_key);
                 owned_flight.ready.notify_all();
             });
         if let Err(error) = spawned {
@@ -275,31 +365,45 @@ impl SyncFlights {
             let mut state = flight.state.lock().expect("User Skill flight state");
             loop {
                 if signal.is_cancelled() {
-                    return Err(
-                        if state.mutation_started
-                            && state.result.as_ref().is_none_or(
-                                |outcome| matches!(outcome, Err(error) if error.outcome_unknown),
-                            )
-                        {
-                            io::Error::other(rustx_execution_server::WriteOutcomeUnknown)
-                        } else {
-                            io::Error::new(
-                                io::ErrorKind::Interrupted,
-                                "User Skill synchronization cancelled",
-                            )
-                        },
-                    );
+                    let error = if state.sync_unresolved
+                        && state.result.as_ref().is_none_or(
+                            |outcome| matches!(outcome, Err(error) if error.outcome_unknown),
+                        ) {
+                        io::Error::other(rustx_execution_server::WriteOutcomeUnknown)
+                    } else {
+                        io::Error::new(
+                            io::ErrorKind::Interrupted,
+                            "User Skill synchronization cancelled",
+                        )
+                    };
+                    let pair = (state.sync_unresolved && flight.signal.is_cancelled())
+                        .then(|| state.pair.clone())
+                        .flatten();
+                    drop(state);
+                    if let Some(pair) = pair {
+                        pair.disconnect();
+                    }
+                    return Err(error);
                 }
                 if Instant::now() >= cutoff {
-                    let error = flight_timeout(state.mutation_started);
-                    if cutoff == flight.deadline {
-                        // Expiry ends readiness, but the physical worker retains
-                        // this registry slot until its filesystem work settles.
+                    let error = flight_timeout(state.sync_unresolved);
+                    let owned_cutoff = cutoff == flight.deadline;
+                    let pair = (owned_cutoff && state.sync_unresolved)
+                        .then(|| state.pair.clone())
+                        .flatten();
+                    if owned_cutoff {
+                        // Preserve the physical owner, but unblock Client lane
+                        // reset even when Host I/O still holds the data mutex.
                         state.result.get_or_insert_with(|| Err(error.clone()));
-                        drop(state);
-                        flight.signal.cancel();
-                        flight.ready.notify_all();
                     }
+                    drop(state);
+                    if owned_cutoff {
+                        flight.signal.cancel();
+                    }
+                    if let Some(pair) = pair {
+                        pair.disconnect();
+                    }
+                    flight.ready.notify_all();
                     return Err(error.into_error());
                 }
                 if let Some(outcome) = &state.result {
@@ -323,8 +427,8 @@ impl SyncFlights {
     }
 }
 
-fn flight_timeout(mutation_started: bool) -> FlightError {
-    let error = if mutation_started {
+fn flight_timeout(sync_unresolved: bool) -> FlightError {
+    let error = if sync_unresolved {
         io::Error::other(rustx_execution_server::WriteOutcomeUnknown)
     } else {
         io::Error::new(
@@ -1114,6 +1218,22 @@ impl LocalExecutionEndpoint {
         ))
     }
 
+    #[cfg(test)]
+    pub(crate) fn user_skill_pair_timeout_for_test(&self, home: &Path) -> Option<impl Fn()> {
+        let active = self.user_skill_flights.active.lock().unwrap();
+        let pair = active.get(home)?.state.lock().unwrap().pair.clone()?;
+        Some(move || pair.disconnect())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn user_skill_flight_unsettled_for_test(&self, home: &Path) -> bool {
+        self.user_skill_flights
+            .active
+            .lock()
+            .unwrap()
+            .contains_key(home)
+    }
+
     /// Eagerly synchronize every discoverable Host User Skill and return a
     /// mapping from collection-relative instruction paths to Client paths.
     /// A matching marker skips the entire package without visiting assets.
@@ -1296,6 +1416,7 @@ impl LocalExecutionEndpoint {
                     if matches!(&reserved.listener, super::ExecutionListener::WebSocket(_))
             );
         let copied = self.with_bounded_data_connection(deadline, |connection| {
+            flight.capture_pair(self, connection)?;
             let result = sync_packages(
                 connection,
                 &authority,
@@ -1486,13 +1607,14 @@ fn sync_packages(
         if Instant::now() >= deadline {
             return Err(io::ErrorKind::TimedOut.into());
         }
-        flight.begin_mutation()?;
-        match connection.user_skill_transfer_until(
-            &Request::BeginSync {
-                authority: authority.into(),
-            },
-            deadline.min(wire_deadline()),
-        )? {
+        match flight.begin_sync_exchange(|| {
+            connection.user_skill_transfer_until(
+                &Request::BeginSync {
+                    authority: authority.into(),
+                },
+                deadline.min(wire_deadline()),
+            )
+        })? {
             Reply::SyncStarted => {
                 break;
             }
@@ -1519,7 +1641,7 @@ fn sync_packages(
     if Instant::now() >= deadline {
         // The readiness caller has already expired. Retire the lane rather
         // than leaving a begun sync locked without time to acknowledge EndSync.
-        connection.disconnect();
+        flight.disconnect_unresolved();
         return Err(flight_timeout(true).into_error());
     }
     let ended = connection.user_skill_transfer_until(
@@ -1528,6 +1650,9 @@ fn sync_packages(
         },
         deadline.min(wire_deadline()),
     );
+    if matches!(&ended, Ok(Reply::SyncEnded)) {
+        flight.resolve_sync();
+    }
     match (result, ended) {
         (Ok(paths), Ok(Reply::SyncEnded)) => Ok(paths),
         (_, Err(error)) | (Err(error), _) => Err(error),
@@ -2058,7 +2183,7 @@ mod tests {
 
     #[test]
     fn held_capture_obeys_absolute_deadline_and_keeps_one_physical_owner() {
-        for mutation_started in [false, true] {
+        for sync_unresolved in [false, true] {
             let flights = std::sync::Arc::new(SyncFlights::default());
             let owner_flights = flights.clone();
             let temp = tempfile::tempdir().unwrap();
@@ -2077,7 +2202,7 @@ mod tests {
                     &crate::runtime::CancellationSignal::new(),
                     cutoff,
                     move |flight| {
-                        flight.state.lock().unwrap().mutation_started = mutation_started;
+                        flight.state.lock().unwrap().sync_unresolved = sync_unresolved;
                         entered.send(()).unwrap();
                         released.recv().unwrap();
                         // Simulate a filesystem read completing after the timeout,
@@ -2097,7 +2222,7 @@ mod tests {
             assert!(Instant::now() < cutoff + std::time::Duration::from_secs(2));
             assert_eq!(
                 error.kind(),
-                if mutation_started {
+                if sync_unresolved {
                     io::ErrorKind::Other
                 } else {
                     io::ErrorKind::TimedOut
@@ -2109,21 +2234,21 @@ mod tests {
                         rustx_execution_server::WriteOutcomeUnknown,
                     >
                 ),
-                mutation_started
+                sync_unresolved
             );
             assert_eq!(flights.active.lock().unwrap().len(), 1);
             let refused = flight.begin_mutation().unwrap_err();
             assert_eq!(
                 refused.kind(),
-                if mutation_started {
+                if sync_unresolved {
                     io::ErrorKind::Other
                 } else {
                     io::ErrorKind::TimedOut
                 }
             );
             assert_eq!(
-                flight.state.lock().unwrap().mutation_started,
-                mutation_started
+                flight.state.lock().unwrap().sync_unresolved,
+                sync_unresolved
             );
             let error = flights
                 .run(
@@ -2136,7 +2261,7 @@ mod tests {
                 .unwrap();
             assert_eq!(
                 error.kind(),
-                if mutation_started {
+                if sync_unresolved {
                     io::ErrorKind::Other
                 } else {
                     io::ErrorKind::TimedOut
@@ -2164,14 +2289,14 @@ mod tests {
     #[test]
     fn cancelled_caller_preserves_unknown_while_mutation_is_unsettled() {
         let flights = std::sync::Arc::new(SyncFlights::default());
-        let owned = flights.clone();
+        let worker_flights = flights.clone();
         let signal = crate::runtime::CancellationSignal::new();
         let owner_signal = signal.clone();
         let (entered, started) = std::sync::mpsc::channel();
         let (release, released) = std::sync::mpsc::channel();
         let key = Path::new("/home/held-mutation");
         let owner = std::thread::spawn(move || {
-            owned.run(key, &owner_signal, wire_deadline(), move |flight| {
+            worker_flights.run(key, &owner_signal, wire_deadline(), move |flight| {
                 flight.begin_mutation()?;
                 entered.send(()).unwrap();
                 released.recv().unwrap();
@@ -2194,6 +2319,160 @@ mod tests {
         while !flights.active.lock().unwrap().is_empty() {
             assert!(Instant::now() < done);
             std::thread::yield_now();
+        }
+    }
+
+    #[test]
+    fn acknowledged_busy_refusal_and_end_sync_have_no_outstanding_mutation() {
+        for acknowledged in ["busy", "refused", "ended"] {
+            for cancel in [false, true] {
+                let flights = std::sync::Arc::new(SyncFlights::default());
+                let worker_flights = flights.clone();
+                let signal = crate::runtime::CancellationSignal::new();
+                let owner_signal = signal.clone();
+                let (entered, backoff) = std::sync::mpsc::channel();
+                let (release, released) = std::sync::mpsc::channel();
+                let key = Path::new("/home/resolved-sync");
+                let deadline = if cancel {
+                    wire_deadline()
+                } else {
+                    Instant::now() + std::time::Duration::from_millis(500)
+                };
+                let owner = std::thread::spawn(move || {
+                    worker_flights.run(key, &owner_signal, deadline, move |flight| {
+                        match acknowledged {
+                            "busy" => assert_eq!(
+                                flight.begin_sync_exchange(|| Ok(Reply::Busy))?,
+                                Reply::Busy
+                            ),
+                            "refused" => assert_eq!(
+                                flight
+                                    .begin_sync_exchange(|| Err(
+                                        io::ErrorKind::PermissionDenied.into()
+                                    ))
+                                    .unwrap_err()
+                                    .kind(),
+                                io::ErrorKind::PermissionDenied
+                            ),
+                            "ended" => {
+                                assert_eq!(
+                                    flight.begin_sync_exchange(|| Ok(Reply::SyncStarted))?,
+                                    Reply::SyncStarted
+                                );
+                                flight.resolve_sync();
+                            }
+                            _ => unreachable!(),
+                        }
+                        // Hold the acknowledged Busy retry backoff, or the final
+                        // return after a known refusal/proven EndSync, unresolved.
+                        entered.send(()).unwrap();
+                        released.recv().unwrap();
+                        check_sync_budget(&flight.signal, deadline)?;
+                        panic!("cancelled or expired flight must refuse further work")
+                    })
+                });
+                backoff
+                    .recv_timeout(std::time::Duration::from_secs(2))
+                    .unwrap();
+                let flight = flights.active.lock().unwrap().get(key).unwrap().clone();
+                assert!(!flight.state.lock().unwrap().sync_unresolved);
+                if cancel {
+                    signal.cancel();
+                }
+                let error = owner.join().unwrap().err().unwrap();
+                assert_eq!(
+                    error.kind(),
+                    if cancel {
+                        io::ErrorKind::Interrupted
+                    } else {
+                        io::ErrorKind::TimedOut
+                    },
+                    "{acknowledged}"
+                );
+                assert!(!error.get_ref().is_some_and(
+                    <dyn std::error::Error + Send + Sync>::is::<
+                        rustx_execution_server::WriteOutcomeUnknown,
+                    >
+                ));
+                assert_eq!(flights.active.lock().unwrap().len(), 1);
+                assert_eq!(
+                    flight.begin_mutation().unwrap_err().kind(),
+                    if cancel {
+                        io::ErrorKind::Interrupted
+                    } else {
+                        io::ErrorKind::TimedOut
+                    }
+                );
+                assert!(!flight.state.lock().unwrap().sync_unresolved);
+                release.send(()).unwrap();
+                let done = wire_deadline();
+                while !flights.active.lock().unwrap().is_empty() {
+                    assert!(Instant::now() < done);
+                    std::thread::yield_now();
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn withheld_begin_sync_reply_preserves_unknown_on_cutoff_and_cancellation() {
+        for cancel in [false, true] {
+            let flights = std::sync::Arc::new(SyncFlights::default());
+            let worker_flights = flights.clone();
+            let signal = crate::runtime::CancellationSignal::new();
+            let owner_signal = signal.clone();
+            let (entered, in_exchange) = std::sync::mpsc::channel();
+            let (reply, withheld) = std::sync::mpsc::channel();
+            let key = Path::new("/home/withheld-begin-sync");
+            let deadline = if cancel {
+                wire_deadline()
+            } else {
+                Instant::now() + std::time::Duration::from_millis(500)
+            };
+            let owner = std::thread::spawn(move || {
+                worker_flights.run(key, &owner_signal, deadline, move |flight| {
+                    flight.begin_sync_exchange(|| {
+                        entered.send(()).unwrap();
+                        withheld.recv().unwrap();
+                        Ok(Reply::SyncStarted)
+                    })?;
+                    flight.resolve_sync();
+                    check_sync_budget(&flight.signal, deadline)?;
+                    panic!("late reply cannot publish readiness")
+                })
+            });
+            in_exchange
+                .recv_timeout(std::time::Duration::from_secs(2))
+                .unwrap();
+            assert!(
+                flights
+                    .active
+                    .lock()
+                    .unwrap()
+                    .get(key)
+                    .unwrap()
+                    .state
+                    .lock()
+                    .unwrap()
+                    .sync_unresolved
+            );
+            if cancel {
+                signal.cancel();
+            }
+            let error = owner.join().unwrap().err().unwrap();
+            assert!(
+                error
+                    .get_ref()
+                    .unwrap()
+                    .is::<rustx_execution_server::WriteOutcomeUnknown>()
+            );
+            assert_eq!(flights.active.lock().unwrap().len(), 1);
+            reply.send(()).unwrap();
+            let done = wire_deadline();
+            while !flights.active.lock().unwrap().is_empty() {
+                assert!(Instant::now() < done);
+                std::thread::yield_now();
+            }
         }
     }
 
