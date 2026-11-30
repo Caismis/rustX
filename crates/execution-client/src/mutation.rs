@@ -375,8 +375,7 @@ impl FileWritePolicy {
                 // ancestor of the other even when the collection is absent.
                 if (protected_stat.st_dev, protected_stat.st_ino)
                     == (target_stat.st_dev, target_stat.st_ino)
-                    && (protected_tail.starts_with(&target_tail)
-                        || target_tail.starts_with(protected_tail))
+                    && missing_tails_overlap(protected_tail, &target_tail)
                 {
                     return Ok(false);
                 }
@@ -399,6 +398,10 @@ impl FileWritePolicy {
                     {
                         return Ok(false);
                     }
+                    require_mount_separation(&resolved, &descriptor, parent, no_nested_mounts)?;
+                    directory
+                        .verify()
+                        .map_err(|_| ReadError::SkillCollectionUnavailable)?;
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
                     if !separated_from_unreadable_collection(
@@ -420,6 +423,70 @@ impl FileWritePolicy {
         }
         Ok(true)
     }
+}
+
+fn missing_tails_overlap(protected: &Path, target: &Path) -> bool {
+    #[cfg(not(target_os = "macos"))]
+    {
+        protected.starts_with(target) || target.starts_with(protected)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        // The reserved components are ASCII. Darwin volumes can fold case
+        // and normalize Unicode, so only an ASCII mismatch proves separation.
+        protected
+            .components()
+            .zip(target.components())
+            .all(|(a, b)| {
+                let a = a.as_os_str().as_encoded_bytes();
+                let b = b.as_os_str().as_encoded_bytes();
+                a.eq_ignore_ascii_case(b) || !a.is_ascii() || !b.is_ascii()
+            })
+    }
+}
+
+fn no_nested_mounts(path: &Path) -> Option<bool> {
+    rustx_confined_fs::NestedMounts::inspect(path).map(|mounts| mounts.has_no_mount_below(path))
+}
+
+/// Descriptor ancestry covers writes in the same mount. A nested mount in
+/// the collection or a separate view of its filesystem can obscure that
+/// ancestry, so those cases need more evidence before a write can proceed.
+fn require_mount_separation(
+    protected: &Path,
+    #[cfg_attr(not(target_os = "linux"), allow(unused_variables))] protected_file: &std::fs::File,
+    target: &PackageDirectory,
+    inspect_mounts: impl FnOnce(&Path) -> Option<bool>,
+) -> Result<(), ReadError> {
+    if inspect_mounts(protected) != Some(true) {
+        return Err(ReadError::SkillCollectionUnavailable);
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use rustix::fs::{AtFlags, StatxFlags, fstat, statx};
+        use std::os::fd::AsFd as _;
+
+        let unavailable = |_| ReadError::SkillCollectionUnavailable;
+        let source = fstat(protected_file).map_err(unavailable)?;
+        let target_fd = target.descriptor();
+        let destination = fstat(target_fd).map_err(unavailable)?;
+        if source.st_dev == destination.st_dev {
+            let mount_id = |fd: std::os::fd::BorrowedFd<'_>| {
+                let stamp =
+                    statx(fd, "", AtFlags::EMPTY_PATH, StatxFlags::MNT_ID).map_err(unavailable)?;
+                if stamp.stx_mask & StatxFlags::MNT_ID.bits() == 0 {
+                    return Err(ReadError::SkillCollectionUnavailable);
+                }
+                Ok(stamp.stx_mnt_id)
+            };
+            if mount_id(protected_file.as_fd())? != mount_id(target_fd.as_fd())? {
+                return Err(ReadError::SkillCollectionUnavailable);
+            }
+        }
+    }
+    target
+        .verify()
+        .map_err(|_| ReadError::SkillCollectionUnavailable)
 }
 
 /// A positively identified regular file at the collection leaf has no
@@ -460,10 +527,8 @@ fn separated_from_regular_collection(
     Ok(true)
 }
 
-/// Prove separation from a known but unreadable collection. A mount on the
-/// target path could expose a descendant without retaining the collection in
-/// its descriptor ancestry, so Linux requires the target to remain on the
-/// namespace root mount. Missing mount evidence fails closed.
+/// Pin a known but unreadable collection with an `O_PATH` descriptor on Linux.
+/// Only a target physically within the Workspace may use this proof.
 #[cfg(target_os = "linux")]
 fn separated_from_unreadable_collection(
     workspace: &Path,
@@ -476,10 +541,7 @@ fn separated_from_unreadable_collection(
         absolute,
         protected,
         target,
-        |path| {
-            rustx_confined_fs::NestedMounts::inspect(path)
-                .map(|mounts| mounts.has_no_mount_below(path))
-        },
+        no_nested_mounts,
     )
 }
 
@@ -491,7 +553,7 @@ fn separated_from_unreadable_collection_with_mounts(
     target: &PackageDirectory,
     inspect_mounts: impl FnOnce(&Path) -> Option<bool>,
 ) -> Result<bool, ReadError> {
-    use rustix::fs::{AtFlags, Mode, OFlags, StatxFlags, fstat, openat, statx};
+    use rustix::fs::{AtFlags, Mode, OFlags, fstat, openat};
 
     if !absolute.starts_with(workspace) {
         return Err(ReadError::SkillCollectionUnavailable);
@@ -546,27 +608,7 @@ fn separated_from_unreadable_collection_with_mounts(
     {
         return Err(ReadError::SkillCollectionUnavailable);
     }
-    let root = PackageDirectory::open(Path::new("/"))
-        .map_err(|_| ReadError::SkillCollectionUnavailable)?;
-    let mount = |directory: &PackageDirectory| {
-        let stamp = statx(
-            directory.descriptor(),
-            "",
-            AtFlags::EMPTY_PATH,
-            StatxFlags::MNT_ID,
-        )
-        .map_err(|_| ReadError::SkillCollectionUnavailable)?;
-        if stamp.stx_mask & StatxFlags::MNT_ID.bits() == 0 {
-            return Err(ReadError::SkillCollectionUnavailable);
-        }
-        Ok(stamp.stx_mnt_id)
-    };
-    if mount(target)? != mount(&root)? {
-        return Err(ReadError::SkillCollectionUnavailable);
-    }
-    if inspect_mounts(protected) != Some(true) {
-        return Err(ReadError::SkillCollectionUnavailable);
-    }
+    require_mount_separation(protected, &protected_file, target, inspect_mounts)?;
     let after = rustix::fs::statat(
         protected_parent.descriptor(),
         name,
@@ -577,9 +619,6 @@ fn separated_from_unreadable_collection_with_mounts(
         return Err(ReadError::SkillCollectionUnavailable);
     }
     protected_parent
-        .verify()
-        .map_err(|_| ReadError::SkillCollectionUnavailable)?;
-    target
         .verify()
         .map_err(|_| ReadError::SkillCollectionUnavailable)?;
     workspace_dir
@@ -1120,6 +1159,44 @@ mod tests {
         assert!(!base.join("user").exists());
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn alternate_case_cannot_claim_missing_official_skill_paths() {
+        let (dir, root) = fixture();
+        let base = dir.path().canonicalize().unwrap();
+        let policy = FileWritePolicy {
+            workspace: base.clone(),
+            protected_roots: vec![base.join("rustx/.agents/skills")],
+        };
+        let mut writes = Writes::new(std::sync::Arc::new(Arbitration::new()), Some(policy));
+        for path in [
+            "RustX",
+            "rustx/.AGENTS/SKILLS",
+            "RUSTX/.agents/SKILLS/pkg/SKILL.md",
+        ] {
+            assert_eq!(
+                writes.prepare(
+                    &root,
+                    Path::new(path),
+                    &WriteExpectation::Absent,
+                    &encode(b"blocked"),
+                ),
+                ClientReply::Error {
+                    kind: ReadError::Denied,
+                },
+            );
+        }
+        assert!(matches!(
+            writes.prepare(
+                &root,
+                Path::new("RUSTX/.agents/skills-backup/guide.md"),
+                &WriteExpectation::Absent,
+                &encode(b"allowed"),
+            ),
+            ClientReply::WritePrepared { .. }
+        ));
+    }
+
     #[test]
     fn aliased_official_collection_is_protected_at_its_physical_location() {
         let (dir, _root) = fixture();
@@ -1342,7 +1419,7 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn inaccessible_ancestor_and_target_mount_uncertainty_report_collection_failure() {
+    fn inaccessible_ancestor_and_target_outside_workspace_report_collection_failure() {
         let (dir, _) = fixture();
         let base = dir.path().canonicalize().unwrap();
         let workspace_path = base.join("workspace");
@@ -1383,7 +1460,7 @@ mod tests {
 
         let _guard = RestorePermissions::deny(&protected);
         let policy = FileWritePolicy {
-            workspace: PathBuf::from("/"),
+            workspace: workspace_path,
             protected_roots: vec![protected],
         };
         let proc = PackageDirectory::open(Path::new("/proc")).unwrap();
@@ -1395,6 +1472,34 @@ mod tests {
                 std::ffi::OsStr::new("unrelated")
             ),
             Err(ReadError::SkillCollectionUnavailable)
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn readable_collection_requires_mount_evidence_and_allows_separate_filesystems() {
+        let (dir, workspace) = fixture();
+        let protected = dir.path().canonicalize().unwrap().join("skills");
+        fs::create_dir(&protected).unwrap();
+        let collection = fs::File::open(&protected).unwrap();
+        for evidence in [None, Some(false)] {
+            assert_eq!(
+                require_mount_separation(&protected, &collection, &workspace, |_| evidence),
+                Err(ReadError::SkillCollectionUnavailable)
+            );
+        }
+        assert_eq!(
+            require_mount_separation(&protected, &collection, &workspace, no_nested_mounts),
+            Ok(())
+        );
+        let separate = PackageDirectory::open(Path::new("/proc")).unwrap();
+        assert_ne!(
+            rustix::fs::fstat(&collection).unwrap().st_dev,
+            rustix::fs::fstat(separate.descriptor()).unwrap().st_dev,
+        );
+        assert_eq!(
+            require_mount_separation(&protected, &collection, &separate, no_nested_mounts),
+            Ok(())
         );
     }
 

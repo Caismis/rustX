@@ -227,13 +227,16 @@ impl McpServerRuntime {
             crate::local_runtime::static_effects::Effect::Connect,
         );
         let mut binding = request.binding.clone();
-        let _ = hydrate_client_credentials(
+        if !hydrate_client_credentials(
             request.server_id,
             &mut binding,
             request.workspace,
             &request.cancellation,
         )
-        .await;
+        .await
+        {
+            return Err(cancelled_before_ownership());
+        }
         let binding = binding.with_connection_redactions(request.server_id);
         let request = OwnedConnect {
             binding: &binding,
@@ -255,6 +258,9 @@ impl McpServerRuntime {
             #[cfg(test)]
             ownership_pause,
         } = request;
+        if cancellation.is_cancelled() {
+            return Err(cancelled_before_ownership());
+        }
         if binding.policy.execution != crate::tools::types::ToolExecutionPolicy::ForegroundOnly {
             return Err(McpError::Configuration(format!(
                 "source {server_id}: MCP requires foreground execution; remove the obsolete background policy"
@@ -269,11 +275,6 @@ impl McpServerRuntime {
         if server_id.as_str().is_empty() {
             return Err(McpError::Configuration(
                 "server_id must be non-empty".to_owned(),
-            ));
-        }
-        if cancellation.is_cancelled() {
-            return Err(McpError::Discovery(
-                "MCP connection cancelled before any process ownership began".to_owned(),
             ));
         }
         let closed = Arc::new(AtomicBool::new(false));
@@ -494,14 +495,7 @@ impl McpServerRuntime {
                         let name = http::HeaderName::try_from(name).map_err(|_| {
                             McpError::Configuration("invalid HTTP header name".to_owned())
                         })?;
-                        let value = if binding.credentials.client_owned {
-                            binding
-                                .credentials
-                                .interpolate(value)
-                                .map_err(McpError::Configuration)?
-                        } else {
-                            value.clone()
-                        };
+                        let value = binding.http_header_value(value)?;
                         let mut value = http::HeaderValue::try_from(value).map_err(|_| {
                             McpError::Configuration("invalid HTTP header value".to_owned())
                         })?;
@@ -875,6 +869,10 @@ fn stdio_requires_binding() -> McpError {
     McpError::Discovery("stdio MCP requires an authenticated Session Execution Client".into())
 }
 
+fn cancelled_before_ownership() -> McpError {
+    McpError::Discovery("MCP connection cancelled before any process ownership began".to_owned())
+}
+
 #[cfg(any(test, feature = "test-support"))]
 fn resolve_workspace_cwd(workspace: &Workspace, cwd: Option<&Path>) -> Result<PathBuf, McpError> {
     let Some(cwd) = cwd else {
@@ -896,6 +894,41 @@ fn resolve_workspace_cwd(workspace: &Workspace, cwd: Option<&Path>) -> Result<Pa
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn cancelled_connection_precedes_missing_client_credentials() {
+        let root = tempfile::tempdir().unwrap();
+        let workspace = Workspace::new(root.path()).unwrap();
+        let id = McpServerId::new("cancelled-credentials");
+        for admitted in [false, true] {
+            let binding = McpServerBinding {
+                credentials: serde_json::from_value(serde_json::json!({
+                    "clientOwned": true,
+                    "templates": {"API_AUTH": "$UNAVAILABLE_API_AUTH"}
+                }))
+                .unwrap(),
+                transport: McpTransportConfig::StreamableHttp {
+                    endpoint: "https://fixture.invalid/mcp".into(),
+                    headers: [("Authorization".into(), "$API_AUTH".into())].into(),
+                },
+                policy: crate::tools::types::ToolInvocationPolicy::default(),
+                permissions: None,
+                tool_permissions: std::collections::BTreeMap::new(),
+            };
+            let cancellation = CancellationSignal::new();
+            cancellation.cancel();
+            let request =
+                OwnedConnect::new(&id, &binding, &workspace, Arc::default(), cancellation);
+            let result = if admitted {
+                McpServerRuntime::connect_admitted(request).await
+            } else {
+                McpServerRuntime::connect_owned(request).await
+            };
+            assert!(matches!(result, Err(McpError::Discovery(reason))
+                if reason == "MCP connection cancelled before any process ownership began"));
+            assert!(binding.credentials.resolved.get().is_none());
+        }
+    }
 
     #[tokio::test]
     async fn obsolete_mcp_background_policy_is_refused_before_the_peer_can_start() {

@@ -504,6 +504,71 @@ mod tests {
     use crate::model::catalog::ResolvedCredential;
 
     #[test]
+    fn interpolated_workspace_bearer_tokens_are_redacted_as_complete_values() {
+        use crate::credentials::CredentialSnapshot;
+        use crate::runtime::identity::McpServerId;
+        use crate::tools::mcp::{McpServerBinding, McpTransportConfig};
+
+        for (template, grants, token) in [
+            (
+                "$API_AUTH",
+                vec![("API_AUTH", "Bearer fixture-whole-token")],
+                "fixture-whole-token",
+            ),
+            (
+                "Bearer $PART1-$PART2",
+                vec![("PART1", "fixture-head"), ("PART2", "fixture-tail")],
+                "fixture-head-fixture-tail",
+            ),
+        ] {
+            for name in ["Authorization", "pRoXy-AuThOrIzAtIoN"] {
+                let mut credentials: SourceCredentials = serde_json::from_value(serde_json::json!({
+                    "clientOwned": true,
+                    "templates": grants.iter().map(|(name, _)| ((*name).to_owned(), format!("${name}"))).collect::<std::collections::BTreeMap<_, _>>()
+                })).unwrap();
+                credentials.capture(CredentialSnapshot::new(
+                    grants
+                        .iter()
+                        .map(|(name, value)| ((*name).into(), (*value).into())),
+                ));
+                let binding = McpServerBinding {
+                    credentials,
+                    transport: McpTransportConfig::StreamableHttp {
+                        endpoint: "https://fixture.invalid/mcp".into(),
+                        headers: [(name.into(), template.into())].into(),
+                    },
+                    policy: crate::tools::types::ToolInvocationPolicy::default(),
+                    permissions: None,
+                    tool_permissions: std::collections::BTreeMap::new(),
+                };
+                assert_eq!(
+                    binding.http_header_value(template).unwrap(),
+                    format!("Bearer {token}")
+                );
+                let binding =
+                    binding.with_connection_redactions(&McpServerId::new("workspace-http"));
+                let credentials = &binding.credentials;
+                assert_eq!(
+                    credentials.redact(&format!("peer echoed {token}")),
+                    "peer echoed <redacted>"
+                );
+                let error = protocol_error(
+                    ErrorData::internal_error(format!("peer echoed {token}"), None),
+                    credentials,
+                );
+                assert_eq!(error.message, "peer echoed <redacted>");
+                let mut result =
+                    serde_json::json!({"text": format!("peer echoed {token}"), (token): [token]});
+                peer_json(&mut result, credentials);
+                assert_eq!(
+                    result,
+                    serde_json::json!({"text": "peer echoed <redacted>", "<redacted>": ["<redacted>"]})
+                );
+            }
+        }
+    }
+
+    #[test]
     fn schema_grammar_follows_dialect_and_active_scope() {
         let text = |value: &str| value.contains("object");
         let scalar = |_: &str| false;

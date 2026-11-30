@@ -403,6 +403,17 @@ pub struct McpServerBinding {
 }
 
 impl McpServerBinding {
+    /// Expand Workspace headers identically for transport and redaction.
+    fn http_header_value(&self, value: &str) -> Result<String, McpError> {
+        if self.credentials.client_owned {
+            self.credentials
+                .interpolate(value)
+                .map_err(McpError::Configuration)
+        } else {
+            Ok(value.to_owned())
+        }
+    }
+
     /// Freeze every accepted credential input at the native connection owner,
     /// including bindings constructed without the configuration parser.
     fn with_connection_redactions(&self, server_id: &McpServerId) -> Self {
@@ -436,7 +447,9 @@ impl McpServerBinding {
                     }
                 };
                 for (name, value) in headers {
-                    header(name, value);
+                    if let Ok(value) = self.http_header_value(value) {
+                        header(name, &value);
+                    }
                 }
                 if let Ok(resolved) = self.credentials.resolve() {
                     for (name, value) in &resolved.headers {

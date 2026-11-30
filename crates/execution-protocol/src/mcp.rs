@@ -74,18 +74,55 @@ fn python_interpreter(name: &str) -> bool {
     )
 }
 
-fn python_short_operand(option: &str) -> Option<Operand> {
-    match option {
-        "-c" | "-m" => Some(Operand::Inline),
-        "-W" | "-X" => Some(Operand::Opaque),
-        _ => None,
+enum PythonOption<'a> {
+    Switch,
+    Operand {
+        role: Operand,
+        prefix: &'a str,
+        value: Option<&'a str>,
+    },
+    Terminal,
+}
+
+// CPython's Python/getopt.c scans short switches left to right. A value-taking
+// switch consumes the rest of its bundle, or the next argument; c/m then end
+// interpreter parsing. Unknown options retain the conservative path heuristic.
+fn python_option(arg: &str) -> Option<PythonOption<'_>> {
+    if arg == "--check-hash-based-pycs" {
+        return Some(PythonOption::Operand {
+            role: Operand::Opaque,
+            prefix: "",
+            value: None,
+        });
     }
+    if matches!(
+        arg,
+        "--help" | "--help-all" | "--help-env" | "--help-xoptions" | "--version"
+    ) {
+        return Some(PythonOption::Terminal);
+    }
+    let flags = arg
+        .strip_prefix('-')
+        .filter(|flags| !flags.starts_with('-'))?;
+    for (index, flag) in flags.bytes().enumerate() {
+        let role = match flag {
+            b'c' | b'm' => Operand::Inline,
+            b'W' | b'X' => Operand::Opaque,
+            b'h' | b'V' | b'?' => return Some(PythonOption::Terminal),
+            flag if b"bBdEiIOPqRsStuvx".contains(&flag) => continue,
+            _ => return None,
+        };
+        let end = index + 2;
+        return Some(PythonOption::Operand {
+            role,
+            prefix: &arg[..end],
+            value: (end < arg.len()).then(|| &arg[end..]),
+        });
+    }
+    Some(PythonOption::Switch)
 }
 
 fn interpreter_operand(name: &str, option: &str) -> Option<Operand> {
-    if python_interpreter(name) {
-        return python_short_operand(option);
-    }
     let shell = matches!(name, "sh" | "bash" | "dash" | "zsh");
     if (shell
         && option.strip_prefix('-').is_some_and(|flags| {
@@ -113,26 +150,7 @@ fn interpreter_operand(name: &str, option: &str) -> Option<Operand> {
 // Recognize only switches whose arity is certain. Unknown switches leave the
 // following operands ambiguous; they must not be guessed to be scripts.
 fn interpreter_switch(name: &str, option: &str) -> bool {
-    if python_interpreter(name) {
-        matches!(
-            option,
-            "-b" | "-bb"
-                | "-B"
-                | "-d"
-                | "-E"
-                | "-i"
-                | "-I"
-                | "-O"
-                | "-OO"
-                | "-P"
-                | "-q"
-                | "-s"
-                | "-S"
-                | "-u"
-                | "-v"
-                | "-x"
-        )
-    } else if matches!(name, "sh" | "bash" | "dash" | "zsh") {
+    if matches!(name, "sh" | "bash" | "dash" | "zsh") {
         option
             .strip_prefix('-')
             .or_else(|| option.strip_prefix('+'))
@@ -204,21 +222,6 @@ fn split_option(arg: &str) -> (&str, &str, Option<&str>) {
         .map_or((arg, "", None), |(flag, value)| {
             (flag, &arg[..=flag.len()], Some(value))
         })
-}
-
-// CPython accepts attached operands for the same short options that consume
-// separate operands. Their shared roles determine what follows the payload.
-fn split_interpreter_option<'a>(name: &str, arg: &'a str) -> (&'a str, &'a str, Option<&'a str>) {
-    if python_interpreter(name)
-        && arg.len() > 2
-        && arg
-            .get(..2)
-            .is_some_and(|flag| python_short_operand(flag).is_some())
-    {
-        (&arg[..2], &arg[..2], Some(&arg[2..]))
-    } else {
-        split_option(arg)
-    }
 }
 
 fn env_option(arg: &str) -> (&str, &str, Option<&str>) {
@@ -296,6 +299,7 @@ fn env_paths(args: &[String]) -> (usize, Option<&Path>, Vec<StdioArgumentPath<'_
 /// Walk argv using the same path roles before and after Host resolution.
 /// Ambiguous arguments remain opaque. An unambiguous interpreter script must
 /// use an explicit absolute or dot-relative path.
+#[allow(clippy::too_many_lines)] // One shared walk keeps launcher and application path roles consistent.
 pub fn stdio_argument_paths<'a>(
     program: &'a Path,
     args: &'a [String],
@@ -315,6 +319,7 @@ pub fn stdio_argument_paths<'a>(
     let mut options = true;
     let mut next = None;
     let mut script_position_known = true;
+    let mut terminal = false;
     wrapper_paths
         .into_iter()
         .map(Ok)
@@ -323,6 +328,9 @@ pub fn stdio_argument_paths<'a>(
                 .enumerate()
                 .skip(start)
                 .filter_map(move |(index, arg)| {
+                    if terminal {
+                        return None;
+                    }
                     if let Some(role) = next.take() {
                         return argument_path(index, "", arg, role).map(Ok);
                     }
@@ -334,13 +342,27 @@ pub fn stdio_argument_paths<'a>(
                         && (arg.starts_with('-') && arg != "-"
                             || before_script && shell && arg.starts_with('+'))
                     {
-                        let (flag, prefix, value) = if before_script {
-                            split_interpreter_option(name, arg)
-                        } else {
-                            split_option(arg)
+                        let python = (before_script && python_interpreter(name))
+                            .then(|| python_option(arg))
+                            .flatten();
+                        let (flag, prefix, value, python_role) = match python {
+                            Some(PythonOption::Terminal) => {
+                                terminal = true;
+                                return None;
+                            }
+                            Some(PythonOption::Switch) => return None,
+                            Some(PythonOption::Operand {
+                                role,
+                                prefix,
+                                value,
+                            }) => (arg.as_str(), prefix, value, Some(role)),
+                            None => {
+                                let (flag, prefix, value) = split_option(arg);
+                                (flag, prefix, value, None)
+                            }
                         };
                         let launcher_role = if before_script {
-                            interpreter_operand(name, flag)
+                            python_role.or_else(|| interpreter_operand(name, flag))
                         } else {
                             None
                         };
@@ -408,6 +430,81 @@ mod stdio_path_tests {
     use StdioPathKind::{CommonJs, Directory, Input, WritableLeaf};
 
     const NO_PATHS: [(usize, StdioPathKind); 0] = [];
+
+    #[test]
+    fn python_bundles_preserve_script_and_application_positions() {
+        for program in ["python3", "python3.13td"] {
+            for options in [
+                vec!["-uB"],
+                vec!["-uWignore"],
+                vec!["-uW", "ignore"],
+                vec!["-uXdev"],
+                vec!["-uX", "dev"],
+                vec!["--check-hash-based-pycs", "always"],
+            ] {
+                let mut unqualified = options.clone();
+                unqualified.push("server.py");
+                let args = unqualified
+                    .iter()
+                    .map(|arg| (*arg).to_owned())
+                    .collect::<Vec<_>>();
+                assert!(
+                    stdio_argument_paths(Path::new(program), &args)
+                        .any(|arg| arg == Err(UnqualifiedStdioScript)),
+                    "{unqualified:?}"
+                );
+                let mut explicit = options;
+                let index = explicit.len();
+                explicit.extend(["./server.py", "./output.log"]);
+                assert_eq!(
+                    path_values(program, &explicit),
+                    [(index, Input), (index + 1, WritableLeaf)]
+                );
+            }
+            for options in [
+                vec!["-um", "package.server"],
+                vec!["-umpackage.server"],
+                vec!["-uc", "print('ok')"],
+                vec!["-ucprint('ok')"],
+            ] {
+                let mut args = options;
+                let index = args.len();
+                args.extend(["./output.log", "--input=./input.json"]);
+                assert_eq!(
+                    path_values(program, &args),
+                    [(index, WritableLeaf), (index + 1, Input)]
+                );
+            }
+            for flag in ["-uW./opaque", "-uX./opaque"] {
+                assert_eq!(
+                    path_values(program, &[flag, "--", "./server.py"]),
+                    [(2, Input)]
+                );
+            }
+            for flag in ["-uZ", "-Zu", "--unknown"] {
+                assert_eq!(path_values(program, &[flag, "server.py"]), NO_PATHS);
+                assert_eq!(path_values(program, &[flag, "./server.py"]), [(1, Input)]);
+            }
+            for flag in ["-uh", "-uV", "--help", "--version"] {
+                assert_eq!(path_values(program, &[flag, "./unused.py"]), NO_PATHS);
+            }
+        }
+        assert_eq!(
+            path_values("env", &["python3", "-umpackage.server", "./output.log"]),
+            [(2, WritableLeaf)]
+        );
+        assert_eq!(
+            path_values("python-server", &["-uB", "server.py"]),
+            NO_PATHS
+        );
+        assert_eq!(
+            path_values(
+                "python3",
+                &["./server.py", "-umpackage.server", "./output.log"]
+            ),
+            [(0, Input), (2, WritableLeaf)]
+        );
+    }
 
     fn path_values(program: &str, args: &[&str]) -> Vec<(usize, StdioPathKind)> {
         let args = args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>();
