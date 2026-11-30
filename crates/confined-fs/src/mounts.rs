@@ -43,7 +43,7 @@ impl NestedMounts {
         let source = inspect(protected)?;
         let destination = inspect(target)?;
         let separate = mounts.separates(&source, &destination)?;
-        if mounts != MountInventory::inspect()?
+        if !mounts.unchanged_for(&MountInventory::inspect()?, &source.path, &destination.path)
             || source != inspect(protected)?
             || destination != inspect(target)?
         {
@@ -130,17 +130,40 @@ impl NestedMounts {
 #[derive(PartialEq, Eq)]
 struct MountRecord {
     id: u64,
+    parent: u64,
     device: (u32, u32),
     root: PathBuf,
     point: PathBuf,
 }
 
 #[cfg(target_os = "linux")]
-#[derive(PartialEq, Eq)]
 struct MountInventory(Vec<MountRecord>);
 
 #[cfg(target_os = "linux")]
 impl MountInventory {
+    fn unchanged_for(&self, after: &Self, protected: &Path, target: &Path) -> bool {
+        self.relevant_records(protected, target) == after.relevant_records(protected, target)
+    }
+
+    fn relevant_records(
+        &self,
+        protected: &Path,
+        target: &Path,
+    ) -> std::collections::BTreeMap<u64, &MountRecord> {
+        // Containing mounts determine the descriptor coordinates. Every
+        // protected descendant matters, including mounts newly added there.
+        // Ordering by ID makes unrelated mount-table ordering immaterial.
+        self.0
+            .iter()
+            .filter(|record| {
+                protected.starts_with(&record.point)
+                    || target.starts_with(&record.point)
+                    || record.point.starts_with(protected)
+            })
+            .map(|record| (record.id, record))
+            .collect()
+    }
+
     fn inspect() -> Option<Self> {
         use std::io::Read as _;
 
@@ -171,13 +194,14 @@ impl MountInventory {
             }
             let number = |field| std::str::from_utf8(field).ok()?.parse::<u64>().ok();
             let id = number(fields[0])?;
-            number(fields[1])?;
+            let parent = number(fields[1])?;
             if id == 0 || !ids.insert(id) {
                 return None;
             }
             let device = std::str::from_utf8(fields[2]).ok()?.split_once(':')?;
             records.push(MountRecord {
                 id,
+                parent,
                 device: (device.0.parse().ok()?, device.1.parse().ok()?),
                 root: decode_mount_point(fields[3])?,
                 point: decode_mount_point(fields[4])?,
@@ -450,6 +474,69 @@ fn decode_mount_point(mut encoded: &[u8]) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn snapshot_revalidation_allows_unrelated_churn_and_record_reordering() {
+        let before = MountInventory::parse(
+            b"11 10 8:1 / / rw - ext4 disk rw\n\
+            12 11 8:1 /workspaces/project /workspace rw - ext4 disk rw\n\
+            13 11 0:2 /assets /skills/package/assets ro - tmpfs assets ro\n\
+            14 11 0:3 / /unrelated/old rw - tmpfs old rw\n",
+        )
+        .unwrap();
+        let after = MountInventory::parse(
+            b"15 11 0:4 / /unrelated/new rw - tmpfs new rw\n\
+            13 11 0:2 /assets /skills/package/assets ro - tmpfs assets ro\n\
+            12 11 8:1 /workspaces/project /workspace rw - ext4 disk rw\n\
+            11 10 8:1 / / rw - ext4 disk rw\n",
+        )
+        .unwrap();
+        let source = DescriptorLocation {
+            mount: Some(11),
+            device: (8, 1),
+            inode: 1,
+            path: "/skills".into(),
+        };
+        let target = DescriptorLocation {
+            mount: Some(12),
+            device: (8, 1),
+            inode: 2,
+            path: "/workspace".into(),
+        };
+        assert_eq!(before.separates(&source, &target), Some(true));
+        assert_eq!(after.separates(&source, &target), Some(true));
+        assert!(before.unchanged_for(&after, &source.path, &target.path));
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn snapshot_revalidation_rejects_descriptor_and_protected_subtree_changes() {
+        let root = "11 10 8:1 / / rw - ext4 disk rw\n";
+        let workspace = "12 11 8:1 /workspaces/project /workspace rw - ext4 disk rw\n";
+        let assets = "13 11 0:2 /assets /skills/package/assets ro - tmpfs assets ro\n";
+        let before =
+            MountInventory::parse(format!("{root}{workspace}{assets}").as_bytes()).unwrap();
+        for table in [
+            format!("{root}{assets}"),
+            format!("11 10 8:2 / / rw - ext4 other rw\n{workspace}{assets}"),
+            format!("{root}12 11 8:1 /workspaces/other /workspace rw - ext4 disk rw\n{assets}"),
+            format!("{root}12 20 8:1 /workspaces/project /workspace rw - ext4 disk rw\n{assets}"),
+            format!("{root}{workspace}"),
+            format!(
+                "{root}{workspace}13 11 0:3 /assets /skills/package/assets ro - tmpfs other ro\n"
+            ),
+            format!("{root}{workspace}{assets}14 11 0:4 / /skills/new/assets ro - tmpfs new ro\n"),
+            format!("{root}{workspace}{assets}14 11 0:4 / /skills ro - tmpfs new ro\n"),
+            format!("{root}{workspace}{assets}14 11 0:4 / /workspace ro - tmpfs new ro\n"),
+        ] {
+            let after = MountInventory::parse(table.as_bytes()).unwrap();
+            assert!(
+                !before.unchanged_for(&after, Path::new("/skills"), Path::new("/workspace")),
+                "{table}"
+            );
+        }
+    }
 
     #[test]
     #[cfg(target_os = "linux")]
