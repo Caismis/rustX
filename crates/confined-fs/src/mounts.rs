@@ -30,13 +30,22 @@ impl NestedMounts {
         protected: &std::fs::File,
         target: &std::fs::File,
     ) -> Option<bool> {
+        Self::separates_with_locations(protected, target, DescriptorLocation::inspect)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn separates_with_locations(
+        protected: &std::fs::File,
+        target: &std::fs::File,
+        inspect: impl Fn(&std::fs::File) -> Option<DescriptorLocation>,
+    ) -> Option<bool> {
         let mounts = MountInventory::inspect()?;
-        let source = DescriptorLocation::inspect(protected)?;
-        let destination = DescriptorLocation::inspect(target)?;
+        let source = inspect(protected)?;
+        let destination = inspect(target)?;
         let separate = mounts.separates(&source, &destination)?;
         if mounts != MountInventory::inspect()?
-            || source != DescriptorLocation::inspect(protected)?
-            || destination != DescriptorLocation::inspect(target)?
+            || source != inspect(protected)?
+            || destination != inspect(target)?
         {
             return None;
         }
@@ -177,11 +186,15 @@ impl MountInventory {
         (!records.is_empty()).then_some(Self(records))
     }
 
+    fn record(&self, location: &DescriptorLocation) -> Option<&MountRecord> {
+        let mount = location.mount?;
+        let record = self.0.iter().find(|record| record.id == mount)?;
+        location.path.strip_prefix(&record.point).ok()?;
+        Some(record)
+    }
+
     fn coordinate(&self, location: &DescriptorLocation) -> Option<PathBuf> {
-        let record = self.0.iter().find(|record| record.id == location.mount)?;
-        if record.device != location.device {
-            return None;
-        }
+        let record = self.record(location)?;
         Some(
             record
                 .root
@@ -189,27 +202,65 @@ impl MountInventory {
         )
     }
 
+    fn backing_device(&self, location: &DescriptorLocation) -> Option<(u32, u32)> {
+        if location.mount.is_some() {
+            // Btrfs subvolumes can report distinct fstat devices within one
+            // mount. The verified mount ID identifies its backing superblock.
+            return Some(self.record(location)?.device);
+        }
+        let enclosing = self
+            .0
+            .iter()
+            .filter(|record| location.path.starts_with(&record.point))
+            .collect::<Vec<_>>();
+        let depth = enclosing
+            .iter()
+            .map(|record| record.point.components().count())
+            .max()?;
+        // Stacked mounts can share a point. fstat identifies a candidate
+        // backing device without proving a mount ID or a backing root.
+        enclosing
+            .iter()
+            .any(|record| {
+                record.point.components().count() == depth && record.device == location.device
+            })
+            .then_some(location.device)
+    }
+
     fn separates(&self, source: &DescriptorLocation, target: &DescriptorLocation) -> Option<bool> {
+        let source_device = self.backing_device(source)?;
+        let target_device = self.backing_device(target)?;
+        let relevant = |record: &&MountRecord| {
+            record.point.starts_with(&source.path) && record.point != source.path
+        };
+        if source_device != target_device
+            && self
+                .0
+                .iter()
+                .filter(relevant)
+                .all(|record| record.device != target_device)
+        {
+            return Some(true);
+        }
         let protected = self.coordinate(source)?;
         let destination = self.coordinate(target)?;
-        if source.device == target.device && destination.starts_with(protected) {
+        if source_device == target_device && destination.starts_with(protected) {
             return Some(false);
         }
         // Mounted assets can live on another device or expose another subtree
         // of this device. Only overlapping backing roots affect this target.
-        Some(!self.0.iter().any(|record| {
-            record.point.starts_with(&source.path)
-                && record.point != source.path
-                && record.device == target.device
-                && destination.starts_with(&record.root)
-        }))
+        Some(
+            !self.0.iter().filter(relevant).any(|record| {
+                record.device == target_device && destination.starts_with(&record.root)
+            }),
+        )
     }
 }
 
 #[cfg(target_os = "linux")]
 #[derive(PartialEq, Eq)]
 struct DescriptorLocation {
-    mount: u64,
+    mount: Option<u64>,
     device: (u32, u32),
     inode: u64,
     path: PathBuf,
@@ -218,18 +269,22 @@ struct DescriptorLocation {
 #[cfg(target_os = "linux")]
 impl DescriptorLocation {
     fn inspect(file: &std::fs::File) -> Option<Self> {
-        use rustix::fs::{AtFlags, Mode, OFlags, StatxFlags, open, readlinkat_raw, statx};
+        Self::inspect_with_mount(file, descriptor_mount)
+    }
+
+    fn inspect_with_mount(
+        file: &std::fs::File,
+        mount: impl Fn(&std::fs::File) -> Result<Option<u64>, ()>,
+    ) -> Option<Self> {
+        use rustix::fs::{Mode, OFlags, fstat, major, minor, open, readlinkat_raw};
         use std::os::fd::AsRawFd as _;
         use std::os::unix::ffi::OsStrExt as _;
 
-        let mask = StatxFlags::MNT_ID | StatxFlags::INO | StatxFlags::TYPE;
-        let before = statx(file, "", AtFlags::EMPTY_PATH, mask).ok()?;
-        if before.stx_mask & mask.bits() != mask.bits()
-            || rustix::fs::FileType::from_raw_mode(u32::from(before.stx_mode))
-                != rustix::fs::FileType::Directory
-        {
+        let before = fstat(file).ok()?;
+        if rustix::fs::FileType::from_raw_mode(before.st_mode) != rustix::fs::FileType::Directory {
             return None;
         }
+        let before_mount = mount(file).ok()?;
         let proc = open(
             "/proc/self/fd",
             OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
@@ -248,35 +303,94 @@ impl DescriptorLocation {
         if !plain_absolute_path(&path) {
             return None;
         }
-        let current = open(
-            &path,
-            OFlags::PATH | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-            Mode::empty(),
-        )
-        .ok()?;
-        let after = statx(&current, "", AtFlags::EMPTY_PATH, mask).ok()?;
-        if after.stx_mask & mask.bits() != mask.bits()
-            || (
-                before.stx_mnt_id,
-                before.stx_dev_major,
-                before.stx_dev_minor,
-                before.stx_ino,
-            ) != (
-                after.stx_mnt_id,
-                after.stx_dev_major,
-                after.stx_dev_minor,
-                after.stx_ino,
+        let current = std::fs::File::from(
+            open(
+                &path,
+                OFlags::PATH | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+                Mode::empty(),
             )
+            .ok()?,
+        );
+        let after = fstat(&current).ok()?;
+        if (before.st_dev, before.st_ino) != (after.st_dev, after.st_ino)
+            || before_mount != mount(&current).ok()?
         {
             return None;
         }
         Some(Self {
-            mount: before.stx_mnt_id,
-            device: (before.stx_dev_major, before.stx_dev_minor),
-            inode: before.stx_ino,
+            mount: before_mount,
+            device: (major(before.st_dev), minor(before.st_dev)),
+            inode: before.st_ino,
             path,
         })
     }
+}
+
+#[cfg(target_os = "linux")]
+fn descriptor_mount(file: &std::fs::File) -> Result<Option<u64>, ()> {
+    use rustix::fs::{Mode, OFlags, open, openat};
+    use std::io::Read as _;
+    use std::os::fd::AsRawFd as _;
+    const MAX_FDINFO_BYTES: u64 = 64 * 1024;
+
+    // fdinfo's mount ID predates statx and remains available when statx is
+    // blocked. A missing ID never weakens the descriptor/address checks.
+    let Ok(directory) = open(
+        "/proc/self/fdinfo",
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+        Mode::empty(),
+    ) else {
+        return Ok(None);
+    };
+    if rustix::fs::fstatfs(&directory).map_err(|_| ())?.f_type != rustix::fs::PROC_SUPER_MAGIC {
+        return Err(());
+    }
+    let Ok(info) = openat(
+        &directory,
+        file.as_raw_fd().to_string(),
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    ) else {
+        return Ok(None);
+    };
+    if rustix::fs::fstatfs(&info).map_err(|_| ())?.f_type != rustix::fs::PROC_SUPER_MAGIC {
+        return Err(());
+    }
+    let mut bytes = Vec::new();
+    std::fs::File::from(info)
+        .take(MAX_FDINFO_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| ())?;
+    if bytes.len() as u64 > MAX_FDINFO_BYTES {
+        return Err(());
+    }
+    parse_descriptor_mount(&bytes)
+}
+
+#[cfg(target_os = "linux")]
+fn parse_descriptor_mount(bytes: &[u8]) -> Result<Option<u64>, ()> {
+    let mut mount = None;
+    for line in bytes
+        .strip_suffix(b"\n")
+        .ok_or(())?
+        .split(|byte| *byte == b'\n')
+    {
+        if let Some(value) = line.strip_prefix(b"mnt_id:") {
+            if mount.is_some() {
+                return Err(());
+            }
+            let id = std::str::from_utf8(value)
+                .map_err(|_| ())?
+                .trim()
+                .parse()
+                .map_err(|_| ())?;
+            if id == 0 {
+                return Err(());
+            }
+            mount = Some(id);
+        }
+    }
+    Ok(mount)
 }
 
 #[cfg(target_os = "linux")]
@@ -349,7 +463,7 @@ mod tests {
             17 11 0:2 /assets/templates /asset-view ro - tmpfs assets ro\n";
         let mounts = MountInventory::parse(table).unwrap();
         let location = |mount, device, path: &str| DescriptorLocation {
-            mount,
+            mount: Some(mount),
             device,
             inode: 1,
             path: path.into(),
@@ -379,10 +493,133 @@ mod tests {
         );
         assert_eq!(
             mounts.separates(&protected, &location(12, (8, 2), "/workspace")),
-            None
+            Some(true)
+        );
+        let subvolume_source = location(11, (0, 51), "/user/skills");
+        assert_eq!(
+            mounts.separates(
+                &subvolume_source,
+                &location(15, (0, 52), "/skill-view/package")
+            ),
+            Some(false)
+        );
+        assert_eq!(
+            mounts.separates(&subvolume_source, &location(12, (0, 53), "/workspace")),
+            Some(true)
+        );
+        assert_eq!(
+            mounts.separates(&subvolume_source, &location(17, (0, 54), "/asset-view")),
+            Some(false)
         );
         assert_eq!(
             mounts.separates(&protected, &location(12, (8, 1), "/outside")),
+            None
+        );
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn missing_mount_ids_only_allow_devices_outside_every_protected_mount() {
+        let mounts = MountInventory::parse(
+            b"11 10 8:1 / / rw - ext4 disk rw\n\
+            12 11 0:2 /assets /skills/package/assets ro - tmpfs assets ro\n\
+            13 11 0:3 / /workspace rw - tmpfs workspace rw\n\
+            14 11 0:3 / /unrelated/assets ro - tmpfs workspace ro\n\
+            15 11 0:2 /ordinary /asset-workspace rw - tmpfs assets rw\n",
+        )
+        .unwrap();
+        let source = DescriptorLocation {
+            mount: None,
+            device: (8, 1),
+            inode: 1,
+            path: "/skills".into(),
+        };
+        let mut target = DescriptorLocation {
+            mount: None,
+            device: (0, 3),
+            inode: 2,
+            path: "/workspace".into(),
+        };
+        assert_eq!(mounts.separates(&source, &target), Some(true));
+        for (device, path) in [
+            ((8, 1), "/same-device-workspace"),
+            ((0, 2), "/asset-workspace"),
+        ] {
+            target.device = device;
+            target.path = path.into();
+            assert_eq!(mounts.separates(&source, &target), None);
+        }
+        target.device = (0, 3);
+        target.path = "/workspace".into();
+        target.mount = Some(99);
+        assert_eq!(mounts.separates(&source, &target), None);
+        target.mount = Some(13);
+        assert_eq!(mounts.separates(&source, &target), Some(true));
+        target.device = (0, 4);
+        assert_eq!(mounts.separates(&source, &target), Some(true));
+        target.mount = None;
+        assert_eq!(mounts.separates(&source, &target), None);
+        target.device = (0, 3);
+        let mut subvolume_source = source;
+        subvolume_source.device = (0, 51);
+        assert_eq!(mounts.separates(&subvolume_source, &target), None);
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn descriptor_mount_ids_require_one_complete_valid_fdinfo_stamp() {
+        assert_eq!(
+            parse_descriptor_mount(b"pos:\t0\nflags:\t0100000\nmnt_id:\t42\nino:\t7\n"),
+            Ok(Some(42))
+        );
+        assert_eq!(
+            parse_descriptor_mount(b"pos:\t0\nflags:\t0100000\n"),
+            Ok(None)
+        );
+        for bytes in [
+            b"mnt_id:\t42".as_slice(),
+            b"mnt_id:\t0\n",
+            b"mnt_id:\tinvalid\n",
+            b"mnt_id:\t42\nmnt_id:\t43\n",
+        ] {
+            assert_eq!(parse_descriptor_mount(bytes), Err(()));
+        }
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn missing_mount_ids_still_require_live_descriptor_addresses_and_stable_identity() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("skills");
+        std::fs::create_dir(&path).unwrap();
+        let source = std::fs::File::open(&path).unwrap();
+        let target = std::fs::File::open("/proc").unwrap();
+        assert_ne!(
+            rustix::fs::fstat(&source).unwrap().st_dev,
+            rustix::fs::fstat(&target).unwrap().st_dev
+        );
+        let inspect =
+            |file: &std::fs::File| DescriptorLocation::inspect_with_mount(file, |_| Ok(None));
+        assert_eq!(
+            NestedMounts::separates_with_locations(&source, &target, inspect),
+            Some(true)
+        );
+        assert_eq!(
+            NestedMounts::separates_with_locations(&source, &source, inspect),
+            None
+        );
+        let calls = std::cell::Cell::new(0);
+        assert!(
+            DescriptorLocation::inspect_with_mount(&source, |_| {
+                let count = calls.get();
+                calls.set(count + 1);
+                Ok((count == 0).then_some(11))
+            })
+            .is_none()
+        );
+        std::fs::remove_dir(&path).unwrap();
+        assert_eq!(
+            NestedMounts::separates_with_locations(&source, &target, inspect),
             None
         );
     }
