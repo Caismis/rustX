@@ -37,17 +37,33 @@ use rustx_execution_protocol::{
 pub(crate) struct Arbitration {
     /// Live ticket cells by ticket number.
     cells: Mutex<std::collections::BTreeMap<u64, std::sync::Arc<TicketCell>>>,
-    /// The publish/revoke grant: the publish gate holds a read guard
-    /// exactly across the one crossing syscall, so a `Revoke` — which
-    /// takes the write guard — cannot complete until every admitted
-    /// crossing has physically finished. Once set, no later gate or
-    /// commit grant is admitted.
-    revoked: std::sync::RwLock<bool>,
+    /// Admission is fenced under a short lock; counted crossing owners
+    /// keep physical settlement separate from a nonblocking disconnect.
+    grants: Mutex<GrantState>,
+    grant_idle: std::sync::Condvar,
     /// Wakes the control worker when a crossing is queued or the worker
     /// should stop.
     wake: std::sync::Condvar,
     /// The worker stop flag — set once on teardown, polled per turn.
     stopped: Mutex<bool>,
+}
+
+#[derive(Default)]
+struct GrantState {
+    revoked: bool,
+    active: usize,
+}
+
+struct Grant<'a>(&'a Arbitration);
+
+impl Drop for Grant<'_> {
+    fn drop(&mut self) {
+        let mut grants = self.0.grants.lock().expect("revoke grant");
+        grants.active -= 1;
+        if grants.active == 0 {
+            self.0.grant_idle.notify_all();
+        }
+    }
 }
 
 /// The one lockable state a `CancelMutation` arbitrates against.
@@ -89,7 +105,8 @@ impl Arbitration {
     pub(crate) fn new() -> Self {
         Self {
             cells: Mutex::new(std::collections::BTreeMap::new()),
-            revoked: std::sync::RwLock::new(false),
+            grants: Mutex::new(GrantState::default()),
+            grant_idle: std::sync::Condvar::new(),
             wake: std::sync::Condvar::new(),
             stopped: Mutex::new(false),
         }
@@ -101,7 +118,7 @@ impl Arbitration {
     /// registered; one racing the check is harmless — the gate still
     /// fences it.
     fn prepared(&self, ticket: DecimalU64) {
-        if *self.revoked.read().expect("revoke grant") {
+        if self.is_revoked() {
             return;
         }
         self.cells.lock().expect("arbitration cells").insert(
@@ -116,7 +133,7 @@ impl Arbitration {
     /// cell for the later publish gate. `None` means the ticket is
     /// unknown or the control lane already fenced all commits.
     fn begin_commit(&self, ticket: DecimalU64) -> Option<std::sync::Arc<TicketCell>> {
-        if *self.revoked.read().expect("revoke grant") {
+        if self.is_revoked() {
             return None;
         }
         let cell = self
@@ -158,9 +175,11 @@ impl Arbitration {
         cell: &TicketCell,
         cross: &mut dyn FnMut() -> std::io::Result<()>,
     ) -> PublishGate {
-        let grant = self.revoked.read().expect("revoke grant");
+        let Some(grant) = self.grant() else {
+            return PublishGate::Cancelled;
+        };
         let mut state = cell.state.lock().expect("ticket cell");
-        if matches!(*state, TicketState::Cancelled) || *grant {
+        if matches!(*state, TicketState::Cancelled) {
             return PublishGate::Cancelled;
         }
         match cross() {
@@ -197,24 +216,50 @@ impl Arbitration {
         }
     }
 
-    /// Fences all new commit grants — the control lane's `Revoke`.
-    ///
-    /// The write grant drains every in-flight publish gate first: the
-    /// call may wait for a crossing kernel call already admitted —
-    /// never for staging or verification, which run outside the grant —
-    /// so a returned `Revoked` acknowledgement means no publish crossing
-    /// can still complete and no later crossing can ever start.
-    pub(crate) fn revoke(&self) {
-        *self.revoked.write().expect("revoke grant") = true;
+    /// Fence admission without waiting for an already admitted kernel crossing.
+    pub(crate) fn request_revoke(&self) {
+        self.grants.lock().expect("revoke grant").revoked = true;
     }
 
-    /// Whether the control lane's `Revoke` already fenced this
-    /// arbitration — the data lane uses it to answer a live ticket's
-    /// commit honestly: a fenced commit is cancelled, not malformed. A
-    /// `Revoke` queued behind an in-flight crossing makes this check
-    /// wait it out, so it never answers ahead of the acknowledgement.
+    /// A terminal receipt additionally requires every admitted crossing to drain.
+    pub(crate) fn revoke_by(&self, cutoff: std::time::Instant) -> bool {
+        let mut grants = self.grants.lock().expect("revoke grant");
+        grants.revoked = true;
+        loop {
+            let now = std::time::Instant::now();
+            if now >= cutoff {
+                return false;
+            }
+            if grants.active == 0 {
+                return true;
+            }
+            (grants, _) = self
+                .grant_idle
+                .wait_timeout(grants, cutoff - now)
+                .expect("revoke grant");
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn revoke(&self) {
+        let mut grants = self.grants.lock().expect("revoke grant");
+        grants.revoked = true;
+        while grants.active > 0 {
+            grants = self.grant_idle.wait(grants).expect("revoke grant");
+        }
+    }
+
     pub(crate) fn is_revoked(&self) -> bool {
-        *self.revoked.read().expect("revoke grant")
+        self.grants.lock().expect("revoke grant").revoked
+    }
+
+    fn grant(&self) -> Option<Grant<'_>> {
+        let mut grants = self.grants.lock().expect("revoke grant");
+        if grants.revoked {
+            return None;
+        }
+        grants.active += 1;
+        Some(Grant(self))
     }
 
     pub(crate) fn check_grant(&self) -> std::io::Result<()> {
@@ -225,13 +270,12 @@ impl Arbitration {
         &self,
         crossing: impl FnOnce() -> std::io::Result<()>,
     ) -> std::io::Result<()> {
-        let grant = self.revoked.read().expect("revoke grant");
-        if *grant {
-            return Err(std::io::Error::new(
+        let _grant = self.grant().ok_or_else(|| {
+            std::io::Error::new(
                 std::io::ErrorKind::PermissionDenied,
                 "execution grant revoked",
-            ));
-        }
+            )
+        })?;
         crossing()
     }
 
@@ -1302,5 +1346,31 @@ mod tests {
             ClientReply::Written { ticket: echoed, .. } if echoed == ticket
         ));
         assert_eq!(fs::read(dir.path().join("file")).unwrap(), b"abcd");
+    }
+    #[test]
+    fn a_disconnect_fences_new_crossings_while_terminal_drain_remains_bounded() {
+        use std::sync::Arc;
+        use std::time::{Duration, Instant};
+
+        let arbitration = Arc::new(Arbitration::new());
+        let crossing = arbitration.clone();
+        let (entered, started) = std::sync::mpsc::channel();
+        let (release, held) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            crossing.with_grant(|| {
+                entered.send(()).unwrap();
+                held.recv().unwrap();
+                Ok(())
+            })
+        });
+        started.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(!arbitration.revoke_by(Instant::now() + Duration::from_millis(25)));
+        assert!(
+            arbitration.check_grant().is_err(),
+            "no new crossing enters after the disconnect fence"
+        );
+        release.send(()).unwrap();
+        worker.join().unwrap().unwrap();
+        assert!(arbitration.revoke_by(Instant::now() + Duration::from_secs(5)));
     }
 }

@@ -24,6 +24,10 @@ pub(super) struct UserSkills {
     transfer: super::skill_transfer::Transfer,
     // Preserve failed terminal cleanup across authenticated recovery.
     closed: Option<bool>,
+    #[cfg(test)]
+    dispatch_hold: Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>,
+    #[cfg(test)]
+    panic_after_reply: bool,
 }
 
 /// A Skill cleanup keeps its physical owner across bounded waits and lane recovery.
@@ -45,17 +49,19 @@ impl SkillCleanup {
     pub(super) fn close_by(
         self: &Arc<Self>,
         registry: Arc<Mutex<UserSkills>>,
+        worker: &crate::skill_worker::Worker,
         cutoff: Instant,
     ) -> bool {
-        self.start_by(registry, cutoff) && self.wait_by(cutoff)
+        self.start_by(registry, worker, cutoff) && self.wait_by(cutoff)
     }
 
     pub(super) fn reset_by(
         self: &Arc<Self>,
         registry: Arc<Mutex<UserSkills>>,
+        worker: &crate::skill_worker::Worker,
         cutoff: Instant,
     ) -> bool {
-        self.start_work_by(cutoff, move || {
+        self.start_work_by(worker, cutoff, move || {
             registry
                 .lock()
                 .is_ok_and(|mut skills| skills.lane_lost().is_ok())
@@ -65,9 +71,10 @@ impl SkillCleanup {
     pub(super) fn start_by(
         self: &Arc<Self>,
         registry: Arc<Mutex<UserSkills>>,
+        worker: &crate::skill_worker::Worker,
         cutoff: Instant,
     ) -> bool {
-        self.start_work_by(cutoff, move || {
+        self.start_work_by(worker, cutoff, move || {
             registry.lock().is_ok_and(|mut skills| skills.close())
         })
     }
@@ -93,11 +100,13 @@ impl SkillCleanup {
         cutoff: Instant,
         cleanup: impl FnOnce() -> bool + Send + 'static,
     ) -> bool {
-        self.start_work_by(cutoff, cleanup) && self.wait_by(cutoff)
+        self.start_work_by(&crate::skill_worker::Worker::default(), cutoff, cleanup)
+            && self.wait_by(cutoff)
     }
 
     fn start_work_by(
         self: &Arc<Self>,
+        worker: &crate::skill_worker::Worker,
         cutoff: Instant,
         cleanup: impl FnOnce() -> bool + Send + 'static,
     ) -> bool {
@@ -107,9 +116,8 @@ impl SkillCleanup {
         }
         if matches!(*state, CleanupState::Idle) {
             let completion = self.clone();
-            if std::thread::Builder::new()
-                .name("execution-skill-cleanup".to_owned())
-                .spawn(move || {
+            if worker
+                .submit(move || {
                     let settled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(cleanup))
                         .unwrap_or(false);
                     *completion.state.lock().expect("User Skills cleanup") =
@@ -149,6 +157,20 @@ impl SkillCleanup {
 }
 
 impl UserSkills {
+    #[cfg(test)]
+    pub(super) fn panic_after_dispatch_for_test(&mut self) {
+        self.panic_after_reply = true;
+    }
+
+    #[cfg(test)]
+    pub(super) fn hold_dispatch_for_test(
+        &mut self,
+        entered: std::sync::mpsc::Sender<()>,
+        release: std::sync::mpsc::Receiver<()>,
+    ) {
+        self.dispatch_hold = Some((entered, release));
+    }
+
     pub(super) fn close(&mut self) -> bool {
         *self
             .closed
@@ -164,7 +186,12 @@ impl UserSkills {
         request: &Request,
         arbitration: &super::mutation::Arbitration,
     ) -> rustx_execution_protocol::ClientReply {
-        match self.dispatch(request, arbitration) {
+        #[cfg(test)]
+        if let Some((entered, release)) = self.dispatch_hold.take() {
+            let _ = entered.send(());
+            let _ = release.recv();
+        }
+        let reply = match self.dispatch(request, arbitration) {
             Ok(reply) => rustx_execution_protocol::ClientReply::UserSkills(reply),
             Err(error) => rustx_execution_protocol::ClientReply::Error {
                 kind: if error.kind() == io::ErrorKind::FileTooLarge {
@@ -173,7 +200,13 @@ impl UserSkills {
                     super::read_error(&error)
                 },
             },
-        }
+        };
+        #[cfg(test)]
+        assert!(
+            !self.panic_after_reply,
+            "injected panic after physical Skill dispatch"
+        );
+        reply
     }
     pub(super) fn from_environment() -> Self {
         Self::from_root(crate::client_user_root())
@@ -193,6 +226,10 @@ impl UserSkills {
             selected_collection: None,
             transfer: super::skill_transfer::Transfer::default(),
             closed: None,
+            #[cfg(test)]
+            dispatch_hold: None,
+            #[cfg(test)]
+            panic_after_reply: false,
         }
     }
 
@@ -1052,6 +1089,7 @@ mod tests {
             let registry = skills.clone();
             if terminal {
                 assert!(revocation.skills.start_work_by(
+                    &revocation.skill_worker,
                     Instant::now() + Duration::from_secs(5),
                     move || {
                         let mut skills = registry.lock().unwrap();

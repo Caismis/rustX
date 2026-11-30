@@ -53,6 +53,7 @@ mod process;
 mod saves;
 mod search;
 mod skill_transfer;
+mod skill_worker;
 mod skills;
 mod terminal;
 mod tree;
@@ -450,12 +451,14 @@ fn serve_session_with_cleanup(
                     changes: changes::Changes::default(),
                     workspace_observation: changes::WorkspaceObservation::default(),
                     skills: skills.clone(),
+                    skill_lane: Arc::default(),
                     next_ticket: None,
                 };
                 state.workspace_observation.poll(&operations);
                 let mut watches = Arc::new(watch::Watches::new());
                 loop {
                     let arbitration = Arc::new(mutation::Arbitration::new());
+                    state.skill_lane = Arc::default();
                     let shutdown = pair
                         .data
                         .shutdown_handle()
@@ -468,6 +471,7 @@ fn serve_session_with_cleanup(
                         watches.clone(),
                         saves.clone(),
                         state.python.cleanup(),
+                        state.skill_lane.clone(),
                         skills.clone(),
                         revocation.clone(),
                     );
@@ -482,8 +486,7 @@ fn serve_session_with_cleanup(
                         &mut state,
                         revocation,
                     );
-                    let now = Instant::now();
-                    let cutoff = now + recovery_retention;
+                    let cutoff = state.skill_lane.disconnect(&arbitration) + recovery_retention;
                     let control_end = control.stop();
                     pair.data.shutdown();
                     let cutoff = if revocation.started() {
@@ -504,7 +507,7 @@ fn serve_session_with_cleanup(
                         // preserving catalog leases. Do not admit a replacement
                         // lane until this physical reset has settled in budget.
                         let reset = Arc::new(skills::SkillCleanup::default());
-                        if !reset.reset_by(skills.clone(), cutoff) {
+                        if !reset.reset_by(skills.clone(), &revocation.skill_worker, cutoff) {
                             failed_reset = Some(reset);
                             break Err(String::from("unresolved User Skill transfer cleanup"));
                         }
@@ -550,7 +553,9 @@ fn serve_session_with_cleanup(
             // window. Terminal cleanup gets the existing teardown budget.
             Instant::now() + CLIENT_TEARDOWN_BUDGET
         };
-        let settled = revocation.skills.close_by(skills.clone(), cutoff);
+        let settled = revocation
+            .skills
+            .close_by(skills.clone(), &revocation.skill_worker, cutoff);
         if !settled {
             // Data and control owners are joined. If no worker owns the
             // registry, leave its verified private stage for next-bind recovery.
@@ -684,6 +689,7 @@ struct ClientControlWorker {
 struct ClientRevocation {
     state: AtomicU8,
     skills: Arc<skills::SkillCleanup>,
+    skill_worker: skill_worker::Worker,
 }
 
 impl ClientRevocation {
@@ -722,11 +728,12 @@ impl ClientControlWorker {
 struct LaneFence {
     arbitration: std::sync::Arc<mutation::Arbitration>,
     data_shutdown: rustx_execution_transport::ChannelShutdown,
+    skill_lane: Arc<skill_worker::Lane>,
 }
 
 impl Drop for LaneFence {
     fn drop(&mut self) {
-        self.arbitration.revoke();
+        self.skill_lane.disconnect(&self.arbitration);
         self.data_shutdown.shutdown();
     }
 }
@@ -752,18 +759,25 @@ fn settle_revocation(
 ) -> bool {
     // Leave time in the Server's command budget for the physical receipt.
     let cutoff = Instant::now() + CLIENT_TEARDOWN_BUDGET;
-    arbitration.revoke();
+    arbitration.request_revoke();
     operations.revoke();
     // Transfer physical ownership before another teardown drain can exhaust
     // this turn's budget; the same worker survives an authenticated re-pair.
-    let _ = revocation.skills.start_by(skills.clone(), cutoff);
+    let _ = revocation
+        .skills
+        .start_by(skills.clone(), &revocation.skill_worker, cutoff);
+    let grants_settled = arbitration.revoke_by(cutoff);
     let watches_settled = watches.shutdown();
     let remaining = cutoff.saturating_duration_since(std::time::Instant::now());
     let processes_settled = operations.finish_revocation(remaining);
     let python_settled = python.close();
     let saves_settled = saves::Saves::close_by(saves, cutoff);
-    let skills_settled = revocation.skills.close_by(skills.clone(), cutoff);
-    let settled = watches_settled
+    let skills_settled =
+        revocation
+            .skills
+            .close_by(skills.clone(), &revocation.skill_worker, cutoff);
+    let settled = grants_settled
+        && watches_settled
         && processes_settled.is_ok()
         && python_settled
         && saves_settled
@@ -783,6 +797,7 @@ fn client_control_worker(
     watches: std::sync::Arc<watch::Watches>,
     saves: std::sync::Arc<std::sync::Mutex<saves::Saves>>,
     python: managed_python::SourceCleanup,
+    skill_lane: Arc<skill_worker::Lane>,
     skills: Arc<Mutex<skills::UserSkills>>,
     revocation: Arc<ClientRevocation>,
 ) -> ClientControlWorker {
@@ -798,6 +813,7 @@ fn client_control_worker(
             let _fence = LaneFence {
                 arbitration: worker_arbitration.clone(),
                 data_shutdown,
+                skill_lane,
             };
             let mut sequence = 1_u64;
             let mut receipt: Option<ControlReply> = None;
@@ -1017,6 +1033,7 @@ struct DataState {
     changes: changes::Changes,
     workspace_observation: changes::WorkspaceObservation,
     skills: Arc<Mutex<skills::UserSkills>>,
+    skill_lane: Arc<skill_worker::Lane>,
     next_ticket: Option<u64>,
 }
 
@@ -1056,7 +1073,7 @@ fn serve(
 fn serve_requests(
     channel: &mut RecordChannel,
     root: &PackageDirectory,
-    arbitration: &mutation::Arbitration,
+    arbitration: &Arc<mutation::Arbitration>,
     operations: &Arc<process::Operations>,
     workspace: &Path,
     watches: &watch::Watches,
@@ -1078,35 +1095,12 @@ fn serve_requests(
         }
         let reply = match request {
             ClientRequest::Ping => ClientReply::Pong,
-            ClientRequest::UserSkills(request) => {
-                let inquiry = matches!(
-                    request,
-                    rustx_execution_protocol::skills::Request::Root { .. }
-                        | rustx_execution_protocol::skills::Request::RootIdentity
-                        | rustx_execution_protocol::skills::Request::Collection { .. }
-                        | rustx_execution_protocol::skills::Request::Packages { .. }
-                        | rustx_execution_protocol::skills::Request::Standalone { .. }
-                        | rustx_execution_protocol::skills::Request::Digest { .. }
-                );
-                let transfer = if inquiry {
-                    None
-                } else {
-                    operations.admit_auxiliary()
-                };
-                if inquiry || transfer.is_some() {
-                    // Release the registry before sending the data reply: control
-                    // teardown must never wait on a blocked transport write.
-                    state
-                        .skills
-                        .lock()
-                        .expect("User Skills")
-                        .reply(&request, arbitration)
-                } else {
-                    ClientReply::Error {
-                        kind: ReadError::Unavailable,
-                    }
-                }
-            }
+            ClientRequest::UserSkills(request) => state.skill_lane.dispatch(
+                &revocation.skill_worker,
+                state.skills.clone(),
+                request,
+                arbitration.clone(),
+            )?,
             ClientRequest::WorkspacePythonStatus => {
                 ClientReply::WorkspacePythonStatus(operations.workspace_python_status())
             }

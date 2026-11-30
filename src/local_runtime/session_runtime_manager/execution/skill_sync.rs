@@ -79,10 +79,12 @@ pub(crate) struct UserSkillSync {
 
 #[derive(Default)]
 pub(super) struct SyncFlights {
-    active: std::sync::Mutex<BTreeMap<PathBuf, std::sync::Arc<SyncFlight>>>,
+    active: std::sync::Arc<std::sync::Mutex<BTreeMap<PathBuf, std::sync::Arc<SyncFlight>>>>,
 }
 
 struct SyncFlight {
+    deadline: Instant,
+    signal: crate::runtime::CancellationSignal,
     state: std::sync::Mutex<FlightState>,
     ready: std::sync::Condvar,
     #[cfg(test)]
@@ -91,7 +93,7 @@ struct SyncFlight {
 
 struct FlightState {
     result: Option<Result<UserSkillSync, FlightError>>,
-    progress: Instant,
+    mutation_started: bool,
     transfer_remaining: u64,
     #[cfg(test)]
     after_transfer: Option<Box<dyn FnOnce() + Send>>,
@@ -99,12 +101,14 @@ struct FlightState {
     on_chunk: Option<super::SkillChunkHook>,
 }
 
-impl Default for SyncFlight {
-    fn default() -> Self {
+impl SyncFlight {
+    fn new(signal: crate::runtime::CancellationSignal, deadline: Instant) -> Self {
         Self {
+            deadline,
+            signal,
             state: std::sync::Mutex::new(FlightState {
                 result: None,
-                progress: Instant::now(),
+                mutation_started: false,
                 transfer_remaining: MAX_SYNC_BYTES,
                 #[cfg(test)]
                 after_transfer: None,
@@ -119,9 +123,20 @@ impl Default for SyncFlight {
 }
 
 impl SyncFlight {
-    fn progressed(&self) {
-        self.state.lock().expect("User Skill flight state").progress = Instant::now();
-        self.ready.notify_all();
+    fn begin_mutation(&self) -> io::Result<()> {
+        let mut state = self.state.lock().expect("User Skill flight state");
+        if let Some(outcome) = &state.result {
+            return Err(match outcome {
+                Err(error) => error.clone().into_error(),
+                Ok(_) => io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "User Skill synchronization already finished",
+                ),
+            });
+        }
+        check_sync_budget(&self.signal, self.deadline)?;
+        state.mutation_started = true;
+        Ok(())
     }
 
     fn transfer_remaining(&self) -> u64 {
@@ -134,7 +149,6 @@ impl SyncFlight {
     fn transferred(&self, bytes: u64) {
         let mut state = self.state.lock().expect("User Skill flight state");
         state.transfer_remaining -= bytes;
-        state.progress = Instant::now();
         #[cfg(test)]
         let hook = state.on_chunk.clone();
         drop(state);
@@ -182,85 +196,157 @@ impl FlightError {
 }
 
 impl SyncFlights {
+    fn start(
+        &self,
+        key: &Path,
+        flight: &std::sync::Arc<SyncFlight>,
+        work: impl FnOnce(&SyncFlight) -> io::Result<UserSkillSync> + Send + 'static,
+    ) {
+        let active = self.active.clone();
+        let owned_key = key.to_owned();
+        let owned_flight = flight.clone();
+        let runtime = tokio::runtime::Handle::try_current().ok();
+        let spawned = std::thread::Builder::new()
+            .name("user-skill-sync".into())
+            .spawn(move || {
+                let _runtime = runtime.as_ref().map(tokio::runtime::Handle::enter);
+                let outcome =
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(&owned_flight)))
+                        .unwrap_or_else(|_| {
+                            Err(io::Error::other(
+                                rustx_execution_server::WriteOutcomeUnknown,
+                            ))
+                        });
+                let mut active = active.lock().expect("User Skill flight registry");
+                let mut state = owned_flight.state.lock().expect("User Skill flight state");
+                if state.result.is_none() {
+                    state.result = Some(if Instant::now() >= owned_flight.deadline {
+                        Err(flight_timeout(state.mutation_started))
+                    } else {
+                        outcome
+                            .map_err(|error| FlightError::from_error(&error, &owned_flight.signal))
+                    });
+                }
+                active.remove(&owned_key);
+                drop(state);
+                drop(active);
+                owned_flight.ready.notify_all();
+            });
+        if let Err(error) = spawned {
+            self.active
+                .lock()
+                .expect("User Skill flight registry")
+                .remove(key);
+            flight.state.lock().expect("User Skill flight state").result =
+                Some(Err(FlightError::from_error(&error, &flight.signal)));
+            flight.ready.notify_all();
+        }
+    }
+
     fn run(
         &self,
         key: &Path,
         signal: &crate::runtime::CancellationSignal,
         deadline: Instant,
-        work: impl FnOnce(&SyncFlight) -> io::Result<UserSkillSync>,
+        work: impl FnOnce(&SyncFlight) -> io::Result<UserSkillSync> + Send + 'static,
     ) -> io::Result<UserSkillSync> {
         let mut work = Some(work);
         loop {
-            crate::package_io::check_cancelled(signal)?;
-            if Instant::now() >= deadline {
-                return Err(io::ErrorKind::TimedOut.into());
-            }
+            check_sync_budget(signal, deadline)?;
             let (flight, leader) = {
                 let mut active = self.active.lock().expect("User Skill flight registry");
                 if let Some(flight) = active.get(key) {
                     (flight.clone(), false)
                 } else {
-                    let flight = std::sync::Arc::new(SyncFlight::default());
+                    let flight = std::sync::Arc::new(SyncFlight::new(signal.child(), deadline));
                     active.insert(key.to_owned(), flight.clone());
                     (flight, true)
                 }
             };
             if leader {
-                let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    work.take().expect("User Skill flight work")(&flight)
-                }))
-                .unwrap_or_else(|_| {
-                    Err(io::Error::other(
-                        rustx_execution_server::WriteOutcomeUnknown,
-                    ))
-                });
-                let shared = outcome
-                    .as_ref()
-                    .map(Clone::clone)
-                    .map_err(|error| FlightError::from_error(error, signal));
-                let mut active = self.active.lock().expect("User Skill flight registry");
-                flight.state.lock().expect("User Skill flight state").result = Some(shared);
-                active.remove(key);
-                drop(active);
-                flight.ready.notify_all();
-                return outcome;
+                self.start(key, &flight, work.take().expect("User Skill flight work"));
+            } else {
+                #[cfg(test)]
+                flight
+                    .waiters
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             }
-            #[cfg(test)]
-            flight
-                .waiters
-                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            let idle_budget = deadline.saturating_duration_since(Instant::now());
-            let mut cutoff = deadline;
+            let cutoff = deadline.min(flight.deadline);
             let mut state = flight.state.lock().expect("User Skill flight state");
-            let mut observed_progress = state.progress;
             loop {
-                crate::package_io::check_cancelled(signal)?;
-                if state.progress > observed_progress {
-                    observed_progress = state.progress;
-                    cutoff = state.progress + idle_budget;
+                if signal.is_cancelled() {
+                    return Err(
+                        if state.mutation_started
+                            && state.result.as_ref().is_none_or(
+                                |outcome| matches!(outcome, Err(error) if error.outcome_unknown),
+                            )
+                        {
+                            io::Error::other(rustx_execution_server::WriteOutcomeUnknown)
+                        } else {
+                            io::Error::new(
+                                io::ErrorKind::Interrupted,
+                                "User Skill synchronization cancelled",
+                            )
+                        },
+                    );
                 }
                 if Instant::now() >= cutoff {
-                    return Err(io::ErrorKind::TimedOut.into());
+                    let error = flight_timeout(state.mutation_started);
+                    if cutoff == flight.deadline {
+                        // Expiry ends readiness, but the physical worker retains
+                        // this registry slot until its filesystem work settles.
+                        state.result.get_or_insert_with(|| Err(error.clone()));
+                        drop(state);
+                        flight.signal.cancel();
+                        flight.ready.notify_all();
+                    }
+                    return Err(error.into_error());
                 }
                 if let Some(outcome) = &state.result {
                     if matches!(outcome, Err(error) if error.cancelled && !error.outcome_unknown) {
-                        // The finished leader has released the registry entry.
-                        // This caller still owns its work and cancellation signal.
                         break;
                     }
                     return outcome.clone().map_err(FlightError::into_error);
                 }
-                let wait = cutoff
-                    .saturating_duration_since(Instant::now())
-                    .min(std::time::Duration::from_millis(25));
                 state = flight
                     .ready
-                    .wait_timeout(state, wait)
+                    .wait_timeout(
+                        state,
+                        cutoff
+                            .saturating_duration_since(Instant::now())
+                            .min(std::time::Duration::from_millis(25)),
+                    )
                     .expect("User Skill flight wait")
                     .0;
             }
         }
     }
+}
+
+fn flight_timeout(mutation_started: bool) -> FlightError {
+    let error = if mutation_started {
+        io::Error::other(rustx_execution_server::WriteOutcomeUnknown)
+    } else {
+        io::Error::new(
+            io::ErrorKind::TimedOut,
+            "User Skill eager synchronization exceeded its absolute bind deadline",
+        )
+    };
+    FlightError::from_error(&error, &crate::runtime::CancellationSignal::new())
+}
+
+fn check_sync_budget(
+    signal: &crate::runtime::CancellationSignal,
+    deadline: Instant,
+) -> io::Result<()> {
+    crate::package_io::check_cancelled(signal)?;
+    if Instant::now() >= deadline {
+        return Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            "User Skill eager synchronization exceeded its absolute bind deadline",
+        ));
+    }
+    Ok(())
 }
 
 fn with_marker_refresh<T>(
@@ -1037,15 +1123,21 @@ impl LocalExecutionEndpoint {
         signal: &crate::runtime::CancellationSignal,
         deadline: Instant,
     ) -> io::Result<UserSkillSync> {
+        let endpoint = self.clone();
+        let home = host_home.to_owned();
         self.user_skill_flights
-            .run(host_home, signal, deadline, |flight| {
+            .run(host_home, signal, deadline, move |flight| {
                 #[cfg(test)]
                 {
-                    flight.state.lock().unwrap().on_chunk =
-                        self.test_hooks.lock().unwrap().on_user_skill_chunk.clone();
+                    flight.state.lock().unwrap().on_chunk = endpoint
+                        .test_hooks
+                        .lock()
+                        .unwrap()
+                        .on_user_skill_chunk
+                        .clone();
                 }
                 #[cfg(test)]
-                if let Some((limit, hook)) = self
+                if let Some((limit, hook)) = endpoint
                     .test_hooks
                     .lock()
                     .unwrap()
@@ -1056,8 +1148,8 @@ impl LocalExecutionEndpoint {
                     state.transfer_remaining = limit;
                     state.after_transfer = Some(hook);
                 }
-                with_marker_refresh(signal, deadline, || {
-                    self.sync_user_skills_owned(host_home, signal, deadline, flight)
+                with_marker_refresh(&flight.signal, deadline, || {
+                    endpoint.sync_user_skills_owned(&home, &flight.signal, deadline, flight)
                 })
             })
     }
@@ -1087,7 +1179,6 @@ impl LocalExecutionEndpoint {
                 hook();
             }
         }
-        flight.progressed();
         let client_root = self.user_root.get().cloned().ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::NotConnected,
@@ -1145,7 +1236,6 @@ impl LocalExecutionEndpoint {
             });
         }
         let (client_root, root_proof) = self.shared_user_skill_root(host_home, deadline)?;
-        flight.progressed();
         let (client_collection, client_identity, _) =
             self.inspect_skill_collection(None, deadline)?;
         let mut paths: BTreeMap<_, _> = invalid_relative
@@ -1199,6 +1289,12 @@ impl LocalExecutionEndpoint {
         }
         let authority = authority_id(&host_home.join("rustx"), &host_collection)?;
         let lease = std::sync::Arc::new(UserSkillLease::new(self.clone()));
+        let unproved_websocket = root_proof.is_none()
+            && matches!(
+                &self.authority,
+                super::EndpointAuthority::Reserved(reserved)
+                    if matches!(&reserved.listener, super::ExecutionListener::WebSocket(_))
+            );
         let copied = self.with_bounded_data_connection(deadline, |connection| {
             let result = sync_packages(
                 connection,
@@ -1220,6 +1316,14 @@ impl LocalExecutionEndpoint {
                     error
                 }
             })
+        }).map_err(|error| {
+            if unproved_websocket
+                && matches!(error.kind(), io::ErrorKind::PermissionDenied | io::ErrorKind::Other)
+                && !error.get_ref().is_some_and(
+                    <dyn std::error::Error + Send + Sync>::is::<rustx_execution_server::WriteOutcomeUnknown>)
+            {
+                io::Error::new(error.kind(), format!("WSS User Skill sharing could not be proved; synchronization requires a writable Client cache. A wholly read-only WSS User root is unsupported without a trusted strong sharing proof: {error}"))
+            } else { error }
         })?;
         paths.extend(copied);
         Ok(UserSkillSync {
@@ -1382,6 +1486,7 @@ fn sync_packages(
         if Instant::now() >= deadline {
             return Err(io::ErrorKind::TimedOut.into());
         }
+        flight.begin_mutation()?;
         match connection.user_skill_transfer_until(
             &Request::BeginSync {
                 authority: authority.into(),
@@ -1389,7 +1494,6 @@ fn sync_packages(
             deadline.min(wire_deadline()),
         )? {
             Reply::SyncStarted => {
-                flight.progressed();
                 break;
             }
             Reply::Busy => std::thread::sleep(std::time::Duration::from_millis(25)),
@@ -1412,11 +1516,17 @@ fn sync_packages(
     }) {
         return result;
     }
+    if Instant::now() >= deadline {
+        // The readiness caller has already expired. Retire the lane rather
+        // than leaving a begun sync locked without time to acknowledge EndSync.
+        connection.disconnect();
+        return Err(flight_timeout(true).into_error());
+    }
     let ended = connection.user_skill_transfer_until(
         &Request::EndSync {
             lease: result.is_ok().then_some(lease),
         },
-        wire_deadline(),
+        deadline.min(wire_deadline()),
     );
     match (result, ended) {
         (Ok(paths), Ok(Reply::SyncEnded)) => Ok(paths),
@@ -1438,11 +1548,11 @@ fn sync_locked(
     signal: &crate::runtime::CancellationSignal,
     flight: &SyncFlight,
 ) -> io::Result<BTreeMap<PathBuf, PathBuf>> {
+    let deadline = flight.deadline;
     let mut mapped = BTreeMap::new();
     let mut total = 0u64;
     for marker in files {
-        crate::package_io::check_cancelled(signal)?;
-        flight.progressed();
+        check_sync_budget(signal, deadline)?;
         let host_marker = &marker.path;
         let relative = host_marker
             .strip_prefix(host_collection)
@@ -1456,7 +1566,8 @@ fn sync_locked(
             marker_source(host_marker, package_dir).map_err(SkillMarkerChanged::if_missing)?;
         marker.verify(&source, &source_name)?;
         let digest = if package_dir {
-            marker_digest(&source, &source_name, signal).map_err(SkillMarkerChanged::if_missing)?
+            marker_digest(&source, &source_name, signal, deadline)
+                .map_err(SkillMarkerChanged::if_missing)?
         } else {
             None
         };
@@ -1481,13 +1592,13 @@ fn sync_locked(
             let mut cached = None;
             for candidate in [&version, &fallback] {
                 let path = cache_path(authority, candidate);
-                if matches!(connection.user_skills_until(&Request::Digest { package: path.clone() }, wire_deadline())?, Reply::Digest { digest: Some(actual) } if actual == expected)
+                if matches!(connection.user_skills_until(&Request::Digest { package: path.clone() }, deadline.min(wire_deadline()))?, Reply::Digest { digest: Some(actual) } if actual == expected)
                 {
                     match connection.user_skill_transfer_until(
                         &Request::Retain {
                             version: candidate.clone(),
                         },
-                        wire_deadline(),
+                        deadline.min(wire_deadline()),
                     )? {
                         Reply::Retained { package, bytes } if package == path => {
                             charge_retained(&mut total, bytes.get())?;
@@ -1500,7 +1611,7 @@ fn sync_locked(
             }
             if let Some(path) = cached {
                 marker.verify(&source, &source_name)?;
-                if marker_digest(&source, &source_name, signal)
+                if marker_digest(&source, &source_name, signal, deadline)
                     .map_err(SkillMarkerChanged::if_missing)?
                     != Some(expected)
                     || host_marker
@@ -1521,7 +1632,7 @@ fn sync_locked(
                 &Request::Retain {
                     version: version.clone(),
                 },
-                wire_deadline(),
+                deadline.min(wire_deadline()),
             ) {
                 Ok(Reply::Retained { package, bytes })
                     if package == cache_path(authority, &version) =>
@@ -1554,12 +1665,13 @@ fn sync_locked(
                 String::from(Sha256Hex::of(uuid::Uuid::new_v4().as_bytes()))
             }));
         let client_package = loop {
-            crate::package_io::check_cancelled(signal)?;
+            check_sync_budget(signal, deadline)?;
             let version = versions.next().ok_or(io::ErrorKind::AlreadyExists)?;
             let client_path = cache_path(authority, &version);
-            match connection
-                .user_skill_transfer_until(&Request::BeginPackage { version }, wire_deadline())?
-            {
+            match connection.user_skill_transfer_until(
+                &Request::BeginPackage { version },
+                deadline.min(wire_deadline()),
+            )? {
                 Reply::Accepted => {}
                 Reply::VersionExists => continue,
                 _ => return Err(io::ErrorKind::InvalidData.into()),
@@ -1569,6 +1681,7 @@ fn sync_locked(
                 entries: 0,
                 total: &mut total,
                 signal,
+                deadline,
                 flight,
                 marker,
             };
@@ -1598,7 +1711,7 @@ fn sync_locked(
             }
             marker.verify(&source, &source_name)?;
             if digest.is_some()
-                && marker_digest(&source, &source_name, signal)
+                && marker_digest(&source, &source_name, signal, deadline)
                     .map_err(SkillMarkerChanged::if_missing)?
                     != digest
             {
@@ -1612,7 +1725,9 @@ fn sync_locked(
             {
                 return Err(SkillMarkerChanged::io_error());
             }
-            match connection.user_skill_transfer_until(&Request::Publish, wire_deadline())? {
+            match connection
+                .user_skill_transfer_until(&Request::Publish, deadline.min(wire_deadline()))?
+            {
                 Reply::Published { package } if package == client_path => break package,
                 Reply::VersionExists => {}
                 _ => return Err(io::ErrorKind::InvalidData.into()),
@@ -1668,6 +1783,7 @@ fn marker_digest(
     source: &PackageDirectory,
     name: &std::ffi::OsStr,
     signal: &crate::runtime::CancellationSignal,
+    cutoff: Instant,
 ) -> io::Result<Option<Sha256Hex>> {
     let mut file = source.file(Path::new(name))?;
     let entry = source.entry_metadata(Path::new(name))?;
@@ -1684,7 +1800,7 @@ fn marker_digest(
     let mut digest = Sha256::new();
     let mut count = 0u64;
     let mut buffer = [0u8; 16 * 1024];
-    let deadline = wire_deadline();
+    let deadline = cutoff.min(wire_deadline());
     loop {
         crate::package_io::check_cancelled(signal)?;
         if Instant::now() >= deadline {
@@ -1738,6 +1854,7 @@ struct CopyBudget<'a> {
     entries: usize,
     total: &'a mut u64,
     signal: &'a crate::runtime::CancellationSignal,
+    deadline: Instant,
     flight: &'a SyncFlight,
     marker: &'a CapturedMarker,
 }
@@ -1748,8 +1865,7 @@ impl<'a> CopyBudget<'a> {
     }
 
     fn entry(&mut self) -> io::Result<()> {
-        crate::package_io::check_cancelled(self.signal)?;
-        self.flight.progressed();
+        check_sync_budget(self.signal, self.deadline)?;
         self.entries += 1;
         if self.entries > MAX_PACKAGE_ENTRIES {
             return Err(io::ErrorKind::FileTooLarge.into());
@@ -1791,14 +1907,18 @@ fn copy_directory(
         if let Some(marker) = budget.marker_at(&child_relative) {
             marker.verify(source, child.as_os_str())?;
         }
-        let metadata = source_entry(source, &child)?;
+        let metadata = source_entry(source, &child).map_err(|error| {
+            if error.kind() == io::ErrorKind::InvalidData {
+                io::Error::new(error.kind(), format!("User Skill {} attachment {} is a link or special file; cold synchronization accepts regular files and directories only; replace the attachment or exclude this package with .ignore", budget.marker.path.display(), child_relative.display()))
+            } else { error }
+        })?;
         if metadata.is_directory {
             expect_accepted(
                 connection,
                 &Request::Directory {
                     path: child_relative.clone(),
                 },
-                wire_deadline(),
+                budget.deadline.min(wire_deadline()),
             )?;
             let child_dir = source.child(child.as_os_str())?;
             if child_dir.entry_metadata(Path::new(""))? != metadata {
@@ -1882,12 +2002,12 @@ fn copy_file(
             length: DecimalU64::new(before.len()),
             executable: before.mode() & 0o111 != 0,
         },
-        wire_deadline(),
+        budget.deadline.min(wire_deadline()),
     )?;
     let mut offset = 0;
     let mut buffer = vec![0u8; MAX_RAW_CHUNK_BYTES];
     loop {
-        crate::package_io::check_cancelled(budget.signal)?;
+        check_sync_budget(budget.signal, budget.deadline)?;
         let count = file.read(&mut buffer)?;
         if count == 0 {
             break;
@@ -1901,7 +2021,7 @@ fn copy_file(
                 offset: DecimalU64::new(offset),
                 data_base64: base64::engine::general_purpose::STANDARD.encode(&buffer[..count]),
             },
-            wire_deadline(),
+            budget.deadline.min(wire_deadline()),
         )?;
         budget.flight.transferred(count as u64);
         offset += count as u64;
@@ -1912,7 +2032,11 @@ fn copy_file(
     {
         return Err(stale());
     }
-    expect_accepted(connection, &Request::EndFile, wire_deadline())
+    expect_accepted(
+        connection,
+        &Request::EndFile,
+        budget.deadline.min(wire_deadline()),
+    )
 }
 
 fn expect_accepted(
@@ -1931,6 +2055,147 @@ fn expect_accepted(
 mod tests {
     use super::*;
     use std::os::unix::fs::symlink;
+
+    #[test]
+    fn held_capture_obeys_absolute_deadline_and_keeps_one_physical_owner() {
+        for mutation_started in [false, true] {
+            let flights = std::sync::Arc::new(SyncFlights::default());
+            let owner_flights = flights.clone();
+            let temp = tempfile::tempdir().unwrap();
+            let capture = crate::skills::package::capture_user_skills(
+                &temp.path().join("missing"),
+                &crate::runtime::CancellationSignal::new(),
+            )
+            .unwrap();
+            let (entered, started) = std::sync::mpsc::channel();
+            let (release, released) = std::sync::mpsc::channel();
+            let key = Path::new("/home/held-read");
+            let cutoff = Instant::now() + std::time::Duration::from_millis(100);
+            let owner = std::thread::spawn(move || {
+                owner_flights.run(
+                    key,
+                    &crate::runtime::CancellationSignal::new(),
+                    cutoff,
+                    move |flight| {
+                        flight.state.lock().unwrap().mutation_started = mutation_started;
+                        entered.send(()).unwrap();
+                        released.recv().unwrap();
+                        // Simulate a filesystem read completing after the timeout,
+                        // even if it could not observe cancellation while parked.
+                        Ok(UserSkillSync {
+                            collection: "/late".into(),
+                            paths: BTreeMap::new(),
+                            capture,
+                            lease: None,
+                        })
+                    },
+                )
+            });
+            started.recv().unwrap();
+            let flight = flights.active.lock().unwrap().get(key).unwrap().clone();
+            let error = owner.join().unwrap().err().unwrap();
+            assert!(Instant::now() < cutoff + std::time::Duration::from_secs(2));
+            assert_eq!(
+                error.kind(),
+                if mutation_started {
+                    io::ErrorKind::Other
+                } else {
+                    io::ErrorKind::TimedOut
+                }
+            );
+            assert_eq!(
+                error.get_ref().is_some_and(
+                    <dyn std::error::Error + Send + Sync>::is::<
+                        rustx_execution_server::WriteOutcomeUnknown,
+                    >
+                ),
+                mutation_started
+            );
+            assert_eq!(flights.active.lock().unwrap().len(), 1);
+            let refused = flight.begin_mutation().unwrap_err();
+            assert_eq!(
+                refused.kind(),
+                if mutation_started {
+                    io::ErrorKind::Other
+                } else {
+                    io::ErrorKind::TimedOut
+                }
+            );
+            assert_eq!(
+                flight.state.lock().unwrap().mutation_started,
+                mutation_started
+            );
+            let error = flights
+                .run(
+                    key,
+                    &crate::runtime::CancellationSignal::new(),
+                    wire_deadline(),
+                    |_| panic!("an unsettled worker cannot be replaced"),
+                )
+                .err()
+                .unwrap();
+            assert_eq!(
+                error.kind(),
+                if mutation_started {
+                    io::ErrorKind::Other
+                } else {
+                    io::ErrorKind::TimedOut
+                }
+            );
+            release.send(()).unwrap();
+            let done = wire_deadline();
+            while !flights.active.lock().unwrap().is_empty() {
+                assert!(Instant::now() < done);
+                std::thread::yield_now();
+            }
+            assert!(
+                flight
+                    .state
+                    .lock()
+                    .unwrap()
+                    .result
+                    .as_ref()
+                    .unwrap()
+                    .is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn cancelled_caller_preserves_unknown_while_mutation_is_unsettled() {
+        let flights = std::sync::Arc::new(SyncFlights::default());
+        let owned = flights.clone();
+        let signal = crate::runtime::CancellationSignal::new();
+        let owner_signal = signal.clone();
+        let (entered, started) = std::sync::mpsc::channel();
+        let (release, released) = std::sync::mpsc::channel();
+        let key = Path::new("/home/held-mutation");
+        let owner = std::thread::spawn(move || {
+            owned.run(key, &owner_signal, wire_deadline(), move |flight| {
+                flight.begin_mutation()?;
+                entered.send(()).unwrap();
+                released.recv().unwrap();
+                crate::package_io::check_cancelled(&flight.signal)?;
+                panic!("cancelled physical operation must not publish readiness")
+            })
+        });
+        started.recv().unwrap();
+        signal.cancel();
+        let error = owner.join().unwrap().err().unwrap();
+        assert!(
+            error
+                .get_ref()
+                .unwrap()
+                .is::<rustx_execution_server::WriteOutcomeUnknown>()
+        );
+        assert_eq!(flights.active.lock().unwrap().len(), 1);
+        release.send(()).unwrap();
+        let done = wire_deadline();
+        while !flights.active.lock().unwrap().is_empty() {
+            assert!(Instant::now() < done);
+            std::thread::yield_now();
+        }
+    }
 
     #[test]
     fn marker_refresh_is_bounded_and_retries_actual_revisions() {
@@ -2047,16 +2312,16 @@ mod tests {
             let leader_flights = &flights;
             let leader_cancellation = &leader_signal;
             let leader = scope.spawn(move || {
-                leader_flights.run(key, leader_cancellation, deadline, |_| {
+                leader_flights.run(key, leader_cancellation, deadline, move |flight| {
                     entered.send(()).unwrap();
                     released.recv().unwrap();
-                    crate::package_io::check_cancelled(leader_cancellation)?;
+                    crate::package_io::check_cancelled(&flight.signal)?;
                     panic!("leader must observe its cancellation")
                 })
             });
             started.recv().unwrap();
             let follower = scope.spawn(|| {
-                flights.run(key, &follower_signal, deadline, |_| {
+                flights.run(key, &follower_signal, deadline, move |_| {
                     Ok(UserSkillSync {
                         collection: "/client/refreshed".into(),
                         paths: BTreeMap::new(),
@@ -2260,7 +2525,7 @@ mod tests {
                     &owner_key,
                     &crate::runtime::CancellationSignal::new(),
                     deadline,
-                    |_| {
+                    move |_| {
                         owner_captures.fetch_add(1, Ordering::SeqCst);
                         entered.send(()).unwrap();
                         released.recv().unwrap();
@@ -2316,13 +2581,14 @@ mod tests {
             );
         });
         assert_eq!(captures.load(Ordering::SeqCst), 1);
+        let next_captures = captures.clone();
         flights
             .run(
                 &key,
                 &crate::runtime::CancellationSignal::new(),
                 deadline,
-                |_| {
-                    captures.fetch_add(1, Ordering::SeqCst);
+                move |_| {
+                    next_captures.fetch_add(1, Ordering::SeqCst);
                     Ok(UserSkillSync {
                         collection: "/next".into(),
                         paths: BTreeMap::new(),
@@ -2350,19 +2616,33 @@ mod tests {
             revision: root.entry_metadata(Path::new(&name)).unwrap(),
         };
         assert_eq!(
-            marker_digest(&root, &name, &crate::runtime::CancellationSignal::new()).unwrap(),
+            marker_digest(
+                &root,
+                &name,
+                &crate::runtime::CancellationSignal::new(),
+                wire_deadline()
+            )
+            .unwrap(),
             Some(Sha256Hex::of(b"instructions"))
         );
         let cancelled = crate::runtime::CancellationSignal::new();
         cancelled.cancel();
-        assert!(marker_digest(&root, &name, &cancelled).is_err());
+        assert!(marker_digest(&root, &name, &cancelled, wire_deadline()).is_err());
         symlink(temporary.path(), package.join("outside-link")).unwrap();
         assert!(source_entry(&root, Path::new("outside-link")).is_err());
         nix::unistd::mkfifo(&package.join("pipe"), nix::sys::stat::Mode::S_IRUSR).unwrap();
         assert!(source_entry(&root, Path::new("pipe")).is_err());
         std::fs::remove_file(package.join("SKILL.md")).unwrap();
         symlink(temporary.path().join("outside"), package.join("SKILL.md")).unwrap();
-        assert!(marker_digest(&root, &name, &crate::runtime::CancellationSignal::new()).is_err());
+        assert!(
+            marker_digest(
+                &root,
+                &name,
+                &crate::runtime::CancellationSignal::new(),
+                wire_deadline()
+            )
+            .is_err()
+        );
         let rejected = captured.verify(&root, &name).unwrap_err();
         assert_eq!(rejected.kind(), io::ErrorKind::InvalidData);
         assert!(!SkillMarkerChanged::matches(&rejected));

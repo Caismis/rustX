@@ -462,3 +462,239 @@ async fn empty_host_catalog_ignores_a_dangling_client_collection() {
     }))
     .await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn linked_attachments_are_native_when_shared_and_explicitly_rejected_on_cold_copy() {
+    Box::pin(bounded(async {
+        for shared in [true, false] {
+            let fixture = Fixture::with_session_count(None, 1).await;
+            let home = home(&fixture);
+            let package = write_guide(&home);
+            std::fs::write(package.join("reference.txt"), "complete attachment").unwrap();
+            std::fs::create_dir(package.join("nested")).unwrap();
+            std::os::unix::fs::symlink("../reference.txt", package.join("nested/link.txt"))
+                .unwrap();
+            let client_home = tempfile::tempdir().unwrap();
+            let mut client = if shared {
+                fixture.start_execution(0).await
+            } else {
+                super::skill_root_identity::start_client_with_separate_home(
+                    &fixture,
+                    client_home.path(),
+                )
+                .await
+            };
+            let endpoint = fixture
+                .manager
+                .execution_endpoint(&fixture.sessions[0].id)
+                .unwrap();
+            let discover = || {
+                let endpoint = endpoint.clone();
+                let home = home.clone();
+                tokio::task::spawn_blocking(move || {
+                    crate::skills::SkillDiscovery::user(&home).discover_bound(&endpoint)
+                })
+            };
+            if shared {
+                fixture.load(0).await.unwrap().unwrap();
+                assert_eq!(
+                    catalog_paths(&fixture).get("guide"),
+                    Some(&package.join("SKILL.md"))
+                );
+                assert_eq!(
+                    std::fs::read_to_string(package.join("nested/link.txt")).unwrap(),
+                    "complete attachment"
+                );
+                assert!(!package.parent().unwrap().join(".rustx-sync").exists());
+            } else {
+                let error = discover().await.unwrap().err().unwrap();
+                assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+                assert!(error.to_string().contains("nested/link.txt"));
+                assert!(error.to_string().contains(".ignore"));
+                // Only an explicit author repair permits a cold copy. No
+                // attachment is silently dropped from a successful copy.
+                std::fs::remove_file(package.join("nested/link.txt")).unwrap();
+                let copied = discover().await.unwrap().unwrap();
+                let cached = Path::new(copied.packages[0].location()).parent().unwrap();
+                assert_eq!(
+                    std::fs::read_to_string(cached.join("reference.txt")).unwrap(),
+                    "complete attachment"
+                );
+                std::os::unix::fs::symlink("../reference.txt", package.join("nested/link.txt"))
+                    .unwrap();
+                let hit = discover().await.unwrap().unwrap();
+                assert_eq!(hit.packages[0].location(), copied.packages[0].location());
+                assert!(!cached.join("nested/link.txt").exists());
+                fixture.load(0).await.unwrap().unwrap();
+                assert_eq!(
+                    catalog_paths(&fixture).get("guide"),
+                    Some(&PathBuf::from(hit.packages[0].location()))
+                );
+            }
+            fixture.close().await;
+            let _ = client.kill().await;
+            let _ = client.wait().await;
+            assert_eq!(
+                std::fs::read_to_string(package.join("reference.txt")).unwrap(),
+                "complete attachment"
+            );
+        }
+    }))
+    .await;
+}
+
+async fn start_wss_client(fixture: &Fixture, bootstrap: &Path) -> tokio::process::Child {
+    use crate::local_runtime::session_runtime_manager::{EndpointAdmission, ExecutionListener};
+    let endpoint = fixture
+        .manager
+        .reserve_websocket_execution(
+            &fixture.sessions[0].id,
+            "127.0.0.1:0".parse().unwrap(),
+            bootstrap.to_owned(),
+            None,
+        )
+        .await
+        .unwrap();
+    let binary = std::env::current_exe()
+        .unwrap()
+        .with_file_name("rustx-execution-client");
+    let child = tokio::process::Command::new(binary)
+        .arg("--binding-file")
+        .arg(endpoint.bootstrap_path())
+        .arg("--workspace")
+        .arg(endpoint.workspace())
+        .current_dir("/")
+        .env_clear()
+        .env("HOME", home(fixture))
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let ExecutionListener::WebSocket(listener) = endpoint.listener() else {
+        panic!("WSS endpoint expected")
+    };
+    let listener = listener.try_clone().unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let listener = tokio::net::TcpListener::from_std(listener).unwrap();
+    let cutoff = Instant::now() + rustx_execution_protocol::transport::LOCAL_HANDSHAKE_TIMEOUT;
+    loop {
+        let (stream, _) = listener.accept().await.unwrap();
+        let endpoint = endpoint.clone();
+        let admission = tokio::task::spawn_blocking(move || {
+            endpoint.admit_websocket_stream_deadline(stream.into_std().unwrap(), cutoff)
+        })
+        .await
+        .unwrap()
+        .unwrap();
+        match admission {
+            EndpointAdmission::Live => return child,
+            EndpointAdmission::Pending => {}
+            other => panic!("WSS admission refused: {other:?}"),
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn wss_sharing_requires_a_strong_probe_and_readonly_roots_fail_usefully() {
+    if nix::unistd::geteuid().is_root() {
+        return;
+    }
+    Box::pin(bounded(async {
+        for readonly in [false, true] {
+            let fixture = Fixture::with_session_count(None, 1).await;
+            let home = home(&fixture);
+            let package = write_guide(&home);
+            let collection = package.parent().unwrap();
+            // Both processes see the same lexical paths and kernel here.
+            // Those facts must still not authorize the WSS skip path.
+            let _collection_guard = readonly.then(|| ReadOnlyDirectory::new(collection));
+            let _root_guard = readonly.then(|| ReadOnlyDirectory::new(&home.join("rustx")));
+            let bootstrap = tempfile::tempdir().unwrap();
+            std::fs::set_permissions(bootstrap.path(), std::fs::Permissions::from_mode(0o700))
+                .unwrap();
+            let mut client =
+                start_wss_client(&fixture, &bootstrap.path().join("connection.json")).await;
+            let endpoint = fixture
+                .manager
+                .execution_endpoint(&fixture.sessions[0].id)
+                .unwrap();
+            let captured = tokio::task::spawn_blocking(move || {
+                crate::skills::SkillDiscovery::user(&home).discover_bound(&endpoint)
+            })
+            .await
+            .unwrap();
+            if readonly {
+                let error = captured.err().unwrap();
+                assert!(
+                    error.to_string().contains("writable Client cache"),
+                    "{error}"
+                );
+                assert!(
+                    error.to_string().contains("read-only WSS User root"),
+                    "{error}"
+                );
+            } else {
+                assert_eq!(
+                    Path::new(captured.unwrap().packages[0].location()),
+                    package.join("SKILL.md")
+                );
+            }
+            assert!(!collection.join(".rustx-sync").exists());
+            fixture.close().await;
+            let _ = client.kill().await;
+            let _ = client.wait().await;
+        }
+    }))
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "opt-in real Client bind timing; set RUSTX_SKILL_BIND_MEASUREMENT_OUT to retain JSON"]
+async fn measure_real_client_eager_cold_and_hit_readiness() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    Box::pin(bounded(async {
+        const MIB: usize = 1024 * 1024;
+        let mut samples = Vec::new();
+        for run in 1..=3 {
+            let fixture = Fixture::with_session_count(None, 1).await;
+            let home = home(&fixture);
+            let package = write_guide(&home);
+            let mut marker = GUIDE.as_bytes().to_vec();
+            marker.resize(MIB, b'x');
+            std::fs::write(package.join("SKILL.md"), &marker).unwrap();
+            std::fs::create_dir(package.join("assets")).unwrap();
+            for index in 0..8 { std::fs::write(package.join(format!("assets/{index}.bin")), vec![b'a'; MIB]).unwrap(); }
+            let client_home = tempfile::tempdir().unwrap();
+            let mut client = super::skill_root_identity::start_client_with_separate_home(&fixture, client_home.path()).await;
+            let endpoint = fixture.manager.execution_endpoint(&fixture.sessions[0].id).unwrap();
+            let transferred = std::sync::Arc::new(AtomicU64::new(0));
+            let counted = transferred.clone();
+            endpoint.on_user_skill_chunk(move |bytes| { counted.fetch_add(bytes, Ordering::SeqCst); });
+            for phase in ["cold", "hit"] {
+                let endpoint = endpoint.clone();
+                let home = home.clone();
+                let before_bytes = transferred.load(Ordering::SeqCst);
+                let start = Instant::now();
+                let catalog = tokio::task::spawn_blocking(move || crate::skills::SkillDiscovery::user(&home).discover_bound(&endpoint))
+                    .await.unwrap().unwrap();
+                let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
+                let bytes = transferred.load(Ordering::SeqCst) - before_bytes;
+                assert_eq!(catalog.packages.len(), 1);
+                let marker = Path::new(catalog.packages[0].location());
+                assert!(marker.starts_with(client_home.path()));
+                assert_eq!(std::fs::metadata(marker).unwrap().len(), MIB as u64);
+                assert_eq!(std::fs::metadata(marker.parent().unwrap().join("assets/7.bin")).unwrap().len(), MIB as u64);
+                assert_eq!(bytes, if phase == "cold" { 9 * MIB as u64 } else { 0 });
+                samples.push(serde_json::json!({ "run": run, "phase": phase, "elapsed_ms": elapsed_ms, "transferred_bytes": bytes }));
+            }
+            fixture.close().await;
+            let _ = client.kill().await;
+            let _ = client.wait().await;
+        }
+        let result = serde_json::json!({ "scenario": "one User package, 1 MiB SKILL.md and eight 1 MiB regular attachments; fresh separate Client HOME for each pair; warm OS page cache; admitted Unix Client", "scope": "eager User discovery, marker hashing/revalidation, transfer or retain and Client-visible catalog return after Client admission; excludes artifact preparation, process startup and other Session configuration; no fingerprint wait", "profile": "debug, debug info disabled", "absolute_budget_ms": 120000, "samples": samples });
+        println!("SKILL_BIND_MEASUREMENT={result}");
+        if let Some(path) = std::env::var_os("RUSTX_SKILL_BIND_MEASUREMENT_OUT") { std::fs::write(path, serde_json::to_vec_pretty(&result).unwrap()).unwrap(); }
+    })).await;
+}

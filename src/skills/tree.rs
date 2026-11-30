@@ -44,6 +44,11 @@ impl<'a> Client<'a> {
 }
 
 impl Client<'_> {
+    pub(super) fn with_deadline(mut self, deadline: Instant) -> Self {
+        self.deadline = self.deadline.min(deadline);
+        self
+    }
+
     pub(super) fn into_observations(self) -> ObservedSkillDirectories {
         self.observations.into_inner()
     }

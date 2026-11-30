@@ -66,7 +66,10 @@ fn catalog_path(fixture: &Fixture) -> PathBuf {
         .into()
 }
 
-async fn start_client_with_separate_home(fixture: &Fixture, base: &Path) -> tokio::process::Child {
+pub(super) async fn start_client_with_separate_home(
+    fixture: &Fixture,
+    base: &Path,
+) -> tokio::process::Child {
     std::fs::create_dir(base.join("client-home")).unwrap();
     let binary = std::env::current_exe()
         .unwrap()

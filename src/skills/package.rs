@@ -479,6 +479,7 @@ impl SkillDiscovery {
         >,
         observed: &mut Option<SkillWatchObservation>,
     ) -> io::Result<(SkillDiscoveryOutcome, SkillDiscoveryOutcome)> {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
         // Host User definitions remain authoritative. The Client copy is
         // synchronized before any Client-visible catalog path is published.
         let mut user_sync = None;
@@ -492,13 +493,9 @@ impl SkillDiscovery {
             if user_sync.is_some() {
                 return Err(io::ErrorKind::InvalidInput.into());
             }
-            user_sync = Some(endpoint.sync_user_skills(
-                home,
-                &self.cancellation,
-                std::time::Instant::now() + std::time::Duration::from_secs(120),
-            )?);
+            user_sync = Some(endpoint.sync_user_skills(home, &self.cancellation, deadline)?);
         }
-        let client = Client::new(endpoint, &self.cancellation);
+        let client = Client::new(endpoint, &self.cancellation).with_deadline(deadline);
         let outcome =
             self.discover_with(Some(&client), user_sync.as_ref().map(|sync| &sync.capture));
         let paths = client.into_observations();
@@ -521,6 +518,12 @@ impl SkillDiscovery {
                         package.client_lease.clone_from(&sync.lease);
                     }
                 }
+            }
+            if std::time::Instant::now() >= deadline {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "User Skill catalog readiness exceeded its absolute bind deadline",
+                ));
             }
             Ok((outcome, captured))
         })
