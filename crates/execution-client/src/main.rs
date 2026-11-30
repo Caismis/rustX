@@ -464,18 +464,20 @@ fn serve_session(
                     let cutoff = now + rustx_execution_protocol::DETACHED_CLIENT_RETENTION;
                     let control_end = control.stop();
                     pair.data.shutdown();
+                    // During terminal revocation the cleanup worker owns the
+                    // Skill registry. Re-pairing must not wait for its I/O.
                     if !revocation.started() {
                         if !watches.shutdown() {
                             break Err(String::from("unresolved watch cleanup"));
                         }
                         watches = Arc::new(watch::Watches::new());
+                        state
+                            .skills
+                            .lock()
+                            .expect("User Skills")
+                            .lane_lost()
+                            .map_err(|_| String::from("unresolved User Skill transfer cleanup"))?;
                     }
-                    state
-                        .skills
-                        .lock()
-                        .expect("User Skills")
-                        .lane_lost()
-                        .map_err(|_| String::from("unresolved User Skill transfer cleanup"))?;
                     if control_end == ControlEnd::Revoked {
                         break Ok(());
                     }
@@ -627,18 +629,21 @@ struct ClientControlWorker {
 
 /// One admitted instance's terminal cut survives authenticated re-pairing.
 #[derive(Default)]
-struct ClientRevocation(AtomicU8);
+struct ClientRevocation {
+    state: AtomicU8,
+    skills: Arc<skills::TerminalCleanup>,
+}
 
 impl ClientRevocation {
     const CLOSING: u8 = 1;
     const SETTLED: u8 = 2;
 
     fn started(&self) -> bool {
-        self.0.load(Ordering::Acquire) >= Self::CLOSING
+        self.state.load(Ordering::Acquire) >= Self::CLOSING
     }
 
     fn settled(&self) -> bool {
-        self.0.load(Ordering::Acquire) == Self::SETTLED
+        self.state.load(Ordering::Acquire) == Self::SETTLED
     }
 }
 
@@ -690,7 +695,8 @@ fn settle_revocation(
     watches: &watch::Watches,
     saves: &std::sync::Arc<std::sync::Mutex<saves::Saves>>,
     python: &managed_python::SourceCleanup,
-    skills: &Mutex<skills::UserSkills>,
+    skills: &Arc<Mutex<skills::UserSkills>>,
+    revocation: &ClientRevocation,
 ) -> bool {
     // Leave time in the Server's command budget for the physical receipt.
     let cutoff = std::time::Instant::now() + std::time::Duration::from_secs(4);
@@ -701,7 +707,7 @@ fn settle_revocation(
     let processes_settled = operations.finish_revocation(remaining);
     let python_settled = python.close();
     let saves_settled = saves::Saves::close_by(saves, cutoff);
-    let skills_settled = skills::UserSkills::close_by(skills, cutoff);
+    let skills_settled = revocation.skills.close_by(skills.clone(), cutoff);
     let settled = watches_settled
         && processes_settled.is_ok()
         && python_settled
@@ -710,7 +716,7 @@ fn settle_revocation(
     #[cfg(target_os = "linux")]
     let settled =
         settled && rustx_process_supervisor::client_domain::release_staging(cutoff).is_ok();
-    settled
+    settled && Instant::now() < cutoff
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -795,7 +801,7 @@ fn client_control_worker(
                     ControlRequest::Revoke => {
                         if !revocation.settled() {
                             revocation
-                                .0
+                                .state
                                 .store(ClientRevocation::CLOSING, Ordering::Release);
                             if !settle_revocation(
                                 &worker_arbitration,
@@ -804,11 +810,12 @@ fn client_control_worker(
                                 &saves,
                                 &python,
                                 &skills,
+                                &revocation,
                             ) {
                                 return ControlEnd::Detached;
                             }
                             revocation
-                                .0
+                                .state
                                 .store(ClientRevocation::SETTLED, Ordering::Release);
                         }
                         ControlReply::Revoked

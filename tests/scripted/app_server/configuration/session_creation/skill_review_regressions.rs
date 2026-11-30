@@ -158,6 +158,51 @@ async fn linked_user_package_marker_is_diagnosed_without_a_bind_retry_loop() {
     .await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn rejected_user_marker_alias_keeps_the_real_skill_in_both_sort_orders() {
+    Box::pin(bounded(async {
+        for linked_name in ["aaa-linked", "zzz-linked"] {
+            let fixture = Fixture::with_session_count(None, 1).await;
+            let home = home(&fixture);
+            let package = write_guide(&home);
+            let linked = package.parent().unwrap().join(linked_name);
+            std::fs::create_dir(&linked).unwrap();
+            std::os::unix::fs::symlink(package.join("SKILL.md"), linked.join("SKILL.md")).unwrap();
+            let mut client = fixture.start_execution(0).await;
+            fixture.load(0).await.unwrap().unwrap();
+            let paths = catalog_paths(&fixture);
+            assert_eq!(paths.len(), 1, "{linked_name}");
+            assert_eq!(paths.get("guide"), Some(&package.join("SKILL.md")));
+            let runtime = fixture
+                .manager
+                .configuration_runtime(&fixture.sessions[0].id)
+                .unwrap();
+            let resources = runtime.runtime_resources();
+            let invalid: Vec<_> = resources
+                .capability()
+                .skills()
+                .diagnostics()
+                .iter()
+                .filter_map(|diagnostic| {
+                    if let crate::skills::SkillDiagnostic::PackageInvalid { package, .. } =
+                        diagnostic
+                    {
+                        Some(package)
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            assert_eq!(invalid.len(), 1, "{linked_name}");
+            assert!(invalid[0].ends_with(&format!("{linked_name}/SKILL.md")));
+            fixture.close().await;
+            let _ = client.kill().await;
+            let _ = client.wait().await;
+        }
+    }))
+    .await;
+}
+
 async fn assert_readonly_shared_root(product_readonly: bool) {
     let fixture = Fixture::with_session_count(None, 1).await;
     let home = home(&fixture);

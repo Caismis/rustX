@@ -304,7 +304,7 @@ struct Candidate {
     name: String,
     location: String,
     offered: PathBuf,
-    canonical: PathBuf,
+    identity: PathBuf,
     package: Option<SkillPackage>,
     bound: bool,
 }
@@ -355,6 +355,10 @@ impl SkillMarkerChanged {
     }
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error("User Skill marker must be a regular file")]
+struct SkillMarkerNotRegular;
+
 fn bound_user_frontmatter(
     offered: &Path,
     signal: &crate::runtime::CancellationSignal,
@@ -383,7 +387,7 @@ fn bound_user_frontmatter(
     {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "User Skill marker must be a regular file",
+            SkillMarkerNotRegular,
         ));
     }
     let file = directory
@@ -673,7 +677,7 @@ fn merge_candidates(
     let mut identities: BTreeMap<String, Vec<Candidate>> = BTreeMap::new();
     let mut seen = std::collections::BTreeSet::new();
     for candidate in candidates {
-        if seen.insert((candidate.bound, candidate.canonical.clone())) {
+        if seen.insert((candidate.bound, candidate.identity.clone())) {
             identities
                 .entry(candidate.name.clone())
                 .or_default()
@@ -824,7 +828,7 @@ fn collect_automatic_source(
             Err(_) => continue,
         };
         tree.observe(&canonical);
-        if !seen.insert(canonical.clone()) {
+        if view != CollectionView::BoundUser && seen.contains(&canonical) {
             continue;
         }
         let Some(directory) = file.parent().and_then(Path::file_name) else {
@@ -847,6 +851,30 @@ fn collect_automatic_source(
             tree.frontmatter(&canonical, cancellation)
                 .map(|header| (header, None))
         };
+        let inspected = match inspected {
+            Err(error)
+                if SkillMarkerChanged::matches(&error)
+                    || error.kind() == io::ErrorKind::Interrupted =>
+            {
+                return Err(error);
+            }
+            inspected => inspected,
+        };
+        // A refused marker has no authority over the target it linked to.
+        // Keep its diagnostic under its offered path, even when an accepted
+        // definition already names that same canonical target.
+        let identity = if inspected.as_ref().err().is_some_and(|error| {
+            error
+                .get_ref()
+                .is_some_and(<dyn std::error::Error + Send + Sync>::is::<SkillMarkerNotRegular>)
+        }) {
+            file.clone()
+        } else {
+            canonical.clone()
+        };
+        if !seen.insert(identity.clone()) {
+            continue;
+        }
         let result = match inspected {
             Ok((header, revision)) => discover_package(
                 location_for_tools,
@@ -859,8 +887,6 @@ fn collect_automatic_source(
                 package.marker_revision = revision;
                 (package, warnings)
             }),
-            Err(error) if SkillMarkerChanged::matches(&error) => return Err(error),
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => return Err(error),
             Err(error) if bound && error.kind() != io::ErrorKind::InvalidData => return Err(error),
             Err(error) => Err(SkillPackageError::MalformedFrontmatter {
                 directory: fallback_name.clone(),
@@ -897,7 +923,7 @@ fn collect_automatic_source(
             name,
             location,
             offered: file,
-            canonical,
+            identity,
             package,
             bound,
         });
@@ -1382,6 +1408,46 @@ mod frontmatter_tests {
     }
 
     #[test]
+    fn rejected_bound_marker_never_hides_its_real_definition_in_either_sort_order() {
+        for (linked_name, real_name) in [("aaa-linked", "zzz-real"), ("zzz-linked", "aaa-real")] {
+            let temp = tempfile::tempdir().unwrap();
+            let collection = temp.path().join("skills");
+            write_skill(&collection, real_name, "Real definition", "");
+            let real_marker = collection.join(real_name).join("SKILL.md");
+            let linked = collection.join(linked_name);
+            std::fs::create_dir(&linked).unwrap();
+            std::os::unix::fs::symlink(&real_marker, linked.join("SKILL.md")).unwrap();
+            // Two admitted directory aliases must still collapse to one real
+            // definition; neither may suppress the rejected marker diagnostic.
+            std::os::unix::fs::symlink(collection.join(real_name), collection.join("zzzz-alias"))
+                .unwrap();
+            let captured =
+                capture_user_skills(&collection, &crate::runtime::CancellationSignal::new())
+                    .unwrap();
+            assert_eq!(captured.candidates.len(), 2, "{linked_name}");
+            assert_eq!(
+                captured
+                    .candidates
+                    .iter()
+                    .filter(|candidate| candidate.package.is_some())
+                    .count(),
+                1
+            );
+            let outcome = super::merge_candidates(captured.candidates, captured.diagnostics);
+            assert_eq!(names(&outcome.packages), [real_name], "{linked_name}");
+            assert_eq!(outcome.invalid.len(), 1);
+            assert_eq!(
+                outcome.invalid[0].location,
+                format!("{linked_name}/SKILL.md")
+            );
+            assert!(
+                matches!(outcome.diagnostics.as_slice(), [SkillDiagnostic::PackageInvalid { package, .. }]
+                if package == &format!("{linked_name}/SKILL.md"))
+            );
+        }
+    }
+
+    #[test]
     fn bound_user_capture_accepts_package_directory_alias_and_standalone_file_alias() {
         let temp = tempfile::tempdir().unwrap();
         let collection = temp.path().join("skills");
@@ -1396,6 +1462,7 @@ mod frontmatter_tests {
         )
         .unwrap();
         std::os::unix::fs::symlink(&instructions, collection.join("standalone.md")).unwrap();
+        std::os::unix::fs::symlink(&instructions, collection.join("zzzz-standalone.md")).unwrap();
         let captured =
             capture_user_skills(&collection, &crate::runtime::CancellationSignal::new()).unwrap();
         assert_eq!(captured.candidates.len(), 2);
@@ -1405,7 +1472,7 @@ mod frontmatter_tests {
                 .as_ref()
                 .is_some_and(|package| package.marker_revision.is_some())
         }));
-        assert!(captured.diagnostics.is_empty());
+        assert_eq!(captured.diagnostics, [] as [SkillDiagnostic; 0]);
     }
 
     #[test]

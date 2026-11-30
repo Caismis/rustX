@@ -1989,7 +1989,7 @@ mod tests {
                 match kind {
                     "directory" => std::fs::create_dir(&obstruction).unwrap(),
                     "fifo" => {
-                        nix::unistd::mkfifo(&obstruction, nix::sys::stat::Mode::S_IRUSR).unwrap()
+                        nix::unistd::mkfifo(&obstruction, nix::sys::stat::Mode::S_IRUSR).unwrap();
                     }
                     "symlink" => symlink(temp.path().join("missing"), &obstruction).unwrap(),
                     _ => unreachable!(),

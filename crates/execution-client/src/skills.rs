@@ -4,8 +4,8 @@ use std::fs::{File, Metadata};
 use std::io::{self, Read};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, TryLockError};
-use std::time::{Duration, Instant};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Instant;
 
 use rustx_confined_fs::{NestedMounts, PackageDirectory};
 #[cfg(test)]
@@ -26,27 +26,84 @@ pub(super) struct UserSkills {
     closed: Option<bool>,
 }
 
+/// A terminal cleanup keeps its physical owner across control-lane timeouts.
+#[derive(Default)]
+pub(super) struct TerminalCleanup {
+    state: Mutex<CleanupState>,
+    finished: Condvar,
+}
+
+#[derive(Default)]
+enum CleanupState {
+    #[default]
+    Idle,
+    Running,
+    Finished(bool),
+}
+
+impl TerminalCleanup {
+    pub(super) fn close_by(
+        self: &Arc<Self>,
+        registry: Arc<Mutex<UserSkills>>,
+        cutoff: Instant,
+    ) -> bool {
+        self.run_by(cutoff, move || {
+            registry.lock().is_ok_and(|mut skills| skills.close())
+        })
+    }
+
+    fn run_by(
+        self: &Arc<Self>,
+        cutoff: Instant,
+        cleanup: impl FnOnce() -> bool + Send + 'static,
+    ) -> bool {
+        let mut state = self.state.lock().expect("User Skills cleanup");
+        if Instant::now() >= cutoff {
+            return false;
+        }
+        if matches!(*state, CleanupState::Idle) {
+            let completion = self.clone();
+            if std::thread::Builder::new()
+                .name("execution-skill-cleanup".to_owned())
+                .spawn(move || {
+                    let settled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(cleanup))
+                        .unwrap_or(false);
+                    *completion.state.lock().expect("User Skills cleanup") =
+                        CleanupState::Finished(settled);
+                    completion.finished.notify_all();
+                })
+                .is_err()
+            {
+                return false;
+            }
+            *state = CleanupState::Running;
+        }
+        loop {
+            // Check after every wake, including a completion at the cutoff:
+            // physical settlement never earns a receipt past this turn's budget.
+            let now = Instant::now();
+            if now >= cutoff {
+                return false;
+            }
+            match *state {
+                CleanupState::Finished(settled) => return settled,
+                CleanupState::Running => {
+                    (state, _) = self
+                        .finished
+                        .wait_timeout(state, cutoff.saturating_duration_since(now))
+                        .expect("User Skills cleanup");
+                }
+                CleanupState::Idle => unreachable!("cleanup has started"),
+            }
+        }
+    }
+}
+
 impl UserSkills {
     pub(super) fn close(&mut self) -> bool {
         *self
             .closed
             .get_or_insert_with(|| self.transfer.close().is_ok())
-    }
-
-    /// Wait for an admitted data operation without taking any transport lock.
-    pub(super) fn close_by(registry: &Mutex<Self>, cutoff: Instant) -> bool {
-        loop {
-            match registry.try_lock() {
-                Ok(mut skills) => return skills.close(),
-                Err(TryLockError::Poisoned(_)) => return false,
-                Err(TryLockError::WouldBlock) => {}
-            }
-            let remaining = cutoff.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
-                return false;
-            }
-            std::thread::sleep(remaining.min(Duration::from_millis(5)));
-        }
     }
 
     pub(super) fn lane_lost(&mut self) -> io::Result<()> {
@@ -755,6 +812,65 @@ fn bounded_digest(
 mod tests {
     use super::*;
     use std::fs;
+    use std::time::Duration;
+
+    #[test]
+    fn terminal_cleanup_does_not_start_after_an_expired_cutoff() {
+        let cleanup = Arc::new(TerminalCleanup::default());
+        let started = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let observed = started.clone();
+        assert!(!cleanup.run_by(Instant::now(), move || {
+            observed.store(true, std::sync::atomic::Ordering::Release);
+            true
+        }));
+        assert!(!started.load(std::sync::atomic::Ordering::Acquire));
+        assert!(matches!(*cleanup.state.lock().unwrap(), CleanupState::Idle));
+    }
+
+    #[test]
+    fn terminal_cleanup_keeps_one_pending_worker_across_turn_timeouts() {
+        let cleanup = Arc::new(TerminalCleanup::default());
+        let (entered, started) = std::sync::mpsc::channel();
+        let (release, held) = std::sync::mpsc::channel();
+        let (reply, received) = std::sync::mpsc::channel();
+        let first_turn = cleanup.clone();
+        let caller = std::thread::spawn(move || {
+            reply
+                .send(
+                    first_turn.run_by(Instant::now() + Duration::from_millis(25), move || {
+                        entered.send(()).unwrap();
+                        held.recv().unwrap();
+                        true
+                    }),
+                )
+                .unwrap();
+        });
+        started.recv_timeout(Duration::from_secs(5)).unwrap();
+        let outcome = received.recv_timeout(Duration::from_secs(1));
+        if outcome.is_err() {
+            // Release a broken synchronous implementation before failing.
+            release.send(()).unwrap();
+            caller.join().unwrap();
+            panic!("control did not return while cleanup remained pending");
+        }
+        assert!(!outcome.unwrap());
+        caller.join().unwrap();
+        assert!(!cleanup.run_by(Instant::now() + Duration::from_millis(25), || true));
+        assert!(matches!(
+            *cleanup.state.lock().unwrap(),
+            CleanupState::Running
+        ));
+        release.send(()).unwrap();
+        assert!(cleanup.run_by(Instant::now() + Duration::from_secs(5), || false));
+        assert!(!cleanup.run_by(Instant::now(), || true));
+    }
+
+    #[test]
+    fn terminal_cleanup_preserves_physical_failure_across_turns() {
+        let cleanup = Arc::new(TerminalCleanup::default());
+        assert!(!cleanup.run_by(Instant::now() + Duration::from_secs(5), || false));
+        assert!(!cleanup.run_by(Instant::now() + Duration::from_secs(5), || true));
+    }
 
     #[test]
     fn digest_only_reads_the_fixed_skill_marker() {
