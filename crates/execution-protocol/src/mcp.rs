@@ -140,6 +140,8 @@ fn interpreter_operand(name: &str, option: &str) -> Option<Operand> {
         match option {
             "-r" | "--require" => Some(Operand::CommonJs),
             "--import" | "--loader" | "--experimental-loader" => Some(Operand::Loader),
+            // Node consumes a writable output operand in either argv spelling.
+            "--redirect-warnings" => Some(Operand::Value),
             _ => None,
         }
     } else {
@@ -696,6 +698,36 @@ mod stdio_path_tests {
                 (11, WritableLeaf)
             ]
         );
+    }
+
+    #[test]
+    fn node_warning_outputs_preserve_the_following_script_position() {
+        for program in ["node", "nodejs"] {
+            assert_eq!(
+                path_values(
+                    program,
+                    &["--redirect-warnings", "./logs/warnings.log", "./server.js"]
+                ),
+                [(1, WritableLeaf), (2, Input)]
+            );
+            assert_eq!(
+                path_values(
+                    program,
+                    &["--redirect-warnings=./logs/warnings.log", "./server.js"]
+                ),
+                [(0, WritableLeaf), (1, Input)]
+            );
+            for args in [
+                vec!["--redirect-warnings", "./logs/warnings.log", "server.js"],
+                vec!["--redirect-warnings=./logs/warnings.log", "server.js"],
+            ] {
+                let args = args.into_iter().map(str::to_owned).collect::<Vec<_>>();
+                assert!(
+                    stdio_argument_paths(Path::new(program), &args)
+                        .any(|arg| arg == Err(UnqualifiedStdioScript))
+                );
+            }
+        }
     }
 
     #[test]

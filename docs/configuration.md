@@ -658,8 +658,14 @@ operator grants the service, HTTP origin and variable at startup. For example,
 for each required variable. Each lookup returns only the requested granted
 values and lives with its service binding. An HTTP `sensitive_headers`
 reference in the Workspace also requires a matching Client grant. The local
-sibling starts with a minimal environment. To grant variables on the same
-machine, start the Client explicitly with its own environment and grants.
+sibling starts with a minimal environment. For installed `rustx web` and
+`rustx tui`, set `RUSTX_CLIENT_MCP_GRANTS_FILE=/absolute/private/mcp-grants.json`
+before launch. The sibling Client reads the operator's private file and applies
+the same service, origin and name gate; the Server passes only the path and
+does not forward ambient values. See the [private grants file format and
+ownership requirements](execution-protocol.md#bound-session-resource-policy).
+An independently started Client can use `--mcp-grants-file PATH` or its own
+environment with explicit `--mcp-env` grants.
 Host-authored HTTP services use the Host credential snapshot. Workspace
 stdio runs on the Client with its declared literal environment.
 
@@ -717,7 +723,7 @@ environment references and never splice across resource shadowing:
 - `stdio` MCP runs on the admitted Client with its declared literal `env`.
   Bound Sessions reject sending Host `sensitive_env` values to a Client
   `stdio` process, and Workspace `stdio` does not receive Host credentials or
-  Client `--mcp-env` grants.
+  Client HTTP credential grants.
   Spell scripts and other path arguments with an absolute or dot-relative path
   (for example, `./server.py`) so the Host resolves them and the Client
   validates them. Generic option values such as `--config=production` stay
@@ -728,9 +734,10 @@ environment references and never splice across resource shadowing:
   definitions). User-scoped HTTP services under `~/rustx/` resolve
   `sensitive_headers` from the Host credential snapshot. Workspace-scoped HTTP
   services resolve referenced `$VAR` and `sensitive_headers` only from explicit
-  Client `--mcp-env SERVICE ORIGIN NAME` grants when the service is prepared.
+  Client grants from the [private operator file](execution-protocol.md#bound-session-resource-policy)
+  or `--mcp-env SERVICE ORIGIN NAME` when the service is prepared.
   A restored Agent requests fresh grants for its frozen service, origin and
-  variable references. Credential values remain outside durable storage.
+  variable references. Credential values remain outside Session durable storage.
   Live tool discovery rejects declarations containing these granted values
   before publishing them to a model or the Workflow tool catalog.
 
@@ -1523,7 +1530,8 @@ ownership and running Session resources are unchanged.
 Ordinary `configuration/sourceWrite` rejects new literal MCP environment/header
 values. For HTTP MCP, use `sensitive_headers` environment references
 (resolved from the Host credential snapshot for User scope, or from explicit
-Client `--mcp-env SERVICE ORIGIN NAME` grants for Workspace scope). For
+Client private-file or `--mcp-env SERVICE ORIGIN NAME` grants for Workspace scope;
+see [operator provisioning](execution-protocol.md#bound-session-resource-policy)). For
 `stdio` MCP, bound Sessions run the server on the Client and reject Host
 `sensitive_env`; author non-secret literal `env` directly in `.agents/mcp.toml`
 outside the Web configuration protocol. Existing literals may be retained by

@@ -105,6 +105,33 @@ test('installed interactive TUI starts the local Session composition', async t =
   assert.equal(await launcher.done, 0);
 });
 
+test('installed Web and TUI preserve the operator MCP grants selector', async t => {
+  const f = fixture(); t.after(f.remove);
+  const key = 'RUSTX_CLIENT_MCP_GRANTS_FILE', before = process.env[key];
+  const selected = join(f.directory, 'operator-private', 'mcp-grants.json');
+  process.env[key] = selected;
+  t.after(() => { if (before === undefined) delete process.env[key]; else process.env[key] = before; });
+  for (const mode of ['web', 'tui']) {
+    const h = harness();
+    const inherited: (string | undefined)[] = [];
+    const spawn: Spawn = (spec, exit, shutdown) => {
+      inherited.push((spec.env ?? process.env)[key]);
+      return h.spawn(spec, exit, shutdown);
+    };
+    const launcher = new Launcher(root, spawn, join(f.directory, `state-${mode}`), true);
+    const starting = launcher.start(parseArguments([mode, '--binary', nativeBinary, '--workspace', f.a], root));
+    if (mode === 'web') {
+      h.calls[0].ready.resolve('ws://127.0.0.1:4242/');
+      await h.count(2);
+      h.calls[1].ready.resolve('http://127.0.0.1:4243/');
+    }
+    await starting;
+    assert.ok(inherited.length > 0);
+    assert.ok(inherited.every(value => value === selected));
+    const stopping = launcher.settle(0); h.calls.forEach(call => call.reap.resolve()); await stopping;
+  }
+});
+
 test('Web creates one token/config, passes the bound endpoint, and cleanup waits for BOTH owned children', async t => {
   const f = fixture(); t.after(f.remove);
   const h = harness(), launcher = new Launcher(root, h.spawn, join(f.directory, 'state'));

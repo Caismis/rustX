@@ -5,8 +5,8 @@ use std::{
     future::Future,
     io::{self, Write},
     path::{Component, Path},
-    sync::{Arc, Mutex},
-    time::Duration,
+    sync::{Arc, Condvar, Mutex},
+    time::{Duration, Instant},
 };
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -49,6 +49,81 @@ const STARTUP_STDERR_BUDGET: Duration = Duration::from_millis(250);
 #[derive(Default)]
 pub(crate) struct Sessions {
     entries: HashMap<OperationId, Entry>,
+    lane: Arc<Lane>,
+}
+
+/// This owner never takes the data-lane Sessions lock or performs path admission.
+#[derive(Default)]
+pub(crate) struct Lane {
+    signal: ProcessSignal,
+    state: Mutex<LaneState>,
+    settled: Condvar,
+}
+
+#[derive(Default)]
+struct LaneState {
+    closed: bool,
+    live: usize,
+    failed: bool,
+}
+
+struct LaneTask {
+    lane: Arc<Lane>,
+    proven: bool,
+}
+
+impl Lane {
+    fn new(signal: ProcessSignal) -> Self {
+        Self {
+            signal,
+            ..Self::default()
+        }
+    }
+
+    fn admit(self: &Arc<Self>) -> Option<(ProcessSignal, LaneTask)> {
+        let mut state = self.state.lock().expect("stdio MCP lane");
+        if state.closed {
+            return None;
+        }
+        state.live += 1;
+        Some((
+            self.signal.child(),
+            LaneTask {
+                lane: self.clone(),
+                proven: true,
+            },
+        ))
+    }
+
+    pub(crate) fn cancel(&self) {
+        let mut state = self.state.lock().expect("stdio MCP lane");
+        state.closed = true;
+        self.signal.cancel();
+    }
+
+    pub(crate) fn settle_by(&self, cutoff: Instant) -> bool {
+        let mut state = self.state.lock().expect("stdio MCP lane");
+        while state.live > 0 {
+            let now = Instant::now();
+            if now >= cutoff {
+                return false;
+            }
+            (state, _) = self
+                .settled
+                .wait_timeout(state, cutoff - now)
+                .expect("stdio MCP lane");
+        }
+        !state.failed
+    }
+}
+
+impl Drop for LaneTask {
+    fn drop(&mut self) {
+        let mut state = self.lane.state.lock().expect("stdio MCP lane");
+        state.live -= 1;
+        state.failed |= !self.proven;
+        self.lane.settled.notify_all();
+    }
 }
 
 enum Entry {
@@ -80,14 +155,9 @@ enum Status {
 }
 
 impl Sessions {
-    /// A detached transport must not leave Client-owned MCP process groups
-    /// running while the binding waits for a possible reconnection.
-    pub(crate) fn cancel_all(&self) {
-        for entry in self.entries.values() {
-            if let Entry::Session(session) = entry {
-                session.signal.cancel();
-            }
-        }
+    pub(crate) fn bind_lane(&mut self, signal: ProcessSignal) -> Arc<Lane> {
+        self.lane = Arc::new(Lane::new(signal));
+        self.lane.clone()
     }
 
     pub(crate) fn exchange(
@@ -184,7 +254,9 @@ impl Sessions {
         };
         let (outgoing, requests) = mpsc::channel(MAX_PENDING_SENDS);
         let (replies, incoming) = mpsc::channel(1);
-        let signal = operations.auxiliary_signal();
+        let Some((signal, lane_task)) = self.lane.admit() else {
+            return Reply::Failed(Failure::Unavailable);
+        };
         let status = Arc::new(Mutex::new(Status::Opening));
         self.entries.insert(
             id,
@@ -201,7 +273,7 @@ impl Sessions {
         );
         if !operations.start_auxiliary_owned(move |worker| async move {
             run(
-                spec, lifecycle, info, signal, status, requests, replies, worker,
+                spec, lifecycle, info, signal, status, requests, replies, worker, lane_task,
             )
             .await;
         }) {
@@ -655,11 +727,14 @@ async fn run(
     requests: mpsc::Receiver<ClientJsonRpcMessage>,
     replies: mpsc::Sender<Vec<u8>>,
     mut worker: WorkerGuard,
+    mut lane_task: LaneTask,
 ) {
     worker.physical_settlement(false);
+    lane_task.proven = false;
     let Ok(mut process) = SupervisedInteractiveProcess::spawn_cancellable(spec, signal.clone())
     else {
         worker.physical_settlement(true);
+        lane_task.proven = true;
         *status.lock().expect("stdio MCP status") = Status::Settled {
             failure: Some(Failure::Unavailable),
             startup_stderr: None,
@@ -697,6 +772,8 @@ async fn run(
     process.request_shutdown();
     let proven = process.wait_for_settlement().await.is_ok();
     worker.physical_settlement(proven);
+    lane_task.proven = proven;
+    drop(lane_task);
     // Optional diagnostic capture carries no physical worker responsibility.
     drop(worker);
     let startup_stderr = if proven && startup_failed {

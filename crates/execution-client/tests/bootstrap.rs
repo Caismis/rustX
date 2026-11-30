@@ -3277,6 +3277,132 @@ fn stdio_combined_shell_flags_allow_a_new_output_but_reject_missing_inputs() {
     }
 }
 
+#[test]
+#[allow(clippy::too_many_lines)] // One real startup/cleanup proof for both documented Node spellings.
+fn node_warning_redirect_spellings_start_with_new_logs_and_require_the_script() {
+    use rustx_execution_protocol::mcp::{Failure, Launch, Reply, Request};
+    use rustx_execution_protocol::process::{OperationId, ProcessOperationKey};
+
+    let node = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+        .map(|directory| directory.join("node"))
+        .find(|path| path.is_file())
+        .expect("Node.js is required for the real Node MCP startup regression")
+        .canonicalize()
+        .unwrap();
+    for split in [false, true] {
+        let rig = rig_with([Capability::Connection, Capability::StdioMcp].into());
+        fs::create_dir(rig.workspace_path.join("logs")).unwrap();
+        fs::write(rig.workspace_path.join("server.js"), r"
+            process.emitWarning('node-startup-warning-fixture');
+            require('node:readline').createInterface({input: process.stdin}).on('line', line => {
+              const request = JSON.parse(line);
+              if (request.method === 'server/discover') process.stdout.write(JSON.stringify({jsonrpc:'2.0', id:request.id,
+                result:{resultType:'complete', supportedVersions:['2025-06-18'], capabilities:{tools:{}}, ttlMs:0, cacheScope:'private'}}) + '\n');
+              if (request.method === 'initialize') process.stdout.write(JSON.stringify({jsonrpc:'2.0', id:request.id,
+                result:{protocolVersion:request.params.protocolVersion, capabilities:{tools:{}}, serverInfo:{name:'fixture',version:'1'}}}) + '\n');
+            });
+        ").unwrap();
+        let mut child = spawn_client(&rig);
+        let mut connection = admit_pair(&rig, &mut child);
+        let admission = connection.admission().clone();
+        let key = ProcessOperationKey {
+            incarnation: admission.server_incarnation,
+            session: admission.session,
+            instance: admission.instance,
+            generation: admission.generation,
+            operation: OperationId::new(),
+        };
+        let args = if split {
+            vec![
+                "--redirect-warnings".into(),
+                rig.workspace_path
+                    .join("logs/warnings.log")
+                    .display()
+                    .to_string(),
+                rig.workspace_path.join("server.js").display().to_string(),
+            ]
+        } else {
+            vec![
+                format!(
+                    "--redirect-warnings={}",
+                    rig.workspace_path.join("logs/warnings.log").display()
+                ),
+                rig.workspace_path.join("server.js").display().to_string(),
+            ]
+        };
+        let launch = Launch {
+            program: node.clone(),
+            args,
+            cwd: PathBuf::new(),
+            environment: std::collections::BTreeMap::new(),
+            versions: vec!["2025-06-18".into()],
+            legacy_version: None,
+            python_source: None,
+        };
+        let deadline = Instant::now() + Duration::from_secs(10);
+        assert!(matches!(
+            connection
+                .mcp_by(
+                    Request::Open {
+                        key: key.clone(),
+                        source_id: "node-fixture".into(),
+                        launch: launch.clone()
+                    },
+                    deadline,
+                    || Ok(())
+                )
+                .unwrap(),
+            Reply::Opening
+        ));
+        loop {
+            match connection
+                .mcp_by(Request::State { key: key.clone() }, deadline, || Ok(()))
+                .unwrap()
+            {
+                Reply::Ready { .. } => break,
+                Reply::Opening => {
+                    assert!(Instant::now() < deadline);
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                reply => panic!("Node MCP did not become ready: {reply:?}"),
+            }
+        }
+        let output = rig.workspace_path.join("logs/warnings.log");
+        while !fs::read_to_string(&output)
+            .is_ok_and(|text| text.contains("node-startup-warning-fixture"))
+        {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let mut missing = launch;
+        *missing.args.last_mut().unwrap() = rig
+            .workspace_path
+            .join("missing-server.js")
+            .display()
+            .to_string();
+        assert!(matches!(
+            connection
+                .mcp_by(
+                    Request::Open {
+                        key: ProcessOperationKey {
+                            operation: OperationId::new(),
+                            ..key
+                        },
+                        source_id: "missing-node-script".into(),
+                        launch: missing
+                    },
+                    deadline,
+                    || Ok(())
+                )
+                .unwrap(),
+            Reply::Failed(Failure::Invalid)
+        ));
+        connection.control().unwrap().request_revoke().unwrap();
+        drop(connection);
+        expect_success(&mut child);
+    }
+}
+
 /// The real Client searches one shared file universe for both `Glob` and
 /// `Grep`: the traversal never follows a link outside the binding, keeps
 /// hidden files visible, refuses a symlinked root, skips a file whose
