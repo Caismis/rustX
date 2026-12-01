@@ -12,7 +12,7 @@ pub(crate) fn admit_agent(
     mut envelope: rustx::events::types::RuntimeEventEnvelope,
 ) -> (
     rustx::events::types::RuntimeEventEnvelope,
-    rustx::runtime::subagent::DurableAgentAuthority,
+    rustx_durable::PrivateAgentAuthority,
 ) {
     if let rustx::events::types::RuntimeEvent::SubagentOwnershipCommitted {
         admitted_authority,
@@ -53,14 +53,13 @@ pub(crate) fn admit_agent(
             execution_policy: rustx::runtime::subagent::InheritedExecutionPolicy {
                 model_timeout: rustx::model::ModelTimeoutPolicy::default(),
                 tool_deadline: rustx::tools::deadline::ToolExecutionDeadlinePolicy::default(),
-                context: rustx::context::SessionContextPolicy {
-                    reserve_tokens: 8192,
-                    keep_recent_tokens: 4096,
-                    summary_output_cap: Some(1024),
-                },
             },
         };
-        return (envelope, authority);
+        return (
+            envelope,
+            rustx::runtime::inbound::private_authority(Some(&authority))
+                .expect("fixture authority converts"),
+        );
     }
     panic!("fixture requires native Agent ownership")
 }

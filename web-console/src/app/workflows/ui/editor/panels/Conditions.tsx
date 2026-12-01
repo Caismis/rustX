@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from '@/components/ui/menu';
 import clsx from 'clsx';
-import type { WorkflowReferenceChoice } from '../../../../../../../protocol/app-server/v80';
+import type { WorkflowReferenceChoice } from '../../../../../../../protocol/app-server/v82';
 import { useTranslation } from '../../../../../locale/react';
 import {
   IconChevronDownOutline14,

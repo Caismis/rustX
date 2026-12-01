@@ -69,28 +69,29 @@ impl LiveTarget<'_> {
     }
 }
 
-impl TraceRecord {
-    fn live_target(&mut self) -> LiveTarget<'_> {
-        LiveTarget {
-            kind: self.kind,
-            request_id: self
-                .request
-                .as_ref()
-                .and_then(|request| request.request_id.as_ref()),
-            state: &mut self.state,
-            native_id: self.native_id.as_deref(),
-            attempt_id: self.location.attempt_id.as_ref(),
-            assistant_message_id: self
-                .request
-                .as_ref()
-                .and_then(|request| request.assistant_message_id.as_ref()),
-            tool_occurrence: self.tool.as_ref().and_then(|tool| tool.occurrence.as_ref()),
-            tool_call: self
-                .tool
-                .as_ref()
-                .and_then(|tool| Some((tool.call_id.as_ref()?, tool.tool_id.as_ref()?))),
-            tool_started: self.tool.as_ref().is_some_and(|tool| tool.started),
-        }
+fn trace_record_live_target(record: &mut TraceRecord) -> LiveTarget<'_> {
+    LiveTarget {
+        kind: record.kind,
+        request_id: record
+            .request
+            .as_ref()
+            .and_then(|request| request.request_id.as_ref()),
+        state: &mut record.state,
+        native_id: record.native_id.as_deref(),
+        attempt_id: record.location.attempt_id.as_ref(),
+        assistant_message_id: record
+            .request
+            .as_ref()
+            .and_then(|request| request.assistant_message_id.as_ref()),
+        tool_occurrence: record
+            .tool
+            .as_ref()
+            .and_then(|tool| tool.occurrence.as_ref()),
+        tool_call: record
+            .tool
+            .as_ref()
+            .and_then(|tool| Some((tool.call_id.as_ref()?, tool.tool_id.as_ref()?))),
+        tool_started: record.tool.as_ref().is_some_and(|tool| tool.started),
     }
 }
 
@@ -124,6 +125,8 @@ impl AnchorFacts {
 #[derive(Clone, Copy)]
 pub(crate) struct LiveSnapshot<'a> {
     conversation_id: &'a crate::runtime::identity::ConversationId,
+    compaction_operations:
+        &'a [crate::runtime_client::snapshot::RuntimeClientCompactionOperation],
     jobs: &'a [crate::runtime_client::snapshot::RuntimeClientJob],
     agents: &'a [crate::runtime_client::snapshot::RuntimeClientAgent],
     workflows: &'a crate::runtime::workflow::read_model::WorkflowSnapshot,
@@ -143,6 +146,7 @@ macro_rules! live_snapshot {
             fn from(snapshot: &'a $snapshot) -> Self {
                 Self {
                     conversation_id: &snapshot.conversation_id,
+                    compaction_operations: &snapshot.context.compaction_operations,
                     jobs: &snapshot.jobs,
                     agents: &snapshot.agents,
                     workflows: &snapshot.workflows,
@@ -175,7 +179,7 @@ pub(crate) fn repair_records<'a>(
     snapshot: impl Into<LiveSnapshot<'a>>,
 ) {
     repair(
-        records.iter_mut().map(TraceRecord::live_target),
+        records.iter_mut().map(trace_record_live_target),
         snapshot.into(),
     );
 }
@@ -197,6 +201,7 @@ fn repair<'a>(targets: impl IntoIterator<Item = LiveTarget<'a>>, snapshot: LiveS
             continue;
         }
         let live = match record.kind {
+            TraceKind::Compaction => live_compaction(record.native_id, snapshot),
             TraceKind::Background => snapshot
                 .jobs
                 .iter()
@@ -279,12 +284,26 @@ fn repair<'a>(targets: impl IntoIterator<Item = LiveTarget<'a>>, snapshot: LiveS
     }
 }
 
+fn live_compaction(native_id: Option<&str>, snapshot: LiveSnapshot<'_>) -> Option<TraceState> {
+    use crate::context::operation::CompactionOperationPhase as Phase;
+    snapshot
+        .compaction_operations
+        .iter()
+        .find(|current| current.live && native_id == Some(current.status.operation_id.as_str()))
+        .and_then(|current| match current.status.phase {
+            Phase::Generating | Phase::Retrying => Some(TraceState::Running),
+            Phase::Ready => Some(TraceState::Pending),
+            Phase::ForegroundWaiting => Some(TraceState::Waiting),
+            _ => None,
+        })
+}
+
 /// A child Trace uses only child activity identities, never the parent's snapshot.
 pub(crate) fn repair_agent_records(
     records: &mut [TraceRecord],
     agent: &crate::runtime_client::snapshot::RuntimeClientAgent,
 ) {
-    repair_agent(records.iter_mut().map(TraceRecord::live_target), agent);
+    repair_agent(records.iter_mut().map(trace_record_live_target), agent);
 }
 pub(super) fn repair_agent_anchor(
     facts: &mut AnchorFacts,

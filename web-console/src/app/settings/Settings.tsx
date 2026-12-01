@@ -8,7 +8,7 @@ import { useNavigationGuard } from './forms/guard';
 import { SettingsBackButton, SettingsPageShell, SettingsGroup } from '../../presentation/settings/SettingsPageShell';
 import { SettingsPageSkeleton } from '../../presentation/primitives/Skeleton';
 import { shallowEqual, useSelector } from '@xstate/react';
-import type { SourceScope } from '../../../../protocol/app-server/v80';
+import type { SourceScope } from '../../../../protocol/app-server/v82';
 import type { AppServerClient } from '../../client/app-server';
 import { Button } from '../../presentation/primitives/Button';
 import { UnitForm } from './forms/bridge';
@@ -205,8 +205,7 @@ function SettingsPageContent({ client, host, theme = 'system', setTheme, connect
         inspection={inspection}
         repairPresented={observed && targetValid ? receiptId => navigation.send({ type: 'INSPECTED', receiptId, source: scope === 'user' ? { kind: 'user' } : observed.target }) : undefined}
         closed={<MalformedNotice config={config} />}
-        openConnection={connectionReachable ? () => onFocus(connectionFocus) : undefined}
-        busy={busy} targetValid={targetValid} bodyDisabled={bodyDisabled} />
+        busy={busy} targetValid={targetValid} />
       : config.state === 'malformed'
         ? <AdvancedPage source={source} scope={scope}
           config={undefined}
@@ -214,7 +213,7 @@ function SettingsPageContent({ client, host, theme = 'system', setTheme, connect
           inspection={inspection}
           repairPresented={undefined}
           closed={<><MalformedNotice config={config} /><RepairSourceForm revision={config.revision} /></>}
-          busy={busy} targetValid={targetValid} bodyDisabled={bodyDisabled} />
+          busy={busy} targetValid={targetValid} />
         : <MalformedPage title={tx('settings:page.advanced')} config={config} bodyDisabled={bodyDisabled} />)}
   </>;
 

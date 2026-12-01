@@ -2,7 +2,7 @@ import type { Translate } from '../../locale/translation';
 import type {
   ConfigurationApplication, McpView, McpWrite, Origin, ProcessPolicyImpact, ResourceFamily, RuntimeLayer,
   SourceMutation, SourceScope, SourceSettings, SourceTarget, SourceView, UnitApplication,
-} from '../../../../protocol/app-server/v80';
+} from '../../../../protocol/app-server/v82';
 import type { ConnectionState } from '../../client/contracts';
 
 /** Each Settings target names one exact configuration owner. The catalog scope
@@ -59,7 +59,6 @@ export function authoredUnit(document: RuntimeLayer | null | undefined, mutation
     case 'description': return document.agent?.description;
     case 'project_guidance': return document.agent?.agents_md;
     case 'approval': return document.approval_mode;
-    case 'context': return document.context;
     case 'model_timeout': return document.model_timeout_policy;
     case 'tool_deadline': return document.tool_deadline_policy;
     case 'capacity': return document.subagents;
@@ -103,7 +102,6 @@ export function unitProvenancePath(mutation: SourceMutation): string | undefined
     case 'description': return 'agent.description';
     case 'project_guidance': return 'agent.agents_md';
     case 'approval': return 'approval_mode';
-    case 'context': return 'context';
     case 'model_timeout': return 'model_timeout_policy';
     case 'tool_deadline': return 'tool_deadline_policy';
     case 'capacity': return 'subagents';
@@ -239,14 +237,7 @@ export function effectiveFacts(source: SourceSettings | undefined, mutation: Sou
 export function unitFacts(source: SourceSettings | undefined, scope: SourceScope, mutation: SourceMutation): UnitFacts {
   return { authored: authoredFacts(source, scope, mutation), effective: effectiveFacts(source, mutation), origin: unitProvenance(source, mutation) };
 }
-export function authoredStateLabel(tx: Translate, authored: AuthoredFacts, scope: SourceScope): string {
-  const workspace = scope === 'workspace';
-  return authored.state === 'present' ? (workspace ? tx('settings:copy.workspace-override-empty-selections-remain-explicit') : tx('settings:copy.user-authored-value'))
-    : authored.state === 'redacted' ? (workspace ? tx('settings:copy.workspace-override-value-never-projected') : tx('settings:copy.user-authored-value-value-never-projected'))
-      : authored.state === 'absent' ? (workspace ? tx('settings:copy.inherited-no-workspace-override') : tx('settings:copy.no-user-authored-value'))
-        : authored.state === 'invalid' ? tx('settings:copy.authored-source-is-invalid')
-          : tx('settings:copy.authored-source-unavailable');
-}
+
 export function effectiveStateLabel(tx: Translate, effective: EffectiveFacts): string {
   return effective.state === 'available' ? tx('settings:copy.native-effective-value-available')
     : effective.state === 'redacted' ? tx('settings:copy.native-effective-value-exists-the-literal-is-never-projected')

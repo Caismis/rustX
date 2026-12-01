@@ -1,8 +1,7 @@
 //! Typed semantic-unit authoring. Native writers canonicalize rustX-owned documents.
 //! Typed CAS persistence transfers application responsibility to the native coordinator.
 use super::super::authoring::{
-    ContextLayer, McpAuthoring, ModelLayer, RuntimeLayer, SubagentsLayer, TimeoutLayer,
-    ToolDeadlineLayer,
+    McpAuthoring, ModelLayer, RuntimeLayer, SubagentsLayer, TimeoutLayer, ToolDeadlineLayer,
 };
 use super::super::settings::{AdmittedSource, SourceDirectory, SourceReread};
 use super::UserConfigManager;
@@ -232,7 +231,6 @@ pub struct EffectiveConfiguration {
     pub generation: crate::runtime::identity::RuntimeResourceRevision,
     pub document: SourceDocumentView,
     pub root_agent: super::super::config::AgentProfileDocument,
-    pub context: super::super::config::ContextPolicyDocument,
     pub model_timeout: super::super::config::ModelTimeoutPolicyDocument,
     pub tool_deadline: super::super::config::ToolDeadlinePolicyDocument,
     pub child_capacity: super::super::config::SubagentsDocument,
@@ -299,9 +297,6 @@ pub enum ConfigMutation {
     },
     ProjectGuidance {
         authored: Option<super::super::config::AgentProjectInstructionsDocument>,
-    },
-    Context {
-        authored: Option<ContextLayer>,
     },
     ModelTimeout {
         authored: Option<TimeoutLayer>,
@@ -390,17 +385,21 @@ pub enum SettingsError {
     /// bounded diagnostic. Nothing was staged.
     InvalidWorkflow(Box<super::super::workflow_authoring::WorkflowDiagnostic>),
     TransferRejected(TransferRejection),
-    Io,
+    Io(std::io::Error),
     Committed,
 }
 fn read(path: &Path) -> Result<Option<Vec<u8>>, SettingsError> {
-    super::super::settings::read_document(path).map_err(|_| SettingsError::Io)
+    super::super::settings::read_document(path)
+        .map_err(|error| SettingsError::Io(std::io::Error::other(format!("{error:?}"))))
 }
 
 /// A source pathname that cannot be admitted is `Invalid` when the target is
 /// redirected, exactly as at entry; otherwise `Io`.
 fn refused(target: &SourceTarget) -> SettingsError {
-    target.validate().err().unwrap_or(SettingsError::Io)
+    target
+        .validate()
+        .err()
+        .unwrap_or_else(|| SettingsError::Io(std::io::Error::other("source directory refused")))
 }
 
 /// Admit one `rustx.toml` of a capture round ([`AdmittedSource`]).
@@ -417,7 +416,9 @@ fn reread(
     document.reread().map_err(|failure| match failure {
         SourceReread::Redirected => SettingsError::Invalid,
         SourceReread::Unadmitted(_) => refused(target),
-        SourceReread::Unreadable(_) => SettingsError::Io,
+        SourceReread::Unreadable(error) => {
+            SettingsError::Io(std::io::Error::other(format!("{error:?}")))
+        }
     })
 }
 fn revision(bytes: Option<&[u8]>) -> String {
@@ -431,7 +432,10 @@ fn raw_workflow_selection(
     document: &super::super::settings::AdmittedSource,
     workspace: bool,
 ) -> Result<Vec<crate::runtime::workflow::WorkflowId>, SettingsError> {
-    let Some(bytes) = document.read().map_err(|_| SettingsError::Io)? else {
+    let Some(bytes) = document
+        .read()
+        .map_err(|error| SettingsError::Io(std::io::Error::other(format!("{error:?}"))))?
+    else {
         return Ok(Vec::new());
     };
     let layer = super::capture::parse_layer(document.path(), &bytes, workspace)
@@ -453,7 +457,7 @@ fn source_resolution_diagnostic(document: &RuntimeLayer) -> Option<String> {
 }
 fn view(path: PathBuf, bytes: Option<&[u8]>, workspace: bool) -> SourceView<SourceDocumentView> {
     let (authored, diagnostic) =
-        match crate::toml_authoring::parse_detailed::<RuntimeLayer>(bytes.unwrap_or(b"")) {
+        match super::super::authoring::parse_runtime_layer(bytes.unwrap_or(b"")) {
             // A document violating its source contract is not editable either:
             // ordinary writes refuse it and manual repair accepts it.
             Ok(document) => {
@@ -476,13 +480,21 @@ fn view(path: PathBuf, bytes: Option<&[u8]>, workspace: bool) -> SourceView<Sour
             // A request_params failure names only its field path, category
             // and locations, so it can say why the source cannot be edited.
             // Other parser messages may quote authored text.
-            Err(failure) if failure.path.is_some() => (
+            Err(super::super::authoring::RuntimeLayerParseFailure::RemovedContext) => (
                 None,
-                Some(format!(
-                    "invalid rustx.toml; source was not loaded: {}",
-                    failure.into_detail()
-                )),
+                Some(super::super::authoring::REMOVED_CONTEXT_DIAGNOSTIC.into()),
             ),
+            Err(super::super::authoring::RuntimeLayerParseFailure::Invalid(failure))
+                if failure.path.is_some() =>
+            {
+                (
+                    None,
+                    Some(format!(
+                        "invalid rustx.toml; source was not loaded: {}",
+                        failure.into_detail()
+                    )),
+                )
+            }
             Err(_) => (
                 None,
                 Some("invalid rustx.toml; source was not loaded".into()),
@@ -532,7 +544,7 @@ fn mcp_view(
 fn agent_views(root: &Path, scope: SourceScope) -> Result<Vec<AgentSourceView>, SettingsError> {
     let mut result = Vec::new();
     for path in super::super::resource_directory::files(root, &root.join("agents"), "toml")
-        .map_err(|_| SettingsError::Io)?
+        .map_err(|error| SettingsError::Io(std::io::Error::other(format!("{error:?}"))))?
     {
         let Some(name) = path
             .file_stem()
@@ -545,10 +557,12 @@ fn agent_views(root: &Path, scope: SourceScope) -> Result<Vec<AgentSourceView>, 
         let parsed = bytes
             .as_ref()
             .and_then(|bytes| std::str::from_utf8(bytes).ok())
-            .and_then(|text| super::super::agent_resources::parse(text).ok());
-        let diagnostic = parsed
-            .is_none()
-            .then(|| "invalid named Agent definition".into());
+            .map(super::super::agent_resources::parse);
+        let diagnostic = match &parsed {
+            Some(Ok(_)) => None,
+            _ => Some("invalid named Agent definition".into()),
+        };
+        let parsed = parsed.and_then(Result::ok);
         result.push(AgentSourceView {
             scope,
             name,
@@ -755,7 +769,6 @@ fn apply(document: &mut RuntimeLayer, mutation: ConfigMutation) -> Result<(), Se
         M::ProjectGuidance { authored } => {
             document.agent.get_or_insert_default().agents_md = authored;
         }
-        M::Context { authored } => document.context = authored,
         M::ModelTimeout { authored } => document.model_timeout_policy = authored,
         M::ToolDeadline { authored } => document.tool_deadline_policy = authored,
         M::Capacity { authored } => document.subagents = authored,
@@ -1104,11 +1117,13 @@ impl UserConfigManager {
         expected: Option<&crate::local_runtime::model_probe::ModelProbeSource>,
     ) -> Result<(Option<RuntimeLayer>, String), SettingsError> {
         self.with_source_documents(target, |user, workspace| {
-            let user_bytes = user.read().map_err(|_| SettingsError::Io)?;
+            let user_bytes = user
+                .read()
+                .map_err(|error| SettingsError::Io(std::io::Error::other(format!("{error:?}"))))?;
             let workspace_bytes = workspace
                 .map(AdmittedSource::read)
                 .transpose()
-                .map_err(|_| SettingsError::Io)?
+                .map_err(|error| SettingsError::Io(std::io::Error::other(format!("{error:?}"))))?
                 .flatten();
             if let Some(expected) = expected
                 && (revision(user_bytes.as_deref()) != expected.user_revision
@@ -1177,7 +1192,7 @@ impl UserConfigManager {
             let mut locks = Vec::new();
             let mut unlocked = Vec::new();
             for document in documents {
-                match document.share_lock().map_err(|_| SettingsError::Io)? {
+                match document.share_lock().map_err(SettingsError::Io)? {
                     Some(lock) => locks.push(lock),
                     None => unlocked.push(document),
                 }
@@ -1204,7 +1219,9 @@ impl UserConfigManager {
             }
         }
         // Only an actor outside rustX unlinking writer locks gets here.
-        Err(SettingsError::Io)
+        Err(SettingsError::Io(std::io::Error::other(
+            "writer lock unlinked externally",
+        )))
     }
 
     /// One capture round, revision-fenced by rereading every input.
@@ -1217,7 +1234,11 @@ impl UserConfigManager {
     ) -> Result<(SourceSettings, String), SettingsError> {
         let user = user_document.path().to_path_buf();
         let workspace = workspace_document.map(|document| document.path().to_path_buf());
-        let read = |document: &AdmittedSource| document.read().map_err(|_| SettingsError::Io);
+        let read = |document: &AdmittedSource| {
+            document
+                .read()
+                .map_err(|error| SettingsError::Io(std::io::Error::other(format!("{error:?}"))))
+        };
         let user_bytes = read(user_document)?;
         let workspace_bytes = workspace_document.map(read).transpose()?.flatten();
         let roots: Vec<_> =
@@ -1431,7 +1452,7 @@ impl UserConfigManager {
         // entry is invalid, as at entry.
         let source = SourceDirectory::create(&path).map_err(|error| {
             super::super::settings::report_io_failure("admit_writer_directory", &error);
-            target.validate().err().unwrap_or(SettingsError::Io)
+            target.validate().err().unwrap_or(SettingsError::Io(error))
         })?;
         let name = path.file_name().ok_or(SettingsError::Invalid)?;
         #[cfg(test)]
@@ -1462,9 +1483,11 @@ impl UserConfigManager {
         {
             let _lock = source.lock(name).map_err(|error| {
                 super::super::settings::report_io_failure("acquire_writer_lock", &error);
-                SettingsError::Io
+                SettingsError::Io(error)
             })?;
-            let original = source.read(name).map_err(|_| SettingsError::Io)?;
+            let original = source
+                .read(name)
+                .map_err(|error| SettingsError::Io(std::io::Error::other(format!("{error:?}"))))?;
             let actual = revision(original.as_deref());
             if actual != expected {
                 return Err(SettingsError::Conflict {
@@ -1625,14 +1648,21 @@ impl UserConfigManager {
         let verify = || {
             // Durable reachability of the admitted directory, confirmed by
             // this transaction, and proof that the pathname still names it.
-            source.confirm().map_err(|_| {
+            source.confirm().map_err(|error| {
                 if source.holds() {
-                    SettingsError::Io
+                    SettingsError::Io(error)
                 } else {
                     SettingsError::Invalid
                 }
             })?;
-            let actual = revision(source.read(name).map_err(|_| SettingsError::Io)?.as_deref());
+            let actual = revision(
+                source
+                    .read(name)
+                    .map_err(|error| {
+                        SettingsError::Io(std::io::Error::other(format!("{error:?}")))
+                    })?
+                    .as_deref(),
+            );
             if actual == expected {
                 Ok(())
             } else {
@@ -1649,13 +1679,17 @@ impl UserConfigManager {
             }
             #[cfg(test)]
             if self.test_hooks.fault("stage_write") {
-                return Err(SettingsError::Io);
+                return Err(SettingsError::Io(std::io::Error::other(
+                    "injected fault: stage_write",
+                )));
             }
             #[cfg(test)]
             if self.test_hooks.fault("stage_sync") {
-                return Err(SettingsError::Io);
+                return Err(SettingsError::Io(std::io::Error::other(
+                    "injected fault: stage_sync",
+                )));
             }
-            let staged = source.stage(bytes).map_err(|_| SettingsError::Io)?;
+            let staged = source.stage(bytes).map_err(SettingsError::Io)?;
             #[cfg(test)]
             self.test_hooks.reach("before_publication");
             verify()?;
@@ -1667,9 +1701,7 @@ impl UserConfigManager {
             }
             #[cfg(test)]
             if self.test_hooks.fault("replace") {
-                source
-                    .replace(staged, name)
-                    .map_err(|_| SettingsError::Io)?;
+                source.replace(staged, name).map_err(SettingsError::Io)?;
                 return Err(Self::classify_failed_replacement(source, name, expected));
             }
             source
@@ -1679,7 +1711,7 @@ impl UserConfigManager {
             #[cfg(test)]
             self.test_hooks.reach("before_publication");
             verify()?;
-            source.remove(name).map_err(|_| SettingsError::Io)?;
+            source.remove(name).map_err(SettingsError::Io)?;
         }
         #[cfg(test)]
         self.test_hooks.reach("after_publication");
@@ -1704,7 +1736,9 @@ impl UserConfigManager {
         expected: &str,
     ) -> SettingsError {
         match source.read(name) {
-            Ok(bytes) if revision(bytes.as_deref()) == expected => SettingsError::Io,
+            Ok(bytes) if revision(bytes.as_deref()) == expected => SettingsError::Io(
+                std::io::Error::other("replacement left the original revision"),
+            ),
             _ => SettingsError::Committed,
         }
     }
@@ -1769,6 +1803,21 @@ fn verify_authored_documents(
 #[cfg(test)]
 mod mcp_write_tests {
     use super::*;
+
+    #[test]
+    fn removed_context_is_actionable_without_exposing_source_values() {
+        let bytes =
+            b"[context]\nreserve_tokens = 321\n[providers.local]\napi_key = 'SECRET_SENTINEL'\n";
+        let source = view(PathBuf::from("rustx.toml"), Some(bytes), false);
+        assert!(source.authored.is_none());
+        let diagnostic = source.diagnostic.unwrap();
+        assert!(diagnostic.contains("remove") && diagnostic.contains("agent.model"));
+        assert!(!diagnostic.contains("SECRET_SENTINEL"));
+        let failure = super::super::capture::parse_layer(Path::new("rustx.toml"), bytes, false)
+            .expect_err("obsolete context is rejected");
+        assert_eq!(failure.diagnostic.path, "context");
+        assert!(failure.diagnostic.correction.contains("remove"));
+    }
 
     #[test]
     fn editing_existing_settings_preserves_the_authored_mcp_startup_policy() {

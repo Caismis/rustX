@@ -137,7 +137,7 @@ mod connect;
 mod connection;
 mod diagnostics;
 mod dispatch;
-mod executor;
+pub(crate) mod executor;
 mod framing;
 mod generation;
 mod handler;
@@ -161,7 +161,7 @@ mod test_context;
 /// regressions. Test-only: no production path constructs these.
 #[cfg(test)]
 #[cfg_attr(not(feature = "mcp-fixture"), allow(dead_code))]
-pub(crate) mod test_sync;
+pub(crate) use rustx_types::tools::mcp::test_sync;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -483,13 +483,6 @@ fn duration_ms(started: Instant) -> u64 {
 fn bound_error(message: &str) -> String {
     const LIMIT: usize = 1024;
     bounded_text_preview(message.as_bytes(), LIMIT).0
-}
-
-/// The serializable provenance carried by a committed MCP binding.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct McpCapabilityBinding {
-    /// Server identity only; credentials and runtime addresses never appear.
-    pub server_id: McpServerId,
 }
 
 #[cfg(test)]

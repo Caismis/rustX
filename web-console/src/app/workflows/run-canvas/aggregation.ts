@@ -10,7 +10,7 @@ import type {
   WorkflowState,
   WorkflowTraceNode,
   WorkflowWait,
-} from '../../../../../protocol/app-server/v80';
+} from '../../../../../protocol/app-server/v82';
 import type { BlockPath } from '../document/model';
 import type { SceneNode } from '../ui/editor/scene';
 import {
@@ -97,15 +97,6 @@ export function statusOfTraceState(state: WorkflowNodeTraceState | WorkflowState
 
 export function isActiveAggregateStatus(status: AggregateNodeStatus): boolean {
   return status === 'running' || status === 'waiting' || status === 'draining' || status === 'pending';
-}
-
-export function isAbnormalAggregateStatus(status: AggregateNodeStatus): boolean {
-  return status === 'failed'
-    || status === 'timed_out'
-    || status === 'denied'
-    || status === 'cancelled'
-    || status === 'outcome_unknown'
-    || status === 'incomplete';
 }
 
 function mergeVisitState(

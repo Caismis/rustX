@@ -12,6 +12,7 @@ use super::{
 };
 use crate::runtime::configuration_commit::{
     ConfigurationChange, ConfigurationContent, StagedConfiguration, StagedOutcome,
+    configuration_change_between,
 };
 
 impl RuntimeInner {
@@ -472,7 +473,7 @@ impl RuntimeInner {
         let binding_revision = previous_binding
             .checked_add(1)
             .expect("Session binding revision exhausted");
-        let change = ConfigurationChange::between(
+        let change = configuration_change_between(
             reason,
             (previous_binding, binding_revision),
             (&state.config.resources, &state.config.model),
@@ -783,8 +784,7 @@ impl ConversationRuntime {
             .ok_or("candidate has no configuration")?;
         let model = SessionModelState::restore(generation.models.clone(), selection)
             .map_err(|error| error.to_string())?;
-        validate_model_context(&generation.config.context_policy(), &model)
-            .map_err(|error| error.message)?;
+        validate_model_context(&model).map_err(|error| error.message)?;
         let preview = Arc::new(RuntimeResourceSnapshot::from_prepared(
             old.revision().next(),
             resources.clone(),
@@ -813,8 +813,7 @@ impl ConversationRuntime {
         let model = current
             .carry(binding.configuration.models.clone(), selection)
             .map_err(|error| error.to_string())?;
-        validate_model_context(&binding.configuration.config.context_policy(), &model)
-            .map_err(|error| error.message)?;
+        validate_model_context(&model).map_err(|error| error.message)?;
         if let Some(capability) = &mut candidate.capability {
             capability.set_context_profile(&binding.configuration.config.agent);
         }
@@ -849,8 +848,7 @@ impl ConversationRuntime {
                 old_model.config().clone(),
             )
             .map_err(|error| error.to_string())?;
-        validate_model_context(&binding.configuration.config.context_policy(), &model)
-            .map_err(|error| error.message)?;
+        validate_model_context(&model).map_err(|error| error.message)?;
         let preview = Arc::new(old.with_context_binding(&binding)?);
         Ok(PreparedConfiguration {
             owner: self.inner.configuration_owner.clone(),
@@ -1053,7 +1051,7 @@ impl ConversationRuntime {
         );
         // The unit keeps its own commit identity: it changes the generation
         // future Attempts freeze, never the Session binding.
-        let change = ConfigurationChange::between(
+        let change = configuration_change_between(
             crate::runtime::configuration_commit::ConfigurationChangeReason::Source,
             (state.config.binding_revision, state.config.binding_revision),
             (&state.config.resources, &state.config.model),

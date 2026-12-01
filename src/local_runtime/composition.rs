@@ -561,6 +561,7 @@ impl LocalConversationCore {
         Self::compose_with_access(
             paths,
             dependencies,
+            Arc::new(crate::runtime::types::SystemClock),
             registry,
             runtime_config,
             session_state,
@@ -580,6 +581,7 @@ impl LocalConversationCore {
     pub(crate) async fn compose_with_access(
         paths: &AdmittedSessionConfig,
         dependencies: &LocalRuntimeDependencies,
+        clock: Arc<dyn crate::runtime::types::RuntimeClock>,
         registry: ModelBindingRegistry,
         runtime_config: CurrentRuntimeConfig,
         session_state: SessionPersistentState,
@@ -644,6 +646,7 @@ impl LocalConversationCore {
             .with_extensions(extensions.clone());
             tool_runtime_config.lifecycle = Some(conversation_access.clone());
             tool_runtime_config.environment = Some(base_environment.clone());
+            tool_runtime_config.clock = Some(clock.clone());
             let mut tool_runtime =
                 ConversationToolRuntime::from_config(conversation_id.clone(), tool_runtime_config)
                     .map_err(|error| LocalRuntimeError::ToolRuntime {
@@ -918,8 +921,8 @@ impl LocalConversationCore {
                     tool_deadline_policy,
                     context: ConversationContextConfig {
                         status_clock: Arc::clone(&dependencies.status_clock),
-                        policy: runtime_config.context_policy(),
-                        estimator: Arc::clone(&dependencies.estimator), // The root Agent's frozen native Agent Extension composition
+                        estimator: Arc::clone(&dependencies.estimator),
+                        // The root Agent's frozen native Agent Extension composition
                         // is materialized here, once, and never again (Issue #256).
                         // Its Todo half was materialized alongside the conversation's
                         // other owned resources in the tool runtime above.
@@ -929,7 +932,7 @@ impl LocalConversationCore {
                     tool_runtime: tool_runtime.clone(),
                     capability: capability.clone(),
                     resources,
-                    clock: None,
+                    clock: Some(clock),
                     initial_messages,
                     subagents: Some(subagents),
                     role: ConversationRole::Root,

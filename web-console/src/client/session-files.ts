@@ -1,11 +1,11 @@
 import { canonicalLocatorKey } from '../../../protocol/app-server/content-identity';
-import type { CanonicalContentLocator } from '../../../protocol/app-server/v80';
+import type { CanonicalContentLocator } from '../../../protocol/app-server/v82';
 import { sameSessionFile } from '../../shared/session-file-identity.ts';
 import { validateRaster } from './raster';
 import type { AppServerClient } from './app-server';
 import { sameTarget } from '../../../protocol/app-server/attachment-identity';
 import { ArtifactResources, safeArtifactMime } from './artifacts';
-import type { SessionFileReference } from '../../../protocol/app-server/v80';
+import type { SessionFileReference } from '../../../protocol/app-server/v82';
 import type { ProductHostWorkspaces, WorkspaceAuthorityScope } from '../workspaces/host';
 import { settlementFailureKind } from '../workspaces/host';
 import type { WorkspaceAuthority } from '../workspaces/authority';
@@ -17,7 +17,6 @@ import { readGeometrySource } from './geometry-source';
 
 export const SESSION_FILE_MAX_BYTES = FILE_PREVIEW_LIMITS.fileBytes;
 export const SESSION_FILE_MAX_TRANSFERS = 2;
-export const SESSION_FILE_MAX_URLS = PREVIEW_POLICY.urls;
 type PreviewOwnership = { owned?: () => boolean; subscribeOwned?: (listener: () => void) => () => void };
 export type PreviewSource = PreviewOwnership & ({ kind: 'artifact'; id: string; agentId?: string } | { kind: 'session_file'; conversationId:string; locator: CanonicalContentLocator; index: number; file: SessionFileReference; agentId?: string });
 export type LoadedFile = { url: string; bytes?: Uint8Array<ArrayBuffer>; text?: string; error?: string };

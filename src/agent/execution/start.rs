@@ -14,6 +14,7 @@ use crate::agent::cancellation::StartAdjudication;
 use crate::agent::observer::AgentExecutionObserver;
 use crate::context::tokens::ObservedAnchor;
 use crate::context::tokens::ProviderObservedInput;
+use crate::durable::observation::NativeObservationBatch;
 use crate::durable::{ModelTurnStartCommit, ModelTurnStartCommitDisposition};
 use crate::events::types::AttemptFailure;
 use crate::message::types::MessageBlock;
@@ -60,7 +61,10 @@ fn publish_model_turn_start_events(
                 &event.event,
                 event.sequence,
                 event.tool_occurrence.as_ref(),
-                event.observation.as_deref(),
+                event
+                    .observation
+                    .as_ref()
+                    .and_then(|ephemeral| ephemeral.get::<NativeObservationBatch>()),
             );
         }
     }
@@ -224,7 +228,18 @@ impl AgentExecution<'_> {
         // invoked. Sparse permission reminders are consumed exactly here so
         // pre-start cancellation cannot lose eligibility and retries reuse
         // the same frozen input without duplicating the reminder.
-        self.permission_reminder.consume_after_start_commit();
+        if prepared.snapshot.contributions.iter().any(|contribution| {
+            contribution.producer
+                == crate::runtime::identity::ContextContributorIdentity::Native(
+                    crate::runtime::identity::NativeContextContributor::PermissionReminder,
+                )
+                && prepared
+                    .snapshot
+                    .request_context_ids
+                    .contains(&contribution.message_id)
+        }) {
+            self.permission_reminder.consume_after_start_commit();
+        }
         // The same transaction froze this task in the RequestSnapshot. A
         // prepared Human task that loses start arbitration must not survive
         // settlement as authority for a later Runtime or Agent input.
@@ -253,7 +268,8 @@ impl AgentExecution<'_> {
                     .request_context_ids
                     .contains(&contribution.message_id)
                 {
-                    contribution.observe(
+                    crate::context::contribution::observe_contribution(
+                        contribution,
                         observer,
                         &self.request.attempt_id,
                         self.turn,

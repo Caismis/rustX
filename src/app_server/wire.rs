@@ -491,7 +491,7 @@ pub(crate) fn workflow_document_to_bytes(
     schema
         .convert_wire(&mut value, true)
         .map_err(str::to_owned)?;
-    let mut output = crate::bounded_file::LimitedWriter::new(
+    let mut output = rustx_bounded_file::LimitedWriter::new(
         Vec::new(),
         super::workflow_documents::MAX_TRANSFER_BYTES,
     );
@@ -836,7 +836,7 @@ mod tests {
             "the complete nested public surface was audited"
         );
         let types = std::fs::read_to_string(
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("protocol/app-server/v80.ts"),
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("protocol/app-server/v82.ts"),
         )
         .unwrap();
         for domain in [
@@ -1013,6 +1013,7 @@ mod tests {
             ..Default::default()
         });
         native_round_trip(&crate::observation::head::RuntimeClientCompactionView {
+            operation_id: crate::runtime::identity::CompactionOperationId::new("summary-operation"),
             generation: EXACT,
             checkpoint_id: crate::runtime::identity::CheckpointId::new("summary"),
             activation_id: crate::context::checkpoint::ProjectionActivationId(EXACT),
@@ -1034,6 +1035,19 @@ mod tests {
                 owner: None,
                 metadata: None,
             }],
+        });
+    }
+
+    #[test]
+    fn independent_compaction_admission_generation_is_lossless() {
+        native_round_trip(&crate::context::operation::CompactionOperationStatus {
+            operation_id: crate::runtime::identity::CompactionOperationId::new("summary-operation"),
+            admission_generation: 9_007_199_254_740_993,
+            triggering_attempt_id: Some(crate::runtime::identity::AttemptId::new("trigger")),
+            waiting_attempt_id: None,
+            phase: crate::context::operation::CompactionOperationPhase::Ready,
+            accepted_fragments: 13,
+            diagnostic: None,
         });
     }
 }

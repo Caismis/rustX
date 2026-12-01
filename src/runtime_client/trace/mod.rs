@@ -59,7 +59,8 @@ mod lifecycle;
 #[cfg(test)]
 mod oracle_summary;
 pub use inspection::{
-    TraceInspectionContent, TraceInspectionHead, TraceInspectionMessage, TraceInspectionMessages,
+    TraceInspectionCompactionCall, TraceInspectionCompactionCalls, TraceInspectionContent,
+    TraceInspectionHead, TraceInspectionMessage, TraceInspectionMessages,
     TraceToolDefinitionSelection,
 };
 mod live;
@@ -555,7 +556,7 @@ pub(crate) fn ensure_page_bound(page: &TracePage) -> Result<(), ConversationStor
     if crate::observation::preflight::bounded_fit(&encoded, limit) == Some(true) {
         return Ok(());
     }
-    if crate::observation::bounded::bounded_bytes(&encoded, limit).is_none() {
+    if rustx_types::observation::bounded::bounded_bytes(&encoded, limit).is_none() {
         return Err(ConversationStoreError::ObservationCapacityExceeded);
     }
     Ok(())

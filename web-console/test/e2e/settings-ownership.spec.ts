@@ -1,5 +1,5 @@
 import { readSource } from './source-reading';
-import { openEmptySession, settledSetting } from './shell-actions';
+import { openEmptySession, settledSave, settledSetting } from './shell-actions';
 import { expect, test } from '@playwright/test';
 import { AppServerHost } from '../../../tui/src/app-server/host';
 import { startDogfood, stopDogfoodPage } from './dogfood-server';
@@ -29,11 +29,15 @@ test('C01 C02 C06 C08 C09 C10 real zero-Session Settings, Workspace authorizatio
    };
    await openSettingsPage(page, 'Advanced');
    await expect(settings.locator('[data-lifecycle=ready]')).toBeVisible();
-   const context = settings.getByRole('form', { name: 'Context', exact: true });
-   await settings.getByLabel('Reserved tokens', { exact: true }).fill('19');
+   const context = settings.getByRole('form', { name: 'Model timeout', exact: true });
+   await settings.getByLabel('Response start timeout (ms)', { exact: true }).fill('19000');
    await settledSetting(context);
+   await settings.getByLabel('Response start timeout (ms)', { exact: true }).fill('19000');
+   await settings.getByRole('button', { name: 'Save Model timeout', exact: true }).click();
+   await expect(settledSave(settings, 'Model timeout')).toBeVisible();
+
    const source = await readSource(remote,{kind:'user'});
-   expect(source.user.authored?.context?.reserve_tokens).toBe('19');
+   expect(source.user.authored?.model_timeout_policy?.response_start_timeout_ms).toBe('19000');
    expect(source.workspace).toBeNull();
    await returnHome(page);
    await openWorkspaceSettings(page, a.displayName);

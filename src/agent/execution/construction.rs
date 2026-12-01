@@ -15,6 +15,7 @@ use crate::agent::state::ExecutionStateMachine;
 use crate::capabilities::AttemptCapabilityLease;
 use crate::context::ContextRuntime;
 use crate::durable::{ConversationStore, ConversationStoreError};
+#[cfg(target_os = "linux")]
 #[cfg(test)]
 use crate::model::deadline::ModelTimeoutPolicy;
 use crate::model::generation::GenerationSafetyPolicy;
@@ -238,12 +239,14 @@ impl<'a> AgentExecution<'a> {
             schedule_authorization: std::sync::Mutex::new(None),
             pending_post_tool_batch: None,
             context_runtime,
+            asynchronous: runtime_policy.asynchronous,
             subagent_context: runtime_policy.subagent_context,
             workspace_changes: runtime_policy.workspace_changes,
             workflow_output: runtime_policy.workflow_output,
             workflow_output_feedback: None,
             lifecycle,
             logical_step: LogicalStep::begin(None),
+            compaction_control: super::compaction::CompactionControl::default(),
             deferred_context: Vec::new(),
             context_generation_serial: 0,
             measurements: RequestMeasurements::default(),
@@ -299,6 +302,7 @@ impl<'a> AgentExecution<'a> {
 
     /// Installs the deterministic request deadline policy used by this
     /// execution's actual primary requests.
+    #[cfg(target_os = "linux")]
     #[cfg(test)]
     pub(crate) fn install_model_timeout_policy(&mut self, policy: ModelTimeoutPolicy) {
         self.model_timeout_policy = policy;
@@ -311,6 +315,7 @@ impl<'a> AgentExecution<'a> {
     /// policy alone, without streaming a quarter of a megabyte through the
     /// publication and durability planes, and so a policy whose two bounds
     /// are unrelated can be exercised directly.
+    #[cfg(target_os = "linux")]
     #[cfg(test)]
     pub(crate) fn install_generation_policy(&mut self, policy: GenerationSafetyPolicy) {
         self.generation_policy = policy;
