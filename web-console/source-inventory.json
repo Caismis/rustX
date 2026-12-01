@@ -1283,7 +1283,7 @@
         "Host/Remote runtime and permission presets",
         "browser Tool lifecycle and interaction settlement"
       ],
-      "local_sha256": "c6f3b89eae30e57f4ab5a5d98779eb7d3203443dc1b3e2f52ea986e0308255b5",
+      "local_sha256": "ca4240e55dc134e5062f562614eb15ebf20aba106a19e0876fc977ed30874f89",
       "additional_sources": [
         {
           "upstream": "packages/client/ui-chat/src/client/chat/ChatView.module.css",
