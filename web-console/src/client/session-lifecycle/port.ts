@@ -46,7 +46,6 @@ export interface SessionLifecyclePort {
    * keeps this claim's observation guard without holding the operation open. */
   observeAttached(result: Attached, current: () => boolean, ready: () => void): Promise<void>;
   refresh(target: AttachmentTarget): Promise<void>;
-  cold(current: () => boolean): void;
   classify(error: unknown): FailureKind;
 }
 export const emptyFacts: LifecycleFacts = { attachmentIntent: 'released', attachmentIntentRevision: 0, attachment: 'detached' };

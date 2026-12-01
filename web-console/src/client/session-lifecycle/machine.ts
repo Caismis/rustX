@@ -109,7 +109,7 @@ async function execute(self: { getSnapshot(): { context: LifecycleContext }; sen
       const node = op.node ?? selected!.node;
       if (!current()) { self.send({ type: 'SETTLED', token: op.token, outcome: { ok: true } }); return; }
       if (selected) self.send({ type: 'SELECTION', token: op.token, ...selected });
-      self.send({ type: 'NODE', token: op.token, node });
+      self.send({ type: 'NODE', token: op.token, node, conversation: selected?.conversation });
       const f = context().facts;
       if (f.target) {
         if (f.attachmentNodeId !== node) throw new Error('The previous Node still owns an attachment. Release it before opening another node.');
@@ -127,11 +127,7 @@ async function execute(self: { getSnapshot(): { context: LifecycleContext }; sen
           if (admitted()) {
             self.send({ type: 'NODE', token: op.token, node, conversation });
             submit();
-            const result = await port.attach(node, conversation, { current: admitted, sent: proof.sent, validate: async signal => {
-              const valid = await admission.validate(signal);
-              if (valid && admitted()) port.cold(admitted);
-              return valid && admitted();
-            } });
+            const result = await port.attach(node, conversation, { current: admitted, sent: proof.sent, validate: async signal => await admission.validate(signal) && admitted() });
             if (settlement()) {
               self.send({ type: 'ATTACH_ACK', token: op.token, result });
               if (result.target.session_id !== context().id || result.target.conversation_id !== conversation) throw new Error('Mismatched attachment identity.');
