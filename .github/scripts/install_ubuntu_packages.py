@@ -1,4 +1,4 @@
-"""Install CI prerequisites without waiting on the runner's Azure mirror."""
+"""Install CI prerequisites with bounded Ubuntu mirror failover."""
 
 import argparse
 import pathlib
@@ -7,7 +7,10 @@ import subprocess
 
 MIRROR_LIST = pathlib.Path("/etc/apt/apt-mirrors.txt")
 SOURCES_DIR = pathlib.Path("/etc/apt/sources.list.d")
-ARCHIVE = "https://archive.ubuntu.com/ubuntu/\n"
+MIRRORS = (
+    "https://archive.ubuntu.com/ubuntu/\tpriority:1\n"
+    "http://azure.archive.ubuntu.com/ubuntu/\tpriority:2\n"
+)
 APT_OPTIONS = [
     "-o", "Acquire::http::Timeout=30",
     "-o", "Acquire::https::Timeout=30",
@@ -30,12 +33,12 @@ def disable_microsoft_source():
 
 
 def install(packages):
-    # GitHub's Ubuntu image points its signed distribution sources at this
-    # mirror list. Keep those suites/components/keyrings; select the official
-    # archive directly instead of spending the job budget on Azure failover.
+    # Keep the runner's signed suites, components and keyrings. APT's mirror
+    # transport tries the official archive first, then the runner's Azure
+    # Ubuntu mirror for failed acquisitions, under the same bounded timeouts.
     if not MIRROR_LIST.is_file():
         raise RuntimeError("the GitHub Ubuntu runner's APT mirror list is missing")
-    MIRROR_LIST.write_text(ARCHIVE)
+    MIRROR_LIST.write_text(MIRRORS)
     disable_microsoft_source()
     # These are connection/idle deadlines and bounded file retries, not test
     # retries or a larger job budget. Any index failure must stop installation
