@@ -1,6 +1,6 @@
 import { sameTarget } from '../../../protocol/app-server/attachment-identity';
 import { isOutcomeUncertain } from './errors';
-import type { AttachmentTarget, SessionModelConfig, SessionModelView } from '../../../protocol/app-server/v75';
+import type { AttachmentTarget, SessionModelConfig, SessionModelView } from '../../../protocol/app-server/v82';
 import type { SessionLifecycles } from './session-lifecycle/system';
 import type { ClientView, ConnectionRequest, SessionView } from './contracts';
 
@@ -63,14 +63,17 @@ export class ModelSelection {
   }
   /** Transport continuation guard, not Session model authority. A successful
    * mutation response alone cannot enable a dependent Send. */
-  async setAgentModel(id: string, config: SessionModelConfig) {
+  async setAgentModel(id: string, config: SessionModelConfig, recoverCarriedAuxiliary = false) {
     const target = this.port.target(id), generation = this.port.state().generation;
     if (this.port.state().views[id].modelMutation) throw new Error('Reread native model state before another mutation.');
     const current = () => this.port.current(generation) && sameTarget(this.port.state().views[id]?.target, target);
     const operation = { generation, status: 'in-flight' as const };
     this.port.setSession(id, { modelMutation: operation });
     try {
-      await this.port.request({ method: 'session/setModel', params: { target, config } }, 'model_set');
+      const hasExplicitAuxiliary = config.auxiliary?.mode === 'explicit';
+      await this.port.request({ method: 'session/setModel', params: {
+        target, config, ...(recoverCarriedAuxiliary && hasExplicitAuxiliary ? { recover_unavailable_auxiliary: true } : {}),
+      } }, 'model_set');
       if (!current()) return;
       this.port.setSession(id, { modelMutation: { generation, status: 'acknowledged' }, ...(this.port.state().views[id]?.modelIntent?.phase === 'failed' ? { modelIntent: undefined } : {}) });
     } catch (error) {

@@ -1,7 +1,8 @@
+import { checkpointReadCutKey } from '../../../protocol/app-server/content-identity';
 export {traceInspectionHead} from '../../../protocol/app-server/trace-inspection';
 import {traceInspectionHead} from '../../../protocol/app-server/trace-inspection';
 import type {TraceValueSelector} from '../../../protocol/app-server/trace-field';
-import type { TraceDetail, TracePage, TraceRecord, TraceLifecycle,CheckpointReadCut,CheckpointPage,CheckpointValueChunk,ContentRef,ContentChunk, Request1 } from '../../../protocol/app-server/v75';
+import type { TraceDetail, TracePage, TraceRecord, TraceLifecycle,CheckpointReadCut,CheckpointPage,CheckpointValueChunk,ContentRef,ContentChunk, Request1, WorkflowNodeInstance, WorkflowTraceNode } from '../../../protocol/app-server/v82';
 
 /** Records requested per older page. */
 export const TRACE_PAGE_SIZE = 32;
@@ -30,8 +31,8 @@ export interface TraceDetailEntry {
   /** One in-flight read; lifecycle refreshes may mark its result stale without cancelling it. */
   readonly read?: object;
   readonly stale?: boolean;
-  readonly content?:import('../../../protocol/app-server/v75').ContentBinding[];
-  readonly readContent?:(ref:import('../../../protocol/app-server/v75').ContentRef,offset:number,current:()=>boolean)=>Promise<import('../../../protocol/app-server/v75').ContentChunk>;
+  readonly content?:import('../../../protocol/app-server/v82').ContentBinding[];
+  readonly readContent?:(ref:import('../../../protocol/app-server/v82').ContentRef,offset:number,current:()=>boolean)=>Promise<import('../../../protocol/app-server/v82').ContentChunk>;
   /** A positive finite descriptor is not a complete TraceDetail. */
   readonly page?: CheckpointPage;
   readonly reader?: TraceFieldReader;
@@ -50,9 +51,20 @@ export interface TraceDetailEntry {
  * the interval it described no longer applies.
  */
 export interface TraceFieldReader {
+ readonly scope?:string;
  value(cut:CheckpointReadCut,field:TraceValueSelector,offset:number,current:()=>boolean):Promise<CheckpointValueChunk>;
  content(cut:CheckpointReadCut,reference:ContentRef,offset:number,current:()=>boolean):Promise<ContentChunk>;
  page(cut:CheckpointReadCut,domain:string,offset:number,current:()=>boolean):Promise<CheckpointPage>;
+ workflowNode?(cut:CheckpointReadCut,instance:WorkflowNodeInstance,current:()=>boolean):Promise<WorkflowTraceNode|null>;
+}
+const readerScopes = new WeakMap<TraceFieldReader, string>();
+let nextReaderScope = 0n;
+/** Cache ownership only; native read authorization remains with the reader. */
+export function traceReaderScope(reader: TraceFieldReader): string {
+ if (reader.scope) return reader.scope;
+ let scope = readerScopes.get(reader);
+ if (!scope) { scope = `reader:${++nextReaderScope}`; readerScopes.set(reader, scope); }
+ return scope;
 }
 export interface TraceCache {
   /** Navigation marker only; locating history never pauses live appends. */
@@ -132,16 +144,20 @@ export function retainedTraceDetailPage(page:CheckpointPage,id:string):Checkpoin
 /** The selected page keeps its own owner and cut, independently of a later Trace head. */
 export function bindTraceDetailReader(reader:TraceFieldReader,page:CheckpointPage,current:()=>boolean):TraceFieldReader {
  const valid=(cut:CheckpointReadCut,owned:()=>boolean)=>{
-  if(!current()||!owned()||JSON.stringify(cut)!==JSON.stringify(page.read_cut))throw new Error('Original Trace detail view was replaced.');
+  if(!current()||!owned()||checkpointReadCutKey(cut)!==checkpointReadCutKey(page.read_cut))throw new Error('Original Trace detail view was replaced.');
  };
  return {
+  scope:traceReaderScope(reader),
   value:async(cut,field,offset,owned)=>{valid(cut,owned);const chunk=await reader.value(cut,field,offset,()=>current()&&owned());valid(cut,owned);return chunk;},
   page:async(cut,domain,offset,owned)=>{valid(cut,owned);const result=await reader.page(cut,domain,offset,()=>current()&&owned());valid(cut,owned);return result;},
   content:async(cut,ref,offset,owned)=>{valid(cut,owned);const chunk=await reader.content(cut,ref,offset,()=>current()&&owned());valid(cut,owned);return chunk;},
+  ...(reader.workflowNode?{workflowNode:async(cut,instance,owned)=>{valid(cut,owned);const node=await reader.workflowNode!(cut,instance,()=>current()&&owned());valid(cut,owned);return node;}}:{}),
  };
 }
 
-type TraceInterests = NonNullable<Extract<Request1, {method:'session/trace'}>['params']['records']>;
+type TraceInterests = NonNullable<Extract<Request1, {method:'session/checkpoint'}>['params']['trace_records']>;
+/** Standalone admission; checkpoint and Agent enrichment still use eight. */
+export const TRACE_REFRESH_SIZE = 128;
 
 function appendInterest(batch: TraceInterests, value: string): TraceInterests {
   if (batch.length === 8) throw new Error('Trace refresh exceeds eight interests.');
@@ -283,7 +299,7 @@ export function refreshTrace(previous: TraceCache | undefined, page: TracePage, 
   const repair = (record: TraceRecord): TraceRecord => {
     const update = repairs.get(record.id);
     if (!update) return record;
-    return {
+    return retainRecord(record, {
       ...record,
       location: update.location,
       fields:update.fields,collections:update.collections,
@@ -294,9 +310,14 @@ export function refreshTrace(previous: TraceCache | undefined, page: TracePage, 
       truncated: update.truncated,
       request: record.request && update.request ? { ...record.request, ...update.request } : record.request,
       tool: record.tool && update.tool ? { ...record.tool, ...update.tool } : record.tool,
-    };
+      compaction: update.compaction,
+    });
   };
   if (retainPage) page = { ...previous.page, records: previous.page.records.map(repair) };
+  else {
+    const old = new Map(previous.page.records.map(record => [record.id, record]));
+    page = { ...page, records: page.records.map(record => retainRecord(old.get(record.id), record)) };
+  }
   const selection = previous.selection
     ? repair(page.records.find(record => record.id === previous.selection!.id) ?? previous.selection)
     : undefined;
@@ -307,7 +328,9 @@ export function refreshTrace(previous: TraceCache | undefined, page: TracePage, 
   if (!retainPage && page.records.length && !page.records.some(record => overlap.has(record.id)) && page.next_cursor) {
     gaps.push({ after: previous.page.records.at(-1)!.id, before: page.records[0]!.id, cursor: page.next_cursor });
   }
-  const records = merge(previous.page.records.map(repair), page.records);
+  const merged = merge(previous.page.records.map(repair), page.records);
+  const records = merged.length === previous.page.records.length && merged.every((record,index) => record === previous.page.records[index])
+    ? previous.page.records : merged;
   const latest = new Map(records.map(record => [record.id, record]));
   if (selection) latest.set(selection.id, selection);
   const old = new Map(previous.page.records.map(record => [record.id, record]));
@@ -315,15 +338,28 @@ export function refreshTrace(previous: TraceCache | undefined, page: TracePage, 
   // Keep the original reader while the same native content remains represented.
   // A changed body is refreshed in the background; it never blanks the inspector.
   const unchanged = (id: string) => old.get(id) === latest.get(id) || contentIdentity(old.get(id)) === contentIdentity(latest.get(id));
+  // Compaction inspection owns a growing Call/request collection even when
+  // its visible record and phase are unchanged. Renew only at a later J cut.
+  const newerCompactionCut = (id: string) => {
+    const before = previous.readCuts?.[id] ?? previous.details[id]?.page?.read_cut;
+    const after = readCuts[id];
+    return latest.get(id)?.kind === 'compaction' && before != null && after != null
+      && before.conversation_id === after.conversation_id && BigInt(after.through) > BigInt(before.through);
+  };
   // Workflow collections are opened lazily through the live reader, rather
   // than an independently retained detail page. A freshly advertised native
   // head renews that row's cut even when its node extent is unchanged.
-  for (const id of Object.keys(readCuts)) if (previous.readCuts?.[id] && unchanged(id) && latest.get(id)?.kind !== 'workflow') readCuts[id] = previous.readCuts[id];
+  for (const id of Object.keys(readCuts)) if (previous.readCuts?.[id] && unchanged(id) && latest.get(id)?.kind !== 'workflow' && !newerCompactionCut(id)) readCuts[id] = previous.readCuts[id];
   const details = Object.fromEntries(Object.entries(previous.details).map(([id, entry]) =>
-    [id, unchanged(id) && !(entry.error && old.get(id)?.state !== latest.get(id)?.state)
+    [id, unchanged(id) && !newerCompactionCut(id) && !(entry.error && old.get(id)?.state !== latest.get(id)?.state)
       ? entry : { ...entry, stale: true, error: undefined }],
   ));
-  return { ...previous, gaps, selection, details, readCuts:retainedCuts(readCuts,records,selection),page: { read_cut:null,records, next_cursor: previous.page.next_cursor } };
+  // A fuller native head may reveal an older prefix before the retained tail.
+  // Its oldest row owns that pagination boundary; the shorter checkpoint's
+  // null cursor cannot declare the newly revealed interval complete.
+  const nextCursor = records[0]?.id === previous.page.records[0]?.id
+    ? previous.page.next_cursor : page.next_cursor;
+  return { ...previous, gaps, selection, details, readCuts:retainedCuts(readCuts,records,selection),page: { read_cut:null,records, next_cursor: nextCursor } };
 }
 
 /** Insert one bounded native page at its own gap, without replacing the live tail. */
@@ -345,4 +381,8 @@ export function fillTraceGap(previous: TraceCache, gap: TraceGap, page: TracePag
 export function prependTrace(previous: TraceCache, page: TracePage): TraceCache {
   const records = merge(page.records, previous.page.records);
   return { ...previous, loading: false, error: undefined,readCuts:retainedCuts({...pageCuts(page),...previous.readCuts},records,previous.selection),page: { read_cut:null,records, next_cursor: page.next_cursor } };
+}
+
+function retainRecord(previous: TraceRecord | undefined, current: TraceRecord): TraceRecord {
+  return previous && JSON.stringify(previous) === JSON.stringify(current) ? previous : current;
 }

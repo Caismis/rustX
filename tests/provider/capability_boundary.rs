@@ -97,7 +97,8 @@ fn history_request(protocol: ModelProtocol, model: &str) -> ModelRequest {
                 truncation: None,
                 workflow: None,
                 managed_output: None,
-            },
+            }
+            .into(),
         }),
         MessageBlock::User(UserMessageBlock {
             id: MessageId::new("msg-u2"),
@@ -188,6 +189,7 @@ async fn chat_replays_previous_reasoning() {
             id: MessageId::new("msg-r"),
             content: vec![AssistantContentBlock::Reasoning(
                 rustx::message::types::ReasoningBlock {
+                    origin: request.invocation.replay_origin(),
                     text: Some("Think.".to_owned()),
                     provider_state: None,
                 },
@@ -207,11 +209,8 @@ async fn chat_replays_previous_reasoning() {
         .find(|message| message["reasoning"] == "Think.")
         .expect("assistant reasoning is replayed");
     assert_eq!(reasoning_message["role"], "assistant");
-    assert!(
-        reasoning_message["content"]
-            .as_array()
-            .expect("assistant content array")
-            .is_empty(),
+    assert_eq!(
+        reasoning_message["content"], "",
         "reasoning is not flattened into visible assistant content"
     );
 }
@@ -256,6 +255,7 @@ async fn chat_reasoning_replay_defaults_and_overrides_reach_the_wire() {
                 id: MessageId::new(format!("msg-r-{attempt}")),
                 content: vec![AssistantContentBlock::Reasoning(
                     rustx::message::types::ReasoningBlock {
+                        origin: request.invocation.replay_origin(),
                         text: Some("Think.".to_owned()),
                         provider_state: None,
                     },
@@ -298,11 +298,12 @@ async fn chat_omit_ignores_unavailable_reasoning() {
             id: MessageId::new("msg-r-omit-unavailable"),
             content: vec![
                 AssistantContentBlock::Reasoning(rustx::message::types::ReasoningBlock {
+                    origin: request.invocation.replay_origin(),
                     text: None,
                     provider_state: Some(
                         rustx::runtime::continuation::ProviderContinuationState::Anthropic(
                             rustx::runtime::continuation::AnthropicContinuation {
-                                opaque: serde_json::json!({"signature": "opaque"}),
+                                opaque: serde_json::json!({"signature": "opaque"}).into(),
                             },
                         ),
                     ),
@@ -327,7 +328,7 @@ async fn chat_omit_ignores_unavailable_reasoning() {
         .as_array()
         .expect("messages")
         .iter()
-        .find(|message| message["content"][0]["text"] == "Visible answer.")
+        .find(|message| message["content"] == "Visible answer.")
         .expect("visible assistant content is preserved");
     assert!(message.get("reasoning").is_none());
     assert!(message.get("reasoning_content").is_none());
@@ -349,10 +350,12 @@ async fn chat_omit_ignores_multiple_reasoning_blocks() {
             id: MessageId::new("msg-r-omit-multiple"),
             content: vec![
                 AssistantContentBlock::Reasoning(rustx::message::types::ReasoningBlock {
+                    origin: request.invocation.replay_origin(),
                     text: Some("first".to_owned()),
                     provider_state: None,
                 }),
                 AssistantContentBlock::Reasoning(rustx::message::types::ReasoningBlock {
+                    origin: request.invocation.replay_origin(),
                     text: None,
                     provider_state: None,
                 }),
@@ -382,7 +385,7 @@ async fn chat_omit_ignores_multiple_reasoning_blocks() {
         .as_array()
         .expect("messages")
         .iter()
-        .find(|message| message["content"][0]["text"] == "Keep this text.")
+        .find(|message| message["content"] == "Keep this text.")
         .expect("visible assistant content is preserved");
     assert!(message.get("reasoning").is_none());
     assert!(message.get("reasoning_content").is_none());
@@ -420,6 +423,7 @@ async fn chat_replay_concatenates_plaintext_and_skips_opaque_blocks() {
                     .into_iter()
                     .map(|text| {
                         AssistantContentBlock::Reasoning(rustx::message::types::ReasoningBlock {
+                            origin: request.invocation.replay_origin(),
                             text: text.map(str::to_owned),
                             provider_state: None,
                         })
@@ -440,7 +444,7 @@ async fn chat_replay_concatenates_plaintext_and_skips_opaque_blocks() {
             .find(|message| message.get(field).is_some())
             .unwrap();
         assert_eq!(reasoning[field], "firstsecond");
-        assert!(reasoning["content"].as_array().unwrap().is_empty());
+        assert_eq!(reasoning["content"], "");
     }
 }
 
@@ -486,7 +490,7 @@ async fn chat_translates_full_history_roles() {
     );
     let tool_message = &messages[3];
     assert_eq!(tool_message["tool_call_id"], "call_1");
-    assert_eq!(tool_message["content"][0]["text"], "[\"a.txt\"]");
+    assert_eq!(tool_message["content"], "[\"a.txt\"]");
 }
 
 /// Responses translates the same full history into input items.
@@ -588,7 +592,7 @@ async fn file_tool_results_are_unsupported() {
             | ModelInputMessage::Derived(_) => None,
         })
         .expect("tool message expected");
-    tool_message.result.content = vec![ToolResultContent::File(
+    std::sync::Arc::make_mut(&mut tool_message.result).content = vec![ToolResultContent::File(
         rustx::message::content::FileReference {
             artifact_id: ArtifactId::new("artifact-file-1"),
             name: Some("report.pdf".to_owned()),
@@ -623,9 +627,10 @@ async fn anthropic_resolved_user_image_and_unsupported_placements() {
         .capabilities
         .input_modalities
         .insert(Modality::Image);
-    request
-        .images
-        .insert(ArtifactId::new("artifact-img-1"), bytes.clone());
+    request.images.insert(
+        ArtifactId::new("artifact-img-1"),
+        rustx::model::images::FrozenImage::new(bytes.clone()).unwrap(),
+    );
     let events = crate::common::collect_events(&adapter, request.clone()).await;
     assert!(matches!(events.last(), Some(ModelEvent::Completed { .. })));
     let body: serde_json::Value = serde_json::from_str(&server.request_body(0)).unwrap();
@@ -655,9 +660,10 @@ async fn anthropic_resolved_user_image_and_unsupported_placements() {
             })],
         }));
     let mut corrupt = request.clone();
-    corrupt
-        .images
-        .insert(ArtifactId::new("artifact-img-1"), b"invalid".to_vec());
+    corrupt.images.insert(
+        ArtifactId::new("artifact-img-1"),
+        serde_json::from_value(serde_json::json!(b"invalid")).unwrap(),
+    );
     let mut unresolved = request;
     unresolved.images.clear();
     for invalid in [text, assistant, corrupt, unresolved] {
@@ -721,7 +727,10 @@ async fn all_protocols_transport_user_and_ordered_tool_images() {
             .capabilities
             .input_modalities
             .insert(Modality::Image);
-        request.images.insert(image.artifact_id.clone(), bytes);
+        request.images.insert(
+            image.artifact_id.clone(),
+            rustx::model::images::FrozenImage::new(bytes).unwrap(),
+        );
         if let ModelInputMessage::Canonical(MessageBlock::User(user)) = &mut request.messages[0] {
             user.content.push(UserContentBlock::Image(image.clone()));
         }
@@ -737,7 +746,7 @@ async fn all_protocols_transport_user_and_ordered_tool_images() {
                 .push(AssistantContentBlock::ToolCall(call));
         }
         if let ModelInputMessage::Canonical(MessageBlock::Tool(tool)) = &mut request.messages[2] {
-            tool.result.content = vec![
+            std::sync::Arc::make_mut(&mut tool.result).content = vec![
                 ToolResultContent::Text(TextBlock { text: "A".into() }),
                 ToolResultContent::Image(image.clone()),
                 ToolResultContent::Text(TextBlock { text: "B".into() }),
@@ -789,17 +798,32 @@ async fn all_protocols_transport_user_and_ordered_tool_images() {
             match protocol {
                 ModelProtocol::OpenAiChatCompletions => {
                     let messages = body["messages"].as_array().unwrap();
-                    assert_eq!(messages.iter().filter(|m| m["role"] == "user").count(), 2);
-                    for id in ["call_1", "call_2"] {
-                        let tool = messages.iter().find(|m| m["tool_call_id"] == id).unwrap();
+                    assert_eq!(messages.iter().filter(|m| m["role"] == "user").count(), 4);
+                    let tool_positions: Vec<_> = messages
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(i, m)| (m["role"] == "tool").then_some(i))
+                        .collect();
+                    assert_eq!(tool_positions.len(), 2);
+                    assert_eq!(tool_positions[1], tool_positions[0] + 1);
+                    for (offset, id) in ["call_1", "call_2"].into_iter().enumerate() {
+                        let tool = &messages[tool_positions[offset]];
                         assert_eq!(tool["role"], "tool");
-                        assert_eq!(tool["content"][0]["text"], "A");
+                        assert_eq!(tool["tool_call_id"], id);
                         assert_eq!(
-                            tool["content"][1]["image_url"]["url"],
+                            tool["content"],
+                            "Ordered text and images follow in the labelled user message."
+                        );
+                        let media = &messages[tool_positions[1] + offset + 1];
+                        assert_eq!(media["role"], "user");
+                        assert!(media["content"][0]["text"].as_str().unwrap().contains(id));
+                        assert_eq!(media["content"][1]["text"], "A");
+                        assert_eq!(
+                            media["content"][2]["image_url"]["url"],
                             format!("data:image/png;base64,{encoded}")
                         );
-                        assert_eq!(tool["content"][2]["text"], "B");
-                        assert_eq!(tool["content"][3]["type"], "image_url");
+                        assert_eq!(media["content"][3]["text"], "B");
+                        assert_eq!(media["content"][4]["type"], "image_url");
                     }
                 }
                 ModelProtocol::OpenAiResponses => {
@@ -843,10 +867,9 @@ async fn all_protocols_transport_user_and_ordered_tool_images() {
         let mut missing = request.clone();
         missing.images.clear();
         let mut corrupt = request.clone();
-        corrupt
-            .images
-            .values_mut()
-            .for_each(|bytes| *bytes = b"bad PNG".to_vec());
+        corrupt.images.values_mut().for_each(|bytes| {
+            *bytes = serde_json::from_value(serde_json::json!(b"bad PNG")).unwrap();
+        });
         let mut oversized = request.clone();
         oversized
             .messages
@@ -915,17 +938,25 @@ async fn measure_auxiliary_maximum_media_concurrent_adapter_copies() {
             artifact_id: id.clone(),
             alt: None,
         }));
-        request.images.insert(id, bytes.clone());
+        request.images.insert(
+            id,
+            rustx::model::images::FrozenImage::new(bytes.clone()).unwrap(),
+        );
     }
-    let retained = request.images.values().map(Vec::capacity).sum::<usize>();
-    let mut peak_copies = 0;
+    let retained = request
+        .images
+        .values()
+        .map(|image| image.len())
+        .sum::<usize>();
     let mut held_rss = Vec::new();
     for phase in 0..3 {
         let mut calls = Vec::new();
         let mut cancellations = Vec::new();
         for _ in 0..3 {
             let frozen = request.clone();
-            peak_copies += frozen.images.values().map(Vec::capacity).sum::<usize>();
+            for (id, image) in &frozen.images {
+                assert_eq!(image.as_ptr(), request.images[id].as_ptr());
+            }
             let adapter = adapter.clone();
             let cancellation = rustx::runtime::CancellationSignal::new();
             cancellations.push(cancellation.clone());
@@ -973,14 +1004,12 @@ async fn measure_auxiliary_maximum_media_concurrent_adapter_copies() {
     let request_bytes = server.request_body(0).len();
     assert_eq!(server.attempt_count(), 9);
     assert_eq!(retained, 4 * 1024 * 1024);
-    assert_eq!(peak_copies, 9 * retained);
     let process = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
     let rss: Vec<_> = process
         .lines()
         .filter(|line| line.starts_with("VmRSS:") || line.starts_with("VmHWM:"))
         .collect();
     println!(
-        "media_bytes_per_frozen_request={retained} concurrent_request_image_bytes={} encoded_http_request_bytes={request_bytes} cumulative_clone_bytes={peak_copies} held_phase_rss_including_fixture={held_rss:?} final_rss_including_fixture={rss:?}",
-        3 * retained
+        "media_bytes_per_frozen_request={retained} concurrent_unique_image_bytes={retained} encoded_http_request_bytes={request_bytes} cumulative_clone_bytes=0 held_phase_rss_including_fixture={held_rss:?} final_rss_including_fixture={rss:?}"
     );
 }

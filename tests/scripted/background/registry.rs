@@ -43,8 +43,8 @@ use rustx::tools::executor::{
 };
 use rustx::tools::runtime::ConversationToolRuntime;
 use rustx::tools::types::{
-    ToolCall, ToolConcurrencyPolicy, ToolExecutionPolicy, ToolExecutionResult, ToolExecutionStatus,
-    ToolInvocation, ToolInvocationMode, ToolProgress, ToolResultContent,
+    ToolCall, ToolExecutionPolicy, ToolExecutionResult, ToolExecutionStatus, ToolInvocation,
+    ToolInvocationMode, ToolProgress, ToolResultContent,
 };
 use rustx::tools::workspace::Workspace;
 use support::fake::{
@@ -785,15 +785,10 @@ fn request(model: &std::sync::Arc<FakeModel>) -> AgentExecutionRequest {
 }
 
 fn runtime(model: &std::sync::Arc<FakeModel>) -> rustx::context::ContextRuntime {
-    use rustx::context::{ContextRuntime, DefaultTokenEstimator, SessionContextPolicy};
+    use rustx::context::{ContextRuntime, DefaultTokenEstimator};
     let estimator: Arc<dyn rustx::context::TokenEstimator> = Arc::new(DefaultTokenEstimator);
     let snapshot = support::attempt_model(model.clone(), "fake-model");
     ContextRuntime::for_attempt(
-        SessionContextPolicy {
-            reserve_tokens: 0,
-            keep_recent_tokens: 0,
-            summary_output_cap: None,
-        },
         estimator,
         Some(rustx::context::AgentStatusEngine::default()),
         &snapshot,
@@ -902,12 +897,7 @@ async fn background_completion_after_attempt_terminal_does_not_alter_the_attempt
     // The background executor parks until the test releases it; the
     // attempt must never wait for the detached terminal.
     let (tool, release_bg) = FakeTool::parking(
-        common::tool_policies(
-            "bg",
-            "tool-bg",
-            ToolExecutionPolicy::ModelSelectable,
-            ToolConcurrencyPolicy::Sequential,
-        ),
+        common::tool_policies("bg", "tool-bg", ToolExecutionPolicy::ModelSelectable),
         success_result("bg"),
     );
     let mut tools = ToolRegistry::new();
@@ -1024,21 +1014,11 @@ async fn terminal_inbound_before_snapshot_joins_the_batch() {
         ],
     ]);
     let (tool_fg, release_fg) = FakeTool::parking(
-        common::tool_policies(
-            "fg",
-            "tool-fg",
-            ToolExecutionPolicy::ForegroundOnly,
-            ToolConcurrencyPolicy::Parallel,
-        ),
+        common::tool_policies("fg", "tool-fg", ToolExecutionPolicy::ForegroundOnly),
         success_result("fg"),
     );
     let (tool_bg, release_bg) = FakeTool::parking(
-        common::tool_policies(
-            "bg",
-            "tool-bg",
-            ToolExecutionPolicy::ModelSelectable,
-            ToolConcurrencyPolicy::Parallel,
-        ),
+        common::tool_policies("bg", "tool-bg", ToolExecutionPolicy::ModelSelectable),
         success_result("bg"),
     );
     let mut bg_started = tool_bg.started();
@@ -1216,7 +1196,9 @@ fn job_control_is_never_background_dispatchable() {
         id: ToolCallId::new("call-x"),
         tool_id: ToolId::new("tool-job_status"),
         name: "job_status".to_owned(),
-        arguments: serde_json::json!({"execution_mode": "background", "job_id": "exec_00000000-0000-7000-8000-000000000001"}),
+        arguments: common::tool_call_envelope(
+            serde_json::json!({"execution_mode": "background", "job_id": "exec_00000000-0000-7000-8000-000000000001"}),
+        ),
     };
     let outcome = fixture.registry.preflight(&call).expect("preflight");
     assert!(
@@ -1363,18 +1345,46 @@ async fn agent_status_active_snapshot_excludes_terminal_entries() {
 /// showing the remaining active tasks only.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn fresh_terminal_inbound_status_shows_remaining_active_tasks() {
-    assert_terminal_inbound_status(ToolConcurrencyPolicy::Parallel, false).await;
+    assert_terminal_inbound_status(false).await;
 }
 
-/// Serial background admission in reversed call order makes allocation order
-/// deterministically differ from which task completes first.
+/// Separate model generations and explicitly ordered background admission
+/// deterministically reverse allocation order relative to task completion.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn terminal_inbound_status_survives_reversed_background_allocation() {
-    assert_terminal_inbound_status(ToolConcurrencyPolicy::Sequential, true).await;
+    assert_terminal_inbound_status(true).await;
+}
+
+/// Order this fixture's two admissions while the production batch remains concurrent.
+struct OrderedBackgroundAdmission {
+    first_started: tokio::sync::watch::Receiver<bool>,
+    second_tool: ToolId,
+}
+
+impl rustx::agent::lifecycle::PreToolPolicy for OrderedBackgroundAdmission {
+    fn evaluate<'a>(
+        &'a self,
+        view: &'a rustx::agent::lifecycle::PreToolView<'a>,
+        _cancellation: &'a rustx::runtime::cancellation::ExecutionCancellation,
+    ) -> futures_util::future::BoxFuture<
+        'a,
+        Result<rustx::agent::lifecycle::PreToolDecision, rustx::agent::lifecycle::LifecycleError>,
+    > {
+        let wait = (view.tool_id == &self.second_tool).then(|| self.first_started.clone());
+        Box::pin(async move {
+            if let Some(mut first_started) = wait {
+                first_started
+                    .wait_for(|started| *started)
+                    .await
+                    .expect("first background executor starts before second admission");
+            }
+            Ok(rustx::agent::lifecycle::PreToolDecision::Allow)
+        })
+    }
 }
 
 #[allow(clippy::too_many_lines)]
-async fn assert_terminal_inbound_status(concurrency: ToolConcurrencyPolicy, reverse_order: bool) {
+async fn assert_terminal_inbound_status(reverse_order: bool) {
     let dir = tempfile::tempdir().expect("temp dir");
     let workspace_root = dir.path().join("workspace");
     std::fs::create_dir_all(&workspace_root).expect("workspace");
@@ -1396,28 +1406,31 @@ async fn assert_terminal_inbound_status(concurrency: ToolConcurrencyPolicy, reve
         "b2",
         serde_json::json!({"execution_mode": "background"}),
     );
-    let (first_call, second_call) = if reverse_order {
-        (&call_b2, &call_b1)
+    let call_batches: &[&[&ScriptedCall]] = if reverse_order {
+        &[&[&call_b2], &[&call_b1]]
     } else {
-        (&call_b1, &call_b2)
+        &[&[&call_b1, &call_b2]]
     };
+    let mut script = Vec::new();
+    for calls in call_batches {
+        let mut generation = vec![FakeStep::Emit(started())];
+        for (index, call) in (0_u32..).zip(calls.iter()) {
+            generation.extend(
+                tool_call_events(index, call)
+                    .into_iter()
+                    .map(FakeStep::Emit),
+            );
+        }
+        generation.push(FakeStep::Emit(done(ModelFinishReason::ToolCalls)));
+        script.push(generation);
+    }
+    let terminal_inbound_index = script.len() + 1;
     let (model_release_tx, model_release_rx) = support::fake::model_release();
-    let model = fake_model(vec![
+    script.extend([
         vec![
             FakeStep::Emit(started()),
-            FakeStep::Emit(tool_call_events(0, first_call)[0].clone()),
-            FakeStep::Emit(tool_call_events(0, first_call)[1].clone()),
-            FakeStep::Emit(tool_call_events(0, first_call)[2].clone()),
-            FakeStep::Emit(tool_call_events(1, second_call)[0].clone()),
-            FakeStep::Emit(tool_call_events(1, second_call)[1].clone()),
-            FakeStep::Emit(tool_call_events(1, second_call)[2].clone()),
-            FakeStep::Emit(done(ModelFinishReason::ToolCalls)),
-        ],
-        vec![
-            FakeStep::Emit(started()),
-            // The second model generation parks while the detached B1
-            // completes, so the terminal inbound provably enqueues after
-            // the first safe-boundary snapshot.
+            // Park after both jobs were admitted so B1 enqueues its terminal
+            // inbound after the preceding safe-boundary snapshot.
             FakeStep::ParkUntilReleased(model_release_rx),
             FakeStep::Emit(ModelEvent::TextDelta {
                 block_index: rustx::message::types::ContentBlockIndex::new(0),
@@ -1434,27 +1447,28 @@ async fn assert_terminal_inbound_status(concurrency: ToolConcurrencyPolicy, reve
             FakeStep::Emit(done(ModelFinishReason::Stop)),
         ],
     ]);
+    let model = fake_model(script);
     let (tool_b1, release_b1) = FakeTool::parking(
-        common::tool_policies(
-            "b1",
-            "tool-b1",
-            ToolExecutionPolicy::ModelSelectable,
-            concurrency,
-        ),
+        common::tool_policies("b1", "tool-b1", ToolExecutionPolicy::ModelSelectable),
         success_result("b1"),
     );
     let (tool_b2, _never_released) = FakeTool::parking(
-        common::tool_policies(
-            "b2",
-            "tool-b2",
-            ToolExecutionPolicy::ModelSelectable,
-            concurrency,
-        ),
+        common::tool_policies("b2", "tool-b2", ToolExecutionPolicy::ModelSelectable),
         success_result("b2"),
     );
     let mut started_b1 = tool_b1.started();
     let mut started_b2 = tool_b2.started();
     let mut model_parked = model.parked();
+    let lifecycle = rustx::agent::AttemptLifecycle::inert().with_pre_tool_policy(Arc::new(
+        OrderedBackgroundAdmission {
+            first_started: if reverse_order {
+                started_b2.clone()
+            } else {
+                started_b1.clone()
+            },
+            second_tool: ToolId::new(if reverse_order { "tool-b1" } else { "tool-b2" }),
+        },
+    ));
     let mut tools = ToolRegistry::new();
     tool_b1.register(&mut tools);
     tool_b2.register(&mut tools);
@@ -1462,10 +1476,8 @@ async fn assert_terminal_inbound_status(concurrency: ToolConcurrencyPolicy, reve
 
     let controller_registry = tool_runtime.background().clone();
     let controller = tokio::spawn(async move {
-        // Wait for the second model generation to park: that happens only
-        // after the first turn's safe-boundary selection already committed,
-        // so the terminal inbound below provably enqueues after that
-        // snapshot (and can never join the first batch).
+        // The tool-result continuation parks after both admits and the
+        // preceding safe-boundary selection committed.
         model_parked
             .wait_for(|is_parked| *is_parked)
             .await
@@ -1480,7 +1492,7 @@ async fn assert_terminal_inbound_status(concurrency: ToolConcurrencyPolicy, reve
                     .map(|task| task.tool_name.as_ref())
                     .collect::<Vec<_>>(),
                 ["b2", "b1"],
-                "serial admission fixes the reversed allocation order"
+                "separate call batches and explicit admission fix the reversed allocation order"
             );
         }
         let jobs = controller_registry.all_snapshots();
@@ -1501,8 +1513,8 @@ async fn assert_terminal_inbound_status(concurrency: ToolConcurrencyPolicy, reve
         // terminal registry transition and its inbound enqueue share one
         // registry critical section, so observing the terminal registry
         // state deterministically means the enqueue already committed
-        // before the model is released — after the first safe-boundary
-        // snapshot, which B1 could not have reached while parked.
+        // before the model is released and after the preceding safe-boundary
+        // snapshot.
         release_b1.send_replace(true);
         wait_for_state(
             &controller_registry,
@@ -1513,33 +1525,44 @@ async fn assert_terminal_inbound_status(concurrency: ToolConcurrencyPolicy, reve
         model_release_tx.send(true).expect("release the model");
         (completed_job, active_job)
     });
-    let result = tokio::time::timeout(
-        Duration::from_secs(15),
-        run_with_mailbox(&model, tools, &cancellation, &tool_runtime),
-    )
+    let result = tokio::time::timeout(Duration::from_secs(15), async {
+        let capability = common::capability_lease(tools, &tool_runtime).await;
+        let result = AgentExecution::new(
+            request(&model),
+            capability.into_lease(),
+            &cancellation,
+            support::default_execution_policy(),
+            runtime(&model),
+            &tool_runtime,
+            lifecycle,
+        )
+        .expect("conversation identity matches the tool runtime")
+        .run()
+        .await;
+        common::durable_agent_result(result, tool_runtime.durable_store().as_ref())
+    })
     .await
     .expect("run terminates");
     let (completed_job, active_job) = controller.await.expect("controller task");
 
     let requests = model.requests();
-    assert_eq!(requests.len(), 3);
-    // Request 2 is a foreground tool-result continuation: no Agent Status.
-    assert!(!requests[1].messages.iter().any(|message| {
-        matches!(
-            message.as_canonical(),
-            Some(MessageBlock::User(user))
-                if matches!(
-                    &user.kind,
-                    rustx::message::types::InboundKind::Context(
-                        rustx::message::types::ContextKind::AgentStatus(_)
+    assert_eq!(requests.len(), terminal_inbound_index + 1);
+    for continuation in &requests[1..terminal_inbound_index] {
+        assert!(!continuation.messages.iter().any(|message| {
+            matches!(
+                message.as_canonical(),
+                Some(MessageBlock::User(user))
+                    if matches!(
+                        &user.kind,
+                        rustx::message::types::InboundKind::Context(
+                            rustx::message::types::ContextKind::AgentStatus(_)
+                        )
                     )
-                )
-        )
-    }));
-    // Request 3 is the fresh terminal inbound turn: its canonical Agent
-    // Status fact shows
-    // only the remaining active task.
-    let status = requests[2]
+            )
+        }));
+    }
+    let terminal_inbound = &requests[terminal_inbound_index];
+    let status = terminal_inbound
         .messages
         .iter()
         .find_map(|message| match message.as_canonical() {
@@ -1573,7 +1596,7 @@ async fn assert_terminal_inbound_status(concurrency: ToolConcurrencyPolicy, reve
         "semantic module order is Time then Background"
     );
     assert!(
-        requests[2]
+        terminal_inbound
             .messages
             .iter()
             .any(|message| matches!(message.as_canonical(), Some(MessageBlock::User(user)) if user.id.as_str() == format!("background-{completed_job}-terminal"))),
@@ -1618,12 +1641,7 @@ async fn foreground_tool_continuation_has_no_agent_status() {
         ],
     ]);
     let tool = FakeTool::new(
-        common::tool_policies(
-            "alpha",
-            "tool-alpha",
-            ToolExecutionPolicy::ForegroundOnly,
-            ToolConcurrencyPolicy::Sequential,
-        ),
+        common::tool_policies("alpha", "tool-alpha", ToolExecutionPolicy::ForegroundOnly),
         success_result("ok"),
     );
     let mut tools = ToolRegistry::new();
@@ -1913,7 +1931,10 @@ async fn issue206_background_panic_keeps_registry_settlement_authority() {
     .expect("panic must not orphan the record")
     .expect("terminal");
     assert_eq!(terminal.state, BackgroundLifecycle::OutcomeUnknown);
-    assert!(fixture.registry.active_snapshot().is_empty());
+    assert_eq!(
+        fixture.registry.active_snapshot(),
+        [] as [crate::tools::background::BackgroundExecutionSnapshot; 0]
+    );
     fixture.registry.finish(&execution_id, &success());
     assert_eq!(fixture.registry.snapshot(&execution_id), Some(terminal));
     assert_eq!(

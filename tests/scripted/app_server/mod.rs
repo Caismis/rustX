@@ -34,6 +34,7 @@ mod schedule;
 mod schedule_benchmark;
 mod session_claim;
 mod session_title;
+mod workflow_run_snapshot;
 /// One user text block, from the shared scripted-suite constructors.
 use crate::scripted_suites::support::runtime_client_conformance::text as input;
 use fixture::{Fixture, FixturePhase, bounded, events, gate_entered};
@@ -128,6 +129,7 @@ pub(super) struct Probe {
     pub(super) archive_before_idle: Arc<crate::runtime::conversation_runtime::Gate>,
     pub(super) archive_before_claim: Arc<crate::runtime::conversation_runtime::Gate>,
     pub(super) status_before_recovery: AsyncGate,
+    pub(super) status_before_wait: AsyncGate,
     pub(super) activation: Mutex<Option<Arc<crate::runtime::conversation_runtime::Gate>>>,
     pub(super) catalog_observer_start:
         Mutex<Option<Arc<crate::runtime::conversation_runtime::Gate>>>,
@@ -179,6 +181,7 @@ impl Default for Probe {
             archive_before_idle: Arc::default(),
             archive_before_claim: Arc::default(),
             status_before_recovery: AsyncGate::default(),
+            status_before_wait: AsyncGate::default(),
             activation: Mutex::new(None),
             catalog_observer_start: Mutex::new(None),
             initialization_admission: Mutex::new(None),

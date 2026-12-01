@@ -26,6 +26,7 @@ fn definition(namespace: &str) -> HostToolDefinition {
         namespace: Some(namespace.into()),
         name: "lookup".into(),
         description: "Look up one application record".into(),
+        permissions: None,
         input_schema: serde_json::json!({"type":"object","properties":{"key":{"type":"string"}},"required":["key"],"additionalProperties":false}),
     }
 }
@@ -47,9 +48,11 @@ impl ServerFixture {
         std::fs::create_dir_all(&workspace).unwrap();
         let config = root.path().join("rustx.toml");
         std::fs::write(&config,toml::to_string_pretty(&serde_json::json!({
+                // Host broadcast conformance is not a permission test.
+                "approval_mode": "full_access",
                 "agent":{"model":{"model":"emulator/chat-model"},"tools":{"builtin":[]}},
-                "providers":{"emulator":{"base_url":provider.openai_base_url(),"api_key":"$HOST_TEST_KEY"}},
-                "models":{"emulator/chat-model":{"provider":"emulator","id":"chat-model","protocol":"openai_chat_completions","context_window":128_000,"max_output_tokens":1024,"capabilities":{"input_modalities":["text"],"output_modalities":["text"]},"compat":{"chat_reasoning_replay":"omit"}}}
+                "providers":{"emulator":{"protocol":"openai_chat_completions","base_url":provider.openai_base_url(),"api_key":"$HOST_TEST_KEY"}},
+                "models":{"emulator/chat-model":{"provider":"emulator","id":"chat-model","context_window":128_000,"max_output_tokens":1024,"capabilities":{"input_modalities":["text"],"output_modalities":["text"]},"compat":{"chat_reasoning_replay":"omit"}}}
             })).unwrap()).unwrap();
         let paths = LaunchFixture {
             config,
@@ -67,7 +70,7 @@ impl ServerFixture {
             CredentialSnapshot::new([("HOST_TEST_KEY".into(), "fixture".into())]),
             LocalRuntimeDependencies::default(),
             RuntimeResidencyPolicy {
-                max_resident_runtimes: 8,
+                max_resident_runtimes: None,
                 idle_grace_ms: 300_000,
             },
         )

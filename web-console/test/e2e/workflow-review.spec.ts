@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { startDogfood } from './dogfood-server';
+import { startDogfood, stopDogfoodPage } from './dogfood-server';
 import { routeWorkspaceHost } from './workspace-host';
 import { connectRemote, openEmptySession, choose, selectedSessionId } from './shell-actions';
 
@@ -77,7 +77,7 @@ for (const locale of ['en', 'zh'] as const) test(`native workflow review and nod
     await settings.getByRole('button', { name: copy('Connection', '连接'), exact: true }).click();
     await page.getByLabel(copy('Connection mode', '连接模式')).selectOption('remote');
     await page.getByLabel(copy('WebSocket endpoint', 'WebSocket 地址')).fill(fixture.endpoint);
-    await page.getByLabel(copy('Transport token', '传输令牌')).fill(fixture.token);
+    await page.getByLabel(copy('Access token', '访问令牌')).fill(fixture.token);
     await settings.getByRole('button', { name: copy('Connect', '连接'), exact: true }).click();
     await expect(page.locator('.connection-status')).toHaveText(copy('Connected', '已连接'));
     await page.getByRole('button', { name: copy('Home', '主页'), exact: true }).click();
@@ -128,5 +128,5 @@ for (const locale of ['en', 'zh'] as const) test(`native workflow review and nod
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     expect(errors).toEqual([]); passed = true;
   } catch (error) { console.error(fixture.diagnostics()); await page.screenshot({ path: `/tmp/rustx-workflow-failure-${locale}.png` }).catch(() => {}); throw error; }
-  finally { await fixture.stop(passed); }
+  finally { await stopDogfoodPage(page, fixture, passed); }
 });

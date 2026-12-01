@@ -87,7 +87,7 @@ fn append(store: &dyn ConversationStore, kind: E, seconds: i64) {
     let envelope = event(store, kind, seconds);
     match &envelope.event {
         E::BackgroundExecutionCommitted { .. } => {
-            crate::durable::inbox::ConversationInboundCapability::commit_background_ownership(
+            crate::durable::ConversationInboundCapability::commit_background_ownership(
                 store, envelope,
             )
             .unwrap();
@@ -112,6 +112,11 @@ fn append(store: &dyn ConversationStore, kind: E, seconds: i64) {
                     envelope,
                 )
                 .unwrap();
+        }
+        E::WorkflowStarted { workflow_id, .. } => {
+            let snapshot =
+                crate::runtime::workflow::snapshot::test_run_snapshot(workflow_id.clone());
+            store.publish_workflow_start(envelope, &snapshot).unwrap();
         }
         _ => {
             store.append_event(envelope).unwrap();
@@ -180,12 +185,14 @@ fn prepared_request(
     identity: RequestIdentity,
 ) -> RequestSnapshot {
     let mut snapshot = RequestSnapshot::new(
+        crate::runtime::types::ApprovalMode::FullAccess,
         identity,
         crate::context::resources::LedgerFrontier((store.load_head().unwrap().revision).get()),
         SYSTEM_PROMPT.to_owned(),
         vec![],
         crate::runtime::RuntimeResourceRevision::new(1),
         ModelInvocationConfig {
+            replay_binding: Some("test-binding".into()),
             model: format!("historical-model-{retry}"),
             protocol: ModelProtocol::OpenAiChatCompletions,
             max_output_tokens: 100,
@@ -212,8 +219,9 @@ fn prepared_request(
             description: TOOL_DESCRIPTION.to_owned(),
             input_schema: serde_json::json!({
                 "type": "object",
-                "properties": { "command": { "type": "string" } },
-            }),
+                "properties": { "arguments": { "type": "object", "properties": { "command": { "type": "string" } } } },
+            })
+            .into(),
         }],
         CapabilityRevision::new(1),
         ContextGeneration {
@@ -253,6 +261,8 @@ fn commit_request(
         .freeze_input(
             store.conversation_id(),
             &crate::model::ModelRequest {
+                prompt_fallback_authorization:
+                    crate::model::types::PromptFallbackAuthorization::default(),
                 response_schema: None,
                 response_byte_limit: None,
                 continuation_source: snapshot.continuation_source.clone(),
@@ -291,13 +301,14 @@ fn request_with_private_continuation(store: &dyn ConversationStore) -> RequestSn
     completion(store, &prior, None, None, 2);
     let native = crate::runtime::continuation::ProviderContinuationState::Anthropic(
         crate::runtime::continuation::AnthropicContinuation {
-            opaque: serde_json::json!({"type":"thinking", "thinking":"retained native thinking", "signature":PROVIDER_CONTINUATION}),
+            opaque: serde_json::json!({"type":"thinking", "thinking":"retained native thinking", "signature":PROVIDER_CONTINUATION}).into(),
         },
     );
     let output = MessageBlock::Assistant(AssistantMessageBlock {
         id: prior.provisional_message_id.clone(),
         content: vec![AssistantContentBlock::Reasoning(
             crate::message::types::ReasoningBlock {
+                origin: None,
                 text: None,
                 provider_state: Some(native.clone()),
             },
@@ -330,7 +341,7 @@ fn request_with_private_continuation(store: &dyn ConversationStore) -> RequestSn
         crate::runtime::continuation::AcceptedOutputContinuationSource::from_accepted_output(
             prior.request_id,
             store.conversation_id(),
-            &crate::model::SelectedModelInput::default(),
+            crate::model::SelectedModelInput::default().semantic_fingerprint(),
             &output,
         )
         .unwrap(),
@@ -466,7 +477,7 @@ fn settle_tool_call(
                 ),
                 tool_call_id: call.id.clone(),
                 tool_id: call.tool_id.clone(),
-                result,
+                result: result.into(),
             }),
             event(
                 store,
@@ -485,7 +496,7 @@ fn bash_call(call_id: &str) -> ToolCall {
         id: ToolCallId::new(call_id),
         tool_id: ToolId::new("tool-bash"),
         name: "bash".into(),
-        arguments: serde_json::json!({ "command": "ls -la\necho done", "timeout": 30 }),
+        arguments: serde_json::json!({ "arguments": { "command": "ls -la\necho done", "timeout": 30 }, "execution_mode": "foreground" }),
     }
 }
 
@@ -614,6 +625,7 @@ fn historical_request_detail_ignores_later_configuration_and_later_history() {
         .unwrap();
     append(&store, E::TurnStarted, 20);
     let mut later = RequestSnapshot::new(
+        crate::runtime::types::ApprovalMode::FullAccess,
         RequestIdentity {
             attempt_id: AttemptId::new("attempt-a"),
             turn: TurnId::new("2"),
@@ -624,6 +636,7 @@ fn historical_request_detail_ignores_later_configuration_and_later_history() {
         vec![],
         crate::runtime::RuntimeResourceRevision::new(9),
         ModelInvocationConfig {
+            replay_binding: Some("test-binding".into()),
             model: "a-completely-different-model".into(),
             protocol: ModelProtocol::AnthropicMessages,
             max_output_tokens: 9999,
@@ -666,7 +679,7 @@ fn tool_detail_joins_arguments_schema_and_result_from_exact_authorities() {
     start(&store);
     let frozen = request(&store, 0);
     let mut call = bash_call("call-inspect");
-    call.arguments["description"] = serde_json::json!("List the workspace <safely>");
+    call.arguments["arguments"]["description"] = serde_json::json!("List the workspace <safely>");
     propose_tool_call(&store, frozen.provisional_message_id.as_str(), &call, 4);
     completion(&store, &frozen, None, None, 4);
     append(
@@ -723,14 +736,14 @@ fn tool_detail_joins_arguments_schema_and_result_from_exact_authorities() {
     // Arguments come from the canonical proposal, exactly as recorded.
     assert_eq!(
         tool.arguments.as_ref().unwrap().value,
-        serde_json::json!({ "command": "ls -la\necho done", "timeout": 30, "description": "List the workspace <safely>" })
+        serde_json::json!({ "arguments": { "command": "ls -la\necho done", "timeout": 30, "description": "List the workspace <safely>" }, "execution_mode": "foreground" })
     );
     // The schema comes from the owning request's own frozen catalog.
     let definition = tool.definition.as_ref().expect("historical definition");
     assert_eq!(definition.name, "bash");
     assert_eq!(definition.description.text, TOOL_DESCRIPTION);
     assert_eq!(
-        definition.input_schema.value["properties"]["command"]["type"],
+        definition.input_schema.value["properties"]["arguments"]["properties"]["command"]["type"],
         serde_json::json!("string")
     );
     // The native Bash contract identifies `command` as shell source.
@@ -793,6 +806,151 @@ fn a_proposed_tool_call_does_not_imply_started_execution() {
     let detail = anchor.detail(&assistant.id).unwrap().unwrap();
     assert_eq!(detail.kind, TraceKind::Assistant);
     assert!(detail.tool.is_none());
+}
+
+#[test]
+fn requested_tool_is_visible_before_execution_and_denial_keeps_the_same_record() {
+    for reason in [
+        "automatic review refused this request",
+        "human denied this request",
+    ] {
+        let store = store("conv_9ab3ee6f-1dcb-71b0-8ac3-1c6e2ad77f40");
+        start(&store);
+        let frozen = request(&store, 0);
+        let call = bash_call("call-denied");
+        propose_tool_call(&store, frozen.provisional_message_id.as_str(), &call, 4);
+        completion(&store, &frozen, None, None, 4);
+        append(
+            &store,
+            E::ToolCallRequested {
+                tool_call_id: call.id.clone(),
+                tool_id: call.tool_id.clone(),
+            },
+            5,
+        );
+        let before = TraceProjection::new(&store).unwrap();
+        let pending_page = before.page(None, 32).unwrap();
+        let pending = record_of(&pending_page, TraceKind::Tool);
+        assert_eq!(
+            pending.state,
+            TraceState::Incomplete,
+            "no live actor was supplied"
+        );
+        assert!(!pending.tool.as_ref().unwrap().started);
+        assert_eq!(pending.tool.as_ref().unwrap().name.as_deref(), Some("bash"));
+        assert_eq!(pending.tool.as_ref().unwrap().outcome, None);
+        let id = pending.id.clone();
+        let locator = TraceToolLocator {
+            occurrence: pending.tool.as_ref().unwrap().occurrence.clone().unwrap(),
+            call_id: Some(call.id.clone()),
+            tool_id: Some(call.tool_id.clone()),
+        };
+        let native_tools = store
+            .transcript_tool_headers(
+                &store.observation_read_cut().unwrap(),
+                &locator.occurrence.locator,
+                0,
+                32,
+            )
+            .unwrap();
+        assert!(
+            native_tools.headers[0].started.is_none(),
+            "request audit is never execution proof"
+        );
+        assert_eq!(before.locate_tool(&locator).unwrap().unwrap().record_id, id);
+        let mut denied = crate::scripted_suites::support::fake::success_result("");
+        denied.status = ToolExecutionStatus::Denied {
+            reason: reason.into(),
+        };
+        denied.duration_ms = 0;
+        settle_tool_call(
+            &store,
+            frozen.provisional_message_id.as_str(),
+            "denied-result",
+            &call,
+            denied,
+            8,
+        );
+        let after = TraceProjection::new(&store).unwrap();
+        let denied_page = after.page(None, 32).unwrap();
+        let record = record_of(&denied_page, TraceKind::Tool);
+        assert_eq!(record.id, id);
+        assert_eq!(record.state, TraceState::Denied);
+        let tool = record.tool.as_ref().unwrap();
+        assert!(!tool.started);
+        assert_eq!(tool.outcome, Some(TraceToolOutcome::Denied));
+        assert_eq!(tool.detail.as_ref().unwrap().text, reason);
+        assert_eq!(record.timing.duration_ms, Some(3000));
+        assert!(matches!(
+            after
+                .inspection_head(
+                    &after
+                        .inspection_anchor(record.position.sequence().unwrap())
+                        .unwrap()
+                )
+                .unwrap()
+                .content,
+            super::inspection::TraceInspectionContent::Tool { .. }
+        ));
+        assert_eq!(after.locate_tool(&locator).unwrap().unwrap().record_id, id);
+        assert_eq!(
+            store
+                .observation_trace_total(store.presentation_frontier().unwrap())
+                .unwrap(),
+            denied_page.records.len() as u64
+        );
+        assert_eq!(
+            before.page(None, 32).unwrap(),
+            pending_page,
+            "the captured pre-denial cut is immutable"
+        );
+    }
+}
+
+#[test]
+fn execution_refines_the_request_without_adding_a_second_tool_row() {
+    let store = store("conv_9ab3ee6f-1dcb-71b0-8ac3-1c6e2ad77f40");
+    start(&store);
+    let frozen = request(&store, 0);
+    let call = bash_call("call-started");
+    propose_tool_call(&store, frozen.provisional_message_id.as_str(), &call, 4);
+    completion(&store, &frozen, None, None, 4);
+    append(
+        &store,
+        E::ToolCallRequested {
+            tool_call_id: call.id.clone(),
+            tool_id: call.tool_id.clone(),
+        },
+        5,
+    );
+    let initial = page(&store);
+    let id = record_of(&initial, TraceKind::Tool).id.clone();
+    append(
+        &store,
+        E::ToolExecutionStarted {
+            tool_call_id: call.id.clone(),
+            tool_id: call.tool_id.clone(),
+        },
+        6,
+    );
+    let running = page(&store);
+    assert_eq!(
+        running
+            .records
+            .iter()
+            .filter(|record| record.kind == TraceKind::Tool)
+            .count(),
+        1
+    );
+    let record = record_of(&running, TraceKind::Tool);
+    assert_eq!(record.id, id);
+    assert!(record.tool.as_ref().unwrap().started);
+    assert_eq!(
+        store
+            .observation_trace_total(store.presentation_frontier().unwrap())
+            .unwrap(),
+        running.records.len() as u64
+    );
 }
 
 /// Provider completion is not canonical Assistant acceptance.
@@ -1073,6 +1231,76 @@ fn the_terminal_vocabulary_does_not_infer_missing_outcomes() {
     );
 }
 
+/// Non-checkpoint terminals keep their outcome and operation identity after reopen.
+#[test]
+fn cancelled_and_skipped_compactions_survive_cold_trace_reconstruction() {
+    use crate::runtime::identity::CompactionOperationId;
+
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("conversation.sqlite");
+    let id = ConversationId::generate();
+    let store = SqliteConversationStore::open(id.clone(), &path).unwrap();
+    store.initialize(&[]).unwrap();
+    let cancelled = CompactionOperationId::new("cancelled-compaction");
+    let skipped = CompactionOperationId::new("skipped-compaction");
+    append(
+        &store,
+        E::CompactionStarted {
+            operation_id: cancelled.clone(),
+            mode: crate::context::operation::CompactionMode::Manual,
+        },
+        1,
+    );
+    append(
+        &store,
+        E::CompactionStarted {
+            operation_id: skipped.clone(),
+            mode: crate::context::operation::CompactionMode::Manual,
+        },
+        2,
+    );
+    append(
+        &store,
+        E::CompactionCancelled {
+            operation_id: cancelled,
+        },
+        3,
+    );
+    append(
+        &store,
+        E::CompactionSkipped {
+            operation_id: skipped,
+        },
+        4,
+    );
+
+    let check = |store: &SqliteConversationStore| {
+        let records = page(store).records;
+        let compactions: Vec<_> = records
+            .iter()
+            .filter(|r| r.kind == TraceKind::Compaction)
+            .collect();
+        assert_eq!(compactions.len(), 2);
+        for (record, outcome, end, duration) in [
+            (compactions[0], TraceState::Cancelled, 3, 2000),
+            (compactions[1], TraceState::Skipped, 4, 2000),
+        ] {
+            assert_eq!(record.state, outcome);
+            assert_eq!(record.timing.ended_at, Some(timestamp(end)));
+            assert_eq!(record.timing.duration_ms, Some(duration));
+            assert!(record.preview.is_none());
+            assert_eq!(
+                detail_of(store, &record.id).projected_messages,
+                [] as [crate::observation::trace::TraceRequestMessage; 0]
+            );
+        }
+    };
+    check(&store);
+    drop(store);
+    let reopened = SqliteConversationStore::open(id, &path).unwrap();
+    check(&reopened);
+}
+
 /// Each native operation retains its own Started/terminal correlation even
 /// when many later compactions appear in the durable Journal.
 #[test]
@@ -1085,6 +1313,7 @@ fn compaction_uses_the_next_boundary_even_far_back_in_history() {
                 operation_id: crate::runtime::identity::CompactionOperationId::new(format!(
                     "fixture-compaction-{index}"
                 )),
+                mode: crate::context::operation::CompactionMode::Blocking,
             },
             index * 2,
         );
@@ -1095,12 +1324,9 @@ fn compaction_uses_the_next_boundary_even_far_back_in_history() {
                 active.has_detail,
                 "detail remains available through lifecycle repair"
             );
-            assert!(
-                read.detail(&active.id)
-                    .unwrap()
-                    .unwrap()
-                    .messages
-                    .is_empty()
+            assert_eq!(
+                read.detail(&active.id).unwrap().unwrap().messages,
+                [] as [crate::observation::trace::types::TraceMessageDetail; 0]
             );
         }
         append(
@@ -1130,7 +1356,7 @@ fn commit_parallel_tool_owner(store: &dyn ConversationStore) {
                     id: ToolCallId::new(call),
                     tool_id: ToolId::new(if call == "call-b" { "tool-b" } else { "tool-a" }),
                     name: "same-name".into(),
-                    arguments: serde_json::json!({ "index": call }),
+                    arguments: serde_json::json!({ "arguments": { "index": call } }),
                 })
             })
             .collect(),
@@ -1196,7 +1422,8 @@ fn parallel_tool_completion_keeps_exact_call_order_and_certainty() {
                     truncation: None,
                     workflow: None,
                     managed_output: None,
-                },
+                }
+                .into(),
             },
             at,
         );
@@ -1690,6 +1917,257 @@ fn lifecycle_refresh_is_bounded_and_repeats_no_historical_input() {
     );
 }
 
+#[test]
+fn trace_page_native_proof_matches_structural_admission_at_budget_boundaries() {
+    use crate::observation::{preflight, structural_json};
+
+    let store = store("conv_37581a87-e638-7e20-bd27-e83b5101bc09");
+    start(&store);
+    request(&store, 0);
+    let original = TraceProjection::new(&store)
+        .unwrap()
+        .page(None, 32)
+        .unwrap();
+    assert_ne!(
+        original.records,
+        [] as [crate::observation::trace::types::TraceRecord; 0]
+    );
+    let limit = crate::observation::bounded::CHECKPOINT_TARGET_BYTES
+        - crate::observation::bounded::CHECKPOINT_ITEM_BYTES;
+    assert_eq!(
+        preflight::bounded_safe_integer_fit(&original, limit),
+        Some(true)
+    );
+    let schema = structural_json::root::<TracePage>();
+    let required = |page: &TracePage, structural: bool| {
+        if structural {
+            preflight::required_budget(
+                &structural_json::Encoded {
+                    value: page,
+                    schema: &schema,
+                    root: &schema,
+                },
+                usize::MAX,
+            )
+        } else {
+            preflight::required_budget(page, usize::MAX)
+        }
+        .unwrap()
+    };
+    let compare = |page: &TracePage| {
+        let mut bytes = Vec::new();
+        structural_json::to_writer(&mut bytes, page).unwrap();
+        let expected = preflight::with_structural_admission_only(|| ensure_page_bound(page));
+        let actual = ensure_page_bound(page);
+        assert_eq!(actual, expected, "identical admission and capacity errors");
+        if actual.is_ok() {
+            assert!(
+                bytes.len() <= limit,
+                "successful proof bounds actual wire bytes"
+            );
+        }
+        let mut after = Vec::new();
+        structural_json::to_writer(&mut after, page).unwrap();
+        assert_eq!(
+            after, bytes,
+            "admission preserves complete structural bytes"
+        );
+        let decoded: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(
+            decoded["read_cut"]["revision"],
+            page.read_cut.as_ref().unwrap().revision.to_string()
+        );
+        assert_eq!(
+            decoded["next_cursor"],
+            serde_json::to_value(&page.next_cursor).unwrap()
+        );
+        actual
+    };
+    compare(&original).unwrap();
+    // The native proof is conservative. Exercise both its boundary and the
+    // original structural admission boundary, rather than equating either
+    // admission budget with the smaller actual JSON byte count.
+    for structural in [false, true] {
+        for delta in [-1_isize, 0, 1] {
+            let mut page = original.clone();
+            page.next_cursor = Some(TraceCursor("trace:\0\n\"\\水🙂".into()));
+            let target = limit.checked_add_signed(delta).unwrap();
+            let padding = target.checked_sub(required(&page, structural)).unwrap();
+            page.next_cursor
+                .as_mut()
+                .unwrap()
+                .0
+                .push_str(&"x".repeat(padding));
+            assert_eq!(required(&page, structural), target);
+            let result = compare(&page);
+            if structural {
+                assert_eq!(result.is_ok(), delta <= 0);
+            } else {
+                assert_eq!(
+                    preflight::bounded_safe_integer_fit(&page, limit),
+                    Some(delta <= 0)
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn trace_page_bound_native_admission_preserves_full_width_cuts_and_escaped_capacity() {
+    let store = store("conv_fa8cedb3-e605-7a9c-a144-4eb6059d9270");
+    start(&store);
+    request(&store, 0);
+    let mut page = TraceProjection::new(&store)
+        .unwrap()
+        .page(None, 32)
+        .unwrap();
+    let cut = page.read_cut.as_mut().unwrap();
+    cut.revision = u64::MAX;
+    cut.through = u64::MAX;
+    ensure_page_bound(&page).unwrap();
+    let mut bytes = Vec::new();
+    crate::observation::structural_json::to_writer(&mut bytes, &page).unwrap();
+    let decoded: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(decoded["read_cut"]["revision"], u64::MAX.to_string());
+    assert_eq!(decoded["read_cut"]["through"], u64::MAX.to_string());
+    let limit = crate::observation::bounded::CHECKPOINT_TARGET_BYTES
+        - crate::observation::bounded::CHECKPOINT_ITEM_BYTES;
+    assert!(bytes.len() <= limit);
+
+    page.next_cursor = Some(TraceCursor("\0".repeat(limit / 6 + 1)));
+    assert!(matches!(
+        ensure_page_bound(&page),
+        Err(crate::durable::ConversationStoreError::ObservationCapacityExceeded)
+    ));
+}
+
+#[test]
+fn trace_refresh_page_examines_missing_and_duplicate_interests_without_publication() {
+    let store = store("conv_c58ff1b4-cc51-781e-9651-d57205b2bc7a");
+    start(&store);
+    request(&store, 0);
+    let source = store.observation_read_cut().unwrap();
+    let projection = TraceProjection::at_cut(&store, &source).unwrap();
+    let mut page = projection.page(None, 32).unwrap();
+    let position = record_of(&page, TraceKind::Request).position.clone();
+    let mut interests = vec![position.clone(); TRACE_REFRESH_LIMIT];
+    interests[1] = TraceCursor("trace:1000000".into());
+    let snapshot = quiet_snapshot(&store);
+    let refreshed = projection
+        .refresh_page(&mut page, &interests, Some(&snapshot))
+        .unwrap();
+    assert_eq!(refreshed, interests.len());
+    assert_eq!(page.updates.len(), interests.len() - 1);
+    assert!(page.updates.iter().all(|update| update.id == position.0));
+    assert_eq!(store.observation_read_cut().unwrap(), source);
+    ensure_page_bound(&page).unwrap();
+
+    interests[9] = TraceCursor("invalid-cursor".into());
+    let mut page = projection.page(None, 32).unwrap();
+    assert!(
+        projection
+            .refresh_page(&mut page, &interests, Some(&snapshot))
+            .is_err(),
+        "a later lookup failure must not be hidden as prefix success"
+    );
+    assert!(
+        projection
+            .refresh_page(
+                &mut page,
+                &vec![position; TRACE_REFRESH_LIMIT + 1],
+                Some(&snapshot)
+            )
+            .is_err()
+    );
+    assert_eq!(store.observation_read_cut().unwrap(), source);
+}
+
+#[test]
+fn trace_refresh_page_returns_a_complete_prefix_at_the_original_byte_bound() {
+    let store = store("conv_6b217f81-4fbc-744d-ac6b-cb8a025c435c");
+    start(&store);
+    request_with_identity(
+        &store,
+        0,
+        None,
+        RequestIdentity {
+            attempt_id: AttemptId::new("\0".repeat(512)),
+            turn: TurnId::new("\0".repeat(512)),
+            retry_number: 0,
+        },
+    );
+    let source = store.observation_read_cut().unwrap();
+    let projection = TraceProjection::at_cut(&store, &source).unwrap();
+    let original = projection.page(None, 32).unwrap();
+    let position = record_of(&original, TraceKind::Request).position.clone();
+    let interests = vec![position; TRACE_REFRESH_LIMIT];
+    let snapshot = quiet_snapshot(&store);
+    let mut offset = 0;
+    let mut replies = 0;
+    while offset < interests.len() {
+        let mut page = original.clone();
+        let refreshed = projection
+            .refresh_page(&mut page, &interests[offset..], Some(&snapshot))
+            .unwrap();
+        assert!(refreshed > 0);
+        assert!(refreshed <= interests.len() - offset);
+        assert_eq!(page.updates.len(), refreshed);
+        assert!(page.updates.iter().all(|update| {
+            update.location.attempt_id.as_ref().unwrap().as_str() == "\0".repeat(512)
+        }));
+        ensure_page_bound(&page).unwrap();
+        offset += refreshed;
+        replies += 1;
+    }
+    assert!(
+        replies > 1,
+        "escaped native identities must exercise actual bounded prefix paging"
+    );
+    assert_eq!(offset, TRACE_REFRESH_LIMIT);
+    assert_eq!(store.observation_read_cut().unwrap(), source);
+}
+
+#[test]
+fn trace_refresh_page_keeps_every_interest_at_its_captured_cut_after_later_terminal() {
+    let store = store("conv_643280a1-d980-7f84-8f5c-72378e2a847c");
+    start(&store);
+    let request = request(&store, 0);
+    let source = store.observation_read_cut().unwrap();
+    let old = TraceProjection::at_cut(&store, &source).unwrap();
+    let original = old.page(None, 32).unwrap();
+    let record = record_of(&original, TraceKind::Request);
+    let interests = vec![record.position.clone(); TRACE_REFRESH_LIMIT];
+    let snapshot = quiet_snapshot(&store);
+    completion(&store, &request, None, None, 3);
+    let current = store.observation_read_cut().unwrap();
+    assert_ne!(current, source);
+
+    let mut page = original.clone();
+    assert_eq!(
+        old.refresh_page(&mut page, &interests, Some(&snapshot))
+            .unwrap(),
+        TRACE_REFRESH_LIMIT
+    );
+    assert_eq!(page.read_cut, original.read_cut);
+    assert_eq!(page.updates.len(), TRACE_REFRESH_LIMIT);
+    assert!(
+        page.updates
+            .iter()
+            .all(|update| update.state == record.state && update.timing == record.timing)
+    );
+
+    let fresh = TraceProjection::at_cut(&store, &current).unwrap();
+    let mut page = fresh.page(None, 32).unwrap();
+    assert_eq!(
+        fresh
+            .refresh_page(&mut page, &interests, Some(&snapshot))
+            .unwrap(),
+        TRACE_REFRESH_LIMIT
+    );
+    assert!(page.updates.iter().all(|update| update.state == TraceState::Completed && update.timing.ended_at.is_some()));
+    assert_eq!(store.observation_read_cut().unwrap(), current);
+}
+
 // ---------------------------------------------------------------------------
 // Safety
 // ---------------------------------------------------------------------------
@@ -1814,7 +2292,7 @@ fn oversized_values_are_explicitly_truncated() {
         id: ToolCallId::new("call-oversized"),
         tool_id: ToolId::new("tool-bash"),
         name: "bash".into(),
-        arguments: serde_json::json!({ "command": "x".repeat(200_000) }),
+        arguments: serde_json::json!({ "arguments": { "command": "x".repeat(200_000) }, "execution_mode": "foreground" }),
     };
     propose_tool_call(&store, frozen.provisional_message_id.as_str(), &call, 4);
     completion(&store, &frozen, None, None, 4);
@@ -1882,7 +2360,10 @@ fn record_bounds_account_for_escaping_and_omit_oversized_identities() {
     });
     bound_record(&mut record);
     assert!(record.truncated);
-    assert!(record.attachments.is_empty());
+    assert_eq!(
+        record.attachments,
+        [] as [crate::observation::trace::types::TraceArtifact; 0]
+    );
     assert!(record.location.attempt_id.is_none());
     assert!(serde_json::to_vec(&record).unwrap().len() <= TRACE_RECORD_BYTES);
 }
@@ -2155,7 +2636,7 @@ fn canonical_tool_artifacts_merge_by_identity_with_first_occurrence_typing() {
             id: ToolCallId::new(format!("artifact-call-{index}")),
             tool_id: ToolId::new("artifact-tool"),
             name: "files".into(),
-            arguments: serde_json::json!({}),
+            arguments: serde_json::json!({ "arguments": {} }),
         };
         let owner = format!("artifact-owner-{index}");
         propose_tool_call(&store, &owner, &call, 1);
@@ -2262,7 +2743,7 @@ fn identity_bounds_make_canonical_trace_details_explicitly_partial() {
                 id: ToolId::new(&identity),
                 name: "historical".into(),
                 description: "frozen".into(),
-                input_schema: serde_json::json!({}),
+                input_schema: serde_json::json!({}).into(),
             }]),
         );
         let call = bash_call("bounded-call");
@@ -2956,7 +3437,10 @@ fn canonical_context_is_projected_from_the_frozen_request_identities() {
     );
     for addition in &additions {
         assert!(!addition.truncated);
-        assert!(addition.attachments.is_empty());
+        assert_eq!(
+            addition.attachments,
+            [] as [crate::observation::trace::types::TraceArtifact; 0]
+        );
     }
     assert_eq!(additions[0].preview.as_ref().unwrap().text, "Goal: active");
     // The internal ContextKind payload stays inside the runtime: a family
@@ -2988,8 +3472,14 @@ fn retry_and_recovery_requests_introduce_no_duplicate_context() {
 
     let projected = page(&store);
     assert_eq!(context_of(&projected, 0).len(), 1);
-    assert!(context_of(&projected, 1).is_empty());
-    assert!(context_of(&projected, 2).is_empty());
+    assert_eq!(
+        context_of(&projected, 1),
+        [] as [crate::observation::trace::types::TraceContextPresentation; 0]
+    );
+    assert_eq!(
+        context_of(&projected, 2),
+        [] as [crate::observation::trace::types::TraceContextPresentation; 0]
+    );
     assert_eq!(
         serde_json::to_string(&projected)
             .unwrap()
@@ -3025,6 +3515,7 @@ fn compaction_and_request_only_input_never_become_context_facts() {
             operation_id: crate::runtime::identity::CompactionOperationId::new(
                 "fixture-compaction",
             ),
+            mode: crate::context::operation::CompactionMode::Blocking,
         },
         5,
     );
@@ -3116,7 +3607,10 @@ fn context_presentation_is_reproducible_and_bounded() {
     let record = record_of(&projected, TraceKind::Request);
     let summary = record.request.as_ref().unwrap();
     assert!(summary.context_truncated);
-    assert!(!summary.context_additions.is_empty());
+    assert_ne!(
+        summary.context_additions,
+        [] as [crate::observation::trace::types::TraceContextPresentation; 0]
+    );
     assert!(
         serde_json::to_vec(&summary.context_additions)
             .unwrap()
@@ -4002,12 +4496,9 @@ fn assert_context_pair_rejected(source: UserSource, kind: ContextKind) {
         store.commit_model_turn_start(&[message], &snapshot, timestamp(2)),
         Err(ConversationStoreError::InvalidReference(_))
     ));
-    assert!(
-        store
-            .read_request_snapshots(None, 10)
-            .unwrap()
-            .snapshots
-            .is_empty()
+    assert_eq!(
+        store.read_request_snapshots(None, 10).unwrap().snapshots,
+        [] as [crate::model::snapshot::RequestSnapshot; 0]
     );
 }
 
@@ -4105,7 +4596,8 @@ fn shared_predecessor_compares_complete_prompt_and_tool_definitions() {
         let mut first = prepared_request(&store, 0, None, identity_of("1", 0));
         first.effective_system_prompt = prefix.clone();
         first.tool_definitions[0].description = "t".repeat(TRACE_DETAIL_TEXT_BYTES + 1);
-        first.tool_definitions[0].input_schema = serde_json::json!({"value": "s".repeat(8192)});
+        first.tool_definitions[0].input_schema =
+            serde_json::json!({"value": "s".repeat(8192)}).into();
         let first = commit_request(&store, first, &[]);
         completion(&store, &first, None, None, 4);
         let mut second = prepared_request(&store, 1, None, identity_of("1", 1));
@@ -4113,7 +4605,7 @@ fn shared_predecessor_compares_complete_prompt_and_tool_definitions() {
             format!("{prefix}{}", if prompt_changed { "different" } else { "" });
         second.tool_definitions.clone_from(&first.tool_definitions);
         if tools_changed {
-            second.tool_definitions[0].input_schema["value"] =
+            std::sync::Arc::make_mut(&mut second.tool_definitions[0].input_schema)["value"] =
                 serde_json::json!(format!("{}different", "s".repeat(8192)));
         }
         let second = commit_request(&store, second, &[]);
@@ -4224,7 +4716,7 @@ fn remove_retained_request_authority(connection: &rusqlite::Connection, request:
     assert!(
         connection
             .execute(
-                "DELETE FROM request_snapshots WHERE request_id=?1",
+                "DELETE FROM request_snapshots WHERE started_sequence=(SELECT start_sequence FROM request_owners WHERE request_id=?1)",
                 [request.as_str()],
             )
             .is_err(),
@@ -4237,7 +4729,7 @@ fn remove_retained_request_authority(connection: &rusqlite::Connection, request:
         .unwrap();
     connection
         .execute(
-            "DELETE FROM request_snapshots WHERE request_id=?1",
+            "DELETE FROM request_snapshots WHERE started_sequence=(SELECT start_sequence FROM request_owners WHERE request_id=?1)",
             [request.as_str()],
         )
         .unwrap();
@@ -4265,7 +4757,7 @@ fn unavailable_predecessor_and_durable_read_failure_are_distinct() {
     let connection = rusqlite::Connection::open(&path).unwrap();
     let (original, summary): (String, Vec<u8>) = connection
         .query_row(
-            "SELECT snapshot_json,observation_summary FROM request_snapshots WHERE request_id=?1",
+            "SELECT snapshot_json,observation_summary FROM request_snapshots JOIN request_snapshot_payloads USING(started_sequence) WHERE started_sequence=(SELECT start_sequence FROM request_owners WHERE request_id=?1)",
             [first.request_id.as_str()],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
@@ -4274,10 +4766,11 @@ fn unavailable_predecessor_and_durable_read_failure_are_distinct() {
     serde_json::from_slice::<serde_json::Value>(&summary).unwrap();
     connection
         .execute(
-            "UPDATE request_snapshots SET snapshot_json='{',observation_summary=CAST('{' AS BLOB) WHERE request_id=?1",
+            "UPDATE request_snapshot_payloads SET snapshot_json='{' WHERE started_sequence=(SELECT start_sequence FROM request_owners WHERE request_id=?1)",
             [first.request_id.as_str()],
         )
         .unwrap();
+    connection.execute("UPDATE request_snapshots SET observation_summary=CAST('{' AS BLOB) WHERE started_sequence=(SELECT start_sequence FROM request_owners WHERE request_id=?1)",[first.request_id.as_str()]).unwrap();
     assert!(
         projection.page(None, 1).is_err(),
         "corrupt consumed finite source evidence is an error"
@@ -4299,8 +4792,14 @@ fn unavailable_predecessor_and_durable_read_failure_are_distinct() {
     assert_eq!(super::summary::probe::tool_count(), 0);
     connection
         .execute(
-            "UPDATE request_snapshots SET snapshot_json=?1,observation_summary=?2 WHERE request_id=?3",
-            rusqlite::params![original, summary, first.request_id.as_str()],
+            "UPDATE request_snapshot_payloads SET snapshot_json=?1 WHERE started_sequence=(SELECT start_sequence FROM request_owners WHERE request_id=?2)",
+            rusqlite::params![original, first.request_id.as_str()],
+        )
+        .unwrap();
+    connection
+        .execute(
+            "UPDATE request_snapshots SET observation_summary=?1 WHERE started_sequence=(SELECT start_sequence FROM request_owners WHERE request_id=?2)",
+            rusqlite::params![summary, first.request_id.as_str()],
         )
         .unwrap();
     remove_retained_request_authority(&connection, &first.request_id);
@@ -4349,7 +4848,7 @@ fn tool_summary_one_exact_proposal_and_no_lifecycle_resolution() {
             append_in_step(&store, E::TurnStarted, 5, step);
         }
         let mut call = bash_call("reused-provider-call");
-        call.arguments = serde_json::json!({"command": format!("{prefix}{}", "界".repeat(1000))});
+        call.arguments = serde_json::json!({"arguments": {"command": format!("{prefix}{}", "界".repeat(1000))}, "execution_mode": "foreground"});
         let id = MessageId::new(format!("assistant-{step}"));
         let mut proposal = event(
             &store,
@@ -4700,8 +5199,8 @@ mod scale {
         assert_eq!(record.location.step_id, Some(TurnId::new("step-0")));
         let detail = projection.detail(&location.record_id).unwrap().unwrap();
         assert_eq!(
-            detail.tool.unwrap().arguments.unwrap().value["command"],
-            call.arguments["command"]
+            detail.tool.unwrap().arguments.unwrap().value["arguments"]["command"],
+            call.arguments["arguments"]["command"]
         );
         let wrong_block = TraceToolLocator {
             occurrence: crate::observation::tool::RuntimeClientToolOccurrence {
@@ -4887,6 +5386,7 @@ fn tool_locator_never_fabricates_execution_for_proposals_or_inherited_history() 
     assert_eq!(child.presentation_frontier().unwrap(), 0);
 }
 
+mod compaction_tests;
 mod frozen_tests;
 mod header_tests;
 mod inspection_tests;
@@ -4903,6 +5403,14 @@ fn workflow_node_frontiers_refresh_at_the_original_tool_step_without_reading_bod
     call.name = "test_flow".into();
     propose_tool_call(&store, frozen.provisional_message_id.as_str(), &call, 2);
     completion(&store, &frozen, None, None, 2);
+    append(
+        &store,
+        E::ToolCallRequested {
+            tool_call_id: call.id.clone(),
+            tool_id: call.tool_id.clone(),
+        },
+        2,
+    );
     append(
         &store,
         E::ToolExecutionStarted {
@@ -4968,6 +5476,10 @@ fn workflow_node_frontiers_refresh_at_the_original_tool_step_without_reading_bod
     let nodes = store
         .observation_workflow_nodes(&current, root.position.sequence().unwrap(), 0, 32)
         .unwrap();
+    assert_eq!(
+        nodes.parent_sequence,
+        Some(call.position.sequence().unwrap())
+    );
     let Some(TraceFieldSource::Value { domain, path, .. }) = &nodes.nodes[0].input else {
         panic!("original input selector")
     };

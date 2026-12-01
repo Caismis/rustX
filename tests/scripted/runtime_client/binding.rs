@@ -105,15 +105,13 @@ fn try_config(
         explicit_model: true,
         agent_id: AgentId::new("agent-a"),
         model: support::model::scripted_session_model(model),
-        approval_mode: rustx::runtime::ApprovalMode::Policy,
+        // Binding proofs do not exercise Ask; Full Access keeps an accidental
+        // tool call from parking the runtime on elevation.
+        approval_mode: rustx::runtime::ApprovalMode::FullAccess,
         model_timeout_policy: rustx::model::ModelTimeoutPolicy::default(),
         tool_deadline_policy: crate::tools::deadline::ToolExecutionDeadlinePolicy::default(),
         context: ConversationContextConfig {
-            policy: rustx::context::SessionContextPolicy {
-                reserve_tokens: 0,
-                keep_recent_tokens: 0,
-                summary_output_cap: None,
-            },
+            status_clock: std::sync::Arc::new(rustx::context::SystemClock),
             estimator,
             status_engine: Some(AgentStatusEngine::default()),
         },
@@ -129,7 +127,7 @@ fn try_config(
         clock: None,
         initial_messages: Vec::new(),
         subagents: None,
-        workflow_output: None,
+        role: crate::runtime::conversation_runtime::ConversationRole::Root,
     })?;
     Ok((
         conversation_runtime.clone(),

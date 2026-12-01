@@ -3,6 +3,7 @@ use super::{
     Arc, AttachmentId, ClientInner, EventDelivery, EventSubscription, RuntimeClientCursor,
     RuntimeClientError, RuntimeClientResult, SubscriberPoll, SubscriptionInner,
 };
+use crate::runtime::observation::ConversationObservation;
 
 impl Drop for SubscriptionInner {
     fn drop(&mut self) {
@@ -44,7 +45,7 @@ impl ClientInner {
             };
             match delivery {
                 EventDelivery::Event(event) => {
-                    let weight = crate::observation::bounded::bounded_bytes(
+                    let weight = rustx_types::observation::bounded::bounded_bytes(
                         &event,
                         crate::observation::bounded::CHECKPOINT_TARGET_BYTES,
                     )
@@ -135,13 +136,18 @@ impl ClientInner {
             .expect("admitted attachment")
             .subscriber_id = Some(subscriber_id);
         drop(state);
+        // Registration creates display demand without doing Store I/O under
+        // the attachment lock. Retained semantic replay is unchanged.
+        self.pending
+            .push(ConversationObservation::JournalSourceReady);
         Ok((
             EventSubscription {
                 inner: Arc::new(SubscriptionInner {
                     auxiliary: self
                         .runtime
                         .as_ref()
-                        .and_then(crate::runtime::conversation_runtime::ConversationRuntime::auxiliary_subscribe),
+                        .map(crate::runtime::conversation_runtime::ConversationRuntime::external_auxiliary)
+                        .and_then(|service| service.auxiliary_subscribe()),
                     host: Arc::downgrade(self),
                     subscriber_id,
                     notify,

@@ -131,7 +131,7 @@ async fn committed_completion_is_not_overwritten_by_later_cancel_or_deadline() {
     let executor = crate::tools::native::test_workflow_executor(runtime, program());
     let (result, facts) = drive_executor(executor, context, cancellation, Some(hook)).await;
     assert_eq!(result.status, ToolExecutionStatus::Success);
-    assert!(facts.is_empty());
+    assert_eq!(facts, [] as [crate::tools::invocation::InvocationFact; 0]);
     let events = plane.store.read_events(None, 128).unwrap().events;
     assert_eq!(
         events
@@ -155,22 +155,25 @@ fn projection_rejects_oversized_or_missing_parts_without_parsing_text() {
             text: "x".repeat(MAX_VALUE_BYTES + 1),
         },
     )];
-    assert!(WorkflowToolResult::Text {}.project(&result, &node).is_err());
+    assert!(
+        super::super::tool::tool_result_project(&WorkflowToolResult::Text {}, &result, &node)
+            .is_err()
+    );
     result.content = vec![ToolResultContent::Json {
         value: json!("x".repeat(MAX_VALUE_BYTES + 1)),
     }];
     let structured = WorkflowToolResult::Json {
         schema: json!({"type":"string"}),
     };
-    assert!(structured.project(&result, &node).is_err());
+    assert!(super::super::tool::tool_result_project(&structured, &result, &node).is_err());
     // Exactly one structured part: none or two are both refused.
     result.content = Vec::new();
-    assert!(structured.project(&result, &node).is_err());
+    assert!(super::super::tool::tool_result_project(&structured, &result, &node).is_err());
     result.content = vec![
         ToolResultContent::Json { value: json!("a") },
         ToolResultContent::Json { value: json!("b") },
     ];
-    assert!(structured.project(&result, &node).is_err());
+    assert!(super::super::tool::tool_result_project(&structured, &result, &node).is_err());
 }
 
 struct BrokenComposite(Arc<Probe>);
@@ -305,7 +308,6 @@ async fn fixed_admission_rejects_orchestration_background_and_composite_leaves()
         leaf.id = crate::runtime::identity::ToolId::new(format!("tool-{name}"));
         if crate::tools::native::is_domain_control(name) {
             leaf.execution_policy = ToolExecutionPolicy::ForegroundOnly;
-            leaf.concurrency_policy = crate::tools::types::ToolConcurrencyPolicy::Sequential;
         }
         if name == "background" {
             leaf.execution_policy = ToolExecutionPolicy::BackgroundOnly;

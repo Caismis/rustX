@@ -1,5 +1,5 @@
 // Generated from serialized Rust DTOs.
-import type {ProtocolMessage} from './v75.js';
+import type {ProtocolMessage} from './v82.js';
 export const fixtures = [
   {
     "jsonrpc": "2.0",
@@ -87,17 +87,12 @@ export const fixtures = [
         "model": {
           "model": "provider/selected",
           "requestParams": {},
-          "summaryModel": {
-            "mode": "session"
-          },
-          "titleModel": {
-            "mode": "session"
-          },
-          "classificationModel": {
-            "mode": "session"
-          },
-          "btwModel": {
-            "mode": "session"
+          "auxiliary": {
+            "mode": "session",
+            "profile": {
+              "mode": "lowest"
+            },
+            "request_params": {}
           }
         }
       }
@@ -248,7 +243,6 @@ export const fixtures = [
         "lifecycle": "Accepting",
         "policy": {
           "environment_roots": [],
-          "max_resident_runtimes": 8,
           "max_connections": 32,
           "max_external_attachments": 64,
           "idle_grace_ms": 300000,
@@ -289,7 +283,7 @@ export const fixtures = [
     "id": "initialize-fixture",
     "method": "initialize",
     "params": {
-      "protocol_version": 75,
+      "protocol_version": 82,
       "client": {
         "name": "fixture-client",
         "version": "1"
@@ -307,7 +301,7 @@ export const fixtures = [
     "result": {
       "type": "initialized",
       "authority_id": "fixture-app-server-authority",
-      "protocol_version": 75,
+      "protocol_version": 82,
       "capabilities": {
         "upload_policy": {
           "max_concurrent_transfers": 2,
@@ -479,6 +473,7 @@ export const fixtures = [
               "outcome": "success",
               "detail": null
             },
+            "compaction": null,
             "calls": [],
             "native_id": null,
             "agent_id": null,
@@ -495,7 +490,8 @@ export const fixtures = [
           }
         ],
         "next_cursor": null
-      }
+      },
+      "refreshed": 0
     }
   },
   {
@@ -666,6 +662,31 @@ export const fixtures = [
   {
     "jsonrpc": "2.0",
     "id": "exact-u64",
+    "method": "session/setModel",
+    "params": {
+      "target": {
+        "session_id": "ses_00000000-0000-7000-8000-000000000001",
+        "conversation_id": "conv_00000000-0000-7000-8000-000000000001",
+        "runtime_incarnation": "9007199254740993",
+        "attachment_id": "attachment-fixture"
+      },
+      "config": {
+        "model": "local/replacement",
+        "requestParams": {},
+        "auxiliary": {
+          "mode": "session",
+          "profile": {
+            "mode": "lowest"
+          },
+          "request_params": {}
+        }
+      },
+      "recover_unavailable_auxiliary": true
+    }
+  },
+  {
+    "jsonrpc": "2.0",
+    "id": "exact-u64",
     "method": "session/selectModel",
     "params": {
       "target": {
@@ -740,6 +761,30 @@ export const fixtures = [
   {
     "jsonrpc": "2.0",
     "id": "exact-u64",
+    "method": "session/messageBoundary",
+    "params": {
+      "session_id": "ses_00000000-0000-7000-8000-000000000001",
+      "node_id": "node_01942a9d-1800-7000-8000-000000000002",
+      "boundary": {
+        "type": "by_ledger_position",
+        "position": 128
+      }
+    }
+  },
+  {
+    "jsonrpc": "2.0",
+    "id": "exact-u64",
+    "method": "session/messageVersions",
+    "params": {
+      "session_id": "ses_00000000-0000-7000-8000-000000000001",
+      "node_id": "node_01942a9d-1800-7000-8000-000000000002",
+      "offset": 0,
+      "limit": 32
+    }
+  },
+  {
+    "jsonrpc": "2.0",
+    "id": "exact-u64",
     "method": "inbound/edit",
     "params": {
       "target": {
@@ -770,6 +815,59 @@ export const fixtures = [
         "sequence": "9007199254740993",
         "revision": "9007199254740993"
       }
+    }
+  },
+  {
+    "jsonrpc": "2.0",
+    "id": "exact-u64",
+    "method": "inbound/steer",
+    "params": {
+      "target": {
+        "session_id": "ses_00000000-0000-7000-8000-000000000001",
+        "conversation_id": "conv_00000000-0000-7000-8000-000000000001",
+        "runtime_incarnation": "9007199254740993",
+        "attachment_id": "attachment-fixture"
+      },
+      "expectedTurnId": "attempt-fixture",
+      "scope": {
+        "kind": "row",
+        "expected": {
+          "sequence": "9007199254740993",
+          "revision": "9007199254740993"
+        }
+      }
+    }
+  },
+  {
+    "jsonrpc": "2.0",
+    "id": "exact-u64",
+    "method": "inbound/steer",
+    "params": {
+      "target": {
+        "session_id": "ses_00000000-0000-7000-8000-000000000001",
+        "conversation_id": "conv_00000000-0000-7000-8000-000000000001",
+        "runtime_incarnation": "9007199254740993",
+        "attachment_id": "attachment-fixture"
+      },
+      "expectedTurnId": "attempt-fixture",
+      "scope": {
+        "kind": "all",
+        "through": "9007199254740993"
+      }
+    }
+  },
+  {
+    "jsonrpc": "2.0",
+    "id": "exact-u64",
+    "method": "job/output",
+    "params": {
+      "target": {
+        "session_id": "ses_00000000-0000-7000-8000-000000000001",
+        "conversation_id": "conv_00000000-0000-7000-8000-000000000001",
+        "runtime_incarnation": "9007199254740993",
+        "attachment_id": "attachment-fixture"
+      },
+      "job_id": "exec_215a03ee-2332-70b6-8e2d-634da8066f98"
     }
   },
   {
@@ -947,6 +1045,15 @@ export const fixtures = [
         "mime_type": "text/markdown"
       },
       "data": "IyBSZXBvcnQK"
+    }
+  },
+  {
+    "jsonrpc": "2.0",
+    "id": "exact-u64",
+    "result": {
+      "type": "job_output",
+      "text": "live output",
+      "truncated": false
     }
   },
   {
@@ -1238,6 +1345,17 @@ export const fixtures = [
   },
   {
     "jsonrpc": "2.0",
+    "id": 291,
+    "error": {
+      "code": -32000,
+      "message": "Operation rejected",
+      "data": {
+        "kind": "steer_unavailable"
+      }
+    }
+  },
+  {
+    "jsonrpc": "2.0",
     "id": "archive-fixture",
     "method": "session/exportPrepare",
     "params": {
@@ -1417,7 +1535,8 @@ export const fixtures = [
         "directory": "/workspace/fixture"
       },
       "source": "github",
-      "cursor": null
+      "cursor": null,
+      "expected_scope": "user"
     }
   },
   {
@@ -1860,7 +1979,7 @@ export const fixtures = [
             },
             {
               "name": "bash",
-              "description": "Run one non-interactive /bin/bash command inside the workspace. Provide description before command: a concise explanation of why you are running it, shown in the UI. No shell state survives between calls. The optional timeout is in seconds. A background execution immediately returns its live output file's absolute path; use Read or Grep on it to inspect the output while the command runs.",
+              "description": "Run one non-interactive /bin/bash command inside the workspace. Provide description before command: a concise explanation of why you are running it, shown in the UI. No shell state survives between calls. A foreground command still running after 120 seconds, or after its timeout if set, moves to a background job instead of being killed. The optional timeout is in seconds, overrides that 120 second budget, and is capped at 600 seconds. A background execution immediately returns its live output file's absolute path; use Read or Grep on it to inspect the output while the command runs.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
@@ -1880,7 +1999,7 @@ export const fixtures = [
                     "type": "integer",
                     "format": "uint64",
                     "minimum": 1,
-                    "description": "The invocation deadline in seconds. When omitted, no executor-local\ndeadline applies: a foreground invocation is bounded by the generic\nAgent Loop execution-liveness hard deadline (Issue #204), and a\nbackground execution is conversation-owned and unbounded."
+                    "description": "Foreground wait in seconds before the command moves to a background job\ninstead of being killed. Omitted uses the 120 second default. An explicit\nvalue overrides that budget and is capped at 600 seconds. A background\nexecution has no foreground budget. Cancellation still stops the command."
                   }
                 },
                 "required": [
@@ -2206,7 +2325,7 @@ export const fixtures = [
             },
             {
               "name": "bash",
-              "description": "Run one non-interactive /bin/bash command inside the workspace. Provide description before command: a concise explanation of why you are running it, shown in the UI. No shell state survives between calls. The optional timeout is in seconds. A background execution immediately returns its live output file's absolute path; use Read or Grep on it to inspect the output while the command runs.",
+              "description": "Run one non-interactive /bin/bash command inside the workspace. Provide description before command: a concise explanation of why you are running it, shown in the UI. No shell state survives between calls. A foreground command still running after 120 seconds, or after its timeout if set, moves to a background job instead of being killed. The optional timeout is in seconds, overrides that 120 second budget, and is capped at 600 seconds. A background execution immediately returns its live output file's absolute path; use Read or Grep on it to inspect the output while the command runs.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
@@ -2226,7 +2345,7 @@ export const fixtures = [
                     "type": "integer",
                     "format": "uint64",
                     "minimum": 1,
-                    "description": "The invocation deadline in seconds. When omitted, no executor-local\ndeadline applies: a foreground invocation is bounded by the generic\nAgent Loop execution-liveness hard deadline (Issue #204), and a\nbackground execution is conversation-owned and unbounded."
+                    "description": "Foreground wait in seconds before the command moves to a background job\ninstead of being killed. Omitted uses the 120 second default. An explicit\nvalue overrides that budget and is capped at 600 seconds. A background\nexecution has no foreground budget. Cancellation still stops the command."
                   }
                 },
                 "required": [
@@ -2552,7 +2671,7 @@ export const fixtures = [
             },
             {
               "name": "bash",
-              "description": "Run one non-interactive /bin/bash command inside the workspace. Provide description before command: a concise explanation of why you are running it, shown in the UI. No shell state survives between calls. The optional timeout is in seconds. A background execution immediately returns its live output file's absolute path; use Read or Grep on it to inspect the output while the command runs.",
+              "description": "Run one non-interactive /bin/bash command inside the workspace. Provide description before command: a concise explanation of why you are running it, shown in the UI. No shell state survives between calls. A foreground command still running after 120 seconds, or after its timeout if set, moves to a background job instead of being killed. The optional timeout is in seconds, overrides that 120 second budget, and is capped at 600 seconds. A background execution immediately returns its live output file's absolute path; use Read or Grep on it to inspect the output while the command runs.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
@@ -2572,7 +2691,7 @@ export const fixtures = [
                     "type": "integer",
                     "format": "uint64",
                     "minimum": 1,
-                    "description": "The invocation deadline in seconds. When omitted, no executor-local\ndeadline applies: a foreground invocation is bounded by the generic\nAgent Loop execution-liveness hard deadline (Issue #204), and a\nbackground execution is conversation-owned and unbounded."
+                    "description": "Foreground wait in seconds before the command moves to a background job\ninstead of being killed. Omitted uses the 120 second default. An explicit\nvalue overrides that budget and is capped at 600 seconds. A background\nexecution has no foreground budget. Cancellation still stops the command."
                   }
                 },
                 "required": [
@@ -2898,7 +3017,7 @@ export const fixtures = [
             },
             {
               "name": "bash",
-              "description": "Run one non-interactive /bin/bash command inside the workspace. Provide description before command: a concise explanation of why you are running it, shown in the UI. No shell state survives between calls. The optional timeout is in seconds. A background execution immediately returns its live output file's absolute path; use Read or Grep on it to inspect the output while the command runs.",
+              "description": "Run one non-interactive /bin/bash command inside the workspace. Provide description before command: a concise explanation of why you are running it, shown in the UI. No shell state survives between calls. A foreground command still running after 120 seconds, or after its timeout if set, moves to a background job instead of being killed. The optional timeout is in seconds, overrides that 120 second budget, and is capped at 600 seconds. A background execution immediately returns its live output file's absolute path; use Read or Grep on it to inspect the output while the command runs.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
@@ -2918,7 +3037,7 @@ export const fixtures = [
                     "type": "integer",
                     "format": "uint64",
                     "minimum": 1,
-                    "description": "The invocation deadline in seconds. When omitted, no executor-local\ndeadline applies: a foreground invocation is bounded by the generic\nAgent Loop execution-liveness hard deadline (Issue #204), and a\nbackground execution is conversation-owned and unbounded."
+                    "description": "Foreground wait in seconds before the command moves to a background job\ninstead of being killed. Omitted uses the 120 second default. An explicit\nvalue overrides that budget and is capped at 600 seconds. A background\nexecution has no foreground budget. Cancellation still stops the command."
                   }
                 },
                 "required": [
@@ -3244,7 +3363,7 @@ export const fixtures = [
             },
             {
               "name": "bash",
-              "description": "Run one non-interactive /bin/bash command inside the workspace. Provide description before command: a concise explanation of why you are running it, shown in the UI. No shell state survives between calls. The optional timeout is in seconds. A background execution immediately returns its live output file's absolute path; use Read or Grep on it to inspect the output while the command runs.",
+              "description": "Run one non-interactive /bin/bash command inside the workspace. Provide description before command: a concise explanation of why you are running it, shown in the UI. No shell state survives between calls. A foreground command still running after 120 seconds, or after its timeout if set, moves to a background job instead of being killed. The optional timeout is in seconds, overrides that 120 second budget, and is capped at 600 seconds. A background execution immediately returns its live output file's absolute path; use Read or Grep on it to inspect the output while the command runs.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
@@ -3264,7 +3383,7 @@ export const fixtures = [
                     "type": "integer",
                     "format": "uint64",
                     "minimum": 1,
-                    "description": "The invocation deadline in seconds. When omitted, no executor-local\ndeadline applies: a foreground invocation is bounded by the generic\nAgent Loop execution-liveness hard deadline (Issue #204), and a\nbackground execution is conversation-owned and unbounded."
+                    "description": "Foreground wait in seconds before the command moves to a background job\ninstead of being killed. Omitted uses the 120 second default. An explicit\nvalue overrides that budget and is capped at 600 seconds. A background\nexecution has no foreground budget. Cancellation still stops the command."
                   }
                 },
                 "required": [
@@ -3590,7 +3709,7 @@ export const fixtures = [
             },
             {
               "name": "bash",
-              "description": "Run one non-interactive /bin/bash command inside the workspace. Provide description before command: a concise explanation of why you are running it, shown in the UI. No shell state survives between calls. The optional timeout is in seconds. A background execution immediately returns its live output file's absolute path; use Read or Grep on it to inspect the output while the command runs.",
+              "description": "Run one non-interactive /bin/bash command inside the workspace. Provide description before command: a concise explanation of why you are running it, shown in the UI. No shell state survives between calls. A foreground command still running after 120 seconds, or after its timeout if set, moves to a background job instead of being killed. The optional timeout is in seconds, overrides that 120 second budget, and is capped at 600 seconds. A background execution immediately returns its live output file's absolute path; use Read or Grep on it to inspect the output while the command runs.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
@@ -3610,7 +3729,7 @@ export const fixtures = [
                     "type": "integer",
                     "format": "uint64",
                     "minimum": 1,
-                    "description": "The invocation deadline in seconds. When omitted, no executor-local\ndeadline applies: a foreground invocation is bounded by the generic\nAgent Loop execution-liveness hard deadline (Issue #204), and a\nbackground execution is conversation-owned and unbounded."
+                    "description": "Foreground wait in seconds before the command moves to a background job\ninstead of being killed. Omitted uses the 120 second default. An explicit\nvalue overrides that budget and is capped at 600 seconds. A background\nexecution has no foreground budget. Cancellation still stops the command."
                   }
                 },
                 "required": [
@@ -3936,7 +4055,7 @@ export const fixtures = [
             },
             {
               "name": "bash",
-              "description": "Run one non-interactive /bin/bash command inside the workspace. Provide description before command: a concise explanation of why you are running it, shown in the UI. No shell state survives between calls. The optional timeout is in seconds. A background execution immediately returns its live output file's absolute path; use Read or Grep on it to inspect the output while the command runs.",
+              "description": "Run one non-interactive /bin/bash command inside the workspace. Provide description before command: a concise explanation of why you are running it, shown in the UI. No shell state survives between calls. A foreground command still running after 120 seconds, or after its timeout if set, moves to a background job instead of being killed. The optional timeout is in seconds, overrides that 120 second budget, and is capped at 600 seconds. A background execution immediately returns its live output file's absolute path; use Read or Grep on it to inspect the output while the command runs.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
@@ -3956,7 +4075,7 @@ export const fixtures = [
                     "type": "integer",
                     "format": "uint64",
                     "minimum": 1,
-                    "description": "The invocation deadline in seconds. When omitted, no executor-local\ndeadline applies: a foreground invocation is bounded by the generic\nAgent Loop execution-liveness hard deadline (Issue #204), and a\nbackground execution is conversation-owned and unbounded."
+                    "description": "Foreground wait in seconds before the command moves to a background job\ninstead of being killed. Omitted uses the 120 second default. An explicit\nvalue overrides that budget and is capped at 600 seconds. A background\nexecution has no foreground budget. Cancellation still stops the command."
                   }
                 },
                 "required": [
@@ -4242,6 +4361,354 @@ export const fixtures = [
   },
   {
     "jsonrpc": "2.0",
+    "id": "workflow-trace-location",
+    "method": "session/traceLocateWorkflow",
+    "params": {
+      "target": {
+        "session_id": "ses_00000000-0000-7000-8000-000000000001",
+        "conversation_id": "conv_00000000-0000-7000-8000-000000000001",
+        "runtime_incarnation": "9007199254740993",
+        "attachment_id": "attachment-fixture"
+      },
+      "run_id": {
+        "conversation_id": "conv_00000000-0000-7000-8000-000000000001",
+        "origin": {
+          "type": "tool",
+          "attempt_id": "attempt-run-fixture"
+        },
+        "invocation": "1"
+      }
+    }
+  },
+  {
+    "jsonrpc": "2.0",
+    "id": "agent-workflow-trace-location",
+    "method": "agent/traceLocateWorkflow",
+    "params": {
+      "target": {
+        "session_id": "ses_00000000-0000-7000-8000-000000000001",
+        "conversation_id": "conv_00000000-0000-7000-8000-000000000001",
+        "runtime_incarnation": "9007199254740993",
+        "attachment_id": "attachment-fixture"
+      },
+      "agent_id": "agent-fixture",
+      "run_id": {
+        "conversation_id": "conv_00000000-0000-7000-8000-000000000001",
+        "origin": {
+          "type": "tool",
+          "attempt_id": "attempt-run-fixture"
+        },
+        "invocation": "1"
+      }
+    }
+  },
+  {
+    "jsonrpc": "2.0",
+    "id": "workflow-trace-unavailable",
+    "result": {
+      "type": "trace_workflow_location",
+      "location": null
+    }
+  },
+  {
+    "jsonrpc": "2.0",
+    "id": "workflow-run-snapshot-header",
+    "method": "conversation/workflowRunSnapshotHeader",
+    "params": {
+      "target": {
+        "session_id": "ses_00000000-0000-7000-8000-000000000001",
+        "conversation_id": "conv_00000000-0000-7000-8000-000000000001",
+        "runtime_incarnation": "9007199254740993",
+        "attachment_id": "attachment-fixture"
+      },
+      "agent_id": null,
+      "cut": {
+        "canonical_foreground": null,
+        "live_publication": null,
+        "conversation_id": "conv_00000000-0000-7000-8000-000000000001",
+        "activation_id": null,
+        "revision": "12",
+        "through": "12",
+        "source_cut": null,
+        "domain_revisions": {},
+        "collection_cuts": {}
+      },
+      "run_id": {
+        "conversation_id": "conv_00000000-0000-7000-8000-000000000001",
+        "origin": {
+          "type": "tool",
+          "attempt_id": "attempt-run-fixture"
+        },
+        "invocation": "1"
+      }
+    }
+  },
+  {
+    "jsonrpc": "2.0",
+    "id": "workflow-run-snapshot-header",
+    "result": {
+      "type": "workflow_run_snapshot_header",
+      "header": {
+        "run_id": {
+          "conversation_id": "conv_00000000-0000-7000-8000-000000000001",
+          "origin": {
+            "type": "tool",
+            "attempt_id": "attempt-run-fixture"
+          },
+          "invocation": "1"
+        },
+        "workflow_id": "parallel_review",
+        "program_digest": "04ce06b111b3414703ce316e7b2888acb959bca3c1712d4d0acf30ef40391836",
+        "source_revision": "sha256:a0b8ff6cabf4b3953f709882841b1627f2fb613838d2dd5a89f417336c89f001",
+        "snapshot_digest": "0000000000000000000000000000000000000000000000000000000000000000",
+        "has_source_presentation": false,
+        "byte_length": 128,
+        "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+    }
+  },
+  {
+    "jsonrpc": "2.0",
+    "id": "workflow-run-snapshot-chunk",
+    "method": "conversation/workflowRunSnapshotChunk",
+    "params": {
+      "target": {
+        "session_id": "ses_00000000-0000-7000-8000-000000000001",
+        "conversation_id": "conv_00000000-0000-7000-8000-000000000001",
+        "runtime_incarnation": "9007199254740993",
+        "attachment_id": "attachment-fixture"
+      },
+      "agent_id": null,
+      "cut": {
+        "canonical_foreground": null,
+        "live_publication": null,
+        "conversation_id": "conv_00000000-0000-7000-8000-000000000001",
+        "activation_id": null,
+        "revision": "12",
+        "through": "12",
+        "source_cut": null,
+        "domain_revisions": {},
+        "collection_cuts": {}
+      },
+      "run_id": {
+        "conversation_id": "conv_00000000-0000-7000-8000-000000000001",
+        "origin": {
+          "type": "tool",
+          "attempt_id": "attempt-run-fixture"
+        },
+        "invocation": "1"
+      },
+      "offset": 0,
+      "limit": 65536
+    }
+  },
+  {
+    "jsonrpc": "2.0",
+    "id": "workflow-run-snapshot-chunk",
+    "result": {
+      "type": "workflow_run_snapshot_chunk",
+      "chunk": {
+        "offset": 0,
+        "data": "e30=",
+        "next_offset": null
+      }
+    }
+  },
+  {
+    "jsonrpc": "2.0",
+    "id": "session-workflow-run-snapshot-header",
+    "method": "session/workflowRunSnapshotHeader",
+    "params": {
+      "session_id": "ses_00000000-0000-7000-8000-000000000001",
+      "node_id": null,
+      "cut": {
+        "canonical_foreground": null,
+        "live_publication": null,
+        "conversation_id": "conv_00000000-0000-7000-8000-000000000001",
+        "activation_id": null,
+        "revision": "12",
+        "through": "12",
+        "source_cut": null,
+        "domain_revisions": {},
+        "collection_cuts": {}
+      },
+      "run_id": {
+        "conversation_id": "conv_00000000-0000-7000-8000-000000000001",
+        "origin": {
+          "type": "tool",
+          "attempt_id": "attempt-run-fixture"
+        },
+        "invocation": "1"
+      }
+    }
+  },
+  {
+    "jsonrpc": "2.0",
+    "id": "session-workflow-run-snapshot-chunk",
+    "method": "session/workflowRunSnapshotChunk",
+    "params": {
+      "session_id": "ses_00000000-0000-7000-8000-000000000001",
+      "node_id": null,
+      "cut": {
+        "canonical_foreground": null,
+        "live_publication": null,
+        "conversation_id": "conv_00000000-0000-7000-8000-000000000001",
+        "activation_id": null,
+        "revision": "12",
+        "through": "12",
+        "source_cut": null,
+        "domain_revisions": {},
+        "collection_cuts": {}
+      },
+      "run_id": {
+        "conversation_id": "conv_00000000-0000-7000-8000-000000000001",
+        "origin": {
+          "type": "tool",
+          "attempt_id": "attempt-run-fixture"
+        },
+        "invocation": "1"
+      },
+      "offset": 0,
+      "limit": 65536
+    }
+  },
+  {
+    "jsonrpc": "2.0",
+    "id": "conversation-workflow-trace-node",
+    "method": "conversation/workflowTraceNode",
+    "params": {
+      "target": {
+        "session_id": "ses_00000000-0000-7000-8000-000000000001",
+        "conversation_id": "conv_00000000-0000-7000-8000-000000000001",
+        "runtime_incarnation": "9007199254740993",
+        "attachment_id": "attachment-fixture"
+      },
+      "agent_id": null,
+      "cut": {
+        "canonical_foreground": null,
+        "live_publication": null,
+        "conversation_id": "conv_00000000-0000-7000-8000-000000000001",
+        "activation_id": null,
+        "revision": "12",
+        "through": "12",
+        "source_cut": null,
+        "domain_revisions": {},
+        "collection_cuts": {}
+      },
+      "instance": {
+        "block": {
+          "run": {
+            "conversation_id": "conv_00000000-0000-7000-8000-000000000001",
+            "origin": {
+              "type": "tool",
+              "attempt_id": "attempt-run-fixture"
+            },
+            "invocation": "1"
+          },
+          "definition": {
+            "workflow_id": "parallel_review",
+            "blocks": []
+          },
+          "invocations": [
+            0
+          ]
+        },
+        "node": "start",
+        "visit": 1
+      }
+    }
+  },
+  {
+    "jsonrpc": "2.0",
+    "id": "session-workflow-trace-node",
+    "method": "session/workflowTraceNode",
+    "params": {
+      "session_id": "ses_00000000-0000-7000-8000-000000000001",
+      "node_id": null,
+      "cut": {
+        "canonical_foreground": null,
+        "live_publication": null,
+        "conversation_id": "conv_00000000-0000-7000-8000-000000000001",
+        "activation_id": null,
+        "revision": "12",
+        "through": "12",
+        "source_cut": null,
+        "domain_revisions": {},
+        "collection_cuts": {}
+      },
+      "instance": {
+        "block": {
+          "run": {
+            "conversation_id": "conv_00000000-0000-7000-8000-000000000001",
+            "origin": {
+              "type": "tool",
+              "attempt_id": "attempt-run-fixture"
+            },
+            "invocation": "1"
+          },
+          "definition": {
+            "workflow_id": "parallel_review",
+            "blocks": []
+          },
+          "invocations": [
+            0
+          ]
+        },
+        "node": "start",
+        "visit": 1
+      }
+    }
+  },
+  {
+    "jsonrpc": "2.0",
+    "id": "workflow-trace-node",
+    "result": {
+      "type": "workflow_trace_node",
+      "node": {
+        "id": "workflow-node:1",
+        "instance": {
+          "block": {
+            "run": {
+              "conversation_id": "conv_00000000-0000-7000-8000-000000000001",
+              "origin": {
+                "type": "tool",
+                "attempt_id": "attempt-run-fixture"
+              },
+              "invocation": "1"
+            },
+            "definition": {
+              "workflow_id": "parallel_review",
+              "blocks": []
+            },
+            "invocations": [
+              0
+            ]
+          },
+          "node": "start",
+          "visit": 1
+        },
+        "kind": null,
+        "state": {
+          "type": "incomplete"
+        },
+        "timing": {
+          "started_at": "1970-01-01T00:00:00Z",
+          "ended_at": null,
+          "duration_ms": null
+        },
+        "input": null,
+        "output": null,
+        "input_preview": null,
+        "output_preview": null,
+        "input_omitted": false,
+        "output_omitted": false,
+        "child": null,
+        "child_agent_id": null
+      }
+    }
+  },
+  {
+    "jsonrpc": "2.0",
     "id": "schedule-catalog",
     "method": "schedule/catalog",
     "params": {
@@ -4458,7 +4925,6 @@ export const fixtures = [
           "authored": {
             "provider": "fixture",
             "id": "wire-model",
-            "protocol": "openai_responses",
             "context_window": "128000",
             "max_output_tokens": 4096,
             "capabilities": {
@@ -4501,7 +4967,6 @@ export const fixtures = [
           "authored": {
             "provider": "fixture",
             "id": "wire-model",
-            "protocol": "openai_responses",
             "context_window": "128000",
             "max_output_tokens": 4096,
             "capabilities": {

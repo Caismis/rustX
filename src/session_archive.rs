@@ -53,7 +53,7 @@ struct ArtifactManifest {
 }
 struct ArtifactCut {
     manifest: ArtifactManifest,
-    file: crate::tools::artifacts::ArtifactReadHandle,
+    file: rustx_durable::artifacts::ArtifactReadHandle,
     #[cfg(test)]
     read_hook: Option<ArtifactReadHook>,
 }
@@ -739,11 +739,12 @@ mod tests {
         let message = MessageBlock::Assistant(AssistantMessageBlock {
             id: crate::runtime::identity::MessageId::new("safe"),
             content: vec![AssistantContentBlock::Reasoning(ReasoningBlock {
+                origin: None,
                 text: Some("authored Authorization: Bearer sk-literal".into()),
                 provider_state: Some(
                     crate::runtime::continuation::ProviderContinuationState::Anthropic(
                         crate::runtime::continuation::AnthropicContinuation {
-                            opaque: json!({"private":"PROVIDER_PRIVATE_SECRET"}),
+                            opaque: json!({"private":"PROVIDER_PRIVATE_SECRET"}).into(),
                         },
                     ),
                 ),

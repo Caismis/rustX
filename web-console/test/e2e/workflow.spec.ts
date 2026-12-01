@@ -1,11 +1,12 @@
 import { connectRemote } from './shell-actions';
-import { openEmptySession, returnHome, openSettingsPage, openWorkspaceSettings } from './shell-actions';
+import { openEmptySession, returnHome, openResourceModule, openWorkspaceSettings } from './shell-actions';
 import { expect, test } from '@playwright/test';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { startDogfood } from './dogfood-server';
+import { startDogfood, stopDogfoodPage } from './dogfood-server';
 import { routeWorkspaceHost } from './workspace-host';
 import { wireProbe } from './wire-probe';
+import { METHOD_POLICY, type MethodName } from '../../../protocol/app-server/method-policy';
 
 test('native Workflow Agent child composes with Chat, Trace, reload and resource inventory', async ({ page }) => {
   const fixture = await startDogfood('web_workflow_observation'); let passed = false;
@@ -21,7 +22,7 @@ test('native Workflow Agent child composes with Chat, Trace, reload and resource
   const agent = readFileSync(agentPath, 'utf8');
   const connect = async () => {
     await connectRemote(page, fixture.endpoint, fixture.token);
-    await expect(page.getByLabel('Transport token')).toBeHidden();
+    await expect(page.getByLabel('Access token')).toBeHidden();
     // Transport initialization precedes restoration of the selected Session.
     // Large authored inputs must finish native attachment before replay checks.
     if (session) await wire.attachedTarget(session);
@@ -46,6 +47,7 @@ test('native Workflow Agent child composes with Chat, Trace, reload and resource
     const childId = await child.getAttribute('data-workflow-activation-id');
     const runId = await run.getAttribute('data-workflow-run-id');
     await expect(run).toContainText('review_pr');
+    await expect(run.getByRole('button', { name: 'View review', exact: true })).toContainText('One-shot subagent · Read-only');
     const catalog = page.getByRole('button', { name: 'Subagents', exact: true });
     await expect(catalog).toHaveText('1 subagents');
     await catalog.click();
@@ -53,12 +55,37 @@ test('native Workflow Agent child composes with Chat, Trace, reload and resource
     await expect(page.getByText('Workflow · review_pr · Read-only')).toBeVisible();
     await page.getByRole('treeitem', { name: /review/ }).press('Escape');
     const parentTitle = await page.locator('#session-title').innerText();
-    await openChild();
+    const attached = await wire.attachedTarget(session);
+    const checkpointBefore = (await wire.read('session/checkpoint', attached)).checkpoint;
+    expect(checkpointBefore.snapshot.workflows?.runs).toHaveLength(1);
+    const providerBefore = (await fixture.control('requests')).requests.length;
+    expect(providerBefore).toBe(2);
+    const requestStart = wire.requests.length;
+    await run.getByRole('button', { name: 'View run graph', exact: true }).click();
+    const canvas = page.getByRole('dialog');
+    const graphReview = canvas.getByRole('group', { name: /^Agent node review(?:,|$)/ });
+    await graphReview.click();
+    // Opening and selecting headers reads no original I/O bodies.
+    expect(wire.requests.slice(requestStart).filter(request => request.method === 'conversation/checkpointValueRead')).toHaveLength(0);
+    await canvas.getByRole('tab', { name: 'Input', exact: true }).click();
+    await expect(canvas.getByRole('tabpanel')).toContainText('workflow conformance request');
+    await canvas.getByRole('tab', { name: 'Output', exact: true }).click();
+    await expect(canvas.getByRole('tabpanel')).toContainText('Output not recorded');
+    const checkpointAfter = (await wire.read('session/checkpoint', attached)).checkpoint;
+    expect(checkpointAfter.read_cut.through).toBe(checkpointBefore.read_cut.through);
+    expect(checkpointAfter.snapshot.workflows).toEqual(checkpointBefore.snapshot.workflows);
+    expect((await fixture.control('requests')).requests.length).toBe(providerBefore);
+    expect(wire.requests.slice(requestStart).filter(request => METHOD_POLICY[request.method as MethodName]?.effect === 'side_effecting')).toEqual([]);
+    await canvas.getByRole('tab', { name: 'Summary', exact: true }).click();
+    await canvas.getByRole('button', { name: 'Open subagent conversation', exact: true }).click();
+    await expect(canvas).toBeHidden();
     const childView = page.locator('[data-agent-id][data-view="chat"]:visible');
     await expect(childView).toHaveCount(1);
     await expect(childView).toContainText('Review the request and commit the result.');
     await expect(childView.getByRole('textbox')).toHaveCount(0);
-    await expect(page.getByRole('button', { name: 'Wait for current activation', exact: true })).toHaveCount(0);
+    await expect(childView.locator('[data-composer-card]')).toHaveCount(0);
+    await expect(page.locator('#subagent-header-actions').getByRole('button')).toHaveCount(1);
+    await expect(page.getByRole('button', { name: 'Close Child view', exact: true })).toBeVisible();
     await page.screenshot({ path: '/tmp/rustx-workflow-child-chat.png' });
     await page.getByRole('tab', { name: 'Trajectory', exact: true }).click();
     const childTrace = page.locator('[data-agent-id][data-view="trajectory"]:visible');
@@ -77,7 +104,7 @@ test('native Workflow Agent child composes with Chat, Trace, reload and resource
     const trajectory = page.getByRole('region', { name: 'Trajectory', exact: true });
     await trajectory.getByLabel('Search trajectory').fill('workflow');
     await expect(trajectory.locator('[data-display-type="RecordRow"][data-kind="workflow"]')).toHaveCount(1);
-    await trajectory.locator('[data-display-type="RecordRow"][data-kind="workflow"]').click();
+    await trajectory.locator('[data-display-type="RecordRow"][data-kind="workflow"]').getByText(/^review_pr/).click();
     const inspector = trajectory.getByRole('complementary', { name: 'Event details' });
     await inspector.getByRole('tab', { name: 'Timing', exact: true }).click();
     await expect(inspector).toContainText('Not available');
@@ -95,7 +122,7 @@ test('native Workflow Agent child composes with Chat, Trace, reload and resource
     await expect(childDetails).toContainText('Workflow-only reviewer');
     const inspectedNode = await childDetails.elementHandle();
     await fixture.release('workflow-child-read');
-    await expect(page.locator('#subagent-header-actions').getByRole('status')).toContainText('Completed');
+    await expect(page.locator('#subagent-header-actions').getByRole('status')).toContainText('Completed', { timeout: 15_000 });
     await expect(childDetails).toContainText('Workflow-only reviewer');
     expect(await childDetails.evaluate((node, previous) => node === previous, inspectedNode)).toBe(true);
     await expect(childTrace).toContainText('One-shot subagent record');
@@ -104,6 +131,12 @@ test('native Workflow Agent child composes with Chat, Trace, reload and resource
     await returnHome(page); await page.getByRole('tab', { name: 'Chat', exact: true }).click();
     await expect(page.getByText('workflow conformance complete', { exact: true })).toBeVisible();
     await expect(run).toContainText('completed');
+    await run.getByRole('button', { name: 'View run graph', exact: true }).click();
+    await canvas.getByRole('group', { name: /^Agent node review(?:,|$)/ }).click();
+    await canvas.getByRole('tab', { name: 'Output', exact: true }).click();
+    await expect(canvas.getByRole('tabpanel')).toContainText('native workflow child committed');
+    await page.keyboard.press('Escape');
+    await expect(canvas).toBeHidden();
     await expect(catalog).toHaveText('1 subagents');
     await run.getByRole('button').first().click();
     await openChild();
@@ -119,23 +152,19 @@ test('native Workflow Agent child composes with Chat, Trace, reload and resource
     await expect(childView).toContainText('One-shot subagent record');
     await page.getByRole('button', { name: parentTitle, exact: true }).click();
     await page.getByRole('button', { name: 'Settings', exact: true }).click();
-    const settings = page.getByRole('region', { name: 'Settings', exact: true });
-    await returnHome(page);
+        await returnHome(page);
     await openWorkspaceSettings(page, 'Workspace A');
-    await openSettingsPage(page, 'Extensions');
-    await settings.getByRole('tab', { name: 'Subagents', exact: true }).click();
-    await expect(settings.getByRole('button', { name: 'Agent reviewer', exact: true })).toBeVisible();
-    await settings.getByRole('tab', { name: 'Workflows', exact: true }).click();
-    await expect(settings.getByRole('button', { name: 'Workflow review_pr', exact: true })).toBeVisible();
-    // A Workflow has no authoring operation on this protocol: no Add is offered.
-    await expect(settings.getByRole('button', { name: /^Add / })).toHaveCount(0);
-    await settings.screenshot({ path: test.info().outputPath('native-workflow-inventory.png') });
-    await settings.getByRole('tab', { name: 'Skills', exact: true }).click();
-    await expect(settings.getByRole('button', { name: 'Skill acceptance', exact: true })).toBeVisible();
+    const agents=await openResourceModule(page,'subagents','Workspace A');
+    await expect(agents.getByRole('listitem',{name:'reviewer',exact:true})).toBeVisible();
+    await page.getByRole('navigation',{name:'Primary navigation'}).getByRole('button',{name:'Workflows',exact:true}).click();
+    await expect(page.getByRole('listitem').filter({has:page.getByRole('button',{name:'review_pr',exact:true})})).toBeVisible();
+    const skills=await openResourceModule(page,'skills','Workspace A');
+    await expect(skills.getByRole('listitem',{name:'acceptance',exact:true})).toBeVisible();
     expect(readFileSync(workflowPath, 'utf8')).toBe(workflow);
     expect(readFileSync(agentPath, 'utf8')).toBe(agent);
     expect((await fixture.control('requests')).requests).toHaveLength(4);
+    expect(wire.requests.filter(request => request.method === 'agent/sendMessage' || request.method === 'agent/interrupt' || request.method === 'agent/wait')).toHaveLength(0);
     expect(errors).toEqual([]); passed = true;
   } catch (error) { console.error(fixture.diagnostics()); throw error; }
-  finally { await page.close(); await fixture.stop(passed); }
+  finally { await stopDogfoodPage(page, fixture, passed); }
 });

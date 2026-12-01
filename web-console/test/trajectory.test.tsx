@@ -10,10 +10,10 @@ import { act, cleanup, fireEvent, render, screen, within } from '@testing-librar
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { Trajectory } from '../src/app/trajectory/Trajectory';
 import { prependTrace, beginTraceDetail, completeTraceDetail, fillTraceGap, refreshTrace, replaceTrace, selectTrace, type TraceCache } from '../src/client/trace';
-import { completeHistoryThrough, ledgerFocusTargets, ledgerRows, matchedRecordIds, isInspectable, projectTrajectory, trajectoryItems as flattenTrajectory, visibleItems, matchingCalls, preferredItem, systemPresentation, type InspectableDisplayItem, type TurnStructure } from '../src/app/trajectory/layout';
+import { completeHistoryThrough, ledgerFocusTargets, ledgerRows, matchedRecordIds, isInspectable, projectTrajectory, recordLabel, trajectoryItems as flattenTrajectory, visibleItems, matchingCalls, preferredItem, systemPresentation, type InspectableDisplayItem, type TurnStructure } from '../src/app/trajectory/layout';
 import { searchItems } from '../src/app/trajectory/search';
 import { stepLessRecords, manyStepRecords, orderedStepRecords, structuralSearchRecords, requestDetail, toolDetail, traceRecord, traceTool } from './trace-fixture';
-import type { TraceContextPresentation, TraceDetail, TraceRecord } from '../../protocol/app-server/v75';
+import type { TraceContextPresentation, TraceDetail, TraceRecord } from '../../protocol/app-server/v82';
 
 beforeEach(() => {
   vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(360);
@@ -23,17 +23,33 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 const noop = () => {};
-it.each(['cancelling', 'settling', 'outcome_unknown', 'cancelled'] as const)('background Inspector preserves %s and links only its original launch Step', state => {
-  const source = traceTool(1), other = traceTool(2, { location: { attempt_id: 'other-attempt', step_id: '1' } });
-  other.tool!.call_id = source.tool!.call_id;
-  const record = traceRecord(3, { kind: 'background', request: null, native_id: 'job-background', originating_tool_call_id: source.tool!.call_id, state, preview: null });
-  show(cacheOf([source, other, record]));
-  fireEvent.click(row('RecordRow', record.id));
-  const summary = screen.getByRole('tabpanel');
-  expect(within(summary).getByText(traceStateLabel(translator('en'), state))).toBeTruthy();
-  expect(within(summary).getByText('job-background')).toBeTruthy();
-  expect(within(summary).getByRole('button', { name: 'bash' })).toBeTruthy();
-  expect(recordText(translator('en'), record)).toContain(traceStateLabel(translator('en'), state));
+it('a page of background lifecycle records does not create standalone rows or empty Turns', () => {
+  const records = [
+    traceRecord(1, { kind: 'background', request: null, state: 'running' }),
+    traceRecord(2, { kind: 'background', request: null, location: {}, state: 'outcome_unknown' }),
+  ];
+  expect(projectTrajectory(translator('en'), records).sections).toEqual([]);
+});
+
+it('only the request using a configuration change introduces a System cell', () => {
+  const tx = translator('en');
+  const before = traceRecord(1);
+  const audit = traceRecord(2, { kind: 'configuration', request: null, location: {} });
+  const after = traceRecord(3, { location: { attempt_id: 'next-turn', step_id: '1' } });
+  after.request!.system_prompt.state = 'changed';
+  after.request!.tool_catalog = 'changed';
+
+  expect(projectTrajectory(tx, [before, audit])).toEqual(projectTrajectory(tx, [before]));
+  const projection = projectTrajectory(tx, [before, audit, after]);
+  expect(searchItems(projection, audit.id)?.size).toBe(0);
+  expect(flattenTrajectory(tx, projection).filter(item => item.type === 'SystemPromptCell')).toEqual([
+    expect.objectContaining({ owner_record_id: after.id, label: 'System Prompt and Tools Updated', facet: 'diff' }),
+  ]);
+  for (const mode of ['sequence', 'duration'] as const) {
+    const timeline = trajectoryTimeline(tx, projection, mode)!;
+    expect(timeline.spans.map(span => span.kind).sort()).toEqual(['request', 'request', 'system']);
+    expect(timeline.spans.find(span => span.kind === 'system')?.ownerId).toBe(after.id);
+  }
 });
 
 it('background launch Trace output describes acceptance without claiming the command finished', () => {
@@ -280,7 +296,7 @@ it('T1-06/10 Turn anchors regroup within the same Attempt without acquiring deta
   expect(target.native_record?.id).toBe(nativeAttempt.id);
   expect(target.anchor_record_id).toBe(nativeAttempt.id);
   expect('owner_record_id' in target).toBe(false);
-  const split = trajectoryItems([traceRecord(9), traceRecord(11, { kind: 'background', request: null, location: {} }), middle]);
+  const split = trajectoryItems([traceRecord(9), traceTool(11, { location: {} }), middle]);
   expect(split.filter(item => item.type === 'GroupHeader')).toHaveLength(1);
   expect(split.filter(item => item.type === 'RecordRow' || item.type === 'RequestBoundary').map(item => item.owner_record_id)).toEqual(['trace:9', 'trace:10', 'trace:11']);
 });
@@ -321,7 +337,7 @@ it('T1-07 exact scope isolates reused call IDs across Step/Attempt/Tool and page
   expect(matchingCalls([assistant, { ...assistant, id: 'other-proposer' }, execution(1)]).size).toBe(0);
 });
 
-it.each(['en', 'zh'] as const)('T1-08 Calls summary localizes in %s and leaves native domains independent', locale => {
+it.each(['en', 'zh'] as const)('T1-08 Calls summary localizes in %s without surfacing lifecycle audits', locale => {
   const tx = translator(locale);
   const assistant = proposal();
   const states = ['completed', 'failed', 'denied', 'waiting', 'outcome_unknown'] as const;
@@ -333,13 +349,46 @@ it.each(['en', 'zh'] as const)('T1-08 Calls summary localizes in %s and leaves n
   // Harness names the folded calls by count and Tool name, never by lifecycle.
   expect(summary.summary).toBe(locale === 'en' ? '5 tool calls · same name' : '5 个工具调用 · same name');
   expect(executions.map(record => record.state)).toEqual(states);
-  for (const domain of domains) expect(visible.some(item => item.type === 'RecordRow' && item.record.id === domain.id)).toBe(domain.kind === 'background');
+  for (const domain of domains) expect(visible.some(item => item.type === 'RecordRow' && item.record.id === domain.id)).toBe(false);
   expect(visible.find((item): item is InspectableDisplayItem => item.type === 'RecordRow' && item.record.id === 'trace:20')?.label).toBe(tx('trajectory:copy.compacting'));
-  for (const state of ['incomplete', 'failed', 'completed'] as const) {
-    const item = flattenTrajectory(tx, projectTrajectory(tx, [traceRecord(21, { kind: 'compaction', request: null, state })])).find(item => item.type === 'RecordRow')!;
-    expect(item.label).toBe(state === 'completed' ? tx('trajectory:compacted') : tx('trajectory:copy.compaction-value', { p0: traceStateLabel(tx, state) }));
+  for (const state of ['incomplete', 'failed', 'completed', 'cancelled', 'skipped'] as const) {
+    const item = flattenTrajectory(tx, projectTrajectory(tx, [traceRecord(21, { kind: 'compaction', request: null, state,
+      compaction: { mode: 'blocking', status: null, outcome: state === 'completed' ? 'committed' : state === 'skipped' ? 'skipped' : state === 'cancelled' ? 'cancelled' : null } })])).find(item => item.type === 'RecordRow')!;
+    expect(item.label).toBe(state === 'completed' ? tx('trajectory:compacted') : state === 'skipped' ? tx('trajectory:compaction.skipped') : tx('trajectory:copy.compaction-value', { p0: traceStateLabel(tx, state) }));
     if (state === 'incomplete') expect(recordText(tx, item.record)).toBe(item.label);
   }
+});
+
+it.each(['en', 'zh'] as const)('non-committed compaction outcomes do not claim a checkpoint in %s', locale => {
+  const tx = translator(locale);
+  for (const outcome of ['skipped', 'superseded', 'no_effect'] as const) {
+    const record = traceRecord(21, { kind: 'compaction', request: null, state: 'completed',
+      compaction: { mode: 'proactive', status: null, outcome } });
+    const item = flattenTrajectory(tx, projectTrajectory(tx, [record])).find(item => item.type === 'RecordRow')!;
+    expect(item.label).not.toBe(tx('trajectory:compacted'));
+    expect(recordText(tx, record)).toBe(item.label);
+  }
+});
+
+it.each(['ready', 'superseded', 'no_effect'] as const)('compaction Inspector preserves the native %s state shown in the ledger', phase => {
+  const ready = phase === 'ready';
+  const record = traceRecord(21, { kind: 'compaction', request: null, has_detail: false, state: ready ? 'pending' : 'completed',
+    compaction: { mode: 'proactive', status: { operation_id: 'op', admission_generation: '1', triggering_attempt_id: null,
+      waiting_attempt_id: null, phase, accepted_fragments: 1, diagnostic: null }, outcome: ready ? null : phase } });
+  show(cacheOf([record]));
+  fireEvent.click(row('RecordRow', record.id));
+  const status = within(screen.getByRole('tabpanel')).getByText('Status').nextElementSibling;
+  expect(status?.textContent).toBe(recordLabel(translator('en'), record));
+});
+
+it.each(['interrupted', 'failed', 'cancelled'] as const)('does not label a %s Summary as ready', state => {
+  const record = traceRecord(21, { kind: 'compaction', request: null, state,
+    compaction: { mode: 'proactive', outcome: state === 'interrupted' ? null : state, status: {
+      operation_id: 'op', admission_generation: '1', triggering_attempt_id: null, waiting_attempt_id: null,
+      phase: 'ready', accepted_fragments: 1, diagnostic: null,
+    } } });
+  const tx = translator('en');
+  expect(recordLabel(tx, record)).not.toBe(tx('trajectory:compaction.ready'));
 });
 
 it('T1-09 search reveals both collapsed kinds without any detail/history reads', () => {
@@ -1144,7 +1193,7 @@ it('421: fold retains System, first main semantic content and actionable compact
 
 it('421: Tool input and result render bounded summary facts without detail reads', () => {
   const tool = traceTool(1, { preview: { text: 'bounded result', truncated: true } });
-  tool.tool!.arguments = { text: '{"command":"bounded input', truncated: true };
+  tool.tool!.arguments = { text: '{"arguments":{"command":"bounded input', truncated: true };
   const load = vi.fn(); show(cacheOf([tool]), load);
   expect(row('RecordRow', tool.id).textContent).toContain('bounded input');
   expect(row('RecordRow', tool.id).textContent).toContain('→bounded result');
@@ -1582,6 +1631,16 @@ it('tool result attachments remain available in summary and result without an ex
   expect(within(screen.getByRole('tabpanel')).getByText('report.md')).toBeTruthy();
 });
 
+it('summarizes a successful image read by attachment count and retains its arguments', () => {
+  const record = traceTool(1, { preview: { text: 'Read static PNG image', truncated: false }, attachments: [{ artifact_id: 'shot', image: true }] });
+  Object.assign(record.tool!, { name: 'read_image', tool_id: 'tool-read-image', outcome: 'success', arguments: { text: '{"arguments":{"path":"sample.png"}}', truncated: false } });
+  show(cacheOf([record]));
+  const imageRow = row('RecordRow', record.id);
+  expect(imageRow.textContent).toContain('Images ×1');
+  expect(imageRow.textContent).toContain('sample.png');
+  expect(imageRow.textContent).not.toContain('Read static PNG image');
+});
+
 it('Request markers retain canonical native state independently of error decoration', () => {
   show(cacheOf([traceRecord(0, { state: 'running' }), traceRecord(1, { state: 'completed' })]));
   expect(document.querySelector('[data-request-owner="trace:0"]')?.getAttribute('data-state')).toBe('running');
@@ -1591,7 +1650,7 @@ it('Request markers retain canonical native state independently of error decorat
 
 it('keeps question Tool records but excludes interaction audits from every trajectory surface', () => {
   const tx = translator('en');
-  const question = traceTool(1, { tool: { ...traceTool(1).tool!, tool_id: 'tool-ask-user', name: 'ask_user', arguments: { text: '{"questions":[{"question":"What should I do?"}]}', truncated: false } } });
+  const question = traceTool(1, { tool: { ...traceTool(1).tool!, tool_id: 'tool-ask-user', name: 'ask_user', arguments: { text: '{"arguments":{"questions":[{"question":"What should I do?"}]}}', truncated: false } } });
   const audits = ['running', 'completed', 'cancelled'].map((state, n) => traceRecord(n + 2, {
     kind: 'interaction', request: null, state: state as TraceRecord['state'],
     preview: { text: 'internal-question-audit', truncated: false },
@@ -1673,7 +1732,7 @@ it('checkpoint summaries and unscoped reused history display Between turns witho
   expect(JSON.stringify(records)).toBe(original);
 });
 
-it.each(['background', 'workflow', 'tool'] as const)('unscoped %s activity is not a between-turn section or an inferred nearby Turn', kind => {
+it.each(['workflow', 'tool'] as const)('unscoped %s activity is not a between-turn section or an inferred nearby Turn', kind => {
   const records = [
     traceRecord(0, { kind: 'user', request: null, location: {}, preview: { text: 'Reused original context', truncated: false } }),
     traceRecord(1, { kind: 'compaction', request: null, location: {} }),

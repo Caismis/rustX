@@ -15,6 +15,9 @@ pub const MAX_AGENT_LIST_LIMIT: usize = 64;
 
 /// Immutable Agent-lifetime executable authority. The entire value is captured
 /// in private conversation storage, never serialized into Event Journal facts.
+///
+/// Approval mode is not durable Agent authority: each Activation freezes the
+/// caller's mode at admission time (Issue #544).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DurableAgentAuthority {
@@ -22,7 +25,6 @@ pub struct DurableAgentAuthority {
     pub title: Arc<str>,
     pub resolved: ResolvedSubagentSpec,
     pub execution_policy: super::super::InheritedExecutionPolicy,
-    pub approval_mode: crate::runtime::types::ApprovalMode,
 }
 
 pub(super) struct AgentRecord {
@@ -530,7 +532,6 @@ impl SubagentRegistry {
     ///
     /// # Errors
     /// Unknown Agent or failed physical settlement/canonical publication.
-    #[must_use]
     pub fn wait_agent(
         &self,
         id: &AgentId,
@@ -588,9 +589,10 @@ impl SubagentRegistry {
         id: &AgentId,
         message: &str,
         origin: super::AgentActivationOrigin,
+        approval_mode: crate::runtime::types::ApprovalMode,
         cancellation: CancellationSignal,
     ) -> Result<AgentMessageAccepted, AgentControlError> {
-        self.send_message_with_attachments(id, message, &[], origin, cancellation)
+        self.send_message_with_attachments(id, message, &[], origin, approval_mode, cancellation)
             .await
     }
     /// Refuse a known unresolved owner before acquiring any new mutation authority.
@@ -621,6 +623,9 @@ impl SubagentRegistry {
         message: &str,
         attachments: &[crate::message::content::UploadedFileRef],
         origin: super::AgentActivationOrigin,
+        // Caller's frozen mode for a new Activation; delivery to a running
+        // Activation keeps that Activation's existing mode.
+        approval_mode: crate::runtime::types::ApprovalMode,
         caller_cancellation: CancellationSignal,
     ) -> Result<AgentMessageAccepted, AgentControlError> {
         enum Decision {
@@ -722,6 +727,7 @@ impl SubagentRegistry {
                                     context: None,
                                     origin: origin.clone(),
                                     terminal: SubagentTerminalMode::Normal,
+                                    approval_mode,
                                 },
                             };
                             let (completion, _) =
@@ -1139,6 +1145,45 @@ impl SubagentRegistry {
     }
 }
 
+/// Every Journal fact kind the subagent registry restores from.
+pub(super) const SUBAGENT_LIFECYCLE_KINDS: &[&str] = &[
+    "agent_activation_admission",
+    "subagent_ownership_committed",
+    "subagent_terminal_published",
+    "subagent_terminal_settled",
+    "subagent_physical_settlement_proven",
+];
+
+fn load_durable_agent_authority(
+    store: &dyn crate::durable::JournalStore,
+    agent_id: &rustx_identity::AgentId,
+) -> Result<DurableAgentAuthority, crate::durable::ConversationStoreError> {
+    let private = store.load_agent_authority(agent_id)?;
+    let mut authority: DurableAgentAuthority =
+        serde_json::from_value(private.authority).map_err(|_| {
+            crate::durable::ConversationStoreError::InvalidReference(
+                "decode private Agent authority".to_owned(),
+            )
+        })?;
+    // The journal only escrows the credential values; hydration back into the
+    // resolved authority is the owner's concern, so a resumed activation
+    // materializes the same admitted provider binding after a restart.
+    let credentials = crate::credentials::CredentialSnapshot::new(private.credentials);
+    authority
+        .resolved
+        .model
+        .restore_admitted_credentials(&credentials)
+        .map_err(|_| {
+            crate::durable::ConversationStoreError::InvalidReference(
+                "restore private Agent provider credentials".to_owned(),
+            )
+        })?;
+    for binding in authority.resolved.materialization.sources.values_mut() {
+        binding.credentials.capture(credentials.clone());
+    }
+    Ok(authority)
+}
+
 impl SubagentRegistry {
     /// Rebuild durable identity/activation relationships from committed facts.
     /// Startup reconciliation has already terminalized orphaned activations.
@@ -1152,25 +1197,22 @@ impl SubagentRegistry {
         use crate::events::types::RuntimeEvent;
         let mut pending_admissions = std::collections::BTreeMap::new();
         let mut unsettled = std::collections::BTreeSet::new();
-        let mut cursor = None;
         let mut events = Vec::new();
         let mut authorities = std::collections::BTreeMap::new();
-        loop {
-            let page = store.read_events(cursor, 256)?;
-            if page.events.is_empty() {
-                break;
+        // Only the subagent lifecycle facts participate; they are read through
+        // the Journal kind index instead of decoding the whole history.
+        for envelope in crate::durable::presentation::all_facts(store, SUBAGENT_LIFECYCLE_KINDS)? {
+            if let RuntimeEvent::SubagentOwnershipCommitted {
+                admitted_authority: Some(agent_id),
+                ..
+            } = &envelope.event
+            {
+                authorities.insert(
+                    agent_id.clone(),
+                    load_durable_agent_authority(store, agent_id)?,
+                );
             }
-            cursor = page.next_sequence;
-            for envelope in page.events {
-                if let RuntimeEvent::SubagentOwnershipCommitted {
-                    admitted_authority: Some(agent_id),
-                    ..
-                } = &envelope.event
-                {
-                    authorities.insert(agent_id.clone(), store.load_agent_authority(agent_id)?);
-                }
-                events.push(envelope);
-            }
+            events.push(envelope);
         }
         let consumed = super::super::physical_recovery::consumed_session_allocations(
             &self.config.spawn.product_root,

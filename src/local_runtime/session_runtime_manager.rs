@@ -26,6 +26,8 @@ mod configuration;
 mod drain;
 mod lifecycle;
 mod model_selection;
+#[cfg(feature = "issue-387-profile")]
+mod retention_profile;
 mod schedule;
 mod schedule_catalog;
 mod schedule_driver;
@@ -382,7 +384,7 @@ impl Drop for RuntimeResidencyPin {
 /// The manager receives only residency policy, resolved by its composer.
 #[derive(Clone, Debug)]
 pub struct RuntimeResidencyPolicy {
-    pub max_resident_runtimes: usize,
+    pub max_resident_runtimes: Option<usize>,
     pub idle_grace_ms: u64,
 }
 
@@ -560,7 +562,9 @@ impl RegistryState {
         *count = count.saturating_add(1);
     }
     fn reserve(&mut self) -> Result<(), RuntimeManagerError> {
-        if self.by_session.len() + self.pending_creations >= self.policy.max_resident_runtimes {
+        if let Some(limit) = self.policy.max_resident_runtimes
+            && self.by_session.len() + self.pending_creations >= limit
+        {
             self.refuse("residency_capacity");
             return Err(RuntimeManagerError::ResidencyCapacity);
         }
@@ -619,8 +623,8 @@ pub struct SessionRuntimeManager {
         Arc<std::sync::OnceLock<Arc<dyn crate::runtime_client::host::InteractionLifecycleSink>>>,
     pub(super) sessions: SessionController,
     registry: Arc<RuntimeRegistry>,
-    pub(super) configuration: UserConfigManager,
-    pub(super) credentials: CredentialSnapshot,
+    pub(in crate::local_runtime) configuration: UserConfigManager,
+    pub(in crate::local_runtime) credentials: CredentialSnapshot,
     pub(super) process_policy: Arc<std::sync::RwLock<super::app_server_policy::AppServerPolicy>>,
     pub(super) applications: super::configuration::application::ConfigurationApplications,
     pub(crate) mcp_drafts: Arc<super::mcp_drafts::McpDraftRegistry>,
@@ -634,6 +638,7 @@ pub struct SessionRuntimeManager {
         Arc<Mutex<std::collections::BTreeMap<ConversationId, crate::scheduler::ScheduleBinding>>>,
     schedule_stop: tokio_util::sync::CancellationToken,
     schedule_diagnostics: Arc<Mutex<crate::scheduler::ScheduleDriverDiagnostics>>,
+    schedule_scan_read_lane: schedule::ScheduleScanReadLane,
 }
 impl std::fmt::Debug for SessionRuntimeManager {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -667,6 +672,8 @@ impl SessionRuntimeManager {
     /// # Panics
     /// Panics if an internal ownership mutex is poisoned.
     pub fn diagnostics(&self) -> RuntimeResidencyDiagnostics {
+        #[cfg(feature = "issue-387-profile")]
+        let mut retention = retention_profile::Sample::requested();
         let (mut snapshot, candidates) = {
             let state = self.registry.0.lock().expect("registry mutex");
             let candidates: Vec<_> = state
@@ -711,6 +718,8 @@ impl SessionRuntimeManager {
         // hold the process admission lock or become admission authority.
         let now = self.clock.now_millis();
         for (session_id, conversation_id, residency, resident) in candidates {
+            #[cfg(feature = "issue-387-profile")]
+            retention.capture(&conversation_id, resident.as_ref());
             match residency {
                 ResidencyState::Loading => snapshot.loading += 1,
                 ResidencyState::Loaded => snapshot.loaded += 1,
@@ -759,6 +768,8 @@ impl SessionRuntimeManager {
         snapshot
             .sessions
             .sort_by(|a, b| a.session_id.cmp(&b.session_id));
+        #[cfg(feature = "issue-387-profile")]
+        retention.finish();
         snapshot
     }
     #[must_use]
@@ -789,7 +800,7 @@ impl SessionRuntimeManager {
         dependencies: LocalRuntimeDependencies,
         policy: RuntimeResidencyPolicy,
     ) -> Result<Self, RuntimeManagerError> {
-        if policy.max_resident_runtimes == 0 || policy.idle_grace_ms == 0 {
+        if policy.max_resident_runtimes == Some(0) || policy.idle_grace_ms == 0 {
             return Err(error("residency limits must be positive"));
         }
         sessions.runtime_owner.set(()).map_err(|()| {
@@ -868,6 +879,7 @@ impl SessionRuntimeManager {
             schedule_dirty: Arc::default(),
             schedule_stop: tokio_util::sync::CancellationToken::new(),
             schedule_diagnostics: Arc::default(),
+            schedule_scan_read_lane: schedule::ScheduleScanReadLane::new(),
         })
     }
 
@@ -947,3 +959,18 @@ impl SessionRuntimeManager {
 #[cfg(test)]
 #[path = "../../tests/scripted/app_server/mod.rs"]
 pub(crate) mod tests;
+
+/// Cache frees can stay resident in the system allocator. Return whole unused
+/// pages once after a maintenance batch, with no native/store/registry lock held.
+/// Other system allocators retain their own normal release policy.
+fn release_allocator_pages() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        #[allow(unsafe_code)]
+        // SAFETY: glibc documents malloc_trim as MT-Safe. It takes no pointers
+        // and releases only unused allocator pages, never live Rust/SQLite data.
+        unsafe {
+            libc::malloc_trim(0);
+        }
+    }
+}

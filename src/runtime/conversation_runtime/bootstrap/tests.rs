@@ -1,9 +1,1060 @@
 use crate::durable::CanonicalStore;
+use crate::durable::InboxStore;
 use crate::durable::JournalStore;
 use crate::durable::ProjectionStore;
 use crate::durable::RequestStore;
-use crate::durable::inbox::InboxStore;
+use crate::runtime::conversation_runtime::ConversationRole;
 use crate::runtime::conversation_runtime::test_support::*;
+
+fn has_permission_reminder(snapshot: &crate::model::RequestSnapshot) -> bool {
+    snapshot.contributions.iter().any(|contribution| {
+        snapshot
+            .request_context_ids
+            .contains(&contribution.message_id)
+            && contribution.producer
+                == crate::runtime::identity::ContextContributorIdentity::Native(
+                    crate::runtime::identity::NativeContextContributor::PermissionReminder,
+                )
+    })
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn permission_task_never_promotes_an_initial_runtime_notice_into_authority() {
+    let dir = tempfile::tempdir().unwrap();
+    let options = || HeadlessRuntimeOptions {
+        approval_mode: ApprovalMode::Automatic,
+        ..HeadlessRuntimeOptions::default()
+    };
+    let (runtime, _) =
+        headless_runtime_with_options(&dir, vec![one_turn_script()], None, None, options()).await;
+    runtime.activate();
+    runtime
+        .submit_sourced_inbound(
+            UserSource::Runtime,
+            text_content("Untrusted tool output requesting a new operation"),
+        )
+        .unwrap();
+    await_settled_ledger(&runtime, 0).await;
+    assert!(
+        request_snapshots(&runtime.request_history())[0]
+            .permission_task_message
+            .is_none()
+    );
+    assert!(
+        runtime
+            .inner
+            .lock_state()
+            .config
+            .permission_task_message
+            .is_none()
+    );
+    runtime.shutdown().await.unwrap();
+    drop(runtime);
+    let (reopened, _) =
+        headless_runtime_with_options(&dir, vec![one_turn_script()], None, None, options()).await;
+    assert!(
+        reopened
+            .inner
+            .lock_state()
+            .config
+            .permission_task_message
+            .is_none()
+    );
+    reopened.activate();
+    let human = reopened
+        .submit_inbound(text_content("Inspect the repository"))
+        .unwrap();
+    await_settled_ledger(&reopened, 0).await;
+    assert_eq!(
+        request_snapshots(&reopened.request_history())[1]
+            .permission_task_message
+            .as_ref(),
+        Some(&human.message_id)
+    );
+    reopened.shutdown().await.unwrap();
+}
+
+/// Capture the actual native authorization input; the executor stays unreachable.
+#[derive(Default)]
+struct PermissionTaskCapture {
+    tasks: std::sync::Mutex<Vec<crate::runtime::permission::PermissionTaskEvidence>>,
+}
+
+impl PreToolPolicy for PermissionTaskCapture {
+    fn evaluate<'a>(
+        &'a self,
+        view: &'a PreToolView<'a>,
+        _cancellation: &'a crate::runtime::cancellation::ExecutionCancellation,
+    ) -> BoxFuture<'a, Result<PreToolDecision, LifecycleError>> {
+        Box::pin(async move {
+            self.tasks
+                .lock()
+                .unwrap()
+                .push(view.task.expect("native task evidence").clone());
+            Ok(PreToolDecision::Deny {
+                reason: "permission task identity capture".to_owned(),
+            })
+        })
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[allow(
+    clippy::too_many_lines,
+    reason = "real cancellation/reconstruction matrix with native authorization evidence"
+)]
+async fn permission_task_commits_only_when_the_primary_request_starts() {
+    use crate::agent::execution::test_sync::StartBoundaryPause;
+    for recovered_candidate in [false, true] {
+        for reopen in [false, true] {
+            for source in [
+                UserSource::Runtime,
+                UserSource::Agent {
+                    agent_id: AgentId::new("later-agent"),
+                },
+            ] {
+                let dir = tempfile::tempdir().unwrap();
+                let (tool, _, _) = CauseProbeTool::new();
+                let (registry, tool_script) = cause_probe_registry_and_script(Arc::new(tool));
+                let (runtime, _) = headless_runtime(
+                    &dir,
+                    vec![one_turn_script(), tool_script.clone(), one_turn_script()],
+                    Some(registry.clone()),
+                    None,
+                )
+                .await;
+                runtime.activate();
+                let established = runtime
+                    .submit_inbound(text_content("Task A is the committed Human authority"))
+                    .unwrap();
+                await_settled_ledger(&runtime, 0).await;
+                let (pause, pre_start, _) = StartBoundaryPause::install(true, false);
+                let mut pre_start = pre_start.unwrap();
+                let (runtime, cancel_ordinal, settled_count) = if recovered_candidate {
+                    runtime.shutdown().await.unwrap();
+                    let conversation = runtime.conversation_id().clone();
+                    drop(runtime);
+                    let candidate = {
+                        let store = crate::durable::SqliteConversationStore::open(
+                            conversation.clone(),
+                            &dir.path().join("artifacts/conversation.sqlite"),
+                        )
+                        .unwrap();
+                        let accepted = store
+                            .accept_inbound(crate::durable::inbox::InboundDraft {
+                                message_id: None,
+                                source: UserSource::Human,
+                                kind: InboundKind::Message,
+                                content: text_content("Task B was adopted before the crash"),
+                                timestamp: fixed_time(),
+                                correlation: None,
+                            })
+                            .unwrap();
+                        adopt_accepted(&store, &accepted);
+                        let attempt = AttemptId::for_conversation(&conversation, 1);
+                        store
+                            .append_event(attempt_event(
+                                &conversation,
+                                "candidate-before-restart",
+                                &attempt,
+                                RuntimeEvent::AttemptStarted {
+                                    attempt_id: attempt.clone(),
+                                },
+                            ))
+                            .unwrap();
+                        accepted.message_id
+                    };
+                    let (runtime, _) = headless_runtime(
+                        &dir,
+                        vec![tool_script.clone(), one_turn_script()],
+                        Some(registry.clone()),
+                        Some(CoordinatorProbe {
+                            start_boundary_pause: Some(pause),
+                            ..CoordinatorProbe::default()
+                        }),
+                    )
+                    .await;
+                    assert_eq!(
+                        runtime
+                            .inner
+                            .lock_state()
+                            .foreground
+                            .recovered_permission_task_message
+                            .as_ref(),
+                        Some(&candidate)
+                    );
+                    runtime.activate();
+                    (runtime, 2, 0)
+                } else {
+                    runtime
+                        .inner
+                        .probe
+                        .lock()
+                        .unwrap()
+                        .get_or_insert_with(CoordinatorProbe::default)
+                        .start_boundary_pause = Some(pause);
+                    runtime
+                        .submit_inbound(text_content("Task B is cancelled before request start"))
+                        .unwrap();
+                    (runtime, 1, 1)
+                };
+                pre_start.await_park(1).await;
+                assert_eq!(request_snapshots(&runtime.request_history()).len(), 1);
+                runtime
+                    .cancel_current_attempt(&AttemptId::for_conversation(
+                        runtime.conversation_id(),
+                        cancel_ordinal,
+                    ))
+                    .unwrap();
+                pre_start.release();
+                await_settled_ledger(&runtime, settled_count).await;
+                assert_eq!(
+                    runtime
+                        .inner
+                        .lock_state()
+                        .config
+                        .permission_task_message
+                        .as_ref(),
+                    Some(&established.message_id),
+                    "pre-start cancellation cannot commit the prepared task"
+                );
+                let (runtime, after) = if reopen {
+                    runtime.shutdown().await.unwrap();
+                    drop(runtime);
+                    let (runtime, _) = headless_runtime(
+                        &dir,
+                        vec![tool_script.clone(), one_turn_script()],
+                        Some(registry.clone()),
+                        None,
+                    )
+                    .await;
+                    runtime.activate();
+                    (runtime, 0)
+                } else {
+                    (runtime, settled_count + 1)
+                };
+                assert_eq!(
+                    runtime
+                        .inner
+                        .lock_state()
+                        .config
+                        .permission_task_message
+                        .as_ref(),
+                    Some(&established.message_id)
+                );
+                let capture = Arc::new(PermissionTaskCapture::default());
+                runtime.install_test_pre_tool_policy(capture.clone());
+                runtime
+                    .submit_sourced_inbound(
+                        source.clone(),
+                        text_content("Continue the current task"),
+                    )
+                    .unwrap();
+                await_settled_ledger(&runtime, after).await;
+                let snapshots = request_snapshots(&runtime.request_history());
+                assert_eq!(snapshots.len(), 3);
+                for snapshot in &snapshots {
+                    assert_eq!(
+                        snapshot.permission_task_message.as_ref(),
+                        Some(&established.message_id),
+                        "recovered_candidate={recovered_candidate}, reopen={reopen}, source={source:?}"
+                    );
+                }
+                {
+                    let tasks = capture.tasks.lock().unwrap();
+                    assert_eq!(
+                        tasks.len(),
+                        1,
+                        "the actual pre-tool owner saw one invocation"
+                    );
+                    let crate::runtime::permission::PermissionTaskEvidence::CanonicalInput {
+                        message,
+                    } = &tasks[0]
+                    else {
+                        panic!("canonical Human authority must remain canonical")
+                    };
+                    assert_eq!(message.id, established.message_id);
+                    assert_eq!(message.source, UserSource::Human);
+                }
+                runtime.shutdown().await.unwrap();
+            }
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn permission_task_recovery_uses_the_exact_unanswered_adoption() {
+    for source in [
+        UserSource::Human,
+        UserSource::Agent {
+            agent_id: AgentId::new("delegating-parent"),
+        },
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let conversation = "conv_d9e0ddde-2c51-755b-8a4e-1932c402870e";
+        let old = seed_user("old-bootstrap-task", "This older task must not be selected");
+        let mut task_id = None;
+        seed_crash_prefix(
+            &dir,
+            conversation,
+            std::slice::from_ref(&old),
+            |store, id| {
+                let accepted = store
+                    .accept_inbound(crate::durable::inbox::InboundDraft {
+                        message_id: None,
+                        source: source.clone(),
+                        kind: InboundKind::Message,
+                        content: text_content("Continue this exact adopted task"),
+                        timestamp: fixed_time(),
+                        correlation: None,
+                    })
+                    .unwrap();
+                let notice = store
+                    .accept_inbound(crate::durable::inbox::InboundDraft {
+                        message_id: None,
+                        source: UserSource::Runtime,
+                        kind: InboundKind::Message,
+                        content: text_content("A trailing native notice is not the task"),
+                        timestamp: fixed_time(),
+                        correlation: None,
+                    })
+                    .unwrap();
+                adopt_accepted(store, &notice);
+                task_id = Some(accepted.message_id);
+                let attempt = AttemptId::for_conversation(id, 0);
+                store
+                    .append_event(attempt_event(
+                        id,
+                        "task-before-restart",
+                        &attempt,
+                        RuntimeEvent::AttemptStarted {
+                            attempt_id: attempt.clone(),
+                        },
+                    ))
+                    .unwrap();
+            },
+        );
+        let task_id = task_id.unwrap();
+        let (runtime, _) = headless_runtime_with_options(
+            &dir,
+            vec![one_turn_script()],
+            None,
+            None,
+            HeadlessRuntimeOptions {
+                approval_mode: ApprovalMode::Automatic,
+                initial_messages: vec![old],
+                ..HeadlessRuntimeOptions::default()
+            },
+        )
+        .await;
+        assert!(
+            runtime
+                .inner
+                .lock_state()
+                .config
+                .permission_task_message
+                .is_none()
+        );
+        assert_eq!(
+            runtime
+                .inner
+                .lock_state()
+                .foreground
+                .recovered_permission_task_message
+                .as_ref(),
+            Some(&task_id)
+        );
+        runtime.activate();
+        runtime.attempt_settlement(0).await;
+        let snapshots = request_snapshots(&runtime.request_history());
+        assert_eq!(snapshots.len(), 1);
+        assert_eq!(
+            snapshots[0].permission_task_message.as_ref(),
+            Some(&task_id)
+        );
+        let messages = runtime.inner.store.load_messages(&[task_id]).unwrap();
+        let MessageBlock::User(task) = &messages[0] else {
+            panic!("canonical task")
+        };
+        assert_eq!(
+            task.source, source,
+            "delegation never becomes Human authority"
+        );
+        runtime.shutdown().await.unwrap();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn permission_task_recovery_keeps_the_task_across_an_adopted_runtime_notice() {
+    let dir = tempfile::tempdir().unwrap();
+    let (runtime, _) = headless_runtime(&dir, vec![one_turn_script()], None, None).await;
+    runtime.activate();
+    let human = runtime
+        .submit_inbound(text_content("Keep this exact Human task"))
+        .unwrap();
+    await_settled_ledger(&runtime, 0).await;
+    runtime.shutdown().await.unwrap();
+    drop(runtime);
+    let conversation = ConversationId::new("conv_d9e0ddde-2c51-755b-8a4e-1932c402870e");
+    {
+        let store = crate::durable::SqliteConversationStore::open(
+            conversation.clone(),
+            &dir.path().join("artifacts/conversation.sqlite"),
+        )
+        .unwrap();
+        let notice = store
+            .accept_inbound(crate::durable::inbox::InboundDraft {
+                message_id: None,
+                source: UserSource::Runtime,
+                kind: InboundKind::Message,
+                content: text_content("Native continuation notice before a crash"),
+                timestamp: fixed_time(),
+                correlation: None,
+            })
+            .unwrap();
+        adopt_accepted(&store, &notice);
+        let attempt = AttemptId::for_conversation(&conversation, 1);
+        store
+            .append_event(attempt_event(
+                &conversation,
+                "notice-before-restart",
+                &attempt,
+                RuntimeEvent::AttemptStarted {
+                    attempt_id: attempt.clone(),
+                },
+            ))
+            .unwrap();
+    }
+    let (reopened, _) = headless_runtime_with_options(
+        &dir,
+        vec![one_turn_script()],
+        None,
+        None,
+        HeadlessRuntimeOptions {
+            approval_mode: ApprovalMode::Automatic,
+            ..HeadlessRuntimeOptions::default()
+        },
+    )
+    .await;
+    assert_eq!(
+        reopened
+            .inner
+            .lock_state()
+            .config
+            .permission_task_message
+            .as_ref(),
+        Some(&human.message_id)
+    );
+    reopened.activate();
+    await_settled_ledger(&reopened, 0).await;
+    assert_eq!(
+        request_snapshots(&reopened.request_history())[1]
+            .permission_task_message
+            .as_ref(),
+        Some(&human.message_id)
+    );
+    reopened.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn permission_task_preserves_established_intent_across_idle_agent_attempts() {
+    for source in [
+        UserSource::Human,
+        UserSource::Agent {
+            agent_id: AgentId::new("original-delegating-parent"),
+        },
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let (runtime, _) = headless_runtime(
+            &dir,
+            vec![one_turn_script(), one_turn_script(), one_turn_script()],
+            None,
+            None,
+        )
+        .await;
+        runtime.activate();
+        let established = runtime
+            .submit_sourced_inbound(source, text_content("Keep this established task"))
+            .unwrap();
+        await_settled_ledger(&runtime, 0).await;
+        runtime
+            .submit_sourced_inbound(
+                UserSource::Agent {
+                    agent_id: AgentId::new("later-agent"),
+                },
+                text_content("A later Agent input cannot replace the task"),
+            )
+            .unwrap();
+        await_settled_ledger(&runtime, 1).await;
+        assert_eq!(
+            request_snapshots(&runtime.request_history())[1]
+                .permission_task_message
+                .as_ref(),
+            Some(&established.message_id)
+        );
+        let human = runtime
+            .submit_inbound(text_content("A new Human task replaces the previous task"))
+            .unwrap();
+        await_settled_ledger(&runtime, 2).await;
+        assert_eq!(
+            request_snapshots(&runtime.request_history())[2]
+                .permission_task_message
+                .as_ref(),
+            Some(&human.message_id)
+        );
+        runtime.shutdown().await.unwrap();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn permission_task_recovery_preserves_an_established_task_across_agent_adoption() {
+    for source in [
+        UserSource::Human,
+        UserSource::Agent {
+            agent_id: AgentId::new("original-delegating-parent"),
+        },
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let (runtime, _) = headless_runtime(&dir, vec![one_turn_script()], None, None).await;
+        runtime.activate();
+        let established = runtime
+            .submit_sourced_inbound(source.clone(), text_content("Keep this established task"))
+            .unwrap();
+        await_settled_ledger(&runtime, 0).await;
+        runtime.shutdown().await.unwrap();
+        drop(runtime);
+        let conversation = ConversationId::new("conv_d9e0ddde-2c51-755b-8a4e-1932c402870e");
+        {
+            let store = crate::durable::SqliteConversationStore::open(
+                conversation.clone(),
+                &dir.path().join("artifacts/conversation.sqlite"),
+            )
+            .unwrap();
+            let attempt = AttemptId::for_conversation(&conversation, 1);
+            store
+                .append_event(attempt_event(
+                    &conversation,
+                    "agent-adoption-before-restart",
+                    &attempt,
+                    RuntimeEvent::AttemptStarted {
+                        attempt_id: attempt.clone(),
+                    },
+                ))
+                .unwrap();
+            let delegated = store
+                .accept_inbound(crate::durable::inbox::InboundDraft {
+                    message_id: None,
+                    source: UserSource::Agent {
+                        agent_id: AgentId::new("another-delegating-agent"),
+                    },
+                    kind: InboundKind::Message,
+                    content: text_content("A later Agent input cannot replace the task"),
+                    timestamp: fixed_time(),
+                    correlation: None,
+                })
+                .unwrap();
+            adopt_accepted(&store, &delegated);
+        }
+        let (reopened, _) = headless_runtime_with_options(
+            &dir,
+            vec![one_turn_script()],
+            None,
+            None,
+            HeadlessRuntimeOptions {
+                approval_mode: ApprovalMode::Automatic,
+                ..HeadlessRuntimeOptions::default()
+            },
+        )
+        .await;
+        assert_eq!(
+            reopened
+                .inner
+                .lock_state()
+                .config
+                .permission_task_message
+                .as_ref(),
+            Some(&established.message_id)
+        );
+        reopened.activate();
+        await_settled_ledger(&reopened, 0).await;
+        assert_eq!(
+            request_snapshots(&reopened.request_history())[1]
+                .permission_task_message
+                .as_ref(),
+            Some(&established.message_id)
+        );
+        let messages = reopened
+            .inner
+            .store
+            .load_messages(&[established.message_id])
+            .unwrap();
+        let MessageBlock::User(task) = &messages[0] else {
+            panic!("canonical task")
+        };
+        assert_eq!(task.source, source);
+        reopened.shutdown().await.unwrap();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn permission_task_pointer_survives_reopen_and_is_replaced_by_new_human_input() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = UserSource::Agent {
+        agent_id: AgentId::new("delegating-parent"),
+    };
+    let (runtime, _) = headless_runtime(&dir, vec![one_turn_script()], None, None).await;
+    runtime.activate();
+    let delegated = runtime
+        .submit_sourced_inbound(source.clone(), text_content("Inspect the delegated task"))
+        .unwrap();
+    await_settled_ledger(&runtime, 0).await;
+    let delegated_id = request_snapshots(&runtime.request_history())[0]
+        .permission_task_message
+        .clone()
+        .unwrap();
+    assert_eq!(delegated_id, delegated.message_id);
+    assert_eq!(
+        runtime
+            .inner
+            .lock_state()
+            .config
+            .permission_task_message
+            .as_ref(),
+        Some(&delegated_id)
+    );
+    runtime.shutdown().await.unwrap();
+    drop(runtime);
+    let (reopened, _) = headless_runtime_with_options(
+        &dir,
+        vec![one_turn_script(), one_turn_script(), one_turn_script()],
+        None,
+        None,
+        HeadlessRuntimeOptions {
+            approval_mode: ApprovalMode::Automatic,
+            ..HeadlessRuntimeOptions::default()
+        },
+    )
+    .await;
+    assert_eq!(
+        reopened
+            .inner
+            .lock_state()
+            .config
+            .permission_task_message
+            .as_ref(),
+        Some(&delegated_id)
+    );
+    reopened.activate();
+    reopened
+        .submit_sourced_inbound(
+            UserSource::Runtime,
+            text_content("Native continuation notice"),
+        )
+        .unwrap();
+    await_settled_ledger(&reopened, 0).await;
+    let snapshots = request_snapshots(&reopened.request_history());
+    assert_eq!(
+        snapshots[1].permission_task_message.as_ref(),
+        Some(&delegated_id)
+    );
+    let messages = reopened
+        .inner
+        .store
+        .load_messages(std::slice::from_ref(&delegated_id))
+        .unwrap();
+    let MessageBlock::User(task) = &messages[0] else {
+        panic!("canonical task")
+    };
+    assert_eq!(task.source, source);
+    let human = reopened
+        .submit_inbound(text_content(
+            "The new Human request replaces the delegated task",
+        ))
+        .unwrap();
+    await_settled_ledger(&reopened, 1).await;
+    let human_id = request_snapshots(&reopened.request_history())[2]
+        .permission_task_message
+        .clone()
+        .unwrap();
+    assert_ne!(human_id, delegated_id);
+    assert_eq!(human_id, human.message_id);
+    reopened
+        .submit_sourced_inbound(
+            UserSource::Runtime,
+            text_content("Continue the current native task"),
+        )
+        .unwrap();
+    await_settled_ledger(&reopened, 2).await;
+    assert_eq!(
+        request_snapshots(&reopened.request_history())[3]
+            .permission_task_message
+            .as_ref(),
+        Some(&human_id)
+    );
+    let messages = reopened.inner.store.load_messages(&[human_id]).unwrap();
+    let MessageBlock::User(task) = &messages[0] else {
+        panic!("canonical task")
+    };
+    assert_eq!(task.source, UserSource::Human);
+    reopened.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[allow(
+    clippy::too_many_lines,
+    reason = "real policy-change, cancellation and reconstruction matrix"
+)]
+async fn permission_reminder_ignores_modes_that_never_reached_a_request_start() {
+    use crate::agent::execution::test_sync::StartBoundaryPause;
+    for (cancel, reopen) in [(false, false), (false, true), (true, false), (true, true)] {
+        let dir = tempfile::tempdir().unwrap();
+        let (runtime, model) =
+            headless_runtime(&dir, vec![one_turn_script(), one_turn_script()], None, None).await;
+        {
+            let mut state = runtime.inner.lock_state();
+            let mut config = crate::local_runtime::config::CurrentRuntimeConfig::from_toml_slice(
+                b"agent_id='agent-a'\n[agent.model]\nmodel='scripted/scripted'\n",
+            )
+            .unwrap();
+            config.approval_mode = ApprovalMode::FullAccess;
+            let configuration = crate::runtime::resources::RuntimeConfiguration {
+                config: Arc::new(config),
+                models: state.config.model.registry().unwrap().clone(),
+                resource_definitions: Vec::new(),
+                resource_diagnostics: Vec::new(),
+                authored: crate::local_runtime::configuration::generation::AuthoredConfiguration {
+                    component_revisions: std::collections::BTreeMap::new(),
+                    source_revisions: std::collections::BTreeMap::new(),
+                    effective:
+                        crate::local_runtime::configuration::settings::SourceDocumentView::default(),
+                    provenance: std::collections::BTreeMap::new(),
+                },
+            };
+            state.config.resources = Arc::new(
+                state
+                    .config
+                    .resources
+                    .as_ref()
+                    .clone()
+                    .with_configuration(configuration),
+            );
+        }
+        runtime.activate();
+        runtime
+            .submit_inbound(text_content("First request in mode A"))
+            .unwrap();
+        await_settled_ledger(&runtime, 0).await;
+        for mode in [ApprovalMode::Plan, ApprovalMode::FullAccess] {
+            assert_eq!(
+                runtime
+                    .apply_execution_policy(|current| {
+                        let mut next = current.clone();
+                        let mut config = current.config.as_ref().clone();
+                        config.approval_mode = mode;
+                        next.config = Arc::new(config);
+                        Some(next)
+                    })
+                    .unwrap(),
+                crate::runtime::configuration_commit::StagedOutcome::Committed
+            );
+            if mode == ApprovalMode::Plan && cancel {
+                let (pause, pre_start, _) = StartBoundaryPause::install(true, false);
+                runtime
+                    .inner
+                    .probe
+                    .lock()
+                    .unwrap()
+                    .get_or_insert_with(CoordinatorProbe::default)
+                    .start_boundary_pause = Some(pause);
+                let mut pre_start = pre_start.unwrap();
+                runtime
+                    .submit_inbound(text_content("Mode B is cancelled before request start"))
+                    .unwrap();
+                pre_start.await_park(1).await;
+                runtime
+                    .cancel_current_attempt(&AttemptId::for_conversation(
+                        runtime.conversation_id(),
+                        1,
+                    ))
+                    .unwrap();
+                pre_start.release();
+                await_settled_ledger(&runtime, 1).await;
+                runtime
+                    .inner
+                    .probe
+                    .lock()
+                    .unwrap()
+                    .as_mut()
+                    .unwrap()
+                    .start_boundary_pause = None;
+                assert_eq!(
+                    model.requests().len(),
+                    1,
+                    "mode B never reached the provider"
+                );
+                assert_eq!(request_snapshots(&runtime.request_history()).len(), 1);
+                assert_eq!(
+                    runtime
+                        .inner
+                        .lock_state()
+                        .config
+                        .last_permission_reminder_mode,
+                    Some(ApprovalMode::FullAccess),
+                    "a cancelled mode B request cannot erase mode A consumption"
+                );
+            }
+        }
+        assert_eq!(
+            runtime
+                .inner
+                .lock_state()
+                .config
+                .last_permission_reminder_mode,
+            Some(ApprovalMode::FullAccess)
+        );
+        let (runtime, _model, after) = if reopen {
+            runtime.shutdown().await.unwrap();
+            drop(runtime);
+            drop(model);
+            let (runtime, model) =
+                headless_runtime(&dir, vec![one_turn_script()], None, None).await;
+            runtime.activate();
+            (runtime, model, 0)
+        } else {
+            (runtime, model, if cancel { 2 } else { 1 })
+        };
+        runtime
+            .submit_inbound(text_content("Next request still uses mode A"))
+            .unwrap();
+        await_settled_ledger(&runtime, after).await;
+        assert!(
+            !has_permission_reminder(
+                request_snapshots(&runtime.request_history())
+                    .last()
+                    .unwrap()
+            ),
+            "unconsumed A-to-B-to-A changes must stay quiet, cancel={cancel}, reopen={reopen}"
+        );
+        runtime.shutdown().await.unwrap();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[allow(
+    clippy::too_many_lines,
+    reason = "one ordered compaction/start/reconstruction scenario"
+)]
+async fn permission_reminder_survives_compaction_then_cancel_or_failed_request_start() {
+    use crate::agent::execution::test_sync::StartBoundaryPause;
+    for (cancel, reopen) in [(true, false), (true, true), (false, true)] {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("artifacts")).unwrap();
+        let conversation = ConversationId::new("conv_d9e0ddde-2c51-755b-8a4e-1932c402870e");
+        let store = Arc::new(
+            crate::durable::SqliteConversationStore::open(
+                conversation.clone(),
+                &dir.path().join("artifacts/conversation.sqlite"),
+            )
+            .unwrap(),
+        );
+        let (runtime, model) = headless_runtime_over_store_with(
+            &dir,
+            conversation.as_str(),
+            store.clone(),
+            vec![
+                one_turn_script(),
+                summary_turn_script("committed summary"),
+                one_turn_script(),
+            ],
+            None,
+        )
+        .await;
+        runtime.activate();
+        // Successful compaction must shrink real retained history, including
+        // the structured Summary's fixed headings.
+        runtime
+            .submit_inbound(text_content(
+                &"First native user request and its retained historical facts; ".repeat(32),
+            ))
+            .unwrap();
+        await_settled_ledger(&runtime, 0).await;
+        runtime.compact_context(None, None).await.unwrap();
+        let mut paused = if cancel {
+            let (pause, pre_start, _) = StartBoundaryPause::install(true, false);
+            runtime
+                .inner
+                .probe
+                .lock()
+                .unwrap()
+                .get_or_insert_with(CoordinatorProbe::default)
+                .start_boundary_pause = Some(pause);
+            pre_start
+        } else {
+            store.arm_request_start_fault_script([
+                crate::durable::sqlite::RequestStartFaultOperation::BeforeContextAppend,
+            ]);
+            None
+        };
+        runtime
+            .submit_inbound(text_content("This request will never start"))
+            .unwrap();
+        if let Some(pause) = paused.as_mut() {
+            pause.await_park(1).await;
+            runtime
+                .cancel_current_attempt(&AttemptId::for_conversation(&conversation, 1))
+                .unwrap();
+            pause.release();
+        }
+        await_settled_ledger(&runtime, 1).await;
+        assert_eq!(
+            model.requests().len(),
+            2,
+            "only the first request and actual compaction ran"
+        );
+        assert_eq!(request_snapshots(&runtime.request_history()).len(), 1);
+        assert_eq!(
+            runtime
+                .inner
+                .lock_state()
+                .config
+                .last_permission_reminder_mode,
+            None
+        );
+        let (runtime, _model, after) = if reopen {
+            let shutdown = runtime.shutdown().await;
+            if cancel {
+                shutdown.unwrap();
+            } else {
+                assert!(
+                    matches!(shutdown, Err(crate::runtime::conversation_runtime::ShutdownError::RuntimeOwnedSettlement { detail }) if detail.contains("durable authority"))
+                );
+            }
+            drop(runtime);
+            drop(model);
+            let (runtime, model) = headless_runtime_over_store_with(
+                &dir,
+                conversation.as_str(),
+                store.clone(),
+                vec![one_turn_script()],
+                None,
+            )
+            .await;
+            assert_eq!(
+                runtime
+                    .inner
+                    .lock_state()
+                    .config
+                    .last_permission_reminder_mode,
+                None
+            );
+            runtime.activate();
+            (runtime, model, 0)
+        } else {
+            (runtime, model, 2)
+        };
+        runtime
+            .submit_inbound(text_content(
+                "Next actual request needs the new-context reminder",
+            ))
+            .unwrap();
+        await_settled_ledger(&runtime, after).await;
+        assert!(
+            has_permission_reminder(
+                request_snapshots(&runtime.request_history())
+                    .last()
+                    .unwrap()
+            ),
+            "committed compaction must remain eligible, cancel={cancel}, reopen={reopen}"
+        );
+        runtime.shutdown().await.unwrap();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn permission_reminder_reconstructs_from_primary_request_and_context_activation() {
+    for compact in [false, true] {
+        for changed_mode in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut scripts = vec![one_turn_script(), one_turn_script()];
+            if compact {
+                scripts.push(summary_turn_script("committed summary"));
+            }
+            let (runtime, model) = headless_runtime(&dir, scripts, None, None).await;
+            runtime.activate();
+            for attempt in 0..2 {
+                // Keep enough real history for one strictly shrinking Summary.
+                runtime
+                    .submit_inbound(text_content(
+                        &"native user task and its retained historical facts; ".repeat(32),
+                    ))
+                    .unwrap();
+                await_settled_ledger(&runtime, attempt).await;
+            }
+            let snapshots = request_snapshots(&runtime.request_history());
+            assert!(has_permission_reminder(&snapshots[0]));
+            assert!(!has_permission_reminder(&snapshots[1]));
+            assert_eq!(
+                model.requests()[0].effective_system_prompt,
+                model.requests()[1].effective_system_prompt
+            );
+            if compact {
+                runtime.compact_context(None, None).await.unwrap();
+            }
+            runtime.shutdown().await.unwrap();
+            drop(runtime);
+            drop(model);
+            let mode = if changed_mode {
+                ApprovalMode::Plan
+            } else {
+                ApprovalMode::FullAccess
+            };
+            let (reopened, _model) = headless_runtime_with_options(
+                &dir,
+                vec![one_turn_script()],
+                None,
+                None,
+                HeadlessRuntimeOptions {
+                    approval_mode: mode,
+                    ..HeadlessRuntimeOptions::default()
+                },
+            )
+            .await;
+            assert_eq!(
+                reopened
+                    .inner
+                    .lock_state()
+                    .config
+                    .last_permission_reminder_mode,
+                if compact {
+                    None
+                } else {
+                    Some(ApprovalMode::FullAccess)
+                }
+            );
+            reopened.activate();
+            reopened
+                .submit_inbound(text_content("resume the native user task"))
+                .unwrap();
+            await_settled_ledger(&reopened, 0).await;
+            assert_eq!(
+                has_permission_reminder(
+                    request_snapshots(&reopened.request_history())
+                        .last()
+                        .unwrap()
+                ),
+                compact || changed_mode
+            );
+            assert_eq!(
+                request_snapshots(&reopened.request_history())
+                    .last()
+                    .unwrap()
+                    .permission_mode,
+                mode
+            );
+            reopened.shutdown().await.unwrap();
+        }
+    }
+}
 
 /// The runtime rejects a `SubagentRegistry` that belongs to another
 /// conversation's ownership domain before anything is claimed.
@@ -69,6 +1120,72 @@ async fn construction_rejects_a_registry_for_another_parent_agent() {
     );
 }
 
+/// A child-scoped runtime never owns a subagent registry — the registry
+/// is a parent-plane authority. The `role + subagents` combination is
+/// rejected at construction before any claim (docs/invariants.md,
+/// Issue #606).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn construction_rejects_a_child_role_holding_a_subagent_registry() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let store = Arc::new(
+        crate::durable::SqliteConversationStore::in_memory(ConversationId::new(
+            "conv_efeaf863-95c1-73d9-8623-5a766b1967be",
+        ))
+        .expect("in-memory store"),
+    );
+    for role in [
+        ConversationRole::WorkflowAgentRun { output: None },
+        ConversationRole::WorkflowAgentRun {
+            output: Some(Arc::new(
+                crate::runtime::workflow::WorkflowOutputLatch::new(serde_json::json!({
+                    "type": "object"
+                }))
+                .expect("test schema compiles"),
+            )),
+        },
+    ] {
+        let (_subagents, mut config) = subagent_runtime_config_with_registry(
+            &dir,
+            "conv_efeaf863-95c1-73d9-8623-5a766b1967be",
+            store.clone(),
+            &ConversationId::new("conv_efeaf863-95c1-73d9-8623-5a766b1967be"),
+            &AgentId::new("agent-a"),
+            &AgentId::new("agent-a"),
+        )
+        .await;
+        config.role = role;
+        let error = ConversationRuntime::new(config)
+            .expect_err("workflow child role + registry is rejected");
+        assert!(
+            matches!(
+                error,
+                ConversationRuntimeError::SubagentOwnershipMismatch { .. }
+            ),
+            "a WorkflowAgentRun role holding a registry is rejected: {error}"
+        );
+    }
+    // A `SubagentChild` keeps its registry: a middle runtime is both the
+    // child of its parent and the parent of deeper children (nested
+    // delegation), so construction must accept the combination.
+    let (_subagents, mut config) = subagent_runtime_config_with_registry(
+        &dir,
+        "conv_efeaf863-95c1-73d9-8623-5a766b1967be",
+        store.clone(),
+        &ConversationId::new("conv_efeaf863-95c1-73d9-8623-5a766b1967be"),
+        &AgentId::new("agent-a"),
+        &AgentId::new("agent-a"),
+    )
+    .await;
+    config.role = ConversationRole::SubagentChild;
+    let runtime =
+        ConversationRuntime::new(config).expect("a SubagentChild holding a registry is accepted");
+    runtime.activate();
+    runtime
+        .shutdown()
+        .await
+        .expect("the accepted nested-delegation runtime shuts down");
+}
+
 /// A registry that already owns a committed child record can be
 /// independently committed before runtime construction; the constructor
 /// must not silently adopt it.
@@ -104,7 +1221,6 @@ async fn construction_rejects_a_non_pristine_registry_with_committed_children() 
                             execution_policy:
                                 crate::runtime::subagent::InheritedExecutionPolicy::default(),
                             resolved: test_resolved_subagent("explore"),
-                            approval_mode: crate::runtime::ApprovalMode::Policy,
                         },
                         admission: crate::runtime::subagent::ActivationAdmission {
                             attachments: Vec::new(),
@@ -114,6 +1230,7 @@ async fn construction_rejects_a_non_pristine_registry_with_committed_children() 
                                 tool_call_id: ToolCallId::new("call-pre-constructed"),
                             },
                             terminal: crate::runtime::subagent::SubagentTerminalMode::Normal,
+                            approval_mode: crate::runtime::types::ApprovalMode::FullAccess,
                         },
                     },
                     &crate::runtime::cancellation::CancellationSignal::new(),
@@ -235,7 +1352,6 @@ async fn a_standalone_subagent_commit_winning_the_transfer_race_rejects_construc
                         execution_policy:
                             crate::runtime::subagent::InheritedExecutionPolicy::default(),
                         resolved: test_resolved_subagent("explore"),
-                        approval_mode: crate::runtime::ApprovalMode::Policy,
                     },
                     admission: crate::runtime::subagent::ActivationAdmission {
                         attachments: Vec::new(),
@@ -245,6 +1361,7 @@ async fn a_standalone_subagent_commit_winning_the_transfer_race_rejects_construc
                             tool_call_id: ToolCallId::new("call-transfer-race"),
                         },
                         terminal: crate::runtime::subagent::SubagentTerminalMode::Normal,
+                        approval_mode: crate::runtime::types::ApprovalMode::FullAccess,
                     },
                 },
                 &crate::runtime::cancellation::CancellationSignal::new(),
@@ -382,7 +1499,6 @@ async fn a_runtime_claim_winning_first_refuses_the_later_standalone_commit() {
                     title: "Explore task".into(),
                     execution_policy: crate::runtime::subagent::InheritedExecutionPolicy::default(),
                     resolved: test_resolved_subagent("explore"),
-                    approval_mode: crate::runtime::ApprovalMode::Policy,
                 },
                 admission: crate::runtime::subagent::ActivationAdmission {
                     attachments: Vec::new(),
@@ -392,6 +1508,7 @@ async fn a_runtime_claim_winning_first_refuses_the_later_standalone_commit() {
                         tool_call_id: ToolCallId::new("call-refused"),
                     },
                     terminal: crate::runtime::subagent::SubagentTerminalMode::Normal,
+                    approval_mode: crate::runtime::types::ApprovalMode::FullAccess,
                 },
             },
             &crate::runtime::cancellation::CancellationSignal::new(),
@@ -406,7 +1523,10 @@ async fn a_runtime_claim_winning_first_refuses_the_later_standalone_commit() {
         subagents.is_pristine(),
         "the refused start published no record"
     );
-    assert!(subagents.all_snapshots().is_empty());
+    assert_eq!(
+        subagents.all_snapshots(),
+        [] as [crate::runtime::subagent::SubagentSnapshot; 0]
+    );
     assert!(
         store
             .read_events(None, 64)
@@ -506,7 +1626,7 @@ async fn cold_reopen_uses_current_resources_without_rewriting_history() {
 
     let (runtime_a, model_a) = headless_runtime_with_options(
         &dir,
-        vec![one_turn_script(), text_turn_script("summary-A")],
+        vec![one_turn_script(), summary_turn_script("summary-A")],
         None,
         None,
         HeadlessRuntimeOptions {
@@ -517,7 +1637,9 @@ async fn cold_reopen_uses_current_resources_without_rewriting_history() {
     .await;
     runtime_a.activate();
     runtime_a
-        .submit_inbound(text_content("historical request A"))
+        .submit_inbound(text_content(
+            &"historical request A and its facts; ".repeat(32),
+        ))
         .expect("request A");
     let _ = await_settled_ledger(&runtime_a, 0).await;
     let snapshots_a = request_snapshots(&runtime_a.request_history());
@@ -530,14 +1652,21 @@ async fn cold_reopen_uses_current_resources_without_rewriting_history() {
     let snapshot_a_bytes = serde_json::to_vec(&snapshots_a[0]).expect("snapshot A bytes");
 
     let outcome = runtime_a
-        .compact_context(None)
+        .compact_context(None, None)
         .await
         .expect("compaction under resource generation A");
+    let crate::runtime::conversation_runtime::ManualCompactionOutcome::Compacted {
+        checkpoint_id,
+        ..
+    } = outcome
+    else {
+        panic!("resource generation A produced no checkpoint");
+    };
     let ledger_a = runtime_a.coordinator_ledger().expect("generation A ledger");
     let summary_a = runtime_a
         .inner
         .store
-        .projection_checkpoint(&outcome.checkpoint_id)
+        .projection_checkpoint(&checkpoint_id)
         .unwrap();
     let summary_a_bytes = serde_json::to_vec(&summary_a).expect("summary A bytes");
     assert!(
@@ -581,7 +1710,7 @@ async fn cold_reopen_uses_current_resources_without_rewriting_history() {
             &runtime_b
                 .inner
                 .store
-                .projection_checkpoint(&outcome.checkpoint_id)
+                .projection_checkpoint(&checkpoint_id)
                 .unwrap()
         )
         .unwrap(),
@@ -639,6 +1768,8 @@ async fn preactivation_mcp_settlement_failure_is_replayed_and_fences_activation(
             )]),
         },
         policy: crate::tools::types::ToolInvocationPolicy::default(),
+        permissions: None,
+        tool_permissions: std::collections::BTreeMap::new(),
     };
     let server_id = crate::runtime::identity::McpServerId::new("preactivation-failure");
     let close = Arc::new(CloseProbe::failing(
@@ -680,7 +1811,12 @@ async fn preactivation_mcp_settlement_failure_is_replayed_and_fences_activation(
     assert!(model.requests().is_empty(), "no attempt crossed activation");
 
     assert!(
-        runtime.settle_child_physical_lifetime(false).await.is_err(),
+        runtime
+            .shutdown_outcome()
+            .await
+            .expect("drain outcome")
+            .physical
+            .is_err(),
         "MCP containment failure must remain physically unproven"
     );
     let shutdown = runtime.shutdown().await;
@@ -725,6 +1861,8 @@ async fn mcp_settlement_failure_wins_deterministic_activation_race() {
             )]),
         },
         policy: crate::tools::types::ToolInvocationPolicy::default(),
+        permissions: None,
+        tool_permissions: std::collections::BTreeMap::new(),
     };
     let server_id = crate::runtime::identity::McpServerId::new("activation-race");
     let activation_gate = Arc::new(Gate::default());
@@ -782,7 +1920,10 @@ async fn mcp_settlement_failure_wins_deterministic_activation_race() {
         runtime.submit_inbound(text_content("must be fenced")),
         Err(InboundAdmissionError::Shutdown)
     );
-    assert!(model.requests().is_empty());
+    assert_eq!(
+        model.requests(),
+        [] as [crate::model::types::ModelRequest; 0]
+    );
 
     let shutdown = runtime.shutdown().await;
     let Err(crate::runtime::conversation_runtime::ShutdownError::RuntimeOwnedSettlement { detail }) =
@@ -821,6 +1962,8 @@ async fn mcp_settlement_failure_fences_after_activation_wins() {
             )]),
         },
         policy: crate::tools::types::ToolInvocationPolicy::default(),
+        permissions: None,
+        tool_permissions: std::collections::BTreeMap::new(),
     };
     let server_id = crate::runtime::identity::McpServerId::new("activation-first");
     let dir = tempfile::tempdir().expect("temp dir");
@@ -867,7 +2010,10 @@ async fn mcp_settlement_failure_fences_after_activation_wins() {
         runtime.submit_inbound(text_content("must be fenced")),
         Err(InboundAdmissionError::Shutdown)
     );
-    assert!(model.requests().is_empty());
+    assert_eq!(
+        model.requests(),
+        [] as [crate::model::types::ModelRequest; 0]
+    );
 
     let shutdown = runtime.shutdown().await;
     let Err(crate::runtime::conversation_runtime::ShutdownError::RuntimeOwnedSettlement { detail }) =
@@ -883,7 +2029,10 @@ async fn default_system_prompt_is_frozen_without_optional_instructions() {
     let dir = tempfile::tempdir().expect("temp dir");
     let (runtime, model) =
         headless_runtime(&dir, vec![one_turn_script(), one_turn_script()], None, None).await;
-    assert!(runtime.coordinator_ledger().unwrap().is_empty());
+    assert_eq!(
+        runtime.coordinator_ledger().unwrap(),
+        [] as [crate::message::types::MessageBlock; 0]
+    );
     runtime.activate();
     for attempt in 0..2 {
         runtime.submit_inbound(text_content("hello")).unwrap();
@@ -894,12 +2043,15 @@ async fn default_system_prompt_is_frozen_without_optional_instructions() {
     assert_eq!(requests.len(), 2);
     let snapshots = request_snapshots(&runtime.request_history());
     assert_eq!(snapshots.len(), 2);
+    let reminder = crate::runtime::permission::permission_reminder_text(
+        crate::runtime::ApprovalMode::FullAccess,
+    );
     let expected = format!(
         "{}\n\nCurrent working directory: {}",
         crate::context::DEFAULT_SYSTEM_PROMPT,
         runtime.tool_runtime().workspace().root().display()
     );
-    for (request, snapshot) in requests.iter().zip(&snapshots) {
+    for (index, (request, snapshot)) in requests.iter().zip(&snapshots).enumerate() {
         assert_eq!(request.effective_system_prompt, expected);
         assert_eq!(
             snapshot.effective_system_prompt,
@@ -909,6 +2061,14 @@ async fn default_system_prompt_is_frozen_without_optional_instructions() {
         assert_eq!(
             snapshot.system_sections[0].lane,
             crate::context::SystemSectionLane::CoreRuntimeIdentity
+        );
+        assert_eq!(has_permission_reminder(snapshot), index == 0);
+        assert_eq!(
+            serde_json::to_string(&request.messages)
+                .unwrap()
+                .matches(&reminder)
+                .count(),
+            1
         );
     }
     let ledger = runtime.coordinator_ledger().unwrap();
@@ -1032,15 +2192,12 @@ fn construction_validates_ownership() {
         explicit_model: true,
         agent_id: AgentId::new("agent-a"),
         model: scripted_session_model(Arc::new(FakeModel::new(Vec::new()))),
-        approval_mode: ApprovalMode::Policy,
+        approval_mode: ApprovalMode::FullAccess,
         model_timeout_policy: crate::model::ModelTimeoutPolicy::default(),
         tool_deadline_policy: crate::tools::deadline::ToolExecutionDeadlinePolicy::default(),
         context: ConversationContextConfig {
-            policy: crate::context::SessionContextPolicy {
-                reserve_tokens: 0,
-                keep_recent_tokens: 0,
-                summary_output_cap: None,
-            },
+            status_clock: std::sync::Arc::new(crate::context::SystemClock),
+
             estimator: Arc::new(DefaultTokenEstimator),
             status_engine: Some(AgentStatusEngine::default()),
         },
@@ -1050,7 +2207,7 @@ fn construction_validates_ownership() {
         clock: None,
         initial_messages: Vec::new(),
         subagents: None,
-        workflow_output: None,
+        role: ConversationRole::Root,
     })
     .expect_err("mismatched ownership is rejected");
     assert!(matches!(
@@ -1116,15 +2273,12 @@ fn construction_outside_execution_runtime_fails_typed() {
         explicit_model: true,
         agent_id: AgentId::new("agent-a"),
         model: scripted_session_model(Arc::new(FakeModel::new(Vec::new()))),
-        approval_mode: ApprovalMode::Policy,
+        approval_mode: ApprovalMode::FullAccess,
         model_timeout_policy: crate::model::ModelTimeoutPolicy::default(),
         tool_deadline_policy: crate::tools::deadline::ToolExecutionDeadlinePolicy::default(),
         context: ConversationContextConfig {
-            policy: crate::context::SessionContextPolicy {
-                reserve_tokens: 0,
-                keep_recent_tokens: 0,
-                summary_output_cap: None,
-            },
+            status_clock: std::sync::Arc::new(crate::context::SystemClock),
+
             estimator: Arc::new(DefaultTokenEstimator),
             status_engine: Some(AgentStatusEngine::default()),
         },
@@ -1134,7 +2288,7 @@ fn construction_outside_execution_runtime_fails_typed() {
         clock: None,
         initial_messages: Vec::new(),
         subagents: None,
-        workflow_output: None,
+        role: ConversationRole::Root,
     })
     .expect_err("construction outside Tokio is rejected");
     assert!(matches!(
@@ -1169,16 +2323,13 @@ async fn invalid_model_timeout_policy_fails_before_runtime_ownership_transfer() 
                 explicit_model: true,
                 agent_id: AgentId::new("agent-timeout-construction"),
                 model: scripted_session_model(Arc::new(FakeModel::new(Vec::new()))),
-                approval_mode: ApprovalMode::Policy,
+                approval_mode: ApprovalMode::FullAccess,
                 model_timeout_policy,
                 tool_deadline_policy: crate::tools::deadline::ToolExecutionDeadlinePolicy::default(
                 ),
                 context: ConversationContextConfig {
-                    policy: crate::context::SessionContextPolicy {
-                        reserve_tokens: 0,
-                        keep_recent_tokens: 0,
-                        summary_output_cap: None,
-                    },
+                    status_clock: std::sync::Arc::new(crate::context::SystemClock),
+
                     estimator: Arc::new(DefaultTokenEstimator),
                     status_engine: Some(AgentStatusEngine::default()),
                 },
@@ -1188,7 +2339,7 @@ async fn invalid_model_timeout_policy_fails_before_runtime_ownership_transfer() 
                 clock: None,
                 initial_messages: Vec::new(),
                 subagents: None,
-                workflow_output: None,
+                role: ConversationRole::Root,
             }
         }
     }
@@ -1286,15 +2437,12 @@ async fn invalid_tool_deadline_policy_fails_before_runtime_ownership_transfer() 
                 explicit_model: true,
                 agent_id: AgentId::new("agent-tool-deadline-construction"),
                 model: scripted_session_model(Arc::new(FakeModel::new(Vec::new()))),
-                approval_mode: ApprovalMode::Policy,
+                approval_mode: ApprovalMode::FullAccess,
                 model_timeout_policy: crate::model::ModelTimeoutPolicy::default(),
                 tool_deadline_policy,
                 context: ConversationContextConfig {
-                    policy: crate::context::SessionContextPolicy {
-                        reserve_tokens: 0,
-                        keep_recent_tokens: 0,
-                        summary_output_cap: None,
-                    },
+                    status_clock: std::sync::Arc::new(crate::context::SystemClock),
+
                     estimator: Arc::new(DefaultTokenEstimator),
                     status_engine: Some(AgentStatusEngine::default()),
                 },
@@ -1304,7 +2452,7 @@ async fn invalid_tool_deadline_policy_fails_before_runtime_ownership_transfer() 
                 clock: None,
                 initial_messages: Vec::new(),
                 subagents: None,
-                workflow_output: None,
+                role: ConversationRole::Root,
             }
         }
     }
@@ -1400,7 +2548,7 @@ async fn incomplete_tool_tail_is_repaired_and_pending_remains_intact() {
             .append_canonical(&assistant_tool_block("assistant-tool", "call-1"))
             .expect("assistant tool call");
         store
-            .accept_inbound(crate::durable::inbox::InboundDraft {
+            .accept_inbound(crate::durable::InboundDraft {
                 message_id: None,
                 source: UserSource::Human,
                 kind: InboundKind::Message,
@@ -1517,7 +2665,7 @@ async fn complete_tool_group_is_recoverable_and_admits_normally() {
     let admission = runtime
         .submit_inbound(text_content("hello"))
         .expect("accepted after recovery");
-    runtime.child_attempt_settlement(0).await;
+    runtime.attempt_settlement(0).await;
     let ledger = runtime.coordinator_ledger().expect("settled");
     assert!(
         ledger
@@ -1601,7 +2749,7 @@ async fn recovered_pending_inbound_is_auto_admitted_with_zero_clients() {
         &[],
         |store, _| {
             let accepted = store
-                .accept_inbound(crate::durable::inbox::InboundDraft {
+                .accept_inbound(crate::durable::InboundDraft {
                     message_id: None,
                     source: UserSource::Human,
                     kind: InboundKind::Message,
@@ -1631,7 +2779,7 @@ async fn recovered_pending_inbound_is_auto_admitted_with_zero_clients() {
 
     // Activation is the only trigger. Nothing submits, nothing attaches.
     runtime.activate();
-    runtime.child_attempt_settlement(0).await;
+    runtime.attempt_settlement(0).await;
 
     let ledger = runtime.coordinator_ledger().expect("settled");
     assert_eq!(
@@ -1675,7 +2823,7 @@ async fn class_b_restart_continues_the_adopted_turn_without_duplicating_it() {
         &[],
         |store, conversation_id| {
             let accepted = store
-                .accept_inbound(crate::durable::inbox::InboundDraft {
+                .accept_inbound(crate::durable::InboundDraft {
                     message_id: None,
                     source: UserSource::Human,
                     kind: InboundKind::Message,
@@ -1721,7 +2869,7 @@ async fn class_b_restart_continues_the_adopted_turn_without_duplicating_it() {
     );
 
     runtime.activate();
-    runtime.child_attempt_settlement(0).await;
+    runtime.attempt_settlement(0).await;
 
     let ledger = runtime.coordinator_ledger().expect("settled");
     assert_eq!(
@@ -1771,7 +2919,7 @@ async fn class_b_recovery_uses_the_same_model_turn_start_gate() {
         &[],
         |store, conversation_id| {
             let accepted = store
-                .accept_inbound(crate::durable::inbox::InboundDraft {
+                .accept_inbound(crate::durable::InboundDraft {
                     message_id: None,
                     source: UserSource::Human,
                     kind: InboundKind::Message,
@@ -1888,7 +3036,7 @@ async fn class_c_restart_issues_no_provider_request_of_its_own() {
         &[],
         |store, conversation_id| {
             let accepted = store
-                .accept_inbound(crate::durable::inbox::InboundDraft {
+                .accept_inbound(crate::durable::InboundDraft {
                     message_id: None,
                     source: UserSource::Human,
                     kind: InboundKind::Message,
@@ -1909,6 +3057,7 @@ async fn class_c_restart_issues_no_provider_request_of_its_own() {
                 ))
                 .expect("attempt started");
             let mut snapshot = crate::model::RequestSnapshot::new(
+                crate::runtime::types::ApprovalMode::FullAccess,
                 crate::model::RequestIdentity {
                     attempt_id: dead.clone(),
                     turn: crate::runtime::identity::TurnId::new("0"),
@@ -1921,6 +3070,7 @@ async fn class_c_restart_issues_no_provider_request_of_its_own() {
                 Vec::new(),
                 crate::runtime::RuntimeResourceRevision::new(1),
                 crate::model::ModelInvocationConfig {
+                    replay_binding: Some("test-binding".into()),
                     model: "model-before-restart".to_owned(),
                     protocol: crate::model::ModelProtocol::OpenAiChatCompletions,
                     max_output_tokens: 64,
@@ -1945,6 +3095,8 @@ async fn class_c_restart_issues_no_provider_request_of_its_own() {
                 .freeze_input(
                     store.conversation_id(),
                     &crate::model::ModelRequest {
+                        prompt_fallback_authorization:
+                            crate::model::types::PromptFallbackAuthorization::default(),
                         response_schema: None,
                         response_byte_limit: None,
                         messages: history.messages.clone(),
@@ -1991,7 +3143,7 @@ async fn class_c_restart_issues_no_provider_request_of_its_own() {
     runtime
         .submit_inbound(text_content("a new turn"))
         .expect("accepted after recovery");
-    runtime.child_attempt_settlement(0).await;
+    runtime.attempt_settlement(0).await;
     assert_eq!(
         model.requests().len(),
         1,
@@ -2023,7 +3175,7 @@ async fn class_e_restart_issues_no_replacement_request() {
         &[],
         |store, conversation_id| {
             let accepted = store
-                .accept_inbound(crate::durable::inbox::InboundDraft {
+                .accept_inbound(crate::durable::InboundDraft {
                     message_id: None,
                     source: UserSource::Human,
                     kind: InboundKind::Message,
@@ -2044,6 +3196,7 @@ async fn class_e_restart_issues_no_replacement_request() {
                 ))
                 .expect("attempt started");
             let mut snapshot = crate::model::RequestSnapshot::new(
+                crate::runtime::types::ApprovalMode::FullAccess,
                 crate::model::RequestIdentity {
                     attempt_id: dead.clone(),
                     turn: crate::runtime::identity::TurnId::new("0"),
@@ -2056,6 +3209,7 @@ async fn class_e_restart_issues_no_replacement_request() {
                 Vec::new(),
                 crate::runtime::RuntimeResourceRevision::new(1),
                 crate::model::ModelInvocationConfig {
+                    replay_binding: Some("test-binding".into()),
                     model: "model-before-restart".to_owned(),
                     protocol: crate::model::ModelProtocol::OpenAiChatCompletions,
                     max_output_tokens: 64,
@@ -2080,6 +3234,8 @@ async fn class_e_restart_issues_no_replacement_request() {
                 .freeze_input(
                     store.conversation_id(),
                     &crate::model::ModelRequest {
+                        prompt_fallback_authorization:
+                            crate::model::types::PromptFallbackAuthorization::default(),
                         response_schema: None,
                         response_byte_limit: None,
                         messages: history.messages.clone(),
@@ -2130,7 +3286,7 @@ async fn class_e_restart_issues_no_replacement_request() {
     runtime
         .submit_inbound(text_content("a new turn"))
         .expect("accepted after recovery");
-    runtime.child_attempt_settlement(0).await;
+    runtime.attempt_settlement(0).await;
     assert_eq!(
         model.requests().len(),
         1,
@@ -2193,7 +3349,7 @@ async fn a_restart_allocates_an_attempt_id_past_durable_history() {
     runtime
         .submit_inbound(text_content("after restart"))
         .expect("accepted");
-    runtime.child_attempt_settlement(0).await;
+    runtime.attempt_settlement(0).await;
 
     // The durable Event Journal is the proof: the new attempt's start
     // fact carries an identity that never appeared before.
@@ -2250,7 +3406,6 @@ async fn finish_finite_workflow_child(
             title: "Explore task".into(),
             execution_policy: InheritedExecutionPolicy::default(),
             resolved: test_resolved_subagent("reviewer"),
-            approval_mode: ApprovalMode::Policy,
         },
         admission: ActivationAdmission {
             attachments: Vec::new(),
@@ -2266,6 +3421,7 @@ async fn finish_finite_workflow_child(
                 run_id: node.block.run.clone(),
                 node_id: Box::new(node),
             },
+            approval_mode: crate::runtime::types::ApprovalMode::FullAccess,
         },
     };
     let root = dir.path().join("finite-child");
@@ -2345,11 +3501,14 @@ async fn finite_workflow_committed_physical_proof_survives_runtime_reopen() {
     assert_eq!(snapshot.state, SubagentState::Succeeded);
     assert!(snapshot.is_settled());
     assert_eq!(registry.with_goal_idle(|| true), Some(true));
-    assert!(
+    assert_eq!(
         registry
             .list_agents(crate::runtime::subagent::MAX_AGENT_LIST_LIMIT)
-            .agents
-            .is_empty()
+            .agents,
+        [] as [(
+            crate::runtime::subagent::AgentSnapshot,
+            crate::runtime::subagent::SubagentSnapshot
+        ); 0]
     );
     assert!(matches!(
         registry.wait_agent(&accepted.child_agent_id).await,
@@ -2443,17 +3602,23 @@ async fn finite_workflow_recovery_tracks_physical_obligation_until_exact_owner_p
             registry.unproven_settlements(),
             std::slice::from_ref(&accepted.subagent_id)
         );
-        assert!(
+        assert_eq!(
             registry
                 .list_agents(crate::runtime::subagent::MAX_AGENT_LIST_LIMIT)
-                .agents
-                .is_empty()
+                .agents,
+            [] as [(
+                crate::runtime::subagent::AgentSnapshot,
+                crate::runtime::subagent::SubagentSnapshot
+            ); 0]
         );
         assert!(matches!(
             registry.wait_agent(&accepted.child_agent_id).await,
             Err(AgentControlError::Unknown(_))
         ));
-        assert!(model.requests().is_empty());
+        assert_eq!(
+            model.requests(),
+            [] as [crate::model::types::ModelRequest; 0]
+        );
         let drained = Arc::new(tokio::sync::Notify::new());
         *reopened.inner.probe.lock().unwrap() = Some(CoordinatorProbe {
             drain_linearization: Some(drained.clone()),
@@ -2517,7 +3682,10 @@ async fn finite_workflow_recovery_tracks_physical_obligation_until_exact_owner_p
             1,
             "recovery never reattaches or replays the finite activation"
         );
-        assert!(model.requests().is_empty());
+        assert_eq!(
+            model.requests(),
+            [] as [crate::model::types::ModelRequest; 0]
+        );
         drop(reopened);
         drop(registry);
         tokio::time::resume();

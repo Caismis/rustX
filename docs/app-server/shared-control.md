@@ -4,8 +4,8 @@ This is the implementation contract for issue #532. The implementation base is
 `4ecd28b8834d91566404ccc24a601ba7cf2e9b7d`. The reference is OpenAI Codex
 `rust-v0.166.0`, resolved to immutable commit
 `6ff1e1ca3b30fc8b914720681fcf5fe62e95f856`.
-The public protocol is App Server v75, with Runtime Client v84, Session catalog
-v19, SQLite v86 and Runtime Manifest v5. Earlier protocols and storage layouts
+The public protocol is App Server v82, with Runtime Client v89, Session catalog
+v21, SQLite v116 and Runtime Manifest v7. Earlier protocols and storage layouts
 are rejected; there is no compatibility reader or alternate gateway.
 
 ## Identity, methods and native owners
@@ -24,7 +24,7 @@ journal.
 
 | Pinned Codex capability | rustX public contract | Native owner and intentional difference | Validation |
 | --- | --- | --- | --- |
-| `initialize` | `initialize { protocol_version:74, client, presentation }` | Connection negotiation; rustX retains explicit protocol and finite presentation capabilities | Schema fixtures; transport conformance |
+| `initialize` | `initialize { protocol_version:82, client, presentation }` | Connection negotiation; rustX retains explicit protocol and finite presentation capabilities | Schema fixtures; transport conformance |
 | `thread/start` | `thread/start { settings, dynamicTools, submission? }` -> `session_transition { thread, session, ... }` | SessionController allocates exact native lineage; rustX retains its existing first-submission and editor receipts | Catalog and product first-submit suites |
 | `thread/resume` | `thread/resume { threadId }` -> exact AttachmentTarget | SessionRuntimeManager loads the catalog's exact Session/node; attachment identity includes runtime incarnation | Shared-control conformance; attachment and node-switch tests |
 | Thread read/list/status | `thread/read`, `thread/list { offset, limit, archived }`, `thread/loaded/list { offset, limit }`; `thread/status/changed`, `thread/status/resyncRequired` | Native catalog identities plus SessionRuntimeManager residency and ConversationRuntime activity; 64 rows per Thread page, instance notifications without transcript attachments | Native status, Interaction, physical-tail, shared-control and Web/TUI status regressions |
@@ -35,7 +35,7 @@ journal.
 | `turn/start` | `turn/start { target, inputId, content }` -> `turn_input_accepted { turnId, disposition, message_id, inbound_sequence }` | Conversation coordinator and existing mailbox: start idle work or steer an open active Attempt; one Agent Loop | Real provider `shared_start_steer_sparse_queue...` |
 | `turn/steer` | Required `expectedTurnId`, plus `target`, `inputId`, `content` | Same native coordinator/steering boundary; stale or closed Attempts refuse before durable acceptance | Shared-control conformance; native cancellation tests |
 | `turn/interrupt` | Required exact `turnId` and `target` | Native cancel/start arbitration; an old Turn never selects its successor | Shared-control conformance; product cancellation tests |
-| Explicit queued input | `inbound/queue`, `inbound/edit`, `inbound/remove`, `inbound/submissionLookup` | One existing durable mailbox. Queue entries wait for the next Attempt, remain distinct from steering and retain native CAS revisions | Sparse-adoption SQLite regression; real provider and lost-receipt client tests |
+| Explicit queued input | `inbound/queue`, `inbound/edit`, `inbound/remove`, `inbound/steer`, `inbound/submissionLookup` | One existing durable mailbox. Queue entries wait for the next Attempt and retain native CAS revisions. `inbound/steer` promotes one expected queued row, or all eligible rows through the observed inbound sequence, into the running Attempt without a new identity | Sparse-adoption SQLite regression; durable steer race tests; real provider and lost-receipt client tests |
 | Approval and user input | `item/interaction/request`, a JSON-RPC client result/error, `serverRequest/resolved` | Native Interaction coordinator, including child routing and Workflow Review. rustX preserves typed finite headers, chunked bodies, exact questionnaire numbers and Review subject identity | Native shared-interaction and product prompt tests |
 | Dynamic tools | `dynamicTools` on Thread creation; `item/tool/call`; client result/error | Native ToolOrigin::Host and common Tool Runtime, described below | Real provider broadcast/error/domain-invalid conformance; actual-process recovery |
 | Event subscription | `session/checkpoint`, `session/subscribe`, native `session/event` and invalidations | Independent native replay/registration fences. No controller acquisition or handoff event | Physical receipt/registration tests; product reconnect suites |
@@ -68,7 +68,7 @@ network credential flags are rejected for stdio. Initialize does not authenticat
   `now >= nbf - skew`. Additional role/scope/Thread claims grant no permission tier.
 
 A native client sends `Authorization: Bearer <credential>`. A browser offers
-`rustx.app-server.v75` and `rustx-token.<base64url-no-pad(credential bytes)>`. Encode the ASCII bearer bytes
+`rustx.app-server.v82` and `rustx-token.<base64url-no-pad(credential bytes)>`. Encode the ASCII bearer bytes
 with RFC 4648 URL-safe Base64 and omit padding; native Authorization sends the
 original bytes. There is no raw-token subprotocol alternative. Both reach the same verifier.
 The server selects only the normal protocol, never echoes the secret, and rejects
@@ -124,8 +124,9 @@ retransmits an uncertain mutation.
 
 Explicit queue entries may lie between steering entries. Adoption removes only
 selected native rows, and projection updates remove exact message IDs rather than
-an entire sequence prefix. Native transcript positions and acceptance correlations
-survive adoption. Queue edits/removals use existing pending-item CAS.
+an entire sequence prefix. Acceptance fixes durable message identity, inbound
+sequence, and correlation. Adoption assigns canonical transcript positions in
+actual adoption order. Queue edits/removals use existing pending-item CAS.
 
 The App Server callback broker owns only ephemeral transport correlation. Its
 server incarnation and monotonic counter identify pending requests. Capacity is
@@ -205,8 +206,8 @@ cargo run --all-features --bin rustx -- app-server --listen ws://127.0.0.1:8787 
 node examples/app-server/connect.mjs ws://127.0.0.1:8787/ /absolute/socket-token
 ```
 
-It connects, initializes v75 and prints the read-only `server/info` result. It is
-not an SDK or a second demo application. Rust-derived `v75.schema.json`, `v75.ts`
+It connects, initializes v82 and prints the read-only `server/info` result. It is
+not an SDK or a second demo application. Rust-derived `v82.schema.json`, `v82.ts`
 and fixtures are generated together; product clients validate server output apart
 from the generic client-response envelope so arbitrary callback results cannot
 weaken native server-response validation.
@@ -224,7 +225,7 @@ consumes only that submission's text/files, and TUI settles the retained operati
 Absent proofs and failed reads preserve uncertainty. Recovery never resends input
 or upgrades durable acceptance into execution completion.
 
-## Thread runtime status (v75 amendment)
+## Thread runtime status (v82 amendment)
 
 The public vocabulary follows the pinned Codex
 [Thread status source](https://github.com/openai/codex/blob/6ff1e1ca3b30fc8b914720681fcf5fe62e95f856/codex-rs/app-server/src/thread_status.rs).

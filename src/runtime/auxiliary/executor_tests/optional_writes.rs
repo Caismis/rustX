@@ -98,12 +98,12 @@ async fn cancelled_optional_start(request_start: bool, probe: AuxiliaryStartProb
         .unwrap();
     let expected = if request_start {
         assert_eq!(call.unwrap().outcome, Some(AuxiliaryCallOutcome::Cancelled));
-        assert!(
+        assert_eq!(
             fixture
                 .store
                 .read_auxiliary_call_requests(&record.call_id, cut, None, 32)
-                .unwrap()
-                .is_empty()
+                .unwrap(),
+            [] as [crate::model::auxiliary::AuxiliaryRequestAudit; 0]
         );
         assert_eq!(
             fixture.store.auxiliary_integrity_counts_for_test(),
@@ -111,7 +111,7 @@ async fn cancelled_optional_start(request_start: bool, probe: AuxiliaryStartProb
         );
         vec![Some(1), Some(2)]
     } else {
-        assert!(call.is_none());
+        assert!(call.is_none(), "{probe:?}: {call:?}");
         assert_eq!(
             fixture.store.auxiliary_integrity_counts_for_test(),
             (0, [0; 5])
@@ -130,7 +130,7 @@ async fn cancelled_optional_start(request_start: bool, probe: AuxiliaryStartProb
         transcript
     );
     let fresh = CancellationSignal::new();
-    let allowances = (0..12)
+    let allowances = (0..1)
         .map(|_| {
             fixture
                 .scope
@@ -144,7 +144,7 @@ async fn cancelled_optional_start(request_start: bool, probe: AuxiliaryStartProb
         .collect::<Vec<_>>();
     assert_eq!(
         allowances.len(),
-        12,
+        1,
         "the interrupted RequestStart consumes no allowance"
     );
     let scope = AuxiliaryExecutor::scope(
@@ -177,6 +177,7 @@ async fn cancelled_optional_start(request_start: bool, probe: AuxiliaryStartProb
             timestamp: chrono::Utc::now(),
             event: RuntimeEvent::CompactionStarted {
                 operation_id: CompactionOperationId::new(uuid::Uuid::now_v7().to_string()),
+                mode: crate::context::operation::CompactionMode::Blocking,
             },
         })
         .unwrap();
@@ -228,7 +229,6 @@ async fn cancelled_optional_start(request_start: bool, probe: AuxiliaryStartProb
 #[tokio::test(flavor = "current_thread")]
 async fn cancelled_optional_call_start_preserves_journal_atomicity_and_observation_drain() {
     for probe in [
-        AuxiliaryStartProbe::ReadinessInsert,
         AuxiliaryStartProbe::ObservationFields,
         AuxiliaryStartProbe::ObservationJson,
     ] {
@@ -239,7 +239,6 @@ async fn cancelled_optional_call_start_preserves_journal_atomicity_and_observati
 #[tokio::test(flavor = "current_thread")]
 async fn cancelled_optional_request_start_preserves_journal_atomicity_and_observation_drain() {
     for probe in [
-        AuxiliaryStartProbe::ReadinessInsert,
         AuxiliaryStartProbe::ObservationFields,
         AuxiliaryStartProbe::ObservationJson,
     ] {

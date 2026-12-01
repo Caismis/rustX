@@ -1,3 +1,4 @@
+import { compactionNotice } from '../src/ui/components/status.ts';
 import { checkpointSnapshot, foldRuntimeEvent } from '../../protocol/app-server/projection.ts';
 import { checkpoint } from './support/fixtures.ts';
 import { nativeInteraction } from './support/fixtures.ts';
@@ -205,8 +206,7 @@ describe("presentation projection", () => {
     state = reduce(state, {
       cursor: runtimeCursor(41),
       event: {
-        type: "inbound_enqueued",
-        sequence: "1",
+        type: "message_committed",
         message: userMessage("message-a", "A"),
         transcript_cursor: transcriptCursor(10),
       },
@@ -294,7 +294,7 @@ describe("presentation projection", () => {
               call_id: "call-proposed",
               tool_id: "tool-read",
               name: "Read",
-              arguments: "{}",
+              arguments: '{"arguments":{}}',
               complete: true,
             },
           ],
@@ -366,7 +366,7 @@ describe("presentation projection", () => {
       type: "projection_transition",
       metadata: { read_cut: checkpoint(seed).read_cut, content: [], collections: [] },
       events: [
-        { type: "inbound_enqueued", sequence: "1", message, transcript_cursor: transcriptCursor(1) },
+        { type: "inbound_enqueued", sequence: "1", message },
         { type: "pending_inbound_changed", pending: [{ sequence: "1", revision: "1", message: { ...message, content: [{ type: "text", text: "edited" }] } }] },
         { type: "job_updated", position: 0, job: backgroundExecution("job-1", "running") },
       ],
@@ -379,11 +379,8 @@ describe("presentation projection", () => {
     const { transcript: _rt, transcriptNextCursor: _rn, statistics: _rs, deferredTranscriptEntries: _rd, ...repairedOwned } = repaired;
     assert.deepEqual(owned, repairedOwned);
     assert.deepEqual(next.inbound.pending?.map(item => item.revision), ["1"]);
-    // The edit inside the batch rewrites exactly the row the enqueue displayed.
-    assert.deepEqual(
-      next.transcript.map(entry => entry.kind === "committed" && entry.message.role === "user" && entry.message.content),
-      [[{ type: "text", text: "edited" }]],
-    );
+    assert.deepEqual(next.transcript, []);
+    assert.deepEqual(next.inbound.pending?.[0]?.message.content, [{ type: "text", text: "edited" }]);
     const removed = reduce(next, { cursor: runtimeCursor(2), event: { type: "pending_inbound_changed", pending: [] } });
     assert.deepEqual(removed.transcript, []);
   });
@@ -392,29 +389,6 @@ describe("presentation projection", () => {
     assert.throws(
       () => reduce(historyPresentation("conversation", { entries: [], statistics: undefined } as never), { cursor: runtimeCursor(1), event: { type: "runtime_shutdown" } }),
       /No authoritative checkpoint/,
-    );
-  });
-
-  it("adds a user transcript row only when the durable acceptance event arrives", () => {
-    const state = initial();
-    assert.equal(state.transcript.length, 0);
-    const accepted = reduce(state, {
-      cursor: runtimeCursor(1),
-      event: {
-        type: "inbound_enqueued",
-        sequence: "1",
-        message: {
-          id: "accepted-user",
-          content: [{ type: "text", text: "accepted" }],
-          source: "human",
-          kind: "message",
-        },
-        transcript_cursor: transcriptCursor(1),
-      },
-    });
-    assert.deepEqual(
-      accepted.transcript.map((entry) => entry.kind === "committed" && entry.messageId),
-      ["accepted-user"],
     );
   });
 
@@ -479,7 +453,7 @@ describe("presentation projection", () => {
     ]);
 
     assert.deepEqual(state.pendingInteractions, [question]);
-    assert.equal(state.effectiveApprovalMode, "policy");
+    assert.equal(state.effectiveApprovalMode, "plan");
   });
 
   it("folds committed compaction diagnostics and rebuilds them from a snapshot", () => {
@@ -490,7 +464,10 @@ describe("presentation projection", () => {
         context: {
           compaction_in_progress: false,
           compaction_count: 2,
+          compaction_operations: [{ live: false, status: { operation_id: 'previous-failure', admission_generation: '1', phase: 'failed',
+            accepted_fragments: 0, diagnostic: 'previous failure', triggering_attempt_id: null, waiting_attempt_id: null } }],
           latest_compaction: {
+            operation_id: "compaction-operation-2",
             generation: "2",
             checkpoint_id: "conv_be682c07-c8cf-7a0f-9f06-17a4288267dd",
             activation_id: "7",
@@ -501,6 +478,9 @@ describe("presentation projection", () => {
       },
     ]);
 
+    assert.match(compactionNotice(state)!, /previous failure/);
+    const reopened = replaceFromSnapshot(snapshot({ context: state.context }), state.cursor);
+    assert.match(compactionNotice(reopened)!, /previous failure/);
     assert.equal(state.context.compaction_count, 2);
     assert.equal(state.context.latest_compaction?.generation, "2");
     assert.equal(
@@ -510,6 +490,80 @@ describe("presentation projection", () => {
       ).context.latest_compaction?.tokens_before.source,
       "estimated",
     );
+  });
+
+  for (const type of ['context_compacted', 'checkpoint_advanced'] as const) {
+    it(`dismisses a previously observed inactive summary on ${type}`, () => {
+      const inactive = { live: false, status: { operation_id: 'inactive', admission_generation: '1', phase: 'generating' as const,
+        accepted_fragments: 0, diagnostic: null, triggering_attempt_id: null, waiting_attempt_id: null } };
+      const before = { compaction_in_progress: false, compaction_count: 0, compaction_operations: [inactive] };
+      const state = replaceFromSnapshot(snapshot({ context: before }), runtimeCursor(1));
+      assert.match(compactionNotice(state)!, /no longer active/);
+      const context = { ...before, compaction_count: 1, latest_compaction: {
+        operation_id: 'manual', generation: '1', checkpoint_id: 'new-checkpoint', activation_id: '1',
+        tokens_before: { input_tokens: '50', source: 'estimated' as const }, estimated_tokens_after: '10',
+      } };
+      const cursor = runtimeCursor(2);
+      const event: RuntimeClientEvent = type === 'context_compacted' ? { type, context }
+        : { type, transition: 'checkpoint', checkpoint: checkpoint(snapshot({ context }), cursor) };
+      const next = reduce(state, { cursor, event });
+      assert.equal(compactionNotice(next), undefined);
+      assert.deepEqual(next.context.compaction_operations, [inactive]);
+    });
+  }
+
+  it('preserves a failure first seen with a checkpoint of unknown relative order', () => {
+    const context = { compaction_in_progress: false, compaction_count: 1, latest_compaction: {
+      operation_id: 'manual', generation: '1', checkpoint_id: 'new-checkpoint', activation_id: '1',
+      tokens_before: { input_tokens: '50', source: 'estimated' as const }, estimated_tokens_after: '10',
+    }, compaction_operations: [{ live: false, status: { operation_id: 'unseen', admission_generation: '2', phase: 'failed' as const,
+      accepted_fragments: 0, diagnostic: 'unseen summary failure', triggering_attempt_id: null, waiting_attempt_id: null } }] };
+    const cursor = runtimeCursor(1);
+    const next = reduce(initial(), { cursor, event: { type: 'checkpoint_advanced', transition: 'checkpoint', checkpoint: checkpoint(snapshot({ context }), cursor) } });
+    assert.match(compactionNotice(next)!, /unseen summary failure/);
+  });
+
+  it('preserves a first-seen failure for either checkpoint event and on cold attach', () => {
+    const failed = { live: false, status: { operation_id: 'old', admission_generation: '1', phase: 'failed' as const,
+      accepted_fragments: 0, diagnostic: 'unknown order', triggering_attempt_id: null, waiting_attempt_id: null } };
+    const context = { compaction_in_progress: false, compaction_count: 1, latest_compaction: {
+      operation_id: 'manual', generation: '1', checkpoint_id: 'new-checkpoint', activation_id: '1',
+      tokens_before: { input_tokens: '50', source: 'estimated' as const }, estimated_tokens_after: '10',
+    }, compaction_operations: [failed] };
+    assert.match(compactionNotice(replaceFromSnapshot(snapshot({ context }), runtimeCursor(1)))!, /unknown order/);
+    for (const type of ['context_compacted', 'checkpoint_advanced'] as const) {
+      const cursor = runtimeCursor(1);
+      const event: RuntimeClientEvent = type === 'context_compacted' ? { type, context }
+        : { type, transition: 'checkpoint', checkpoint: checkpoint(snapshot({ context }), cursor) };
+      assert.match(compactionNotice(reduce(initial(), { cursor, event }))!, /unknown order/);
+    }
+  });
+
+  it('retains dismissals across checkpoint repairs and preserves newer and unknown failures', () => {
+    const operation = (id: string, generation: string, phase: 'failed' | 'committed' = 'failed') => ({
+      live: false, status: { operation_id: id, admission_generation: generation, phase, accepted_fragments: 0,
+        diagnostic: phase === 'failed' ? `${id} failure` : null, triggering_attempt_id: null, waiting_attempt_id: null },
+    });
+    const head = (activation: string) => ({ operation_id: `manual-${activation}`, generation: activation,
+      checkpoint_id: `checkpoint-${activation}`, activation_id: activation,
+      tokens_before: { input_tokens: '50', source: 'estimated' as const }, estimated_tokens_after: '10' });
+    const old = operation('old', '1'), unknown = operation('unknown', '2'), newer = operation('newer', '3');
+    const base = { compaction_in_progress: false, compaction_count: 0, compaction_operations: [old] };
+    let state = replaceFromSnapshot(snapshot({ context: base }), runtimeCursor(1));
+    const first = { ...base, compaction_count: 1, latest_compaction: head('1'), compaction_operations: [old, unknown] };
+    state = replaceFromSnapshot(snapshot({ context: first }), runtimeCursor(2), state);
+    assert.match(compactionNotice(state)!, /unknown failure/);
+    const second = { ...first, compaction_count: 2, latest_compaction: head('2'), compaction_operations: [old, unknown, newer] };
+    const cursor = runtimeCursor(3);
+    state = reduce(state, { cursor, event: { type: 'checkpoint_advanced', transition: 'checkpoint', checkpoint: checkpoint(snapshot({ context: second }), cursor) } });
+    assert.match(compactionNotice(state)!, /newer failure/);
+    state = replaceFromSnapshot(snapshot({ context: second }), runtimeCursor(4), state);
+    assert.match(compactionNotice(state)!, /newer failure/);
+    const afterCommit = { ...second, compaction_operations: [old, unknown, operation('committed', '3', 'committed'), operation('latest', '4')] };
+    const cold = replaceFromSnapshot(snapshot({ context: afterCommit }), runtimeCursor(5));
+    assert.match(compactionNotice(cold)!, /latest failure/);
+    const onlyOld = replaceFromSnapshot(snapshot({ context: { ...afterCommit, compaction_operations: afterCommit.compaction_operations.slice(0, 3) } }), runtimeCursor(5));
+    assert.equal(compactionNotice(onlyOld), undefined);
   });
 
   it("rebuilds a mid-stream assistant message from the snapshot alone", () => {
@@ -916,13 +970,11 @@ describe("presentation projection", () => {
         type: "inbound_enqueued",
         sequence: "1",
         message: userMessage("m1", "first"),
-        transcript_cursor: transcriptCursor(1),
       },
       {
         type: "inbound_enqueued",
         sequence: "2",
         message: userMessage("m2", "second"),
-        transcript_cursor: transcriptCursor(2),
       },
     ]);
     assert.equal(state.inbound.pending?.length, 2);
@@ -1262,57 +1314,17 @@ describe("presentation projection", () => {
     assert.equal(state.transcript.length, 0);
   });
 
-  it("fails closed for visible inbound acceptance without a transcript cursor", () => {
-    assert.throws(
-      () =>
-        reduce(initial(), {
-          cursor: runtimeCursor(42),
-          event: {
-            type: "inbound_enqueued",
-            sequence: "1",
-            message: userMessage("missing-inbound-cursor", "bad"),
-          },
-        }),
-      /visible transcript message is missing/,
-    );
-  });
-
-  it("rejects hidden Context inbound with a contradictory cursor", () => {
-    const state = initial();
-    assert.throws(
-      () =>
-        reduce(state, {
-          cursor: runtimeCursor(42),
-          event: {
-            type: "inbound_enqueued",
-            sequence: "1",
-            message: contextUserMessage("hidden-inbound", "runtime status"),
-            transcript_cursor: transcriptCursor(8),
-          },
-        }),
-      /hidden Context message must not carry/,
-    );
-    assert.equal(state.cursor, "0");
-    assert.equal(state.transcript.length, 0);
-  });
-
-  it("displays inbound input only after durable acceptance", () => {
-    const state = initial();
-    // No client-side semantic echo exists before the runtime fact arrives.
-    assert.equal(state.transcript.length, 0);
-
-    const accepted = fold(state, [
-      {
-        type: "inbound_enqueued",
-        sequence: "1",
-        message: userMessage("m1", "hello"),
-        transcript_cursor: transcriptCursor(1),
-      },
+  it("displays the user message at adoption after intervening assistant output", () => {
+    const message = userMessage("queued", "follow-up");
+    const pending = fold(initial(), [{ type: "inbound_enqueued", sequence: "1", message }]);
+    assert.deepEqual(pending.transcript, []);
+    assert.equal(pending.inbound.pending?.[0]?.message.id, message.id);
+    const adopted = fold(pending, [
+      { type: "message_committed", message: assistantMessage("reply", "first reply"), transcript_cursor: transcriptCursor(1) },
+      { type: "inbound_drained", watermark: "1", count: 1, message_ids: [message.id] },
+      { type: "message_committed", message, transcript_cursor: transcriptCursor(2) },
     ]);
-
-    assert.equal(accepted.transcript.length, 1);
-    assert.equal(accepted.transcript[0]?.kind, "committed");
-    assert.equal(accepted.inbound.pending?.[0]?.message.id, "m1");
+    assert.deepEqual(adopted.transcript.map(row => row.kind === "committed" && row.messageId), ["reply", "queued"]);
   });
 
   it("does not carry local semantic state through an authoritative repair", () => {
@@ -1405,7 +1417,7 @@ it('T14 T19 canonical Tool result commitment is separate from execution-terminal
     {type:'attempt_started',attempt_id:'a1',execution_settings:null,model:attemptModel('alpha/model-a')},
     {type:'assistant_message_started',attempt_id:'a1',message_id:'m1'},
     {type:'tool_call_started',position:0,foreground_position:0,attempt_id:'a1',message_id:'m1',block_index:0,call:{id:'call',tool_id:'tool',name:'native Tool'}},
-    {type:'tool_call_assembled',position:0,foreground_position:0,attempt_id:'a1',message_id:'m1',block_index:0,call:{id:'call',tool_id:'tool',name:'native Tool',arguments:'{}'},arguments_json:'{}'},
+    {type:'tool_call_assembled',position:0,foreground_position:0,attempt_id:'a1',message_id:'m1',block_index:0,call:{id:'call',tool_id:'tool',name:'native Tool',arguments:{arguments:{}}},arguments_json:'{"arguments":{}}'},
     {type:'tool_execution_started',attempt_id:'a1',tool_call_id:'call',tool_id:'tool',occurrence},
   ]);
   const committed=fold(started,[{result_deferred:false,type:'tool_result_committed',attempt_id:'a1',occurrence,result,result_metadata_ref:null}]);
@@ -1420,7 +1432,7 @@ it('T14 T19 canonical Tool result commitment is separate from execution-terminal
 it('T14 T17 native Trace read-domain head remains in the locally Applied checkpoint', () => {
   const initial = snapshot();
   const state = replaceFromSnapshot(checkpointSnapshot(checkpoint(initial)), '0');
-  const trace: import('../../protocol/app-server/v75.ts').TracePage = {records: [{
+  const trace: import('../../protocol/app-server/v82.ts').TracePage = {records: [{
     id: 'request:J1', position: 'native-trace-1', kind: 'request', state: 'running', fields: [], collections: [],
     location: {attempt_id: 'attempt-1', step_id: 'turn-1'}, timing: {started_at: '2026-01-01T00:00:00Z'},
     calls: [], attachments: [], has_detail: true, truncated: false,
@@ -1434,7 +1446,7 @@ it('T14 T17 native Trace read-domain head remains in the locally Applied checkpo
 it('T14 T19 deferred publication settlement retains source facts without settling execution', () => {
   const initial = snapshot({attempt: attemptView({attempt_id:'attempt-1'})});
   const state = replaceFromSnapshot(checkpointSnapshot(checkpoint(initial)), '0');
-  const sourceCut: import('../../protocol/app-server/v75.ts').ObservationReadCut = {
+  const sourceCut: import('../../protocol/app-server/v82.ts').ObservationReadCut = {
     read: {conversation_id: initial.conversation_id, journal:'0', transcript:'1', mutation_revision:'0', ledger_through:'0', surface_revision:'0', transcript_total:'1', pending_through:'0', pending_total:'0'},
     ledger_through:'0', transcript_total:'1', surface_revision:'0', inherited_through:'0',
   };

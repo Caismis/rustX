@@ -58,8 +58,8 @@ never replaced by a synthetic execution ID. Navigation to a committed Assistant
 requires an explicit native identity relation at the captured canonical frontier.
 
 Request field metadata is selected through the Store's immutable selected-input
-root and its authenticated Source augmentation. Requests retain their own original
-capture witness, sequence and occurrence order; shared nodes do not substitute a
+root and its content-addressed Source augmentation. Requests retain their own
+native identity, sequence and occurrence order; shared nodes do not substitute a
 later request's identity. Original ranges and bounded field previews use the same
 composed source at the captured cut. Their work limits differ from ordinary
 segmented canonical, Journal and state sources; see [Request field metadata](#request-field-metadata)
@@ -133,8 +133,9 @@ Each turn carries two native previews, matching DeepSeek Harness's turn outline.
 with Human or delegated-Agent source and ordinary Message kind adopted with this Attempt, or adopted while idle
 after the previous Attempt started and before this one did. Steering of the
 previous turn carries that turn's identity and never opens this one; automatic
-continuation has no prompt. Queued inbound reserves its transcript position at
-acceptance, so transcript adjacency is never used to find a prompt. `response`
+continuation has no prompt. The chat places queued and steering inputs at
+the boundary where the runtime adopts them for model input. The Turn outline
+uses native Attempt membership to identify its prompt. `response`
 is the newest text/refusal-bearing Assistant member, present only once the turn
 has a terminal at the cut. Both join text blocks with single spaces, collapse
 whitespace and end with an ellipsis when clipped: at most 50 and 120 Unicode
@@ -262,9 +263,9 @@ read-model ownership.
 
 A read cut C is `(ConversationId, journal, transcript, mutation_revision)`, the
 inclusive upper bounds one read was captured at. `mutation_revision` is the
-native monotonic epoch of successful pending-body edits/removals. Pending
-adoption preserves its accepted body and position; new admissions and ordinary
-execution append facts. Projection activation preserves immutable Ledger/Journal
+native monotonic epoch for mutations to the captured transcript. Pending input
+retains its message identity through adoption; chat order follows the adopted
+input batch and the surrounding execution facts. Projection activation preserves immutable Ledger/Journal
 meaning. Latest reads capture a fresh C. Anchor and continuation reads name C and reject
 foreign, future or mutated cuts; append-only growth remains reconstructible.
 
@@ -477,31 +478,32 @@ wire JSON dump. Form validation remains local and terminal model failures stay
 at their durable turn positions. Dismissing a transient notice never verifies a
 native uncertain outcome or replays a request.
 
-The immutable inherited transcript boundary was introduced in SQLite schema 58 and remains part of the current schema 85 lineage bootstrap. Initialization records the final native transcript watermark in the same transaction as the seed, including terminal-only inherited Turns and excluding invisible Context messages. Repeated bounded transcript and checkpoint reads resolve this boundary through a single bootstrap primary-key lookup. Older development stores are rejected without migration.
+The immutable inherited transcript boundary was introduced in SQLite schema 58 and remains part of the current schema 87 lineage bootstrap. Initialization records the final native transcript watermark in the same transaction as the seed, including terminal-only inherited Turns and excluding invisible Context messages. Repeated bounded transcript and checkpoint reads resolve this boundary through a single bootstrap primary-key lookup. Older development stores are rejected without migration.
 
 ## Request field metadata
 
-SQLite schema 85 stores frozen Request metadata separately from the native
+SQLite schema 90 stores frozen Request metadata separately from the native
 immutable selected-input tree. The Store owns that balanced tree and its canonical
 Original/Derived provenance. Request rows bind its root identity, digest and count;
 explicit historical reconstruction loads the selected input, while publication and
-settlement read only authenticated request metadata. Older development stores are
+settlement read only validated native request metadata. Older development stores are
 rejected without migration.
 
 Request Source augments those same native nodes with immutable encoded fragments
 and field geometry. It does not own a second input selection. Unchanged native
-subtrees share Source augmentation; a Request retains a finite root and original
-capture witness. Journal sequence and occurrence rank are substituted at read
+subtrees share Source augmentation; a Request retains a finite root and checksum. Journal sequence and occurrence rank are substituted at read
 time with checked, independent decimal-width accounting: 20 Journal widths and
 four occurrence-rank widths cover native sequences and the 8,192-item limit.
 Equal sums of decimal widths do not imply equal header admission. The resulting
 bytes preserve the original JSON representation.
-Reuse validates the earlier capture's witness rather than treating a newly hashed
-optional row as authoritative. Native root identity, readable cut, representation
-and original publication authorization remain mandatory.
+Reuse resolves the augmentation by native node identity and digest without walking
+an earlier capture proof. Native root identity, readable cut, representation and
+publication authorization remain mandatory. Content checksums detect inconsistent
+bytes; they do not independently authenticate a coherently rewritten optional
+Source graph against its original capture. There is no duplicate root witness seat.
 
-Fragment pages are authenticated and limited to 65,536 bytes before allocation.
-Schema 71 uses the `RXSP` version-1 binary page encoding: a typed leaf or branch,
+Fragment pages are content-addressed and limited to 65,536 bytes before allocation.
+Schema 74 uses the `RXSP` version-1 binary page encoding: a typed leaf or branch,
 bounded little-endian lengths, raw value bytes and raw 32-byte child hashes.
 Decoding rejects unknown versions/types, excess count/length, invalid UTF-8 keys,
 truncation, trailing bytes and inconsistent ordering/depth. There is no JSON-page
@@ -525,9 +527,9 @@ and Source nodes, metadata bytes, and emitted content separately.
 Each field Fact is stored once. A parent/ordinal child index entry contains only
 the canonical child path, which the existing field lookup resolves. Reading that
 reference checks its 4,096-byte encoded bound before parsing, exact parent and
-one-level depth, component bounds and canonical encoding. Page hashes and the
-independent original capture witness still fence replacement; a rehashed child
-path cannot authorize a different native source. This format removes duplicated
+one-level depth, component bounds and canonical encoding. Page hashes detect inconsistent replacement; native root identity and read-cut
+checks still fence access to a different native source. Coherent retagging within
+the optional graph is outside the retained integrity guarantee. This format removes duplicated
 Fact payloads without adding a lookup or changing original content bytes.
 
 Fixed identity columns precede growing payload columns in SQLite records. All
@@ -577,7 +579,7 @@ before successful completion; it does not prescan bodies under the capture barri
 
 ## Canonical append frontier
 
-Upstream schema 70 removed `surface_head.active_json`; the integrated schema 85 retains that layout.
+Upstream schema 70 removed `surface_head.active_json`; the integrated schema 87 retains that layout.
 The immutable Ledger and selected checkpoint remain the active-identity authorities.
 Cold/invalidated append validates the same bounded suffix and Original dependencies.
 Warm append may reuse a disposable connection-local validation count, checked

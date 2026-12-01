@@ -67,11 +67,11 @@ use rustx::runtime_client::{
 };
 use rustx::tools::executor::ToolRegistry;
 use rustx::tools::types::{
-    ToolCancellationPhase, ToolConcurrencyPolicy, ToolExecutionPolicy, ToolExecutionStatus,
-    ToolOrigin,
+    ToolCancellationPhase, ToolExecutionPolicy, ToolExecutionStatus, ToolOrigin,
 };
 use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
 
+use super::audit::assert_permission_reminder;
 use super::fake::{FakeModel, FakeStep, FakeTool, ScriptedCall, await_started, success_result};
 use crate::scripted_suites::common;
 
@@ -81,7 +81,9 @@ use crate::scripted_suites::common;
 /// model releases on an explicit signal). This bounds only total wall time
 /// so a scheduling stall on a loaded runner cannot hang the suite; no
 /// assertion depends on its value.
-const LIVENESS_GUARD: Duration = Duration::from_mins(2);
+// Scenario-level guard: long enough for slow CI hosts, short enough that a
+// Plan/Ask stall fails the job instead of burning the contracts timeout.
+const LIVENESS_GUARD: Duration = Duration::from_secs(45);
 
 // ---------------------------------------------------------------------------
 // The driver abstraction
@@ -385,7 +387,7 @@ pub async fn stdio_subscription_change_retires_buffered_notifications(detach: bo
         let mut driver = StdioJsonlDriver::new(&fixture.host);
         let (_, cursor) = initialize(&mut driver, 1).await;
         submit(&mut driver, 2, "complete before replay").await;
-        fixture.runtime.child_attempt_settlement(0).await;
+        fixture.runtime.attempt_settlement(0).await;
         fixture.host.projection_settled().await;
         let (_, settled) = snapshot(&mut driver, 3).await;
 
@@ -393,7 +395,7 @@ pub async fn stdio_subscription_change_retires_buffered_notifications(detach: bo
         // No response is outstanding. These bytes are a real notification
         // already written before the next request; leave it unread so that
         // request's ordinary demultiplexer must buffer it before its response.
-        assert!(!driver.from_session.fill_buf().await.unwrap().is_empty());
+        assert_ne!(driver.from_session.fill_buf().await.unwrap(), [] as [u8; 0]);
         snapshot(&mut driver, 5).await;
         let buffered = driver
             .buffered_events
@@ -728,9 +730,13 @@ pub async fn receive_until(
                 expected,
                 "one subscription observes strictly contiguous cursors"
             );
-            match &event.event {
+            match event.event.as_ref() {
                 RuntimeClientEvent::ProjectionTransition { metadata, .. } => {
                     assert_eq!(metadata.read_cut.revision, event.cursor.get());
+                }
+                RuntimeClientEvent::ProjectionDelta { metadata, .. } => {
+                    assert_eq!(metadata.read_cut.revision, event.cursor.get());
+                    assert_eq!(metadata.base_cursor.get() + 1, event.cursor.get());
                 }
                 RuntimeClientEvent::CheckpointAdvanced { checkpoint, .. } => {
                     assert_eq!(checkpoint.cursor, event.cursor);
@@ -772,7 +778,9 @@ async fn receive_read_domain_suffix(
             .iter()
             .all(|event| event.event.facts().iter().any(|fact| matches!(
                 fact,
-                RuntimeClientEvent::TraceChanged | RuntimeClientEvent::ReadDomainsUpdated { .. }
+                RuntimeClientEvent::TraceChanged
+                    | RuntimeClientEvent::ReadDomainsUpdated { .. }
+                    | RuntimeClientEvent::ReadDomainsPatched { .. }
             )))
     );
 }
@@ -873,12 +881,13 @@ pub async fn unsupported_protocol_version_is_typed(factory: &dyn DriverFactory) 
         .await;
     let mut driver = connect(&fixture, factory);
 
-    // v73 cannot decode the new closed ModelCapabilities view. Reject it
-    // before any checkpoint or model catalog can cross this connection.
+    // Earlier vocabularies are rejected before any checkpoint or model
+    // catalog can cross this connection.
+    let previous = rustx::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION - 1;
     let old = driver
         .request(RuntimeClientRequest::Initialize {
             id: RequestId::new(6),
-            protocol_version: 73,
+            protocol_version: previous,
         })
         .await;
     assert_eq!(old.id, RequestId::new(6));
@@ -886,7 +895,7 @@ pub async fn unsupported_protocol_version_is_typed(factory: &dyn DriverFactory) 
         error(old),
         RuntimeClientError::UnsupportedProtocolVersion {
             supported: rustx::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION,
-            requested: 73,
+            requested: previous,
         }
     );
 
@@ -1020,7 +1029,10 @@ pub async fn detach_then_reinitialize(factory: &dyn DriverFactory) {
     })
     .await;
     let event_cursor = events.last().expect("at least one event").cursor;
-    let (_, settled_cursor) = snapshot_of(&mut *driver, 30).await;
+    let (settled_snapshot, settled_cursor) = snapshot_of(&mut *driver, 30).await;
+    let reminder_id = assert_permission_reminder(&settled_snapshot.messages)
+        .id
+        .clone();
     receive_read_domain_suffix(&mut *driver, event_cursor, settled_cursor).await;
 
     let response = driver
@@ -1055,9 +1067,14 @@ pub async fn detach_then_reinitialize(factory: &dyn DriverFactory) {
     receive_read_domain_suffix(&mut *driver, settled_cursor, reattached).await;
     assert_eq!(
         snapshot.messages.len(),
-        3,
+        4,
         "the settled attempt and canonical history survived detach"
     );
+    assert_eq!(
+        assert_permission_reminder(&snapshot.messages).id,
+        reminder_id
+    );
+    assert_eq!(snapshot.messages, settled_snapshot.messages);
 }
 
 /// A successful `shutdown` is semantic shutdown, not detach and not
@@ -1132,7 +1149,9 @@ pub async fn submission_acceptance_is_not_settlement(factory: &dyn DriverFactory
             FakeStep::ParkUntilReleased(release_rx),
             FakeStep::Emit(ModelEvent::TextDelta {
                 block_index: ContentBlockIndex::new(0),
-                text: "done".to_owned(),
+                // Deterministic pressure makes this a streaming scenario even when
+                // a short final answer uses only its canonical notification.
+                text: ".".repeat(65_536),
             }),
             FakeStep::Emit(ModelEvent::Completed {
                 finish_reason: ModelFinishReason::Stop,
@@ -1221,7 +1240,12 @@ pub async fn submission_acceptance_is_not_settlement(factory: &dyn DriverFactory
         snapshot_cursor,
     )
     .await;
-    assert_eq!(snapshot.messages.len(), 3);
+    assert_eq!(snapshot.messages.len(), 4);
+    let reminder = assert_permission_reminder(&snapshot.messages);
+    assert!(fixture.model.requests()[0].messages.iter().any(|message| {
+        matches!(message, rustx::model::ModelInputMessage::Canonical(MessageBlock::User(user))
+            if user.id == reminder.id)
+    }));
     assert!(matches!(
         snapshot.attempt.expect("attempt").phase,
         rustx::runtime_client::RuntimeClientAttemptPhase::Settled { .. }
@@ -1405,6 +1429,7 @@ impl PreToolPolicy for BeforeStartPolicy {
     fn evaluate<'a>(
         &'a self,
         _view: &'a PreToolView<'a>,
+        _cancellation: &'a rustx::runtime::cancellation::ExecutionCancellation,
     ) -> BoxFuture<'a, Result<PreToolDecision, LifecycleError>> {
         let entered = self.entered.clone();
         let mut release = self.release.clone();
@@ -1584,9 +1609,9 @@ pub async fn before_start_cancellation_repairs_runtime_client(factory: &dyn Driv
     );
     assert_eq!(
         foreground[0].committed_result.as_ref(),
-        Some(&tool_message.result)
+        Some(tool_message.result.as_ref())
     );
-    assert_eq!(&tool_message.result, settlements[0].1);
+    assert_eq!(tool_message.result.as_ref(), settlements[0].1);
     assert_eq!(Some(&attempt_id), attempt.attempt_id.as_ref());
     assert!(calls.borrow().is_empty(), "the executor was never invoked");
 }
@@ -1605,12 +1630,7 @@ pub async fn foreground_tool_lifecycle(factory: &dyn DriverFactory) {
     }));
     let mut tools = ToolRegistry::new();
     FakeTool::new(
-        common::tool_policies(
-            "alpha",
-            "tool-alpha",
-            ToolExecutionPolicy::ForegroundOnly,
-            ToolConcurrencyPolicy::Sequential,
-        ),
+        common::tool_policies("alpha", "tool-alpha", ToolExecutionPolicy::ForegroundOnly),
         success_result("a"),
     )
     .register(&mut tools);
@@ -1733,21 +1753,11 @@ pub async fn parallel_tools_keep_independent_identities(factory: &dyn DriverFact
     }));
 
     let (tool_a, release_a) = FakeTool::parking(
-        common::tool_policies(
-            "alpha",
-            "tool-alpha",
-            ToolExecutionPolicy::ForegroundOnly,
-            ToolConcurrencyPolicy::Parallel,
-        ),
+        common::tool_policies("alpha", "tool-alpha", ToolExecutionPolicy::ForegroundOnly),
         success_result("a"),
     );
     let (tool_b, release_b) = FakeTool::parking(
-        common::tool_policies(
-            "beta",
-            "tool-beta",
-            ToolExecutionPolicy::ForegroundOnly,
-            ToolConcurrencyPolicy::Parallel,
-        ),
+        common::tool_policies("beta", "tool-beta", ToolExecutionPolicy::ForegroundOnly),
         success_result("b"),
     );
     let mut started_a = tool_a.started();
@@ -1870,12 +1880,7 @@ pub async fn background_execution_lifecycle(factory: &dyn DriverFactory) {
     }));
 
     let (tool, _release) = FakeTool::parking(
-        common::tool_policies(
-            "bg",
-            "tool-bg",
-            ToolExecutionPolicy::ModelSelectable,
-            ToolConcurrencyPolicy::Sequential,
-        ),
+        common::tool_policies("bg", "tool-bg", ToolExecutionPolicy::ModelSelectable),
         success_result("bg"),
     );
     let mut tools = ToolRegistry::new();
@@ -2093,7 +2098,7 @@ pub async fn agent_status_is_runtime_owned(factory: &dyn DriverFactory) {
         !status.sections.is_empty(),
         "the structured sections are projected, not only the rendering"
     );
-    assert!(!status.rendered.is_empty());
+    assert_ne!(status.rendered, "");
 
     // Placement is a runtime fact, published once with the opportunity that
     // established it, not something a client derives from arrival order. This
@@ -2118,7 +2123,10 @@ pub async fn agent_status_is_runtime_owned(factory: &dyn DriverFactory) {
     // The snapshot carries the same composed observation, in the same
     // bounded window a subscriber folded.
     let (snapshot, _) = snapshot_of(&mut *driver, 4).await;
-    assert_eq!(snapshot.statuses.as_slice(), std::slice::from_ref(status));
+    assert_eq!(
+        snapshot.statuses.as_slice(),
+        std::slice::from_ref(status.as_ref())
+    );
     assert!(snapshot.messages.iter().any(|message| {
         matches!(
             message,
@@ -2135,12 +2143,7 @@ pub async fn agent_status_is_runtime_owned(factory: &dyn DriverFactory) {
 pub async fn capability_projection_is_deterministic(factory: &dyn DriverFactory) {
     let mut base = ToolRegistry::new();
     FakeTool::new(
-        common::tool_policies(
-            "ls",
-            "tool-ls",
-            ToolExecutionPolicy::ForegroundOnly,
-            ToolConcurrencyPolicy::Sequential,
-        ),
+        common::tool_policies("ls", "tool-ls", ToolExecutionPolicy::ForegroundOnly),
         success_result("listed"),
     )
     .register(&mut base);
@@ -2401,6 +2404,8 @@ pub async fn capability_projection_covers_mcp_origins(
                 )]),
             },
             policy: rustx::tools::types::ToolInvocationPolicy::default(),
+            permissions: None,
+            tool_permissions: std::collections::BTreeMap::new(),
         },
     )]);
     let fixture = ConformanceFixture::builder(&conversation(factory, "mcp"))
@@ -2465,7 +2470,10 @@ pub async fn snapshot_and_cursor_linearize(factory: &dyn DriverFactory) {
         .await;
     let mut driver = connect(&fixture, factory);
     let (initial, initial_cursor) = initialize(&mut *driver, 1).await;
-    assert!(initial.messages.is_empty());
+    assert_eq!(
+        initial.messages,
+        [] as [crate::message::types::MessageBlock; 0]
+    );
 
     submit(&mut *driver, 2, "hello").await;
     await_model_parked(&fixture.model).await;
@@ -2474,7 +2482,8 @@ pub async fn snapshot_and_cursor_linearize(factory: &dyn DriverFactory) {
     // through its cursor: the inbound message is already committed.
     let (mid, mid_cursor) = snapshot_of(&mut *driver, 3).await;
     assert!(mid_cursor > initial_cursor);
-    assert_eq!(mid.messages.len(), 2);
+    assert_eq!(mid.messages.len(), 3);
+    let reminder_id = assert_permission_reminder(&mid.messages).id.clone();
 
     // Subscribing after that cursor observes only later events, with no gap
     // and no replay of what the snapshot already contains.
@@ -2488,7 +2497,10 @@ pub async fn snapshot_and_cursor_linearize(factory: &dyn DriverFactory) {
             .any(|fact| matches!(fact, RuntimeClientEvent::AttemptSettled { .. }))
     })
     .await;
-    assert!(!events.is_empty());
+    assert_ne!(
+        events,
+        [] as [crate::runtime_client::types::RuntimeClientProtocolEvent; 0]
+    );
 
     let (settled, settled_cursor) = snapshot_of(&mut *driver, 5).await;
     receive_read_domain_suffix(
@@ -2497,7 +2509,11 @@ pub async fn snapshot_and_cursor_linearize(factory: &dyn DriverFactory) {
         settled_cursor,
     )
     .await;
-    assert_eq!(settled.messages.len(), 3);
+    assert_eq!(settled.messages.len(), 4);
+    assert_eq!(
+        assert_permission_reminder(&settled.messages).id,
+        reminder_id
+    );
 }
 
 /// An unserviceable cursor fails with the typed `resync_required`, a fresh
@@ -2554,9 +2570,14 @@ pub async fn resync_required_and_snapshot_repair(factory: &dyn DriverFactory) {
     let (repaired, repaired_cursor) = snapshot_of(&mut *driver, 4).await;
     assert_eq!(
         repaired.messages.len(),
-        2,
-        "the inbound message and admitted Agent Status fact committed"
+        3,
+        "the inbound message, Agent Status and permission reminder committed"
     );
+    let reminder = assert_permission_reminder(&repaired.messages);
+    assert!(fixture.model.requests()[0].messages.iter().any(|message| {
+        matches!(message, rustx::model::ModelInputMessage::Canonical(MessageBlock::User(user))
+            if user.id == reminder.id)
+    }));
     subscribe(&mut *driver, 5, repaired_cursor).await;
 
     // Continuing from the repaired cursor is contiguous: one further

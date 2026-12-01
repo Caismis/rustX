@@ -9,7 +9,7 @@ it("CFG3 reconnect reconstructs published and admitted generations without repla
   const native = snapshot({
     model: sessionModel("ses_5f9678b9-a001-7a5a-ba04-f2df4d59b899"),
     resources: { inspection: { main: null, agents: {}, workflows: {}, sources: {}, skills: [], skill_diagnostics: [], definitions: [], resource_diagnostics: [] }, revision: "8", context_files: [], agent_profile: false },
-    attempt: attemptView({ model: attemptModel("admitted-model"), execution_settings: { resource_revision: "7", approval_mode: "policy" } }),
+    attempt: attemptView({ model: attemptModel("admitted-model"), execution_settings: { resource_revision: "7", approval_mode: "plan" } }),
     effective_plugins: { goal: null, todo: {}, agent_status: null },
   });
   const live = replaceFromSnapshot(native, runtimeCursor(50));
@@ -69,42 +69,6 @@ it("CFG275 redacted native causes match the TypeScript wire unions", () => {
       "source": "workspace",
       "package": "/workspace/.agents/skills/review",
       "cause": {
-        "cause": "invalid_name",
-        "directory": "/workspace/.agents/skills/review"
-      }
-    },
-    {
-      "kind": "package_invalid",
-      "source": "workspace",
-      "package": "/workspace/.agents/skills/review",
-      "cause": {
-        "cause": "name_directory_mismatch",
-        "directory": "/workspace/.agents/skills/review"
-      }
-    },
-    {
-      "kind": "package_invalid",
-      "source": "workspace",
-      "package": "/workspace/.agents/skills/review",
-      "cause": {
-        "cause": "missing_skill_markdown",
-        "directory": "/workspace/.agents/skills/review"
-      }
-    },
-    {
-      "kind": "package_invalid",
-      "source": "workspace",
-      "package": "/workspace/.agents/skills/review",
-      "cause": {
-        "cause": "skill_markdown_not_regular_file",
-        "directory": "/workspace/.agents/skills/review"
-      }
-    },
-    {
-      "kind": "package_invalid",
-      "source": "workspace",
-      "package": "/workspace/.agents/skills/review",
-      "cause": {
         "cause": "malformed_frontmatter",
         "directory": "/workspace/.agents/skills/review"
       }
@@ -123,54 +87,14 @@ it("CFG275 redacted native causes match the TypeScript wire unions", () => {
       "source": "workspace",
       "package": "/workspace/.agents/skills/review",
       "cause": {
-        "cause": "invalid_compatibility",
-        "directory": "/workspace/.agents/skills/review"
-      }
-    },
-    {
-      "kind": "package_invalid",
-      "source": "workspace",
-      "package": "/workspace/.agents/skills/review",
-      "cause": {
-        "cause": "malformed_metadata",
-        "directory": "/workspace/.agents/skills/review"
-      }
-    },
-    {
-      "kind": "package_invalid",
-      "source": "workspace",
-      "package": "/workspace/.agents/skills/review",
-      "cause": {
-        "cause": "invalid_dependency_declaration",
-        "directory": "/workspace/.agents/skills/review"
-      }
-    },
-    {
-      "kind": "package_invalid",
-      "source": "workspace",
-      "package": "/workspace/.agents/skills/review",
-      "cause": {
-        "cause": "unsupported_symlink",
-        "path": "/workspace/.agents/skills/review"
-      }
-    },
-    {
-      "kind": "package_invalid",
-      "source": "workspace",
-      "package": "/workspace/.agents/skills/review",
-      "cause": {
         "cause": "unrepresentable_root",
         "path": "/workspace/.agents/skills/review"
       }
     },
     {
-      "kind": "package_invalid",
+      "kind": "package_warning",
       "source": "workspace",
-      "package": "/workspace/.agents/skills/review",
-      "cause": {
-        "cause": "io",
-        "path": "/workspace/.agents/skills/review"
-      }
+      "package": "/workspace/.agents/skills/review/SKILL.md"
     }
   ]
 };

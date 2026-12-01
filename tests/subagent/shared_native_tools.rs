@@ -1,9 +1,10 @@
 //! Real child native mutations against a nested, frozen Session binding.
 use super::*;
 use serde_json::{Value, json};
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
 fn tool_reply(name: &str, arguments: &Value) -> crate::common::FixtureReply {
+    let arguments = crate::common::tool_call_envelope(arguments.clone());
     let chunk = json!({"id":"shared-tools", "object":"chat.completion.chunk",
         "created":1, "model":"subagent-model", "choices":[{"index":0,
         "delta":{"role":"assistant", "tool_calls":[{"index":0,
@@ -37,6 +38,20 @@ fn route_native_tools(body: &str) -> crate::common::FixtureReply {
                 &json!({"title":"Exercise native file tools", "agent":"explore", "task":"CHILD-NATIVE-TOOLS"}),
             )
         } else {
+            assert_eq!(results.len(), 1, "one Root subagent creation result");
+            assert_eq!(results[0]["tool_call_id"], "shared-subagent");
+            let receipt: Value = serde_json::from_str(
+                results[0]["content"]
+                    .as_str()
+                    .expect("Chat tool content is plain text"),
+            )
+            .expect("the creation result retains its exact business JSON");
+            assert_eq!(receipt.as_object().unwrap().len(), 4);
+            assert_eq!(receipt["agent"], "explore");
+            assert_eq!(receipt["state"], "active");
+            for identity in ["agent_id", "activation_id"] {
+                assert!(receipt[identity].as_str().is_some_and(|id| !id.is_empty()));
+            }
             crate::common::sse_fixture("openai_chat", "plain_text.sse")
         };
     }
@@ -59,9 +74,9 @@ fn route_native_tools(body: &str) -> crate::common::FixtureReply {
         0 => tool_reply("write", &json!({"path":"child.txt", "content":"before\n"})),
         1 => {
             assert!(
-                results[0]["content"][0]["text"]
+                results[0]["content"]
                     .as_str()
-                    .unwrap()
+                    .expect("Chat tool content is plain text")
                     .contains("Successfully wrote")
             );
             tool_reply(
@@ -71,30 +86,30 @@ fn route_native_tools(body: &str) -> crate::common::FixtureReply {
         }
         2 => {
             assert!(
-                results[1]["content"][0]["text"]
+                results[1]["content"]
                     .as_str()
-                    .unwrap()
+                    .expect("Chat tool content is plain text")
                     .contains("Successfully replaced")
             );
             tool_reply("read", &json!({"path":"child.txt"}))
         }
         3 => {
             assert!(
-                results[2]["content"][0]["text"]
+                results[2]["content"]
                     .as_str()
-                    .unwrap()
+                    .expect("Chat tool content is plain text")
                     .contains("after")
             );
             tool_reply(
                 "bash",
-                &json!({"command":"test \"$(cat child.txt)\" = after && printf 'NATIVE-BASH-OK\\n'", "execution_mode":"foreground"}),
+                &json!({"command":"read -r ready < .python-probe-ready && test \"$(cat child.txt)\" = after && printf 'NATIVE-BASH-OK\\n'", "execution_mode":"foreground"}),
             )
         }
         4 => {
             assert!(
-                results[3]["content"][0]["text"]
+                results[3]["content"]
                     .as_str()
-                    .unwrap()
+                    .expect("Chat tool content is plain text")
                     .contains("NATIVE-BASH-OK")
             );
             crate::common::sse_fixture("openai_chat", "subagent_child_answer.sse")
@@ -140,20 +155,45 @@ async fn a_real_child_executes_native_tools_in_the_frozen_nested_workspace() {
     let worktrees = git(&repository, &["worktree", "list", "--porcelain"]);
     let refs = git(&repository, &["show-ref"]);
     let identity = std::fs::metadata(&workspace).unwrap();
-    let session = format!("approval_mode = \"full_access\"\n{SHARED_SUBDIRECTORY_SESSION_TOML}")
-        .replace(
-            "builtin = [\"read\"]",
-            "builtin = [\"read\", \"write\", \"edit\", \"bash\"]",
-        );
+    let session = SHARED_SUBDIRECTORY_SESSION_TOML.replace(
+        "builtin = [\"read\"]",
+        "builtin = [\"read\", \"write\", \"edit\", \"bash\"]",
+    );
+    // The final Tool result cannot arrive until a real supervised Python
+    // preparation is running. It remains blocked until child drain cancels it,
+    // so terminal success proves its anchor release preceded IPC shutdown.
+    let bin = root.path().join("probe-bin");
+    std::fs::create_dir(&bin).unwrap();
+    let uv = bin.join("uv");
+    std::fs::write(
+        &uv,
+        "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'uv 0.10.2'; exit 0; fi\nprintf 'ready\\n' > .python-probe-ready\nexec /bin/sleep 300\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&uv, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(workspace.join(".python-probe-ready"))
+            .status()
+            .unwrap()
+            .success()
+    );
+    let path = format!(
+        "{}:{}",
+        bin.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
     let models = models_json(&server.url("/v1"));
-    let mut process = launch_parent(
+    let mut process = launch_parent_with_environment(
         root.path(),
         &workspace,
         &models,
         &session,
-        "native-secret",
+        &[
+            ("RUSTX_SUBAGENT_TEST_KEY", "native-secret"),
+            ("PATH", &path),
+        ],
         None,
-        false,
     )
     .await;
     process.attach().await;

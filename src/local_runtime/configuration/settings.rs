@@ -1,8 +1,7 @@
 //! Typed semantic-unit authoring. Native writers canonicalize rustX-owned documents.
 //! Typed CAS persistence transfers application responsibility to the native coordinator.
 use super::super::authoring::{
-    ContextLayer, McpAuthoring, ModelLayer, RuntimeLayer, SubagentsLayer, TimeoutLayer,
-    ToolDeadlineLayer,
+    McpAuthoring, ModelLayer, RuntimeLayer, SubagentsLayer, TimeoutLayer, ToolDeadlineLayer,
 };
 use super::super::settings::{AdmittedSource, SourceDirectory, SourceReread};
 use super::UserConfigManager;
@@ -14,6 +13,9 @@ use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
 };
+
+mod transfer;
+pub use transfer::{ResourceTransfer, TransferOperation, TransferRejection};
 
 /// Native source authority. A Session is never an authoring target.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -67,12 +69,24 @@ impl SourceTarget {
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct ProviderView {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1, max = 100))]
+    pub display_name: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+    pub protocol: crate::model::ModelProtocol,
     pub base_url: String,
     pub credential: CredentialSourceView,
 }
 impl From<Provider> for ProviderView {
     fn from(provider: Provider) -> Self {
         Self {
+            display_name: provider.display_name,
+            icon: provider.icon,
+            hidden: provider.hidden,
+            protocol: provider.protocol,
             base_url: provider.base_url,
             credential: provider.api_key.view(),
         }
@@ -106,6 +120,14 @@ pub enum CredentialEdit {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ProviderWrite {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1, max = 100))]
+    pub display_name: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+    pub protocol: crate::model::ModelProtocol,
     pub base_url: String,
     pub credential: CredentialEdit,
 }
@@ -120,7 +142,7 @@ pub struct SourceView<T> {
 pub struct AgentSourceView {
     pub scope: SourceScope,
     pub name: crate::runtime::subagent::SubagentName,
-    pub source: SourceView<super::super::config::AgentProfileDocument>,
+    pub source: SourceView<super::super::config::NamedAgentProfileDocument>,
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct McpView {
@@ -173,6 +195,8 @@ pub struct SourceSettings {
     /// for the same source: the higher one is the newer observation.
     pub repair_sequence: u64,
     pub user_resource_root: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub global_guidance: Option<SourceView<String>>,
     pub workspace_resource_root: Option<PathBuf>,
     pub runtime_root: PathBuf,
     pub user_mcp: SourceView<BTreeMap<crate::runtime::identity::McpServerId, McpView>>,
@@ -207,7 +231,6 @@ pub struct EffectiveConfiguration {
     pub generation: crate::runtime::identity::RuntimeResourceRevision,
     pub document: SourceDocumentView,
     pub root_agent: super::super::config::AgentProfileDocument,
-    pub context: super::super::config::ContextPolicyDocument,
     pub model_timeout: super::super::config::ModelTimeoutPolicyDocument,
     pub tool_deadline: super::super::config::ToolDeadlinePolicyDocument,
     pub child_capacity: super::super::config::SubagentsDocument,
@@ -220,16 +243,6 @@ pub struct EffectiveConfiguration {
     pub admitted_attempt: Option<crate::runtime::configuration_commit::AdmittedConfiguration>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum NativeTool {
-    Read,
-    Write,
-    Edit,
-    Glob,
-    Grep,
-    Bash,
-}
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(tag = "unit", rename_all = "snake_case", deny_unknown_fields)]
 #[allow(clippy::large_enum_variant)] // A bounded authored model owns its policies together at this mutation boundary.
@@ -237,6 +250,9 @@ pub enum ConfigMutation {
     Provider {
         id: String,
         authored: Option<ProviderWrite>,
+    },
+    RestoreProvider {
+        id: String,
     },
     Model {
         id: String,
@@ -279,14 +295,8 @@ pub enum ConfigMutation {
     Description {
         authored: Option<String>,
     },
-    Instructions {
-        authored: Option<String>,
-    },
     ProjectGuidance {
         authored: Option<super::super::config::AgentProjectInstructionsDocument>,
-    },
-    Context {
-        authored: Option<ContextLayer>,
     },
     ModelTimeout {
         authored: Option<TimeoutLayer>,
@@ -299,14 +309,6 @@ pub enum ConfigMutation {
     },
     Approval {
         authored: Option<crate::runtime::ApprovalMode>,
-    },
-    NativePolicy {
-        id: NativeTool,
-        authored: Option<super::super::config::NativePolicyOverrideDocument>,
-    },
-    McpPolicy {
-        id: crate::runtime::identity::McpServerId,
-        authored: Option<super::super::config::InvocationPolicyDocument>,
     },
     Environment {
         name: String,
@@ -321,6 +323,10 @@ pub enum ConfigMutation {
 #[allow(clippy::large_enum_variant)] // Finite wire command; parsed and consumed once per CAS operation.
 #[schemars(rename = "SourceMutation")]
 pub enum SourceMutation<D = Box<crate::workflow_file::WorkflowFileDocument>> {
+    /// Replace the User's global AGENTS.md without changing rustx.toml.
+    GlobalGuidance {
+        document: String,
+    },
     /// Explicit repair of a configuration document violating its source contract. Never used
     /// for ordinary semantic-unit editing and never accepts an invalid source.
     RepairConfig {
@@ -335,7 +341,24 @@ pub enum SourceMutation<D = Box<crate::workflow_file::WorkflowFileDocument>> {
     },
     Agent {
         name: crate::runtime::subagent::SubagentName,
-        authored: Option<super::super::config::AgentProfileDocument>,
+        authored: Option<super::super::config::NamedAgentProfileDocument>,
+    },
+    /// Edit the named Skill's presentation sidecar in its owning source.
+    SkillDisplay {
+        name: String,
+        authored: super::super::skill_management::SkillDisplayWrite,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        upload: Option<super::super::skill_management::SkillIconUpload>,
+    },
+    SkillDelete {
+        name: String,
+    },
+    /// Copy or move a resource between User and the addressed Workspace.
+    /// The expected revision belongs to the source resource document.
+    ResourceTransfer {
+        from: SourceScope,
+        operation: TransferOperation,
+        resource: ResourceTransfer,
     },
     /// One whole-file edit of exactly `<scope>/.agents/workflows/<id>.yaml`
     /// (Issue #491). The expected revision is that file's.
@@ -361,17 +384,22 @@ pub enum SettingsError {
     /// A Workflow candidate the native parser or compiler rejected, with its
     /// bounded diagnostic. Nothing was staged.
     InvalidWorkflow(Box<super::super::workflow_authoring::WorkflowDiagnostic>),
-    Io,
+    TransferRejected(TransferRejection),
+    Io(std::io::Error),
     Committed,
 }
 fn read(path: &Path) -> Result<Option<Vec<u8>>, SettingsError> {
-    super::super::settings::read_document(path).map_err(|_| SettingsError::Io)
+    super::super::settings::read_document(path)
+        .map_err(|error| SettingsError::Io(std::io::Error::other(format!("{error:?}"))))
 }
 
 /// A source pathname that cannot be admitted is `Invalid` when the target is
 /// redirected, exactly as at entry; otherwise `Io`.
 fn refused(target: &SourceTarget) -> SettingsError {
-    target.validate().err().unwrap_or(SettingsError::Io)
+    target
+        .validate()
+        .err()
+        .unwrap_or_else(|| SettingsError::Io(std::io::Error::other("source directory refused")))
 }
 
 /// Admit one `rustx.toml` of a capture round ([`AdmittedSource`]).
@@ -388,27 +416,48 @@ fn reread(
     document.reread().map_err(|failure| match failure {
         SourceReread::Redirected => SettingsError::Invalid,
         SourceReread::Unadmitted(_) => refused(target),
-        SourceReread::Unreadable(_) => SettingsError::Io,
+        SourceReread::Unreadable(error) => {
+            SettingsError::Io(std::io::Error::other(format!("{error:?}")))
+        }
     })
 }
 fn revision(bytes: Option<&[u8]>) -> String {
     super::super::settings::revision(bytes)
 }
+
+/// Workflow ids authored in one admitted document. Absence is an empty
+/// selection. An unreadable document is `Io`; a document that does not parse
+/// is `Invalid`.
+fn raw_workflow_selection(
+    document: &super::super::settings::AdmittedSource,
+    workspace: bool,
+) -> Result<Vec<crate::runtime::workflow::WorkflowId>, SettingsError> {
+    let Some(bytes) = document
+        .read()
+        .map_err(|error| SettingsError::Io(std::io::Error::other(format!("{error:?}"))))?
+    else {
+        return Ok(Vec::new());
+    };
+    let layer = super::capture::parse_layer(document.path(), &bytes, workspace)
+        .map_err(|_| SettingsError::Invalid)?;
+    Ok(layer
+        .agent
+        .and_then(|agent| agent.workflows)
+        .unwrap_or_default())
+}
 /// The prospective composition's native semantics, as Session resolution and
 /// automatic repair decide them; safe text only.
 fn source_resolution_diagnostic(document: &RuntimeLayer) -> Option<String> {
     match super::semantics::composition_semantics(document) {
-        Ok(super::semantics::Composition::Complete) => None,
-        Ok(super::semantics::Composition::NoDefaultModel) => Some(
-            "no unambiguous default model selected; set agent.model.model in User or Workspace rustx.toml"
-                .into(),
-        ),
+        // A saved Provider without a Model is valid configuration in progress.
+        // Session creation owns model readiness; source editors must stay usable.
+        Ok(_) => None,
         Err(failure) => Some(failure.summary()),
     }
 }
 fn view(path: PathBuf, bytes: Option<&[u8]>, workspace: bool) -> SourceView<SourceDocumentView> {
     let (authored, diagnostic) =
-        match crate::toml_authoring::parse_detailed::<RuntimeLayer>(bytes.unwrap_or(b"")) {
+        match super::super::authoring::parse_runtime_layer(bytes.unwrap_or(b"")) {
             // A document violating its source contract is not editable either:
             // ordinary writes refuse it and manual repair accepts it.
             Ok(document) => {
@@ -431,13 +480,21 @@ fn view(path: PathBuf, bytes: Option<&[u8]>, workspace: bool) -> SourceView<Sour
             // A request_params failure names only its field path, category
             // and locations, so it can say why the source cannot be edited.
             // Other parser messages may quote authored text.
-            Err(failure) if failure.path.is_some() => (
+            Err(super::super::authoring::RuntimeLayerParseFailure::RemovedContext) => (
                 None,
-                Some(format!(
-                    "invalid rustx.toml; source was not loaded: {}",
-                    failure.into_detail()
-                )),
+                Some(super::super::authoring::REMOVED_CONTEXT_DIAGNOSTIC.into()),
             ),
+            Err(super::super::authoring::RuntimeLayerParseFailure::Invalid(failure))
+                if failure.path.is_some() =>
+            {
+                (
+                    None,
+                    Some(format!(
+                        "invalid rustx.toml; source was not loaded: {}",
+                        failure.into_detail()
+                    )),
+                )
+            }
             Err(_) => (
                 None,
                 Some("invalid rustx.toml; source was not loaded".into()),
@@ -487,7 +544,7 @@ fn mcp_view(
 fn agent_views(root: &Path, scope: SourceScope) -> Result<Vec<AgentSourceView>, SettingsError> {
     let mut result = Vec::new();
     for path in super::super::resource_directory::files(root, &root.join("agents"), "toml")
-        .map_err(|_| SettingsError::Io)?
+        .map_err(|error| SettingsError::Io(std::io::Error::other(format!("{error:?}"))))?
     {
         let Some(name) = path
             .file_stem()
@@ -500,10 +557,12 @@ fn agent_views(root: &Path, scope: SourceScope) -> Result<Vec<AgentSourceView>, 
         let parsed = bytes
             .as_ref()
             .and_then(|bytes| std::str::from_utf8(bytes).ok())
-            .and_then(|text| super::super::agent_resources::parse(text).ok());
-        let diagnostic = parsed
-            .is_none()
-            .then(|| "invalid named Agent definition".into());
+            .map(super::super::agent_resources::parse);
+        let diagnostic = match &parsed {
+            Some(Ok(_)) => None,
+            _ => Some("invalid named Agent definition".into()),
+        };
+        let parsed = parsed.and_then(Result::ok);
         result.push(AgentSourceView {
             scope,
             name,
@@ -611,12 +670,29 @@ fn apply(document: &mut RuntimeLayer, mutation: ConfigMutation) -> Result<(), Se
                         return Err(SettingsError::Invalid);
                     }
                     Ok(Provider {
+                        display_name: authored.display_name,
+                        icon: authored.icon,
+                        hidden: authored.hidden,
+                        protocol: authored.protocol,
                         base_url: authored.base_url,
                         api_key: credential,
                     })
                 })
                 .transpose()?;
+            if provider.is_none()
+                && document
+                    .providers
+                    .as_ref()
+                    .is_some_and(|providers| providers.contains_key(&id))
+                && let Some(models) = &mut document.models
+            {
+                models.retain(|_, model| model.provider != id);
+            }
             identity_unit(&mut document.providers, id, provider);
+        }
+        M::RestoreProvider { id } => {
+            crate::model::catalog::ProviderId::parse(&id).map_err(|_| SettingsError::Invalid)?;
+            identity_unit(&mut document.providers, id, None);
         }
         M::Model { id, authored } => {
             crate::model::catalog::ModelRef::parse(&id).map_err(|_| SettingsError::Invalid)?;
@@ -650,12 +726,6 @@ fn apply(document: &mut RuntimeLayer, mutation: ConfigMutation) -> Result<(), Se
             authored,
         ),
         M::Skills { authored } => {
-            if let Some(value) = &authored {
-                for name in value.names() {
-                    crate::skills::package::validate_skill_name(name)
-                        .map_err(|_| SettingsError::Invalid)?;
-                }
-            }
             document.agent.get_or_insert_default().skills = authored;
         }
         M::Todo { authored } => {
@@ -696,31 +766,13 @@ fn apply(document: &mut RuntimeLayer, mutation: ConfigMutation) -> Result<(), Se
         M::Description { authored } => {
             document.agent.get_or_insert_default().description = authored;
         }
-        M::Instructions { authored } => {
-            document.agent.get_or_insert_default().instructions = authored;
-        }
         M::ProjectGuidance { authored } => {
             document.agent.get_or_insert_default().agents_md = authored;
         }
-        M::Context { authored } => document.context = authored,
         M::ModelTimeout { authored } => document.model_timeout_policy = authored,
         M::ToolDeadline { authored } => document.tool_deadline_policy = authored,
         M::Capacity { authored } => document.subagents = authored,
         M::Approval { authored } => document.approval_mode = authored,
-        M::NativePolicy { id, authored } => {
-            let policies = document.native_tools.get_or_insert_default();
-            match id {
-                NativeTool::Read => policies.read = authored,
-                NativeTool::Write => policies.write = authored,
-                NativeTool::Edit => policies.edit = authored,
-                NativeTool::Glob => policies.glob = authored,
-                NativeTool::Grep => policies.grep = authored,
-                NativeTool::Bash => policies.bash = authored,
-            }
-        }
-        M::McpPolicy { id, authored } => {
-            identity_unit(&mut document.mcp_tool_policies, id, authored);
-        }
         M::Environment { name, authored } => {
             if !crate::credentials::valid_environment_name(&name) {
                 return Err(SettingsError::Invalid);
@@ -740,6 +792,13 @@ fn apply(document: &mut RuntimeLayer, mutation: ConfigMutation) -> Result<(), Se
 fn encode(document: RuntimeLayer) -> Result<Vec<u8>, SettingsError> {
     #[derive(Serialize)]
     struct PrivateProvider {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        display_name: Option<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        hidden: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        icon: Option<String>,
+        protocol: crate::model::ModelProtocol,
         base_url: String,
         api_key: String,
     }
@@ -751,6 +810,10 @@ fn encode(document: RuntimeLayer) -> Result<Vec<u8>, SettingsError> {
     // its literal values here; only the wire projection redacts them.
     let document = document.project(
         |provider| PrivateProvider {
+            display_name: provider.display_name,
+            icon: provider.icon,
+            hidden: provider.hidden,
+            protocol: provider.protocol,
             base_url: provider.base_url,
             api_key: match provider.api_key {
                 CredentialSource::Literal(value) => value,
@@ -768,6 +831,7 @@ impl UserConfigManager {
     fn authoring_inventory(
         &self,
         target: &SourceTarget,
+        skills: Option<crate::skills::SkillDiscoveryOutcome>,
     ) -> crate::runtime::capability_inspection::CapabilityInspection {
         use crate::runtime::capability_inspection::{
             CapabilityInspection, ResourceDefinition, ResourceDiagnostic, ResourceFamily,
@@ -888,7 +952,6 @@ impl UserConfigManager {
                     &error,
                 )),
         }
-        let skills = self.discover_skills(workspace);
         if let Some(skills) = skills {
             inventory.definitions.extend(
                 skills
@@ -927,13 +990,11 @@ impl UserConfigManager {
         &self,
         workspace: Option<&Path>,
     ) -> Option<crate::skills::SkillDiscoveryOutcome> {
-        let user = self.resource_root(&SourceTarget::User);
         if let Some(workspace) = workspace {
             crate::tools::workspace::Workspace::new(workspace)
                 .ok()
                 .map(|workspace| {
                     crate::skills::SkillDiscovery::with_config(
-                        &workspace,
                         crate::skills::SkillDiscoveryConfig {
                             automatic: crate::skills::automatic_skill_roots(
                                 Some(&self.sources.home_directory),
@@ -946,7 +1007,7 @@ impl UserConfigManager {
                 })
         } else {
             Some(
-                crate::skills::SkillDiscovery::user_root(user.join("skills"))
+                crate::skills::SkillDiscovery::user(&self.sources.home_directory)
                     .with_cancellation(self.resource_io.clone())
                     .discover(),
             )
@@ -959,6 +1020,30 @@ impl UserConfigManager {
         match target {
             SourceTarget::User => self.sources.home_directory.join("rustx/.agents"),
             SourceTarget::Workspace { directory } => directory.join(".agents"),
+        }
+    }
+    fn global_guidance_path(&self) -> PathBuf {
+        self.resource_root(&SourceTarget::User).join("AGENTS.md")
+    }
+
+    fn global_guidance(&self) -> SourceView<String> {
+        let path = self.global_guidance_path();
+        let (revision, authored, diagnostic) = match super::super::settings::read_source(&path) {
+            Ok(Some(bytes)) => {
+                let version = revision(Some(&bytes));
+                match String::from_utf8(bytes) {
+                    Ok(document) => (version, Some(document), None),
+                    Err(_) => (version, None, Some("AGENTS.md is not valid UTF-8.".into())),
+                }
+            }
+            Ok(None) => (revision(None), None, None),
+            Err(_) => (revision(None), None, Some("Cannot read AGENTS.md.".into())),
+        };
+        SourceView {
+            path,
+            revision,
+            authored,
+            diagnostic,
         }
     }
     pub(in crate::local_runtime) fn config_path(&self, target: &SourceTarget) -> PathBuf {
@@ -1001,19 +1086,52 @@ impl UserConfigManager {
         })
     }
 
+    /// Raw Workflow selections of the admitted User and Workspace documents.
+    /// These are not the merged list: each scope enables only files it owns.
+    pub(super) fn scoped_workflow_selections(
+        &self,
+        workspace: &SourceTarget,
+    ) -> Result<
+        (
+            Vec<crate::runtime::workflow::WorkflowId>,
+            Vec<crate::runtime::workflow::WorkflowId>,
+        ),
+        SettingsError,
+    > {
+        self.with_source_documents(workspace, |user, workspace_document| {
+            Ok((
+                raw_workflow_selection(user, false)?,
+                workspace_document
+                    .map(|document| raw_workflow_selection(document, true))
+                    .transpose()?
+                    .unwrap_or_default(),
+            ))
+        })
+    }
+
     /// Registered Model choices depend only on authored configuration documents.
     /// Keep their source fence without scanning unrelated package assets.
     pub(in crate::local_runtime) fn capture_authored_settings(
         &self,
         target: &SourceTarget,
+        expected: Option<&crate::local_runtime::model_probe::ModelProbeSource>,
     ) -> Result<(Option<RuntimeLayer>, String), SettingsError> {
         self.with_source_documents(target, |user, workspace| {
-            let user_bytes = user.read().map_err(|_| SettingsError::Io)?;
+            let user_bytes = user
+                .read()
+                .map_err(|error| SettingsError::Io(std::io::Error::other(format!("{error:?}"))))?;
             let workspace_bytes = workspace
                 .map(AdmittedSource::read)
                 .transpose()
-                .map_err(|_| SettingsError::Io)?
+                .map_err(|error| SettingsError::Io(std::io::Error::other(format!("{error:?}"))))?
                 .flatten();
+            if let Some(expected) = expected
+                && (revision(user_bytes.as_deref()) != expected.user_revision
+                    || workspace.map(|_| revision(workspace_bytes.as_deref()))
+                        != expected.workspace_revision)
+            {
+                return Err(SettingsError::Invalid);
+            }
             let resolved = compose_authored_layers(
                 user.path(),
                 workspace.map(AdmittedSource::path),
@@ -1074,7 +1192,7 @@ impl UserConfigManager {
             let mut locks = Vec::new();
             let mut unlocked = Vec::new();
             for document in documents {
-                match document.share_lock().map_err(|_| SettingsError::Io)? {
+                match document.share_lock().map_err(SettingsError::Io)? {
                     Some(lock) => locks.push(lock),
                     None => unlocked.push(document),
                 }
@@ -1101,7 +1219,9 @@ impl UserConfigManager {
             }
         }
         // Only an actor outside rustX unlinking writer locks gets here.
-        Err(SettingsError::Io)
+        Err(SettingsError::Io(std::io::Error::other(
+            "writer lock unlinked externally",
+        )))
     }
 
     /// One capture round, revision-fenced by rereading every input.
@@ -1114,7 +1234,11 @@ impl UserConfigManager {
     ) -> Result<(SourceSettings, String), SettingsError> {
         let user = user_document.path().to_path_buf();
         let workspace = workspace_document.map(|document| document.path().to_path_buf());
-        let read = |document: &AdmittedSource| document.read().map_err(|_| SettingsError::Io);
+        let read = |document: &AdmittedSource| {
+            document
+                .read()
+                .map_err(|error| SettingsError::Io(std::io::Error::other(format!("{error:?}"))))
+        };
         let user_bytes = read(user_document)?;
         let workspace_bytes = workspace_document.map(read).transpose()?.flatten();
         let roots: Vec<_> =
@@ -1144,6 +1268,14 @@ impl UserConfigManager {
         if let Some(path) = &workspace {
             manifest.insert(path.clone(), revision(workspace_bytes.as_deref()));
         }
+        let skills = self.discover_skills(target.workspace());
+        let skill_revision = skills
+            .as_ref()
+            .map(crate::skills::SkillDiscoveryOutcome::revision);
+        if let Some(revision) = &skill_revision {
+            let root = self.resource_root(target).join(crate::skills::SKILLS_ROOT);
+            manifest.insert(root, revision.clone());
+        }
         let input_revision = super::capture::source_manifest_revision(&manifest);
         let mut provenance = BTreeMap::new();
         let resolved = compose_authored_layers(
@@ -1164,7 +1296,7 @@ impl UserConfigManager {
             }
             Ok(document) => source_resolution_diagnostic(document),
         };
-        let prospective_resources = Some(self.authoring_inventory(target));
+        let prospective_resources = Some(self.authoring_inventory(target, skills));
         let (repair_sequence, user_repair, workspace_repair) = self.repairs().snapshot(target);
         let result = SourceSettings {
             target: target.clone(),
@@ -1214,6 +1346,7 @@ impl UserConfigManager {
             workspace_repair,
             repair_sequence,
             user_resource_root: self.resource_root(&SourceTarget::User),
+            global_guidance: matches!(target, SourceTarget::User).then(|| self.global_guidance()),
             workspace_resource_root: target
                 .workspace()
                 .map(|directory| directory.join(".agents")),
@@ -1243,6 +1376,17 @@ impl UserConfigManager {
                 });
             }
         }
+        let actual = self
+            .discover_skills(target.workspace())
+            .as_ref()
+            .map(crate::skills::SkillDiscoveryOutcome::revision);
+        if skill_revision != actual {
+            return Err(SettingsError::Conflict {
+                scope: target.scope(),
+                expected: skill_revision.unwrap_or_default(),
+                actual: actual.unwrap_or_default(),
+            });
+        }
         Ok((result, input_revision))
     }
     /// Commit one typed semantic-unit edit under the source revision fence.
@@ -1262,6 +1406,12 @@ impl UserConfigManager {
             SourceMutation::Config { .. } | SourceMutation::RepairConfig { .. }
         );
         let path = match &mutation {
+            SourceMutation::GlobalGuidance { .. } => {
+                if scope != SourceScope::User {
+                    return Err(SettingsError::Invalid);
+                }
+                self.global_guidance_path()
+            }
             SourceMutation::Mcp { .. } => self.resource_root(target).join("mcp.toml"),
             SourceMutation::Config { .. } | SourceMutation::RepairConfig { .. } => {
                 self.config_path(target)
@@ -1273,13 +1423,36 @@ impl UserConfigManager {
             SourceMutation::Workflow { id, .. } => {
                 super::super::workflow_authoring::file_path(self, target, id)
             }
+            SourceMutation::SkillDisplay {
+                name,
+                authored,
+                upload,
+            } => {
+                return self.write_skill_display(
+                    target,
+                    name,
+                    expected,
+                    authored.clone(),
+                    upload.as_ref(),
+                );
+            }
+            SourceMutation::SkillDelete { name } => {
+                return self.delete_skill(target, name, expected);
+            }
+            SourceMutation::ResourceTransfer {
+                from,
+                operation,
+                resource,
+            } => {
+                return self.transfer_resource(target, *from, *operation, resource, expected);
+            }
         };
         // The physical source of this transaction, created when missing and
         // confirmed durable by `publish_locked`. A target redirected since
         // entry is invalid, as at entry.
         let source = SourceDirectory::create(&path).map_err(|error| {
             super::super::settings::report_io_failure("admit_writer_directory", &error);
-            target.validate().err().unwrap_or(SettingsError::Io)
+            target.validate().err().unwrap_or(SettingsError::Io(error))
         })?;
         let name = path.file_name().ok_or(SettingsError::Invalid)?;
         #[cfg(test)]
@@ -1310,9 +1483,11 @@ impl UserConfigManager {
         {
             let _lock = source.lock(name).map_err(|error| {
                 super::super::settings::report_io_failure("acquire_writer_lock", &error);
-                SettingsError::Io
+                SettingsError::Io(error)
             })?;
-            let original = source.read(name).map_err(|_| SettingsError::Io)?;
+            let original = source
+                .read(name)
+                .map_err(|error| SettingsError::Io(std::io::Error::other(format!("{error:?}"))))?;
             let actual = revision(original.as_deref());
             if actual != expected {
                 return Err(SettingsError::Conflict {
@@ -1325,6 +1500,7 @@ impl UserConfigManager {
                 capacity.admit(id)?;
             }
             let candidate = match mutation {
+                SourceMutation::GlobalGuidance { document } => Some(document.into_bytes()),
                 SourceMutation::RepairConfig { document } => {
                     // Manual repair exists for documents that fail their own
                     // source contract, including TOML-parsable ones; it never
@@ -1350,8 +1526,10 @@ impl UserConfigManager {
                     Some(mcp_candidate(original.as_deref(), id, authored)?)
                 }
                 SourceMutation::Config { mutation, .. } => {
-                    if scope == SourceScope::Workspace
-                        && matches!(mutation, ConfigMutation::AppServer { .. })
+                    if (scope == SourceScope::Workspace
+                        && matches!(mutation, ConfigMutation::AppServer { .. }))
+                        || (scope == SourceScope::User
+                            && matches!(mutation, ConfigMutation::RestoreProvider { .. }))
                     {
                         return Err(SettingsError::Invalid);
                     }
@@ -1370,12 +1548,7 @@ impl UserConfigManager {
                 }
                 SourceMutation::Agent { name, authored, .. } => authored
                     .map(|profile| {
-                        let resolved = crate::runtime::agent_profile::AgentProfile::from_document(
-                            &profile,
-                            crate::runtime::agent_profile::AgentProfileKind::Named,
-                            vec![],
-                        )
-                        .map_err(|_| SettingsError::Invalid)?;
+                        let resolved = profile.lower().map_err(|_| SettingsError::Invalid)?;
                         crate::runtime::subagent::NamedAgentDefinition::new(
                             name,
                             resolved,
@@ -1396,6 +1569,11 @@ impl UserConfigManager {
                         &path,
                         scope,
                     )?
+                }
+                SourceMutation::ResourceTransfer { .. }
+                | SourceMutation::SkillDisplay { .. }
+                | SourceMutation::SkillDelete { .. } => {
+                    unreachable!()
                 }
             };
             committed_revision = revision(candidate.as_deref());
@@ -1458,7 +1636,7 @@ impl UserConfigManager {
             reason = "the owner carries the test I/O fault hooks"
         )
     )]
-    pub(super) fn publish_locked(
+    pub(in crate::local_runtime) fn publish_locked(
         &self,
         source: &SourceDirectory,
         name: &std::ffi::OsStr,
@@ -1470,14 +1648,21 @@ impl UserConfigManager {
         let verify = || {
             // Durable reachability of the admitted directory, confirmed by
             // this transaction, and proof that the pathname still names it.
-            source.confirm().map_err(|_| {
+            source.confirm().map_err(|error| {
                 if source.holds() {
-                    SettingsError::Io
+                    SettingsError::Io(error)
                 } else {
                     SettingsError::Invalid
                 }
             })?;
-            let actual = revision(source.read(name).map_err(|_| SettingsError::Io)?.as_deref());
+            let actual = revision(
+                source
+                    .read(name)
+                    .map_err(|error| {
+                        SettingsError::Io(std::io::Error::other(format!("{error:?}")))
+                    })?
+                    .as_deref(),
+            );
             if actual == expected {
                 Ok(())
             } else {
@@ -1494,13 +1679,17 @@ impl UserConfigManager {
             }
             #[cfg(test)]
             if self.test_hooks.fault("stage_write") {
-                return Err(SettingsError::Io);
+                return Err(SettingsError::Io(std::io::Error::other(
+                    "injected fault: stage_write",
+                )));
             }
             #[cfg(test)]
             if self.test_hooks.fault("stage_sync") {
-                return Err(SettingsError::Io);
+                return Err(SettingsError::Io(std::io::Error::other(
+                    "injected fault: stage_sync",
+                )));
             }
-            let staged = source.stage(bytes).map_err(|_| SettingsError::Io)?;
+            let staged = source.stage(bytes).map_err(SettingsError::Io)?;
             #[cfg(test)]
             self.test_hooks.reach("before_publication");
             verify()?;
@@ -1512,9 +1701,7 @@ impl UserConfigManager {
             }
             #[cfg(test)]
             if self.test_hooks.fault("replace") {
-                source
-                    .replace(staged, name)
-                    .map_err(|_| SettingsError::Io)?;
+                source.replace(staged, name).map_err(SettingsError::Io)?;
                 return Err(Self::classify_failed_replacement(source, name, expected));
             }
             source
@@ -1524,7 +1711,7 @@ impl UserConfigManager {
             #[cfg(test)]
             self.test_hooks.reach("before_publication");
             verify()?;
-            source.remove(name).map_err(|_| SettingsError::Io)?;
+            source.remove(name).map_err(SettingsError::Io)?;
         }
         #[cfg(test)]
         self.test_hooks.reach("after_publication");
@@ -1549,7 +1736,9 @@ impl UserConfigManager {
         expected: &str,
     ) -> SettingsError {
         match source.read(name) {
-            Ok(bytes) if revision(bytes.as_deref()) == expected => SettingsError::Io,
+            Ok(bytes) if revision(bytes.as_deref()) == expected => SettingsError::Io(
+                std::io::Error::other("replacement left the original revision"),
+            ),
             _ => SettingsError::Committed,
         }
     }
@@ -1616,14 +1805,29 @@ mod mcp_write_tests {
     use super::*;
 
     #[test]
+    fn removed_context_is_actionable_without_exposing_source_values() {
+        let bytes =
+            b"[context]\nreserve_tokens = 321\n[providers.local]\napi_key = 'SECRET_SENTINEL'\n";
+        let source = view(PathBuf::from("rustx.toml"), Some(bytes), false);
+        assert!(source.authored.is_none());
+        let diagnostic = source.diagnostic.unwrap();
+        assert!(diagnostic.contains("remove") && diagnostic.contains("agent.model"));
+        assert!(!diagnostic.contains("SECRET_SENTINEL"));
+        let failure = super::super::capture::parse_layer(Path::new("rustx.toml"), bytes, false)
+            .expect_err("obsolete context is rejected");
+        assert_eq!(failure.diagnostic.path, "context");
+        assert!(failure.diagnostic.correction.contains("remove"));
+    }
+
+    #[test]
     fn editing_existing_settings_preserves_the_authored_mcp_startup_policy() {
         let mut document: RuntimeLayer =
             crate::toml_authoring::parse(b"[mcp_startup_policy]\nwait_timeout_ms = 23500\n")
                 .unwrap();
         apply(
             &mut document,
-            ConfigMutation::Instructions {
-                authored: Some("updated instructions".into()),
+            ConfigMutation::Description {
+                authored: Some("updated description".into()),
             },
         )
         .unwrap();
@@ -1634,8 +1838,8 @@ mod mcp_write_tests {
             Some(23_500)
         );
         assert_eq!(
-            reread.agent.unwrap().instructions.as_deref(),
-            Some("updated instructions")
+            reread.agent.unwrap().description.as_deref(),
+            Some("updated description")
         );
     }
 

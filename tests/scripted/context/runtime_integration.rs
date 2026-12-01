@@ -77,6 +77,182 @@ fn text_delta(index: u32, delta: &str) -> ModelEvent {
     }
 }
 
+const VALID_SUMMARY_JSON: &str = r#"{"goal":"summary","constraints_and_preferences":[],"progress":{"done":[],"in_progress":[],"blocked":[]},"key_decisions":[],"next_steps":[],"critical_context":[]}"#;
+
+/// Check complete detached coverage against the actual projected source bodies.
+fn assert_complete_fragment(
+    request: &rustx::context::SummaryRequest,
+    sources: &[ModelInputMessage],
+) {
+    let fragment = request.fragment.as_ref().expect("detached source fragment");
+    assert!(
+        request.retired.is_empty(),
+        "fragments are not canonical messages"
+    );
+    assert_eq!(fragment.ranges.len(), sources.len());
+    let mut pieces = Vec::new();
+    for (index, (range, source)) in fragment.ranges.iter().zip(sources).enumerate() {
+        let mut rendered = String::new();
+        crate::context::summarizer::append_summary_message(source, &mut rendered);
+        assert_eq!(range.projection_index as usize, index);
+        assert_eq!(
+            range.role,
+            rustx::model::auxiliary::AuxiliarySourceRole::User
+        );
+        assert_eq!(range.byte_start, 0);
+        assert_eq!(range.byte_end as usize, rendered.len());
+        if !rendered.is_empty() {
+            pieces.push(rendered);
+        }
+    }
+    assert_eq!(fragment.text, pieces.join("\n\n"));
+}
+
+fn assert_summary_original_sources(request: &ModelRequest, expected: &[MessageBlock]) {
+    let summary = request
+        .messages
+        .iter()
+        .find_map(|message| match message {
+            ModelInputMessage::Derived(derived)
+                if derived
+                    .transformations
+                    .contains(&rustx::model::projected::SemanticTransformation::Summary) =>
+            {
+                Some(derived)
+            }
+            _ => None,
+        })
+        .expect("the request contains a derived Summary");
+    assert_eq!(summary.sources.len(), expected.len());
+    for original in expected {
+        assert!(
+            summary
+                .sources
+                .iter()
+                .any(|source| source.conversation_id == conversation() && source.matches(original)),
+            "each retired Original retains its exact identity and digest"
+        );
+    }
+}
+
+/// Checkpoint activation preserves the frozen contributor batch and adds one
+/// start-owned canonical permission reminder, without moving it into System.
+fn assert_reminder_activation_refresh(
+    before: &rustx::model::snapshot::RequestSnapshot,
+    after: &rustx::model::snapshot::RequestSnapshot,
+    request: &ModelRequest,
+) {
+    use rustx::context::ContributorGeneration;
+    use rustx::runtime::identity::{ContextContributorIdentity, NativeContextContributor};
+
+    let owner = ContextContributorIdentity::Native(NativeContextContributor::PermissionReminder);
+    assert_eq!(before.context_generation.id, after.context_generation.id);
+    assert!(
+        before.canonical_frontier < after.canonical_frontier,
+        "the retry start durably admits its newly armed reminder"
+    );
+    assert!(
+        !before
+            .context_generation
+            .contributors
+            .iter()
+            .any(|entry| entry.identity == owner)
+    );
+    assert_eq!(
+        before.context_generation.contributors,
+        after
+            .context_generation
+            .contributors
+            .iter()
+            .filter(|entry| entry.identity != owner)
+            .cloned()
+            .collect::<Vec<_>>(),
+        "activation preserves all originally accepted contributor metadata",
+    );
+    assert_eq!(
+        after
+            .context_generation
+            .contributors
+            .iter()
+            .filter(|entry| entry.identity == owner)
+            .cloned()
+            .collect::<Vec<_>>(),
+        vec![ContributorGeneration {
+            identity: owner.clone(),
+            attestation: None
+        }],
+    );
+    assert_eq!(before.system_sections, after.system_sections);
+    assert_eq!(
+        before.effective_system_prompt,
+        after.effective_system_prompt
+    );
+    assert!(
+        !after
+            .system_sections
+            .iter()
+            .any(|section| section.contributor == owner)
+    );
+    assert_started_permission_reminder(after, request);
+}
+
+fn assert_started_permission_reminder(
+    after: &rustx::model::snapshot::RequestSnapshot,
+    request: &ModelRequest,
+) {
+    let owner = rustx::runtime::identity::ContextContributorIdentity::Native(
+        rustx::runtime::identity::NativeContextContributor::PermissionReminder,
+    );
+    let reminders = after
+        .contributions
+        .iter()
+        .filter(|entry| entry.producer == owner)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        reminders.len(),
+        1,
+        "one reminder belongs to this request start"
+    );
+    let reminder = reminders[0];
+    assert_eq!(reminder.metadata, ContextKind::NativeEnvironment);
+    assert_eq!(reminder.presentation, None);
+    assert_eq!(
+        reminder.emissions,
+        [] as [rustx::message::types::ContributionEmission; 0]
+    );
+    let messages = request
+        .messages
+        .iter()
+        .filter_map(rustx::model::ModelInputMessage::as_canonical)
+        .filter(|message| message.id() == &reminder.message_id)
+        .collect::<Vec<_>>();
+    assert_eq!(messages.len(), 1);
+    let MessageBlock::User(user) = messages[0] else {
+        panic!("the reminder is canonical User context");
+    };
+    assert_eq!(user.source, rustx::message::types::UserSource::Runtime);
+    assert_eq!(
+        user.kind,
+        InboundKind::Context(ContextKind::NativeEnvironment)
+    );
+    assert_eq!(
+        user.content,
+        vec![UserContentBlock::Text(TextBlock {
+            text: format!(
+                "<system-reminder>\n{}\n</system-reminder>",
+                rustx::runtime::permission::permission_reminder_text(after.permission_mode)
+            ),
+        })]
+    );
+    assert_eq!(
+        after
+            .effective_system_prompt
+            .matches("Execution permission mode:")
+            .count(),
+        0
+    );
+}
+
 fn done(reason: ModelFinishReason) -> ModelEvent {
     ModelEvent::Completed {
         finish_reason: reason,
@@ -255,7 +431,10 @@ impl rustx::agent::PreStepPolicy for CountingPreStepPolicy {
 
 /// Absence of a durable projection activation proves no compaction committed.
 fn assert_no_compaction_committed(result: &AgentExecutionResult) {
-    assert!(result.projections.is_empty());
+    assert_eq!(
+        result.projections,
+        [] as [crate::durable::projection::ProjectionCheckpoint; 0]
+    );
     assert!(
         !result
             .event_history
@@ -308,7 +487,8 @@ fn compaction_event(result: &AgentExecutionResult, started: bool) -> RuntimeEven
         .clone()
 }
 fn operation(result: &AgentExecutionResult) -> rustx::runtime::identity::CompactionOperationId {
-    let RuntimeEvent::CompactionStarted { operation_id } = compaction_event(result, true) else {
+    let RuntimeEvent::CompactionStarted { operation_id, .. } = compaction_event(result, true)
+    else {
         unreachable!()
     };
     operation_id
@@ -454,7 +634,7 @@ async fn run_continuation_case(
 
 fn anthropic_state() -> ProviderContinuationState {
     ProviderContinuationState::Anthropic(AnthropicContinuation {
-        opaque: serde_json::json!({"type":"thinking", "thinking":"native reasoning", "signature": "sig-1"}),
+        opaque: serde_json::json!({"type":"thinking", "thinking":"native reasoning", "signature": "sig-1"}).into(),
     })
 }
 
@@ -472,8 +652,8 @@ fn stateless_state() -> ProviderContinuationState {
                 "id": "rs_1",
                 "encrypted_content": "opaque"
             }),
-            serde_json::json!({"type":"function_call", "id":"fc_1", "call_id":"call-1", "name":"alpha", "arguments":"{}"}),
-        ],
+            serde_json::json!({"type":"function_call", "id":"fc_1", "call_id":"call-1", "name":"alpha", "arguments":"{\"arguments\":{}}"}),
+        ].into(),
     })
 }
 
@@ -529,10 +709,13 @@ fn controller_enqueue_a_and_b(
     let controller_mailbox = mailbox.clone();
     let mut model_parked = model.parked();
     tokio::spawn(async move {
-        model_parked
-            .wait_for(|is_parked| *is_parked)
-            .await
-            .expect("model parked");
+        tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            model_parked.wait_for(|is_parked| *is_parked),
+        )
+        .await
+        .expect("model park must not stall")
+        .expect("model parked");
         controller_mailbox
             .enqueue(inbound_user("msg-inbound-a", "human A", UserSource::Human))
             .expect("enqueue human A");
@@ -633,7 +816,9 @@ async fn proactive_compaction_accounts_for_frozen_extension_system_sections() {
         "baseline summary".to_owned(),
     )]));
     let runtime = ContextRuntime::with_scripted_summarizer_and_assembly(
-        engine(250, 0, 100, weighted(100, 10, 0)),
+        // Retained recent history and Summary must fit alongside extension guidance
+        // and the real permission reminder while exactly two sources retire.
+        engine(310, 0, 100, weighted(100, 10, 0)),
         summarizer.clone(),
         Some(rustx::context::AgentStatusEngine::default()),
         assembly,
@@ -675,16 +860,25 @@ async fn proactive_compaction_accounts_for_frozen_extension_system_sections() {
 
     let summary_requests = summarizer.requests();
     assert_eq!(summary_requests.len(), 1);
-    assert_eq!(
-        summary_requests[0]
-            .retired
-            .iter()
-            .filter_map(ModelInputMessage::as_canonical)
-            .map(message_id_of)
-            .collect::<Vec<_>>(),
-        vec!["old", "middle"],
-        "the full frozen System authority makes the one-message candidate fail"
-    );
+    let retired = rustx::model::input::canonical_input(&[
+        user("old", "old history"),
+        user("middle", "middle history"),
+    ]);
+    assert_complete_fragment(&summary_requests[0], &retired);
+    let reminder_id = result.snapshot_history()[0]
+        .contributions
+        .iter()
+        .find(|entry| {
+            entry.producer
+                == rustx::runtime::identity::ContextContributorIdentity::Native(
+                    rustx::runtime::identity::NativeContextContributor::PermissionReminder,
+                )
+        })
+        .unwrap()
+        .message_id
+        .as_str()
+        .to_owned();
+
     assert_eq!(
         result
             .conversation
@@ -692,10 +886,14 @@ async fn proactive_compaction_accounts_for_frozen_extension_system_sections() {
             .iter()
             .map(MessageId::as_str)
             .collect::<Vec<_>>(),
-        vec!["recent", "attempt-1-agent-1"]
+        vec!["recent", reminder_id.as_str(), "attempt-1-agent-1"]
     );
     let requests = model.requests();
     assert_eq!(requests.len(), 1);
+    assert_summary_original_sources(
+        &requests[0],
+        &[user("old", "old history"), user("middle", "middle history")],
+    );
     assert!(
         requests[0]
             .effective_system_prompt
@@ -704,7 +902,7 @@ async fn proactive_compaction_accounts_for_frozen_extension_system_sections() {
     // Inspect the actual provider input, not just the hot conversation's ids:
     // the retired prefix is replaced, while the recent message keeps its exact
     // original body and canonical identity after the summary.
-    assert_eq!(requests[0].messages.len(), 2);
+    assert_eq!(requests[0].messages.len(), 3);
     let ModelInputMessage::Derived(summary) = &requests[0].messages[0] else {
         panic!("the compacted prefix must be a derived summary");
     };
@@ -759,7 +957,11 @@ async fn proactive_compaction_before_the_next_turn() {
     let cancellation = AgentCancellation::new(CancellationReason::UserRequested);
     let summarizer =
         FakeContextSummarizer::new(vec![FakeSummaryStep::Return("summary-1".to_owned())]);
-    let runtime = runtime_with(200, 0, 5, weighted(100, 10, 0), summarizer);
+    // Leave room for the rearmed native reminder while preserving the most
+    // recent complete tool pair; the unchanged 210-token history still
+    // crosses this window's proactive threshold.
+    let estimator = weighted(100, 10, 0);
+    let runtime = runtime_with(230, 0, 5, estimator.clone(), summarizer);
     let tool_runtime = common::tool_runtime("conv_36524fd8-f674-7fc2-8125-06d01fee0e18");
     let capability = common::capability_lease(tools, &tool_runtime).await;
     let result = common::durable_agent_result(
@@ -815,6 +1017,10 @@ async fn proactive_compaction_before_the_next_turn() {
         RuntimeEvent::AssistantMessageCommitted {
             message_id: assistant_message_id(1),
         },
+        RuntimeEvent::ToolCallRequested {
+            tool_call_id: ToolCallId::new("call-1"),
+            tool_id: ToolId::new("tool-alpha"),
+        },
         RuntimeEvent::ToolExecutionStarted {
             tool_call_id: ToolCallId::new("call-1"),
             tool_id: ToolId::new("tool-alpha"),
@@ -822,7 +1028,7 @@ async fn proactive_compaction_before_the_next_turn() {
         RuntimeEvent::ToolExecutionCompleted {
             tool_call_id: ToolCallId::new("call-1"),
             tool_id: ToolId::new("tool-alpha"),
-            result: success_result("ok"),
+            result: success_result("ok").into(),
         },
         RuntimeEvent::ToolMessageCommitted {
             message_id: MessageId::new("attempt-1-tool-1-0"),
@@ -883,7 +1089,44 @@ async fn proactive_compaction_before_the_next_turn() {
         1,
         "first request carries the initial history"
     );
-    assert_eq!(requests[1].messages.len(), 3);
+    assert_eq!(requests[1].messages.len(), 4);
+    assert_started_permission_reminder(&result.snapshot_history()[1], &requests[1]);
+    let limits = engine(230, 0, 5, estimator.clone());
+    let hard_limit = limits.admissible_input_limit(1).unwrap();
+    let proactive_limit = limits.proactive_input_limit(1).unwrap();
+    assert_eq!(hard_limit, 229);
+    let unchanged = rustx::model::input::canonical_input(&result.messages()[..3]);
+    let unchanged_estimate = estimator.estimate_input(&unchanged, "", &requests[1].tools);
+    assert_eq!(unchanged_estimate, 210);
+    assert!(unchanged_estimate >= proactive_limit);
+    let minimum_retaining_pair = vec![
+        crate::context::planning::minimum_summary(),
+        requests[1].messages[1].clone(),
+        requests[1].messages[2].clone(),
+        requests[1].messages[3].clone(),
+    ];
+    let prospective_minimum = estimator.estimate_input(
+        &minimum_retaining_pair,
+        &requests[1].effective_system_prompt,
+        &requests[1].tools,
+    );
+    assert_eq!(prospective_minimum, 216);
+    assert!(prospective_minimum <= hard_limit);
+    assert_eq!(
+        requests[1]
+            .effective_system_prompt
+            .matches("Execution permission mode:")
+            .count(),
+        0
+    );
+    assert!(
+        estimator.estimate_input(
+            &requests[1].messages.to_vec(),
+            &requests[1].effective_system_prompt,
+            &requests[1].tools,
+        ) <= hard_limit
+    );
+
     let ModelInputMessage::Derived(summary) = &requests[1].messages[0] else {
         panic!("first projected message must be the summary");
     };
@@ -909,8 +1152,8 @@ async fn proactive_compaction_before_the_next_turn() {
         Some(MessageBlock::Tool(tool)) if tool.id.as_str() == "attempt-1-tool-1-0"
     ));
 
-    // The Message Ledger keeps every original fact and gains exactly one
-    // canonical runtime compaction summary; nothing is rewritten.
+    // The Ledger retains every original fact and the post-compaction reminder.
+    // Summaries remain derived checkpoint content.
     assert_eq!(
         result
             .messages()
@@ -921,6 +1164,7 @@ async fn proactive_compaction_before_the_next_turn() {
             "msg-user-1".to_owned(),
             "attempt-1-agent-1".to_owned(),
             "attempt-1-tool-1-0".to_owned(),
+            "rustx-context-attempt-1-turn-2-3".to_owned(),
             "attempt-1-agent-2".to_owned(),
         ]
     );
@@ -936,6 +1180,7 @@ async fn proactive_compaction_before_the_next_turn() {
         vec![
             "attempt-1-agent-1".to_owned(),
             "attempt-1-tool-1-0".to_owned(),
+            "rustx-context-attempt-1-turn-2-3".to_owned(),
             "attempt-1-agent-2".to_owned(),
         ],
         "the summary replaced exactly the selected span at its position"
@@ -1143,10 +1388,28 @@ async fn overflow_compact_and_retry_succeeds() {
         requests[1].messages[0],
         ModelInputMessage::Derived(ref message) if message.transformations.contains(&rustx::model::projected::SemanticTransformation::Summary)
     ));
-    assert_eq!(requests[1].messages.len(), 1);
+    assert_eq!(requests[1].messages.len(), 2);
+    assert_reminder_activation_refresh(
+        &result.snapshot_history()[0],
+        &result.snapshot_history()[1],
+        &requests[1],
+    );
+    let reminder_id = result.snapshot_history()[1]
+        .contributions
+        .iter()
+        .find(|entry| {
+            entry.producer
+                == rustx::runtime::identity::ContextContributorIdentity::Native(
+                    rustx::runtime::identity::NativeContextContributor::PermissionReminder,
+                )
+        })
+        .expect("retry reminder contribution")
+        .message_id
+        .as_str()
+        .to_owned();
     assert_eq!(requests[1].continuation, None);
     // Only the successful invocation is committed; the ledger additionally
-    // carries the canonical compaction summary.
+    // carries the retry start's canonical permission reminder.
     assert_eq!(
         result
             .messages()
@@ -1155,14 +1418,15 @@ async fn overflow_compact_and_retry_succeeds() {
             .collect::<Vec<_>>(),
         vec![
             "msg-user-1".to_owned(),
+            reminder_id,
             retry_message_id(1).as_str().to_owned(),
         ]
     );
 }
 
 /// An overflow retry reuses one admitted Context Assembly generation. The
-/// contributor, native context sampling, and ordering are never rerun; only
-/// the historical Surface revision changes because compaction committed.
+/// contributor, native context sampling, and ordering are never rerun. The
+/// retry uses the new Surface activation and admits its native permission reminder.
 /// Issue #12 (M9b): the overflow retry reaches the same start gate. The
 /// compaction commits as its own independent durable fact; cancelling
 /// immediately before the retry's start arbitration is again
@@ -1208,10 +1472,14 @@ async fn cancellation_before_overflow_retry_start_stops_the_retry() {
     let controller = tokio::spawn(async move {
         // Request #1 reaches its start arbitration: let it start; it ends
         // with the overflow. Compaction then commits independently.
-        pre_start.await_park(1).await;
+        tokio::time::timeout(std::time::Duration::from_secs(10), pre_start.await_park(1))
+            .await
+            .expect("first start boundary must be reached");
         pre_start.release();
         // The retry reaches the same gate: cancel before its start.
-        pre_start.await_park(2).await;
+        tokio::time::timeout(std::time::Duration::from_secs(10), pre_start.await_park(2))
+            .await
+            .expect("retry start boundary must be reached");
         controller_cancellation.cancel();
         pre_start.release();
     });
@@ -1269,7 +1537,7 @@ async fn cancellation_before_overflow_retry_start_stops_the_retry() {
 }
 
 /// Issue #12 (M9b), Finding 1: when the staged request-scoped context
-/// overflows the soft limit during model-turn preparation, the compaction
+/// exceeds admission during model-turn preparation, the compaction
 /// that makes room for it commits as its own independent durable fact. A
 /// cancellation that then wins the start arbitration keeps the committed
 /// compaction and discards the staged context without a trace: no provider
@@ -1303,7 +1571,10 @@ async fn cancellation_after_preparation_compaction_keeps_it_and_discards_staged_
     let cancellation = AgentCancellation::new(CancellationReason::UserRequested);
     let summarizer =
         FakeContextSummarizer::new(vec![FakeSummaryStep::Return("summary-1".to_owned())]);
-    let runtime = runtime_with_assembly(250, 0, 5, weighted(100, 10, 0), summarizer, assembly);
+    // Original plus extension context costs 320 tokens, exceeding the 309-token
+    // hard limit; minimum Summary + extensions + canonical reminder costs 306.
+    let estimator = Arc::new(ScriptedEstimator::new(100, 10, 0).with_override("msg-user-1", 120));
+    let runtime = runtime_with_assembly(310, 0, 5, estimator, summarizer, assembly);
     let tool_runtime = common::tool_runtime("conv_36524fd8-f674-7fc2-8125-06d01fee0e18");
     let capability = common::capability_lease(tools, &tool_runtime).await;
     let (pause, pre_start, _) = StartBoundaryPause::install(true, false);
@@ -1321,11 +1592,13 @@ async fn cancellation_after_preparation_compaction_keeps_it_and_discards_staged_
     execution.install_start_boundary_pause(pause);
     let controller_cancellation = cancellation.clone();
     let controller = tokio::spawn(async move {
-        // The staged context overflows the soft limit, so the preparation
+        // The staged context exceeds the hard limit, so the preparation
         // compaction commits before the start arbitration; the execution
         // then parks at the gate. Cancel there: the compaction stays, the
         // staged context is discarded.
-        pre_start.await_park(1).await;
+        tokio::time::timeout(std::time::Duration::from_secs(10), pre_start.await_park(1))
+            .await
+            .expect("the start boundary must be reached");
         controller_cancellation.cancel();
         pre_start.release();
     });
@@ -1467,14 +1740,15 @@ async fn overflow_retry_reuses_the_admitted_context_generation() {
     );
     assert_eq!(invocations.load(Ordering::SeqCst), 1);
     assert_eq!(result.snapshot_history().len(), 2);
-    assert_eq!(
-        result.snapshot_history()[0].context_generation,
-        result.snapshot_history()[1].context_generation
+    assert_reminder_activation_refresh(
+        &result.snapshot_history()[0],
+        &result.snapshot_history()[1],
+        &model.requests()[1],
     );
     assert_ne!(
         result.snapshot_history()[0].history_cut.activation,
         result.snapshot_history()[1].history_cut.activation,
-        "compaction advances projection activation while canonical frontier stays fixed"
+        "compaction advances projection activation and retry start admits its reminder"
     );
     let opened = publication.opened();
     assert_eq!(opened.len(), 2, "each provider request owns one stream");
@@ -1499,12 +1773,12 @@ async fn overflow_retry_reuses_the_admitted_context_generation() {
         ],
         "the abandoned stream settles before the retry stream opens"
     );
-    assert!(
+    assert_eq!(
         tool_runtime
             .durable_store()
             .load_unsettled_publication_streams()
-            .expect("unsettled publication streams")
-            .is_empty()
+            .expect("unsettled publication streams"),
+        [] as [crate::publication::frame::PublicationStreamRecord; 0]
     );
 
     let requests = model.requests();
@@ -1632,8 +1906,10 @@ async fn overflow_retry_preserves_pending_fresh_inbound_and_context_generation()
             }),
         )
         .expect("register overflow contributor");
+    // The corrected complete candidate includes the real permission reminder;
+    // retain its fresh/context generation within the 3/4 overflow allowance.
     let runtime = runtime_with_assembly(
-        500,
+        550,
         0,
         5,
         weighted(100, 10, 0),
@@ -1686,10 +1962,10 @@ async fn overflow_retry_preserves_pending_fresh_inbound_and_context_generation()
          policy is not re-evaluated"
     );
     assert_eq!(result.snapshot_history().len(), 2);
-    assert_eq!(
-        result.snapshot_history()[0].context_generation,
-        result.snapshot_history()[1].context_generation,
-        "overflow retry reuses the admitted ContextGeneration"
+    assert_reminder_activation_refresh(
+        &result.snapshot_history()[0],
+        &result.snapshot_history()[1],
+        &model.requests()[1],
     );
     assert_ne!(
         result.snapshot_history()[0].history_cut.activation,
@@ -1884,10 +2160,10 @@ async fn overflow_retry_never_commits_provisional_failed_content() {
     );
     assert_eq!(
         result.messages().len(),
-        2,
-        "input and exactly one real committed Assistant message"
+        3,
+        "input, canonical permission reminder, and exactly one committed Assistant"
     );
-    let MessageBlock::Assistant(assistant) = &result.messages()[1] else {
+    let MessageBlock::Assistant(assistant) = &result.messages()[2] else {
         panic!("the committed message must be the retry Assistant message");
     };
     assert_eq!(
@@ -1978,7 +2254,7 @@ async fn overflow_retry_never_commits_or_executes_failed_tool_calls() {
             .all(|message| !matches!(message, MessageBlock::Tool(_))),
         "no tool message is committed for the failed request's call"
     );
-    let MessageBlock::Assistant(assistant) = &result.messages()[1] else {
+    let MessageBlock::Assistant(assistant) = &result.messages()[2] else {
         panic!("the committed message must be the retry Assistant message");
     };
     assert_eq!(assistant.id, retry_message_id(1));
@@ -2060,7 +2336,7 @@ async fn overflow_retry_budget_is_per_model_turn() {
         },
     );
     // The committed Message Ledger holds both turns, each with the retry
-    // identity of its own turn, plus the two canonical compaction summaries.
+    // identity of its own turn, plus each retry's canonical permission reminder.
     assert_eq!(
         result
             .messages()
@@ -2069,8 +2345,10 @@ async fn overflow_retry_budget_is_per_model_turn() {
             .collect::<Vec<_>>(),
         vec![
             "msg-user-1".to_owned(),
+            "rustx-context-attempt-1-turn-1-1".to_owned(),
             retry_message_id(1).as_str().to_owned(),
             "attempt-1-tool-1-0".to_owned(),
+            "rustx-context-attempt-1-turn-2-4".to_owned(),
             retry_message_id(2).as_str().to_owned(),
         ],
         "compaction preserves canonical history without summary commits"
@@ -2245,17 +2523,37 @@ async fn expired_proactive_compaction_budget_preserves_later_overflow() {
     let mut parked = model.parked();
     let controller_clock = clock.clone();
     let controller = tokio::spawn(async move {
-        parked.wait_for(|parked| *parked).await.unwrap();
-        controller_clock.advance(300_000);
+        tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            parked.wait_for(|parked| *parked),
+        )
+        .await
+        .expect("primary request must park")
+        .unwrap();
+        controller_clock.advance(crate::context::compaction_budget::COMPACTION_MAX_DEADLINE_MILLIS);
         release.send(true).unwrap();
     });
     let summarizer = FakeContextSummarizer::new(vec![FakeSummaryStep::Return("summary".into())]);
     let mut policy = crate::scripted_suites::support::default_execution_policy();
     policy.monotonic_clock = clock;
     policy.model_timeout_policy = rustx::model::ModelTimeoutPolicy::new(
-        std::time::Duration::from_secs(600),
-        std::time::Duration::from_secs(600),
+        std::time::Duration::from_secs(14_400),
+        std::time::Duration::from_secs(14_400),
     );
+    let mut assembly = ContextAssembly::new();
+    assembly
+        .register_extension(
+            "deadline.context",
+            Some("1".into()),
+            Arc::new(|_: &rustx::context::ContributorInputSnapshot| {
+                Ok(vec![ContextProposal::UserMessage(UserMessageProposal {
+                    content: vec![UserContentBlock::Text(TextBlock {
+                        text: "staged context".into(),
+                    })],
+                })])
+            }),
+        )
+        .unwrap();
     let cancellation = AgentCancellation::new(CancellationReason::UserRequested);
     let tool_runtime = common::tool_runtime("conv_36524fd8-f674-7fc2-8125-06d01fee0e18");
     let capability = common::capability_lease(ToolRegistry::new(), &tool_runtime).await;
@@ -2273,7 +2571,16 @@ async fn expired_proactive_compaction_budget_preserves_later_overflow() {
             capability.into_lease(),
             &cancellation,
             policy,
-            runtime_with(250, 0, 0, weighted(100, 10, 0), summarizer.clone()),
+            runtime_with_assembly(
+                // Protected fresh/status/extension/reminder costs 360;
+                // the 46-token minimum Summary must also fit.
+                410,
+                0,
+                0,
+                weighted(100, 10, 0),
+                summarizer.clone(),
+                assembly,
+            ),
             &tool_runtime,
             rustx::agent::AttemptLifecycle::inert(),
         )
@@ -2302,7 +2609,7 @@ async fn expired_proactive_compaction_budget_preserves_later_overflow() {
         .event_history
         .iter()
         .filter_map(|event| match event {
-            RuntimeEvent::CompactionStarted { operation_id } => Some(operation_id),
+            RuntimeEvent::CompactionStarted { operation_id, .. } => Some(operation_id),
             _ => None,
         })
         .collect();
@@ -2345,7 +2652,12 @@ async fn summary_model_cannot_fit_leaves_execution_uncommitted() {
         "must not run".to_owned(),
     )]));
     let runtime = ContextRuntime::with_scripted_summarizer(
-        engine(500, 0, 0, weighted(10, 10, 0)),
+        engine(
+            500,
+            0,
+            0,
+            Arc::new(ScriptedEstimator::new(10, 10, 0).with_override("msg-user-1", 150)),
+        ),
         summarizer.clone(),
         Some(rustx::context::AgentStatusEngine::default()),
         CompactionBudgets::new(1, 1, 9),
@@ -2379,7 +2691,9 @@ async fn summary_model_cannot_fit_leaves_execution_uncommitted() {
     );
     assert!(result.event_history.iter().any(|event| matches!(
         event,
-        RuntimeEvent::CompactionFailed { error, .. } if error.contains("no complete historical prefix")
+        RuntimeEvent::CompactionFailed { error, .. } if error.contains("summary input capacity")
+            && error.contains("no positive compaction source range")
+            && error.contains("summary input limit estimate=9")
     )));
     assert!(
         !result
@@ -2397,8 +2711,8 @@ async fn summary_model_cannot_fit_leaves_execution_uncommitted() {
 /// budget, and the provider proved that estimate wrong. Abandoning the
 /// compaction here is what makes a context overflow unrecoverable: the
 /// attempt would report the original overflow again with nothing compacted.
-/// Instead the pipeline replans the same transition against a halved summary
-/// input budget and summarizes again.
+/// Instead the pipeline repartitions the unprocessed source using the rejected
+/// request's own estimate and accepts each remaining range exactly once.
 #[tokio::test]
 async fn a_rejected_summary_request_replans_against_a_smaller_budget() {
     let model = fake_model(vec![
@@ -2420,6 +2734,7 @@ async fn a_rejected_summary_request_replans_against_a_smaller_budget() {
             coded_overflow_error(),
         )),
         FakeSummaryStep::Return("summary-1".to_owned()),
+        FakeSummaryStep::Return("summary-2".to_owned()),
     ]));
     let runtime = ContextRuntime::with_scripted_summarizer(
         engine(500, 0, 5, weighted(100, 10, 0)),
@@ -2431,7 +2746,12 @@ async fn a_rejected_summary_request_replans_against_a_smaller_budget() {
     let capability = common::capability_lease(tools, &tool_runtime).await;
     let result = common::durable_agent_result(
         AgentExecution::new(
-            request("attempt-1", vec![user("msg-user-1", "hi")], 0, &model),
+            request(
+                "attempt-1",
+                vec![user("msg-user-1", &"x".repeat(12_000))],
+                0,
+                &model,
+            ),
             capability.into_lease(),
             &cancellation,
             crate::scripted_suites::support::default_execution_policy(),
@@ -2447,9 +2767,17 @@ async fn a_rejected_summary_request_replans_against_a_smaller_budget() {
 
     assert_eq!(
         summarizer.requests().len(),
-        2,
+        3,
         "the rejected summary request is replanned, not abandoned"
     );
+    let calls = summarizer.requests();
+    let rejected = &calls[0].fragment.as_ref().unwrap().ranges[0];
+    let first = &calls[1].fragment.as_ref().unwrap().ranges[0];
+    let second = &calls[2].fragment.as_ref().unwrap().ranges[0];
+    assert_eq!(first.byte_start, rejected.byte_start);
+    assert!(first.byte_end < rejected.byte_end);
+    assert_eq!(second.byte_start, first.byte_end);
+    assert_eq!(second.byte_end, rejected.byte_end);
     assert!(
         result
             .event_history
@@ -2584,12 +2912,9 @@ async fn failing_status_module_is_quarantined_not_preparation_failure() {
     );
 }
 
-/// An actual proactive compaction pipeline failure still classifies as
-/// `Runtime(ContextCompactionFailed { .. })`, distinct from a preparation
-/// failure: no provider request follows, but the compaction pipeline
-/// genuinely started and failed.
+/// An optional compaction failure leaves the old admitted request runnable.
 #[tokio::test]
-async fn proactive_compaction_failure_is_context_compaction_failed() {
+async fn proactive_compaction_failure_continues_with_the_frozen_request() {
     let model = fake_model(vec![vec![
         FakeStep::Emit(started()),
         FakeStep::Emit(text_delta(0, "ok")),
@@ -2597,10 +2922,12 @@ async fn proactive_compaction_failure_is_context_compaction_failed() {
     ]]);
     let tools = ToolRegistry::new();
     let cancellation = AgentCancellation::new(CancellationReason::UserRequested);
-    let summarizer = FakeContextSummarizer::new(vec![FakeSummaryStep::Fail(ContextError::new(
-        ContextErrorKind::SummaryFailed,
-        "summary generation refused",
-    ))]);
+    let summarizer = Arc::new(FakeContextSummarizer::new(vec![FakeSummaryStep::Fail(
+        ContextError::new(
+            ContextErrorKind::SummaryFailed,
+            "summary generation refused",
+        ),
+    )]));
     let initial = vec![
         user("msg-old-1", "old"),
         user("msg-old-2", "older"),
@@ -2614,7 +2941,14 @@ async fn proactive_compaction_failure_is_context_compaction_failed() {
             capability.into_lease(),
             &cancellation,
             crate::scripted_suites::support::default_execution_policy(),
-            runtime_with(250, 0, 0, weighted(100, 10, 0), summarizer),
+            ContextRuntime::with_scripted_summarizer(
+                // The unchanged 300-token request fits the 329-token hard limit
+                // and crosses proactive pressure; failure remains optional.
+                engine(330, 0, 0, weighted(100, 10, 0)),
+                summarizer.clone(),
+                None,
+                CompactionBudgets::new(1, 1, 1_000_000),
+            ),
             &tool_runtime,
             rustx::agent::AttemptLifecycle::inert(),
         )
@@ -2626,8 +2960,8 @@ async fn proactive_compaction_failure_is_context_compaction_failed() {
 
     assert_eq!(
         model.requests().len(),
-        0,
-        "no provider request follows a failed proactive compaction"
+        1,
+        "the still-admissible frozen request proceeds through the normal start gate"
     );
     assert!(
         result
@@ -2643,27 +2977,18 @@ async fn proactive_compaction_failure_is_context_compaction_failed() {
             .any(|event| matches!(event, RuntimeEvent::CompactionFailed { .. })),
         "the compaction failure event carries the diagnostic"
     );
-    let RuntimeEvent::AttemptFailed { error, .. } = result.event_history.last().expect("terminal")
-    else {
-        panic!("the terminal must be an AttemptFailed");
-    };
-    let AttemptFailure::Runtime { error } = error else {
-        panic!("the terminal must be a runtime failure");
-    };
-    assert!(
-        matches!(
-            error,
-            rustx::runtime::types::RuntimeError::ContextCompactionFailed { .. }
-        ),
-        "an actual compaction pipeline failure keeps the compaction classification"
+    assert_eq!(summarizer.requests().len(), 1);
+    assert_outcome(
+        &result,
+        &AttemptOutcome::Completed {
+            finish_reason: ModelFinishReason::Stop,
+        },
     );
-    assert!(
-        !matches!(
-            error,
-            rustx::runtime::types::RuntimeError::ContextPreparationFailed { .. }
-        ),
-        "an actual compaction failure is not a preparation failure"
-    );
+    assert!(model.requests()[0].messages.iter().any(|message| {
+        message
+            .canonical_id()
+            .is_some_and(|id| id.as_str() == "msg-inbound-1")
+    }));
     assert_no_compaction_committed(&result);
 }
 
@@ -2680,7 +3005,10 @@ async fn no_progress_compaction_fails_without_retry() {
     let tools = ToolRegistry::new();
     let cancellation = AgentCancellation::new(CancellationReason::UserRequested);
     // 400 bytes estimate 101 tokens >= the 100-token replaced context.
-    let summarizer = FakeContextSummarizer::new(vec![FakeSummaryStep::Return("x".repeat(400))]);
+    let summarizer = FakeContextSummarizer::new(vec![
+        FakeSummaryStep::Return("x".repeat(400)),
+        FakeSummaryStep::Return("x".repeat(400)),
+    ]);
     let runtime = runtime_with(500, 0, 5, weighted(100, 10, 0), summarizer);
     let tool_runtime = common::tool_runtime("conv_36524fd8-f674-7fc2-8125-06d01fee0e18");
     let capability = common::capability_lease(tools, &tool_runtime).await;
@@ -2813,8 +3141,14 @@ async fn cancellation_observed_by_compaction_budget_preserves_the_attempt_reason
                 | RuntimeEvent::ModelRequestStarted { .. }
                 | RuntimeEvent::AuxiliaryCallStarted { .. }
         )));
-        assert!(model.requests().is_empty());
-        assert!(summarizer.requests().is_empty());
+        assert_eq!(
+            model.requests(),
+            [] as [crate::model::types::ModelRequest; 0]
+        );
+        assert_eq!(
+            summarizer.requests(),
+            [] as [crate::context::summarizer::SummaryRequest; 0]
+        );
         assert_no_compaction_committed(&result);
     }
 }
@@ -3091,10 +3425,13 @@ async fn cancel_while_summary_generation_is_pending() {
     let mut parked = parked;
     let controller_cancellation = cancellation.clone();
     let controller = tokio::spawn(async move {
-        parked
-            .wait_for(|value| *value)
-            .await
-            .expect("summarizer parked");
+        tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            parked.wait_for(|value| *value),
+        )
+        .await
+        .expect("summary park must not stall")
+        .expect("summarizer parked");
         controller_cancellation.cancel();
     });
     let result =
@@ -3236,7 +3573,7 @@ async fn model_backed_summarizer_does_not_contaminate_the_execution() {
         ],
         vec![
             FakeStep::Emit(started()),
-            FakeStep::Emit(text_delta(0, "summary")),
+            FakeStep::Emit(text_delta(0, VALID_SUMMARY_JSON)),
             FakeStep::Emit(done_with_usage(ModelFinishReason::Stop, 3)),
         ],
         vec![
@@ -3250,13 +3587,8 @@ async fn model_backed_summarizer_does_not_contaminate_the_execution() {
     // One attempt snapshot drives both the loop and the summary: the
     // production `for_attempt` path derives the engine window and the summary
     // invocation from exactly the model the attempt was admitted with.
-    let snapshot = support::attempt_model_with_window(model.clone(), "fake-model", 500, 1);
+    let snapshot = support::attempt_model_with_window(model.clone(), "fake-model", 100_000, 1_024);
     let runtime = ContextRuntime::for_attempt(
-        rustx::context::SessionContextPolicy {
-            reserve_tokens: 0,
-            keep_recent_tokens: 5,
-            summary_output_cap: None,
-        },
         weighted(100, 10, 0),
         Some(rustx::context::AgentStatusEngine::default()),
         &snapshot,
@@ -3288,7 +3620,10 @@ async fn model_backed_summarizer_does_not_contaminate_the_execution() {
     assert_eq!(requests.len(), 3);
     // The summary request is the canonical one-off: no tools, no
     // continuation.
-    assert!(requests[1].tools.is_empty());
+    assert_eq!(
+        requests[1].tools,
+        [] as [crate::tools::types::ModelToolDefinition; 0]
+    );
     assert_eq!(requests[1].continuation, None);
     // The retry request carries the summary projection and no continuation.
     assert_eq!(requests[2].continuation, None);
@@ -3400,9 +3735,8 @@ async fn m4_projection_contains_drained_batch_before_request() {
     );
 }
 
-/// Appending a drained batch may cross the proactive compaction threshold:
-/// the M4 engine compacts the projection while the inbound messages remain
-/// canonical history.
+/// A drained batch can require compaction before admission while its fresh
+/// inbound messages remain protected as canonical history.
 #[tokio::test]
 #[allow(clippy::too_many_lines)] // the full compaction-after-drain contract is asserted verbatim
 async fn m4_compaction_after_drain_preserves_canonical_inbound() {
@@ -3410,13 +3744,14 @@ async fn m4_compaction_after_drain_preserves_canonical_inbound() {
     let model = parked_two_turn_model(parked.clone());
     let tools = tool_registry_with_alpha();
     let cancellation = AgentCancellation::new(CancellationReason::UserRequested);
-    // per-message = 100, per-block = 10, window = 350:
+    // per-message = 100, per-block = 10, window = 410:
     // before the drain the projection is 100 tokens (below the threshold);
     // after the drain [u0, agent, A, B, Agent Status] is 410 tokens
-    // (at/above it), so the drained batch deterministically triggers
-    // proactive compaction while retaining the complete fresh inbound batch.
+    // (above the 409-token hard limit), so compaction must retain the complete fresh
+    // inbound batch, staged Agent Status, and canonical permission reminder.
+    // Those protected facts cost 360; the 46-token minimum Summary also fits.
     let summarizer = FakeContextSummarizer::new(vec![FakeSummaryStep::Return("S".to_owned())]);
-    let runtime = runtime_with(350, 0, 0, weighted(100, 10, 0), summarizer);
+    let runtime = runtime_with(410, 0, 0, weighted(100, 10, 0), summarizer);
     let tool_runtime = common::tool_runtime("conv_36524fd8-f674-7fc2-8125-06d01fee0e18");
     let mailbox = tool_runtime.mailbox().clone();
     let controller = controller_enqueue_a_and_b(&model, &mailbox, release);
@@ -3445,8 +3780,7 @@ async fn m4_compaction_after_drain_preserves_canonical_inbound() {
             finish_reason: ModelFinishReason::Stop,
         },
     );
-    // The drained batch pushed the projection over the threshold: exactly
-    // one proactive compaction ran.
+    // The drained batch made compaction mandatory: exactly one operation ran.
     assert_eq!(
         result
             .event_history
@@ -3457,8 +3791,8 @@ async fn m4_compaction_after_drain_preserves_canonical_inbound() {
         "the drained batch must cross the compaction threshold exactly once"
     );
     // The Message Ledger still contains the original inbound
-    // `UserMessageBlock`s even though the active Surface was rewritten; the
-    // canonical runtime summary joins them as one more committed fact.
+    // `UserMessageBlock`s even though the active Surface was rewritten;
+    // the Summary belongs to the checkpoint, not the Message Ledger.
     // Issue #12 (M9b): the request-scoped Agent Status context commits
     // inside the durable model-turn start transaction, which is strictly
     // after the independent compaction commit, so the summary precedes the
@@ -3472,9 +3806,10 @@ async fn m4_compaction_after_drain_preserves_canonical_inbound() {
             "msg-inbound-a".to_owned(),
             "msg-inbound-b".to_owned(),
             "rustx-context-attempt-1-turn-2-4".to_owned(),
+            "rustx-context-attempt-1-turn-2-5".to_owned(),
             assistant_message_id(2).to_string(),
         ],
-        "the ledger preserves the drained inbound messages and gains the summary"
+        "the ledger preserves the drained inbound messages without a Summary message"
     );
     // The request continues on the compacted projection: the summary stands
     // for the older model-facing history, while the drained batch — now a
@@ -3494,6 +3829,7 @@ async fn m4_compaction_after_drain_preserves_canonical_inbound() {
             "msg-inbound-a".to_owned(),
             "msg-inbound-b".to_owned(),
             "rustx-context-attempt-1-turn-2-4".to_owned(),
+            "rustx-context-attempt-1-turn-2-5".to_owned(),
         ],
         "the continuation request uses the compacted projection with the \
          unobserved fresh inbound preserved literally"
@@ -3533,8 +3869,7 @@ async fn m4_compaction_after_drain_preserves_canonical_inbound() {
         serialized.contains('S'),
         "the summary reaches the projection"
     );
-    // The committed canonical summary is a derived compaction summary: no
-    // fabricated wall-clock timestamp.
+    // The checkpoint Summary is derived and has no fabricated timestamp.
     assert!(
         matches!(
             committed_summary(&result),
@@ -3593,10 +3928,13 @@ async fn m4_drain_retains_continuation_without_compaction() {
     let controller_mailbox = mailbox.clone();
     let mut model_parked = model.parked();
     let controller = tokio::spawn(async move {
-        model_parked
-            .wait_for(|is_parked| *is_parked)
-            .await
-            .expect("model parked");
+        tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            model_parked.wait_for(|is_parked| *is_parked),
+        )
+        .await
+        .expect("model park must not stall")
+        .expect("model parked");
         controller_mailbox
             .enqueue(inbound_user("msg-inbound-a", "continue", UserSource::Human))
             .expect("enqueue inbound message");
@@ -3736,7 +4074,7 @@ async fn committed_checkpoint_hot_reconciliation_never_starts_from_stale_input()
             );
         } else {
             assert!(result.durable_failure.is_some());
-            assert!(result.snapshot_history().is_empty());
+            assert_eq!(result.snapshot_history(), []);
             assert!(
                 !result
                     .event_history
@@ -3767,7 +4105,18 @@ async fn n1_incomplete_search_settles_once_as_runtime_failure_even_after_real_ov
                 if overflow { 100_000 } else { 100 },
                 0,
                 0,
-                Arc::new(rustx::context::ClosureTokenEstimator::new(|_, _, _| 1000)),
+                Arc::new(rustx::context::ClosureTokenEstimator::new(
+                    |messages, _, _| {
+                        if messages
+                            .iter()
+                            .any(|message| matches!(message, ModelInputMessage::Derived(_)))
+                        {
+                            200_000
+                        } else {
+                            1_000
+                        }
+                    },
+                )),
             ),
             summarizer.clone(),
             None,
@@ -3792,7 +4141,10 @@ async fn n1_incomplete_search_settles_once_as_runtime_failure_even_after_real_ov
             tool_runtime.durable_store().as_ref(),
         );
         assert_eq!(model.requests().len(), usize::from(overflow));
-        assert!(summarizer.requests().is_empty());
+        assert_eq!(
+            summarizer.requests(),
+            [] as [crate::context::summarizer::SummaryRequest; 0]
+        );
         assert_eq!(result.messages(), history);
         assert_single_terminal(&result.event_history);
         let RuntimeEvent::AttemptFailed {
@@ -3850,12 +4202,7 @@ async fn n1_default_middle_candidate_commits_and_freezes_the_subsequent_primary_
         })
         .collect();
     let historical = rustx::model::input::canonical_input(&history);
-    let summary_input = rustx::context::SummaryRequest {
-        retired: historical[..2].to_vec(),
-    }
-    .model_input();
-    let summary_limit =
-        rustx::context::DefaultTokenEstimator.estimate_input(&summary_input.messages, "", &[]);
+    let recent = rustx::context::DefaultTokenEstimator.estimate_input(&historical[2..], "", &[]);
     let summarizer = Arc::new(FakeContextSummarizer::new(vec![FakeSummaryStep::Return(
         "Earlier work summarized.".into(),
     )]));
@@ -3863,12 +4210,12 @@ async fn n1_default_middle_candidate_commits_and_freezes_the_subsequent_primary_
         engine(
             10_000,
             0,
-            0,
+            recent,
             Arc::new(rustx::context::DefaultTokenEstimator),
         ),
         summarizer.clone(),
         None,
-        CompactionBudgets::new(1, 128, summary_limit),
+        CompactionBudgets::new(1, 128, 100_000),
     );
     let tool_runtime = common::tool_runtime("conv_36524fd8-f674-7fc2-8125-06d01fee0e18");
     let capability = common::capability_lease(ToolRegistry::new(), &tool_runtime).await;
@@ -3889,9 +4236,10 @@ async fn n1_default_middle_candidate_commits_and_freezes_the_subsequent_primary_
         tool_runtime.durable_store().as_ref(),
     );
     assert_eq!(summarizer.requests().len(), 1);
-    assert_eq!(summarizer.requests()[0].retired, historical[..2]);
+    assert_complete_fragment(&summarizer.requests()[0], &historical[..2]);
     assert_eq!(model.requests().len(), 1);
     let sent = &model.requests()[0];
+    assert_summary_original_sources(sent, &history[..2]);
     assert!(!sent.messages.iter().any(|item| {
         item.canonical_id()
             .is_some_and(|id| ["M1", "M2"].contains(&id.as_str()))
@@ -3971,8 +4319,14 @@ async fn n1_cancellation_during_exact_query_settles_without_summary_commit_or_re
         result.event_history.last(),
         Some(RuntimeEvent::AttemptCancelled { .. })
     ));
-    assert!(summarizer.requests().is_empty());
-    assert!(model.requests().is_empty());
+    assert_eq!(
+        summarizer.requests(),
+        [] as [crate::context::summarizer::SummaryRequest; 0]
+    );
+    assert_eq!(
+        model.requests(),
+        [] as [crate::model::types::ModelRequest; 0]
+    );
     assert_eq!(result.messages(), history);
     assert!(!result.event_history.iter().any(|event| matches!(
         event,
@@ -3986,7 +4340,7 @@ async fn n1_cancellation_during_exact_query_settles_without_summary_commit_or_re
         .event_history
         .iter()
         .find_map(|event| match event {
-            RuntimeEvent::CompactionStarted { operation_id } => Some(operation_id),
+            RuntimeEvent::CompactionStarted { operation_id, .. } => Some(operation_id),
             _ => None,
         })
         .expect("planning operation allocated before its first exact query");
@@ -4115,12 +4469,6 @@ async fn production_media_middle_candidate(image: bool, upload: bool) {
     };
     last.content.extend(media);
     let historical = rustx::model::input::canonical_input(&history);
-    let summary_input = rustx::context::SummaryRequest {
-        retired: historical[..2].to_vec(),
-    }
-    .model_input();
-    let summary_limit =
-        rustx::context::DefaultTokenEstimator.estimate_input(&summary_input.messages, "", &[]);
     let summarizer = Arc::new(FakeContextSummarizer::new(vec![FakeSummaryStep::Return(
         "Earlier work summarized.".into(),
     )]));
@@ -4133,10 +4481,10 @@ async fn production_media_middle_candidate(image: bool, upload: bool) {
         ),
         summarizer.clone(),
         None,
-        CompactionBudgets::new(1, 128, summary_limit),
+        CompactionBudgets::new(1, 128, 100_000),
     );
     let resolutions = Arc::new(AtomicUsize::new(0));
-    if let Some(owner) = upload_owner {
+    if let Some(owner) = upload_owner.clone() {
         context
             .engine
             .set_upload_resolver(Arc::new(ProductionUploadFixture {
@@ -4156,20 +4504,32 @@ async fn production_media_middle_candidate(image: bool, upload: bool) {
         )
         .await
         .unwrap();
-    let feasible: Vec<_> = (1..=129)
-        .filter(|n| {
-            let summary = rustx::context::SummaryRequest {
-                retired: historical[..*n].to_vec(),
-            }
-            .model_input();
-            oracle.estimate_model_input(&summary.messages.into(), "", &[]) <= summary_limit
-                && oracle
-                    .estimate_model_input(&historical[*n..].to_vec().into(), "", &[])
-                    .saturating_add(128)
-                    <= 9_999
-        })
-        .collect();
-    assert_eq!(feasible, vec![2]);
+    let primary_price = |n| {
+        let mut candidate = vec![crate::context::planning::minimum_summary()];
+        candidate.extend_from_slice(&historical[n..]);
+        oracle.estimate_model_input(&candidate.into(), "", &[])
+    };
+    assert!(primary_price(1) > 9_999);
+    assert!(primary_price(2) <= 9_999);
+    let recent = oracle.estimate_model_input(&historical[2..].to_vec().into(), "", &[]);
+    let summary_sources = oracle
+        .rendered_input(&historical[..2].to_vec().into())
+        .unwrap()
+        .to_vec();
+    context.engine = engine(
+        10_000,
+        0,
+        recent,
+        Arc::new(rustx::context::DefaultTokenEstimator),
+    );
+    if let Some(owner) = upload_owner {
+        context
+            .engine
+            .set_upload_resolver(Arc::new(ProductionUploadFixture {
+                calls: resolutions.clone(),
+                owner,
+            }));
+    }
     resolutions.store(0, Ordering::SeqCst);
     rustx::model::media::take_work();
     let mut execution_request = request("attempt-1", history.clone(), 1, &model);
@@ -4210,9 +4570,10 @@ async fn production_media_middle_candidate(image: bool, upload: bool) {
         "{:#?}",
         result.event_history
     );
-    assert_eq!(summarizer.requests()[0].retired, historical[..2]);
+    assert_complete_fragment(&summarizer.requests()[0], &summary_sources);
     assert_eq!(model.requests().len(), 1);
     let sent = &model.requests()[0];
+    assert_summary_original_sources(sent, &history[..2]);
     assert!(!sent.messages.iter().any(|item| {
         item.canonical_id()
             .is_some_and(|id| ["M1", "M2"].contains(&id.as_str()))
@@ -4389,8 +4750,14 @@ async fn production_media_failures_and_cancelled_resolution_start_no_request_or_
             tool_runtime.durable_store().as_ref(),
         );
         assert_single_terminal(&result.event_history);
-        assert!(summarizer.requests().is_empty());
-        assert!(model.requests().is_empty());
+        assert_eq!(
+            summarizer.requests(),
+            [] as [crate::context::summarizer::SummaryRequest; 0]
+        );
+        assert_eq!(
+            model.requests(),
+            [] as [crate::model::types::ModelRequest; 0]
+        );
         assert_eq!(result.messages(), history);
         assert!(!result.event_history.iter().any(|e| matches!(
             e,
@@ -4400,11 +4767,11 @@ async fn production_media_failures_and_cancelled_resolution_start_no_request_or_
         )));
         let store = tool_runtime.durable_store();
         assert!(store.projection_head().unwrap().is_none());
-        assert!(
+        assert_eq!(
             store
                 .projection_timeline(rustx::context::checkpoint::ProjectionActivationId(0), 64)
-                .unwrap()
-                .is_empty()
+                .unwrap(),
+            [] as [crate::durable::projection::ProjectionCheckpoint; 0]
         );
         if case == "cancel" {
             assert!(matches!(
@@ -4440,28 +4807,21 @@ async fn mandatory_adapter_preflight_rejects_native_history_without_continuation
         (
             ModelProtocol::AnthropicMessages,
             ProviderContinuationState::Anthropic(AnthropicContinuation {
-                opaque: serde_json::json!({"type":"thinking","thinking":"native", "signature":""}),
+                opaque: serde_json::json!({"type":"thinking","thinking":"native", "signature":123})
+                    .into(),
             }),
         ),
         (
             ModelProtocol::OpenAiResponses,
             ProviderContinuationState::OpenAiResponses(OpenAiResponsesContinuation::Stateless {
-                items: vec![serde_json::json!({"type":"reasoning","id":"native", "summary":[]})],
+                items: vec![
+                    serde_json::json!({"type":"function_call","id":"native", "summary":[]}),
+                ]
+                .into(),
             }),
         ),
     ];
     for (protocol, native) in cases {
-        let history = vec![
-            user("M1", "history"),
-            MessageBlock::Assistant(AssistantMessageBlock {
-                id: MessageId::new("M2"),
-                content: vec![AssistantContentBlock::Reasoning(ReasoningBlock {
-                    text: Some("native".into()),
-                    provider_state: Some(native),
-                })],
-            }),
-            user("M3", "next"),
-        ];
         let model = fake_model(vec![vec![
             FakeStep::Emit(started()),
             FakeStep::Emit(text_delta(0, "should not dispatch")),
@@ -4470,14 +4830,27 @@ async fn mandatory_adapter_preflight_rejects_native_history_without_continuation
         let cancellation = AgentCancellation::new(CancellationReason::UserRequested);
         let tool_runtime = common::tool_runtime("conv_36524fd8-f674-7fc2-8125-06d01fee0e18");
         let capability = common::capability_lease(ToolRegistry::new(), &tool_runtime).await;
-        let mut input = request("attempt-1", history.clone(), 128, &model);
-        input.model = fixture_session_model(
+        let selected_model = fixture_session_model(
             &[FixtureModel::text("fixture/native", protocol)],
             "fixture/native",
             &ScriptedAdapterFactory::new(model.clone()),
         )
         .snapshot()
         .unwrap();
+        let history = vec![
+            user("M1", "history"),
+            MessageBlock::Assistant(AssistantMessageBlock {
+                id: MessageId::new("M2"),
+                content: vec![AssistantContentBlock::Reasoning(ReasoningBlock {
+                    origin: selected_model.primary().invocation_config().replay_origin(),
+                    text: Some("native".into()),
+                    provider_state: Some(native),
+                })],
+            }),
+            user("M3", "next"),
+        ];
+        let mut input = request("attempt-1", history.clone(), 128, &model);
+        input.model = selected_model;
         let summarizer = FakeContextSummarizer::new(Vec::new());
         let result = common::durable_agent_result(
             AgentExecution::new(
@@ -4505,7 +4878,7 @@ async fn mandatory_adapter_preflight_rejects_native_history_without_continuation
                 .iter()
                 .any(|e| matches!(e, RuntimeEvent::ModelRequestStarted { .. }))
         );
-        assert!(result.snapshot_history().is_empty());
+        assert_eq!(result.snapshot_history(), []);
         assert_eq!(result.messages(), history);
         assert!(matches!(
             result.event_history.last(),
@@ -4580,27 +4953,11 @@ async fn mandatory_preflight_validates_once_for_frozen_transient_retries() {
 #[tokio::test]
 async fn mandatory_preflight_rejects_retained_native_history_after_successful_compaction() {
     use rustx::message::types::{AssistantMessageBlock, ReasoningBlock};
-    let history = vec![
-        user("M1", "old"),
-        user("M2", "middle"),
-        MessageBlock::Assistant(AssistantMessageBlock {
-            id: MessageId::new("M3"),
-            content: vec![AssistantContentBlock::Reasoning(ReasoningBlock {
-                text: Some("native".into()),
-                provider_state: Some(ProviderContinuationState::OpenAiResponses(
-                    OpenAiResponsesContinuation::Stored {
-                        previous_response_id: "foreign-response".into(),
-                    },
-                )),
-            })],
-        }),
-    ];
     let model = fake_model(vec![]);
     let cancellation = AgentCancellation::new(CancellationReason::UserRequested);
     let tools = common::tool_runtime("conv_36524fd8-f674-7fc2-8125-06d01fee0e18");
     let capability = common::capability_lease(ToolRegistry::new(), &tools).await;
-    let mut input = request("attempt-1", history.clone(), 1, &model);
-    input.model = fixture_session_model(
+    let selected_model = fixture_session_model(
         &[FixtureModel::text(
             "fixture/native",
             rustx::model::ModelProtocol::AnthropicMessages,
@@ -4611,6 +4968,24 @@ async fn mandatory_preflight_rejects_retained_native_history_after_successful_co
     )
     .snapshot()
     .unwrap();
+    let history = vec![
+        user("M1", "old"),
+        user("M2", "middle"),
+        MessageBlock::Assistant(AssistantMessageBlock {
+            id: MessageId::new("M3"),
+            content: vec![AssistantContentBlock::Reasoning(ReasoningBlock {
+                origin: selected_model.primary().invocation_config().replay_origin(),
+                text: Some("native".into()),
+                provider_state: Some(ProviderContinuationState::OpenAiResponses(
+                    OpenAiResponsesContinuation::Stored {
+                        previous_response_id: "foreign-response".into(),
+                    },
+                )),
+            })],
+        }),
+    ];
+    let mut input = request("attempt-1", history.clone(), 1, &model);
+    input.model = selected_model;
     let summary = Arc::new(FakeContextSummarizer::new(vec![FakeSummaryStep::Return(
         "summary".into(),
     )]));
@@ -4638,8 +5013,11 @@ async fn mandatory_preflight_rejects_retained_native_history_after_successful_co
     assert_single_terminal(&result.event_history);
     assert_eq!(summary.requests().len(), 1);
     assert_eq!(result.projections.len(), 1);
-    assert!(result.snapshot_history().is_empty());
-    assert!(model.requests().is_empty());
+    assert_eq!(result.snapshot_history(), []);
+    assert_eq!(
+        model.requests(),
+        [] as [crate::model::types::ModelRequest; 0]
+    );
     assert_eq!(result.messages(), history);
     assert_eq!(
         result

@@ -120,17 +120,6 @@ impl SubagentRegistry {
             .collect()
     }
 
-    /// Whether any terminal notification still owes observable delivery
-    /// work (drain observability).
-    #[must_use]
-    pub fn has_unresolved_delivery_work(&self) -> bool {
-        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        state
-            .records
-            .iter()
-            .any(|record| record.notification.has_pending_delivery())
-    }
-
     /// Cancels every active subagent (runtime drain).
     pub fn cancel_all(&self, reason: CancellationReason) {
         let ids: Vec<SubagentId> = {
@@ -170,7 +159,6 @@ impl SubagentRegistry {
     /// Waits for the exact activation's terminal decision or abandoned publication.
     /// Inspect the snapshot's separate publication and physical settlement facts;
     /// returning a terminal decision is not a physical-settlement acknowledgement.
-    #[must_use]
     pub fn wait_until_settled(
         &self,
         subagent_id: &SubagentId,

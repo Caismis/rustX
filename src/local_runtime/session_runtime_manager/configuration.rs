@@ -48,8 +48,11 @@ impl SessionRuntimeManager {
             .lock()
             .expect("catalog observer test gate")
             .clone();
+        // Tuple fields drop in order: release the runtime before the admission
+        // can wake drain. Keep them together even if this future is never polled.
+        let retained = (runtime, admission);
         Some(async move {
-            let _admission = admission;
+            let (runtime, _admission) = &retained;
             #[cfg(test)]
             if let Some(gate) = start_gate {
                 tokio::task::block_in_place(|| gate.enter());
@@ -409,14 +412,20 @@ impl SessionRuntimeManager {
                     .applications
                     .lock()
                     .view(&target.application_scope())
-                    .ok_or(SourceSettingsError::Source(
-                        super::super::configuration::settings::SettingsError::Io,
-                    ))
+                    .ok_or_else(|| {
+                        SourceSettingsError::Source(
+                            super::super::configuration::settings::SettingsError::Io(
+                                std::io::Error::other("application scope view unavailable"),
+                            ),
+                        )
+                    })
             })
             .await
-            .map_err(|_| {
+            .map_err(|error| {
                 SourceSettingsError::Source(
-                    super::super::configuration::settings::SettingsError::Io,
+                    super::super::configuration::settings::SettingsError::Io(
+                        std::io::Error::other(error.to_string()),
+                    ),
                 )
             })?
         })
@@ -501,8 +510,10 @@ impl SessionRuntimeManager {
             Ok(())
         })
         .await
-        .map_err(|_| {
-            SourceSettingsError::Source(super::super::configuration::settings::SettingsError::Io)
+        .map_err(|error| {
+            SourceSettingsError::Source(super::super::configuration::settings::SettingsError::Io(
+                std::io::Error::other(error.to_string()),
+            ))
         })?
     }
 
@@ -582,7 +593,12 @@ impl SessionRuntimeManager {
         application.capture_source(target, revision, process);
         if let SourceTarget::Workspace { directory } = target {
             let input = super::super::configuration::SessionConfigInput::new(directory.clone());
-            application.record_source(directory, &self.configuration.capture_application(&input));
+            application.record_source(
+                directory,
+                &self
+                    .configuration
+                    .capture_application(&input, Some(&self.credentials)),
+            );
         }
         if matches!(target, SourceTarget::User) {
             // A User commit also refreshes the desired capture of every
@@ -591,8 +607,12 @@ impl SessionRuntimeManager {
             // only successful fenced preparation publishes there.
             for directory in application.known_source_directories() {
                 let input = super::super::configuration::SessionConfigInput::new(directory.clone());
-                application
-                    .record_source(&directory, &self.configuration.capture_application(&input));
+                application.record_source(
+                    &directory,
+                    &self
+                        .configuration
+                        .capture_application(&input, Some(&self.credentials)),
+                );
             }
         }
         let inputs: Vec<_> = self
@@ -612,7 +632,8 @@ impl SessionRuntimeManager {
             application.capture(
                 session.to_string(),
                 &input.cwd,
-                self.configuration.capture_session_application(&input),
+                self.configuration
+                    .capture_session_application(&input, &self.credentials),
             );
         }
     }
@@ -752,12 +773,41 @@ impl SessionRuntimeManager {
     ) -> Result<T, SourceSettingsError> {
         tokio::task::spawn_blocking(read)
             .await
-            .map_err(|_| {
+            .map_err(|error| {
                 SourceSettingsError::Source(
-                    super::super::configuration::settings::SettingsError::Io,
+                    super::super::configuration::settings::SettingsError::Io(
+                        std::io::Error::other(error.to_string()),
+                    ),
                 )
             })?
             .map_err(SourceSettingsError::Source)
+    }
+
+    fn capture_committed_source(
+        &self,
+        application: &mut super::super::configuration::application::ApplicationState,
+        target: &super::super::configuration::settings::SourceTarget,
+        transfer: Option<(
+            crate::runtime::resources::SourceScope,
+            super::super::configuration::settings::TransferOperation,
+        )>,
+        publish_catalog: Option<bool>,
+    ) {
+        use super::super::configuration::settings::{SourceTarget, TransferOperation};
+        use crate::runtime::resources::SourceScope;
+        if let Some((from, operation)) = transfer {
+            if from == SourceScope::User || operation == TransferOperation::Move {
+                self.capture_source_consumers(application, target);
+            }
+            if from == SourceScope::Workspace || operation == TransferOperation::Move {
+                self.capture_source_consumers(application, &SourceTarget::User);
+            }
+        } else {
+            self.capture_source_consumers(application, target);
+        }
+        if let Some(removing) = publish_catalog {
+            application.publish_creation_catalog(target.workspace(), &self.credentials, removing);
+        }
     }
 
     /// Commit one source edit and transfer its application responsibility.
@@ -775,18 +825,59 @@ impl SessionRuntimeManager {
         let owner = self.clone();
         let target = target.clone();
         tokio::task::spawn_blocking(move || {
+            use super::super::configuration::settings::{ConfigMutation, SourceMutation};
             target.validate().map_err(SourceSettingsError::Source)?;
-            let mut application = owner.applications.lock();
-            let result = owner
+            // Skill content preparation is outside the process-wide application
+            // lock. Only revalidation, publication, and application handoff enter it.
+            let prepared_skill = owner
                 .configuration
-                .write_source_settings(&target, &expected, mutation);
-            if result.is_ok()
-                || matches!(
-                    &result,
-                    Err(super::super::configuration::settings::SettingsError::Committed)
-                )
+                .prepare_skill_content(&target, &expected, &mutation)
+                .map_err(SourceSettingsError::Source)?;
+            let mut application = owner.applications.lock();
+            let display_only = matches!(&mutation, SourceMutation::SkillDisplay { .. });
+            let transfer = match &mutation {
+                SourceMutation::ResourceTransfer {
+                    from, operation, ..
+                } => Some((*from, *operation)),
+                _ => None,
+            };
+            let publish_catalog = match &mutation {
+                SourceMutation::Config {
+                    mutation:
+                        ConfigMutation::Model { authored: None, .. }
+                        | ConfigMutation::Provider { authored: None, .. }
+                        | ConfigMutation::RestoreProvider { .. },
+                    ..
+                } => Some(true),
+                SourceMutation::Config {
+                    mutation:
+                        ConfigMutation::Model { .. }
+                        | ConfigMutation::Provider { .. }
+                        | ConfigMutation::RootModel { .. },
+                    ..
+                } => Some(false),
+                _ => None,
+            };
+            let result = if let Some(prepared) = prepared_skill {
+                owner.configuration.commit_skill_transfer(prepared)
+            } else {
+                owner
+                    .configuration
+                    .write_source_settings(&target, &expected, mutation)
+            };
+            if !display_only
+                && (result.is_ok()
+                    || matches!(
+                        &result,
+                        Err(super::super::configuration::settings::SettingsError::Committed)
+                    ))
             {
-                owner.capture_source_consumers(&mut application, &target);
+                owner.capture_committed_source(
+                    &mut application,
+                    &target,
+                    transfer,
+                    publish_catalog,
+                );
                 owner.applications.notify(&application);
             }
             let configuration_revision = application

@@ -205,25 +205,60 @@ pub(crate) struct RepairPlan {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Uneditable {
     NotUtf8,
+    RemovedContext,
     Syntax {
         line: Option<usize>,
         column: Option<usize>,
     },
+    /// Pre-`auxiliary` model fields that must be rewritten explicitly.
+    ObsoleteAuxiliaryModelFields,
 }
 
 impl Uneditable {
-    fn diagnostic(self) -> String {
+    pub(crate) fn diagnostic(self) -> String {
         match self {
             Self::NotUtf8 => {
                 "rustx.toml is not valid UTF-8; it cannot be repaired automatically".into()
             }
+            Self::RemovedContext => super::super::authoring::REMOVED_CONTEXT_DIAGNOSTIC.into(),
             Self::Syntax { line, column } => format!(
                 "malformed TOML at line {}, column {}; syntax is never repaired automatically",
                 line.unwrap_or(1),
                 column.unwrap_or(1)
             ),
+            Self::ObsoleteAuxiliaryModelFields => {
+                "obsolete agent.model fields summary_model/title_model/classification_model/btw_model are present; replace them with agent.model.auxiliary before the source can load".into()
+            }
         }
     }
+}
+
+/// Retired #543 fields. Automatic repair must not delete them into Follow
+/// Session + Lowest; the author has to choose the replacement explicitly.
+const OBSOLETE_AUXILIARY_MODEL_FIELDS: &[&str] = &[
+    "summary_model",
+    "title_model",
+    "classification_model",
+    "btw_model",
+];
+
+fn reject_obsolete_auxiliary_model_fields(document: &DocumentMut) -> Result<(), Uneditable> {
+    let Some(model) = document
+        .as_table()
+        .get("agent")
+        .and_then(Item::as_table_like)
+        .and_then(|agent| agent.get("model"))
+        .and_then(Item::as_table_like)
+    else {
+        return Ok(());
+    };
+    if OBSOLETE_AUXILIARY_MODEL_FIELDS
+        .iter()
+        .any(|field| model.get(field).is_some())
+    {
+        return Err(Uneditable::ObsoleteAuxiliaryModelFields);
+    }
+    Ok(())
 }
 
 /// The generated source schema of [`RuntimeLayer`], computed once.
@@ -245,6 +280,10 @@ pub(crate) fn plan(bytes: &[u8]) -> Result<RepairPlan, Uneditable> {
             column: prefix.map(|s| s.rsplit('\n').next().unwrap_or_default().chars().count() + 1),
         }
     })?;
+    if super::super::authoring::has_removed_context(&document) {
+        return Err(Uneditable::RemovedContext);
+    }
+    reject_obsolete_auxiliary_model_fields(&document)?;
     let mut changes = Vec::new();
     normalize_schema_version(&mut document, &mut changes);
     let mut walker = Walker {
@@ -498,8 +537,7 @@ impl<'s> Walker<'s> {
         let required: Vec<&str> = node
             .get("required")
             .and_then(Value::as_array)
-            .map(|names| names.iter().filter_map(Value::as_str).collect())
-            .unwrap_or_default();
+            .map_or_default(|names| names.iter().filter_map(Value::as_str).collect());
         node.get("properties")
             .and_then(Value::as_object)
             .into_iter()
@@ -1125,7 +1163,7 @@ impl UserConfigManager {
         candidate: &[u8],
     ) -> Result<(), String> {
         let workspace = target.scope() == SourceScope::Workspace;
-        if !crate::bounded_file::within_bound(candidate) {
+        if !rustx_bounded_file::within_bound(candidate) {
             return Err(
                 "the repaired document would exceed the authored file size limit; the source is unchanged"
                     .into(),
@@ -1250,7 +1288,8 @@ impl UserConfigManager {
             Err(
                 SettingsError::Conflict { .. }
                 | SettingsError::Invalid
-                | SettingsError::InvalidWorkflow(_),
+                | SettingsError::InvalidWorkflow(_)
+                | SettingsError::TransferRejected(_),
             ) => {
                 return RepairOutcome::Superseded;
             }
@@ -1275,7 +1314,7 @@ impl UserConfigManager {
             }
             // Staging failed, or the source directory's path could not be
             // confirmed durable: nothing was published.
-            Err(SettingsError::Io) => (
+            Err(SettingsError::Io(_)) => (
                 ConfigRepairStatus::Unresolved,
                 None,
                 Some(

@@ -1,6 +1,6 @@
 use crate::durable::CanonicalStore;
+use crate::durable::ConversationInboundCapability;
 use crate::durable::JournalStore;
-use crate::durable::inbox::ConversationInboundCapability;
 use crate::runtime::conversation_runtime::test_support::*;
 
 /// Issue #63 (Finding 5 / Important 5): a transient select storage
@@ -37,13 +37,13 @@ async fn transient_select_failure_recovers_and_admits_once() {
 
     // The transient failure is surfaced exactly once as a DurableFailure.
     let observations = await_observation(pending.as_ref(), |o| {
-        matches!(o, ConversationObservation::DurableFailure { .. })
+        matches!(o, ConversationObservation::DurableFailure)
     })
     .await;
     assert_eq!(
         observations
             .iter()
-            .filter(|o| matches!(o, ConversationObservation::DurableFailure { .. }))
+            .filter(|o| matches!(o, ConversationObservation::DurableFailure))
             .count(),
         1,
         "exactly one transient DurableFailure observation"
@@ -51,7 +51,7 @@ async fn transient_select_failure_recovers_and_admits_once() {
 
     // The retry adopts the pending item exactly once and completes the
     // admission cycle (settlement completes).
-    runtime.child_attempt_settlement(0).await;
+    runtime.attempt_settlement(0).await;
     let ledger = runtime.coordinator_ledger().expect("settled");
     assert!(
         ledger.iter().any(|m| matches!(
@@ -167,7 +167,7 @@ async fn select_then_adopt_failures_get_independent_bounded_retries() {
         .expect("accepted");
     assert_eq!(admission.inbound_sequence.get(), 1);
 
-    runtime.child_attempt_settlement(0).await;
+    runtime.attempt_settlement(0).await;
     let ledger = runtime.coordinator_ledger().expect("settled");
     assert!(
         ledger.iter().any(|m| matches!(
@@ -185,7 +185,7 @@ async fn select_then_adopt_failures_get_independent_bounded_retries() {
     let observations = pending.drain_fixture_facts();
     let transient = observations
         .iter()
-        .filter(|o| matches!(o, ConversationObservation::DurableFailure { .. }))
+        .filter(|o| matches!(o, ConversationObservation::DurableFailure))
         .count();
     assert_eq!(
         transient, 2,
@@ -385,7 +385,7 @@ async fn persistent_adopt_failure_enters_durability_failed() {
     .await;
     let transient = observations
         .iter()
-        .filter(|o| matches!(o, ConversationObservation::DurableFailure { .. }))
+        .filter(|o| matches!(o, ConversationObservation::DurableFailure))
         .count();
     assert_eq!(
         transient, 1,
@@ -502,12 +502,19 @@ async fn active_attempt_durable_failure_degrades_the_runtime() {
     );
 }
 
-/// A terminal Event Journal failure must degrade the owning runtime while
-/// leaving the execution settlement candidate and the durable Journal
-/// truthful: no observer or local read model may see a terminal event that
-/// `SQLite` rejected.
+/// Ordinary successful output now includes its terminal in the canonical
+/// transaction. Rejecting that terminal rolls back P/U/C together, then
+/// records the truthful runtime failure rather than a fabricated success.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn terminal_event_durable_failure_degrades_without_fabricated_terminal() {
+async fn atomic_terminal_durable_failure_rolls_back_and_degrades() {
+    assert_terminal_commit_failure(true).await;
+}
+
+#[allow(clippy::too_many_lines)] // Compare both native transaction owners with the same assertions.
+async fn assert_terminal_commit_failure(atomic: bool) {
+    use crate::model::error::{ModelError, ModelErrorKind};
+    use crate::model::event::ModelEvent;
+
     let dir = tempfile::tempdir().expect("temp dir");
     let store = Arc::new(
         crate::durable::SqliteConversationStore::in_memory(ConversationId::new(
@@ -515,10 +522,32 @@ async fn terminal_event_durable_failure_degrades_without_fabricated_terminal() {
         ))
         .expect("in-memory store"),
     );
-    let (runtime, model) = headless_runtime_over_store(
+    let script = if atomic {
+        one_turn_script()
+    } else {
+        vec![
+            FakeStep::Emit(ModelEvent::Started),
+            FakeStep::Emit(ModelEvent::Failed {
+                error: ModelError {
+                    kind: ModelErrorKind::InvalidRequest,
+                    message: "fixture provider rejected request".to_owned(),
+                    retry_disposition: crate::model::error::ModelRetryDisposition::Never,
+                    retry_after_ms: None,
+                    provider_code: None,
+                    context_overflow: None,
+                    malformed_tool_proposal: None,
+                    timeout_phase: None,
+                    generation: None,
+                },
+            }),
+        ]
+    };
+    let (runtime, model) = headless_runtime_over_store_with(
         &dir,
         "conv_8a56d655-7b4e-7b7a-870c-20e586d7d16f",
         store.clone(),
+        vec![script],
+        None,
     )
     .await;
     let pending = Arc::new(PendingObservations::new());
@@ -526,54 +555,104 @@ async fn terminal_event_durable_failure_degrades_without_fabricated_terminal() {
         .install_fixture_observation_bridge(&pending)
         .expect("bridge");
     runtime.activate();
-
     store.arm_fail_next_terminal_event();
     let admission = runtime
         .submit_inbound(text_content("terminal fault"))
         .expect("accepted");
-    let observations = await_observation(pending.as_ref(), |observation| {
-        matches!(
-            observation,
-            ConversationObservation::DurabilityFailed { operation, .. }
-                if operation == "event_journal"
-        )
-    })
+    // Wait for any degradation, then assert its owner. A changed operation
+    // must fail immediately instead of silently waiting for an impossible
+    // observation. The timeout is a liveness guard, not synchronization.
+    let observations = within_liveness_guard(
+        "terminal commit durability failure",
+        await_observation(pending.as_ref(), |observation| {
+            matches!(
+                observation,
+                ConversationObservation::DurabilityFailed { .. }
+            )
+        }),
+    )
     .await;
-
-    assert_eq!(
-        model.requests().len(),
-        1,
-        "the model turn completed normally"
-    );
-    assert!(
-        !observations.iter().any(|observation| matches!(
-            observation,
-            ConversationObservation::Event { event, .. } if is_terminal_event(event)
-        )),
-        "the rejected terminal candidate never reaches the runtime observer"
-    );
+    let expected_operation = if atomic {
+        "canonical_commit"
+    } else {
+        "event_journal"
+    };
+    assert!(matches!(observations.last(),
+        Some(ConversationObservation::DurabilityFailed { operation, .. })
+            if operation == expected_operation
+    ));
+    assert_eq!(model.requests().len(), 1, "exactly one provider invocation");
+    let observed_terminals: Vec<_> = observations
+        .iter()
+        .filter_map(|observation| match observation {
+            ConversationObservation::Event { event, .. } if is_terminal_event(event) => Some(event),
+            _ => None,
+        })
+        .collect();
     let journal = store.read_events(None, 128).expect("event journal").events;
+    let durable_terminals: Vec<_> = journal
+        .iter()
+        .filter(|envelope| is_terminal_event(&envelope.event))
+        .collect();
+    if atomic {
+        assert_eq!(observed_terminals.len(), 1);
+        assert_eq!(durable_terminals.len(), 1);
+        assert!(matches!(
+            observed_terminals[0],
+            RuntimeEvent::AttemptFailed { .. }
+        ));
+        assert!(matches!(
+            durable_terminals[0].event,
+            RuntimeEvent::AttemptFailed { .. }
+        ));
+        assert!(
+            journal.iter().all(|envelope| !matches!(
+                envelope.event,
+                RuntimeEvent::ModelRequestCompleted { .. }
+                    | RuntimeEvent::AssistantMessageCommitted { .. }
+                    | RuntimeEvent::TurnCompleted
+                    | RuntimeEvent::AttemptCompleted { .. }
+            )),
+            "the rejected compound transaction publishes none of its success facts"
+        );
+        assert_eq!(
+            store.terminal_event_attempts(),
+            2,
+            "one rejected compound terminal and one truthful failure terminal"
+        );
+    } else {
+        assert!(
+            observed_terminals.is_empty(),
+            "the rejected journal terminal is never observed"
+        );
+        assert!(
+            durable_terminals.is_empty(),
+            "the rejected journal terminal is never durable"
+        );
+        assert_eq!(store.terminal_event_attempts(), 1);
+    }
+    let canonical = store.load_canonical().expect("canonical ledger");
+    assert!(canonical.iter().any(|message| matches!(message,
+        MessageBlock::User(user) if user.id == admission.message_id
+    )));
     assert!(
-        !journal
+        canonical
             .iter()
-            .any(|envelope| is_terminal_event(&envelope.event)),
-        "the failed terminal transaction leaves no durable terminal event"
+            .all(|message| !matches!(message, MessageBlock::Assistant(_))),
+        "no rejected final output enters canonical history"
     );
-    assert!(
-        store
-            .load_canonical()
-            .expect("canonical ledger")
-            .iter()
-            .any(|message| {
-                matches!(message, MessageBlock::User(user) if user.id == admission.message_id)
-            })
-    );
-    assert_eq!(store.terminal_event_attempts(), 1);
     assert!(!runtime.has_current_attempt());
     assert!(matches!(
         runtime.submit_inbound(text_content("late")),
         Err(InboundAdmissionError::DurabilityFailed { .. })
     ));
+}
+
+/// A separately committed failed-attempt terminal still owns the Event
+/// Journal failure classification and must never publish a rejected event.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn terminal_event_durable_failure_degrades_without_fabricated_terminal() {
+    assert_terminal_commit_failure(false).await;
 }
 
 /// Issue #60: after the subagent registry exhausts its bounded terminal
@@ -632,7 +711,6 @@ async fn exhausted_subagent_publication_degrades_the_owning_runtime() {
                             execution_policy:
                                 crate::runtime::subagent::InheritedExecutionPolicy::default(),
                             resolved: test_resolved_subagent("explore"),
-                            approval_mode: crate::runtime::ApprovalMode::Policy,
                         },
                         admission: crate::runtime::subagent::ActivationAdmission {
                             attachments: Vec::new(),
@@ -642,6 +720,7 @@ async fn exhausted_subagent_publication_degrades_the_owning_runtime() {
                                 tool_call_id: ToolCallId::new("call-subagent-one"),
                             },
                             terminal: crate::runtime::subagent::SubagentTerminalMode::Normal,
+                            approval_mode: crate::runtime::types::ApprovalMode::FullAccess,
                         },
                     },
                     &crate::runtime::cancellation::CancellationSignal::new(),
@@ -705,7 +784,6 @@ async fn exhausted_subagent_publication_degrades_the_owning_runtime() {
                             execution_policy:
                                 crate::runtime::subagent::InheritedExecutionPolicy::default(),
                             resolved: test_resolved_subagent("explore"),
-                            approval_mode: crate::runtime::ApprovalMode::Policy,
                         },
                         admission: crate::runtime::subagent::ActivationAdmission {
                             attachments: Vec::new(),
@@ -715,6 +793,7 @@ async fn exhausted_subagent_publication_degrades_the_owning_runtime() {
                                 tool_call_id: ToolCallId::new("call-subagent-two"),
                             },
                             terminal: crate::runtime::subagent::SubagentTerminalMode::Normal,
+                            approval_mode: crate::runtime::types::ApprovalMode::FullAccess,
                         },
                     },
                     &crate::runtime::cancellation::CancellationSignal::new(),
@@ -819,8 +898,7 @@ async fn exhausted_subagent_publication_degrades_the_owning_runtime() {
     let pending_items = store
         .select_pending_batch()
         .expect("pending")
-        .map(|batch| batch.items)
-        .unwrap_or_default();
+        .map_or_else(Vec::new, |batch| batch.items);
     assert!(
         !pending_items.iter().any(|item| {
             item.correlation.as_deref()
@@ -903,7 +981,6 @@ async fn a_durability_failed_runtime_rejects_new_subagent_ownership() {
                             execution_policy:
                                 crate::runtime::subagent::InheritedExecutionPolicy::default(),
                             resolved: test_resolved_subagent("explore"),
-                            approval_mode: crate::runtime::ApprovalMode::Policy,
                         },
                         admission: crate::runtime::subagent::ActivationAdmission {
                             attachments: Vec::new(),
@@ -913,6 +990,7 @@ async fn a_durability_failed_runtime_rejects_new_subagent_ownership() {
                                 tool_call_id: ToolCallId::new("call-owned"),
                             },
                             terminal: crate::runtime::subagent::SubagentTerminalMode::Normal,
+                            approval_mode: crate::runtime::types::ApprovalMode::FullAccess,
                         },
                     },
                     &crate::runtime::cancellation::CancellationSignal::new(),
@@ -986,7 +1064,6 @@ async fn a_durability_failed_runtime_rejects_new_subagent_ownership() {
                     title: "Explore task".into(),
                     execution_policy: crate::runtime::subagent::InheritedExecutionPolicy::default(),
                     resolved: test_resolved_subagent("explore"),
-                    approval_mode: crate::runtime::ApprovalMode::Policy,
                 },
                 admission: crate::runtime::subagent::ActivationAdmission {
                     attachments: Vec::new(),
@@ -996,6 +1073,7 @@ async fn a_durability_failed_runtime_rejects_new_subagent_ownership() {
                         tool_call_id: ToolCallId::new("call-rejected"),
                     },
                     terminal: crate::runtime::subagent::SubagentTerminalMode::Normal,
+                    approval_mode: crate::runtime::types::ApprovalMode::FullAccess,
                 },
             },
             &crate::runtime::cancellation::CancellationSignal::new(),
@@ -1098,7 +1176,6 @@ async fn an_owned_subagent_survives_a_later_durability_failure() {
                             execution_policy:
                                 crate::runtime::subagent::InheritedExecutionPolicy::default(),
                             resolved: test_resolved_subagent("explore"),
-                            approval_mode: crate::runtime::ApprovalMode::Policy,
                         },
                         admission: crate::runtime::subagent::ActivationAdmission {
                             attachments: Vec::new(),
@@ -1108,6 +1185,7 @@ async fn an_owned_subagent_survives_a_later_durability_failure() {
                                 tool_call_id: ToolCallId::new("call-owned"),
                             },
                             terminal: crate::runtime::subagent::SubagentTerminalMode::Normal,
+                            approval_mode: crate::runtime::types::ApprovalMode::FullAccess,
                         },
                     },
                     &crate::runtime::cancellation::CancellationSignal::new(),
@@ -1221,7 +1299,6 @@ async fn subagent_ownership_racing_a_durability_failure_linearizes_on_the_runtim
                         execution_policy:
                             crate::runtime::subagent::InheritedExecutionPolicy::default(),
                         resolved: test_resolved_subagent("explore"),
-                        approval_mode: crate::runtime::ApprovalMode::Policy,
                     },
                     admission: crate::runtime::subagent::ActivationAdmission {
                         attachments: Vec::new(),
@@ -1231,6 +1308,7 @@ async fn subagent_ownership_racing_a_durability_failure_linearizes_on_the_runtim
                             tool_call_id: ToolCallId::new("call-racing"),
                         },
                         terminal: crate::runtime::subagent::SubagentTerminalMode::Normal,
+                        approval_mode: crate::runtime::types::ApprovalMode::FullAccess,
                     },
                 },
                 &crate::runtime::cancellation::CancellationSignal::new(),
@@ -1921,7 +1999,6 @@ async fn every_reader_of_the_durability_failure_observes_the_single_authoritativ
                             execution_policy:
                                 crate::runtime::subagent::InheritedExecutionPolicy::default(),
                             resolved: test_resolved_subagent("explore"),
-                            approval_mode: crate::runtime::ApprovalMode::Policy,
                         },
                         admission: crate::runtime::subagent::ActivationAdmission {
                             attachments: Vec::new(),
@@ -1931,6 +2008,7 @@ async fn every_reader_of_the_durability_failure_observes_the_single_authoritativ
                                 tool_call_id: ToolCallId::new("call-owned"),
                             },
                             terminal: crate::runtime::subagent::SubagentTerminalMode::Normal,
+                            approval_mode: crate::runtime::types::ApprovalMode::FullAccess,
                         },
                     },
                     &crate::runtime::cancellation::CancellationSignal::new(),
@@ -1984,7 +2062,7 @@ async fn every_reader_of_the_durability_failure_observes_the_single_authoritativ
         failure.operation,
         DurableOperation::SubagentTerminalPublication
     );
-    assert!(!failure.diagnostic.is_empty());
+    assert_ne!(failure.diagnostic, "");
     let observed = observations
         .iter()
         .find_map(|observation| match observation {
@@ -2030,7 +2108,6 @@ async fn every_reader_of_the_durability_failure_observes_the_single_authoritativ
                     title: "Explore task".into(),
                     execution_policy: crate::runtime::subagent::InheritedExecutionPolicy::default(),
                     resolved: test_resolved_subagent("explore"),
-                    approval_mode: crate::runtime::ApprovalMode::Policy,
                 },
                 admission: crate::runtime::subagent::ActivationAdmission {
                     attachments: Vec::new(),
@@ -2040,6 +2117,7 @@ async fn every_reader_of_the_durability_failure_observes_the_single_authoritativ
                         tool_call_id: ToolCallId::new("call-rejected"),
                     },
                     terminal: crate::runtime::subagent::SubagentTerminalMode::Normal,
+                    approval_mode: crate::runtime::types::ApprovalMode::FullAccess,
                 },
             },
             &crate::runtime::cancellation::CancellationSignal::new(),
@@ -2702,7 +2780,11 @@ async fn abandoned_publication_never_precedes_the_last_failure_callback() {
         "the abandoned publication is honest settlement evidence: {shutdown:?}"
     );
     assert_eq!(
-        runtime.settle_child_physical_lifetime(false).await,
+        runtime
+            .shutdown_outcome()
+            .await
+            .expect("drain outcome")
+            .physical,
         Ok(()),
         "the native runner and callback settled; publication failure cannot erase physical proof",
     );

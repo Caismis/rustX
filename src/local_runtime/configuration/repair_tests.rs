@@ -5,16 +5,79 @@ use crate::local_runtime::configuration::UserConfigSources;
 use std::fmt::Write;
 use std::os::unix::fs::PermissionsExt;
 
+#[test]
+fn saving_a_provider_before_its_first_model_is_valid_editable_configuration() {
+    let fixture = Fixture::new();
+    fixture.write(&SourceTarget::User, "");
+    fixture.write(&fixture.workspace, "");
+    let initial = fixture
+        .manager
+        .read_source_settings(&SourceTarget::User)
+        .unwrap();
+    let mutation = serde_json::from_value(serde_json::json!({
+        "kind": "config", "mutation": { "unit": "provider", "id": "first", "authored": {
+            "protocol": "openai_chat_completions",
+            "base_url": "https://provider.invalid/v1",
+            "credential": { "kind": "literal", "value": "fixture-only" }
+        }}
+    }))
+    .unwrap();
+    fixture
+        .manager
+        .write_source_settings(&SourceTarget::User, &initial.user.revision, mutation)
+        .unwrap();
+    let saved = fixture
+        .manager
+        .read_source_settings(&fixture.workspace)
+        .unwrap();
+    assert!(saved.user.diagnostic.is_none());
+    assert!(saved.prospective_diagnostic.is_none());
+    assert!(saved.resolved.is_some());
+    // A source can be edited before it is ready to create a Session.
+    let failure = fixture
+        .manager
+        .resolve_session(&super::super::SessionConfigInput::new(
+            fixture.workspace.workspace().unwrap().to_path_buf(),
+        ))
+        .unwrap_err();
+    assert!(failure.incomplete);
+
+    let mutation = serde_json::from_value(serde_json::json!({
+        "kind": "config", "mutation": { "unit": "model", "id": "first/one", "authored": {
+            "provider": "first", "id": "one",
+            "context_window": 128_000, "max_output_tokens": 8192,
+            "capabilities": { "input_modalities": ["text"], "output_modalities": ["text"], "json_schema_output": false }
+        }}
+    })).unwrap();
+    fixture
+        .manager
+        .write_source_settings(&SourceTarget::User, &saved.user.revision, mutation)
+        .unwrap();
+    let saved = fixture
+        .manager
+        .read_source_settings(&fixture.workspace)
+        .unwrap();
+    assert!(saved.prospective_diagnostic.is_none());
+    assert!(
+        saved
+            .resolved
+            .unwrap()
+            .models
+            .unwrap()
+            .contains_key("first/one")
+    );
+}
+
 /// A complete, valid User source: Provider, Model and default selection.
 const USER: &str = r#"# User configuration — keep this comment.
 [providers.local]
+protocol = "openai_responses"
 base_url = "http://127.0.0.1:9/v1"
 api_key = "SECRET_SENTINEL"
 
 [models."local/a"]
 provider = "local"
 id = "wire-a"
-protocol = "openai_responses"
 context_window = 128000
 max_output_tokens = 8192
 request_params = '{"vendor_x":{"secret_mode":true},"temperature":0.25}'
@@ -154,20 +217,24 @@ fn the_issue_example_converges_to_its_documented_result() {
     let plan = plan(before.as_bytes()).unwrap();
     assert_eq!(
         String::from_utf8(plan.candidate.clone()).unwrap(),
-        "schema_version = 10\n\n[agent.tools]\nbuiltin = [\"read\", \"grep\"]\n\n[agent.plugins.todo]\nenabled = true\n"
+        "schema_version = 13\n\n[agent.tools]\nbuiltin = [\"read\", \"grep\"]\n\n[agent.plugins.todo]\nenabled = true\n"
     );
     assert_eq!(
         plan.changes,
         vec![
-            ConfigRepairChange::UpdatedSchemaVersion { from: 8, to: 10 },
+            ConfigRepairChange::UpdatedSchemaVersion { from: 8, to: 13 },
+            // Issue #544: the whole obsolete native_tools overlay is unknown.
+            removed(""),
             removed("agent.plugins.todo"),
-            removed("native_tools"),
             unknown_tool(1),
             tool(3, "read", NativeToolRemoval::Duplicate),
         ]
     );
     // One finite pass reaches the fixed point.
-    assert!(changes(std::str::from_utf8(&plan.candidate).unwrap()).is_empty());
+    assert_eq!(
+        changes(std::str::from_utf8(&plan.candidate).unwrap()),
+        [] as [crate::local_runtime::configuration::repair::ConfigRepairChange; 0]
+    );
 }
 
 #[test]
@@ -182,6 +249,23 @@ fn the_rule_anchors_are_typed_source_schema_fields() {
 }
 
 #[test]
+fn obsolete_auxiliary_model_fields_are_rejected_not_silently_removed() {
+    let text = r#"schema_version = 8
+[agent.model]
+model = "local/a"
+summary_model = "local/b"
+title_model = "local/c"
+"#;
+    let err = plan(text.as_bytes()).expect_err("obsolete fields must not repair");
+    assert_eq!(err, Uneditable::ObsoleteAuxiliaryModelFields);
+    assert!(
+        err.diagnostic().contains("agent.model.auxiliary"),
+        "{}",
+        err.diagnostic()
+    );
+}
+
+#[test]
 fn nested_unknown_fields_and_tables_go_in_one_pass_without_security_exemptions() {
     let text = r#"unknown_root = 1
 [security]
@@ -190,7 +274,6 @@ sandbox = "off"
 allow = ["*"]
 
 [native_tools.bash]
-approval = "always"
 allow_unsandboxed = true
 
 [agent.plugins.goal]
@@ -209,7 +292,6 @@ max_concurrent = 2
 isolation = "none"
 
 [mcp_tool_policies.docs]
-approval = "never"
 trust_all = true
 "#;
     let repaired = candidate(text);
@@ -218,35 +300,33 @@ trust_all = true
         vec![
             removed(""),
             removed(""),
-            removed("native_tools.bash"),
+            // Issue #544: obsolete execution overlays are unknown top-level tables.
+            removed(""),
+            removed(""),
             removed("agent.plugins.goal"),
             removed("agent.model.max_output_tokens"),
             removed("subagents"),
-            removed("mcp_tool_policies.*"),
         ]
     );
     for gone in [
         "unknown_root",
         "security",
+        "native_tools",
         "allow_unsandboxed",
         "permissions",
         "bypass",
         "isolation",
+        "mcp_tool_policies",
         "trust_all",
     ] {
         assert!(!repaired.contains(gone), "{gone} survived:\n{repaired}");
     }
     // Known policy values stay exactly as authored.
-    for kept in [
-        "approval = \"always\"",
-        "approval = \"never\"",
-        "max_concurrent = 2",
-        "tokens = 512",
-    ] {
+    for kept in ["max_concurrent = 2", "tokens = 512"] {
         assert!(repaired.contains(kept), "{kept} was lost:\n{repaired}");
     }
     let layer: RuntimeLayer = crate::toml_authoring::parse(repaired.as_bytes()).unwrap();
-    assert!(layer.native_tools.unwrap().bash.is_some());
+    assert!(layer.agent.is_some());
 }
 
 #[test]
@@ -262,9 +342,6 @@ request_params = '{{"unknown_vendor_key":{{"nested":[1,2]}},"x-api-key":"SECRET_
 [environment]
 CUSTOM_TOKEN = "SECRET_ENV"
 "weird.name" = "v"
-
-[mcp_tool_policies."docs"]
-approval = "always"
 "#
     );
     assert!(changes(&text).is_empty(), "{:?}", changes(&text));
@@ -282,15 +359,19 @@ approval = "always"
     ] {
         assert!(repaired.contains(exact), "{exact}");
     }
+    // Issue #544: obsolete mcp_tool_policies is unknown, never a retained open map.
+    let with_obsolete =
+        format!("{text}\n[mcp_tool_policies.\"docs\"]\nexecution = \"foreground_only\"\n");
+    assert_eq!(changes(&with_obsolete), vec![removed("")]);
 }
 
 #[test]
 fn comments_and_unrelated_bytes_survive_deletions() {
-    let text = "# head comment\nschema_version = 10 # trailing\n\n# before agent\n[agent]\ndescription = 'kept'   # spaced comment\nstale = 'x'\n\n[agent.tools]\n# list comment\nbuiltin = [\n  \"read\", # first\n  \"nope\",\n  \"grep\",\n]\n";
+    let text = "# head comment\nschema_version = 13 # trailing\n\n# before agent\n[agent]\ndescription = 'kept'   # spaced comment\nstale = 'x'\n\n[agent.tools]\n# list comment\nbuiltin = [\n  \"read\", # first\n  \"nope\",\n  \"grep\",\n]\n";
     let repaired = candidate(text);
     assert_eq!(
         repaired,
-        "# head comment\nschema_version = 10 # trailing\n\n# before agent\n[agent]\ndescription = 'kept'   # spaced comment\n\n[agent.tools]\n# list comment\nbuiltin = [\n  \"read\", # first\n  \"grep\",\n]\n"
+        "# head comment\nschema_version = 13 # trailing\n\n# before agent\n[agent]\ndescription = 'kept'   # spaced comment\n\n[agent.tools]\n# list comment\nbuiltin = [\n  \"read\", # first\n  \"grep\",\n]\n"
     );
 }
 
@@ -353,40 +434,59 @@ fn native_tool_entries_are_classified_by_the_native_domain() {
         ordinary
     );
     // A non-string element is a known-field type error, never a selection edit.
-    assert!(changes("[agent.tools]\nbuiltin = [\"read\", 3, \"read\"]\n").is_empty());
+    assert_eq!(
+        changes("[agent.tools]\nbuiltin = [\"read\", 3, \"read\"]\n"),
+        [] as [crate::local_runtime::configuration::repair::ConfigRepairChange; 0]
+    );
 }
 
 #[test]
 fn explicit_schema_versions_are_normalized_and_omission_is_preserved() {
-    for from in [0_i64, 8, 9, 11, 99, -1] {
+    for from in [0_i64, 8, 9, 10, 99, -1] {
         let text = format!("schema_version = {from} # authored\n");
         assert_eq!(
             changes(&text),
-            vec![ConfigRepairChange::UpdatedSchemaVersion { from, to: 10 }]
+            vec![ConfigRepairChange::UpdatedSchemaVersion { from, to: 13 }]
         );
-        assert_eq!(candidate(&text), "schema_version = 10 # authored\n");
+        assert_eq!(candidate(&text), "schema_version = 13 # authored\n");
     }
-    assert!(changes("schema_version = 10\n").is_empty());
-    assert!(changes("[agent]\ndescription = 'x'\n").is_empty());
+    assert_eq!(
+        changes("schema_version = 13\n"),
+        [] as [crate::local_runtime::configuration::repair::ConfigRepairChange; 0]
+    );
+    assert_eq!(
+        changes("schema_version = 13 # authored\n"),
+        [] as [crate::local_runtime::configuration::repair::ConfigRepairChange; 0]
+    );
+    assert_eq!(
+        changes("[agent]\ndescription = 'x'\n"),
+        [] as [crate::local_runtime::configuration::repair::ConfigRepairChange; 0]
+    );
     assert!(!candidate("[agent]\nstale = 1\n").contains("schema_version"));
     // A non-integer version is a type error, not version metadata.
     for wrong in ["'10'", "10.0", "true"] {
-        assert!(changes(&format!("schema_version = {wrong}\n")).is_empty());
+        assert_eq!(
+            changes(&format!("schema_version = {wrong}\n")),
+            [] as [crate::local_runtime::configuration::repair::ConfigRepairChange; 0]
+        );
     }
 }
 
 #[test]
 fn tagged_unions_close_only_their_selected_variant() {
-    let text = "[agent.model]\nmodel = 'local/a'\n[agent.model.summary_model]\nmode = 'explicit'\nmodel = 'local/a'\nlegacy = true\n[tool_deadline_policy.idle_liveness_ms]\nmode = 'window'\nmilliseconds = 5\nextra = 1\n";
+    let text = "[agent.model]\nmodel = 'local/a'\n[agent.model.auxiliary]\nmode = 'explicit'\nmodel = 'local/a'\nlegacy = true\n[tool_deadline_policy.idle_liveness_ms]\nmode = 'window'\nmilliseconds = 5\nextra = 1\n";
     assert_eq!(
         changes(text),
         vec![
-            removed("agent.model.summary_model"),
+            removed("agent.model.auxiliary"),
             removed("tool_deadline_policy.idle_liveness_ms"),
         ]
     );
     // An unknown tag selects no variant: nothing under it is guessed.
-    assert!(changes("[context.summary_output_cap]\nmode = 'future'\nextra = 1\n").is_empty());
+    assert_eq!(
+        changes("[tool_deadline_policy.idle_liveness_ms]\nmode = 'future'\nextra = 1\n"),
+        [] as [crate::local_runtime::configuration::repair::ConfigRepairChange; 0]
+    );
 }
 
 #[test]
@@ -495,7 +595,7 @@ fn healthy_and_repaired_sources_are_disk_and_ledger_no_ops() {
             .unwrap(),
         modified
     );
-    assert!(fixture.backups().is_empty());
+    assert_eq!(fixture.backups(), [] as [std::path::PathBuf; 0]);
     assert!(fixture.receipt(&SourceTarget::User).is_none());
     // A healthy check takes no writer lock, so it creates no lock file.
     assert!(!lock_of(&fixture.path(&SourceTarget::User)).exists());
@@ -558,7 +658,7 @@ fn nonrepairable_sources_stay_unchanged_with_a_safe_unresolved_receipt() {
         assert!(!wire.contains("SECRET"), "{wire}");
         assert!(receipt.diagnostic.is_some());
     }
-    assert!(fixture.backups().is_empty());
+    assert_eq!(fixture.backups(), [] as [std::path::PathBuf; 0]);
     // Workspace process policy is a source restriction, not an unknown field.
     fixture.write(
         &fixture.workspace,
@@ -668,7 +768,7 @@ fn an_external_edit_before_the_writer_lock_supersedes_the_candidate() {
         RepairOutcome::Superseded
     );
     assert_eq!(fixture.read(&SourceTarget::User), external);
-    assert!(fixture.backups().is_empty());
+    assert_eq!(fixture.backups(), [] as [std::path::PathBuf; 0]);
     assert!(fixture.receipt(&SourceTarget::User).is_none());
 }
 
@@ -717,7 +817,7 @@ fn failures_before_publication_leave_the_source_unchanged() {
         assert_eq!(receipt.backup_available, point != "backup", "{point}");
         assert!(receipt.after_revision.is_none());
         if point == "backup" {
-            assert!(fixture.backups().is_empty());
+            assert_eq!(fixture.backups(), [] as [std::path::PathBuf; 0]);
         }
     }
 }
@@ -853,13 +953,13 @@ fn array_removals_keep_neighbouring_layout_and_comments() {
 
 /// A Workspace that defines a Provider and Model the User selects.
 const WORKSPACE_MODEL: &str = r#"[providers.workspace-provider]
+protocol = "openai_responses"
 base_url = "https://example.com/v1"
 api_key = "$MODEL_API_KEY"
 
 [models."workspace-provider/model-a"]
 provider = "workspace-provider"
 id = "model-a"
-protocol = "openai_responses"
 context_window = 128000
 max_output_tokens = 8192
 
@@ -882,11 +982,13 @@ fn unresolved_diagnostic(fixture: &Fixture, target: &SourceTarget) -> String {
 #[test]
 fn semantic_diagnostics_never_echo_authored_values_or_identities() {
     let provider = |name: &str, url: &str| {
-        format!("[providers.{name}]\nbase_url = \"{url}\"\napi_key = \"$MODEL_API_KEY\"\n")
+        format!(
+            "[providers.{name}]\nprotocol = \"openai_responses\"\nbase_url = \"{url}\"\napi_key = \"$MODEL_API_KEY\"\n"
+        )
     };
     let model = |key: &str, extra: &str| {
         format!(
-            "[models.\"{key}\"]\nprovider = \"local\"\nid = \"wire\"\nprotocol = \"openai_responses\"\ncontext_window = 128000\nmax_output_tokens = 8192\n{extra}[models.\"{key}\".capabilities]\ninput_modalities = [\"text\"]\noutput_modalities = [\"text\"]\n"
+            "[models.\"{key}\"]\nprovider = \"local\"\nid = \"wire\"\ncontext_window = 128000\nmax_output_tokens = 8192\n{extra}[models.\"{key}\".capabilities]\ninput_modalities = [\"text\"]\noutput_modalities = [\"text\"]\n"
         )
     };
     let local = provider("local", "https://example.com/v1");
@@ -969,7 +1071,7 @@ fn semantic_diagnostics_never_echo_authored_values_or_identities() {
         for sentinel in ["SECRET", "sentinelagent", "example.com", "MODEL_API_KEY"] {
             assert!(!wire.contains(sentinel), "{wire}");
         }
-        assert!(fixture.backups().is_empty());
+        assert_eq!(fixture.backups(), [] as [std::path::PathBuf; 0]);
     }
 }
 
@@ -1035,37 +1137,59 @@ fn a_user_may_select_a_model_its_workspace_defines() {
 }
 
 #[test]
-fn an_available_composition_is_checked_like_session_resolution() {
-    // The User's context reserve cannot fit the Workspace Model's window:
-    // decidable only once both scopes are known.
-    let user = format!("{USER_SELECTING_WORKSPACE_MODEL}[context]\nreserve_tokens = 127000\n");
+fn removed_context_settings_are_never_silently_repaired() {
+    for entry in [
+        "[context]\nreserve_tokens = 321",
+        "[context]\nkeep_recent_tokens = 654",
+        "[context]\nsummary_output_cap = { mode = 'limit', tokens = 111 }",
+        "[context.summary_output_cap]\nmode = 'model_limit'",
+    ] {
+        let fixture = Fixture::new();
+        let original = format!("legacy_field = true\n{USER}\n{entry}\n");
+        fixture.write(&SourceTarget::User, &original);
+        assert_eq!(
+            fixture.repair(&SourceTarget::User, &SourceTarget::User),
+            RepairOutcome::Unchanged,
+            "{entry}"
+        );
+        assert_eq!(fixture.read(&SourceTarget::User), original);
+        assert_eq!(fixture.backups(), [] as [std::path::PathBuf; 0]);
+        let diagnostic = unresolved_diagnostic(&fixture, &SourceTarget::User);
+        assert!(diagnostic.contains("context"), "{diagnostic}");
+        assert!(diagnostic.contains("remove"), "{diagnostic}");
+        std::fs::write(
+            fixture.path(&SourceTarget::User),
+            original.replace("legacy_field = true\n", ""),
+        )
+        .unwrap();
+        let directory = fixture.workspace.workspace().unwrap().to_path_buf();
+        let failure = fixture
+            .manager
+            .resolve_session(&super::super::SessionConfigInput::new(directory))
+            .unwrap_err();
+        assert_eq!(failure.diagnostic.path, "context");
+        assert!(!failure.incomplete);
+    }
+}
+
+#[test]
+fn obsolete_auxiliary_fields_are_diagnosed_without_repairing_the_file() {
     let fixture = Fixture::new();
-    fixture.write(&SourceTarget::User, &user);
-    fixture.write(&fixture.workspace, WORKSPACE_MODEL);
-    let directory = fixture.workspace.workspace().unwrap().to_path_buf();
+    let original = format!(
+        "{USER}\n[agent.model.summary_model]\nmode = 'explicit'\nmodel = 'local/a'\nmax_output_tokens = {{ mode = 'limit', tokens = 128 }}\n"
+    );
+    fixture.write(&SourceTarget::User, &original);
     assert_eq!(
-        fixture.repair(&SourceTarget::User, &fixture.workspace),
+        fixture.repair(&SourceTarget::User, &SourceTarget::User),
         RepairOutcome::Unchanged
     );
-    assert_eq!(fixture.read(&SourceTarget::User), user);
+    assert_eq!(fixture.read(&SourceTarget::User), original);
+    assert_eq!(fixture.backups(), [] as [std::path::PathBuf; 0]);
     let diagnostic = unresolved_diagnostic(&fixture, &SourceTarget::User);
     assert!(
-        diagnostic.contains("context budgets cannot fit the selected models at context"),
+        diagnostic.contains("obsolete") && diagnostic.contains("agent.model.auxiliary"),
         "{diagnostic}"
     );
-    assert!(fixture.backups().is_empty());
-    // Session resolution rejects the same composition for the same reason.
-    std::fs::write(
-        fixture.path(&SourceTarget::User),
-        user.replace("legacy_field = true\n", ""),
-    )
-    .unwrap();
-    let failure = fixture
-        .manager
-        .resolve_session(&super::super::SessionConfigInput::new(directory))
-        .unwrap_err();
-    assert_eq!(failure.diagnostic.path, "context");
-    assert!(!failure.incomplete);
 }
 
 #[test]
@@ -1098,7 +1222,7 @@ fn independent_constraints_hold_without_a_default_model() {
                 diagnostic.contains("automatic repair never corrects an invalid value"),
                 "{diagnostic}"
             );
-            assert!(fixture.backups().is_empty());
+            assert_eq!(fixture.backups(), [] as [std::path::PathBuf; 0]);
             assert_eq!(fixture.sequence(), applications + 1);
         }
     }
@@ -1135,7 +1259,7 @@ fn independent_constraints_hold_without_a_default_model() {
 #[test]
 fn a_partial_intrinsically_valid_source_is_repaired_without_inventing_facts() {
     let fixture = Fixture::new();
-    let text = "legacy_field = true\n[agent]\ninstructions = \"Be brief.\"\n";
+    let text = "legacy_field = true\n[agent]\ndescription = \"Review\"\n";
     fixture.write(&SourceTarget::User, text);
     assert_eq!(
         fixture.repair(&SourceTarget::User, &SourceTarget::User),
@@ -1143,7 +1267,7 @@ fn a_partial_intrinsically_valid_source_is_repaired_without_inventing_facts() {
     );
     assert_eq!(
         fixture.read(&SourceTarget::User),
-        "[agent]\ninstructions = \"Be brief.\"\n"
+        "[agent]\ndescription = \"Review\"\n"
     );
     let receipt = fixture.receipt(&SourceTarget::User).unwrap();
     assert_eq!(receipt.changes, vec![removed("")]);
@@ -1456,7 +1580,7 @@ fn a_workspace_moved_into_the_runtime_root_after_admission_receives_no_backup() 
                 .unwrap()
                 .contains("outside the Workspace")
         );
-        assert!(fixture.backups().is_empty());
+        assert_eq!(fixture.backups(), [] as [std::path::PathBuf; 0]);
         let moved = fixture.manager.runtime_root().join("moved-workspace");
         let source = match case.target {
             SourceTarget::User => fixture.path(&SourceTarget::User),
@@ -1525,7 +1649,7 @@ fn an_overlapping_runtime_root_is_refused_before_anything_is_created() {
         assert_eq!(root.exists(), existed, "nothing is created");
         assert_eq!(fixture.read(&SourceTarget::User), user);
         assert_eq!(fixture.read(&fixture.workspace), workspace);
-        assert!(fixture.backups().is_empty());
+        assert_eq!(fixture.backups(), [] as [std::path::PathBuf; 0]);
         assert_eq!(fixture.sequence(), 0);
         // Startup's User-only scope selects no Workspace, so it proves
         // nothing about directories a later boundary may select, and still
@@ -2025,7 +2149,7 @@ fn a_workspace_replaced_before_the_writer_lock_is_never_written() {
     assert_eq!(swap.moved(), REPAIRABLE);
     assert_eq!(Swap::entries(&swap.other), ["rustx.toml"]);
     assert!(fixture.receipt(&fixture.workspace).is_none());
-    assert!(fixture.backups().is_empty());
+    assert_eq!(fixture.backups(), [] as [std::path::PathBuf; 0]);
     assert_eq!(fixture.sequence(), 0);
 }
 
@@ -2152,7 +2276,7 @@ fn noninterrupted_native_writer_lock_failure_does_not_retry_or_publish() {
         &revision_of(original),
         capacity(3),
     );
-    assert!(matches!(result, Err(SettingsError::Io)), "{result:?}");
+    assert!(matches!(result, Err(SettingsError::Io(_))), "{result:?}");
     assert_eq!(locks::attempts(), 1);
     assert_eq!(fixture.read(&fixture.workspace), original);
 }
@@ -2256,7 +2380,10 @@ fn nothing_eligible_is_not_proof_of_health() {
         assert_eq!(fixture.read(&target), INTRINSICALLY_INVALID);
         let receipt = fixture.receipt(&target).unwrap();
         assert_eq!(receipt.status, ConfigRepairStatus::Unresolved);
-        assert!(receipt.changes.is_empty());
+        assert_eq!(
+            receipt.changes,
+            [] as [crate::local_runtime::configuration::repair::ConfigRepairChange; 0]
+        );
         assert!(!receipt.backup_available);
         let diagnostic = receipt.diagnostic.unwrap();
         assert!(
@@ -2270,7 +2397,7 @@ fn nothing_eligible_is_not_proof_of_health() {
         assert_eq!(fixture.repair(&target, &target), RepairOutcome::Unchanged);
         assert_eq!(fixture.sequence(), sequence);
     }
-    assert!(fixture.backups().is_empty());
+    assert_eq!(fixture.backups(), [] as [std::path::PathBuf; 0]);
 }
 
 #[test]
@@ -2383,7 +2510,6 @@ description = "partial"
 [models.partial]
 provider = "provided-by-other-scope"
 id = "partial"
-protocol = "openai_chat_completions"
 context_window = 128000
 max_output_tokens = 4096
 capabilities = { input_modalities = ["text"], output_modalities = ["text"] }
@@ -2593,7 +2719,7 @@ fn a_failed_confirmation_fails_the_backup_and_the_leftover_entry_is_confirmed_ag
     expected.extend(confirmed(&root));
     assert_eq!(steps, expected);
     assert_backup_failed(&fixture, &original, &steps);
-    assert!(fixture.backups().is_empty());
+    assert_eq!(fixture.backups(), [] as [std::path::PathBuf; 0]);
     // Nothing is cleaned up; the unconfirmed entry is simply never trusted:
     // the next transaction confirms it before using it.
     assert!(storage.exists());
@@ -2628,7 +2754,7 @@ fn an_unconfirmed_runtime_root_ancestor_fails_the_backup() {
     expected.extend(confirmed(a.parent().unwrap()));
     assert_eq!(steps, expected);
     assert_backup_failed(&fixture, &original, &steps);
-    assert!(fixture.backups().is_empty());
+    assert_eq!(fixture.backups(), [] as [std::path::PathBuf; 0]);
 }
 
 #[test]
@@ -3126,7 +3252,7 @@ fn a_failed_sync_after_the_confirmed_publication_is_uncertain_and_never_replayed
 
 /// The authored file bound, in bytes.
 fn bound() -> usize {
-    usize::try_from(crate::bounded_file::MAX_RESOURCE_BYTES).unwrap()
+    usize::try_from(rustx_bounded_file::MAX_RESOURCE_BYTES).unwrap()
 }
 
 /// `prefix` padded with one comment line to exactly `size` bytes.
@@ -3148,7 +3274,7 @@ fn a_repair_candidate_exactly_at_the_bound_is_published_and_readable() {
     );
     let published = std::fs::read(fixture.path(&SourceTarget::User)).unwrap();
     assert_eq!(published.len(), bound());
-    assert!(published.starts_with(b"schema_version = 10\n"));
+    assert!(published.starts_with(b"schema_version = 13\n"));
     // The normal native reader accepts exactly what was published.
     let read = fixture
         .manager
@@ -3168,7 +3294,7 @@ fn a_repair_growing_past_the_bound_is_unresolved_without_a_backup() {
     let original = sized(&format!("schema_version = 9\n{USER}"), bound());
     fixture.write(&SourceTarget::User, &original);
     // The original itself is readable at exactly the bound.
-    assert!(crate::bounded_file::read_bounded(&fixture.path(&SourceTarget::User)).is_ok());
+    assert!(rustx_bounded_file::read_bounded(&fixture.path(&SourceTarget::User)).is_ok());
     let candidate = plan(original.as_bytes()).unwrap().candidate;
     assert_eq!(candidate.len(), bound() + 1);
     let sequence = fixture.sequence();
@@ -3180,13 +3306,13 @@ fn a_repair_growing_past_the_bound_is_unresolved_without_a_backup() {
     assert_eq!(steps, []);
     assert_eq!(fixture.read(&SourceTarget::User), original);
     assert!(!fixture.manager.runtime_root().exists());
-    assert!(fixture.backups().is_empty());
+    assert_eq!(fixture.backups(), [] as [std::path::PathBuf; 0]);
     let receipt = fixture.receipt(&SourceTarget::User).unwrap();
     assert_eq!(fixture.sequence(), sequence + 1);
     assert_eq!(receipt.status, ConfigRepairStatus::Unresolved);
     assert_eq!(
         receipt.changes,
-        [ConfigRepairChange::UpdatedSchemaVersion { from: 9, to: 10 }]
+        [ConfigRepairChange::UpdatedSchemaVersion { from: 9, to: 13 }]
     );
     assert!(!receipt.backup_available);
     assert!(receipt.after_revision.is_none());
@@ -3331,6 +3457,7 @@ const SENTINEL: &str = "zsecretz";
 const SENTINEL_SOURCE: &str = r#"zsecretz_root_key = "zsecretz-value"
 
 [providers.zsecretz-provider]
+protocol = "openai_responses"
 base_url = "http://127.0.0.1:9/v1"
 api_key = "zsecretz-credential"
 zsecretz_provider_key = "zsecretz-value"
@@ -3338,7 +3465,6 @@ zsecretz_provider_key = "zsecretz-value"
 [models."zsecretz-provider/zsecretz-model"]
 provider = "zsecretz-provider"
 id = "zsecretz-wire"
-protocol = "openai_responses"
 context_window = 128000
 max_output_tokens = 8192
 default_profile = "zsecretz-profile"
@@ -3352,8 +3478,7 @@ request_params = '{"zsecretz_param":"zsecretz-value"}'
 zsecretz_profile_key = true
 
 [mcp_tool_policies."zsecretz-mcp"]
-approval = "always"
-trust_all = true
+execution = "foreground_only"
 
 [environment]
 ZSECRETZ_ENV = "zsecretz-value"
@@ -3402,10 +3527,11 @@ fn receipts_never_carry_authored_identities_keys_or_tool_names() {
         vec![
             removed(""),
             removed(""),
+            // Issue #544: obsolete mcp_tool_policies is an unknown top-level table.
+            removed(""),
             removed("providers.*"),
             removed("models.*"),
             removed("models.*.profiles.*"),
-            removed("mcp_tool_policies.*"),
             unknown_tool(1),
             tool(2, "read", NativeToolRemoval::Duplicate),
             unknown_tool(3),
@@ -3418,17 +3544,20 @@ fn receipts_never_carry_authored_identities_keys_or_tool_names() {
     // and unsupported Tool selection is gone.
     let repaired = fixture.read(&SourceTarget::User);
     for kept in [
-        "[providers.zsecretz-provider]",
+        "[providers.zsecretz-provider]\nprotocol = \"openai_responses\"",
         "api_key = \"zsecretz-credential\"",
         "[models.\"zsecretz-provider/zsecretz-model\".profiles.\"zsecretz-profile\"]",
         "request_params = '{\"zsecretz_param\":\"zsecretz-value\"}'",
-        "[mcp_tool_policies.\"zsecretz-mcp\"]",
         "ZSECRETZ_ENV = \"zsecretz-value\"",
         "\"mcp:zsecretz-source\" = [\"zsecretz_search\"]",
         "builtin = [\"read\"]",
     ] {
         assert!(repaired.contains(kept), "{kept} was lost:\n{repaired}");
     }
+    assert!(
+        !repaired.contains("mcp_tool_policies"),
+        "obsolete overlay survived:\n{repaired}"
+    );
     for gone in [
         "zsecretz_root_key",
         "zsecretz_provider_key",
@@ -3509,7 +3638,7 @@ fn schema_paths_are_native_and_bounded() {
     for index in 0..(MAX_RECEIPT_CHANGES * 2) {
         writeln!(
             text,
-            "[mcp_tool_policies.\"zsecretz-{index}\"]\nzsecretz_{index} = 1"
+            "[providers.\"zsecretz-{index}\"]\nprotocol = \"openai_chat_completions\"\nbase_url = \"http://127.0.0.1:9/v1\"\napi_key = \"k\"\nzsecretz_{index} = 1"
         )
         .unwrap();
     }
@@ -3519,7 +3648,7 @@ fn schema_paths_are_native_and_bounded() {
         let ConfigRepairChange::RemovedField { object_path } = change else {
             panic!("a removed field");
         };
-        assert_eq!(object_path, "mcp_tool_policies.*");
+        assert_eq!(object_path, "providers.*");
         assert!(object_path.chars().count() <= MAX_PATH_CHARS);
     }
 }
@@ -3824,7 +3953,7 @@ fn reading_present_sources_writes_nothing_and_repairs_nothing() {
         assert_eq!(namespace(&root), before, "{user}");
         assert_eq!(fixture.sequence(), 0);
         assert!(fixture.receipt(&SourceTarget::User).is_none());
-        assert!(fixture.backups().is_empty());
+        assert_eq!(fixture.backups(), [] as [std::path::PathBuf; 0]);
     }
     assert!(!lock_of(&fixture.path(&SourceTarget::User)).exists());
     assert!(!lock_of(&fixture.path(&fixture.workspace)).exists());
@@ -4049,6 +4178,7 @@ impl OpenWatch {
         Self()
     }
 
+    #[cfg_attr(not(target_os = "linux"), allow(clippy::unused_self))]
     fn opened(&self) -> bool {
         #[cfg(target_os = "linux")]
         match self.0.read_events() {
@@ -4132,7 +4262,7 @@ fn a_document_replaced_by_a_symlink_while_it_is_opened_is_never_followed() {
             .expect("the opening boundary was reached");
         assert!(!reached.redirect.opened(), "reread = {reread}");
         assert!(
-            matches!(read, Err(super::super::settings::SettingsError::Io)),
+            matches!(read, Err(super::super::settings::SettingsError::Io(_))),
             "reread = {reread}: {read:?}"
         );
         assert_eq!(
@@ -4500,6 +4630,54 @@ fn session_input(fixture: &Fixture) -> super::super::SessionConfigInput {
     super::super::SessionConfigInput::new(fixture.workspace.workspace().unwrap().to_path_buf())
 }
 
+#[test]
+fn python_permission_edit_during_large_candidate_construction_discards_candidate() {
+    let fixture = Fixture::new();
+    fixture.write(&SourceTarget::User, USER);
+    let package = fixture
+        .workspace
+        .workspace()
+        .unwrap()
+        .join(".agents/tools/large");
+    std::fs::create_dir_all(&package).unwrap();
+    std::fs::write(
+        package.join("server.py"),
+        "from fastmcp import FastMCP\nmcp = FastMCP('large')\n",
+    )
+    .unwrap();
+    std::fs::write(package.join("requirements.txt"), "").unwrap();
+    std::fs::File::create(package.join("asset.bin"))
+        .unwrap()
+        .set_len(65 * 1024 * 1024)
+        .unwrap();
+    let permissions = package.join("permissions.toml");
+    std::fs::write(
+        &permissions,
+        "[permissions]\nplan = 'allow'\nautomatic = 'default'\nfull_access = 'allow'\n",
+    )
+    .unwrap();
+    assert!(resolved(&fixture).is_ok());
+    fixture
+        .manager
+        .test_hooks
+        .insert("before_resource_verification", move || {
+            std::fs::write(
+                &permissions,
+                "[permissions]\nplan = 'deny'\nautomatic = 'default'\nfull_access = 'allow'\n",
+            )
+            .unwrap();
+        });
+    let failure = fixture
+        .manager
+        .resolve_session(&session_input(&fixture))
+        .unwrap_err();
+    assert_eq!(
+        failure.diagnostic.reason,
+        "authored resources changed during candidate construction"
+    );
+    assert!(resolved(&fixture).is_ok());
+}
+
 /// Session resolution's source revisions, or its failure detail.
 fn resolved(fixture: &Fixture) -> Result<BTreeMap<PathBuf, String>, String> {
     fixture
@@ -4513,7 +4691,7 @@ fn resolved(fixture: &Fixture) -> Result<BTreeMap<PathBuf, String>, String> {
 fn captured(fixture: &Fixture) -> Result<(), String> {
     fixture
         .manager
-        .capture_application(&session_input(fixture))
+        .capture_application(&session_input(fixture), None)
         .map(drop)
 }
 
@@ -4536,7 +4714,7 @@ fn a_symlinked_workspace_source_is_refused_by_every_consumer() {
     assert!(failure.contains("not a symlink"), "{failure}");
     assert!(matches!(
         fixture.manager.read_source_settings(&fixture.workspace),
-        Err(super::super::settings::SettingsError::Io)
+        Err(super::super::settings::SettingsError::Io(_))
     ));
     assert_eq!(
         fixture.repair(&fixture.workspace, &fixture.workspace),
@@ -4761,7 +4939,7 @@ fn a_native_writer_during_a_session_capture_is_never_mixed_into_it() {
         let failure = if application {
             fixture
                 .manager
-                .capture_application_at_boundary(&session_input(&fixture), write)
+                .capture_application_at_boundary(&session_input(&fixture), None, write)
                 .map(drop)
                 .unwrap_err()
         } else {
@@ -4848,7 +5026,7 @@ type Plant = fn(&Path, &Path, &str);
 /// leaves anything behind.
 #[test]
 fn unsupported_entries_and_oversized_documents_are_refused_without_effects() {
-    let bound = usize::try_from(crate::bounded_file::MAX_RESOURCE_BYTES).unwrap();
+    let bound = usize::try_from(rustx_bounded_file::MAX_RESOURCE_BYTES).unwrap();
     let exact = format!("#{}\n", "x".repeat(bound - 2));
     let fixture = Fixture::new();
     fixture.write(&SourceTarget::User, USER);
@@ -4899,7 +5077,7 @@ fn unsupported_entries_and_oversized_documents_are_refused_without_effects() {
             assert_eq!(resource_read.unwrap().unwrap(), exact.as_bytes());
         } else {
             assert!(
-                matches!(read, Err(super::super::settings::SettingsError::Io)),
+                matches!(read, Err(super::super::settings::SettingsError::Io(_))),
                 "{case}: {read:?}"
             );
             assert!(resource_read.is_err(), "{case}");

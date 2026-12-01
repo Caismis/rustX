@@ -3,23 +3,30 @@ import { useEffect, useRef, useState } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import clsx from 'clsx';
 import type { AppServerClient } from '../../client/app-server';
+import type { ProductHostWorkspaces } from '../../workspaces/host';
+import type { WorkspaceAuthority } from '../../workspaces/authority';
 import { useLocale } from '../../locale/react';
 import { Button } from '../../presentation/primitives/Button';
 import { Input } from '../../presentation/primitives/Input';
 import { IconClockOutline16, IconSearchOutline16, IconPlusOutline16, IconCloseOutline16 } from '../../presentation/primitives/icons';
 import { useTaskCatalog, taskKey, taskRef, type TaskRef } from './model';
 import { TaskDetail } from './TaskDetail';
+import { taskCreation } from './creation';
+import { TaskCreateDialog } from './TaskCreateDialog';
 import { useTaskCopy } from './copy';
 import { frequency, displayInstant } from './timing';
 import css from './TaskManager.module.css';
 import extra from './scheduler.module.css';
 
 type Filter = 'enabled' | 'disabled' | 'completed' | 'all';
-export function TaskManagerPage({ client, newTask, openSession }: { client: AppServerClient; newTask: () => void; openSession: (ref: TaskRef) => void }) {
+export function TaskManagerPage({ client, host, authority, openSession }: { client: AppServerClient; host: ProductHostWorkspaces; authority: WorkspaceAuthority; openSession: (ref: TaskRef) => void }) {
   const { model, records, connected, loading, issue } = useTaskCatalog(client), t = useTaskCopy(), locale = useLocale().active;
   useEffect(() => model.watchAll(), [model]);
   const [filter, setFilter] = useState<Filter>('enabled'), [query, setQuery] = useState('');
   const [selected, setSelected] = useState<{ ref: TaskRef; title: string }>();
+  const creation = taskCreation(client, host);
+  const [creating, setCreating] = useState(false);
+  const newTask = () => setCreating(true);
   const [contentMatches, setContentMatches] = useState<{ query: string; keys: ReadonlySet<string> }>();
   const [searching, setSearching] = useState(false), [searchFailed, setSearchFailed] = useState(false);
   const [now, setNow] = useState(Date.now);
@@ -59,14 +66,14 @@ export function TaskManagerPage({ client, newTask, openSession }: { client: AppS
       </div></div>
       {!connected && <p className={css.notice} role="status">{t('connection.disconnected')}</p>}
       {issue && <div className={css.notice} role="alert"><p>{t('list.partial')}</p><Button size="sm" disabled={!connected || loading} onClick={() => void model.refresh()}>{t('list.retry')}</Button></div>}
-      {loading && <p role="status" className={extra.loading}>{t(records.length ? 'list.refreshing' : 'list.loading')}</p>}
-      {searching && <p role="status" className={extra.loading}>{t('search.content-loading')}</p>}
+      {loading && !records.length && <p role="status" className={extra.loading}>{t('list.loading')}</p>}
+      {searching && !rows.length && <p role="status" className={extra.loading}>{t('search.content-loading')}</p>}
       {searchFailed && <p role="alert" className={extra.loading}>{t('search.content-error')}</p>}
       {!loading && !searching && rows.length === 0 && <div className={css.empty}><span className={css.emptyGlyph}><IconClockOutline16 size={32}/></span>
         <h2>{t(search ? 'list.noMatches' : filter === 'disabled' ? 'list.paused-empty' : filter === 'completed' ? 'list.ended-empty' : 'list.empty')}</h2>
         {!search && <Button className={css.emptyAction} onClick={newTask}>{t('empty.action')}</Button>}
       </div>}
-      <ul className={css.listRows} aria-label={t('list.label')} aria-busy={loading} style={{ height: virtual.getTotalSize(), position: 'relative' }}>
+      <ul className={css.listRows} aria-label={t('list.label')} aria-busy={loading || searching} style={{ height: virtual.getTotalSize(), position: 'relative' }}>
         {virtual.getVirtualItems().map(item => { const row = rows[item.index], key = taskKey(taskRef(row)), next = row.state === 'enabled' && row.next_due_utc && displayInstant(row.next_due_utc, locale, now);
           return <li key={key} ref={virtual.measureElement} data-index={item.index} style={{ position: 'absolute', top: 0, left: 0, width: '100%', transform: 'translateY(' + item.start + 'px)' }}>
             <Button className={clsx(css.row, selectedKey === key && css.selectedRow, row.state !== 'enabled' && css.endedRow)} aria-expanded={selectedKey === key}
@@ -82,5 +89,6 @@ export function TaskManagerPage({ client, newTask, openSession }: { client: AppS
       </ul>
     </div></div></div>
     {selected && <TaskDetail key={selectedKey} client={client} task={selected.ref} title={selected.title} close={() => setSelected(undefined)} openSession={openSession}/>}
+    <TaskCreateDialog client={client} host={host} authority={authority} creation={creation} open={creating} close={() => setCreating(false)} created={(ref, title) => { setCreating(false); setSelected({ ref, title }); void model.refresh(); }}/>
   </section>;
 }

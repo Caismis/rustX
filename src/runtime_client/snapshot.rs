@@ -60,6 +60,11 @@ pub struct RuntimeDurabilityFailure {
     pub diagnostic: String,
 }
 
+/// An immutable historical head shares unchanged rows and persistent container nodes.
+/// Serde retains the protocol's ordinary descriptor array representation.
+pub type RuntimeClientMessageDescriptorHead =
+    imbl::Vector<std::sync::Arc<RuntimeClientMessageDescriptor>>;
+
 /// The authoritative Runtime Client snapshot of one conversation runtime.
 ///
 /// Every section is a deterministic projection of one authoritative
@@ -114,7 +119,7 @@ pub struct RuntimeClientSnapshot {
     /// current Surface working set, while historical Ledger pages remain
     /// available through `ConversationStore` APIs.
     pub messages: Vec<MessageBlock>,
-    pub message_descriptors: Vec<RuntimeClientMessageDescriptor>,
+    pub message_descriptors: Vec<std::sync::Arc<RuntimeClientMessageDescriptor>>,
     /// Native projection-selected settlement head; retained audit bodies remain in storage.
     #[serde(default)]
     pub publication_settlements: Vec<RuntimeClientPublicationSettlementRecord>,
@@ -181,7 +186,9 @@ pub struct RuntimeClientSnapshot {
     #[serde(default)]
     pub context: RuntimeClientContextView,
     /// The active capability projection.
-    pub capabilities: CapabilityView,
+    // Frozen cuts share the exact original header, including rows omitted by
+    // checkpoint admission. Serde and the schema expose only the header.
+    pub capabilities: std::sync::Arc<CapabilityView>,
     /// The active runtime resource generation: the project context files
     /// the runtime actually loaded, and whether an agent profile is frozen
     /// into the generation.
@@ -216,7 +223,7 @@ pub struct RuntimeClientSnapshot {
     /// This is a **projection of canonical history, not a second
     /// authority**: the runtime derives it from exactly the tool results the
     /// Ledger holds, the same fact the runtime's own
-    /// [`ConversationTodoList`] is rebuilt from, so the two can never
+    /// `ConversationTodoList` is rebuilt from, so the two can never
     /// disagree.
     ///
     /// It is carried here rather than left for a client to scan out of the
@@ -234,13 +241,21 @@ pub struct RuntimeClientSnapshot {
     /// at all. Canonical history may still contain `todo` calls and results
     /// from a launch that did compose it; those remain renderable as
     /// *transcript history* and must not be folded back into a current panel.
-    ///
-    /// [`ConversationTodoList`]: crate::tools::todo::ConversationTodoList
     #[serde(default)]
     pub todos: Option<TodoSnapshot>,
     /// Durable Goal read model at this projection cursor; absent when the
     /// extension is not composed. Journal facts never reconstruct it.
     pub goal: Option<crate::observation::goal::RuntimeClientGoalView>,
+}
+
+pub use rustx_types::context::operation::RuntimeClientCompactionProgress;
+
+/// A bounded operation observation and whether this process still owns the work.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RuntimeClientCompactionOperation {
+    pub status: crate::context::operation::CompactionOperationStatus,
+    pub live: bool,
 }
 
 /// The context diagnostics carried by the Runtime Client snapshot.
@@ -261,6 +276,12 @@ pub struct RuntimeClientContextView {
     /// Latest native measured request or committed compacted-context estimate.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub occupancy: Option<crate::observation::occupancy::RuntimeClientContextOccupancy>,
+    /// At most two most recently admitted asynchronous compaction operations.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub compaction_operations: Vec<RuntimeClientCompactionOperation>,
+    /// Latest accepted fragment, scoped to the currently active operation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compaction_progress: Option<RuntimeClientCompactionProgress>,
     /// Whether the runtime currently owns a context-compaction operation.
     /// This is live operation state, not inferred from token usage.
     pub compaction_in_progress: bool,
@@ -443,6 +464,10 @@ pub struct InboundItemView {
     /// The bounded native header defers part of its authoritative message.
     #[serde(default)]
     pub deferred: bool,
+    /// Original public app-server input id, projected only from durable
+    /// correlation `app-server:<id>`. Absent for every other producer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_id: Option<String>,
     /// The canonical inbound message.
     pub message: UserMessageBlock,
 }
@@ -460,8 +485,7 @@ pub struct InboundDrainView {
 
 /// The external background execution read model.
 ///
-/// Projected from the authoritative [`ConversationBackgroundRegistry`]
-/// ([`crate::tools::background::ConversationBackgroundRegistry`]); the
+/// Projected from the authoritative [`ConversationBackgroundRegistry`](crate::tools::background::ConversationBackgroundRegistry); the
 /// container shape belongs to the Runtime Client protocol while the
 /// lifecycle, progress, and result leaf types are stable runtime-owned
 /// value contracts. No internal task handles or process ids ever appear.
@@ -600,6 +624,10 @@ pub struct RuntimeClientManualCompaction {
     pub request_id: Option<crate::runtime::identity::ManualCompactionRequestId>,
     /// False until coordinator state is restored and maintenance released.
     pub released: bool,
+    /// A confirmed native no-op, distinct from a committed checkpoint.
+    pub skipped: bool,
+    /// Native cancellation released this command without a checkpoint.
+    pub cancelled: bool,
     /// Exact pre-commit failure diagnostic, if released unsuccessfully.
     pub error: Option<String>,
 }

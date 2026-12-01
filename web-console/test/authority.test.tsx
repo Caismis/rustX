@@ -62,8 +62,9 @@ it('old mutation uncertainty stays inspectable and inert despite the same Sessio
   await client.attach('A'); await client.send('A', 'new explicit B operation');
   expect(b.requests.filter(row => row.request.method === 'inbound/queue')).toHaveLength(1);
   render(<ConnectionSettings connection={owner} client={client} />);
-  expect(screen.getByText('Detached authority diagnostics')).toBeTruthy();
-  expect(screen.getByRole('heading', { name: endpoint })).toBeTruthy();
+  expect(screen.getByText('Review previous connections')).toBeTruthy();
+  expect(screen.getByRole('heading', { name: 'Previous connection 1' })).toBeTruthy();
+  expect(screen.queryByText(endpoint)).toBeNull();
   await act(async () => owner.disconnect());
 });
 it.each(['committed_cleanup_pending', 'committed_durability_uncertain'] as const)('Remote %s is retained outside Local active views', async status => {
@@ -116,7 +117,7 @@ it('authority replacement clears open/focused browser Session A before B can reu
   expect(screen.queryByLabelText('Session title')).toBeNull();
   expect(screen.queryByRole('dialog', { name: 'Rename session' })).toBeNull();
   expect(screen.getByText('What would you like to build?')).toBeTruthy();
-  expect(JSON.parse(localStorage.getItem('rustx-console-view-v2')!)).toEqual({ endpoint: remote, openViews: [], draft: true });
+  expect(JSON.parse(localStorage.getItem('rustx-console-view-v3')!)).toEqual({ endpoint: remote, openViews: [], route: { kind: 'new-conversation' } });
   expect(b.requests.some(row => row.request.method === 'thread/resume')).toBe(false);
   await act(async () => owner.disconnect());
 });
@@ -154,7 +155,7 @@ it('close timeout fails closed without retiring unresolved evidence or creating 
 });
 it('saved view hints from a different endpoint cannot open the colliding Session ID', async () => {
   const { a, client, owner } = pair();
-  localStorage.setItem('rustx-console-view-v2', JSON.stringify({ endpoint: remote, openViews: ['A'] }));
+  localStorage.setItem('rustx-console-view-v3', JSON.stringify({ endpoint: remote, openViews: ['A'], route: { kind: 'session', sessionId: 'A' } }));
   render(<App client={client} connection={owner} workspaceHost={a.workspaceHost} />);
   await act(async () => owner.start());
   expect(screen.queryByLabelText('Session title')).toBeNull();
@@ -277,9 +278,9 @@ it('same-endpoint diagnostic capacity refusal has a disconnected UI acknowledgem
   expect(client.getSnapshot().connection).toBe('error');
   expect(a.socket.requests.map(row => row.method)).toEqual(['initialize']);
   render(<ConnectionSettings connection={owner} client={client} />);
-  fireEvent.click(screen.getByText('Detached authority diagnostics'));
+  fireEvent.click(screen.getByText('Review previous connections'));
   const count = a.requests.length;
-  fireEvent.click(screen.getAllByRole('button', { name: 'I have reviewed this historical evidence' })[0]);
+  fireEvent.click(screen.getAllByRole('button', { name: 'Dismiss after review' })[0]);
   expect(a.requests).toHaveLength(count);
   await act(async () => owner.reconnect());
   expect(client.getSnapshot().connection).toBe('connected');

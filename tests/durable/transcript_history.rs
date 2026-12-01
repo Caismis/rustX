@@ -133,7 +133,8 @@ fn tool_result(message_id: &str, call_id: &str, body: &str) -> MessageBlock {
                     locator: "/tmp/rx-0000000000000001/r-0000000000000001.txt".into(),
                 },
             )),
-        },
+        }
+        .into(),
     })
 }
 
@@ -226,6 +227,7 @@ fn all_entries(
 fn start_request(store: &SqliteConversationStore, turn: &str) -> RequestId {
     let head = store.load_head().expect("head");
     let mut snapshot = RequestSnapshot::new(
+        rustx::runtime::types::ApprovalMode::FullAccess,
         RequestIdentity {
             attempt_id: attempt(),
             turn: TurnId::new(turn),
@@ -236,6 +238,7 @@ fn start_request(store: &SqliteConversationStore, turn: &str) -> RequestId {
         Vec::new(),
         RuntimeResourceRevision::new(1),
         ModelInvocationConfig {
+            replay_binding: Some("test-binding".into()),
             model: "model-x".to_owned(),
             protocol: ModelProtocol::OpenAiChatCompletions,
             max_output_tokens: 128,
@@ -290,9 +293,6 @@ fn open_publication(
         request_id: request_id.clone(),
         message_id,
     };
-    store
-        .open_publication_stream(&start)
-        .expect("open publication");
     (request_id, start)
 }
 
@@ -409,18 +409,17 @@ fn settled_interaction(interaction_id: &InteractionId) -> RuntimeEventEnvelope {
 // Requirements 1–4: durable acceptance, compaction history, bootstrap, pages
 // ---------------------------------------------------------------------------
 
-/// Requirement 1: a user item becomes transcript-visible at durable
-/// acceptance, never at a client-local display operation.
+/// Requirement 1: a pending user item becomes transcript-visible at canonical adoption.
 #[test]
-fn requirement_01_acceptance_is_the_transcript_visibility_frontier() {
+fn requirement_01_adoption_is_the_transcript_visibility_frontier() {
     let store = SqliteConversationStore::in_memory(conversation_id()).expect("store");
     store.initialize(&[]).expect("initialize");
-    assert!(
+    assert_eq!(
         store
             .load_transcript_page(None, 10)
             .expect("empty page")
-            .entries
-            .is_empty()
+            .entries,
+        [] as [rustx::durable::TranscriptEntry; 0]
     );
 
     let accepted = store
@@ -429,8 +428,11 @@ fn requirement_01_acceptance_is_the_transcript_visibility_frontier() {
     let page = store
         .load_transcript_page(None, 10)
         .expect("page after acceptance");
-    assert_eq!(page_message_ids(&page), vec![accepted.message_id.as_str()]);
+    assert_eq!(page.entries, [] as [rustx::durable::TranscriptEntry; 0]);
     assert_eq!(store.load_pending().expect("pending").len(), 1);
+    store
+        .adopt_pending_batch(accepted.sequence, None)
+        .expect("adopt inbound");
 
     let rejected = store.accept_inbound(InboundDraft {
         content: Vec::new(),
@@ -454,7 +456,10 @@ fn requirement_02_projection_compaction_preserves_every_canonical_transcript_ent
     let original = vec![user_message("user-a", "a"), user_message("user-b", "b")];
     store.initialize(&original).unwrap();
     let receipt = super::checkpoint(&store, "P1", 2, "summary");
-    assert!(store.load_head().unwrap().active_message_ids.is_empty());
+    assert_eq!(
+        store.load_head().unwrap().active_message_ids,
+        [] as [rustx::runtime::MessageId; 0]
+    );
     assert_eq!(
         store.projection_head().unwrap().unwrap(),
         receipt.checkpoint
@@ -529,13 +534,13 @@ fn requirement_04_older_pages_have_stable_order_without_duplicates_or_gaps() {
 // ---------------------------------------------------------------------------
 
 const MODELS_TOML: &str = r#"[providers.local]
+protocol = "openai_chat_completions"
 base_url = "https://local.issue110.invalid/v1"
 api_key = "$RUSTX_ISSUE110_KEY"
 
 [models."local/issue110-model"]
 provider = "local"
 id = "issue110-model"
-protocol = "openai_chat_completions"
 context_window = 128000
 max_output_tokens = 4096
 
@@ -547,10 +552,6 @@ chat_reasoning_replay = "omit"
 "#;
 
 const RUNTIME_CONFIG_TOML: &str = r#"agent_id = "agent-issue110"
-
-[context]
-reserve_tokens = 1024
-keep_recent_tokens = 8192
 
 
 [agent]
@@ -689,7 +690,7 @@ async fn requirement_06_headless_history_is_available_to_a_later_client() {
     let root = tempfile::tempdir().expect("root");
     let mut paths = startup(root.path());
     seed_composed_store(&mut paths, &[]).await;
-    {
+    let headless_ids = {
         let headless = HeadlessConversationRuntime::compose(
             &(paths).resolve(),
             &selected_dependencies(&paths),
@@ -697,22 +698,31 @@ async fn requirement_06_headless_history_is_available_to_a_later_client() {
         .await
         .expect("headless composition");
         assert!(!headless.tool_runtime().is_runtime_client_bound());
+        let settled = headless.runtime().settlement_signal().notified();
+        tokio::pin!(settled);
+        settled.as_mut().enable();
         let accepted = headless
             .runtime()
             .submit_inbound(vec![UserContentBlock::Text(TextBlock {
                 text: "accepted while headless".to_owned(),
             })])
             .expect("headless inbound acceptance");
+        settled.await;
         let page = headless
             .runtime()
             .transcript_page(None, 64)
             .expect("headless page");
-        assert_eq!(page_message_ids(&page), vec![accepted.message_id.as_str()]);
+        let ids = page_message_ids(&page);
+        assert_eq!(
+            ids.first().map(String::as_str),
+            Some(accepted.message_id.as_str())
+        );
         headless
             .shutdown()
             .await
             .expect("release the native owner before reopening");
-    }
+        ids
+    };
 
     let interactive =
         LocalConversationRuntime::compose(&(paths).resolve(), &selected_dependencies(&paths))
@@ -724,10 +734,7 @@ async fn requirement_06_headless_history_is_available_to_a_later_client() {
         .expect("later attach");
     assert_eq!(
         client_page_message_ids(&initialized_snapshot(&result, interactive.host()).transcript),
-        vec![format!(
-            "{}-inbound-1",
-            interactive.runtime().conversation_id()
-        )]
+        headless_ids
     );
     interactive
         .shutdown()
@@ -756,12 +763,12 @@ fn requirement_07_agent_status_is_excluded_from_normal_transcript() {
             correlation: None,
         })
         .expect("status context acceptance");
-    assert!(
+    assert_eq!(
         store
             .load_transcript_page(None, 10)
             .expect("page before status adoption")
-            .entries
-            .is_empty()
+            .entries,
+        [] as [rustx::durable::TranscriptEntry; 0]
     );
     store
         .adopt_pending_batch(accepted_context.sequence, None)
@@ -789,10 +796,10 @@ fn requirement_08_incomplete_publication_is_distinct_from_canonical_assistant() 
     store.initialize(&[]).expect("initialize");
     let (_request_id, start) = open_publication(&store, "incomplete");
     store
-        .stage_publication_frames(&[text_frame(&start, 0, "partial")])
+        .stage_publication_frames(&start, &[text_frame(&start, 0, "partial")])
         .expect("stage");
     let audit = store
-        .terminalize_publication_audit(&start.stream_id, fixed_time())
+        .terminalize_publication_audit(&start, fixed_time())
         .expect("incomplete audit");
     assert_eq!(audit.0.kind, PublicationAuditKind::Incomplete);
     store
@@ -831,15 +838,15 @@ fn requirement_09_unaccepted_and_incomplete_publications_stay_distinct() {
 
     let (_request_id, incomplete) = open_publication(&store, "incomplete-2");
     store
-        .stage_publication_frames(&[text_frame(&incomplete, 0, "partial")])
+        .stage_publication_frames(&incomplete, &[text_frame(&incomplete, 0, "partial")])
         .expect("stage incomplete");
     store
-        .terminalize_publication_audit(&incomplete.stream_id, fixed_time())
+        .terminalize_publication_audit(&incomplete, fixed_time())
         .expect("incomplete audit");
 
     let (request_id, unaccepted) = open_publication(&store, "unaccepted");
     store
-        .stage_publication_frames(&[text_frame(&unaccepted, 0, "complete")])
+        .stage_publication_frames(&unaccepted, &[text_frame(&unaccepted, 0, "complete")])
         .expect("stage unaccepted");
     store
         .append_event(envelope(
@@ -862,12 +869,12 @@ fn requirement_09_unaccepted_and_incomplete_publications_stay_distinct() {
         .expect("provider outcome");
     store
         .commit_publication_terminal(
-            &unaccepted.stream_id,
+            &unaccepted,
             &[frame(&unaccepted, 1, PublicationPayload::TerminalOnly)],
         )
         .expect("publication terminal");
     store
-        .terminalize_publication_audit(&unaccepted.stream_id, fixed_time())
+        .terminalize_publication_audit(&unaccepted, fixed_time())
         .expect("unaccepted audit");
 
     let audits = all_entries(&store, 10)
@@ -889,7 +896,10 @@ fn requirement_09_unaccepted_and_incomplete_publications_stay_distinct() {
             PublicationAuditKind::Unaccepted,
         ]
     );
-    assert!(store.load_canonical().expect("canonical").is_empty());
+    assert_eq!(
+        store.load_canonical().expect("canonical"),
+        [] as [rustx::message::MessageBlock; 0]
+    );
 }
 
 /// Requirement 10: a publication-audit tool proposal is typed audit content
@@ -900,10 +910,10 @@ fn requirement_10_audited_tool_proposal_is_unaccepted_and_unexecuted() {
     store.initialize(&[]).expect("initialize");
     let (_request_id, start) = open_publication(&store, "proposal-audit");
     store
-        .stage_publication_frames(&proposal_frames(&start))
+        .stage_publication_frames(&start, &proposal_frames(&start))
         .expect("proposal frames");
     let audit = store
-        .terminalize_publication_audit(&start.stream_id, fixed_time())
+        .terminalize_publication_audit(&start, fixed_time())
         .expect("incomplete proposal audit");
     assert_eq!(audit.0.kind, PublicationAuditKind::Incomplete);
     assert!(matches!(
@@ -918,7 +928,10 @@ fn requirement_10_audited_tool_proposal_is_unaccepted_and_unexecuted() {
             .iter()
             .all(|event| !matches!(event.event, RuntimeEvent::ToolExecutionStarted { .. }))
     );
-    assert!(store.load_canonical().expect("canonical").is_empty());
+    assert_eq!(
+        store.load_canonical().expect("canonical"),
+        [] as [rustx::message::MessageBlock; 0]
+    );
 }
 
 /// Requirement 11: requested and settled interaction facts are historical
@@ -952,8 +965,14 @@ async fn requirement_11_interaction_audits_page_without_recovering_a_waiter() {
         .attach(RUNTIME_CLIENT_PROTOCOL_VERSION)
         .expect("attach after audit recovery");
     let snapshot = initialized_snapshot(&result, runtime.host());
-    assert!(snapshot.pending_interactions.is_empty());
-    assert!(snapshot.inbound.pending.is_empty());
+    assert_eq!(
+        snapshot.pending_interactions,
+        [] as [rustx::observation::interaction::RuntimeClientInteractionHeader; 0]
+    );
+    assert_eq!(
+        snapshot.inbound.pending,
+        [] as [rustx::runtime_client::InboundItemView; 0]
+    );
     let page = runtime
         .host()
         .transcript_page(None, 10)
@@ -1004,19 +1023,19 @@ fn interaction_audit_transition_is_the_only_cursor_returning_interaction_path() 
         store.append_event(requested.clone()),
         Err(ConversationStoreError::InvalidReference(_))
     ));
-    assert!(
+    assert_eq!(
         store
             .read_events(None, 10)
             .expect("Journal after rejected request")
-            .events
-            .is_empty()
+            .events,
+        [] as [rustx::events::RuntimeEventEnvelope; 0]
     );
-    assert!(
+    assert_eq!(
         store
             .load_transcript_page(None, 10)
             .expect("transcript after rejected request")
-            .entries
-            .is_empty()
+            .entries,
+        [] as [rustx::durable::TranscriptEntry; 0]
     );
 
     let (persisted_requested, requested_cursor) = store
@@ -1163,7 +1182,11 @@ fn transcript_reference_identity_is_typed_and_collision_free() {
     let accepted = store
         .accept_inbound(inbound_draft(shared_id, "same opaque id"))
         .expect("accepted message");
-    let accepted_cursor = accepted.transcript_cursor.expect("accepted cursor");
+    assert!(accepted.transcript_cursor.is_none());
+    assert_eq!(
+        all_entries(&store, 10),
+        [] as [rustx::durable::TranscriptEntry; 0]
+    );
     let batch = store
         .select_pending_batch()
         .expect("select pending")
@@ -1188,6 +1211,11 @@ fn transcript_reference_identity_is_typed_and_collision_free() {
         ))
         .expect("MessageId and PublicationStreamId collision is scoped");
 
+    assert!(publication_message.transcript_cursor.is_none());
+    store
+        .adopt_pending_batch(publication_message.sequence, None)
+        .expect("adopt publication collision message");
+
     let request_id = start_request(&store, publication_turn);
     let start = PublicationStreamStart {
         stream_id: publication_stream_id.clone(),
@@ -1196,11 +1224,8 @@ fn transcript_reference_identity_is_typed_and_collision_free() {
         request_id,
         message_id: publication_message_id,
     };
-    store
-        .open_publication_stream(&start)
-        .expect("PublicationStreamId collision is scoped");
     let (_, publication_cursor) = store
-        .terminalize_publication_audit(&start.stream_id, fixed_time())
+        .terminalize_publication_audit(&start, fixed_time())
         .expect("publication audit");
 
     let entries = all_entries(&store, 10);
@@ -1210,44 +1235,22 @@ fn transcript_reference_identity_is_typed_and_collision_free() {
         .collect::<Vec<_>>();
     assert_eq!(
         cursors,
-        vec![
-            accepted_cursor.get(),
-            2,
-            publication_message
-                .transcript_cursor
-                .expect("publication collision message cursor")
-                .get(),
-            publication_cursor.transcript_cursor.get(),
-        ]
-    );
-    assert_eq!(
-        entries
-            .iter()
-            .filter(|entry| matches!(entry.item, TranscriptItem::Message { .. }))
-            .count(),
-        2
+        vec![1, 2, 3, publication_cursor.transcript_cursor.get()]
     );
     assert!(
-        entries
-            .iter()
-            .any(|entry| matches!(entry.item, TranscriptItem::InteractionRequested { .. }))
+        matches!(&entries[0].item, TranscriptItem::Message { message } if message_id(message) == &accepted.message_id)
     );
+    assert!(matches!(
+        &entries[1].item,
+        TranscriptItem::InteractionRequested { .. }
+    ));
     assert!(
-        entries
-            .iter()
-            .any(|entry| matches!(entry.item, TranscriptItem::PublicationAudit { .. }))
+        matches!(&entries[2].item, TranscriptItem::Message { message } if message_id(message) == &publication_message.message_id)
     );
-    assert_eq!(
-        store
-            .load_transcript_page(None, 10)
-            .expect("typed collision page")
-            .entries
-            .iter()
-            .filter(|entry| entry.cursor == accepted_cursor)
-            .count(),
-        1,
-        "Pending -> Ledger adoption reuses the acceptance reference"
-    );
+    assert!(matches!(
+        &entries[3].item,
+        TranscriptItem::PublicationAudit { .. }
+    ));
     assert!(matches!(
         store.append_canonical(&user_message(shared_id, "duplicate")),
         Err(ConversationStoreError::DuplicateMessageId(_))
@@ -1318,6 +1321,7 @@ fn requirement_15_old_request_snapshot_reconstructs_old_system_bytes() {
         .expect("initialize");
     let head = store.load_head().expect("head");
     let mut snapshot = RequestSnapshot::new(
+        rustx::runtime::types::ApprovalMode::FullAccess,
         RequestIdentity {
             attempt_id: attempt(),
             turn: TurnId::new("old-request"),
@@ -1328,6 +1332,7 @@ fn requirement_15_old_request_snapshot_reconstructs_old_system_bytes() {
         Vec::new(),
         RuntimeResourceRevision::new(1),
         ModelInvocationConfig {
+            replay_binding: Some("test-binding".into()),
             model: "old-model".to_owned(),
             protocol: ModelProtocol::OpenAiChatCompletions,
             max_output_tokens: 64,

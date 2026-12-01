@@ -61,9 +61,12 @@ impl Family<'_> {
             | Method::ProjectionDetail { target, .. }
             | Method::TraceDetail { target, .. }
             | Method::TraceLocateTool { target, .. }
+            | Method::TraceLocateWorkflow { target, .. }
+            | Method::AgentTraceLocateWorkflow { target, .. }
             | Method::Transcript { target, .. }
             | Method::ConversationTurns { target, .. }
             | Method::Goal { target, .. }
+            | Method::JobOutput { target, .. }
             | Method::JobStatus { target, .. }
             | Method::JobList { target, .. }
             | Method::JobWait { target, .. }
@@ -88,6 +91,9 @@ impl Family<'_> {
             | Method::ConversationChangeDiff { target, .. }
             | Method::ConversationCheckpointPage { target, .. }
             | Method::ConversationCheckpointValueRead { target, .. }
+            | Method::ConversationWorkflowRunSnapshotHeader { target, .. }
+            | Method::ConversationWorkflowRunSnapshotChunk { target, .. }
+            | Method::ConversationWorkflowTraceNode { target, .. }
             | Method::SessionSubscribe { target, .. }
             | Method::TurnStart { target, .. }
             | Method::TurnSteer { target, .. }
@@ -95,6 +101,7 @@ impl Family<'_> {
             | Method::InboundSubmissionLookup { target, .. }
             | Method::InboundEdit { target, .. }
             | Method::InboundRemove { target, .. }
+            | Method::InboundSteer { target, .. }
             | Method::TurnCancel { target, .. } => Family::Runtime(target),
             Method::WorkflowScheduledRecovery { .. }
             | Method::WorkflowScheduledCancel { .. }
@@ -150,12 +157,17 @@ impl Family<'_> {
             | Method::SessionDelete { .. }
             | Method::SessionRecoverDeletion { .. } => Family::Catalog,
             Method::SessionHistory { .. }
+            | Method::SessionMessageBoundary { .. }
+            | Method::SessionMessageVersions { .. }
             | Method::SessionNodeOriginHistory { .. }
             | Method::SessionTraceHistory { .. }
             | Method::SessionTraceHistoryDetail { .. }
             | Method::SessionTracePage { .. }
             | Method::SessionTraceValueRead { .. }
             | Method::SessionTraceContentRead { .. }
+            | Method::SessionWorkflowRunSnapshotHeader { .. }
+            | Method::SessionWorkflowRunSnapshotChunk { .. }
+            | Method::SessionWorkflowTraceNode { .. }
             | Method::SessionHistoryContentRead { .. }
             | Method::SessionHistoryPage { .. }
             | Method::SessionHistoryValueRead { .. }
@@ -166,6 +178,7 @@ impl Family<'_> {
             | Method::SkillsRead { .. }
             | Method::SourcesRead { .. }
             | Method::McpProbe { .. }
+            | Method::ModelProbe { .. }
             | Method::SourcesPage { .. }
             | Method::SourcesValueRead { .. }
             | Method::SourcesWrite { .. }

@@ -44,7 +44,7 @@ fn tool_script(definition: &ToolDefinition) -> Vec<GatedStep> {
         id: ToolCallId::new("pure-read-call"),
         tool_id: definition.id.clone(),
         name: definition.name.clone(),
-        arguments: serde_json::json!({}),
+        arguments: serde_json::json!({"arguments":{}}),
     };
     vec![
         GatedStep::Emit(ModelEvent::Started),
@@ -59,7 +59,7 @@ fn tool_script(definition: &ToolDefinition) -> Vec<GatedStep> {
         GatedStep::Emit(ModelEvent::ToolCallArgumentsDelta {
             block_index: ContentBlockIndex::new(0),
             call_id: call.id.clone(),
-            arguments_delta: "{}".into(),
+            arguments_delta: "{\"arguments\":{}}".into(),
         }),
         GatedStep::Emit(ModelEvent::ToolCallCompleted {
             block_index: ContentBlockIndex::new(0),
@@ -115,7 +115,7 @@ fn read_frozen_sources(
     let mut offset = 0;
     loop {
         let chunk = inner.content_read(&reference, offset, 65_536).unwrap();
-        assert_eq!(chunk.content_ref, reference);
+        assert_eq!(chunk.content_ref, reference.as_ref().clone());
         bytes.extend(
             base64::engine::general_purpose::STANDARD
                 .decode(chunk.data_base64)
@@ -197,7 +197,7 @@ async fn t08_t14_t19_pages_and_value_reads_leave_native_progress_queued() {
     );
     inner.unpark_projection_worker();
     release.send_replace(true);
-    let settlement = fixture.runtime.child_attempt_settlement(0).await;
+    let settlement = fixture.runtime.attempt_settlement(0).await;
     assert_eq!(
         Some(settlement.attempt_id),
         checkpoint.snapshot.attempt.as_ref().unwrap().attempt_id

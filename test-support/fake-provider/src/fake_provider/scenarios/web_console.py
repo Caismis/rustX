@@ -6,6 +6,7 @@ import json
 from fake_provider.scenario import (
     OPENAI_CHAT_COMPLETIONS, Expect, Finish, Gate, HttpError, Raw, Scenario, Step, Stream, Text, ToolCall, Usage,
 )
+from fake_provider.scenarios.conformance import summary_json
 
 
 def web_console_dogfood() -> Scenario:
@@ -23,8 +24,10 @@ def web_console_dogfood() -> Scenario:
         Step(expected("Long action in A"), Stream(Text("A is running."), Gate("finish-a"), Text(" A finished."), Finish())),
         Step(expected("Use B while A runs"), Stream(Text("B stayed responsive."), Finish())),
         Step(expected("Approval please"), Stream(ToolCall("console-bash", "bash", json.dumps({
-            "command": "printf console-approved; printf x >> console-effect", "execution_mode": "foreground",
-        })), Finish("tool_calls"))),
+            "command": "printf console-approved; printf x >> console-effect",
+            "execution_mode": "foreground",
+            "elevation_reason": "integration fixture escalates mutating bash under Plan mode",
+        }, separators=(",", ":"))), Finish("tool_calls"))),
         Step(expected("console-approved"), Stream(Text("Approval completed."), Finish())),
         Step(expected("Questionnaire please"), Stream(ToolCall("console-question", "ask_user", questions), Finish("tool_calls"))),
         Step(expected("Keep native"), Stream(Text("Questionnaire completed."), Finish())),
@@ -83,6 +86,28 @@ def web_response_retry() -> Scenario:
 
 
 SCENARIOS["web_response_retry"] = web_response_retry
+
+
+def web_user_message_versions() -> Scenario:
+    """The three sends carry the selected input's native attachment projection."""
+    def expected(prompt: str, *excludes: str) -> Expect:
+        return Expect(protocol=OPENAI_CHAT_COMPLETIONS, model="console-model",
+                      body_contains=(prompt, "user_uploaded_files", "selected-input.txt"),
+                      body_excludes=excludes)
+
+    return Scenario(
+        "web_user_message_versions",
+        Step(expected("Draft a harbor summary."),
+             Stream(Text("The harbor version is complete."), Finish())),
+        Step(expected("Draft an orchard summary.", "Draft a harbor summary.", "The harbor version is complete."),
+             Stream(Text("The orchard version is complete."), Finish())),
+        Step(expected("Draft an orchard summary.", "Draft a harbor summary.", "The harbor version is complete.",
+                      "The orchard version is complete."),
+             Stream(Text("The regenerated orchard version is complete."), Finish())),
+    )
+
+
+SCENARIOS["web_user_message_versions"] = web_user_message_versions
 
 
 def web_fork_feedback() -> Scenario:
@@ -155,8 +180,10 @@ def web_upload_conformance() -> Scenario:
             Step(Expect(protocol=OPENAI_CHAT_COMPLETIONS, model="console-model",
                         body_contains=("Use my uploaded files", "<user_uploaded_files>", "acceptance.txt")),
                  Stream(ToolCall(f"upload-{phase.lower()}", "bash", json.dumps({
-                     "command": command, "execution_mode": "foreground",
-                 })), Finish("tool_calls"))),
+                     "command": command,
+                     "execution_mode": "foreground",
+                     "elevation_reason": "integration fixture escalates unproven upload bash under Plan mode",
+                 }, separators=(",", ":"))), Finish("tool_calls"))),
             Step(Expect(protocol=OPENAI_CHAT_COMPLETIONS, model="console-model",
                         body_contains=("UPLOAD_NATIVE_SENTINEL", ".agents/uploads/")),
                  Stream(Text(f"{phase} upload read through native Tool."), Finish())),
@@ -258,7 +285,11 @@ def web_harness_convergence() -> Scenario:
         "web_harness_convergence",
         Step(expected, Stream(Reasoning("## Plan\n\n- Inspect the workspace.\n- Keep **native authority**.\n\n`exact identity`"),
                               Text("I will prepare a small workspace change."),
-                              ToolCall("write-402", "write", json.dumps({"path": "hello.txt", "content": "hello native world\n"})), Finish("tool_calls"))),
+                              ToolCall("write-402", "write", json.dumps({
+                                  "path": "hello.txt",
+                                  "content": "hello native world\n",
+                                  "elevation_reason": "integration fixture escalates write under Plan mode",
+                              }, separators=(",", ":"))), Finish("tool_calls"))),
         Step(expected, Stream(Reasoning("Verify the committed file before answering."),
                               ToolCall("bash-402", "bash", json.dumps({"command": "cat hello.txt", "execution_mode": "foreground"})), Finish("tool_calls"))),
         Step(expected, Stream(ToolCall("read-402", "read", json.dumps({"path": "hello.txt"})), Finish("tool_calls"))),
@@ -281,8 +312,11 @@ def web_agent_continuation() -> Scenario:
         Step(Expect(protocol=OPENAI_CHAT_COMPLETIONS, model="console-model",
                     body_contains=("WEB_AGENT_PARENT",), tools_include=("subagent",)),
              Stream(ToolCall("web-agent-create", "subagent", json.dumps({
-                 "agent": "reviewer", "title": "Review workspace", "task": "WEB_AGENT_CHILD: review the workspace",
-             })), Finish("tool_calls"))),
+                 "agent": "reviewer",
+                 "title": "Review workspace",
+                 "task": "WEB_AGENT_CHILD: review the workspace",
+                 "elevation_reason": "integration fixture escalates subagent under Plan mode",
+             }, separators=(",", ":"))), Finish("tool_calls"))),
         *(Step(Expect(protocol=OPENAI_CHAT_COMPLETIONS, model="console-model"),
                Stream(Gate(f"agent-initial-{index}"), Text("Initial request completed."), Finish()),
                allow_disconnect=True) for index in range(2)),
@@ -369,8 +403,16 @@ print(json.dumps({'deliveries':[{'path':'a/report.md'}]}))
     def tool(call: str, name: str, arguments: dict[str, object]) -> Stream:
         return Stream(ToolCall(call, name, json.dumps(arguments, ensure_ascii=False)), Finish('tool_calls'))
     return Scenario('web_file_delivery',
-        Step(expected, tool('delivery-write', 'write', {'path': '报告 file.md', 'content': markdown})),
-        Step(expected, tool('delivery-bash', 'bash', {'command': "python3 - <<'PY'\n" + script + 'PY\n', 'execution_mode': 'foreground'})),
+        Step(expected, tool('delivery-write', 'write', {
+            'path': '报告 file.md',
+            'content': markdown,
+            'elevation_reason': 'integration fixture escalates write under Plan mode',
+        })),
+        Step(expected, tool('delivery-bash', 'bash', {
+            'command': "python3 - <<'PY'\n" + script + 'PY\n',
+            'execution_mode': 'foreground',
+            'elevation_reason': 'integration fixture escalates mutating bash under Plan mode',
+        })),
         Step(expected, Stream(Text('I created report.md and 报告 file.md.'), Gate('delivery-before-declaration'),
                               ToolCall('delivery-malformed', 'present', json.dumps({'files': [{'path': '../escape'}]})), Finish('tool_calls'))),
         Step(expected, tool('delivery-present', 'present', {'files': files + [{'path': './报告 file.md', 'description': 'Duplicate discarded'}]})),
@@ -388,14 +430,14 @@ def web_compaction() -> Scenario:
                       body_contains=("compaction-evidence-435",))
     return Scenario("web_compaction",
                     Step(expected, Stream(Text("Original context ready."), Finish(), Usage(32000, 20))),
-                    Step(expected, Stream(Gate("manual-summary"), Text("The user supplied compaction-evidence-435. Preserve that fact."), Finish())),
+                    Step(expected, Stream(Gate("manual-summary"), Text(summary_json("The user supplied compaction-evidence-435. Preserve that fact.")), Finish())),
                     Step(expected, Stream(ToolCall("after-compact-question", "ask_user", json.dumps({"questions": [{
                         "header": "Continuation", "question": "Continue after compaction?",
                         "options": [{"label": "Continue", "description": "Keep the compacted history."},
                                     {"label": "Inspect", "description": "Inspect the history first."}],
                     }]})), Finish("tool_calls"))),
                     Step(expected, HttpError(400, {"error": {"message": "context window exceeded", "type": "invalid_request_error", "code": "context_length_exceeded"}})),
-                    Step(expected, Stream(Gate("automatic-summary"), Text("Preserve compaction-evidence-435 and the user's instruction to continue."), Finish())),
+                    Step(expected, Stream(Gate("automatic-summary"), Text(summary_json("Preserve compaction-evidence-435 and the user's instruction to continue.")), Finish())),
                     Step(expected, Stream(Text("Question answered after compaction."), Finish())),
                     Step(Expect(protocol=OPENAI_CHAT_COMPLETIONS, model="console-model", body_contains=("Stop a partial reply",)),
                          Stream(Text("## Partial answer\n\nThis text was already released."), Gate("stop-partial"), Text("This must not appear after stopping."), Finish()), allow_disconnect=True),
@@ -424,7 +466,13 @@ def web_stop() -> Scenario:
         Step(expected("Stop during proposal"), Stream(Text("Preparing a file without executing it."),
             Raw(b'data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"stopped-write","type":"function","function":{"name":"write","arguments":"{\\\"path\\\":"}}]},"finish_reason":null}]}\n\n'),
             Gate("stop-proposal"), Finish("tool_calls")), allow_disconnect=True),
-        Step(expected("Stop running tool"), Stream(ToolCall("stopped-bash", "bash", json.dumps({"command": "sleep 30; printf must-not-run", "execution_mode": "foreground"})), Finish("tool_calls"))),
+        # Redirect keeps the chain unproven: sleep+printf alone is read-only and
+        # would Allow under Plan without the Ask this Stop-while-running case needs.
+        Step(expected("Stop running tool"), Stream(ToolCall("stopped-bash", "bash", json.dumps({
+            "command": "sleep 30; printf must-not-run >> stop-effect",
+            "execution_mode": "foreground",
+            "elevation_reason": "integration fixture escalates unproven bash under Plan mode",
+        }, separators=(",", ":"))), Finish("tool_calls"))),
         Step(expected("Continue after all stops"), Stream(Text("The conversation continued after all stops."), Finish())))
 
 
@@ -461,6 +509,31 @@ def web_preview_workspace() -> Scenario:
 SCENARIOS['web_preview_workspace'] = web_preview_workspace
 
 
+def web_geometry_previews() -> Scenario:
+    expected = Expect(protocol=OPENAI_CHAT_COMPLETIONS, model='console-model', body_contains=('Inspect the CAD model',))
+    files = [{'path': name} for name in ['mounting-bracket.step', 'mounting-bracket.glb', 'notes.md']]
+    return Scenario('web_geometry_previews',
+        Step(expected, Stream(ToolCall('geometry-present', 'present', json.dumps({'files': files})), Finish('tool_calls'))),
+        Step(expected, Stream(Text('The model files are ready to inspect.'), Finish())),
+    )
+
+
+SCENARIOS['web_geometry_previews'] = web_geometry_previews
+
+
+def web_geometry_streams() -> Scenario:
+    expected = Expect(protocol=OPENAI_CHAT_COMPLETIONS, model='console-model', body_contains=('Inspect the geometry sources',))
+    files = [{'path': name} for name in ['cube.stl', 'cube.glb', 'cube.step', 'cube.iges', 'cube.brep', 'notes.md']]
+    return Scenario('web_geometry_streams',
+        Step(expected, Stream(ToolCall('geometry-stream-present', 'present', json.dumps({'files': files})), Finish('tool_calls'))),
+        Step(expected, Stream(Text('The geometry sources are ready to inspect.'), Finish())),
+    )
+
+
+SCENARIOS['web_geometry_streams'] = web_geometry_streams
+
+
+
 SCENARIOS['web_artifact_document'] = lambda: Scenario('web_artifact_document')
 
 
@@ -473,6 +546,32 @@ def web_model_errors() -> Scenario:
         Step(expected, Stream(Text("Conversation recovered after model errors."), Finish())))
 
 SCENARIOS["web_model_errors"] = web_model_errors
+
+
+def web_model_probe() -> Scenario:
+    expected = Expect(protocol=OPENAI_CHAT_COMPLETIONS, model="console-model", body_contains=("Reply with OK.",))
+    return Scenario("web_model_probe",
+        Step(expected, Stream(Text("OK"), Finish())),
+        Step(expected, HttpError(401, {"error": {"message": "Fixture authentication rejected"}})),
+        Step(expected, Stream(Text("OK"), Finish())))
+
+
+SCENARIOS["web_model_probe"] = web_model_probe
+
+
+def web_model_deletion() -> Scenario:
+    def reply(model: str, prompt: str, answer: str) -> Step:
+        return Step(Expect(protocol=OPENAI_CHAT_COMPLETIONS, model=model, body_contains=(prompt,)),
+                    Stream(Text(answer), Finish()))
+
+    return Scenario("web_model_deletion",
+        reply("console-model", "Before model deletion", "Existing conversation history."),
+        Step(Expect(protocol=OPENAI_CHAT_COMPLETIONS, model="second-model", body_contains=("Start with the replacement",)),
+             Stream(Gate("new-conversation-ready"), Text("New conversation uses the replacement."), Finish())),
+        reply("second-model", "Continue the old conversation", "Old conversation continues after reselecting."))
+
+
+SCENARIOS["web_model_deletion"] = web_model_deletion
 
 
 def web_timeout_retry() -> Scenario:
@@ -506,8 +605,11 @@ def web_child_capabilities() -> Scenario:
         Step(Expect(protocol=OPENAI_CHAT_COMPLETIONS, model="console-model",
                     body_contains=("CHILD_CAPABILITIES_PARENT",), tools_include=("subagent",)),
              Stream(ToolCall("child-capabilities-create", "subagent", json.dumps({
-                 "agent": "reviewer", "title": "Research UI capabilities", "task": "CHILD_CAPABILITIES_TASK",
-             })), Finish("tool_calls"))),
+                 "agent": "reviewer",
+                 "title": "Research UI capabilities",
+                 "task": "CHILD_CAPABILITIES_TASK",
+                 "elevation_reason": "integration fixture escalates subagent under Plan mode",
+             }, separators=(",", ":"))), Finish("tool_calls"))),
         *(Step(Expect(protocol=OPENAI_CHAT_COMPLETIONS, model="console-model"),
                Stream(Text("Live child first chunk."), Gate(f"child-first-{index}"),
                       Text(" Second live chunk."), Gate(f"child-second-{index}"), Finish())) for index in range(2)),
@@ -515,8 +617,10 @@ def web_child_capabilities() -> Scenario:
                     body_contains=("ACTIVE_CHILD_UPLOAD", "active.txt", "user_uploaded_files", ".agents/uploads/"),
                     body_excludes=("CHILD_CAPABILITIES_PARENT",)),
              Stream(ToolCall("child-write-report", "write", json.dumps({
-                 "path": "child-report.md", "content": "# Child deliverable\n\n**Verified native output.**\n",
-             })), Finish("tool_calls"))),
+                 "path": "child-report.md",
+                 "content": "# Child deliverable\n\n**Verified native output.**\n",
+                 "elevation_reason": "integration fixture escalates write under Plan mode",
+             }, separators=(",", ":"))), Finish("tool_calls"))),
         Step(Expect(protocol=OPENAI_CHAT_COMPLETIONS, model="console-model", body_contains=("child-write-report",)),
              Stream(ToolCall("child-present-report", "present", json.dumps({"files": [{"path":"child-report.md", "description":"Child result"}]})), Finish("tool_calls"))),
         Step(Expect(protocol=OPENAI_CHAT_COMPLETIONS, model="console-model", tools_include=("render_image",)),
@@ -558,8 +662,10 @@ def web_large_write() -> Scenario:
     expected = Expect(protocol=OPENAI_CHAT_COMPLETIONS, model="console-model")
     return Scenario("web_large_write",
         Step(expected, Stream(ToolCall("large-write", "write", json.dumps({
-            "path": "large-write.md", "content": content,
-        }, ensure_ascii=False)), Finish("tool_calls"))),
+            "path": "large-write.md",
+            "content": content,
+            "elevation_reason": "integration fixture escalates write under Plan mode",
+        }, ensure_ascii=False, separators=(",", ":"))), Finish("tool_calls"))),
         Step(expected, Stream(ToolCall("large-write-present", "present", json.dumps({
             "files": [{"path": "large-write.md", "description": "Native write report"}],
         })), Finish("tool_calls"))),
@@ -634,3 +740,46 @@ def auxiliary_classification_transport() -> Scenario:
 
 
 SCENARIOS["auxiliary_classification_transport"] = auxiliary_classification_transport
+
+
+def web_queue_steering() -> Scenario:
+    """Hold a live generation while the browser promotes three queued messages."""
+    return Scenario(
+        "web_queue_steering",
+        Step(Expect(protocol=OPENAI_CHAT_COMPLETIONS, body_contains=("Begin queue review",)),
+             Stream(Text("Review started."), Gate("queue-review"), Text(" Finished the original request."), Finish())),
+        Step(Expect(protocol=OPENAI_CHAT_COMPLETIONS, body_contains=("First revision", "Second revision", "Third revision", "Direct steer")),
+             Stream(Gate("queue-revisions-received"), Text("Reviewed all three revisions."), Finish())),
+        Step(Expect(protocol=OPENAI_CHAT_COMPLETIONS, body_contains=("Separate follow-up",)),
+             Stream(Text("Answered the separate follow-up."), Finish())),
+    )
+
+
+SCENARIOS["web_queue_steering"] = web_queue_steering
+
+
+def web_bash_promotion() -> Scenario:
+    def expected(text: str) -> Expect:
+        return Expect(protocol=OPENAI_CHAT_COMPLETIONS, model="console-model", body_contains=(text,))
+
+    # Append on every launch so a foreground-to-background restart is observable.
+    # The browser releases the second line only after it sees the first in the panel.
+    command = (
+        "printf '%s\\n' \"$$\" >> promotion.pids; "
+        "printf 'before pid=%s\\n' \"$$\"; "
+        "while [ ! -f promotion.release ] && [ \"$SECONDS\" -lt 180 ]; do sleep 1; done; "
+        "printf 'after pid=%s\\n' \"$$\"; "
+        "while [ ! -f promotion.cleanup ] && [ \"$SECONDS\" -lt 200 ]; do sleep 1; done"
+    )
+    return Scenario("web_bash_promotion",
+        Step(expected("Run the foreground promotion probe"), Stream(ToolCall("promotion-bash", "bash", json.dumps({
+            "command": command,
+            "execution_mode": "foreground",
+            "elevation_reason": "Record the shell PID in the test workspace",
+        })), Finish("tool_calls"))),
+        Step(expected("job_id"), Stream(Text("The shell is continuing in the background."), Finish())),
+        Step(expected("Continue while the shell runs"), Stream(Text("Chat continued while the shell ran."), Finish())),
+        Step(expected("settled: cancelled"), Stream(Text("The shell has stopped."), Finish())))
+
+
+SCENARIOS["web_bash_promotion"] = web_bash_promotion

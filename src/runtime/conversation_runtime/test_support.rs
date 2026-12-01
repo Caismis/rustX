@@ -4,6 +4,7 @@
 use crate::durable::CanonicalStore;
 use crate::durable::JournalStore;
 use crate::durable::ProjectionStore;
+use crate::durable::observation::EnvelopeNativeObservation;
 pub(super) use std::sync::Arc;
 
 pub(super) fn fixture_activation(
@@ -50,8 +51,7 @@ pub(super) fn test_resolved_subagent(
 
 pub(super) use crate::agent::{LifecycleError, PreToolDecision, PreToolPolicy, PreToolView};
 pub(super) use crate::context::{
-    AgentStatusEngine, ClosureTokenEstimator, ContextError, ContextErrorKind,
-    DefaultTokenEstimator, TokenEstimator,
+    AgentStatusEngine, ClosureTokenEstimator, DefaultTokenEstimator, TokenEstimator,
 };
 pub(super) use crate::durable::ConversationStore;
 pub(super) use crate::events::types::RuntimeEvent;
@@ -62,9 +62,9 @@ pub(super) use crate::runtime::ApprovalMode;
 #[cfg(unix)]
 pub(super) use crate::runtime::cancellation::CancellationSignal;
 pub(super) use crate::runtime::conversation_runtime::{
-    CancelAttemptError, ConversationContextConfig, ConversationRuntime, ConversationRuntimeError,
-    CoordinatorProbe, Gate, InboundAdmissionError, ManualCompactionError, ModelUpdateError,
-    PendingObservations, RuntimeConversationConfig,
+    CancelAttemptError, ConversationContextConfig, ConversationRole, ConversationRuntime,
+    ConversationRuntimeError, CoordinatorProbe, Gate, InboundAdmissionError, ManualCompactionError,
+    ModelUpdateError, PendingObservations, RuntimeConversationConfig,
 };
 pub(super) use crate::runtime::identity::{
     AgentId, AttemptId, ConversationId, SubagentId, ToolCallId, ToolId, TurnId,
@@ -92,8 +92,8 @@ pub(super) use crate::scripted_suites::support::fake::{
 pub(super) use crate::scripted_suites::support::model::scripted_session_model;
 pub(super) use crate::tools::executor::{ToolExecutionContext, ToolExecutor, ToolRegistry};
 pub(super) use crate::tools::types::{
-    ToolConcurrencyPolicy, ToolDefinition, ToolExecutionPolicy, ToolExecutionStatus,
-    ToolInvocation, ToolOrigin, ToolReplayPolicy,
+    ToolDefinition, ToolExecutionPolicy, ToolExecutionStatus, ToolInvocation, ToolOrigin,
+    ToolReplayPolicy,
 };
 pub(super) use futures_util::future::BoxFuture;
 
@@ -101,7 +101,7 @@ pub(super) use futures_util::future::BoxFuture;
 /// adoption transaction requires.
 pub(super) fn adopt_accepted(
     store: &dyn ConversationStore,
-    accepted: &crate::durable::inbox::AcceptedInbound,
+    accepted: &crate::durable::AcceptedInbound,
 ) {
     store
         .adopt_pending_batch(accepted.sequence, None)
@@ -151,7 +151,7 @@ pub(super) async fn within_liveness_guard<F: std::future::Future>(
     label: &str,
     future: F,
 ) -> F::Output {
-    tokio::time::timeout(std::time::Duration::from_mins(1), future)
+    tokio::time::timeout(std::time::Duration::from_secs(20), future)
         .await
         .unwrap_or_else(|_| panic!("liveness guard exceeded while waiting for {label}"))
 }
@@ -172,6 +172,7 @@ impl PreToolPolicy for RuntimeAskPolicy {
     fn evaluate<'a>(
         &'a self,
         _view: &'a PreToolView<'a>,
+        _cancellation: &'a crate::runtime::cancellation::ExecutionCancellation,
     ) -> BoxFuture<'a, Result<PreToolDecision, LifecycleError>> {
         Box::pin(async {
             Ok(PreToolDecision::Ask {
@@ -202,6 +203,19 @@ pub(super) fn text_turn_script(text: &str) -> Vec<FakeStep> {
     ]
 }
 
+/// A real structured Summary response, using `goal` as the fixture's retained fact.
+pub(super) fn summary_turn_script(goal: &str) -> Vec<FakeStep> {
+    let response = serde_json::json!({
+        "goal": goal,
+        "constraints_and_preferences": [],
+        "progress": { "done": [], "in_progress": [], "blocked": [] },
+        "key_decisions": [],
+        "next_steps": [],
+        "critical_context": [],
+    });
+    text_turn_script(&response.to_string())
+}
+
 /// Builds the conversation runtime of one headless fixture.
 pub(super) async fn headless_runtime(
     dir: &tempfile::TempDir,
@@ -220,14 +234,20 @@ pub(super) async fn headless_runtime(
 }
 
 pub(super) struct HeadlessRuntimeOptions {
+    pub(super) approval_mode: ApprovalMode,
     pub(super) skill_discovery: crate::skills::SkillDiscoveryConfig,
     pub(super) estimator: Arc<dyn TokenEstimator>,
-    pub(super) policy: crate::context::SessionContextPolicy,
     pub(super) status_engine: AgentStatusEngine,
     pub(super) initial_messages: Vec<MessageBlock>,
     pub(super) project_context_files: Vec<crate::runtime::ProjectContextFile>,
     pub(super) agent_profile: Option<String>,
     pub(super) workflow_catalog: crate::runtime::WorkflowCatalog,
+    /// Explicit Root Workflow authority for headless scheduled-execution
+    /// tests: the fixture has no `rustx.toml` authoring layer.
+    pub(super) root_workflows: std::collections::BTreeSet<crate::runtime::workflow::WorkflowId>,
+    /// Install a subagent registry — scheduled workflow execution requires
+    /// one (`native Workflow registry unavailable` otherwise).
+    pub(super) with_subagents: bool,
     pub(super) mcp_servers: std::collections::BTreeMap<
         crate::runtime::identity::McpServerId,
         crate::tools::mcp::McpServerBinding,
@@ -239,18 +259,16 @@ pub(super) struct HeadlessRuntimeOptions {
 impl Default for HeadlessRuntimeOptions {
     fn default() -> Self {
         Self {
+            approval_mode: ApprovalMode::FullAccess,
             skill_discovery: crate::skills::SkillDiscoveryConfig::default(),
             estimator: Arc::new(DefaultTokenEstimator),
-            policy: crate::context::SessionContextPolicy {
-                reserve_tokens: 0,
-                keep_recent_tokens: 0,
-                summary_output_cap: None,
-            },
             status_engine: AgentStatusEngine::default(),
             initial_messages: Vec::new(),
             project_context_files: Vec::new(),
             agent_profile: None,
             workflow_catalog: crate::runtime::WorkflowCatalog::empty(),
+            root_workflows: std::collections::BTreeSet::new(),
+            with_subagents: false,
             mcp_servers: std::collections::BTreeMap::new(),
             pre_activation_mcp_close_probe: None,
         }
@@ -371,25 +389,60 @@ pub(super) async fn headless_runtime_with_options(
     }
     let model = Arc::new(FakeModel::new(scripts));
     let adapter: Arc<dyn ModelAdapter> = model.clone();
-    let resources = Arc::new(
-        crate::runtime::RuntimeResourceSnapshot::new(
-            crate::runtime::RuntimeResourceRevision::new(1),
-            options.project_context_files,
-            options.agent_profile,
-            crate::context::ContextAssembly::new(),
-            coordinator.current_snapshot(),
+    let resources = crate::runtime::RuntimeResourceSnapshot::new(
+        crate::runtime::RuntimeResourceRevision::new(1),
+        options.project_context_files,
+        options.agent_profile,
+        crate::context::ContextAssembly::new(),
+        coordinator.current_snapshot(),
+    )
+    .with_workflow_catalog(options.workflow_catalog);
+    // Injecting test Workflow authority replaces the capability snapshot
+    // `Arc`, so the same `Arc` is pushed back into the coordinator: the
+    // runtime's ownership check requires them to be pointer-identical.
+    let resources = if options.root_workflows.is_empty() {
+        Arc::new(resources)
+    } else {
+        let resources = resources.with_test_root_workflows(options.root_workflows);
+        coordinator.replace_snapshot_for_test(resources.capability().clone());
+        Arc::new(resources)
+    };
+    let subagents = options.with_subagents.then(|| {
+        crate::runtime::subagent::SubagentRegistry::new(
+            crate::runtime::subagent::SubagentRegistryConfig {
+                conversation_id: conversation_id.clone(),
+                agent_id: AgentId::new("agent-a"),
+                mailbox: tool_runtime.mailbox(),
+                clock: Arc::new(crate::runtime::types::SystemClock),
+                monotonic_clock: Arc::new(crate::runtime::ManualMonotonicClock::new()),
+                spawn: crate::runtime::subagent::SubagentSpawnPlan {
+                    session_id: crate::runtime::identity::SessionId::new(
+                        "ses_01900000-0000-7000-8000-000000000001",
+                    ),
+                    program: std::path::PathBuf::from("/nonexistent/rustx"),
+                    product_root: crate::runtime::local_storage::ProductRoot::create(
+                        &dir.path().join("subagents"),
+                    )
+                    .expect("product root"),
+                },
+                workspace: workspace.clone(),
+                max_active: 4,
+            },
         )
-        .with_workflow_catalog(options.workflow_catalog),
-    );
+    });
     let config = RuntimeConversationConfig {
         explicit_model: true,
         agent_id: AgentId::new("agent-a"),
         model: scripted_session_model(adapter),
-        approval_mode: ApprovalMode::Policy,
+        // Headless fixtures that are not permission tests use Full Access so
+        // fake Builtin tools are not Plan-elevated into Denied (Issue #544).
+        // Plan/Automatic fixtures must set the mode explicitly.
+        approval_mode: options.approval_mode,
         model_timeout_policy: crate::model::ModelTimeoutPolicy::default(),
         tool_deadline_policy: crate::tools::deadline::ToolExecutionDeadlinePolicy::default(),
         context: ConversationContextConfig {
-            policy: options.policy,
+            status_clock: std::sync::Arc::new(crate::context::SystemClock),
+
             estimator: options.estimator,
             status_engine: Some(options.status_engine),
         },
@@ -398,8 +451,8 @@ pub(super) async fn headless_runtime_with_options(
         capability: coordinator,
         clock: None,
         initial_messages: options.initial_messages,
-        subagents: None,
-        workflow_output: None,
+        subagents,
+        role: ConversationRole::Root,
     };
     let runtime = match probe {
         Some(probe) => ConversationRuntime::with_probe(config, probe).expect("runtime"),
@@ -494,15 +547,12 @@ pub(super) async fn headless_runtime_over_store_with_policy(
         explicit_model: true,
         agent_id: AgentId::new("agent-a"),
         model: scripted_session_model(adapter),
-        approval_mode: ApprovalMode::Policy,
+        approval_mode: ApprovalMode::FullAccess,
         model_timeout_policy,
         tool_deadline_policy: crate::tools::deadline::ToolExecutionDeadlinePolicy::default(),
         context: ConversationContextConfig {
-            policy: crate::context::SessionContextPolicy {
-                reserve_tokens: 0,
-                keep_recent_tokens: 0,
-                summary_output_cap: None,
-            },
+            status_clock: std::sync::Arc::new(crate::context::SystemClock),
+
             estimator,
             status_engine: Some(AgentStatusEngine::default()),
         },
@@ -512,7 +562,7 @@ pub(super) async fn headless_runtime_over_store_with_policy(
         clock: None,
         initial_messages: Vec::new(),
         subagents: None,
-        workflow_output: None,
+        role: ConversationRole::Root,
     };
     let runtime = match probe {
         Some(probe) => ConversationRuntime::with_probe(config, probe).expect("runtime"),
@@ -602,15 +652,12 @@ pub(super) async fn headless_runtime_over_store_with_subagents(
         explicit_model: true,
         agent_id: AgentId::new("agent-a"),
         model: scripted_session_model(adapter),
-        approval_mode: ApprovalMode::Policy,
+        approval_mode: ApprovalMode::FullAccess,
         model_timeout_policy: crate::model::ModelTimeoutPolicy::default(),
         tool_deadline_policy: crate::tools::deadline::ToolExecutionDeadlinePolicy::default(),
         context: ConversationContextConfig {
-            policy: crate::context::SessionContextPolicy {
-                reserve_tokens: 0,
-                keep_recent_tokens: 0,
-                summary_output_cap: None,
-            },
+            status_clock: std::sync::Arc::new(crate::context::SystemClock),
+
             estimator: Arc::new(DefaultTokenEstimator),
             status_engine: Some(AgentStatusEngine::default()),
         },
@@ -620,7 +667,7 @@ pub(super) async fn headless_runtime_over_store_with_subagents(
         clock: None,
         initial_messages: Vec::new(),
         subagents: Some(subagents.clone()),
-        workflow_output: None,
+        role: ConversationRole::Root,
     };
     let runtime = match admission_gate {
         Some(admission_gate) => ConversationRuntime::with_probe(
@@ -717,15 +764,12 @@ pub(super) async fn subagent_runtime_config_with_registry(
         explicit_model: true,
         agent_id: runtime_agent.clone(),
         model: scripted_session_model(adapter),
-        approval_mode: ApprovalMode::Policy,
+        approval_mode: ApprovalMode::FullAccess,
         model_timeout_policy: crate::model::ModelTimeoutPolicy::default(),
         tool_deadline_policy: crate::tools::deadline::ToolExecutionDeadlinePolicy::default(),
         context: ConversationContextConfig {
-            policy: crate::context::SessionContextPolicy {
-                reserve_tokens: 0,
-                keep_recent_tokens: 0,
-                summary_output_cap: None,
-            },
+            status_clock: std::sync::Arc::new(crate::context::SystemClock),
+
             estimator: Arc::new(DefaultTokenEstimator),
             status_engine: Some(AgentStatusEngine::default()),
         },
@@ -735,7 +779,7 @@ pub(super) async fn subagent_runtime_config_with_registry(
         clock: None,
         initial_messages: Vec::new(),
         subagents: Some(subagents.clone()),
-        workflow_output: None,
+        role: ConversationRole::Root,
     };
     (subagents, config)
 }
@@ -820,7 +864,7 @@ pub(super) fn assert_recovered_manual_publication(
 ) {
     use crate::runtime_client::{EventDelivery, RuntimeClientEvent};
     let after = host.checkpoint().unwrap();
-    let native = original.completed.observation.as_ref().unwrap();
+    let native = original.completed.observation.native_batch().unwrap();
     assert!(!native.source_unavailable);
     assert_eq!(after.read_cut.source_cut.as_ref(), Some(&native.read_cut));
     assert_eq!(after.read_cut.through, original.completed.sequence);
@@ -927,7 +971,7 @@ pub(super) async fn await_settled_ledger(
     // Original terminal Journal commitment can precede this physical
     // coordinator handoff. Its retained native receipt prevents a lost
     // Notify edge when the execution settles before the assertion waits.
-    runtime.child_attempt_settlement(after).await;
+    runtime.attempt_settlement(after).await;
     runtime
         .coordinator_ledger()
         .expect("the settlement handoff restored the conversation state")
@@ -1094,7 +1138,7 @@ pub(super) fn assert_pending_mutation_preserves_child(
             correlation: None,
         })
         .unwrap();
-    let expected = crate::durable::inbox::PendingInboundRef {
+    let expected = crate::durable::PendingInboundRef {
         sequence: item.sequence,
         revision: 0,
     };
@@ -1104,18 +1148,18 @@ pub(super) fn assert_pending_mutation_preserves_child(
                     .mailbox()
                     .edit_pending(&expected, "edited pending")
                     .unwrap(),
-    crate::durable::inbox::PendingMutationOutcome::Applied { read_cut, .. } if read_cut.pending_total <= read_cut.pending_through
+    crate::durable::PendingMutationOutcome::Applied { read_cut, .. } if read_cut.pending_total <= read_cut.pending_through
     ));
     assert!(matches!(
     runtime
                     .tool_runtime()
                     .mailbox()
-                    .remove_pending(&crate::durable::inbox::PendingInboundRef {
+                    .remove_pending(&crate::durable::PendingInboundRef {
                         revision: 1,
                         ..expected
                     })
                     .unwrap(),
-    crate::durable::inbox::PendingMutationOutcome::Applied { read_cut, .. } if read_cut.pending_total <= read_cut.pending_through
+    crate::durable::PendingMutationOutcome::Applied { read_cut, .. } if read_cut.pending_total <= read_cut.pending_through
     ));
     assert_eq!(subagents.snapshot(child_id).unwrap(), before);
 }
@@ -1196,9 +1240,7 @@ impl crate::tools::executor::ToolExecutor for CauseProbeTool {
 pub(super) fn cause_probe_registry_and_script(
     tool: Arc<dyn ToolExecutor>,
 ) -> (crate::tools::executor::ToolRegistry, Vec<FakeStep>) {
-    use crate::tools::types::{
-        ToolConcurrencyPolicy, ToolDefinition, ToolExecutionPolicy, ToolOrigin, ToolReplayPolicy,
-    };
+    use crate::tools::types::{ToolDefinition, ToolExecutionPolicy, ToolOrigin, ToolReplayPolicy};
     let definition = ToolDefinition {
         id: crate::runtime::identity::ToolId::new("tool-cause-probe"),
         name: "cause_probe".to_owned(),
@@ -1207,10 +1249,9 @@ pub(super) fn cause_probe_registry_and_script(
             "type": "object",
             "properties": {},
             "additionalProperties": false
-        }),
+        })
+        .into(),
         execution_policy: ToolExecutionPolicy::ForegroundOnly,
-        concurrency_policy: ToolConcurrencyPolicy::Sequential,
-        approval_policy: crate::tools::types::ToolApprovalPolicy::Never,
         replay_policy: ToolReplayPolicy::Never,
         origin: ToolOrigin::Builtin,
     };
@@ -1232,7 +1273,7 @@ pub(super) fn cause_probe_registry_and_script(
         FakeStep::Emit(crate::model::event::ModelEvent::ToolCallArgumentsDelta {
             block_index: crate::message::types::ContentBlockIndex::new(0),
             call_id: call_id.clone(),
-            arguments_delta: "{}".to_owned(),
+            arguments_delta: "{\"arguments\":{}}".to_owned(),
         }),
         FakeStep::Emit(crate::model::event::ModelEvent::ToolCallCompleted {
             block_index: crate::message::types::ContentBlockIndex::new(0),
@@ -1240,7 +1281,9 @@ pub(super) fn cause_probe_registry_and_script(
                 id: call_id,
                 tool_id: definition.id,
                 name: definition.name,
-                arguments: serde_json::json!({}),
+                arguments: crate::scripted_suites::common::tool_call_envelope(
+                    serde_json::json!({}),
+                ),
             },
         }),
         FakeStep::Emit(crate::model::event::ModelEvent::Completed {
@@ -1625,6 +1668,95 @@ pub(super) async fn runtime_with_model_at(
     runtime_with_model_probe_at(dir, conversation_id, initial_messages, scripts, None).await
 }
 
+#[tokio::test]
+async fn missing_native_event_receipt_never_releases_individual_sources() {
+    let dir = tempfile::tempdir().unwrap();
+    let conversation = ConversationId::new("conv_436572e9-e9e5-7ce9-a5bb-dd7e28c1d862");
+    let runtime = runtime_at(&dir, conversation.as_str(), Vec::new(), Vec::new())
+        .await
+        .unwrap();
+    let pending = Arc::new(PendingObservations::new());
+    runtime.install_observation_bridge(pending.clone()).unwrap();
+    let store = &runtime.inner.store;
+    let attempt = AttemptId::for_conversation(&conversation, 0);
+    let started = store
+        .append_event(attempt_event(
+            &conversation,
+            "missing-receipt-start",
+            &attempt,
+            RuntimeEvent::AttemptStarted {
+                attempt_id: attempt.clone(),
+            },
+        ))
+        .unwrap();
+    let failed = store
+        .append_event(attempt_event(
+            &conversation,
+            "missing-receipt-failed",
+            &attempt,
+            RuntimeEvent::AttemptFailed {
+                attempt_id: attempt.clone(),
+                error: crate::events::types::AttemptFailure::Runtime {
+                    error: crate::runtime::types::RuntimeError::Internal {
+                        message: "terminal source release fixture".into(),
+                    },
+                },
+            },
+        ))
+        .unwrap();
+    let cut = store.observation_read_cut().unwrap();
+    let terminal_cursor = store
+        .event_transcript_cursor_at_sequence(failed.sequence)
+        .unwrap()
+        .expect("failed terminal owns a real transcript position");
+    assert_eq!(terminal_cursor.get(), cut.read.transcript);
+    let before_j = store
+        .observation_ready_frontier(0, failed.sequence)
+        .unwrap();
+    let before_t = store
+        .observation_transcript_ready_frontier(0, cut.read.transcript)
+        .unwrap();
+    assert!(before_j < failed.sequence);
+    assert!(before_t < cut.read.transcript);
+    let observer = super::RuntimeObserver::new(&runtime.inner);
+    for event in [&started, &failed] {
+        assert!(
+            event.observation.is_some(),
+            "the real durable writer supplies evidence"
+        );
+        // Lose the complete native evidence after commit, as when a family
+        // witness cannot be constructed. Each callback must leave J/T shut.
+        crate::agent::observer::AgentExecutionObserver::observe_event(
+            &observer,
+            &attempt,
+            &event.event,
+            event.sequence,
+            None,
+            None,
+        );
+        assert_eq!(
+            store
+                .observation_ready_frontier(0, failed.sequence)
+                .unwrap(),
+            before_j
+        );
+        assert_eq!(
+            store
+                .observation_transcript_ready_frontier(0, cut.read.transcript)
+                .unwrap(),
+            before_t
+        );
+        assert!(
+            matches!(
+                pending.drain().as_slice(),
+                [ConversationObservation::JournalBatch { through: None, .. }]
+            ),
+            "missing native evidence reports source failure instead of releasing a row"
+        );
+    }
+    assert_eq!(store.read_events(None, 8).unwrap().events.len(), 2);
+}
+
 /// The probe-armed variant of [`runtime_with_model_at`] (Issue #12, M9b
 /// deterministic race tests).
 pub(super) async fn runtime_with_model_probe_at(
@@ -1671,15 +1803,12 @@ pub(super) async fn runtime_with_model_probe_at(
         explicit_model: true,
         agent_id: AgentId::new("agent-a"),
         model: scripted_session_model(adapter),
-        approval_mode: ApprovalMode::Policy,
+        approval_mode: ApprovalMode::FullAccess,
         model_timeout_policy: crate::model::ModelTimeoutPolicy::default(),
         tool_deadline_policy: crate::tools::deadline::ToolExecutionDeadlinePolicy::default(),
         context: ConversationContextConfig {
-            policy: crate::context::SessionContextPolicy {
-                reserve_tokens: 0,
-                keep_recent_tokens: 0,
-                summary_output_cap: None,
-            },
+            status_clock: std::sync::Arc::new(crate::context::SystemClock),
+
             estimator,
             status_engine: Some(AgentStatusEngine::default()),
         },
@@ -1689,7 +1818,7 @@ pub(super) async fn runtime_with_model_probe_at(
         clock: None,
         initial_messages,
         subagents: None,
-        workflow_output: None,
+        role: ConversationRole::Root,
     };
     match probe {
         Some(probe) => ConversationRuntime::with_probe(config, probe),
@@ -1724,7 +1853,9 @@ pub(super) fn assistant_tool_block(id: &str, call: &str) -> MessageBlock {
                 id: crate::runtime::identity::ToolCallId::new(call),
                 tool_id: crate::runtime::identity::ToolId::new("tool-a"),
                 name: "alpha".to_owned(),
-                arguments: serde_json::json!({}),
+                arguments: crate::scripted_suites::common::tool_call_envelope(
+                    serde_json::json!({}),
+                ),
             },
         )],
     })
@@ -1749,7 +1880,8 @@ pub(super) fn tool_result_block(call: &str) -> MessageBlock {
             truncation: None,
             workflow: None,
             managed_output: None,
-        },
+        }
+        .into(),
     })
 }
 

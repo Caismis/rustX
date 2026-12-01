@@ -1,6 +1,7 @@
+import {deltaEvent} from '../../protocol/app-server/test-support/projection-delta';
 import { expect, it } from 'vitest';
-import { checkpointSnapshot, transitionFacts, foldRuntimeEvent as fold } from '../../protocol/app-server/projection';
-import type { RuntimeClientEvent as Event, RuntimeClientCheckpoint } from '../../protocol/app-server/v75';
+import { checkpointSnapshot, observationCheckpoint, transitionFacts, foldRuntimeEvent as fold } from '../../protocol/app-server/projection';
+import type { RuntimeClientEvent as Event, RuntimeClientCheckpoint } from '../../protocol/app-server/v82';
 import capture from './fixtures/incremental-native.json';
 import { checkpoint, interaction, snapshot } from './fixture';
 
@@ -10,6 +11,22 @@ const descriptorIdentities = [
   { role: 'assistant', identity: null, retired: false },
   { role: 'user', identity: 'live', retired: false },
 ];
+
+it.each([
+  { settled: 'current', matches: true },
+  { settled: 'older', matches: false },
+])('Attempt settlement clears only its own foreground compaction progress ($settled)', ({ settled, matches }) => {
+  const operations = [{ status: { operation_id: 'independent', admission_generation: '1', triggering_attempt_id: 'current', waiting_attempt_id: null, phase: 'generating' as const, accepted_fragments: 1, diagnostic: null }, live: true }];
+  const context = { compaction_in_progress: true, compaction_count: 0, compaction_operations: operations,
+    compaction_progress: { operation_id: 'foreground', mode: 'overflow' as const, accepted_fragments: 1, source_ranges: [], generation: null } };
+  const state = { ...snapshot(), context, attempt: { attempt_id: 'current', phase: { type: 'running' as const }, turn: 1 } };
+  const outcome = { type: 'completed' as const, finish_reason: { type: 'stop' as const } };
+  const next = fold(state, { type: 'attempt_settled', attempt_id: settled, outcome });
+  expect(next.context?.compaction_in_progress).toBe(!matches);
+  expect(next.context?.compaction_progress).toEqual(matches ? undefined : context.compaction_progress);
+  expect(next.context?.compaction_operations).toBe(operations);
+  expect(next.attempt?.phase).toEqual(matches ? { type: 'settled', outcome } : state.attempt.phase);
+});
 it.each([undefined, null, 'a'].flatMap(attempt_id => descriptorIdentities.map(test => ({ ...test, attempt_id }))))('descriptor-only publication retires only its exact live Assistant identity ($role, $identity; AttemptId: $attempt_id)', ({ role, identity, retired, attempt_id }) => {
   const state = { ...snapshot(), attempt: { attempt_id: 'a', phase: { type: 'running' as const }, turn: 1, in_flight: { message_id: 'live', blocks: [] } } };
   const descriptor = { identity, locator: { type: 'by_ledger_position' as const, position: 17 }, role, kind: 'message', block_count: '20', tool_call_count: '20', tool_calls: [], content: [], collections: [] };
@@ -44,7 +61,11 @@ it('every Session event variant has an explicit transition or documented domain 
   apply({ type: 'interaction_audit_requested', transcript_cursor: '8', audit: { ...audit, subject: { type: 'approval', invocation_id: { caller: 'agent', call_id: 'c' }, tool_id: 'bash', tool_name: 'bash', arguments_digest: 'd', reason: 'approval' } } });
   apply({ type: 'interaction_audit_settled', transcript_cursor: '9', audit: { ...audit, settlement: { type: 'approved' } } });
   expect(state).toBe(beforeAudit); // Durable decorated entries arrive in read_domains_updated.
-  apply({ type: 'context_compaction_started', context: { compaction_in_progress: true, compaction_count: 0 } }); expect(state.context?.compaction_in_progress).toBe(true);
+  apply({ type: 'context_compaction_operation_updated', context: { compaction_in_progress: false, compaction_count: 0, compaction_operations: [{ status: { operation_id: 'op', admission_generation: '1', triggering_attempt_id: null, waiting_attempt_id: null, phase: 'ready', accepted_fragments: 1, diagnostic: null }, live: true }] } }); expect(state.context?.compaction_operations?.[0].status.phase).toBe('ready');
+  apply({ type: 'context_compaction_started', context: { compaction_in_progress: true, compaction_count: 0, compaction_progress: { operation_id: 'overflow', mode: 'overflow', accepted_fragments: 0, source_ranges: [], generation: null } } }); expect(state.context?.compaction_in_progress).toBe(true); expect(state.context?.compaction_progress?.mode).toBe('overflow');
+  apply({ type: 'context_compaction_progressed', context: { compaction_in_progress: true, compaction_count: 1, compaction_progress: { operation_id: 'overflow', mode: 'overflow', accepted_fragments: 1, source_ranges: [], generation: null } } }); expect(state.context?.compaction_count).toBe(1); expect(state.context?.compaction_progress?.mode).toBe('overflow');
+  apply({ type: 'context_compaction_cancelled', context: { compaction_in_progress: false, compaction_count: 1 } }); expect(state.context?.compaction_in_progress).toBe(false);
+  apply({ type: 'context_compaction_skipped', context: { compaction_in_progress: false, compaction_count: 0, manual_compaction: { request_id: 'compact_empty', released: true, skipped: true, cancelled: false, error: null } } }); expect(state.context?.manual_compaction?.skipped).toBe(true); expect(state.context?.latest_compaction).toBeUndefined();
   apply({ type: 'context_compaction_failed', context: { compaction_in_progress: false, compaction_count: 0 }, error: 'native failure' }); expect(state.context?.compaction_in_progress).toBe(false);
   apply({ type: 'context_compacted', context: { compaction_in_progress: false, compaction_count: 3 } }); expect(state.context?.compaction_count).toBe(3);
   apply({ type: 'job_updated', position:0, job: { job_id: 'e', tool_id: 'bash', tool_name: 'bash', state: 'succeeded' } }); expect(state.jobs?.[0].job_id).toBe('e');
@@ -56,8 +77,8 @@ it('every Session event variant has an explicit transition or documented domain 
   expect(state.transcript).toBe(transcript); expect(state.messages).toBe(messages);
   apply({ type: 'assistant_message_started', attempt_id, message_id: 'unaccepted' });
   apply({ type: 'tool_call_started', position:0, foreground_position:0, attempt_id, message_id: 'unaccepted', block_index: 0, call: { id: 'exact', tool_id: 'bash', name: 'bash' } });
-  apply({ type: 'tool_call_assembled', position:0, foreground_position:0, attempt_id, message_id: 'unaccepted', block_index: 0, call: { id: 'exact', tool_id: 'bash', name: 'bash', arguments: { n: 1 } }, arguments_json: '{"n":1.0}' });
-  expect(state.attempt?.in_flight?.blocks?.[0]).toMatchObject({ arguments: '{"n":1.0}' });
+  apply({ type: 'tool_call_assembled', position:0, foreground_position:0, attempt_id, message_id: 'unaccepted', block_index: 0, call: { id: 'exact', tool_id: 'bash', name: 'bash', arguments: { arguments: { n: 1 } } }, arguments_json: '{"arguments":{"n":1.0}}' });
+  expect(state.attempt?.in_flight?.blocks?.[0]).toMatchObject({ arguments: '{"arguments":{"n":1.0}}' });
   apply({ type: 'tool_execution_started', occurrence:{locator:{type:'by_message_id',message_id:'unaccepted'},block_index:0}, attempt_id, tool_call_id: 'exact', tool_id: 'bash' });
   apply({ type: 'tool_execution_progress', occurrence:{locator:{type:'by_message_id',message_id:'unaccepted'},block_index:0}, attempt_id, tool_call_id: 'exact', tool_id: 'bash', progress: { completed: 1, total: 2 } });
   expect(state.attempt?.foreground?.at(-1)?.state).toMatchObject({ type: 'running', progress: { completed: 1, total: 2 } });
@@ -78,12 +99,20 @@ it('every Session event variant has an explicit transition or documented domain 
   apply({type:'message_descriptor_committed',descriptor,head:[descriptor]});expect(state.message_descriptors).toEqual([descriptor]);
   apply({type:'collection_changed',domain:'agents',cut:{generation:'1',total:0}});
   apply({ type: 'runtime_shutdown' }); expect(state.shutting_down).toBe(true);
+  apply({type:'checkpoint_advanced',transition:'literal-base',checkpoint:checkpoint(state,'0')});
+  const base = observationCheckpoint(state, '0')!;
+  apply(deltaEvent(base, {type:'projection_transition', metadata:{read_cut:{...base.read_cut,revision:'1'},content:base.content,collections:base.collections},events:[
+    {type:'read_domains_updated',transcript:state.transcript,projection_head:state.context?.projection_head,occupancy:state.context?.occupancy,todos:state.todos},
+    {type:'message_descriptor_committed',descriptor,head:state.message_descriptors},
+    {type:'checkpoint_advanced',transition:'literal-edit',checkpoint:{...base,cursor:'1',read_cut:{...base.read_cut,revision:'1'}}},
+  ]}));
   const vocabulary: Record<Event['type'], true> = {
+    checkpoint_patched:true,projection_delta:true,read_domains_patched:true,message_descriptor_patched:true,
     pending_head_changed:true,tool_occurrence_rebound:true,tool_result_committed:true,message_descriptor_committed:true,collection_changed:true,projection_transition:true,checkpoint_advanced:true,block_content_advanced:true,
     read_domains_updated: true, trace_changed: true, goal_changed: true, workflows_updated: true,
     attempt_started: true, attempt_settled: true, attempt_turn_updated: true, attempt_usage_updated: true,
     interaction_pending: true, interaction_settled: true, interaction_removed: true, interaction_audit_requested: true, interaction_audit_settled: true,
-    context_compaction_started: true, context_compaction_failed: true, context_compacted: true,
+    context_compaction_operation_updated: true, context_compaction_started: true, context_compaction_progressed: true, context_compaction_cancelled: true, context_compaction_skipped: true, context_compaction_failed: true, context_compacted: true,
     assistant_message_started: true,
     tool_call_started: true, tool_call_assembled: true, assistant_publication_settled: true, assistant_publication_deferred_settled: true,
     tool_execution_started: true, tool_execution_progress: true, tool_execution_settled: true, message_committed: true,

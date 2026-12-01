@@ -102,7 +102,7 @@ class Fixture {
   }
 }
 
-function cutDiagnostic(cut: import('../../protocol/app-server/v75.ts').CheckpointReadCut | undefined) {
+function cutDiagnostic(cut: import('../../protocol/app-server/v82.ts').CheckpointReadCut | undefined) {
   if (!cut) return undefined;
   const source = cut.source_cut;
   return { conversation_id: cut.conversation_id, activation_id: cut.activation_id,
@@ -112,7 +112,7 @@ function cutDiagnostic(cut: import('../../protocol/app-server/v75.ts').Checkpoin
       pending: source.read.pending_through } : null };
 }
 
-function eventDiagnostic(event: import('../../protocol/app-server/v75.ts').RuntimeClientEvent) {
+function eventDiagnostic(event: import('../../protocol/app-server/v82.ts').RuntimeClientEvent) {
   if (event.type === 'checkpoint_advanced') return { type: event.type, cursor: event.checkpoint.cursor,
     conversation_id: event.checkpoint.snapshot.conversation_id, cut: cutDiagnostic(event.checkpoint.read_cut),
     attempt: event.checkpoint.snapshot.attempt?.phase.type };
@@ -225,9 +225,55 @@ async function inspectPresentDefinition(host:AppServerHost,session:AppServerSess
   assert.equal(original.name,'present');assert.equal(original.tool_id,'tool-present');
   const schema=original.input_schema;
   assert.ok(schema&&typeof schema==='object'&&'truncated' in schema&&'value' in schema);assert.equal(schema.truncated,false);
-  const value=schema.value;assert.ok(value&&typeof value==='object'&&'properties' in value);
-  const properties=value.properties;assert.ok(properties&&typeof properties==='object'&&'files' in properties);
-  assert.equal((await provider.requests()).length,before,'head and Definition observation issue no provider requests');
+  const value=schema.value;
+  // Present never requests escalation. Inspect the exact frozen business
+  // schema and compare it with the schema sent to the provider.
+  assert.deepEqual(value, {
+    $id: 'urn:rustx:invocation',
+    $schema: 'https://json-schema.org/draft/2020-12/schema',
+    type: 'object',
+    additionalProperties: false,
+    required: ['arguments'],
+    properties: {
+      arguments: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['files'],
+        properties: {
+          files: {
+            description: 'Ordered list of existing regular files. First normalized duplicate wins.',
+            type: 'array',
+            minItems: 1,
+            maxItems: 8,
+            items: {
+              type: 'object',
+              additionalProperties: false,
+              required: ['path'],
+              properties: {
+                path: {
+                  description: "Relative to the native cwd, or absolute inside that cwd. No symlinks or '..'.",
+                  type: 'string',
+                  minLength: 1,
+                  maxLength: 4096,
+                },
+                description: {
+                  description: 'Optional brief human-facing description; preserved verbatim.',
+                  type: 'string',
+                  maxLength: 512,
+                },
+              },
+            },
+          },
+        },
+      },
+    },
+  });
+  const requests=await provider.requests();
+  assert.equal(requests.length,before,'head and Definition observation issue no provider requests');
+  const body=requests[0]!.body as {tools:{function:{name:string;parameters:unknown}}[]};
+  const presented=body.tools.find(tool=>tool.function.name==='present');
+  assert.ok(presented,'the provider received the real present definition');
+  assert.deepEqual(value,presented.function.parameters,'inspection preserves the exact model-facing invocation contract');
 }
 
 function rejectedWith(reason: string) {

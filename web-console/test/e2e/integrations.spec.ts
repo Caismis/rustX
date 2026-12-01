@@ -1,14 +1,15 @@
-import { formatArguments } from '../../src/app/settings/mcp/form-values';
+import { formatArguments } from '../../src/app/resources/mcp/form-values';
+import {openResourceModule,newSubagent} from './shell-actions';
 import { expandModelAuthoring } from './shell-actions';
 import { openEmptySession } from './shell-actions';
 import {
   returnHome, connectRemote, openSettingsPage, openWorkspaceSettings, selectedSettingsPage,
 } from './shell-actions';
 import { expect, test } from '@playwright/test';
-import { appendFileSync, existsSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { startDogfood } from './dogfood-server';
+import { startDogfood, stopDogfoodPage } from './dogfood-server';
 import { routeWorkspaceHost } from './workspace-host';
 
 test('CFG3 structured source authoring, inert definitions, CAS and automatic no-op application', async ({ page }) => {
@@ -25,18 +26,17 @@ test('CFG3 structured source authoring, inert definitions, CAS and automatic no-
       observed: async () => {},
     }); await page.goto('/');
     await connectRemote(page, fixture.endpoint, fixture.token);
-    await expect(page.getByLabel('Transport token')).toBeHidden();
+    await expect(page.getByLabel('Access token')).toBeHidden();
     await openEmptySession(page, fixture, 'Workspace A');
     await expect(page.getByRole('textbox', { name: 'Message', exact: true })).toBeEnabled();
     await page.getByRole('button', { name: 'Settings', exact: true }).click();
-    const settings = page.getByRole('region', { name: 'Settings', exact: true });
+    let settings = page.getByRole('region', { name: 'Settings', exact: true });
     expect(await selectedSettingsPage(page)).toBe('General');
-    // The source path is a diagnostic: it is on Advanced.
+    // Ordinary settings keep internal source paths out of the page.
     await openSettingsPage(page, 'Advanced');
-    await expect(settings).toContainText(fixture.settings);
-    await openSettingsPage(page, 'Extensions');
-    await openSettingsPage(page, 'MCP servers');
-    await settings.getByRole('button', { name: '＋ New', exact: true }).click();
+    await expect(settings).not.toContainText(fixture.settings);
+    settings=await openResourceModule(page,'mcp','Global');
+    await settings.getByRole('button', { name: '＋ New MCP server', exact: true }).click();
     await settings.getByLabel('Name', { exact: true }).fill('local-fixture');
     await settings.getByLabel('Command', { exact: true }).fill('python3');
     await settings.getByLabel('Arguments (space-separated)',{exact:true}).fill(formatArguments([fileURLToPath(new URL('./web09-mcp.py', import.meta.url)), join(fixture.directory, 'mcp-started')]));
@@ -44,63 +44,70 @@ test('CFG3 structured source authoring, inert definitions, CAS and automatic no-
     await expect(settings.getByRole('listitem', { name: 'local-fixture', exact: true })).toBeVisible();
     expect(existsSync(join(fixture.directory, 'mcp-started'))).toBe(false);
     await openSettingsPage(page, 'Advanced');
-    await expect(settings.getByText(/Revision:/)).toBeVisible();
+    settings=page.getByRole('region',{name:'Settings',exact:true});
+    await expect(settings.locator('[data-lifecycle=ready]')).toBeVisible();
     expect(existsSync(join(fixture.directory, 'mcp-started'))).toBe(false);
     await returnHome(page);
     await openWorkspaceSettings(page, 'Workspace A'); await expandModelAuthoring(page);
-    await openSettingsPage(page, 'Extensions');
-    await openSettingsPage(page, 'MCP servers');
-    // The management list remains scope-local. Naming the inherited identity
-    // opens the canonical read-only editor before explicit whole-entry override.
-    await expect(settings.getByRole('listitem', {name:'local-fixture',exact:true})).toHaveCount(0);
-    await settings.getByRole('button', {name:'＋ New MCP server',exact:true}).click();
-    await settings.getByLabel('Name',{exact:true}).fill('local-fixture');
-    // Viewing the inherited User definition is not Workspace authoring: its
-    // safe native facts are shown read-only, nothing can be saved or removed,
-    // and nothing is written.
+    settings=await openResourceModule(page,'mcp','Workspace A');
+    const globalMcp = settings.getByRole('group', { name: 'Available from Global', exact: true });
+    const installedMcp = settings.getByRole('group', { name: 'Installed', exact: true });
+    const globalMcpFile = join(fixture.directory, 'home/rustx/.agents/mcp.toml');
+    const workspaceMcpFile = join(fixture.workspaceA, '.agents/mcp.toml');
+    await globalMcp.getByRole('button',{name:'MCP local-fixture',exact:true}).click();
+    // Opening a Global card from a Workspace keeps the Global authoring target.
+    await expect(settings.getByRole('form', { name: 'Edit MCP server', exact: true }).getByText('Global', { exact: true })).toBeVisible();
     await expect(settings.getByLabel('Command', { exact: true })).toHaveValue('python3');
-    await expect(settings.getByLabel('Command', { exact: true })).toBeDisabled();
+    await expect(settings.getByLabel('Command', { exact: true })).toBeEnabled();
     await expect(settings.getByRole('button', { name: 'Save', exact: true })).toBeDisabled();
     await expect(settings.getByRole('button', { name: 'Use global default MCP local-fixture', exact: true })).toHaveCount(0);
-    // Only the explicit override begins a Workspace definition. It replaces the
-    // whole User one when saved, against the real native Workspace document.
+    await settings.getByLabel('Command', { exact: true }).fill('global-fixture-command');
+    await settings.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(globalMcp.getByRole('listitem', { name: 'local-fixture', exact: true })).toContainText('global-fixture-command');
+    expect(readFileSync(globalMcpFile, 'utf8')).toContain('global-fixture-command');
+    expect(existsSync(workspaceMcpFile)).toBe(false);
+    // Only the explicit Workspace override begins a Workspace definition.
+    await globalMcp.getByRole('button', { name: 'Actions for local-fixture', exact: true }).click();
+    await page.getByRole('menuitem', { name: 'Override in Workspace', exact: true }).click();
+    await expect(settings.getByRole('form', { name: 'Edit MCP server', exact: true }).getByText('Workspace A', { exact: true })).toBeVisible();
+    await expect(settings.getByLabel('Command', { exact: true })).toHaveValue('global-fixture-command');
+    await expect(settings.getByLabel('Command', { exact: true })).toBeDisabled();
     await settings.getByRole('button', { name: 'Override', exact: true }).click();
     await settings.getByLabel('Command', { exact: true }).fill('unused-workspace-command');
     await settings.getByRole('button', { name: 'Save', exact: true }).click();
-    await expect(settings.getByRole('listitem', { name: 'local-fixture', exact: true })).toBeVisible();
-    await settings.getByRole('button', { name: 'MCP local-fixture', exact: true }).click();
+    await expect(installedMcp.getByRole('listitem', { name: 'local-fixture', exact: true })).toContainText('unused-workspace-command');
+    expect(readFileSync(workspaceMcpFile, 'utf8')).toContain('unused-workspace-command');
+    expect(readFileSync(globalMcpFile, 'utf8')).toContain('global-fixture-command');
+    expect(readFileSync(globalMcpFile, 'utf8')).not.toContain('unused-workspace-command');
+    await installedMcp.getByRole('button', { name: 'MCP local-fixture', exact: true }).click();
     await settings.getByLabel('Command', { exact: true }).fill('preserved-draft');
     // The reviewed draft must be submitted before the external edit. An edit
     // before clicking can instead invalidate a publication-owned read and
     // correctly prevent submission, which never exercises the native write CAS.
     invalidateNextWrite = true;
     await settings.getByRole('button', { name: 'Save', exact: true }).click();
-    await expect(settings.getByRole('alert')).toContainText('was not saved: the source changed');
+    await expect(settings.getByRole('alert')).toContainText('was not saved because it changed elsewhere');
     expect(invalidateNextWrite).toBe(false);
     await expect(settings.getByLabel('Command', { exact: true })).toHaveValue('preserved-draft');
     await settings.screenshot({ path: test.info().outputPath('cfg3-cas-conflict.png') });
-    await settings.getByRole('button', { name: 'Use reviewed revision', exact: true }).click();
+    await settings.getByRole('button', { name: 'Use latest setting', exact: true }).click();
     await settings.getByRole('button', { name: 'Save', exact: true }).click();
-    await expect(settings.getByRole('listitem', { name: 'local-fixture', exact: true })).toBeVisible();
-    await openSettingsPage(page, 'Extensions');
-    await settings.getByRole('tab', { name: 'Subagents', exact: true }).click();
-    await settings.getByRole('button', { name: 'New', exact: true }).first().click();
-    await settings.getByLabel('New Agent identity').fill('reviewer');
-    await settings.getByRole('button', { name: 'Add Agent', exact: true }).click();
+    await expect(installedMcp.getByRole('listitem', { name: 'local-fixture', exact: true })).toContainText('preserved-draft');
+    settings=await openResourceModule(page,'subagents','Workspace A');
+    await newSubagent(settings,'reviewer');
     await settings.getByLabel('Description', { exact: true }).fill('Independent review profile');
-    await settings.getByRole('button', { name: 'Extensions and guidance', exact: true }).click();
-    await expect(settings.getByLabel('todo', { exact: true })).not.toBeChecked();
-    await settings.getByLabel('Instructions', { exact: true }).fill('Review the requested change and report concrete findings.');
+    await expect(settings.getByRole('heading', { name: 'Advanced options', exact: true })).toBeVisible();
+    await expect(settings.getByRole('switch', { name: 'Todo', exact: true })).not.toBeChecked();
+    await settings.getByLabel('System prompt', { exact: true }).fill('Review the requested change and report concrete findings.');
     await settings.getByLabel('read', { exact: true }).check();
-    await settings.getByRole('button', { name: 'Save Agent reviewer', exact: true }).click();
-    await expect(settings.getByText('Agent reviewer saved.')).toBeVisible();
-    await settings.getByRole('button', { name: '← Extensions', exact: true }).click();
-    await settings.getByRole('button', { name: 'Agent reviewer', exact: true }).click();
-    await expect(settings.getByText('Valid definition',{exact:true})).toBeVisible();
-    await settings.getByRole('button',{name:'← Extensions',exact:true}).click();
+    await settings.getByRole('button', { name: 'Save New subagent', exact: true }).click();
+    await settings.getByRole('listitem',{name:'reviewer',exact:true}).getByRole('button',{name:'reviewer',exact:true}).click();
+    await expect(settings.getByLabel('Description',{exact:true})).toHaveValue('Independent review profile');
+    await settings.getByRole('button',{name:'Cancel',exact:true}).click();
     await settings.screenshot({ path: test.info().outputPath('cfg3-named-agent.png') });
     await openSettingsPage(page, 'Advanced');
-    await expect(settings.getByText(/Revision:/)).toBeVisible();
+    settings=page.getByRole('region',{name:'Settings',exact:true});
+    await expect(settings.locator('[data-lifecycle=ready]')).toBeVisible();
     await expect(settings.getByRole('button', { name: 'Adopt prepared context', exact: true })).toHaveCount(0);
     await page.setViewportSize({ width: 390, height: 844 });
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
@@ -110,17 +117,17 @@ test('CFG3 structured source authoring, inert definitions, CAS and automatic no-
     await page.setViewportSize({ width: 1440, height: 1000 });
     await returnHome(page);
     await page.getByRole('button', { name: 'Settings', exact: true }).click();
+    settings=page.getByRole('region',{name:'Settings',exact:true});
     await settings.getByRole('button', { name: 'Open User Settings', exact: true }).click();
     await settings.getByRole('group', { name: 'Appearance', exact: true }).getByRole('button', { name: 'Dark', exact: true }).click();
     await returnHome(page);
     await openWorkspaceSettings(page, 'Workspace A'); await expandModelAuthoring(page);
-    await openSettingsPage(page, 'Extensions');
-    await settings.getByRole('tab', { name: 'Subagents', exact: true }).click();
-    await settings.getByRole('button', { name: 'Agent reviewer', exact: true }).click();
+    settings=await openResourceModule(page,'subagents','Workspace A');
+    await settings.getByRole('listitem',{name:'reviewer',exact:true}).getByRole('button',{name:'reviewer',exact:true}).click();
     await page.setViewportSize({ width: 390, height: 844 });
     await settings.getByRole('form', { name: 'Agent reviewer', exact: true }).evaluate(el => el.scrollIntoView({ block: 'start' }));
     await page.screenshot({ path: test.info().outputPath('cfg3-agent-mobile-dark.png') });
     expect(errors).toEqual([]);
     expect(existsSync(join(fixture.directory, 'mcp-started'))).toBe(false);
-  } finally { const report = await fixture.stop(false); expect(report.requestCount).toBe(0); }
+  } finally { const report = await stopDogfoodPage(page, fixture, false); expect(report.requestCount).toBe(0); }
 });

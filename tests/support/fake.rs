@@ -46,6 +46,10 @@ pub enum FakeStep {
     /// watch retains its value, so a release signalled before the park is
     /// observed is never lost.
     ParkUntilReleased(tokio::sync::watch::Receiver<bool>),
+    /// Panic the invocation's own task on reach: a real unwind through the
+    /// agent loop that the owning task's poison guard must settle, unlike a
+    /// scripted `Failed` event which returns through the error path.
+    Panic,
 }
 
 /// Creates a release channel for [`FakeStep::ParkUntilReleased`]: the test
@@ -276,6 +280,9 @@ impl ModelAdapter for FakeModel {
                                 script,
                             ));
                         }
+                        FakeStep::Panic => {
+                            panic!("fake model scripted panic");
+                        }
                         FakeStep::ParkUntilReleased(mut release) => {
                             parked.send_replace(true);
                             parks.send_modify(|count| *count += 1);
@@ -319,8 +326,10 @@ pub struct FakeTool {
 /// The watch state is the ordering proof; this bound only contains a broken
 /// fixture so a test binary cannot wait forever.
 pub async fn await_started(started: &mut watch::Receiver<bool>, description: &'static str) {
+    // Keep this short: Plan/Automatic Ask hangs must fail the test quickly
+    // instead of burning a Deterministic-contracts job minute budget.
     tokio::time::timeout(
-        Duration::from_mins(2),
+        Duration::from_secs(15),
         started.wait_for(|is_started| *is_started),
     )
     .await
@@ -578,9 +587,20 @@ pub struct ScriptedCall {
     pub arguments: serde_json::Value,
 }
 
+/// Compiles the high-level scripted business-call DSL to current provider wire
+/// shape. `workflow_output` is a terminal protocol, not a registered capability.
+#[must_use]
+pub fn scripted_call_envelope(name: &str, arguments: &serde_json::Value) -> serde_json::Value {
+    if name == "workflow_output" {
+        return arguments.clone();
+    }
+    super::super::common::tool_call_envelope(arguments.clone())
+}
+
 /// Builds the canonical events of one scripted tool call at `block_index`.
 #[must_use]
 pub fn tool_call_events(index: u32, call: &ScriptedCall) -> Vec<ModelEvent> {
+    let arguments = scripted_call_envelope(call.name, &call.arguments);
     vec![
         ModelEvent::ToolCallStarted {
             block_index: rustx::message::types::ContentBlockIndex::new(index),
@@ -593,7 +613,7 @@ pub fn tool_call_events(index: u32, call: &ScriptedCall) -> Vec<ModelEvent> {
         ModelEvent::ToolCallArgumentsDelta {
             block_index: rustx::message::types::ContentBlockIndex::new(index),
             call_id: ToolCallId::new(call.id),
-            arguments_delta: serde_json::to_string(&call.arguments).expect("serialize arguments"),
+            arguments_delta: serde_json::to_string(&arguments).expect("serialize arguments"),
         },
         ModelEvent::ToolCallCompleted {
             block_index: rustx::message::types::ContentBlockIndex::new(index),
@@ -601,7 +621,7 @@ pub fn tool_call_events(index: u32, call: &ScriptedCall) -> Vec<ModelEvent> {
                 id: ToolCallId::new(call.id),
                 tool_id: rustx::runtime::identity::ToolId::new(call.tool_id),
                 name: call.name.to_owned(),
-                arguments: call.arguments.clone(),
+                arguments,
             },
         },
     ]
@@ -610,21 +630,7 @@ pub fn tool_call_events(index: u32, call: &ScriptedCall) -> Vec<ModelEvent> {
 /// A normalized successful tool result with fixed deterministic fields.
 #[must_use]
 pub fn success_result(text: &str) -> ToolExecutionResult {
-    ToolExecutionResult {
-        deliveries: Vec::new(),
-        status: rustx::tools::types::ToolExecutionStatus::Success,
-        content: vec![rustx::tools::types::ToolResultContent::Text(
-            rustx::message::content::TextBlock {
-                text: text.to_owned(),
-            },
-        )],
-        duration_ms: 7,
-        exit_code: Some(0),
-        artifacts: Vec::new(),
-        truncation: None,
-        workflow: None,
-        managed_output: None,
-    }
+    rustx::durable::sqlite::test_support::success_result(text)
 }
 
 /// A normalized failed tool result.
@@ -686,7 +692,7 @@ pub fn classification_history_messages() -> Vec<rustx::message::types::MessageBl
                 MessageId::new("classify-proposal"),
                 ContentBlockIndex::new(0),
             ),
-            result: success_result("Tool data"),
+            result: success_result("Tool data").into(),
         }),
     ]
 }

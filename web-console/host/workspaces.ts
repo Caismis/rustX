@@ -1,30 +1,31 @@
 import { checkWorkflowDocument, readWorkflowSource, withWorkflowDocument, type WorkflowRequest } from '../../protocol/app-server/workflow-documents.ts';
-import { materializeSource } from '../../protocol/app-server/source-observation.ts';
+import { readSourceSettings } from '../../protocol/app-server/source-observation.ts';
 import { analysisMatches } from '../../protocol/app-server/workflow-analysis.ts';
 /** Local trusted Product Host. This module runs in Node, never in the browser. */
 import { OfficeDocuments } from './documents/operation.ts';
 import { observeTerminalOwnership } from './terminal-ownership.ts';
-import { WorkspaceTerminals, workspaceFile, withWorkspacePath } from './workbench.ts';
+import { WorkspaceTerminals, workspaceDescriptors, workspaceFile, withWorkspacePath } from './workbench.ts';
 import { OfficeSettlementError } from './documents/office-cgroup.ts';
-import { readFileSync, writeFileSync, renameSync, realpathSync, statSync, fstatSync, existsSync } from 'node:fs';
-import { isAbsolute, join, relative, resolve } from 'node:path';
+import { mkdirSync, readFileSync, writeFileSync, renameSync, realpathSync, statSync, fstatSync, existsSync, rmSync } from 'node:fs';
+import { basename, isAbsolute, join, relative, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { homedir } from 'node:os';
 import { sameEndpoint } from '../src/workspaces/endpoint.ts';
-import { WorkspaceHostError } from '../src/workspaces/host.ts';
-import type { ProductHostWorkspaces, WorkspaceAuthorityScope, WorkspaceCatalog, SessionLocation, WorkspaceConfigurationOperation, WorkspaceConfigurationResult, WorkspaceConfigurationReread, WorkflowHostOperation, WorkflowHostResult, WorkflowReread } from '../src/workspaces/host.ts';
-import { AppServerClient } from '../../tui/src/app-server/client.ts';
+import { settlementFailureKind, WorkspaceHostError } from '../src/workspaces/host.ts';
+import type { ProductHostWorkspaces, WorkspaceAuthorityScope, WorkspaceCatalog, WorkspaceFolderSelection, SessionLocation, WorkspaceConfigurationOperation, WorkspaceConfigurationResult, WorkspaceConfigurationReread, WorkflowHostOperation, WorkflowHostResult, WorkflowReread } from '../src/workspaces/host.ts';
+import { AppServerClient, AppServerRequestError } from '../../tui/src/app-server/client.ts';
 import { WebSocketTransport } from '../../tui/src/app-server/websocket-transport.ts';
 import { DesktopAdapter } from './desktop.ts';
 import { readDesktopSession } from './desktop-session.ts';
 import type { DesktopAppId, DesktopTarget, DesktopCatalog } from '../src/workspaces/desktop.ts';
 import type { WorkbenchCall, WorkbenchResult } from '../src/workspaces/workbench.ts';
-import { NativeFileReadError, readNativeDelivery, readNativeSource, validDeliveryLocator, validateDeliveryRead, validateDeliveryObservation } from './file-read.ts';
+import { NativeFileReadError, readNativeDelivery, readNativeSource, openNativeDeliveryPreview, validDeliveryLocator, validateDeliveryRead, validateDeliveryObservation } from './file-read.ts';
 
 import type { DocumentRequest, DocumentResult } from '../shared/documents.ts';
-import { FILE_PREVIEW_LIMITS } from '../shared/file-preview.ts';
+import { FILE_PREVIEW_LIMITS, PreviewCancelled, validateFileRead, type FilePreviewOperation } from '../shared/file-preview.ts';
 import { observeFile } from './file-observation.ts';
 import { sameSessionFile } from '../shared/session-file-identity.ts';
-import { readWorkspacePreview } from './workspace-preview.ts';
+import { readWorkspacePreview, openWorkspaceBytePreview } from './workspace-preview.ts';
 import { observeNativeDelivery } from './native-file-observation.ts';
 
 export interface LocalHostConfig {
@@ -38,10 +39,18 @@ export interface LocalHostConfig {
   endpoint: string;
   roots: { id: string; cwd: string; displayName: string }[];
   picker: boolean;
+  /** Operator enables explicit folder selection on a shared local desktop. */
+  nativePicker?: boolean;
+  /** Permit listing and explicitly registering descendants of configured roots. */
+  browsePicker?: boolean;
   /** Operator-owned file outside the browser and rustX runtime root. */
   metadataFile: string;
 }
-type Registration = { id: string; location: string; displayName: string; selected?: true };
+type PickedFolder = { path: string; device: string; inode: string; root?: string };
+type Registration = { id: string; location: string; displayName: string; selected?: true; folder?: PickedFolder };
+const folderRevision = (folder: PickedFolder) => `${folder.device}:${folder.inode}`;
+const directoryIdentity = (path: string, stat: { dev: bigint; ino: bigint }): PickedFolder =>
+  ({ path, device: String(stat.dev), inode: String(stat.ino) });
 export class LocalWorkspaceHost implements ProductHostWorkspaces {
   private readonly terminals: WorkspaceTerminals;
   private terminalObserver?: Promise<() => Promise<void>>;
@@ -51,6 +60,8 @@ export class LocalWorkspaceHost implements ProductHostWorkspaces {
   private documentReads = new Set<AbortController>();
   private readonly documents = new OfficeDocuments();
   private fileReads = new Set<AbortController>();
+  private previewOwners = new Set<AbortController>();
+  private previewRetirements = new Set<Promise<void>>();
   private fileObservations = new Set<AbortController>();
   private fileObservationTasks = new Set<Promise<void>>();
   private fileHints = new Map<AbortController, { session: string; changed: () => void }>();
@@ -65,6 +76,7 @@ export class LocalWorkspaceHost implements ProductHostWorkspaces {
   private readonly desktop: DesktopAdapter;
   private readonly readSession: typeof readDesktopSession;
   private readonly observeTerminals: typeof observeTerminalOwnership;
+  private folderPick?: { abort: AbortController; selection: Promise<string | null> };
   constructor(config: LocalHostConfig, desktop = new DesktopAdapter(), readSession = readDesktopSession, observeTerminals = observeTerminalOwnership) {
     this.observeTerminals = observeTerminals;
     this.terminals = new WorkspaceTerminals(config.terminalSupervisor);
@@ -78,7 +90,14 @@ export class LocalWorkspaceHost implements ProductHostWorkspaces {
     if (new Set(this.roots.map(root => root.id)).size !== this.roots.length || new Set(this.roots.map(root => root.cwd)).size !== this.roots.length) throw new Error('Duplicate Host location');
     this.registrations = existsSync(config.metadataFile) ? JSON.parse(readFileSync(config.metadataFile, 'utf8')) as Registration[]
       : this.roots.map(root => ({ id: randomUUID(), location: root.id, displayName: root.displayName }));
-    if (!Array.isArray(this.registrations) || this.registrations.some(row => !row || typeof row.id !== 'string' || typeof row.displayName !== 'string' || !this.roots.some(root => root.id === row.location) || (row.selected !== undefined && row.selected !== true))
+    if (!Array.isArray(this.registrations) || this.registrations.some(row => !row || typeof row.id !== 'string' || typeof row.location !== 'string' || typeof row.displayName !== 'string'
+      || (row.folder === undefined ? !this.roots.some(root => root.id === row.location)
+        : !row.folder || typeof row.folder.path !== 'string' || !isAbsolute(row.folder.path)
+          || ![row.folder.device, row.folder.inode].every(value => typeof value === 'string' && /^\d+$/.test(value))
+          || (row.folder.root !== undefined && !this.roots.some(root => root.id === row.folder!.root
+            && this.descendsFrom(root.cwd, row.folder!.path)))
+          || this.roots.some(root => root.id === row.location))
+      || (row.selected !== undefined && row.selected !== true))
       || this.registrations.filter(row => row.selected).length > 1) throw new Error('Invalid Host registrations');
     this.commit(this.registrations);
   }
@@ -89,7 +108,7 @@ export class LocalWorkspaceHost implements ProductHostWorkspaces {
     const previous = new Set(this.registrations.map(row => row.location));
     this.registrations = rows;
     if (previous.size !== new Set(rows.map(row => row.location)).size || rows.some(row => !previous.has(row.location))) {
-      for (const read of [...this.fileReads, ...this.documentReads, ...this.fileObservations]) read.abort();
+      for (const read of [...this.fileReads, ...this.documentReads, ...this.fileObservations, ...this.previewOwners]) read.abort();
     }
   }
   private registered(id: string) {
@@ -99,8 +118,16 @@ export class LocalWorkspaceHost implements ProductHostWorkspaces {
   }
   private cwd(location: string) {
     const root = this.roots.find(root => root.id === location);
-    if (!root || realpathSync(root.cwd) !== root.cwd || !statSync(root.cwd).isDirectory()) throw new Error('Authorized location is unavailable');
-    return root.cwd;
+    const folder = this.registrations.find(row => row.location === location)?.folder;
+    const path = root?.cwd ?? folder?.path;
+    if (!path || realpathSync(path) !== path) throw new Error('Authorized location is unavailable');
+    const stat = statSync(path, { bigint: true });
+    if (!stat.isDirectory() || folder && (String(stat.dev) !== folder.device || String(stat.ino) !== folder.inode)) throw new Error('Authorized location is unavailable');
+    return path;
+  }
+  private descendsFrom(root: string, path: string) {
+    const subpath = relative(root, path);
+    return !!subpath && subpath !== '..' && !subpath.startsWith('../') && !isAbsolute(subpath);
   }
   private route(endpoint: string) {
     if (!sameEndpoint(endpoint, this.config.endpoint)) throw new Error('Workspace Host belongs to a different rustX process');
@@ -108,9 +135,9 @@ export class LocalWorkspaceHost implements ProductHostWorkspaces {
   async listWorkspaces(): Promise<WorkspaceCatalog> {
     const preferredWorkspace = this.registrations.find(row => row.selected)?.id;
     return { authorityId: this.authorityId, endpoint: this.config.endpoint,
-      workspaces: this.registrations.map(({ id, location, displayName }) => ({ id, location, displayName, displayPath: this.roots.find(root => root.id === location)!.cwd })),
+      workspaces: this.registrations.map(({ id, location, displayName, folder }) => ({ id, location, displayName, displayPath: folder?.path ?? this.roots.find(root => root.id === location)!.cwd })),
       ...(preferredWorkspace ? { preferredWorkspace } : {}),
-      picker: this.config.picker ? { kind: 'configured', locations: this.roots.map(root => ({ id: root.id, displayName: root.displayName })) }
+      picker: this.folderPicker() ? { kind: 'native' } : this.config.picker ? { kind: this.canBrowse() ? 'browser' : 'configured', locations: this.roots.map(root => ({ id: root.id, displayName: root.displayName })) }
         : { kind: 'unavailable', reason: 'This Host has no directory picker. Ask its operator to configure authorized roots.' } };
   }
   private mutationScope(scope: WorkspaceAuthorityScope) {
@@ -120,9 +147,10 @@ export class LocalWorkspaceHost implements ProductHostWorkspaces {
   }
   close(): Promise<void> {
     this.closed = true;
-    for (const read of [...this.fileReads, ...this.documentReads, ...this.fileObservations]) read.abort();
+    this.folderPick?.abort.abort();
+    for (const read of [...this.fileReads, ...this.documentReads, ...this.fileObservations, ...this.previewOwners]) read.abort();
     return this.closing ??= (async () => {
-      const result = await Promise.allSettled([this.documents.dispose(), this.terminals.close(), this.terminalObserver?.then(close => close()), this.fileOwnership?.then(close => close()), ...this.fileObservationTasks]);
+      const result = await Promise.allSettled([this.documents.dispose(), this.terminals.close(), this.terminalObserver?.then(close => close()), this.fileOwnership?.then(close => close()), this.folderPick?.selection.catch(() => {}), ...this.fileObservationTasks, ...this.previewRetirements]);
       const failures = result.flatMap(item => item.status === 'rejected' ? [item.reason] : []);
       if (this.terminalFailure) failures.push(this.terminalFailure);
       if (failures.length) throw new AggregateError(failures, 'Host terminal settlement failed');
@@ -145,7 +173,127 @@ export class LocalWorkspaceHost implements ProductHostWorkspaces {
   async readDelivery(scope: WorkspaceAuthorityScope, read: import('../src/workspaces/host.ts').DeliveryRead, signal?: AbortSignal): Promise<import('../src/workspaces/host.ts').DeliveryBytes> {
     return this.readFile(scope, read, FILE_PREVIEW_LIMITS.fileBytes, signal);
   }
-  async observeDelivery(scope: WorkspaceAuthorityScope, read: import('../src/workspaces/host.ts').DeliveryRead, file: import('../../protocol/app-server/v75.ts').SessionFileReference, changed: () => void, signal: AbortSignal) {
+  async openDeliveryPreview(scope: WorkspaceAuthorityScope, read: import('../src/workspaces/host.ts').DeliveryRead, signal: AbortSignal): Promise<FilePreviewOperation> {
+    this.mutationScope(scope); validateDeliveryRead(read);
+    if (!this.config.productHostToken) throw new Error('Product Host native file mapping unavailable');
+    return this.openPreviewOwner(scope, signal, async (active, acquire) => {
+      const roots = this.registrations.map(row => this.cwd(row.location));
+      if (!roots.length || roots.length > 32) throw new Error('Product Host file roots unavailable');
+      return acquire(() => openNativeDeliveryPreview(this.config.endpoint, this.config.productHostToken!, read, roots, active));
+    });
+  }
+  async openWorkspacePreview(scope: WorkspaceAuthorityScope, call: WorkbenchCall, signal: AbortSignal): Promise<FilePreviewOperation> {
+    this.mutationScope(scope);
+    if (call?.request?.kind !== 'preview' || typeof call.request.path !== 'string') throw new Error('Invalid workspace preview operation');
+    const path = call.request.path;
+    return this.openPreviewOwner(scope, signal, async (active, acquire) => {
+      const root = await this.resolveWorkbenchRoot(scope, call.target, active);
+      const check = async () => {
+        const current = await this.resolveWorkbenchRoot(scope, call.target, active);
+        if (current.cwd !== root.cwd) throw new WorkspaceHostError('source_changed', 'source_changed');
+      };
+      return acquire(() => {
+        const operation = openWorkspaceBytePreview(root.cwd, path, active);
+        return { ...operation,
+          read: async (range, signal) => { await check(); const value = await operation.read(range, signal); await check(); return value; },
+          close: async () => {
+            try { if (!active.aborted) await check(); }
+            catch (error) {
+              try { await operation.close(); }
+              catch (retirementError) { if (!(retirementError instanceof PreviewCancelled)) throw retirementError; }
+              throw error;
+            }
+            await operation.close();
+            if (!active.aborted) await check();
+          },
+        };
+      });
+    });
+  }
+  private async physicalPreview<T>(scope: WorkspaceAuthorityScope, signal: AbortSignal, work: () => Promise<T>): Promise<T> {
+    this.mutationScope(scope); signal.throwIfAborted();
+    if (this.fileReads.size >= 2) throw new WorkspaceHostError('File read capacity reached', 'capacity');
+    const physical = new AbortController(); this.fileReads.add(physical);
+    let settled = true;
+    try {
+      const value = await work(); this.mutationScope(scope); signal.throwIfAborted();
+      for (const row of this.registrations) this.cwd(row.location);
+      return value;
+    } catch (error) {
+      if (error instanceof WorkspaceHostError && error.kind === 'file_settlement_unknown') settled = false;
+      throw error;
+    } finally { if (settled) this.fileReads.delete(physical); }
+  }
+  private async openPreviewOwner(scope: WorkspaceAuthorityScope, signal: AbortSignal,
+    open: (signal: AbortSignal, acquire: (work: () => FilePreviewOperation | Promise<FilePreviewOperation>) => Promise<FilePreviewOperation>) => Promise<FilePreviewOperation>,
+  ): Promise<FilePreviewOperation> {
+    signal.throwIfAborted();
+    if (this.previewOwners.size >= 2) throw new WorkspaceHostError('Preview owner capacity reached', 'capacity');
+    const owner = new AbortController(); this.previewOwners.add(owner);
+    const deadline = setTimeout(() => owner.abort(), 60_000); deadline.unref();
+    let retire!: () => void, failRetirement!: (error: unknown) => void;
+    const retirement = new Promise<void>((yes, no) => { retire = yes; failRetirement = no; }); void retirement.catch(() => {}); this.previewRetirements.add(retirement);
+    let operation: FilePreviewOperation | undefined, closing: Promise<void> | undefined;
+    const pending = new Set<Promise<import('../shared/file-preview.ts').FileBytes>>();
+    const release = () => { clearTimeout(deadline); signal.removeEventListener('abort', abort); owner.signal.removeEventListener('abort', retired); this.previewOwners.delete(owner); this.previewRetirements.delete(retirement); retire(); };
+    const close = () => closing ??= (async () => {
+      await Promise.allSettled([...pending]);
+      let settled = true;
+      try {
+        if (operation) {
+          if (owner.signal.aborted) await operation.close();
+          else {
+            let validating = false;
+            try { await this.physicalPreview(scope, owner.signal, () => { validating = true; return operation!.close(); }); }
+            catch (error) {
+              if (!validating) {
+                owner.abort();
+                try { await operation.close(); }
+                catch (retirementError) { if (settlementFailureKind(retirementError)) throw retirementError; }
+              }
+              if (owner.signal.aborted && error === owner.signal.reason) throw new PreviewCancelled();
+              throw error;
+            }
+          }
+        }
+      } catch (error) {
+        if (error instanceof WorkspaceHostError && error.kind === 'file_settlement_unknown') { settled = false; clearTimeout(deadline); failRetirement(error); }
+        throw error;
+      } finally { if (settled) release(); }
+    })();
+    const retired = () => { if (operation) void close().catch(() => {}); };
+    const abort = () => owner.abort(); signal.addEventListener('abort', abort, { once: true }); owner.signal.addEventListener('abort', retired, { once: true });
+    try {
+      const source = await open(owner.signal, work => this.physicalPreview(scope, owner.signal, async () => {
+        const opened = await work();
+        // The resource belongs to this owner before physicalPreview revalidates scope and roots.
+        operation = opened;
+        return opened;
+      }));
+      owner.signal.throwIfAborted();
+      return { version: source.version, bytes: source.bytes, file: source.file,
+        read: (range, active = owner.signal) => {
+          validateFileRead({ kind: 'bytes', range });
+          if (closing || pending.size >= 2) return Promise.reject(new Error('Obsolete or full preview operation'));
+          const cancel = () => owner.abort(active.reason);
+          active.addEventListener('abort', cancel, { once: true }); if (active.aborted) cancel();
+          const task = this.physicalPreview(scope, owner.signal, () => source.read(range, AbortSignal.any([owner.signal, active])));
+          pending.add(task); void task.finally(() => { active.removeEventListener('abort', cancel); pending.delete(task); }).catch(() => {}); return task;
+        }, close,
+      };
+    } catch (error) {
+      if (operation) {
+        owner.abort();
+        try { await close(); }
+        catch (retirementError) {
+          if (retirementError instanceof WorkspaceHostError && retirementError.kind === 'file_settlement_unknown') throw retirementError;
+        }
+      } else if (error instanceof WorkspaceHostError && error.kind === 'file_settlement_unknown') { clearTimeout(deadline); failRetirement(error); }
+      else release();
+      throw error;
+    }
+  }
+  async observeDelivery(scope: WorkspaceAuthorityScope, read: import('../src/workspaces/host.ts').DeliveryRead, file: import('../../protocol/app-server/v82.ts').SessionFileReference, changed: () => void, signal: AbortSignal) {
     this.mutationScope(scope); validateDeliveryObservation(read, file);
     if (this.config.nativeFilesystem !== 'shared') throw new Error('Native filesystem observation unavailable on this Product Host');
     const probe = async (signal: AbortSignal) => {
@@ -307,6 +455,18 @@ export class LocalWorkspaceHost implements ProductHostWorkspaces {
     try { return await readWorkspacePreview(root, path, options, operation.signal, max); }
     finally { signal.removeEventListener('abort', abort); this.fileReads.delete(operation); }
   }
+  private async resolveWorkbenchRoot(scope: WorkspaceAuthorityScope, target: WorkbenchCall['target'], signal?: AbortSignal) {
+    this.mutationScope(scope); signal?.throwIfAborted();
+    if (!target || typeof target !== 'object' || Array.isArray(target)) throw new Error('Invalid workbench target');
+    const keys = 'workspace_id' in target ? ['workspace_id'] : ['session_id', 'active_node'];
+    if (Object.keys(target).length !== keys.length || !Object.entries(target).every(([key, value]) => keys.includes(key) && typeof value === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(value))) throw new Error('Invalid workbench target');
+    if ('workspace_id' in target) return { cwd: this.cwd(this.registered(target.workspace_id).location) };
+    if (this.config.nativeFilesystem !== 'shared' || !this.config.transportToken) throw new Error('Native filesystem mapping unavailable on this Product Host');
+    const native = await this.readSession(this.config.endpoint, this.config.transportToken, target);
+    this.mutationScope(scope); signal?.throwIfAborted();
+    if (!this.classifyLocation(native.cwd).authorized) throw new WorkspaceHostError('Workspace is not authorized', 'authorization_revoked');
+    return { ...native, cwd: realpathSync(native.cwd) };
+  }
   private async runWorkbench(scope: WorkspaceAuthorityScope, call: WorkbenchCall, signal?: AbortSignal): Promise<WorkbenchResult> {
     this.mutationScope(scope);
     const target = call?.target;
@@ -314,14 +474,7 @@ export class LocalWorkspaceHost implements ProductHostWorkspaces {
     const keys = 'workspace_id' in target ? ['workspace_id'] : ['session_id', 'active_node'];
     if (Object.keys(target).length !== keys.length || !Object.entries(target).every(([key, value]) => keys.includes(key) && typeof value === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(value))) throw new Error('Invalid workbench target');
     if ('session_id' in target && (this.config.nativeFilesystem !== 'shared' || !this.config.transportToken)) throw new Error('Native filesystem mapping unavailable on this Product Host');
-    const read = async () => {
-      this.mutationScope(scope); signal?.throwIfAborted();
-      if ('workspace_id' in target) return { cwd: this.cwd(this.registered(target.workspace_id).location) };
-      const native = await this.readSession(this.config.endpoint, this.config.transportToken!, target);
-      this.mutationScope(scope); signal?.throwIfAborted();
-      if (!this.classifyLocation(native.cwd).authorized) throw new WorkspaceHostError('Workspace is not authorized', 'authorization_revoked');
-      return { ...native, cwd: realpathSync(native.cwd) };
-    };
+    const read = () => this.resolveWorkbenchRoot(scope, target, signal);
     const check = (cwd: string) => {
       this.mutationScope(scope); signal?.throwIfAborted();
       if ('workspace_id' in target && this.cwd(this.registered(target.workspace_id).location) !== cwd) throw new Error('Workspace authority changed');
@@ -416,9 +569,83 @@ export class LocalWorkspaceHost implements ProductHostWorkspaces {
   async adoptWorkspace(scope: WorkspaceAuthorityScope, location: string) {
     this.mutationScope(scope);
     if (!this.config.picker) throw new Error('Directory picker unavailable');
+    const root = this.roots.find(root => root.id === location);
+    if (!root) throw new Error('Authorized location is unavailable');
     this.cwd(location);
-    if (this.registrations.some(row => row.location === location)) return;
-    this.commit([...this.registrations, { id: randomUUID(), location, displayName: this.roots.find(root => root.id === location)!.displayName }]);
+    this.register(location, root.displayName);
+  }
+  private folderPicker() {
+    if (this.config.nativePicker && this.config.nativeFilesystem === 'shared' && this.config.transportToken)
+      return this.desktop.prepareFolderPicker();
+  }
+  async pickWorkspace(scope: WorkspaceAuthorityScope, signal?: AbortSignal): Promise<string | null> {
+    this.mutationScope(scope);
+    if (this.folderPick) throw new Error('A system folder chooser is already open');
+    const pick = this.folderPicker();
+    if (!pick) throw new Error('The system folder chooser is unavailable');
+    const abort = new AbortController();
+    const lifetime = AbortSignal.any([abort.signal, AbortSignal.timeout(5 * 60_000), ...(signal ? [signal] : [])]);
+    lifetime.throwIfAborted();
+    const selection = pick(lifetime);
+    this.folderPick = { abort, selection };
+    try {
+      const selected = await selection;
+      lifetime.throwIfAborted();
+      this.mutationScope(scope);
+      if (selected === null) return null;
+      if (!isAbsolute(selected)) throw new Error('The system chooser did not return an absolute folder');
+      const path = realpathSync(selected);
+      const stat = statSync(path, { bigint: true });
+      if (!stat.isDirectory()) throw new Error('The selected location is not a directory');
+      return this.registerFolder(directoryIdentity(path, stat));
+    } finally { this.folderPick = undefined; }
+  }
+  private canBrowse() {
+    return this.config.picker && this.config.browsePicker && this.config.nativeFilesystem === 'shared' && !!this.config.transportToken;
+  }
+  private withPickerFolder<T>(scope: WorkspaceAuthorityScope, location: string, path: string, action: (fd: number, folder: PickedFolder) => T) {
+    this.mutationScope(scope);
+    if (!this.canBrowse()) throw new Error('Host directory browsing is unavailable');
+    const root = this.roots.find(root => root.id === location);
+    if (!root) throw new Error('Unknown directory browser root');
+    if (typeof path !== 'string' || path !== '' && path.split('/').some(part => !part)) throw new Error('Invalid directory browser path');
+    return withWorkspacePath(this.cwd(root.id), path, true, fd => {
+      const directory = join(root.cwd, path);
+      return action(fd, { ...directoryIdentity(directory, fstatSync(fd, { bigint: true })), root: root.id });
+    });
+  }
+  async browseWorkspace(scope: WorkspaceAuthorityScope, location: string, path: string) {
+    return this.withPickerFolder(scope, location, path, (fd, folder) => {
+      const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+      const folders = workspaceDescriptors.entries(fd).filter(entry => entry.directory && !entry.link)
+        .map(entry => decoder.decode(entry.name)).sort((a, b) => a.localeCompare(b));
+      return { displayPath: folder.path, folders, revision: folderRevision(folder) };
+    });
+  }
+  async registerWorkspaceFolder(scope: WorkspaceAuthorityScope, location: string, selection: WorkspaceFolderSelection) {
+    return this.withPickerFolder(scope, location, selection.path, (_fd, folder) => {
+      if (selection.revision !== folderRevision(folder) || realpathSync(folder.path) !== folder.path
+        || folderRevision(directoryIdentity(folder.path, statSync(folder.path, { bigint: true }))) !== folderRevision(folder)) {
+        throw new Error('The folder changed. Browse to it again before adding it.');
+      }
+      return this.registerFolder(folder);
+    });
+  }
+  private registerFolder(folder: PickedFolder) {
+    const root = this.roots.find(root => root.cwd === folder.path);
+    if (root) return this.register(root.id, root.displayName);
+    const existing = this.registrations.find(row => row.folder?.path === folder.path);
+    if (existing) { this.cwd(existing.location); return existing.id; }
+    return this.register(randomUUID(), basename(folder.path) || folder.path, folder);
+  }
+  private register(location: string, displayName: string, folder?: PickedFolder) {
+    const existing = this.registrations.find(row => row.location === location);
+    if (existing) return existing.id;
+    const directory = folder?.path ?? this.cwd(location);
+    const row = { id: randomUUID(), location, displayName, folder };
+    this.commit([...this.registrations, row]);
+    if (this.config.nativeFilesystem === 'shared') queueWorkspacePythonAdmission(directory);
+    return row.id;
   }
   async renameWorkspace(scope: WorkspaceAuthorityScope, id: string, displayName: string) {
     this.mutationScope(scope);
@@ -488,18 +715,41 @@ export class LocalWorkspaceHost implements ProductHostWorkspaces {
     } finally { await client.close(); }
   }
   async configureWorkspace(id: string, endpoint: string, operation: WorkspaceConfigurationOperation): Promise<WorkspaceConfigurationResult> {
-    return this.nativeLane(id, async () => (await this.resolveWorkspace(id, endpoint)).cwd, async (client, cwd, current) => {
+    const transfer = operation.kind === 'transfer' ? operation : undefined;
+    if (transfer && (typeof transfer.native !== 'string' || !transfer.native || !transfer.expected_directory
+      || typeof transfer.scope?.endpoint !== 'string' || !sameEndpoint(transfer.scope.endpoint, endpoint)
+      || transfer.mutation?.kind !== 'resource_transfer')) {
+      throw new WorkspaceHostError('Invalid resource transfer');
+    }
+    return this.nativeLane(id, () => {
+      if (transfer) this.mutationScope(transfer.scope);
+      return this.resolveExpectedDirectory(id, endpoint, operation.expected_directory);
+    }, async (client, cwd, current) => {
       const target = { kind: 'workspace' as const, directory: cwd };
+      if (operation.kind === 'transfer') {
+        await client.call('configuration/sourceWrite', { target, expected_revision: operation.expected_revision, mutation: operation.mutation }, 'sources_written');
+        return { kind: 'transfer' };
+      }
       const readSource = async () => {
-        const result = await client.call('configuration/sourcesRead', {target}, 'source_settings');
-        return materializeSource(result.projection, async(reference,offset)=>(await client.call('configuration/sourceValueRead',{target,reference,offset,max_bytes:65536},'source_value_chunk')).chunk, ()=>true);
+        return readSourceSettings(async()=>(await client.call('configuration/sourcesRead', {target}, 'source_settings')).projection, async(reference,offset)=>(await client.call('configuration/sourceValueRead',{target,reference,offset,max_bytes:65536},'source_value_chunk')).chunk, ()=>true);
       };
+      if (operation.kind === 'model_probe') {
+        const { outcome } = await client.call('model/probe', { target, model: operation.model, source: operation.source }, 'model_probe').catch(error => {
+          if (error instanceof AppServerRequestError && error.error.code === -32601) {
+            throw new WorkspaceHostError('App Server does not support model connection tests', 'model_probe_unsupported');
+          }
+          throw error;
+        });
+        if (!await current()) throw new Error('Workspace authority changed');
+        return { kind: 'model_probe', outcome };
+      }
       if (operation.kind === 'mcp_probe') {
         const { result } = await client.call('mcp/probe', { target, id: operation.id, expected_revision: operation.expected_revision }, 'mcp_probe');
         if (!await current()) throw new Error('Workspace authority changed');
         return { kind: 'mcp_probe', result };
       }
       if (operation.kind === 'write') {
+        if (operation.mutation.kind === 'resource_transfer') throw new WorkspaceHostError('Transfer requires Workspace authority');
         // The native write is the linearization point. Once it acknowledges,
         // the mutation is committed and nothing below may turn it into a
         // rejection; the authoritative reread is a separate, independent fact.
@@ -518,7 +768,15 @@ export class LocalWorkspaceHost implements ProductHostWorkspaces {
       const projection = await readSource();
       if (!await current()) throw new Error('Workspace authority changed');
       return { kind: operation.kind, projection };
-    });
+    }, transfer?.native);
+  }
+
+  private async resolveExpectedDirectory(id: string, endpoint: string, expected?: string) {
+    const { cwd } = await this.resolveWorkspace(id, endpoint);
+    // Both strings originate at this canonical Host/native boundary. The
+    // expected directory is a fence only; the registered location selects I/O.
+    if (expected !== undefined && expected !== cwd) throw new WorkspaceHostError('Workspace directory changed', 'workspace_unavailable');
+    return cwd;
   }
   /** Native Workflow file authoring in exactly this registered Workspace of
    * exactly the Product Host authority that admitted the transaction. A
@@ -532,7 +790,7 @@ export class LocalWorkspaceHost implements ProductHostWorkspaces {
     // dispatch, validate the authority before mapping the registration.
     const resolve = async () => {
       this.mutationScope(scope);
-      try { return (await this.resolveWorkspace(id, scope.endpoint)).cwd; }
+      try { return await this.resolveExpectedDirectory(id, scope.endpoint, operation.kind === 'tool_catalog' ? operation.expected_directory : undefined); }
       catch (cause) { throw new WorkspaceHostError(cause instanceof Error ? cause.message : String(cause), 'workspace_unavailable'); }
     };
     const run = async (client: AppServerClient, cwd: string, current: () => Promise<boolean>): Promise<WorkflowHostResult> => {
@@ -563,7 +821,7 @@ export class LocalWorkspaceHost implements ProductHostWorkspaces {
           return { kind: 'enable' };
         }
         case 'tool_catalog': {
-          const { catalog } = await client.call('workflow/toolCatalog', { target, source: operation.source, cursor: operation.cursor }, 'workflow_tool_catalog');
+          const { catalog } = await client.call('workflow/toolCatalog', { target, source: operation.source, cursor: operation.cursor, expected_scope: operation.expected_scope }, 'workflow_tool_catalog');
           await unchanged();
           return { kind: 'tool_catalog', catalog };
         }
@@ -581,7 +839,7 @@ export class LocalWorkspaceHost implements ProductHostWorkspaces {
         case 'write': {
           // The native write is the linearization point; its reread is a
           // separate fact that can fail without undoing the commit.
-          const commit = (edit: import('../../protocol/app-server/v75.ts').WorkflowEdit) => client.call('configuration/sourceWrite', { target, expected_revision: operation.expected_revision, mutation: { kind: 'workflow', id: operation.id, edit } }, 'sources_written');
+          const commit = (edit: import('../../protocol/app-server/v82.ts').WorkflowEdit) => client.call('configuration/sourceWrite', { target, expected_revision: operation.expected_revision, mutation: { kind: 'workflow', id: operation.id, edit } }, 'sources_written');
           const acknowledgement = operation.edit.operation === 'replace' ? await withWorkflowDocument(client, request, target, operation.edit.document, reference => commit({ operation: 'replace', document: reference })) : await commit(operation.edit);
           let reread: WorkflowReread;
           try {
@@ -606,11 +864,14 @@ export class LocalWorkspaceHost implements ProductHostWorkspaces {
   private classifyLocation(cwd: string): SessionLocation {
     try {
       const canonical = isAbsolute(cwd) ? realpathSync(cwd) : undefined;
-      if (this.roots.some(root => root.cwd === cwd && canonical !== root.cwd)) return { authorized: false, reason: 'denied' };
+      if (canonical !== cwd && (this.roots.some(root => root.cwd === cwd) || this.registrations.some(row => row.folder?.path === cwd))) return { authorized: false, reason: 'denied' };
       const root = this.roots.find(root => root.cwd === canonical);
-      if (!root) return { authorized: false, reason: 'denied' };
-      this.cwd(root.id);
-      const workspaceId = this.registrations.find(row => row.location === root.id)?.id;
+      const registration = root ? this.registrations.find(row => row.location === root.id)
+        : this.registrations.find(row => row.folder && row.folder.path === canonical);
+      const location = root?.id ?? registration?.location;
+      if (!location) return { authorized: false, reason: 'denied' };
+      this.cwd(location);
+      const workspaceId = registration?.id;
       return { authorized: true, ...(workspaceId ? { workspaceId } : {}) };
     } catch { return { authorized: false, reason: 'unavailable' }; }
   }
@@ -641,10 +902,32 @@ function validateWorkflowOperation(operation: WorkflowHostOperation) {
     value!.kind === 'list' ? fields(['kind'])
       : value!.kind === 'enable' ? fields(['kind', 'id', 'expected_revision', 'enabled']) && id() && typeof value!.expected_revision === 'string' && typeof value!.enabled === 'boolean'
       : value!.kind === 'read' ? fields(['kind', 'id']) && id()
-        : value!.kind === 'tool_catalog' ? fields(['kind', 'source', 'cursor']) && (value!.source == null || typeof value!.source === 'string' && value!.source.length > 0 && value!.source.length <= 256) && catalogCursor(value!.cursor)
+        : value!.kind === 'tool_catalog' ? fields(['kind', 'source', 'cursor', 'expected_scope', 'expected_directory'])
+          && (value!.source == null || typeof value!.source === 'string' && value!.source.length > 0 && value!.source.length <= 256)
+          && (value!.expected_scope == null || value!.source != null && (value!.expected_scope === 'user' || value!.expected_scope === 'workspace'))
+          && (value!.expected_directory === undefined || typeof value!.expected_directory === 'string' && value!.expected_directory.length > 0)
+          && catalogCursor(value!.cursor)
         : value!.kind === 'model_choices' ? fields(['kind', 'query', 'expected_revision']) && choicesQuery(value!.query) && (value!.expected_revision == null || typeof value!.expected_revision === 'string')
         : value!.kind === 'analyze' ? fields(['kind', 'id', 'document', 'generation', 'query']) && id() && object(value!.document) && typeof value!.generation === 'string' && value!.generation.length > 0 && value!.generation.length <= 64 && (value!.query == null || object(value!.query))
         : value!.kind === 'check' ? fields(['kind', 'id', 'document']) && id() && object(value!.document)
           : value!.kind === 'write' && fields(['kind', 'id', 'expected_revision', 'edit']) && id() && typeof value!.expected_revision === 'string' && object(value!.edit));
   if (!valid) throw new Error('Invalid Workflow operation');
+}
+
+/** Best-effort handoff after a Workspace registration has already committed. */
+function queueWorkspacePythonAdmission(workspace: string) {
+  try {
+    const home = process.env.HOME && isAbsolute(process.env.HOME) ? process.env.HOME : homedir();
+    if (!home || !isAbsolute(workspace)) return;
+    const directory = join(home, 'rustx', 'runtime', 'workspace-python', 'admit');
+    mkdirSync(directory, { recursive: true, mode: 0o700 });
+    const id = randomUUID();
+    const pending = join(directory, `${id}.pending`);
+    try {
+      writeFileSync(pending, workspace, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+      renameSync(pending, join(directory, `${id}.txt`));
+    } finally { rmSync(pending, { force: true }); }
+  } catch {
+    // Registration remains successful when the native runtime is not ready to observe this file.
+  }
 }

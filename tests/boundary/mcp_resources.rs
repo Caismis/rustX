@@ -1,5 +1,4 @@
 //! A real resource-only MCP source enters context solely through a committed Tool call.
-mod approval;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -38,6 +37,8 @@ async fn resource_body_enters_context_only_after_one_committed_normal_tool_resul
     let binding = McpServerBinding {
         credentials: crate::credentials::SourceCredentials::default(),
         policy: crate::tools::types::ToolInvocationPolicy::default(),
+        permissions: None,
+        tool_permissions: std::collections::BTreeMap::new(),
         transport: McpTransportConfig::Stdio {
             program: std::env::current_exe()
                 .unwrap()
@@ -129,11 +130,6 @@ async fn resource_body_enters_context_only_after_one_committed_normal_tool_resul
     ]);
     let model_snapshot = support::attempt_model(model.clone(), "mcp-resource-context");
     let context = crate::context::ContextRuntime::for_attempt(
-        crate::context::SessionContextPolicy {
-            reserve_tokens: 0,
-            keep_recent_tokens: 0,
-            summary_output_cap: None,
-        },
         Arc::new(crate::context::DefaultTokenEstimator),
         None,
         &model_snapshot,
@@ -164,10 +160,14 @@ async fn resource_body_enters_context_only_after_one_committed_normal_tool_resul
         },
         coordinator.acquire_attempt_lease(),
         &cancellation,
-        support::default_execution_policy(),
+        {
+            let mut policy = support::default_execution_policy();
+            policy.last_permission_reminder_mode = None;
+            policy
+        },
         context,
         &fixture.runtime,
-        crate::agent::AttemptLifecycle::inert(),
+        support::full_access_lifecycle(),
     )
     .unwrap();
     let mut run = Box::pin(execution.run());
@@ -200,9 +200,24 @@ async fn resource_body_enters_context_only_after_one_committed_normal_tool_resul
     );
     assert_eq!(requests[1].tools, declarations);
     assert_eq!(
-        requests[0].effective_system_prompt,
-        requests[1].effective_system_prompt
+        requests[0].effective_system_prompt, requests[1].effective_system_prompt,
+        "resource-derived System authority is stable across the Tool round"
     );
+    for request in &requests {
+        assert!(
+            !request
+                .effective_system_prompt
+                .contains("Execution permission mode:")
+        );
+        assert_eq!(
+            serde_json::to_string(&request.messages)
+                .unwrap()
+                .matches("Execution permission mode:")
+                .count(),
+            1,
+            "the initial reminder stays in conversation history without being repeated"
+        );
+    }
     assert!(
         serde_json::to_string(&requests[1].messages)
             .unwrap()
@@ -210,8 +225,8 @@ async fn resource_body_enters_context_only_after_one_committed_normal_tool_resul
     );
     assert_eq!(
         audit.messages().len(),
-        4,
-        "only User, Tool-call Assistant, Tool result and final Assistant are canonical"
+        5,
+        "User, permission reminder, Tool-call Assistant, Tool result and final Assistant are canonical"
     );
     assert!(
         audit

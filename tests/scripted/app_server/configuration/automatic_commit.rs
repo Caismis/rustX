@@ -28,14 +28,7 @@ async fn select_all_skills(fixture: &Fixture) {
 }
 
 fn instructions(runtime: &crate::runtime::ConversationRuntime) -> String {
-    runtime
-        .runtime_resources()
-        .configuration()
-        .unwrap()
-        .config
-        .agent
-        .instructions
-        .clone()
+    guidance(runtime.runtime_resources().project_context_files()).to_owned()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -138,14 +131,7 @@ async fn t04_every_resident_session_commits_and_t09_policy_and_healthy_rescan_ar
     for session in &fixture.sessions {
         fixture.manager.load(&session.id, None).await.unwrap();
     }
-    write(
-        &fixture,
-        0,
-        ConfigMutation::Instructions {
-            authored: Some("P2".into()),
-        },
-    )
-    .await;
+    write_guidance(&fixture, "P2".into()).await;
     let runtimes: Vec<_> = fixture
         .sessions
         .iter()
@@ -165,6 +151,13 @@ async fn t04_every_resident_session_commits_and_t09_policy_and_healthy_rescan_ar
             [crate::runtime::configuration_commit::ConfigurationDomain::Instructions]
         );
         assert!(changes[0].tools.is_empty());
+        assert_eq!(
+            crate::local_runtime::configuration::settings::EffectiveConfiguration::adopted(runtime)
+                .unwrap()
+                .approval_mode,
+            crate::runtime::ApprovalMode::Plan,
+            "configuration fixtures start on Plan so FullAccess is a real mode transition"
+        );
     }
     write(
         &fixture,
@@ -231,14 +224,7 @@ async fn t11_newer_desire_supersedes_a_staged_candidate_and_rescan_does_not_repr
         let runtime = fixture.manager.configuration_runtime(id).unwrap();
         runtime.submit_inbound(input("request-A")).unwrap();
         fixture.gates[0].wait_entered().await;
-        write(
-            &fixture,
-            0,
-            ConfigMutation::Instructions {
-                authored: Some("candidate one".into()),
-            },
-        )
-        .await;
+        write_guidance(&fixture, "candidate one".into()).await;
         let staged = settled(&fixture, 0).await;
         assert_eq!(
             staged.units[&ApplyUnit::Instructions],
@@ -262,14 +248,7 @@ async fn t11_newer_desire_supersedes_a_staged_candidate_and_rescan_does_not_repr
             probe.configuration_preparations.load(Ordering::SeqCst),
             preparations
         );
-        write(
-            &fixture,
-            0,
-            ConfigMutation::Instructions {
-                authored: Some("candidate two".into()),
-            },
-        )
-        .await;
+        write_guidance(&fixture, "candidate two".into()).await;
         let newer = settled(&fixture, 0).await;
         assert_ne!(newer.desired, staged.desired);
         assert_eq!(
@@ -297,14 +276,7 @@ async fn t15_unload_load_retains_the_committed_configuration_without_replay() {
     let fixture = Fixture::with_session_count(None, 1).await;
     let id = &fixture.sessions[0].id;
     let loaded = fixture.manager.load(id, None).await.unwrap();
-    write(
-        &fixture,
-        0,
-        ConfigMutation::Instructions {
-            authored: Some("committed before unload".into()),
-        },
-    )
-    .await;
+    write_guidance(&fixture, "committed before unload".into()).await;
     applied(&fixture, 0).await;
     let runtime = fixture.manager.configuration_runtime(id).unwrap();
     assert_eq!(instructions(&runtime), "committed before unload");
@@ -341,6 +313,11 @@ async fn t01_new_attempt_captures_automatic_policy_old_attempt_retains_capture()
             .unwrap()
             .admitted_attempt
             .unwrap();
+        assert_eq!(
+            captured.approval_mode,
+            crate::runtime::ApprovalMode::Plan,
+            "old attempt freezes Plan before the FullAccess transition"
+        );
         write(
             &fixture,
             0,
@@ -395,8 +372,10 @@ async fn t01_new_attempt_captures_automatic_policy_old_attempt_retains_capture()
         .unwrap();
         assert_eq!(
             later.approval_mode,
-            crate::runtime::ApprovalMode::FullAccess
+            crate::runtime::ApprovalMode::FullAccess,
+            "new attempt captures FullAccess after the mode transition"
         );
+        assert_ne!(later.approval_mode, captured.approval_mode);
         assert!(later.generation > captured.generation);
         assert_ne!(later.model_timeout, captured.model_timeout);
         fixture.gates[1].release();
@@ -493,14 +472,7 @@ async fn t06_offside_preparation_allows_admission_and_t07_new_failure_supersedes
             .manager
             .probe(&fixture.sessions[0].active_conversation_id);
         probe.before_configuration_prepare.arm();
-        write(
-            &fixture,
-            0,
-            ConfigMutation::Instructions {
-                authored: Some("superseded candidate".into()),
-            },
-        )
-        .await;
+        write_guidance(&fixture, "superseded candidate".into()).await;
         probe.before_configuration_prepare.entered().await;
         let old = fixture
             .manager
@@ -574,14 +546,7 @@ async fn t11_ready_candidate_commits_before_racing_independent_admission() {
         tokio::task::spawn_blocking(move || gate.wait_entered())
             .await
             .unwrap();
-        write(
-            &fixture,
-            0,
-            ConfigMutation::Instructions {
-                authored: Some("committed before admission".into()),
-            },
-        )
-        .await;
+        write_guidance(&fixture, "committed before admission".into()).await;
         applied(&fixture, 0).await;
         drop(release);
         fixture.gates[0].wait_entered().await;
@@ -653,7 +618,10 @@ async fn busy_capability_commit_defers_admission_until_the_boundary_releases() {
             tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         }
         assert!(!runtime.has_current_attempt());
-        assert!(fixture.provider.request_bodies().is_empty());
+        assert_eq!(
+            fixture.provider.request_bodies(),
+            [] as [std::string::String; 0]
+        );
         release.send(()).unwrap();
         fixture.gates[0].wait_entered().await;
         let committed = applied(&fixture, 0).await;
@@ -706,14 +674,7 @@ async fn a_runtime_closed_in_place_defers_its_application_and_others_still_commi
             closed.lifecycle_state(),
             crate::runtime::ConversationLifecycleState::Running
         );
-        write(
-            &fixture,
-            0,
-            ConfigMutation::Instructions {
-                authored: Some("after close".into()),
-            },
-        )
-        .await;
+        write_guidance(&fixture, "after close".into()).await;
         applied(&fixture, 1).await;
         assert_eq!(instructions(&live), "after close");
         let mut changed = fixture.manager.configuration_changes();
@@ -747,7 +708,10 @@ async fn a_runtime_closed_in_place_defers_its_application_and_others_still_commi
             preparations,
             "no further preparation"
         );
-        assert!(configuration_changes(&closed).is_empty());
+        assert_eq!(
+            configuration_changes(&closed),
+            [] as [crate::runtime::configuration_commit::ConfigurationChange; 0]
+        );
         let _ = fixture.manager.drain_all_runtimes().await;
     })
     .await;
@@ -768,14 +732,7 @@ async fn reattaching_the_same_runtime_keeps_its_ready_candidate() {
             .probe(&fixture.sessions[0].active_conversation_id);
         runtime.submit_inbound(input("request-A")).unwrap();
         fixture.gates[0].wait_entered().await;
-        write(
-            &fixture,
-            0,
-            ConfigMutation::Instructions {
-                authored: Some("kept across attach".into()),
-            },
-        )
-        .await;
+        write_guidance(&fixture, "kept across attach".into()).await;
         let staged = settled(&fixture, 0).await;
         assert_eq!(
             staged.units[&ApplyUnit::Instructions],
@@ -831,14 +788,7 @@ async fn a_reallocation_consumes_its_deferral_and_a_later_attach_keeps_the_candi
             .probe(&fixture.sessions[0].active_conversation_id);
         runtime.submit_inbound(input("request-A")).unwrap();
         fixture.gates[0].wait_entered().await;
-        write(
-            &fixture,
-            0,
-            ConfigMutation::Instructions {
-                authored: Some("after reallocation".into()),
-            },
-        )
-        .await;
+        write_guidance(&fixture, "after reallocation".into()).await;
         let first = settled(&fixture, 0).await;
         fixture
             .manager
@@ -997,14 +947,7 @@ async fn live_model_selection_supersedes_a_candidate_blocked_by_background_owner
         let (execution_id, mut started, release) =
             start_background(&runtime, "live-selection-background");
         started.wait_for(|entered| *entered).await.unwrap();
-        write(
-            &fixture,
-            0,
-            ConfigMutation::Instructions {
-                authored: Some("commits after background settles".into()),
-            },
-        )
-        .await;
+        write_guidance(&fixture, "commits after background settles".into()).await;
         let staged = settled(&fixture, 0).await;
         assert_eq!(
             staged.units[&ApplyUnit::Instructions],
@@ -1087,14 +1030,7 @@ async fn a_catalog_rebase_never_rewinds_a_binding_a_commit_retained() {
         let (execution_id, mut started, release) =
             start_background(&runtime, "call-rebase-background");
         started.wait_for(|entered| *entered).await.unwrap();
-        write(
-            &fixture,
-            0,
-            ConfigMutation::Instructions {
-                authored: Some("committed between the cut and the write".into()),
-            },
-        )
-        .await;
+        write_guidance(&fixture, "committed between the cut and the write".into()).await;
         let staged = settled(&fixture, 0).await;
         assert_eq!(
             staged.units[&ApplyUnit::Instructions],
@@ -1200,14 +1136,7 @@ async fn t11_background_ownership_defers_commit_until_it_settles() {
             runtime.idle_epoch(),
             Err(crate::runtime::conversation_runtime::IdleBusyReason::Background)
         );
-        write(
-            &fixture,
-            0,
-            ConfigMutation::Instructions {
-                authored: Some("commit after background settles".into()),
-            },
-        )
-        .await;
+        write_guidance(&fixture, "commit after background settles".into()).await;
         let staged = settled(&fixture, 0).await;
         assert_eq!(
             staged.units[&ApplyUnit::Instructions],
@@ -1273,17 +1202,11 @@ async fn external_workspace_edit_commits_through_the_bounded_source_watch() {
         let edit = async {
             let mut changed = fixture.manager.configuration_changes();
             std::fs::write(fixture.workspaces[0].join("notes.txt"), "not a source").unwrap();
-            let path = fixture.workspaces[0].join("rustx.toml");
-            let mut config: toml::Value =
-                toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-            config.as_table_mut().unwrap().insert(
-                "agent".into(),
-                toml::Value::try_from(
-                    serde_json::json!({"instructions": "from an external editor"}),
-                )
-                .unwrap(),
-            );
-            std::fs::write(&path, toml::to_string(&config).unwrap()).unwrap();
+            std::fs::write(
+                fixture.workspaces[0].join("AGENTS.md"),
+                "from an external editor",
+            )
+            .unwrap();
             while instructions(&runtime) != "from an external editor" {
                 changed.changed().await.unwrap();
             }
@@ -1389,7 +1312,10 @@ async fn skill_resources_stay_inert_and_frontmatter_changes_are_recorded() {
             .await
             .unwrap();
         applied(&fixture, 0).await;
-        assert!(fixture.provider.request_bodies().is_empty());
+        assert_eq!(
+            fixture.provider.request_bodies(),
+            [] as [std::string::String; 0]
+        );
         let store = runtime.tool_runtime().durable_store();
         std::fs::write(
             skill.join("SKILL.md"),
@@ -1504,7 +1430,7 @@ async fn workflow_program_only_change_records_one_changed_fact() {
         fixture.gates[0].release();
         done.wait().await;
         let requests = fixture.provider.request_bodies();
-        assert!(requests.iter().any(|body| body.contains("Review task B")), "{requests:?}");
+        assert!(requests.iter().any(|body| body.contains("Review task B")), "{requests:?}; events={:?}", runtime.tool_runtime().durable_store().read_events(None, 64));
         assert!(!requests.iter().any(|body| body.contains("Review task A")));
         fixture.close().await;
     })
@@ -1636,7 +1562,7 @@ async fn a_child_only_skill_version_changes_the_tool_that_runs_it() {
         fixture.manager.load(&id, None).await.unwrap();
         let runtime = fixture.manager.configuration_runtime(&id).unwrap();
         let resources = runtime.runtime_resources();
-        assert!(resources.capability().model_skill_entries().is_empty());
+        assert_eq!(resources.capability().model_skill_entries(), []);
         let declarations = resources.capability().tool_registry().model_definitions();
         let prompt = system_prompt(&runtime);
         let reconcile = || async {
@@ -1675,7 +1601,7 @@ async fn a_child_only_skill_version_changes_the_tool_that_runs_it() {
         reconcile().await;
         assert_ne!(version(&runtime), before, "the child runs the new version");
         let resources = runtime.runtime_resources();
-        assert!(resources.capability().model_skill_entries().is_empty());
+        assert_eq!(resources.capability().model_skill_entries(), []);
         assert_eq!(
             resources.capability().tool_registry().model_definitions(),
             declarations
@@ -1684,7 +1610,10 @@ async fn a_child_only_skill_version_changes_the_tool_that_runs_it() {
         let changes = configuration_changes(&runtime);
         assert_eq!(changes.len(), facts + 1, "{changes:?}");
         assert_eq!(changes[facts].tools.changed.names, ["subagent"]);
-        assert!(changes[facts].skills.changed.names.is_empty());
+        assert_eq!(
+            changes[facts].skills.changed.names,
+            [] as [std::string::String; 0]
+        );
         let catalog = configuration_catalogs(&runtime.tool_runtime().durable_store())
             .pop()
             .unwrap();
@@ -1785,7 +1714,6 @@ async fn unselected_skill_catalog_updates_future_overrides_without_preparation_o
         let updated = runtime.runtime_resources();
         let idle = resolve(&updated, "idle").unwrap();
         assert_eq!(idle.skills[0].catalog_entry.description, "Latest");
-        assert_eq!(idle.skills[0].dependencies.python["rustx-review-must-not-install"], "3.0");
         assert_eq!(resolve(&updated, "new-skill").unwrap().skills[0].catalog_entry.description, "New");
         assert_eq!(resolve(&old, "idle").unwrap().skills[0].catalog_entry.description, "Original");
         assert!(matches!(resolve(&old, "new-skill"), Err(SubagentResolutionError::UnknownSkill { .. })));
@@ -1801,7 +1729,10 @@ async fn unselected_skill_catalog_updates_future_overrides_without_preparation_o
         assert!(matches!(resolve(&removed, "new-skill"), Err(SubagentResolutionError::UnknownSkill { .. })));
         assert_eq!(removed.capability().revision(), capability_revision);
         assert_eq!(configuration_changes(&runtime).len(), facts);
-        assert!(removed.capability().python_environment().is_none());
+        assert_eq!(
+            removed.capability().effective_environment(),
+            old.capability().effective_environment()
+        );
         fixture.manager.unload(&fixture.sessions[0].active_conversation_id).await.unwrap();
         skill("cold-skill", "Added while cold", false, "1.0");
         let mut changes = fixture.manager.configuration_changes();
@@ -1821,7 +1752,10 @@ async fn unselected_skill_catalog_updates_future_overrides_without_preparation_o
         assert_eq!(resolve(&cold, "cold-skill").unwrap().skills[0].catalog_entry.description, "Added while cold");
         assert!(matches!(resolve(&cold, "idle"), Err(SubagentResolutionError::SkillNotModelVisible { .. })));
         assert_eq!(configuration_changes(&reloaded).len(), facts);
-        assert!(cold.capability().python_environment().is_none());
+        assert_eq!(
+            cold.capability().effective_environment(),
+            old.capability().effective_environment()
+        );
         fixture.close().await;
     }).await;
 }
@@ -1904,6 +1838,10 @@ async fn model_facts_follow_the_invocations_that_run() {
                 id: "local".into(),
                 authored: Some(
                     crate::local_runtime::configuration::settings::ProviderWrite {
+                        display_name: None,
+                        hidden: false,
+                        icon: None,
+                        protocol: crate::model::ModelProtocol::OpenAiChatCompletions,
                         base_url: fixture.provider.url("/v2"),
                         credential:
                             crate::local_runtime::configuration::settings::CredentialEdit::Retain,
@@ -2165,15 +2103,14 @@ async fn an_environment_value_change_is_recorded_without_its_value() {
     .await;
 }
 
-/// Root Tools run in the whole effective environment, so a new shared Skill
-/// Python environment — a new content-addressed root, as a dependency change
-/// prepares — is execution policy even with every authorized entry, Tool and
-/// selected Skill unchanged, and the fact carries no path.
+/// An authorized tool-environment change is execution policy. The fact names
+/// the changed variable and does not carry its value. Skill metadata is not
+/// an environment.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_new_skill_environment_is_execution_policy() {
+async fn an_authorized_environment_change_is_execution_policy() {
     bounded(async {
         use crate::runtime::configuration_commit::{
-            ConfigurationChange, ConfigurationChangeReason, ConfigurationDomain,
+            ConfigurationChangeReason, ConfigurationDomain, configuration_change_between,
         };
         let fixture = Fixture::with_session_count(None, 1).await;
         let id = fixture.sessions[0].id.clone();
@@ -2181,25 +2118,19 @@ async fn a_new_skill_environment_is_execution_policy() {
         let runtime = fixture.manager.configuration_runtime(&id).unwrap();
         let before = runtime.runtime_resources();
         let model = runtime.model_state_for_test();
-        let environment = before.capability().effective_environment();
-        let prepared = |root: &str| {
-            before.with_effective_environment(environment.with_overlay(
-                &crate::tools::environment::ToolEnvironmentOverlay::python(std::path::Path::new(
-                    root,
-                )),
-            ))
+        let prepared = |value: &str| {
+            before.with_effective_environment(
+                crate::tools::environment::ToolEnvironment::from_authorized([(
+                    "MODE".to_owned(),
+                    value.to_owned(),
+                )])
+                .expect("authorized environment"),
+            )
         };
-        let (first, second) = (prepared("/env/python-sha-a"), prepared("/env/python-sha-b"));
-        assert_eq!(
-            first
-                .capability()
-                .effective_environment()
-                .authorized_entries(),
-            environment.authorized_entries()
-        );
+        let (first, second) = (prepared("value-alpha"), prepared("value-bravo"));
         let change = |old: &crate::runtime::RuntimeResourceSnapshot,
                       new: &crate::runtime::RuntimeResourceSnapshot| {
-            ConfigurationChange::between(
+            configuration_change_between(
                 ConfigurationChangeReason::Source,
                 (1, 2),
                 (old, &model),
@@ -2210,11 +2141,11 @@ async fn a_new_skill_environment_is_execution_policy() {
             change(&first, &first).is_none(),
             "the same environment is no change"
         );
-        let (fact, content) = change(&first, &second).expect("a new environment root changes");
+        let (fact, content) = change(&first, &second).expect("a new authorized entry changes");
         assert_eq!(fact.domains, [ConfigurationDomain::ExecutionPolicy]);
         assert!(fact.tools.is_empty() && fact.skills.is_empty(), "{fact:?}");
         assert!(
-            !content.catalog.contains("python-sha"),
+            !content.catalog.contains("value-alpha") && !content.catalog.contains("value-bravo"),
             "{}",
             content.catalog
         );
@@ -2280,7 +2211,10 @@ async fn a_removal_retains_every_removed_definition() {
         assert_eq!(changes.len(), 1, "{changes:?}");
         assert_eq!(changes[0].skills.removed.total, 17);
         assert_eq!(changes[0].skills.removed.names.len(), 16);
-        assert!(fixture.provider.request_bodies().is_empty());
+        assert_eq!(
+            fixture.provider.request_bodies(),
+            [] as [std::string::String; 0]
+        );
         let store = runtime.tool_runtime().durable_store();
         drop(runtime);
         let _ = fixture.manager.drain_all_runtimes().await;
@@ -2306,7 +2240,7 @@ async fn a_removal_retains_every_removed_definition() {
 }
 
 /// Every guidance file the loader reads is watched: an external edit of the
-/// User `AGENTS.md` and of a Workspace `AGENTS.MD` each commits on its own,
+/// User `AGENTS.md` and of a Workspace `AGENTS.md` each commits on its own,
 /// with no save, rescan or second edit.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn external_guidance_edits_commit_through_the_source_watch() {
@@ -2330,7 +2264,7 @@ async fn external_guidance_edits_commit_through_the_source_watch() {
                 changed.changed().await.unwrap();
             }
             std::fs::write(
-                fixture.workspaces[0].join("AGENTS.MD"),
+                fixture.workspaces[0].join("AGENTS.md"),
                 "workspace guidance from an editor",
             )
             .unwrap();
@@ -2342,6 +2276,69 @@ async fn external_guidance_edits_commit_through_the_source_watch() {
         let (watched, ()) = tokio::join!(fixture.manager.run_source_watch(stop.clone()), edit);
         watched.unwrap();
         assert_eq!(configuration_changes(&runtime).len(), 2);
+        fixture.close().await;
+    })
+    .await;
+}
+
+/// A standalone root Markdown skill is discovered and updated from its own
+/// file notifications, without a collection event or an explicit rescan.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn standalone_skill_file_notifications_publish_the_live_catalog() {
+    bounded(async {
+        let fixture = Fixture::with_session_count(None, 1).await;
+        let collection = fixture.workspaces[0].join(".agents/skills");
+        std::fs::create_dir_all(&collection).unwrap();
+        let id = &fixture.sessions[0].id;
+        fixture.manager.load(id, None).await.unwrap();
+        select_all_skills(&fixture).await;
+        let runtime = fixture.manager.configuration_runtime(id).unwrap();
+        let descriptions = || {
+            runtime
+                .runtime_resources()
+                .capability()
+                .model_skill_entries()
+                .iter()
+                .map(|entry| entry.description.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(descriptions(), [] as [std::string::String; 0]);
+        let facts = configuration_changes(&runtime).len();
+        injected_only(&fixture);
+        let stop = tokio_util::sync::CancellationToken::new();
+        let edit = async {
+            watch_settled(&fixture).await;
+            let mut changed = fixture.manager.configuration_changes();
+            let file = collection.join("guide.md");
+            for (kind, description) in [
+                (
+                    notify::EventKind::Create(notify::event::CreateKind::File),
+                    "First version",
+                ),
+                (
+                    notify::EventKind::Modify(notify::event::ModifyKind::Any),
+                    "Second version",
+                ),
+            ] {
+                std::fs::write(
+                    &file,
+                    format!("---\nname: guide\ndescription: {description}\n---\nbody\n"),
+                )
+                .unwrap();
+                assert!(
+                    fixture
+                        .manager
+                        .notify_source_watch(notify::Event::new(kind).add_path(file.clone()))
+                );
+                while descriptions() != [description] {
+                    changed.changed().await.unwrap();
+                }
+            }
+            stop.cancel();
+        };
+        let (watched, ()) = tokio::join!(fixture.manager.run_source_watch(stop.clone()), edit);
+        watched.unwrap();
+        assert_eq!(configuration_changes(&runtime).len(), facts + 2);
         fixture.close().await;
     })
     .await;
@@ -2405,124 +2402,6 @@ async fn a_replaced_skill_directory_keeps_feeding_the_source_watch() {
             stop.cancel();
         };
         let (watched, ()) = tokio::join!(fixture.manager.run_source_watch(stop.clone()), edit);
-        watched.unwrap();
-        fixture.close().await;
-    })
-    .await;
-}
-
-/// Hidden entries count toward collection admission even though they are not
-/// Skill candidates. Their own structural events remove and restore the
-/// selected catalog, including definition edits while candidate watches are
-/// absent at the over-budget boundary.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn hidden_skill_collection_entries_invalidate_the_budget_and_recover_watches() {
-    bounded(async {
-        let fixture = Fixture::with_session_count(None, 1).await;
-        let id = fixture.sessions[0].id.clone();
-        let collection = fixture.workspaces[0].join(".agents/skills");
-        let package = collection.join("guide");
-        std::fs::create_dir_all(package.join("assets/deep")).unwrap();
-        std::fs::File::create(package.join("assets/deep/large.bin"))
-            .unwrap()
-            .set_len(2 * 1024 * 1024 * 1024)
-            .unwrap();
-        let definition = package.join("SKILL.md");
-        let write_definition = |description: &str| {
-            std::fs::write(
-                &definition,
-                format!("---\nname: guide\ndescription: {description}\n---\nlive body\n"),
-            )
-            .unwrap();
-        };
-        write_definition("Original");
-        for index in 0..1023 {
-            std::fs::write(collection.join(format!(".ignored-{index}")), []).unwrap();
-        }
-        fixture.manager.load(&id, None).await.unwrap();
-        let runtime = fixture.manager.configuration_runtime(&id).unwrap();
-        select_all_skills(&fixture).await;
-        let descriptions = || {
-            runtime
-                .runtime_resources()
-                .capability()
-                .model_skill_entries()
-                .iter()
-                .map(|entry| entry.description.clone())
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(descriptions(), ["Original"]);
-        injected_only(&fixture);
-        let captured = fixture
-            .manager
-            .registry
-            .0
-            .lock()
-            .unwrap()
-            .source_watch_captured
-            .clone();
-        let stop = tokio_util::sync::CancellationToken::new();
-        let observe = async {
-            watch_settled(&fixture).await;
-            let overflow = collection.join(".overflow");
-            captured.arm();
-            std::fs::write(&overflow, []).unwrap();
-            assert!(
-                fixture.manager.notify_source_watch(
-                    notify::Event::new(notify::EventKind::Create(notify::event::CreateKind::File))
-                        .add_path(overflow.clone())
-                )
-            );
-            captured.entered().await;
-            applied(&fixture, 0).await;
-            assert!(
-                descriptions().is_empty(),
-                "1,025 entries must suppress the collection"
-            );
-            assert!(
-                runtime
-                    .runtime_resources()
-                    .capability()
-                    .skills()
-                    .diagnostics()
-                    .iter()
-                    .any(|diagnostic| diagnostic.to_string().contains("exceeds 1024"))
-            );
-            // Candidate watches are gone while the collection is over budget.
-            // No definition event is injected: only removing the hidden entry
-            // may recover the changed definition.
-            write_definition("Changed while unwatched");
-            let passes = *settled_passes(&fixture).borrow();
-            captured.release();
-            captured.parked(0).await;
-            settled_passes(&fixture)
-                .wait_for(|settled| *settled > passes)
-                .await
-                .unwrap();
-            captured.arm();
-            std::fs::remove_file(&overflow).unwrap();
-            assert!(
-                fixture.manager.notify_source_watch(
-                    notify::Event::new(notify::EventKind::Remove(notify::event::RemoveKind::File))
-                        .add_path(overflow)
-                )
-            );
-            captured.entered().await;
-            applied(&fixture, 0).await;
-            assert_eq!(descriptions(), ["Changed while unwatched"]);
-            // A definition event received after recovery's capture, before the
-            // next watch adjustment, must continue to update the catalog.
-            let mut changes = fixture.manager.configuration_changes();
-            write_definition("After rearm");
-            assert!(fixture.manager.notify_source_watch(modified(&definition)));
-            captured.release();
-            captured.parked(0).await;
-            while descriptions() != ["After rearm"] {
-                changes.changed().await.unwrap();
-            }
-            stop.cancel();
-        };
-        let (watched, ()) = tokio::join!(fixture.manager.run_source_watch(stop.clone()), observe);
         watched.unwrap();
         fixture.close().await;
     })
@@ -2784,74 +2663,6 @@ async fn a_user_skill_inside_a_workspace_refreshes_every_consumer() {
     .await;
 }
 
-/// A selected instruction file outside the fixed sources is a captured
-/// input: its edit, the only notification, reaches the resident runtime.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn an_edited_selected_instruction_file_reaches_the_resident_runtime() {
-    bounded(async {
-        let fixture = Fixture::with_session_count(None, 1).await;
-        let id = fixture.sessions[0].id.clone();
-        let policy = fixture.workspaces[0].join("docs/policy.md");
-        std::fs::create_dir_all(policy.parent().unwrap()).unwrap();
-        std::fs::write(&policy, "Policy version A").unwrap();
-        let config = fixture.workspaces[0].join("rustx.toml");
-        let mut document = std::fs::read_to_string(&config).unwrap();
-        document.push_str("\n[agent.agents_md]\nfiles = [\"docs/policy.md\"]\n");
-        std::fs::write(&config, document).unwrap();
-        fixture.manager.load(&id, None).await.unwrap();
-        let runtime = fixture.manager.configuration_runtime(&id).unwrap();
-        let policy_text = |runtime: &crate::runtime::ConversationRuntime| {
-            runtime
-                .runtime_resources()
-                .project_instructions()
-                .unwrap_or_default()
-                .to_owned()
-        };
-        assert!(policy_text(&runtime).contains("Policy version A"));
-        while !fixture.manager.applications.lock().worker_idle() {
-            tokio::task::yield_now().await;
-        }
-        injected_only(&fixture);
-        let captured = fixture
-            .manager
-            .registry
-            .0
-            .lock()
-            .unwrap()
-            .source_watch_captured
-            .clone();
-        captured.arm();
-        let stop = tokio_util::sync::CancellationToken::new();
-        let observe = async {
-            watch_settled(&fixture).await;
-            // Edited before the watch starts: the injected event is the only one.
-            std::fs::write(&policy, "Policy version B").unwrap();
-            let edit =
-                notify::Event::new(notify::EventKind::Modify(notify::event::ModifyKind::Any))
-                    .add_path(policy.clone());
-            while !fixture.manager.notify_source_watch(edit.clone()) {
-                tokio::task::yield_now().await;
-            }
-            captured.entered().await;
-            applied(&fixture, 0).await;
-            while !fixture.manager.applications.lock().worker_idle() {
-                tokio::task::yield_now().await;
-            }
-            assert!(
-                policy_text(&runtime).contains("Policy version B"),
-                "the edit was not routed: {}",
-                policy_text(&runtime)
-            );
-            captured.release();
-            stop.cancel();
-        };
-        let (watched, ()) = tokio::join!(fixture.manager.run_source_watch(stop.clone()), observe);
-        watched.unwrap();
-        fixture.close().await;
-    })
-    .await;
-}
-
 fn pending_notifications(fixture: &Fixture) -> std::sync::Arc<super::super::source_watch::Pending> {
     fixture
         .manager
@@ -2897,9 +2708,7 @@ async fn a_notification_flood_stays_bounded_and_rescans_into_the_edit() {
             // The pass is parked after its capture: everything below arrives
             // while the watch is busy.
             captured.entered().await;
-            let mut document = std::fs::read_to_string(&config).unwrap();
-            document.push_str("\n[agent]\ninstructions = \"reached by the rescan\"\n");
-            std::fs::write(&config, document).unwrap();
+            std::fs::write(workspace.join("AGENTS.md"), "reached by the rescan").unwrap();
             let pending = pending_notifications(&fixture);
             let bound = super::super::source_watch::PENDING_PATHS;
             for index in 0..4 * bound {
@@ -2995,21 +2804,120 @@ fn project_text(runtime: &crate::runtime::ConversationRuntime) -> String {
         .to_owned()
 }
 
-/// Select `file` (relative to the first Workspace) as a root instruction file.
-fn select_instruction_file(fixture: &Fixture, file: &str) {
-    let config = fixture.workspaces[0].join("rustx.toml");
-    let mut document = std::fs::read_to_string(&config).unwrap();
-    std::fmt::Write::write_fmt(
-        &mut document,
-        format_args!("\n[agent.agents_md]\nfiles = [{file:?}]\n"),
-    )
-    .unwrap();
-    std::fs::write(&config, document).unwrap();
+/// Exercise captured symlink dependencies through the canonical guidance file.
+fn link_workspace_guidance(fixture: &Fixture, target: &str) {
+    std::os::unix::fs::symlink(target, fixture.workspaces[0].join("AGENTS.md")).unwrap();
 }
 
 fn modified(path: &std::path::Path) -> notify::Event {
     notify::Event::new(notify::EventKind::Modify(notify::event::ModifyKind::Any))
         .add_path(path.to_path_buf())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn removing_a_hidden_skill_entry_recovers_collection_admission() {
+    hidden_skill_budget_change(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn creating_a_hidden_skill_entry_invalidates_collection_admission() {
+    hidden_skill_budget_change(true).await;
+}
+
+/// Only the concrete hidden child notification reaches the watch loop. The
+/// capture gate proves routing completed before checking retained source truth
+/// and the catalog published into the resident runtime.
+async fn hidden_skill_budget_change(create: bool) {
+    bounded(async {
+        let fixture = Fixture::with_session_count(None, 1).await;
+        let collection = fixture.workspaces[0].join(".agents/skills");
+        let package = collection.join("guide");
+        std::fs::create_dir_all(&package).unwrap();
+        std::fs::write(
+            package.join("SKILL.md"),
+            "---\nname: guide\ndescription: Guide\n---\n",
+        )
+        .unwrap();
+        for index in 0..if create { 2047 } else { 2048 } {
+            std::fs::write(collection.join(format!(".hidden-{index}")), "").unwrap();
+        }
+        let id = &fixture.sessions[0].id;
+        fixture.manager.load(id, None).await.unwrap();
+        select_all_skills(&fixture).await;
+        let runtime = fixture.manager.configuration_runtime(id).unwrap();
+        let captured_skills = || {
+            let applications = fixture.manager.applications.lock();
+            let discovery = &applications
+                .test_desired_source(&fixture.workspaces[0])
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .context
+                .as_ref()
+                .unwrap()
+                .skill_discovery;
+            (discovery.revision(), discovery.packages.len())
+        };
+        let catalog_size = || {
+            runtime
+                .runtime_resources()
+                .capability()
+                .model_skill_entries()
+                .len()
+        };
+        assert_eq!(catalog_size(), usize::from(create));
+        injected_only(&fixture);
+        let captured = fixture
+            .manager
+            .registry
+            .0
+            .lock()
+            .unwrap()
+            .source_watch_captured
+            .clone();
+        captured.arm();
+        let stop = tokio_util::sync::CancellationToken::new();
+        let observe = async {
+            watch_settled(&fixture).await;
+            let before = captured_skills();
+            assert_eq!(before.1, usize::from(create));
+            let changed = collection.join(".hidden-2047");
+            let kind = if create {
+                std::fs::write(&changed, "").unwrap();
+                notify::EventKind::Create(notify::event::CreateKind::File)
+            } else {
+                std::fs::remove_file(&changed).unwrap();
+                notify::EventKind::Remove(notify::event::RemoveKind::File)
+            };
+            assert!(
+                fixture
+                    .manager
+                    .notify_source_watch(notify::Event::new(kind).add_path(changed))
+            );
+            captured.entered().await;
+            applied(&fixture, 0).await;
+            while !fixture.manager.applications.lock().worker_idle() {
+                tokio::task::yield_now().await;
+            }
+            let after = captured_skills();
+            assert_ne!(
+                after.0, before.0,
+                "hidden entry did not invalidate retained source discovery"
+            );
+            assert_eq!(after.1, usize::from(!create));
+            assert_eq!(
+                catalog_size(),
+                usize::from(!create),
+                "resident skill catalog was not published"
+            );
+            captured.release();
+            stop.cancel();
+        };
+        let (watched, ()) = tokio::join!(fixture.manager.run_source_watch(stop.clone()), observe);
+        watched.unwrap();
+        fixture.close().await;
+    })
+    .await;
 }
 
 /// A newly selected instruction file whose first capture fails stays an
@@ -3041,7 +2949,7 @@ async fn a_newly_selected_file_that_fails_its_first_capture_recovers_from_its_ow
             let policy = fixture.workspaces[0].join("docs/new-policy.md");
             std::fs::create_dir_all(policy.parent().unwrap()).unwrap();
             std::fs::write(&policy, b"\xff\xfe not UTF-8").unwrap();
-            select_instruction_file(&fixture, "docs/new-policy.md");
+            link_workspace_guidance(&fixture, "docs/new-policy.md");
             let config = modified(&fixture.workspaces[0].join("rustx.toml"));
             while !fixture.manager.notify_source_watch(config.clone()) {
                 tokio::task::yield_now().await;
@@ -3058,7 +2966,7 @@ async fn a_newly_selected_file_that_fails_its_first_capture_recovers_from_its_ow
                     .lock()
                     .source_inputs()
                     .iter()
-                    .any(|(_, file)| file == &policy),
+                    .any(|(_, file)| file == &fixture.workspaces[0].join("AGENTS.md")),
                 "the failed input is not observed"
             );
             // The pass after this capture watches the failed input and captures
@@ -3112,7 +3020,7 @@ async fn an_edited_absolute_link_target_reaches_the_resident_runtime() {
         std::fs::create_dir_all(workspace.join("docs")).unwrap();
         std::fs::write(&target, "Policy version A").unwrap();
         std::os::unix::fs::symlink(&target, workspace.join("docs/policy.md")).unwrap();
-        select_instruction_file(&fixture, "docs/policy.md");
+        link_workspace_guidance(&fixture, "docs/policy.md");
         fixture.manager.load(&id, None).await.unwrap();
         let runtime = fixture.manager.configuration_runtime(&id).unwrap();
         assert!(project_text(&runtime).contains("Policy version A"));
@@ -3227,7 +3135,7 @@ async fn a_repointed_intermediate_link_reaches_the_resident_runtime() {
         std::os::unix::fs::symlink("../v1", workspace.join("links/current")).unwrap();
         std::os::unix::fs::symlink(workspace.join("links/current"), workspace.join("docs"))
             .unwrap();
-        select_instruction_file(&fixture, "docs/policy.md");
+        link_workspace_guidance(&fixture, "docs/policy.md");
         fixture
             .manager
             .load(&fixture.sessions[0].id, None)
@@ -3244,28 +3152,20 @@ async fn a_repointed_intermediate_link_reaches_the_resident_runtime() {
     .await;
 }
 
-/// A User instruction file outside every Workspace keeps a link among its
-/// parents observed: re-pointing only that link reaches the resident runtime.
+/// Global AGENTS.md can use a target beneath its own resource root.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_repointed_parent_link_of_an_external_user_input_reaches_the_resident_runtime() {
+async fn a_repointed_parent_link_of_global_guidance_reaches_the_resident_runtime() {
     bounded(async {
         let fixture = Fixture::with_session_count(None, 1).await;
-        let shared = std::fs::canonicalize(fixture.workspaces[0].parent().unwrap())
-            .unwrap()
-            .join("shared");
-        versioned_policies(&shared);
-        std::os::unix::fs::symlink("v1", shared.join("current")).unwrap();
-        let config = fixture.manager.configuration.sources.config_path.clone();
-        let mut document = std::fs::read_to_string(&config).unwrap();
-        std::fmt::Write::write_fmt(
-            &mut document,
-            format_args!(
-                "\n[agent.agents_md]\nfiles = [{:?}]\n",
-                shared.join("current/policy.md")
-            ),
-        )
-        .unwrap();
-        std::fs::write(&config, document).unwrap();
+        let root = fixture
+            .manager
+            .configuration
+            .sources
+            .home_directory
+            .join("rustx/.agents");
+        versioned_policies(&root);
+        std::os::unix::fs::symlink("v1", root.join("current")).unwrap();
+        std::os::unix::fs::symlink("current/policy.md", root.join("AGENTS.md")).unwrap();
         fixture
             .manager
             .load(&fixture.sessions[0].id, None)
@@ -3273,7 +3173,7 @@ async fn a_repointed_parent_link_of_an_external_user_input_reaches_the_resident_
             .unwrap();
         a_repointed_link_reaches_the_resident_runtime(
             &fixture,
-            &shared.join("current"),
+            &root.join("current"),
             std::path::Path::new("v2"),
         )
         .await;
@@ -3312,7 +3212,7 @@ async fn a_selected_file_beneath_a_non_directory_recovers_when_the_directory_is_
             let docs = fixture.workspaces[0].join("docs");
             let policy = docs.join("policy.md");
             std::fs::write(&docs, "not a directory").unwrap();
-            select_instruction_file(&fixture, "docs/policy.md");
+            link_workspace_guidance(&fixture, "docs/policy.md");
             let config = modified(&fixture.workspaces[0].join("rustx.toml"));
             while !fixture.manager.notify_source_watch(config.clone()) {
                 tokio::task::yield_now().await;
@@ -3329,7 +3229,7 @@ async fn a_selected_file_beneath_a_non_directory_recovers_when_the_directory_is_
                     .lock()
                     .source_inputs()
                     .iter()
-                    .any(|(_, file)| file == &policy),
+                    .any(|(_, file)| file == &fixture.workspaces[0].join("AGENTS.md")),
                 "the unauthorized input is not observed"
             );
             // Let the failed capture's handling finish entirely, including
@@ -3399,7 +3299,7 @@ async fn an_edit_before_a_new_input_is_watched_is_captured_once_it_is() {
             let policy = fixture.workspaces[0].join("docs/policy.md");
             std::fs::create_dir_all(policy.parent().unwrap()).unwrap();
             std::fs::write(&policy, "Policy version A").unwrap();
-            select_instruction_file(&fixture, "docs/policy.md");
+            link_workspace_guidance(&fixture, "docs/policy.md");
             let config = modified(&fixture.workspaces[0].join("rustx.toml"));
             while !fixture.manager.notify_source_watch(config.clone()) {
                 tokio::task::yield_now().await;
@@ -3440,7 +3340,7 @@ async fn a_replaced_input_directory_recaptures_its_readers() {
         let docs = fixture.workspaces[0].join("docs");
         std::fs::create_dir_all(&docs).unwrap();
         std::fs::write(docs.join("policy.md"), "Policy version A").unwrap();
-        select_instruction_file(&fixture, "docs/policy.md");
+        link_workspace_guidance(&fixture, "docs/policy.md");
         fixture.manager.load(&id, None).await.unwrap();
         let runtime = fixture.manager.configuration_runtime(&id).unwrap();
         assert!(project_text(&runtime).contains("Policy version A"));
@@ -3505,92 +3405,6 @@ fn context_failed(fixture: &Fixture) -> bool {
         })
 }
 
-/// A Named Agent's newly selected instruction file that fails its first
-/// capture is an input although the diagnostic names the Agent's TOML: fixing
-/// only that file, through its own notification, recovers the capture.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_named_agent_file_that_fails_its_first_capture_recovers_from_its_own_edit() {
-    bounded(async {
-        let fixture = Fixture::with_session_count(None, 1).await;
-        let id = fixture.sessions[0].id.clone();
-        let helper = fixture.workspaces[0].join(".agents/agents/helper.toml");
-        std::fs::create_dir_all(helper.parent().unwrap()).unwrap();
-        std::fs::write(&helper, "description = 'Help'\ninstructions = 'Assist'\n").unwrap();
-        let config = fixture.workspaces[0].join("rustx.toml");
-        let mut document = std::fs::read_to_string(&config).unwrap();
-        document.push_str("\n[agent]\nagents = [\"helper\"]\n");
-        std::fs::write(&config, document).unwrap();
-        fixture.manager.load(&id, None).await.unwrap();
-        while !fixture.manager.applications.lock().worker_idle() {
-            tokio::task::yield_now().await;
-        }
-        assert!(!context_failed(&fixture));
-        let file = fixture.workspaces[0].join("docs/helper.md");
-        injected_only(&fixture);
-        let captured = fixture
-            .manager
-            .registry
-            .0
-            .lock()
-            .unwrap()
-            .source_watch_captured
-            .clone();
-        captured.arm();
-        let stop = tokio_util::sync::CancellationToken::new();
-        let observe = async {
-            watch_settled(&fixture).await;
-            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-            std::fs::write(&file, b"\xff\xfe not UTF-8").unwrap();
-            std::fs::write(
-                &helper,
-                "description = 'Help'\ninstructions = 'Assist'\n[agents_md]\nfiles = ['docs/helper.md']\n",
-            )
-            .unwrap();
-            assert!(fixture.manager.notify_source_watch(modified(&helper)));
-            captured.entered().await;
-            while !fixture.manager.applications.lock().worker_idle() {
-                tokio::task::yield_now().await;
-            }
-            assert!(context_failed(&fixture), "the invalid file did not fail the capture");
-            assert!(
-                fixture
-                    .manager
-                    .applications
-                    .lock()
-                    .source_inputs()
-                    .iter()
-                    .any(|(_, input)| input == &file),
-                "the file the capture failed at is not an input"
-            );
-            let passes = *settled_passes(&fixture).borrow();
-            captured.release();
-            captured.parked(0).await;
-            settled_passes(&fixture)
-                .wait_for(|settled| *settled > passes)
-                .await
-                .unwrap();
-            while !fixture.manager.applications.lock().worker_idle() {
-                tokio::task::yield_now().await;
-            }
-            assert!(context_failed(&fixture));
-            captured.arm();
-            std::fs::write(&file, "Helper policy").unwrap();
-            assert!(fixture.manager.notify_source_watch(modified(&file)));
-            captured.entered().await;
-            while !fixture.manager.applications.lock().worker_idle() {
-                tokio::task::yield_now().await;
-            }
-            assert!(!context_failed(&fixture), "the fixed file did not recover");
-            captured.release();
-            stop.cancel();
-        };
-        let (watched, ()) = tokio::join!(fixture.manager.run_source_watch(stop.clone()), observe);
-        watched.unwrap();
-        fixture.close().await;
-    })
-    .await;
-}
-
 /// The first pass treats every input it finds as new: an edit after the
 /// capture that read it and before the watch started, with no notification
 /// at all, reaches the resident runtime.
@@ -3602,7 +3416,7 @@ async fn an_edit_before_the_watch_starts_is_captured_by_its_first_pass() {
         let policy = fixture.workspaces[0].join("docs/policy.md");
         std::fs::create_dir_all(policy.parent().unwrap()).unwrap();
         std::fs::write(&policy, "Policy version A").unwrap();
-        select_instruction_file(&fixture, "docs/policy.md");
+        link_workspace_guidance(&fixture, "docs/policy.md");
         fixture.manager.load(&id, None).await.unwrap();
         let runtime = fixture.manager.configuration_runtime(&id).unwrap();
         assert!(project_text(&runtime).contains("Policy version A"));
@@ -3638,14 +3452,7 @@ async fn a_published_policy_after_an_unrecorded_commit_survives_reload() {
         let loaded = fixture.manager.load(&id, None).await.unwrap();
         let runtime = fixture.manager.configuration_runtime(&id).unwrap();
         runtime.fail_next_configuration_record();
-        write(
-            &fixture,
-            0,
-            ConfigMutation::Instructions {
-                authored: Some("published, not recorded".into()),
-            },
-        )
-        .await;
+        write_guidance(&fixture, "published, not recorded".into()).await;
         let view = applied(&fixture, 0).await;
         assert!(matches!(
             view.units[&ApplyUnit::Instructions],
@@ -3714,14 +3521,7 @@ async fn a_load_returns_only_after_its_runtime_owns_the_application() {
         let loaded = fixture.manager.load(&id, None).await.unwrap();
         let runtime = fixture.manager.configuration_runtime(&id).unwrap();
         runtime.fail_next_configuration_record();
-        write(
-            &fixture,
-            0,
-            ConfigMutation::Instructions {
-                authored: Some("published, not recorded".into()),
-            },
-        )
-        .await;
+        write_guidance(&fixture, "published, not recorded".into()).await;
         let uncertain = |fixture: &Fixture| {
             fixture
                 .manager
@@ -3821,14 +3621,7 @@ async fn a_replaced_allocation_never_reattaches_late() {
         fixture.manager.load(&id, None).await.unwrap();
         let b = fixture.manager.configuration_runtime(&id).unwrap();
         b.fail_next_configuration_record();
-        write(
-            &fixture,
-            0,
-            ConfigMutation::Instructions {
-                authored: Some("published by B, not recorded".into()),
-            },
-        )
-        .await;
+        write_guidance(&fixture, "published by B, not recorded".into()).await;
         let uncertain = |fixture: &Fixture| {
             fixture
                 .manager
@@ -3882,14 +3675,7 @@ async fn a_preparation_never_attaches_the_allocation_it_outlived() {
         let loaded = fixture.manager.load(&id, None).await.unwrap();
         let a = fixture.manager.configuration_runtime(&id).unwrap();
         a.fail_next_configuration_record();
-        write(
-            &fixture,
-            0,
-            ConfigMutation::Instructions {
-                authored: Some("published by A, not recorded".into()),
-            },
-        )
-        .await;
+        write_guidance(&fixture, "published by A, not recorded".into()).await;
         let uncertain = |fixture: &Fixture| {
             fixture
                 .manager
@@ -3979,14 +3765,7 @@ async fn a_late_unrecorded_settlement_is_never_reported_applied() {
             .clone();
         settlement.arm();
         runtime.fail_next_configuration_record();
-        write(
-            &fixture,
-            0,
-            ConfigMutation::Instructions {
-                authored: Some("published, not recorded".into()),
-            },
-        )
-        .await;
+        write_guidance(&fixture, "published, not recorded".into()).await;
         // Native published B and failed to record it; its report is parked.
         settlement.entered().await;
         assert_eq!(instructions(&runtime), "published, not recorded");
@@ -4024,7 +3803,7 @@ async fn a_late_unrecorded_settlement_is_never_reported_applied() {
         settlement.release();
         changed.changed().await.unwrap();
         assert!(uncertain(&fixture.manager.configuration_application(&id).unwrap()));
-        assert!(configuration_changes(&runtime).is_empty());
+        assert_eq!(configuration_changes(&runtime), [] as [crate::runtime::configuration_commit::ConfigurationChange; 0]);
         let _ = fixture.manager.drain_all_runtimes().await;
     })
     .await;
@@ -4112,14 +3891,7 @@ async fn an_unrecorded_live_commit_is_uncertain_and_fences_admission() {
         fixture.manager.load(&id, None).await.unwrap();
         let runtime = fixture.manager.configuration_runtime(&id).unwrap();
         runtime.fail_next_configuration_record();
-        write(
-            &fixture,
-            0,
-            ConfigMutation::Instructions {
-                authored: Some("published, not recorded".into()),
-            },
-        )
-        .await;
+        write_guidance(&fixture, "published, not recorded".into()).await;
         let view = applied(&fixture, 0).await;
         assert!(
             matches!(
@@ -4129,7 +3901,10 @@ async fn an_unrecorded_live_commit_is_uncertain_and_fences_admission() {
             "{view:?}"
         );
         assert_eq!(instructions(&runtime), "published, not recorded");
-        assert!(configuration_changes(&runtime).is_empty());
+        assert_eq!(
+            configuration_changes(&runtime),
+            [] as [crate::runtime::configuration_commit::ConfigurationChange; 0]
+        );
         assert!(runtime.durability_failure().is_some());
         let desired = view.desired.clone();
         assert!(
@@ -4138,7 +3913,10 @@ async fn an_unrecorded_live_commit_is_uncertain_and_fences_admission() {
         );
         runtime.admit_now_for_test();
         assert!(!runtime.has_current_attempt());
-        assert!(fixture.provider.request_bodies().is_empty());
+        assert_eq!(
+            fixture.provider.request_bodies(),
+            [] as [std::string::String; 0]
+        );
         assert_eq!(
             fixture
                 .manager
@@ -4178,7 +3956,10 @@ async fn an_unrecorded_live_commit_is_uncertain_and_fences_admission() {
             ),
             "{view:?}"
         );
-        assert!(configuration_changes(&runtime).is_empty());
+        assert_eq!(
+            configuration_changes(&runtime),
+            [] as [crate::runtime::configuration_commit::ConfigurationChange; 0]
+        );
         let _ = fixture.manager.drain_all_runtimes().await;
     })
     .await;

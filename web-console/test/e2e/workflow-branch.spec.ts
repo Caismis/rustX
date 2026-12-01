@@ -2,19 +2,21 @@ import { test, expect, type Page } from '@playwright/test';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse } from 'yaml';
-import { startDogfood } from './dogfood-server';
+import { startDogfood, stopDogfoodPage } from './dogfood-server';
 import { connectRemote, openEmptySession } from './shell-actions';
 import { routeWorkspaceHost } from './workspace-host';
 import { captureEvidence } from './screenshot';
 import { rootBlock } from '../workflow-root';
-import type { WorkflowCheckReport } from '../../../protocol/app-server/v75';
+import type { WorkflowCheckReport } from '../../../protocol/app-server/v82';
 import { setNodePresentation } from '../../src/app/workflows/document/geometry';
 import type { WorkflowDocument } from '../../src/app/workflows/document/model';
 
 const inspector = (page: Page) => page.getByRole('complementary', { name: 'Inspector' });
 const canvas = (page: Page) => page.getByRole('region', { name: 'Workflow canvas' });
 async function activate(page: Page) {
-  const node = canvas(page).getByLabel('Branch node choose', { exact: true }); await node.focus(); await node.press('Enter');
+  const node = canvas(page).getByLabel('Branch node choose', { exact: true });
+  await expect(node).toBeVisible();
+  await node.focus(); await node.press('Enter');
 }
 
 test('six concurrent reference conditions retain numeric operators during edits in both scopes', async ({ page }) => {
@@ -36,9 +38,13 @@ test('six concurrent reference conditions retain numeric operators during edits 
     await routeWorkspaceHost(page, fixture); await page.goto('/');
     await connectRemote(page, fixture.endpoint, fixture.token); await openEmptySession(page, fixture, 'Workspace A');
     await page.getByRole('navigation', { name: 'Primary navigation' }).getByRole('button', { name: 'Workflows', exact: true }).click();
+    const owned = page.locator('[data-workflows-level="library"] section[aria-labelledby="workflows-title"] > ul');
     for (const scope of ['Global', 'Workspace']) {
       await page.getByRole('tab', { name: scope, exact: true }).click();
-      await page.getByRole('button', { name: 'concurrent_conditions', exact: true }).click(); await activate(page);
+      await expect(page.getByRole('tab', { name: scope, exact: true })).toHaveAttribute('aria-selected', 'true');
+      await owned.getByRole('button', { name: 'concurrent_conditions', exact: true }).click(); await activate(page);
+      const editor = page.locator('section[aria-labelledby="workflow-editor-title"]');
+      await expect(editor.getByText(scope === 'Global' ? 'Global' : 'Workspace: Workspace A', { exact: true })).toBeVisible();
       const title = inspector(page).getByRole('textbox', { name: 'Node title', exact: true });
       await title.fill('Overlapping candidate one'); await title.press('Enter');
       await title.fill('Overlapping candidate two'); await title.press('Enter');
@@ -48,11 +54,14 @@ test('six concurrent reference conditions retain numeric operators during edits 
       await page.getByRole('button', { name: 'Save File', exact: true }).click();
       await page.getByRole('button', { name: 'Save File', exact: true }).waitFor({ state: 'visible' });
       await expect(page.getByText('No unsaved changes', { exact: true })).toBeVisible();
+      const file = join(scope === 'Global' ? global : workspace, 'concurrent_conditions.yaml');
+      expect(readFileSync(file, 'utf8')).toContain('Overlapping candidate two');
+      expect(parse(readFileSync(file, 'utf8')).block.nodes.choose.cases[0].condition).toEqual(document.block.nodes.choose.cases[0].condition);
       await page.getByRole('button', { name: 'Back to Workflows', exact: true }).first().click();
     }
     expect(errors).toEqual([]);
     expect((await fixture.control('requests')).requests).toHaveLength(0);
-  } finally { await fixture.stop(false); }
+  } finally { await stopDogfoodPage(page, fixture, false); }
 });
 
 for (const width of [1440, 390]) test(`single integer token retains string template semantics after save at ${width}px`, async ({ page }, info) => {
@@ -108,7 +117,7 @@ for (const width of [1440, 390]) test(`single integer token retains string templ
     expect((await fixture.control('requests')).requests).toHaveLength(0);
     await expect(page.locator('vite-error-overlay')).toHaveCount(0);
     expect(errors).toEqual([]);
-  } finally { await fixture.stop(false); }
+  } finally { await stopDogfoodPage(page, fixture, false); }
 });
 
 for (const width of [1440, 390]) test(`object-array membership retains its full operand through editing and save at ${width}px`, async ({ page }, info) => {
@@ -158,7 +167,7 @@ for (const width of [1440, 390]) test(`object-array membership retains its full 
     await expect(page.locator('vite-error-overlay')).toHaveCount(0);
     expect((await fixture.control('requests')).requests).toHaveLength(0);
     expect(errors).toEqual([]);
-  } finally { await fixture.stop(false); }
+  } finally { await stopDogfoodPage(page, fixture, false); }
 });
 
 test('authors ordered IF ELIF ELSE conditions and stable exits with the Dify-style card and panel', async ({ page }, info) => {
@@ -257,7 +266,7 @@ test('authors ordered IF ELIF ELSE conditions and stable exits with the Dify-sty
     await expect(inspector(page)).toHaveCSS('position', 'absolute'); await captureEvidence(page, 'branch-mobile', info);
     await expect(page.locator('vite-error-overlay')).toHaveCount(0); expect(errors).toEqual([]);
     expect((await fixture.control('requests')).requests).toHaveLength(0);
-  } finally { await fixture.stop(false); }
+  } finally { await stopDogfoodPage(page, fixture, false); }
 });
 
 test('branch variable picker shows upstream outputs and excludes parallel siblings and later nodes', async ({ page }, info) => {
@@ -295,5 +304,5 @@ test('branch variable picker shows upstream outputs and excludes parallel siblin
     await picker.getByRole('button', { name: /^before \/ text ·/ }).click();
     await expect(picker).toHaveCount(0);
     expect(errors).toEqual([]);
-  } finally { await fixture.stop(false); }
+  } finally { await stopDogfoodPage(page, fixture, false); }
 });

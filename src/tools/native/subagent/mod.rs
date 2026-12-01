@@ -14,8 +14,8 @@ use crate::tools::deadline::ToolProgressCapability;
 use crate::tools::executor::{ToolExecutionContext, ToolExecutionHandle, ToolExecutor};
 use crate::tools::native::registration::{NativeToolRegistration, input_schema};
 use crate::tools::types::{
-    ToolCancellationPhase, ToolConcurrencyPolicy, ToolDefinition, ToolExecutionPolicy,
-    ToolExecutionResult, ToolExecutionStatus, ToolInvocation, ToolOrigin, ToolReplayPolicy,
+    ToolCancellationPhase, ToolDefinition, ToolExecutionPolicy, ToolExecutionResult,
+    ToolExecutionStatus, ToolInvocation, ToolOrigin, ToolReplayPolicy,
 };
 
 use super::input::decode;
@@ -53,9 +53,12 @@ pub(super) fn registration(
     subagents: SubagentRegistry,
     catalog: &AgentCatalog,
 ) -> NativeToolRegistration {
-    NativeToolRegistration::new(
-        definition(catalog),
-        std::sync::Arc::new(SubagentExecutor { subagents }),
+    super::freeze_named_agent_permissions(
+        NativeToolRegistration::new(
+            definition(catalog),
+            std::sync::Arc::new(SubagentExecutor { subagents }),
+        ),
+        catalog,
     )
 }
 
@@ -87,8 +90,6 @@ pub(super) fn definition(catalog: &AgentCatalog) -> ToolDefinition {
         ),
         input_schema: input_schema::<SubagentInput>(),
         execution_policy: ToolExecutionPolicy::ForegroundOnly,
-        concurrency_policy: ToolConcurrencyPolicy::Sequential,
-        approval_policy: crate::tools::types::ToolApprovalPolicy::Never,
         replay_policy: ToolReplayPolicy::Never,
         origin: ToolOrigin::Builtin,
     }
@@ -195,7 +196,6 @@ impl ToolExecutor for SubagentExecutor {
                         title: input.title.trim().into(),
                         execution_policy: subagent_context.execution_policy(),
                         resolved,
-                        approval_mode: subagent_context.approval_mode(),
                     },
                     admission: crate::runtime::subagent::ActivationAdmission {
                         attachments: Vec::new(),
@@ -209,6 +209,7 @@ impl ToolExecutor for SubagentExecutor {
                                 .clone(),
                         },
                         terminal: SubagentTerminalMode::Normal,
+                        approval_mode: subagent_context.approval_mode(),
                     },
                 };
                 // One attempt-derived cancellation authority owns the whole
@@ -295,14 +296,10 @@ mod tests {
                     execution_deadline: None,
                     tools: Vec::new(),
                     skills: crate::runtime::agent_profile::AgentSkillSelection::default(),
-                    project_instructions:
-                        crate::runtime::agent_profile::AgentProjectInstructionPolicy {
-                            inherit: true,
-                            files: Vec::new(),
-                        },
+                    inherit_project_instructions: true,
+                    permissions: None,
                     extensions: crate::extensions::NativeAgentExtensionsDocument::default()
                         .resolve(),
-                    agents: std::collections::BTreeSet::default(),
                     workflows: std::collections::BTreeSet::default(),
                 },
                 std::path::PathBuf::from("/w/research.md"),
@@ -317,14 +314,10 @@ mod tests {
                     execution_deadline: None,
                     tools: Vec::new(),
                     skills: crate::runtime::agent_profile::AgentSkillSelection::default(),
-                    project_instructions:
-                        crate::runtime::agent_profile::AgentProjectInstructionPolicy {
-                            inherit: true,
-                            files: Vec::new(),
-                        },
+                    inherit_project_instructions: true,
+                    permissions: None,
                     extensions: crate::extensions::NativeAgentExtensionsDocument::default()
                         .resolve(),
-                    agents: std::collections::BTreeSet::default(),
                     workflows: std::collections::BTreeSet::default(),
                 },
                 std::path::PathBuf::from("/w/explore.md"),
@@ -479,13 +472,13 @@ mod tests {
 
     #[cfg(unix)]
     const DELEGATION_MODELS: &str = r#"[providers.local]
+protocol = "openai_chat_completions"
 base_url = "http://127.0.0.1:9/v1"
 api_key = "test-only-secret"
 
 [models."local/model"]
 provider = "local"
 id = "model"
-protocol = "openai_chat_completions"
 context_window = 128000
 max_output_tokens = 512
 
@@ -541,8 +534,7 @@ chat_reasoning_replay = "omit"
         };
         use crate::tools::mcp::McpRuntimeLeaseAuthority;
         use crate::tools::types::{
-            ToolApprovalPolicy, ToolConcurrencyPolicy, ToolDefinition, ToolExecutionPolicy,
-            ToolOrigin, ToolReplayPolicy,
+            ToolDefinition, ToolExecutionPolicy, ToolOrigin, ToolReplayPolicy,
         };
 
         struct NeverRuns;
@@ -563,10 +555,9 @@ chat_reasoning_replay = "omit"
             id: ToolId::new(format!("tool-{name}")),
             name: name.to_owned(),
             description: format!("{name} capability"),
-            input_schema: serde_json::json!({"type": "object", "additionalProperties": false}),
+            input_schema: serde_json::json!({"type": "object", "additionalProperties": false})
+                .into(),
             execution_policy: ToolExecutionPolicy::ForegroundOnly,
-            concurrency_policy: ToolConcurrencyPolicy::Sequential,
-            approval_policy: ToolApprovalPolicy::Never,
             replay_policy: ToolReplayPolicy::Never,
             origin: ToolOrigin::Builtin,
         };
@@ -614,14 +605,10 @@ chat_reasoning_replay = "omit"
                     name: "read".to_owned(),
                 }],
                 skills: crate::runtime::agent_profile::AgentSkillSelection::default(),
-                project_instructions:
-                    crate::runtime::agent_profile::AgentProjectInstructionPolicy {
-                        inherit: false,
-                        files: Vec::new(),
-                    },
+                inherit_project_instructions: false,
                 extensions: crate::extensions::NativeAgentExtensions::none(),
-                agents: std::collections::BTreeSet::default(),
                 workflows: std::collections::BTreeSet::default(),
+                permissions: None,
             },
             workspace_root.join("reviewer.md"),
         )
@@ -639,12 +626,11 @@ chat_reasoning_replay = "omit"
         // admitted with read and grep only. `write` is therefore
         // generation-only authority.
         let available = crate::capabilities::AvailableToolCatalog::new(
-            ["read", "grep", "write"]
-                .into_iter()
-                .map(|name| {
-                    ToolRegistration::plain(capability_definition(name), Arc::new(NeverRuns))
-                })
-                .collect(),
+            ToolRegistry::from_registrations(["read", "grep", "write"].into_iter().map(|name| {
+                ToolRegistration::plain(capability_definition(name), Arc::new(NeverRuns))
+            }))
+            .unwrap()
+            .validated_registrations(),
         );
         let mut registry = ToolRegistry::new();
         for name in ["read", "grep"] {
@@ -660,8 +646,6 @@ chat_reasoning_replay = "omit"
             Arc::new(registry),
             Arc::new(available),
             Arc::new(SkillSnapshot::new(Vec::new())),
-            None,
-            None,
             ToolEnvironment::new(),
             Arc::new(McpRuntimeLeaseAuthority::empty()),
             Arc::new(std::collections::BTreeMap::new()),
@@ -684,7 +668,7 @@ chat_reasoning_replay = "omit"
                 resources,
                 SessionModelConfig::of(model),
                 models,
-                ApprovalMode::Policy,
+                ApprovalMode::Plan,
             ),
             workspace: crate::tools::workspace::Workspace::new(&workspace_root).expect("workspace"),
             artifacts: crate::tools::artifacts::ArtifactStore::new(
@@ -840,12 +824,10 @@ chat_reasoning_replay = "omit"
         .unwrap();
         future.model_timeout_policy.response_start_timeout_ms = 41_000;
         future.tool_deadline_policy.hard_deadline_ms = 42_000;
-        future.context.reserve_tokens = 123;
         plane.subagents.publish_configuration(&future);
         let new = crate::runtime::subagent::InheritedExecutionPolicy {
             model_timeout: future.timeout_policy().unwrap(),
             tool_deadline: future.tool_deadline_policy().unwrap(),
-            context: future.context_policy(),
         };
         assert_ne!(old, new);
         let arguments =
@@ -858,7 +840,10 @@ chat_reasoning_replay = "omit"
             plane.subagents.prepared_execution_policies(),
             vec![old, new]
         );
-        assert!(plane.subagents.listing(false, 16).snapshots.is_empty());
+        assert_eq!(
+            plane.subagents.listing(false, 16).snapshots,
+            [] as [crate::runtime::subagent::SubagentSnapshot; 0]
+        );
     }
 
     #[test]

@@ -40,9 +40,9 @@ async fn fixture() -> Fixture {
     let mut selection = SessionModelConfig::of(ModelRef::parse("local/a").unwrap());
     selection.request_params.insert("seed".into(), 17.into());
     selection.max_output_tokens = Some(777);
-    selection.summary_model = AuxiliaryModelPolicy::Explicit {
+    selection.auxiliary = AuxiliaryModelPolicy::Explicit {
         model: ModelRef::parse("local/b").unwrap(),
-        profile: None,
+        profile: crate::model::AuxiliaryProfileSelection::ModelDefault,
         request_params: serde_json::Map::default(),
         max_output_tokens: Some(333),
     };
@@ -59,7 +59,10 @@ async fn fixture() -> Fixture {
         })
         .await
         .unwrap();
-    super::configuration::settled(&f, 0).await;
+    super::configuration::applied(&f, 0).await;
+    while !f.manager.applications.lock().worker_idle() {
+        tokio::task::yield_now().await;
+    }
     published_activation(&f.manager.configuration_host(id).unwrap()).await;
     f
 }
@@ -176,17 +179,11 @@ async fn assert_noop(f: &Fixture, stage: Option<&NoopStage>) {
 }
 
 async fn edit_instructions(f: &Fixture) {
-    let path = f.workspaces[0].join("rustx.toml");
-    let mut source: toml::Value = toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-    source
-        .as_table_mut()
-        .unwrap()
-        .entry("agent")
-        .or_insert_with(|| toml::Value::Table(toml::map::Map::default()))
-        .as_table_mut()
-        .unwrap()
-        .insert("instructions".into(), "saved Workspace instructions".into());
-    std::fs::write(path, toml::to_string(&source).unwrap()).unwrap();
+    std::fs::write(
+        f.workspaces[0].join("AGENTS.md"),
+        "saved Workspace instructions",
+    )
+    .unwrap();
     f.manager
         .reconcile_configuration(&SourceTarget::Workspace {
             directory: f.workspaces[0].clone(),
@@ -254,7 +251,7 @@ async fn identical_explicit_selection_is_inert_during_an_attempt() {
         f.gates[0].wait_entered().await;
         f.gates[0].release();
         stage.set("settlement");
-        let receipt = runtime.child_attempt_settlement(after).await;
+        let receipt = runtime.attempt_settlement(after).await;
         assert_eq!(receipt.ordinal, after + 1);
         stage.set("close");
         *work_host.lock().unwrap() = None;
@@ -285,17 +282,17 @@ async fn identical_explicit_selection_is_inert_after_automatic_commit() {
         let f = fixture().await;
         edit_instructions(&f).await;
         super::configuration::applied(&f, 0).await;
+        while !f.manager.applications.lock().worker_idle() {
+            tokio::task::yield_now().await;
+        }
         assert_noop(&f, None).await;
+        let resources = f
+            .manager
+            .configuration_runtime(&f.sessions[0].id)
+            .unwrap()
+            .runtime_resources();
         assert_eq!(
-            f.manager
-                .configuration_runtime(&f.sessions[0].id)
-                .unwrap()
-                .runtime_resources()
-                .configuration()
-                .unwrap()
-                .config
-                .agent
-                .instructions,
+            super::configuration::guidance(resources.project_context_files()),
             "saved Workspace instructions"
         );
         f.close().await;
@@ -375,7 +372,10 @@ async fn identical_explicit_selection_is_inert_after_reload() {
         let f = fixture().await;
         f.manager.unload(&f.id(0).await).await.unwrap();
         f.load(0).await.unwrap().unwrap();
-        super::configuration::settled(&f, 0).await;
+        super::configuration::applied(&f, 0).await;
+        while !f.manager.applications.lock().worker_idle() {
+            tokio::task::yield_now().await;
+        }
         published_activation(&f.manager.configuration_host(&f.sessions[0].id).unwrap()).await;
         assert_noop(&f, None).await;
         f.close().await;

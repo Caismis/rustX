@@ -51,6 +51,7 @@ async fn issue459_published_profile_reaches_attached_session_without_adoption() 
                 &connection,
                 102,
                 Method::ModelSet {
+                    recover_unavailable_auxiliary: None,
                     target: target.clone(),
                     config: Box::new(pinned("balanced")),
                 }
@@ -197,6 +198,7 @@ async fn issue459_published_profile_reaches_attached_session_without_adoption() 
             &connection,
             108,
             Method::ModelSet {
+                recover_unavailable_auxiliary: None,
                 target: target.clone(),
                 config: Box::new(pinned("deep")),
             },
@@ -308,6 +310,7 @@ async fn issue459_removed_selected_profile_is_reported_until_explicit_recovery()
             ..SessionModelConfig::of(ModelRef::parse("local/a").unwrap())
         };
         let set = |profile: &str| Method::ModelSet {
+            recover_unavailable_auxiliary: None,
             target: target.clone(),
             config: Box::new(pinned(profile)),
         };
@@ -399,7 +402,7 @@ async fn issue459_removed_selected_profile_is_reported_until_explicit_recovery()
         let diagnostic = model.unavailable.clone().expect("reported unavailable");
         assert!(diagnostic.contains("fast"), "{diagnostic}");
         assert_eq!(model.effective, selected.effective);
-        assert_eq!(model.summary, selected.summary);
+        assert_eq!(model.auxiliary, selected.auxiliary);
         assert_eq!(
             managed.client().checkpoint().unwrap().snapshot.attempt.unwrap().model,
             admitted
@@ -438,12 +441,13 @@ async fn issue459_removed_selected_profile_is_reported_until_explicit_recovery()
                 Method::CompactContext {
                     target: target.clone(),
                     request_id: "issue459".to_owned().try_into().unwrap(),
+                    instructions: None,
                 },
             )
             .await,
             ErrorData::ModelUnavailable { .. }
         ));
-        assert!(managed.client().checkpoint().unwrap().snapshot.inbound.pending.is_empty());
+        assert_eq!(managed.client().checkpoint().unwrap().snapshot.inbound.pending, [] as [crate::runtime_client::snapshot::InboundItemView; 0]);
         assert_eq!(f.provider.request_bodies().len(), 2);
         // Re-selecting the removed Profile is refused by the published catalog.
         assert!(matches!(
@@ -520,6 +524,7 @@ async fn issue459_removed_selected_model_is_replaced_explicitly_in_place() {
         let target = attach(&connection, &f, 0).await;
         let model = |id: &str| SessionModelConfig::of(ModelRef::parse(id).unwrap());
         let set = |id: &str| Method::ModelSet {
+            recover_unavailable_auxiliary: None,
             target: target.clone(),
             config: Box::new(model(id)),
         };
@@ -659,7 +664,7 @@ async fn issue459_removed_selected_model_is_replaced_explicitly_in_place() {
             .await,
             ErrorData::ModelUnavailable { .. }
         ));
-        assert!(f.provider.request_bodies().is_empty());
+        assert_eq!(f.provider.request_bodies(), [] as [std::string::String; 0]);
 
         // Explicit selection of the replacement, then the next Attempt.
         assert!(matches!(

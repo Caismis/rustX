@@ -15,6 +15,7 @@ use crate::agent::state::ExecutionStateMachine;
 use crate::capabilities::AttemptCapabilityLease;
 use crate::context::ContextRuntime;
 use crate::durable::{ConversationStore, ConversationStoreError};
+#[cfg(target_os = "linux")]
 #[cfg(test)]
 use crate::model::deadline::ModelTimeoutPolicy;
 use crate::model::generation::GenerationSafetyPolicy;
@@ -196,7 +197,7 @@ impl<'a> AgentExecution<'a> {
                 runtime_workspace: tool_runtime.workspace().root().to_path_buf(),
             });
         }
-        let conversation = core::mem::take(&mut request.conversation);
+        let mut conversation = core::mem::take(&mut request.conversation);
         // Standalone fixtures may provide a fresh store rather than
         // constructing a ConversationRuntime first; initialize it once from
         // the supplied current facts (normal construction already did).
@@ -208,6 +209,7 @@ impl<'a> AgentExecution<'a> {
                 .initialize(&conversation.ledger().audit_records())
                 .map_err(MailboxError::Durable)?;
         }
+        conversation.bind_bodies(store.canonical_bodies());
         let admitted_tools = std::sync::Arc::new(
             capability
                 .snapshot()
@@ -215,6 +217,9 @@ impl<'a> AgentExecution<'a> {
                 .for_model(request.model.primary().capabilities()),
         );
         Ok(Self {
+            permission_task: None,
+            committed_permission_task_message: runtime_policy.permission_task_message,
+            recovered_permission_task_message: runtime_policy.recovered_permission_task_message,
             admitted_tools,
             conversation,
             generation_policy: frozen_generation_policy(&request),
@@ -234,12 +239,14 @@ impl<'a> AgentExecution<'a> {
             schedule_authorization: std::sync::Mutex::new(None),
             pending_post_tool_batch: None,
             context_runtime,
+            asynchronous: runtime_policy.asynchronous,
             subagent_context: runtime_policy.subagent_context,
             workspace_changes: runtime_policy.workspace_changes,
             workflow_output: runtime_policy.workflow_output,
             workflow_output_feedback: None,
             lifecycle,
             logical_step: LogicalStep::begin(None),
+            compaction_control: super::compaction::CompactionControl::default(),
             deferred_context: Vec::new(),
             context_generation_serial: 0,
             measurements: RequestMeasurements::default(),
@@ -256,6 +263,11 @@ impl<'a> AgentExecution<'a> {
             pauses: test_sync::ExecutionPauses::default(),
             turn: 0,
             terminal_emitted: false,
+            precommitted_terminal: None,
+            permission_reminder: crate::runtime::permission::PermissionReminderState::for_admission(
+                runtime_policy.approval_mode,
+                runtime_policy.last_permission_reminder_mode,
+            ),
         })
     }
 
@@ -290,6 +302,7 @@ impl<'a> AgentExecution<'a> {
 
     /// Installs the deterministic request deadline policy used by this
     /// execution's actual primary requests.
+    #[cfg(target_os = "linux")]
     #[cfg(test)]
     pub(crate) fn install_model_timeout_policy(&mut self, policy: ModelTimeoutPolicy) {
         self.model_timeout_policy = policy;
@@ -302,6 +315,7 @@ impl<'a> AgentExecution<'a> {
     /// policy alone, without streaming a quarter of a megabyte through the
     /// publication and durability planes, and so a policy whose two bounds
     /// are unrelated can be exercised directly.
+    #[cfg(target_os = "linux")]
     #[cfg(test)]
     pub(crate) fn install_generation_policy(&mut self, policy: GenerationSafetyPolicy) {
         self.generation_policy = policy;

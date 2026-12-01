@@ -14,10 +14,12 @@ use crate::agent::cancellation::StartAdjudication;
 use crate::agent::observer::AgentExecutionObserver;
 use crate::context::tokens::ObservedAnchor;
 use crate::context::tokens::ProviderObservedInput;
+use crate::durable::observation::NativeObservationBatch;
 use crate::durable::{ModelTurnStartCommit, ModelTurnStartCommitDisposition};
 use crate::events::types::AttemptFailure;
 use crate::message::types::MessageBlock;
-use crate::model::types::{ModelRequest, ModelUsage};
+use crate::model::adapter::validation::PreparedModelRequest;
+use crate::model::types::ModelUsage;
 use crate::runtime::identity::{AttemptId, MessageId};
 use crate::runtime::types::RuntimeError;
 use chrono::Utc;
@@ -30,7 +32,7 @@ pub(super) struct StartedModelTurn {
     #[cfg(feature = "issue-387-profile")]
     pub(super) adapter_input_profile: crate::model::adapter::profile::InputLayout,
     pub(super) request_start_ms: Option<u64>,
-    pub(super) request: ModelRequest,
+    pub(super) request: PreparedModelRequest,
     pub(super) message_id: MessageId,
 }
 
@@ -59,7 +61,10 @@ fn publish_model_turn_start_events(
                 &event.event,
                 event.sequence,
                 event.tool_occurrence.as_ref(),
-                event.observation.as_deref(),
+                event
+                    .observation
+                    .as_ref()
+                    .and_then(|ephemeral| ephemeral.get::<NativeObservationBatch>()),
             );
         }
     }
@@ -220,7 +225,26 @@ impl AgentExecution<'_> {
         // The durable start commit won: the request-scoped context installs
         // infallibly (validated at preparation, still exact), the start fact
         // is recorded, and only after this point may the provider be
-        // invoked.
+        // invoked. Sparse permission reminders are consumed exactly here so
+        // pre-start cancellation cannot lose eligibility and retries reuse
+        // the same frozen input without duplicating the reminder.
+        if prepared.snapshot.contributions.iter().any(|contribution| {
+            contribution.producer
+                == crate::runtime::identity::ContextContributorIdentity::Native(
+                    crate::runtime::identity::NativeContextContributor::PermissionReminder,
+                )
+                && prepared
+                    .snapshot
+                    .request_context_ids
+                    .contains(&contribution.message_id)
+        }) {
+            self.permission_reminder.consume_after_start_commit();
+        }
+        // The same transaction froze this task in the RequestSnapshot. A
+        // prepared Human task that loses start arbitration must not survive
+        // settlement as authority for a later Runtime or Agent input.
+        self.committed_permission_task_message
+            .clone_from(&prepared.snapshot.permission_task_message);
         self.logical_step.last_started_request = Some(prepared.snapshot.identity.clone());
         self.logical_step.model_step = LogicalModelStepState::Unresolved;
         for (commit, receipt) in prepared
@@ -244,7 +268,8 @@ impl AgentExecution<'_> {
                     .request_context_ids
                     .contains(&contribution.message_id)
                 {
-                    contribution.observe(
+                    crate::context::contribution::observe_contribution(
+                        contribution,
                         observer,
                         &self.request.attempt_id,
                         self.turn,
@@ -272,7 +297,7 @@ impl AgentExecution<'_> {
         let accepts_prepared = {
             #[cfg(test)]
             let _profile = attribution::Timer::new(attribution::Phase::CommitEvidence);
-            start_commit.accepts_prepared(&prepared.snapshot, &prepared.request)
+            start_commit.accepts_prepared(&prepared.snapshot, prepared.request.input())
         };
         if !accepts_prepared {
             self.durable_failure_kind = Some(DurableFailureKind::RequestStart);

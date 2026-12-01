@@ -1,27 +1,29 @@
 import { actionError } from '../../bindings/action-error';
 import { assign, fromCallback, fromPromise, setup, type ActorRefFrom } from 'xstate';
 import type { AppServerClient } from '../../client/app-server';
-import type { CompletedResponseView, UserInputBlock } from '../../../../protocol/app-server/v75';
+import type { CanonicalContentLocator, CompletedResponseView, UserInputBlock } from '../../../../protocol/app-server/v82';
 import type { Observation } from '../../client/session-lifecycle/port';
+import { RpcFailure } from '../../client/errors';
 import { CommandSession, type HistoricalSelection, type HistoryAction } from '../commands/native';
 import type { CommandRequest } from '../commands/CommandPanel';
 import type { SettingsNavigationActor, SettingsNavigationEvent } from '../settings/machines/navigation';
 import { firstSubmissions } from '../new-conversation/first-submit';
 import type { DraftPreparations } from '../new-conversation/preparation';
-import { responseRetry, responseRetryReady, type ResponseRetry } from '../agent/response-retry';
+import { responseRetry, responseRetryReady, userMessageRetry, type ResponseRetry } from '../agent/response-retry';
 import { forkLatestSession } from '../commands/fork-session';
 import { attemptOwnerKey } from '../../../../protocol/app-server/attempt-identity';
 import type { WorkspaceAuthority } from '../../workspaces/authority';
 import type { ProductHostWorkspaces } from '../../workspaces/host';
 import { sameEndpoint } from '../../workspaces/endpoint';
 import type { WorkflowSurfaceActor } from '../workflows/machines/surface';
+import type { ResourceModule } from '../resources/types';
 
 class RetiredPreparation extends Error {}
 export type ConversationRoute = { kind: 'new-conversation'; workspaceId?: string } | { kind: 'session'; sessionId: string } | { kind: 'session-draft'; sessionId: string };
 export interface WorkflowsRoute { kind: 'workflows' }
 export interface SchedulesRoute { kind: 'schedules' }
 export interface SettingsRoute { kind: 'settings' }
-export type ShellRoute = ConversationRoute | WorkflowsRoute | SchedulesRoute | SettingsRoute;
+export type ShellRoute = ConversationRoute | WorkflowsRoute | SchedulesRoute | SettingsRoute | {kind:ResourceModule};
 export function isHomeRoute(route: ShellRoute): route is ConversationRoute {
   return route.kind === 'new-conversation' || route.kind === 'session' || route.kind === 'session-draft';
 }
@@ -36,17 +38,20 @@ type Destination =
   | { kind: 'session'; sessionId: string; sidebar: boolean; command?: CommandRequest; nodeId?: string; conversationId?: string }
   | { kind: 'restore-session'; sessionId: string; sidebar: boolean; command?: CommandRequest }
   | { kind: 'transition'; sessionId: string; action: HistoryAction; response?: CompletedResponseView; selection?: HistoricalSelection }
+  | { kind: 'retry-message'; sessionId: string; locator: CanonicalContentLocator; replacementText?: string }
   | { kind: 'fork-session'; sessionId: string; sidebar?: boolean }
-  | { kind: 'node'; sessionId: string; nodeId: string; conversationId: string };
+  | { kind: 'node'; sessionId: string; nodeId: string; conversationId: string; messageId?: string };
 interface Pending { recovery?: true; destination: Destination; route: ShellRoute; generation: number; authority: number | undefined }
 interface Prepared { warning?: string; pending: Pending; route: ShellRoute; observation?: Observation; content?: UserInputBlock[]; replay?: ResponseRetry['replay'] }
-interface Input { drafts?: DraftPreparations; client: AppServerClient; settings: SettingsNavigationActor; host: ProductHostWorkspaces; workspaces: WorkspaceAuthority; workflows: WorkflowSurfaceActor; route?: ConversationRoute }
-type NavigationEvent = Extract<ShellNavigationEvent, { type: 'OPEN' | 'DRAFT' | 'HOME' | 'WORKFLOWS' | 'SCHEDULES' | 'SETTINGS' }>;
+interface Input { drafts?: DraftPreparations; client: AppServerClient; settings: SettingsNavigationActor; host: ProductHostWorkspaces; workspaces: WorkspaceAuthority; workflows: WorkflowSurfaceActor; route?: ShellRoute }
+type NavigationEvent = Extract<ShellNavigationEvent, { type: 'OPEN' | 'DRAFT' | 'HOME' | 'WORKFLOWS' | 'SCHEDULES' | 'SETTINGS' | 'RESOURCES' }>;
 interface WorkflowLeave { event: NavigationEvent }
 export interface ShellNavigationContext extends Omit<Input, 'route'> {
   // Home keeps its editor and controls across primary pages. Executable
   // conversation transitions establish their own control identity.
   binding: number; control: object; route: ShellRoute; pending?: Pending; error?: string;
+  /** Explicit navigation intent, independent of a draft's retained identity. */
+  intentRevision: number;
   /** A presentation hint, revalidated before Home is published again. */
   home: ConversationRoute;
   leaving?: WorkflowLeave;
@@ -54,7 +59,8 @@ export interface ShellNavigationContext extends Omit<Input, 'route'> {
   retry?: ResponseRetry;
   command?: { request: CommandRequest; route: ShellRoute; generation: number };
   restored?: { conversation: string; content: UserInputBlock[] };
-  draftSession?: { sessionId: string; intent: Pending };
+  /** Admission history permits retaining hints, never executable authority. */
+  draftSession?: { sessionId: string; intent: Pending; intentRevision: number; wasAdmitted: boolean };
   /** Keep an unscoped New action's origin until its Workspace is classified. */
   draftWorkspaceSession?: string;
   publication?: { sidebar: boolean; intent?: Pending; control: object };
@@ -77,6 +83,7 @@ export type ShellNavigationEvent =
   | { type: 'WORKFLOW.CANCELLED'; intent: WorkflowLeave }
   | { type: 'WORKFLOWS' }
   | { type: 'SCHEDULES' }
+  | { type: 'RESOURCES'; module:ResourceModule }
   | { type: 'SIDEBAR.DISMISS' | 'DISMISS.ERROR' }
   | { type: 'CANCEL'; pending?: Pending }
   | { type: 'SESSION.RESUME'; intent: Pending; generation: number; authority: number | undefined }
@@ -99,7 +106,7 @@ function sessionRecoveryCurrent(client: AppServerClient, sessionId: string) {
 }
 /** A selected Session owns local input before it owns executable controls.
  * Ordinary selection and History Return share this target-bound publication. */
-function pendingSessionDraft(context: ShellNavigationContext, pending: Pending, sessionId: string) {
+function pendingSessionDraft(context: ShellNavigationContext, pending: Pending, sessionId: string, intentRevision = context.intentRevision) {
   const route = { kind: 'session-draft' as const, sessionId };
   const destination = pending.destination;
   const previous = context.draftSession?.intent.destination;
@@ -110,7 +117,8 @@ function pendingSessionDraft(context: ShellNavigationContext, pending: Pending, 
       && context.client.getSnapshot().views[sessionId]?.target?.conversation_id !== destination.conversationId;
   return { binding: replacing ? context.binding + 1 : context.binding,
     control: replacing ? {} : context.control,
-    route, draftSession: { sessionId, intent: pending } };
+    route, draftSession: { sessionId, intent: pending, intentRevision,
+      wasAdmitted: pending.recovery === true && !replacing && context.draftSession?.wasAdmitted === true } };
 }
 /** Disposable preparation owns publication only. Native calls below are finite
  * lifecycle commands: aborting this actor retires admission, never settlement. */
@@ -196,32 +204,47 @@ async function prepare(input: { client: AppServerClient; host: ProductHostWorksp
   let sessionId = destination.sessionId, content: UserInputBlock[] | undefined, replay: ResponseRetry['replay'];
   let readyObservation: Observation | undefined;
   if (destination.kind === 'session' || destination.kind === 'restore-session') {
-    const requestedNode = destination.kind === 'session' ? destination.nodeId : undefined;
-    const requestedConversation = destination.kind === 'session' ? destination.conversationId : undefined;
-    if (requestedNode && requestedConversation && client.isAttachmentControlCurrent(sessionId, client.getSnapshot().views[sessionId]?.attachmentObservation)
-      && client.getSnapshot().views[sessionId]?.target?.conversation_id !== requestedConversation) {
-      const scope = new CommandSession(client, sessionId, current);
-      if (!await scope.openNode(requestedNode, requestedConversation)) throw new RetiredPreparation();
+    try {
+      const requestedNode = destination.kind === 'session' ? destination.nodeId : undefined;
+      const requestedConversation = destination.kind === 'session' ? destination.conversationId : undefined;
+      if (requestedNode && requestedConversation && client.isAttachmentControlCurrent(sessionId, client.getSnapshot().views[sessionId]?.attachmentObservation)
+        && client.getSnapshot().views[sessionId]?.target?.conversation_id !== requestedConversation) {
+        const scope = new CommandSession(client, sessionId, current);
+        if (!await scope.openNode(requestedNode, requestedConversation)) throw new RetiredPreparation();
+      }
+      if (pending.recovery) {
+        // Automatic navigation owns publication only. Lifecycle alone decides
+        // whether transport recovery may Open; unresolved effects are not retried.
+        await client.waitForAttachment(sessionId, current);
+      } else if (destination.kind === 'restore-session' && firstSubmissions(client).session(sessionId) && !['admitted', 'discarded'].includes(firstSubmissions(client).session(sessionId)!.phase)) {
+        if (firstSubmissions(client).session(sessionId)!.phase === 'attaching') await client.waitForAttachment(sessionId, current);
+        if (!client.isAttachmentControlCurrent(sessionId, client.getSnapshot().views[sessionId]?.attachmentObservation)) return { pending, route: { kind: 'session-draft', sessionId } };
+      } else if (!client.isAttachmentControlCurrent(sessionId, client.getSnapshot().views[sessionId]?.attachmentObservation)) {
+        // Native attachment evidence admits publication; supplementary metadata
+        // settlement continues in Session Lifecycle after this disposable read.
+        await new Promise<void>((resolve, reject) => {
+          void client.attach(sessionId, requestedNode, current, () => {
+            const proof = client.getSnapshot().views[sessionId]?.attachmentObservation;
+            if (client.isAttachmentControlCurrent(sessionId, proof)) readyObservation = proof;
+            resolve();
+          }).then(resolve, reject);
+        });
+      }
+      if (requestedConversation && current() && client.getSnapshot().views[sessionId]?.target?.conversation_id !== requestedConversation) throw new RetiredPreparation();
+    } catch (error) {
+      const view = client.getSnapshot().views[sessionId];
+      if (current() && view?.passiveHistory && error instanceof RpcFailure
+        && (error.error.data?.kind === 'residency_capacity' || error.error.data?.kind === 'attachment_capacity')
+        && (destination.kind === 'restore-session' || !destination.conversationId || destination.conversationId === view.nodeConversationId)) {
+        return { pending, route: { kind: 'session-draft', sessionId } };
+      }
+      if (destination.kind !== 'restore-session' || !(error instanceof RpcFailure) || error.error.data?.kind !== 'unknown_session' || !current()) throw error;
+      // Only Native can establish that a saved identity no longer exists.
+      // Release this obsolete hint, which owns no runtime claim, and never
+      // choose another Session on the reader's behalf.
+      await client.release(sessionId);
+      return { pending, route: { kind: 'new-conversation' } };
     }
-    if (pending.recovery) {
-      // Automatic navigation owns publication only. Lifecycle alone decides
-      // whether transport recovery may Open; unresolved effects are not retried.
-      await client.waitForAttachment(sessionId, current);
-    } else if (destination.kind === 'restore-session' && firstSubmissions(client).session(sessionId) && !['admitted', 'discarded'].includes(firstSubmissions(client).session(sessionId)!.phase)) {
-      if (firstSubmissions(client).session(sessionId)!.phase === 'attaching') await client.waitForAttachment(sessionId, current);
-      if (!client.isAttachmentControlCurrent(sessionId, client.getSnapshot().views[sessionId]?.attachmentObservation)) return { pending, route: { kind: 'session-draft', sessionId } };
-    } else if (!client.isAttachmentControlCurrent(sessionId, client.getSnapshot().views[sessionId]?.attachmentObservation)) {
-      // Native attachment evidence admits publication; supplementary metadata
-      // settlement continues in Session Lifecycle after this disposable read.
-      await new Promise<void>((resolve, reject) => {
-        void client.attach(sessionId, requestedNode, current, () => {
-          const proof = client.getSnapshot().views[sessionId]?.attachmentObservation;
-          if (client.isAttachmentControlCurrent(sessionId, proof)) readyObservation = proof;
-          resolve();
-        }).then(resolve, reject);
-      });
-    }
-    if (requestedConversation && current() && client.getSnapshot().views[sessionId]?.target?.conversation_id !== requestedConversation) throw new RetiredPreparation();
   } else if (destination.kind === 'fork-session') {
     const child = await forkLatestSession(client, sessionId, current);
     if (!child) throw new RetiredPreparation();
@@ -230,6 +253,12 @@ async function prepare(input: { client: AppServerClient; host: ProductHostWorksp
     const scope = new CommandSession(client, sessionId, current);
     if (destination.kind === 'node') {
       if (!await scope.openNode(destination.nodeId, destination.conversationId)) throw new Error('Node navigation retired.');
+    } else if (destination.kind === 'retry-message') {
+      const selection = await scope.userSelection(destination.locator);
+      const result = await scope.transition('retry', selection, destination.replacementText);
+      if (!result) throw new RetiredPreparation();
+      content = result.content;
+      replay = result.replay;
     } else {
       const selection = destination.selection ?? await scope.responseSelection(destination.response!);
       const result = await scope.transition(destination.action, selection);
@@ -266,7 +295,7 @@ export const shellNavigationMachine = setup({
     };
     const subscription = input.parent.subscribe(follow); follow();
     return () => subscription.unsubscribe();
-  }), authority: fromCallback<ShellNavigationEvent, { client: AppServerClient; parent: { getSnapshot(): { context: Pick<ShellNavigationContext, 'generation' | 'authority' | 'retry' | 'route' | 'draftSession' | 'pending'> } } }>(({ input, sendBack }) => {
+  }), authority: fromCallback<ShellNavigationEvent, { client: AppServerClient; parent: { getSnapshot(): { context: Pick<ShellNavigationContext, 'generation' | 'authority' | 'retry' | 'route' | 'draftSession' | 'pending'> }; subscribe(listener: () => void): { unsubscribe(): void } } }>(({ input, sendBack }) => {
     const observe = () => {
       const native = input.client.getSnapshot(), owner = input.parent.getSnapshot().context;
       if (native.generation !== owner.generation || native.authorityRevision !== owner.authority) sendBack({ type: 'AUTHORITY', generation: native.generation, authority: native.authorityRevision });
@@ -277,7 +306,18 @@ export const shellNavigationMachine = setup({
         sendBack({ type: 'SESSION.RESUME', intent: owner.draftSession.intent, generation: native.generation, authority: native.authorityRevision });
       else if (owner.retry && responseRetryReady(owner.retry, native.views[owner.retry.view.id])) sendBack({ type: 'RETRY.OBSERVED', retry: owner.retry });
     };
-    const release = input.client.subscribe(observe); observe(); return release;
+    const release = input.client.subscribe(observe);
+    let route = input.parent.getSnapshot().context.route;
+    const navigation = input.parent.subscribe(() => {
+      const next = input.parent.getSnapshot().context.route;
+      if (next === route) return;
+      route = next;
+      // Reconnect can reach the native attach while Settings owns the view.
+      // Returning Home must sample that proof even without a new native event.
+      if (route.kind === 'session-draft') observe();
+    });
+    observe();
+    return () => { release(); navigation.unsubscribe(); };
   }), prepare: fromPromise<Prepared, { client: AppServerClient; host: ProductHostWorkspaces; workspaces: WorkspaceAuthority; pending: Pending; parent: { send(event: ShellNavigationEvent): void } }>(({ input, signal }) => prepare(input, signal)) },
   guards: {
     workflowLeave: ({ context, event }) => context.route.kind === 'workflows' && context.approvedLeave?.event !== event,
@@ -285,6 +325,7 @@ export const shellNavigationMachine = setup({
       if (event.type !== 'OPEN') return false;
       const pending = context.pending?.destination, next = event.destination;
       if (pending?.kind === 'fork-session' && next.kind === 'fork-session') return pending.sessionId === next.sessionId;
+      if (pending?.kind === 'retry-message' && next.kind === 'retry-message') return pending.sessionId === next.sessionId;
       return pending?.kind === 'transition' && next.kind === 'transition'
         && pending.sessionId === next.sessionId && pending.action === next.action
         && (pending.response && next.response ? attemptOwnerKey(pending.response.origin) === attemptOwnerKey(next.response.origin) : pending.selection === next.selection);
@@ -332,6 +373,17 @@ export const shellNavigationMachine = setup({
       && sessionRecoveryCurrent(context.client, context.route.sessionId),
   },
   actions: {
+    navigationIntent: assign(({ context, event }) => {
+      const intentRevision = context.intentRevision + 1, draft = context.draftSession;
+      // Primary pages carry a currently eligible, previously admitted Home hint.
+      // Replacement intents and unadmitted startup drafts keep stale revisions.
+      if ((event.type === 'WORKFLOWS' || event.type === 'SCHEDULES' || event.type === 'RESOURCES')
+        && draft?.wasAdmitted && draft.intent.destination.kind === 'restore-session' && draft.intentRevision === context.intentRevision
+        && context.home.kind === 'session-draft' && context.home.sessionId === draft.sessionId) {
+        return { intentRevision, draftSession: { ...draft, intentRevision } };
+      }
+      return { intentRevision };
+    }),
     requestLeave: assign(({ context, event, self }) => {
       const intent = { event: event as NavigationEvent };
       context.workflows.send({ type: 'LEAVE', proceed: () => self.send({ type: 'WORKFLOW.LEFT', intent }), cancelled: () => self.send({ type: 'WORKFLOW.CANCELLED', intent }) });
@@ -340,7 +392,7 @@ export const shellNavigationMachine = setup({
     finishLeave: assign({ leaving: () => undefined, approvedLeave: () => undefined }),
     cancelWorkflowLeave: ({ context }) => { if (context.leaving) context.workflows.send({ type: 'CANCEL' }); },
     suspendSettings: ({ context }) => context.settings.send({ type: 'SUSPEND' }),
-    page: assign(({ event }) => ({ route: { kind: event.type === 'SETTINGS' ? 'settings' as const : event.type === 'WORKFLOWS' ? 'workflows' as const : 'schedules' as const }, pending: undefined, command: undefined, retry: undefined, error: undefined, dismissedSidebar: undefined })),
+    page: assign(({ event }) => ({ route: { kind: event.type === 'RESOURCES' ? event.module : event.type === 'SETTINGS' ? 'settings' as const : event.type === 'WORKFLOWS' ? 'workflows' as const : 'schedules' as const }, pending: undefined, command: undefined, retry: undefined, error: undefined, dismissedSidebar: undefined })),
     home: assign(({ context }) => ({ pending: { destination: { kind: 'home' as const, route: context.home, binding: context.binding }, route: context.route, generation: context.client.getSnapshot().generation, authority: context.client.getSnapshot().authorityRevision }, command: undefined, retry: undefined, error: undefined })),
     resumeSession: assign(({ context, event }) => {
       if (event.type !== 'SESSION.RESUME' || event.intent.destination.kind !== 'session' && event.intent.destination.kind !== 'restore-session') return {};
@@ -349,7 +401,7 @@ export const shellNavigationMachine = setup({
       // without creating an Open or carrying a command/drawer interest.
       const destination = { ...event.intent.destination, sidebar: false, command: undefined };
       const pending: Pending = { recovery: true, destination, route: context.route, generation: event.generation, authority: event.authority };
-      return { ...pendingSessionDraft(context, pending, destination.sessionId), pending, dismissedSidebar: undefined,
+      return { ...pendingSessionDraft(context, pending, destination.sessionId, context.draftSession!.intentRevision), pending, dismissedSidebar: undefined,
         retry: undefined, command: undefined, error: undefined };
     }),
     dismissSidebar: assign(({ context }) => ({ dismissedSidebar: context.pending })),
@@ -364,13 +416,15 @@ export const shellNavigationMachine = setup({
         }
       }
       const pending: Pending = { destination, route: context.route, generation: context.client.getSnapshot().generation, authority: context.client.getSnapshot().authorityRevision };
-      const retry = destination.kind === 'transition' && destination.action === 'retry' && destination.response
-        ? responseRetry(context.client.getSnapshot().views[destination.sessionId], destination.response) : undefined;
+      const retry = destination.kind === 'retry-message'
+        ? userMessageRetry(context.client.getSnapshot().views[destination.sessionId], destination.locator, destination.replacementText)
+        : destination.kind === 'transition' && destination.action === 'retry' && destination.response
+          ? responseRetry(context.client.getSnapshot().views[destination.sessionId], destination.response) : undefined;
       // Local selection never borrows another Session's editor or authority.
       // Its own executable promotion retains this same binding.
       return { ...((destination.kind === 'restore-session' || destination.kind === 'session') ? pendingSessionDraft(context, pending, destination.sessionId) : {}), pending, retry, dismissedSidebar: undefined, command: undefined, error: undefined };
     }),
-    creationKnown: assign(({ event }) => event.type === 'CREATION.KNOWN' ? { route: { kind: 'session-draft' as const, sessionId: event.sessionId }, draftSession: { sessionId: event.sessionId, intent: event.pending } } : {}),
+    creationKnown: assign(({ context, event }) => event.type === 'CREATION.KNOWN' ? { route: { kind: 'session-draft' as const, sessionId: event.sessionId }, draftSession: { sessionId: event.sessionId, intent: event.pending, intentRevision: context.intentRevision, wasAdmitted: false } } : {}),
     create: assign(({ context, event }) => ({ pending: { destination: { kind: 'creation' as const, binding: event.type === 'CREATE' ? event.binding : String(context.binding) }, route: context.route, generation: context.client.getSnapshot().generation, authority: context.client.getSnapshot().authorityRevision }, command: undefined, error: undefined })),
     retire: assign({ dismissedSidebar: () => undefined, retry: () => undefined, draftSession: () => undefined, pending: () => undefined, command: () => undefined, error: () => undefined }),
     retirePreparation: assign(({ context }) => {
@@ -396,7 +450,15 @@ export const shellNavigationMachine = setup({
       // Returning or promoting the same logical editor cannot retire an
       // admitted submission. Native proof still gates executable controls.
       const control = preserveDraft ? context.control : {};
-      const draftSession = returning && output.route.kind === 'session-draft' ? { sessionId: output.route.sessionId, intent: { recovery: true as const, destination: { kind: 'restore-session' as const, sessionId: output.route.sessionId, sidebar: false }, route: output.route, generation: output.pending.generation, authority: output.pending.authority } } : undefined;
+      // Home revalidation retains the original selection's intent and revision.
+      // Recovery of a cold explicit selection must not turn it into a saved
+      // startup selection before Native publishes executable controls.
+      const restoringCommitted = returning && context.home.kind === 'session'
+        && 'sessionId' in output.route && context.home.sessionId === output.route.sessionId;
+      const draftSession = output.route.kind === 'session-draft'
+        ? context.draftSession?.sessionId === output.route.sessionId ? context.draftSession
+          : { sessionId: output.route.sessionId, intentRevision: context.intentRevision, wasAdmitted: restoringCommitted, intent: { recovery: true as const, destination: { kind: restoringCommitted ? 'restore-session' as const : 'session' as const, sessionId: output.route.sessionId, sidebar: false }, route: output.route, generation: output.pending.generation, authority: output.pending.authority } }
+        : undefined;
       return { dismissedSidebar: undefined, retry: context.retry && output.replay ? { ...context.retry, replay: output.replay } : undefined, draftSession, binding: preserveDraft ? context.binding : context.binding + 1, control, route: output.route, pending: undefined, error: undefined,
         command: (output.pending.destination.kind === 'session' || output.pending.destination.kind === 'restore-session') && output.pending.destination.command ? { request: output.pending.destination.command, route: output.route, generation: output.pending.generation } : undefined,
         restored: output.route.kind === 'session' && output.content ? { conversation: output.observation!.target.conversation_id, content: output.content } : preserveDraft && (returning || context.restored?.conversation === output.observation?.target.conversation_id) ? context.restored : undefined,
@@ -436,7 +498,7 @@ export const shellNavigationMachine = setup({
 }).createMachine({
   id: 'shellNavigation', initial: 'idle',
   invoke: [{ id: 'nativeAuthority', src: 'authority', input: ({ context, self }) => ({ client: context.client, parent: self }) }, { id: 'draftOwnership', src: 'drafts', input: ({ context, self }) => ({ owner: context.drafts, parent: self }) }],
-  context: ({ input }) => ({ ...input, binding: 0, control: {}, home: input.route ?? { kind: 'new-conversation' }, route: input.route ?? { kind: 'new-conversation' }, generation: input.client.getSnapshot().generation, authority: input.client.getSnapshot().authorityRevision }),
+  context: ({ input }) => ({ ...input, binding: 0, intentRevision: 0, control: {}, home: input.route && isHomeRoute(input.route) ? input.route : { kind: 'new-conversation' }, route: input.route ?? { kind: 'new-conversation' }, generation: input.client.getSnapshot().generation, authority: input.client.getSnapshot().authorityRevision }),
   // Adoption can precede the replay acknowledgement. Retire presentation on
   // either ordering without depending on a mounted Chat surface.
   always: [
@@ -454,9 +516,9 @@ export const shellNavigationMachine = setup({
     'CREATION.KNOWN': { guard: 'createdOwner', actions: 'creationKnown' },
     'WORKFLOW.LEFT': { guard: ({ context, event }) => context.leaving === event.intent && context.route.kind === 'workflows', actions: [assign(({ event }) => ({ approvedLeave: event.intent })), ({ event, self }) => self.send(event.intent.event)] },
     'WORKFLOW.CANCELLED': { guard: ({ context, event }) => context.leaving === event.intent, actions: 'finishLeave' },
-    OPEN: [{ guard: 'workflowLeave', actions: 'requestLeave' }, { guard: 'sameTransition' }, { guard: 'attached', target: '.idle', reenter: true, actions: ['suspendSettings', 'finishLeave', 'attached'] }, { target: '.preparing', reenter: true, actions: ['suspendSettings', 'finishLeave', 'start'] }],
-    DRAFT: [{ guard: 'workflowLeave', actions: 'requestLeave' }, { guard: 'draftTargetAvailable', target: '.idle', actions: ['suspendSettings', 'finishLeave', 'draft'] }], 'DRAFT.WORKSPACE': { guard: 'drafting', target: '.idle', actions: 'draft' },
-    CREATE: { guard: 'creating', target: '.preparing', reenter: true, actions: 'create' },
+    OPEN: [{ guard: 'workflowLeave', actions: 'requestLeave' }, { guard: 'sameTransition' }, { guard: 'attached', target: '.idle', reenter: true, actions: ['navigationIntent', 'suspendSettings', 'finishLeave', 'attached'] }, { target: '.preparing', reenter: true, actions: ['navigationIntent', 'suspendSettings', 'finishLeave', 'start'] }],
+    DRAFT: [{ guard: 'workflowLeave', actions: 'requestLeave' }, { guard: 'draftTargetAvailable', target: '.idle', actions: ['navigationIntent', 'suspendSettings', 'finishLeave', 'draft'] }], 'DRAFT.WORKSPACE': { guard: 'drafting', target: '.idle', actions: 'draft' },
+    CREATE: { guard: 'creating', target: '.preparing', reenter: true, actions: ['navigationIntent', 'create'] },
     CREATED: { guard: 'createdAttached', target: '.idle', actions: 'created' },
     COMMAND: { guard: 'commandRoute', target: '.idle', actions: 'command' },
     'COMMAND.CLOSE': { guard: 'commandOwner', actions: assign({ command: () => undefined }) },
@@ -464,8 +526,9 @@ export const shellNavigationMachine = setup({
     // admitted native operations and configuration transactions keep their owners.
     HOME: [{ guard: 'workflowLeave', actions: 'requestLeave' }, { guard: ({ context }) => isHomeRoute(context.route) }, { target: '.preparing', reenter: true, actions: ['suspendSettings', 'finishLeave', 'home'] }],
     SETTINGS: [{ guard: 'workflowLeave', actions: 'requestLeave' }, { target: '.idle', actions: ['finishLeave', 'page', 'settings'] }],
-    WORKFLOWS: [{ guard: ({ context }) => context.route.kind === 'workflows', target: '.idle', actions: ['cancelWorkflowLeave', 'finishLeave', 'page'] }, { target: '.idle', actions: ['suspendSettings', 'page'] }],
-    SCHEDULES: [{ guard: 'workflowLeave', actions: 'requestLeave' }, { target: '.idle', actions: ['suspendSettings', 'finishLeave', 'page'] }],
+    WORKFLOWS: [{ guard: ({ context }) => context.route.kind === 'workflows', target: '.idle', actions: ['navigationIntent', 'cancelWorkflowLeave', 'finishLeave', 'page'] }, { target: '.idle', actions: ['navigationIntent', 'suspendSettings', 'page'] }],
+    SCHEDULES: [{ guard: 'workflowLeave', actions: 'requestLeave' }, { target: '.idle', actions: ['navigationIntent', 'suspendSettings', 'finishLeave', 'page'] }],
+    RESOURCES: [{ guard: 'workflowLeave', actions: 'requestLeave' }, { target: '.idle', actions: ['navigationIntent', 'suspendSettings', 'finishLeave', 'page'] }],
     'SIDEBAR.DISMISS': [{ guard: 'selectedSessionDraft', actions: 'dismissSidebar' }, { guard: 'sidebar', target: '.idle', actions: 'retire' }],
     CANCEL: { guard: 'cancelling', target: '.idle', actions: 'retire' },
     AUTHORITY: { guard: 'changedAuthority', target: '.idle', actions: ['retireSettings', 'authority'] },

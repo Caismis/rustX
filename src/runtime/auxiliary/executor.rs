@@ -67,6 +67,7 @@ struct ExitedObligation {
 pub(crate) struct AuxiliaryScope {
     pub(super) authority: super::authority::AuxiliaryAuthority,
     pub(super) cancellation: CancellationSignal,
+    pub(super) compaction_operation: Option<crate::runtime::identity::CompactionOperationId>,
     state: Mutex<ScopeState>,
     changed: Notify,
 }
@@ -90,6 +91,8 @@ struct RecordState {
     dispatch_gate: Option<DispatchTestGate>,
     #[cfg(test)]
     retirement_gate: Option<(oneshot::Sender<()>, mpsc::Receiver<()>)>,
+    #[cfg(test)]
+    resource_release_gate: Option<(oneshot::Sender<()>, mpsc::Receiver<()>)>,
     submitted: bool,
     dispatched: bool,
     dispatch_ordinal: u32,
@@ -122,6 +125,8 @@ pub(crate) trait AuxiliaryConsumer: Send + Sync {
     fn attempt(&self, request: &RequestId, ordinal: u32);
     fn text(&self, request: &RequestId, text: &str);
     fn settled(&self, result: &Result<ConfirmedExecution, ContextError>);
+    /// Physical ownership and all counted admission have been released.
+    fn retired(&self, result: &Result<ConfirmedExecution, ContextError>);
 }
 
 /// Prepared native ownership; dropping it before submission unwinds admission.
@@ -132,6 +137,7 @@ pub(crate) struct AuxiliaryReservation {
 pub(crate) struct FrozenCall {
     pub start: AuxiliaryCallStart,
     pub request: ModelRequest,
+    pub provider_body_limit: Option<usize>,
     pub invocation: ResolvedModelInvocation,
     pub timeout: ModelTimeoutPolicy,
     pub resource_revision: u64,
@@ -214,6 +220,25 @@ impl AuxiliaryExecutor {
         (observed, release)
     }
 
+    #[cfg(target_os = "linux")]
+    #[cfg(test)]
+    pub(crate) fn hold_resource_release_for_test(
+        &self,
+    ) -> (oneshot::Receiver<()>, mpsc::Sender<()>) {
+        let state = lock(&self.0.state);
+        assert_eq!(state.calls.len(), 1);
+        let record = state.calls.values().next().unwrap();
+        let (entered, observed) = oneshot::channel();
+        let (release, held) = mpsc::channel();
+        assert!(
+            lock(&record.state)
+                .resource_release_gate
+                .replace((entered, held))
+                .is_none()
+        );
+        (observed, release)
+    }
+
     #[cfg(test)]
     pub(crate) fn hold_settlement_for_test(&self) -> AuxiliaryWriteTestGates {
         let record = {
@@ -283,6 +308,7 @@ impl AuxiliaryExecutor {
         Arc::new(AuxiliaryScope {
             authority: budget.authority(),
             cancellation: cancellation.child(),
+            compaction_operation: Some(budget.operation_id().clone()),
             state: Mutex::default(),
             changed: Notify::new(),
         })
@@ -301,6 +327,7 @@ impl AuxiliaryExecutor {
                 start_limit.min(super::authority::CALL_START_LIMIT),
             ),
             cancellation: cancellation.child(),
+            compaction_operation: None,
             state: Mutex::default(),
             changed: Notify::new(),
         })
@@ -352,7 +379,7 @@ impl AuxiliaryExecutor {
         &self,
         scope: &Arc<AuxiliaryScope>,
     ) -> Result<AuxiliaryReservation, ContextError> {
-        self.reserve_class(scope, true)
+        self.reserve_class(scope, scope.authority.uses_protected_capacity())
     }
 
     pub(crate) fn reserve_general(
@@ -393,7 +420,7 @@ impl AuxiliaryExecutor {
                             .cancellation
                             .with_active(|| {
                                 scope.authority.check(&scope.cancellation)?;
-                                if !scope.authority.has_remaining_start() {
+                                if !scope.authority.can_reserve_call() {
                                     return Err(ContextError::new(ContextErrorKind::CompactionBudgetExceeded, "auxiliary operation exhausted its physical request allowance"));
                                 }
                                 let mut parent = lock(&scope.state);
@@ -849,8 +876,17 @@ impl CallRecord {
         // The thread, writer and exact confirmation have exited. Unresolved
         // intent is now under the native failed-durability owner above.
         drop(exit.joined.take());
-        if let Some(consumer) = lock(&self.consumer).take() {
+        let consumer = lock(&self.consumer).take();
+        if let Some(consumer) = &consumer {
             consumer.settled(&exit.result);
+        }
+        #[cfg(test)]
+        {
+            let gate = lock(&self.state).resource_release_gate.take();
+            if let Some((entered, release)) = gate {
+                let _ = entered.send(());
+                let _ = release.recv_timeout(std::time::Duration::from_secs(10));
+            }
         }
         // Releasing admission/registry/result can let the manager publish
         // WriterAbsent. Neither this frame nor a parked record may keep Store.
@@ -859,6 +895,9 @@ impl CallRecord {
         drop(lock(&self.state).permit.take());
         drop(lock(&self.state).admission.take());
         self.retire();
+        if let Some(consumer) = consumer {
+            consumer.retired(&exit.result);
+        }
         if let Some(completion) = lock(&self.completion).take() {
             let _ = completion.send(exit.result);
         }

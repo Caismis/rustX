@@ -130,7 +130,7 @@ pub(crate) async fn cached_python_catalog_disconnect_scenario() {
         std::fs::write(package.join("requirements.txt"), "").unwrap();
         std::fs::write(package.join("server.py"), "from fastmcp import FastMCP\nmcp = FastMCP('demo')\n@mcp.tool\ndef hello() -> str:\n    return 'hello'\nif __name__ == '__main__':\n    mcp.run()\n").unwrap();
         let target = crate::local_runtime::configuration::settings::SourceTarget::Workspace { directory: fixture.workspaces[0].clone() };
-        let catalog = fixture.manager.workflow_tool_catalog(target.clone(), Some("python:demo".into()), None).await.unwrap();
+        let catalog = fixture.manager.workflow_tool_catalog(target.clone(), Some("python:demo".into()), None, None).await.unwrap();
         assert!(!catalog.sources[0].tools.is_empty(), "warm the real prepared environment: {catalog:?}");
         let packages = fixture.manager.configuration.sources.runtime_root.join("environments/python-tools/packages");
         let states: Vec<_> = std::fs::read_dir(packages).unwrap().map(|entry| entry.unwrap().path()).filter(|path| path.is_dir()).collect();
@@ -142,7 +142,7 @@ pub(crate) async fn cached_python_catalog_disconnect_scenario() {
         super::protocol::initialize(&connection).await;
         let (mut input, reader) = tokio::io::duplex(65_536);
         let serving = tokio::spawn(stdio::serve(connection.clone(), reader, tokio::io::sink(), CancellationToken::new()));
-        let request = Request { jsonrpc: JsonRpcVersion::V2, id: RequestId::Integer(713), call: Method::WorkflowToolCatalog { target, source: Some("python:demo".into()), cursor: None } };
+        let request = Request { jsonrpc: JsonRpcVersion::V2, id: RequestId::Integer(713), call: Method::WorkflowToolCatalog { target, source: Some("python:demo".into()), cursor: None, expected_scope: None } };
         input.write_all(format!("{}\n", serde_json::to_string(&request).unwrap()).as_bytes()).await.unwrap();
         entered.await.unwrap();
         let mut operations = fixture.host.request_operations();
@@ -159,9 +159,73 @@ pub(crate) async fn cached_python_catalog_disconnect_scenario() {
         release.send(()).unwrap();
         operations.wait_for(|count| *count == 0).await.unwrap();
         assert_eq!(listings.available_permits(), 1);
-        assert!(draining.await.is_empty());
+        assert_eq!(draining.await, [] as [std::string::String; 0]);
         fixture.close().await;
     })).await;
+}
+
+#[tokio::test]
+async fn workflow_tool_catalog_rejects_replaced_source_owner_before_connecting() {
+    use crate::local_runtime::configuration::settings::SourceTarget;
+    use crate::runtime::resources::SourceScope;
+    use crate::scripted_suites::common::{FixtureReply, FixtureServer};
+
+    bounded(async {
+        let fixture = Fixture::with_session_count(None, 0).await;
+        let peer = FixtureServer::start(|_, _| {
+            FixtureReply::body(400, "Bad Request", "text/plain", "fixture")
+        })
+        .await;
+        let target = SourceTarget::Workspace {
+            directory: fixture.workspaces[0].clone(),
+        };
+        let write_server = |target: &SourceTarget| {
+            let root = fixture.manager.configuration.resource_root(target);
+            std::fs::create_dir_all(&root).unwrap();
+            std::fs::write(
+                root.join("mcp.toml"),
+                format!("[mcp_servers.shared]\nurl = {:?}\n", peer.url("/mcp")),
+            )
+            .unwrap();
+        };
+        write_server(&SourceTarget::User);
+        let connection = AppServerConnection::new(fixture.host.clone());
+        super::protocol::initialize(&connection).await;
+        let method = |source, expected_scope| Method::WorkflowToolCatalog {
+            target: target.clone(),
+            source,
+            expected_scope,
+            cursor: None,
+        };
+        let MethodResult::WorkflowToolCatalog { catalog } =
+            super::protocol::call(&connection, 901, method(None, None)).await
+        else {
+            panic!("catalog");
+        };
+        assert_eq!(catalog.sources[0].scope, SourceScope::User);
+
+        write_server(&target);
+        let response = connection
+            .handle_request(Request {
+                jsonrpc: JsonRpcVersion::V2,
+                id: RequestId::Integer(902),
+                call: method(Some("shared".into()), Some(SourceScope::User)),
+            })
+            .await;
+        assert!(matches!(response, Response::Failure(failure)
+            if failure.error.data == Some(ErrorData::InvalidParams)));
+        assert_eq!(peer.attempt_count(), 0);
+
+        let MethodResult::WorkflowToolCatalog { catalog } =
+            super::protocol::call(&connection, 903, method(Some("shared".into()), None)).await
+        else {
+            panic!("catalog");
+        };
+        assert_eq!(catalog.sources[0].scope, SourceScope::Workspace);
+        assert!(peer.attempt_count() > 0);
+        fixture.close().await;
+    })
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -195,7 +259,7 @@ async fn t12_workflow_scratch_disconnect_retains_physical_request_until_settleme
         assert!(draining.as_mut().now_or_never().is_none(), "host drain must await the scratch worker");
         release.send(()).unwrap();
         operations.wait_for(|count| *count == 0).await.unwrap();
-        assert!(draining.await.is_empty());
+        assert_eq!(draining.await, [] as [std::string::String; 0]);
         fixture.close().await;
     }).await;
 }
@@ -263,7 +327,7 @@ async fn t08_t12_content_range_error_is_typed_correlated_and_keeps_connection_fo
             let read = |offset| Method::ConversationContentRead {
                 target: target.clone(),
                 agent_id: None,
-                content_ref: reference.clone(),
+                content_ref: (reference.clone()).as_ref().clone(),
                 offset,
                 max_bytes: 1,
             };
@@ -282,7 +346,7 @@ async fn t08_t12_content_range_error_is_typed_correlated_and_keeps_connection_fo
             let MethodResult::ContentChunk { chunk } = call(&client, 46_783, read(0)).await else {
                 panic!("same connection remains readable");
             };
-            assert_eq!(chunk.content_ref, reference);
+            assert_eq!(chunk.content_ref, reference.as_ref().clone());
             assert_eq!(chunk.next_offset, Some(1));
             assert_eq!(
                 base64::engine::general_purpose::STANDARD
@@ -296,7 +360,7 @@ async fn t08_t12_content_range_error_is_typed_correlated_and_keeps_connection_fo
             else {
                 panic!("authorized range EOF");
             };
-            assert!(chunk.data_base64.is_empty());
+            assert_eq!(chunk.data_base64, "");
             assert!(chunk.complete);
             assert_eq!(chunk.next_offset, None);
             assert_eq!(fixture.provider.request_bodies().len(), 1);
@@ -550,7 +614,7 @@ async fn blocked_websocket_overflows_with_controlled_duplex_capacity() {
         request.headers_mut().insert(
             "sec-websocket-protocol",
             format!(
-                "rustx.app-server.v75, {}",
+                "rustx.app-server.v82, {}",
                 driver::credential_offer(driver::TOKEN)
             )
             .parse()
@@ -963,7 +1027,7 @@ async fn authenticated_websocket_capacity_is_released_after_client_reaping() {
         request.headers_mut().insert(
             "sec-websocket-protocol",
             format!(
-                "rustx.app-server.v75, {}",
+                "rustx.app-server.v82, {}",
                 driver::credential_offer(driver::TOKEN)
             )
             .parse()
@@ -2346,7 +2410,9 @@ async fn t16_pending_receipt_supersession_and_stale_queue_progression() {
                     registration_id: registration.id.clone(),
                     target: target.clone(),
                     cursor,
-                    event: Box::new(crate::runtime_client::RuntimeClientEvent::TraceChanged),
+                    event: std::sync::Arc::new(
+                        crate::runtime_client::RuntimeClientEvent::TraceChanged,
+                    ),
                 },
             },
             Some(registration.event(cursor)),
@@ -2709,7 +2775,10 @@ async fn t17_t20_stdio_saturation_deadline_finishes_the_physically_accepted_reco
         };
         assert_eq!(response.id, None);
         assert_eq!(response.error.code, -32700);
-        assert!(fixture.provider.request_bodies().is_empty());
+        assert_eq!(
+            fixture.provider.request_bodies(),
+            [] as [std::string::String; 0]
+        );
         fixture.close().await;
         eprintln!("T17 saturation deadline: cleanup complete");
     })
@@ -2810,7 +2879,10 @@ async fn t17_stdio_teardown_retires_unaccepted_record_without_write_readiness() 
                 "teardown cannot accept a new terminal record"
             );
             assert_eq!(valve.written(), accepted_before);
-            assert!(fixture.provider.request_bodies().is_empty());
+            assert_eq!(
+                fixture.provider.request_bodies(),
+                [] as [std::string::String; 0]
+            );
             fixture.close().await;
             eprintln!("T17 teardown eof={eof}: fixture closed");
         }
@@ -2960,7 +3032,9 @@ async fn t16_pending_physical_pipe_replacement_advances_without_readiness() {
                     registration_id: registration.id.clone(),
                     target: target.clone(),
                     cursor,
-                    event: Box::new(crate::runtime_client::RuntimeClientEvent::TraceChanged),
+                    event: std::sync::Arc::new(
+                        crate::runtime_client::RuntimeClientEvent::TraceChanged,
+                    ),
                 },
             },
             Some(registration.event(cursor)),
@@ -3290,7 +3364,7 @@ async fn read_effective_configuration_bytes(
         let decoded = base64::engine::general_purpose::STANDARD
             .decode(&chunk.data_base64)
             .unwrap();
-        assert!(!decoded.is_empty());
+        assert_ne!(decoded, [] as [u8; 0]);
         assert!(decoded.len() <= 65_536);
         bytes.extend(decoded);
         let Some(next) = chunk.next_offset else { break };
@@ -3397,6 +3471,7 @@ async fn t11_t15_effective_configuration_ranges_survive_model_commit_on_real_web
                 &client,
                 100,
                 Method::ModelSet {
+                    recover_unavailable_auxiliary: None,
                     target: target.clone(),
                     config: Box::new(config),
                 }

@@ -4,13 +4,23 @@ import { useTranslation } from '../../locale/react';
 import { CellContent, KindTag, cellKind, cellLabel, isErrorRecord, listText } from './TrajectoryCell';
 import type { InspectableDisplayItem, TrajectoryLedgerRow } from './layout';
 import css from './Trajectory.module.css';
-import type { TraceRecord } from '../../../../protocol/app-server/v75';
+import type { SessionMessageVersion, SessionMessageVersionFamily, TraceRecord } from '../../../../protocol/app-server/v82';
+import { canonicalLocatorKey } from '../../../../protocol/app-server/content-identity';
 import { IconChevronRightOutline14 } from '../../presentation/primitives/icons';
+import { MessageVersionPager } from '../agent/UserMessageVersions';
+import type { WorkflowNodes, WorkflowTraceNode } from './workflow';
 
 export interface TrajectoryRowActions {
+  messageHistory?: {
+    versions: ReadonlyMap<string, SessionMessageVersionFamily>;
+    switchVersion: (version: SessionMessageVersion) => void;
+    disabled?: boolean;
+  };
   workflows?: ReadonlyMap<string, TraceRecord>;
   openedWorkflows?: ReadonlySet<string>;
   toggleWorkflow?: (id: string) => void;
+  openWorkflowNodeCanvas?: (node: WorkflowTraceNode, source: WorkflowNodes, trigger: HTMLElement | null) => void;
+  openWorkflowRootCanvas?: (root: TraceRecord, trigger: HTMLElement | null) => void;
   select: (item: InspectableDisplayItem) => void;
   toggleTurn: (id: string) => void;
   toggleCalls: (id: string) => void;
@@ -31,6 +41,10 @@ export function TrajectoryRow({ row, index, style, activeKey, activeTurn, folded
   const tx = useTranslation();
   const item = row.item;
   const record = item?.record;
+  const messageHistory = actions.messageHistory;
+  const messageFamily = item?.type === 'RecordRow' && record?.kind === 'user' && record.message_id
+    ? messageHistory?.versions.get(canonicalLocatorKey({ type: 'by_message_id', message_id: record.message_id }))
+    : undefined;
   const workflow = item && item.type !== 'WorkflowNode' ? actions.workflows?.get(item.owner_record_id) : undefined;
   const workflowOpen = !!workflow && actions.openedWorkflows?.has(workflow.id) === true;
   const node = item?.type === 'WorkflowNode' ? item.workflowNode : undefined;
@@ -48,6 +62,11 @@ export function TrajectoryRow({ row, index, style, activeKey, activeTurn, folded
     else if (turn) actions.toggleTurn(turn.ownerKey);
   };
   const onDoubleClick = (event: MouseEvent) => {
+    if (node && item?.type === 'WorkflowNode' && actions.openWorkflowNodeCanvas) {
+      event.preventDefault();
+      actions.openWorkflowNodeCanvas(node, item.workflowSource, event.currentTarget as HTMLElement);
+      return;
+    }
     if (workflow) { event.preventDefault(); actions.toggleWorkflow?.(workflow.id); return; }
     if (summary || !item || item.type === 'RequestBoundary' || !turn || row.betweenTurns) return;
     if (folded.has(turn.ownerKey) && actions.foldableTurns.has(turn.ownerKey)) { event.preventDefault(); actions.toggleTurn(turn.ownerKey); return; }
@@ -109,6 +128,38 @@ export function TrajectoryRow({ row, index, style, activeKey, activeTurn, folded
           <span className={css.collapsedTurnText}>{row.summary}</span>
         </span>
         : item && row.kind === 'semantic' ? <CellContent item={item} /> : null}
+      {messageFamily && messageHistory && <MessageVersionPager compact family={messageFamily}
+        disabled={messageHistory.disabled} onSwitch={messageHistory.switchVersion}/>}
+      {node && item?.type === 'WorkflowNode' && actions.openWorkflowNodeCanvas && (
+        <button
+          type="button"
+          className={css.workflowCanvasButton}
+          aria-label={tx('workflows:run-canvas.inspect-node', { p0: node.instance.node })}
+          title={tx('workflows:run-canvas.inspect-node', { p0: node.instance.node })}
+          onClick={event => {
+            event.stopPropagation();
+            actions.openWorkflowNodeCanvas!(node, item.workflowSource, event.currentTarget);
+          }}
+          onDoubleClick={event => event.stopPropagation()}
+        >
+          {tx('workflows:run-canvas.open')}
+        </button>
+      )}
+      {workflow && !node && actions.openWorkflowRootCanvas && (
+        <button
+          type="button"
+          className={css.workflowCanvasButton}
+          aria-label={tx('workflows:run-canvas.open')}
+          title={tx('workflows:run-canvas.open')}
+          onClick={event => {
+            event.stopPropagation();
+            actions.openWorkflowRootCanvas!(workflow, event.currentTarget);
+          }}
+          onDoubleClick={event => event.stopPropagation()}
+        >
+          {tx('workflows:run-canvas.open')}
+        </button>
+      )}
     </div>
   </div>;
 }

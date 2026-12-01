@@ -2,7 +2,7 @@ import { sameTarget } from '../../../protocol/app-server/attachment-identity';
 import { ATTACHMENT_REQUEST_CAPACITY, hasResponseDeadline, requestEffect, requestLane } from '../../../protocol/app-server/method-policy';
 import { OutcomeUncertain, RequestAdmissionDeferred, RequestNotDispatched, RpcFailure } from './errors';
 import { type ClientView, type OperationAdmission, type SessionView, type Socket, type Submission, type UncertainOperation } from './contracts';
-import type { MethodResult, Request, Request1, Response } from '../../../protocol/app-server/v75';
+import type { MethodResult, Request, Request1, Response } from '../../../protocol/app-server/v82';
 
 interface Pending {
   /** Pure actor authority, evaluated after caller-owned admission callbacks. */
@@ -16,7 +16,7 @@ interface Pending {
   submittedWhileRunning: boolean;
   mutation: boolean;
   sent: boolean;
-  expected: MethodResult['type'];
+  expected: readonly MethodResult['type'][];
   resolve: (result: MethodResult) => void;
   reject: (error: Error) => void;
   timer?: ReturnType<typeof setTimeout>;
@@ -77,6 +77,14 @@ export class RequestPipeline {
     return [...this.pending.values()].filter(item =>
       (item.request.method === 'turn/start' || item.request.method === 'turn/steer' || item.request.method === 'inbound/queue') && item.sessionId === id).length;
   }
+  sendingSubmissions(id: string): Submission[] {
+    const target = this.port.state().views[id]?.target;
+    return [...this.pending.values()].flatMap(({ request, sent, submittedWhileRunning }) => {
+      if (!sent || !submittedWhileRunning || (request.method !== 'inbound/queue' && request.method !== 'turn/steer') || !sameTarget(target, request.params.target)) return [];
+      const { inputId, content } = request.params;
+      return [{ messageId: `sending:${inputId}`, sendingInputId: inputId, content, placement: request.method === 'turn/steer' ? 'steering' : 'queued' }];
+    });
+  }
   private capacityReleased() {
     ++this.admissionRevision;
     if (this.admissionNotification) return;
@@ -89,7 +97,8 @@ export class RequestPipeline {
     });
   }
   /** Correlation only. No call is ever retried. Every payload is a generated union. */
-  async request<T extends MethodResult['type']>(operation: Request1, expected: T, acknowledged?: (result: Extract<MethodResult, { type: T }>) => void, dispatchCurrent?: (() => boolean) | OperationAdmission, observationSignal?: AbortSignal): Promise<Extract<MethodResult, { type: T }>> {
+  async request<T extends MethodResult['type']>(operation: Request1, expected: T | readonly T[], acknowledged?: (result: Extract<MethodResult, { type: T }>) => void, dispatchCurrent?: (() => boolean) | OperationAdmission, observationSignal?: AbortSignal): Promise<Extract<MethodResult, { type: T }>> {
+    const allowed: readonly MethodResult['type'][] = typeof expected === 'string' ? [expected] : expected;
     if (!this.port.socket() || (!this.port.initialized() && operation.method !== 'initialize')) throw new RequestNotDispatched('Connect and initialize first.');
     if (['thread/resume', 'session/detach', 'session/switchNode', 'session/delete', 'session/recoverDeletion'].includes(operation.method)
       && (typeof dispatchCurrent !== 'object' || !this.port.claimLifecycleAdmission(dispatchCurrent))) throw new RequestNotDispatched('Session lifecycle operations require actor admission.');
@@ -126,7 +135,7 @@ export class RequestPipeline {
     const work = new Promise<MethodResult>((resolve, reject) => {
       const params = operation.params;
       const sessionId = operation.method==='thread/resume' ? Object.values(this.port.state().views).find(view=>view.nodeConversationId===operation.params.threadId||view.target?.conversation_id===operation.params.threadId)?.id : 'target' in params && 'session_id' in params.target ? params.target.session_id : 'session_id' in params ? params.session_id ?? undefined : undefined;
-      this.pending.set(id, { request, sessionId, submittedWhileRunning: false, mutation: mayCommit(operation), sent: false, expected, resolve, reject, dispatchCurrent, authority, acknowledged: result => acknowledged?.(result as Extract<MethodResult, { type: T }>) });
+      this.pending.set(id, { request, sessionId, submittedWhileRunning: false, mutation: mayCommit(operation), sent: false, expected: allowed, resolve, reject, dispatchCurrent, authority, acknowledged: result => acknowledged?.(result as Extract<MethodResult, { type: T }>) });
       abortObservation = () => {
         const auxiliaryRead = ['auxiliary/status', 'auxiliary/result', 'auxiliary/submissionLookup'].includes(operation.method);
         if (operation.method !== 'agent/observe' && !auxiliaryRead) return;
@@ -144,9 +153,9 @@ export class RequestPipeline {
     });
     const result = observationSignal ? await work.finally(() => observationSignal.removeEventListener('abort', abortObservation)) : await work;
     if (!this.port.current(generation)) throw new Error('Obsolete connection response; inspect the current authoritative state.');
-    if (result.type !== expected) {
+    if (!allowed.includes(result.type)) {
       this.port.lose(this.port.state().generation);
-      throw new Error(`Incompatible response: expected ${expected}, received ${result.type}.`);
+      throw new Error(`Incompatible response: expected ${allowed.join(' or ')}, received ${result.type}.`);
     }
     return result as Extract<MethodResult, { type: T }>;
   }
@@ -246,6 +255,7 @@ export class RequestPipeline {
     pending.sent = true;
     if (hasResponseDeadline(pending.request.method) && ['rpc', 'metadata'].includes(requestLane(pending.request.method))) pending.timer = setTimeout(() => this.port.lose(generation), this.port.timeoutMs());
     try { socket.send(raw); } catch { this.port.lose(generation); }
+    if ((pending.request.method === 'inbound/queue' || pending.request.method === 'turn/steer') && pending.submittedWhileRunning && this.pending.has(String(pending.request.id))) this.port.inboundChanged(pending.request.params.target.session_id);
     try { if (typeof pending.dispatchCurrent === 'object') pending.dispatchCurrent.sent?.(); }
     catch (error) { console.error('App Server dispatch observer failed', error); }
   }
@@ -255,7 +265,7 @@ export class RequestPipeline {
     const pending = value.id !== null ? this.pending.get(String(value.id)) : undefined;
     if (!pending || !pending.sent) return;
     if (('result' in value) === ('error' in value) ||
-        ('result' in value && (!value.result || value.result.type !== pending.expected))) {
+        ('result' in value && (!value.result || !pending.expected.includes(value.result.type)))) {
       // Leave the transmitted request registered while closing, so a malformed
       // acknowledgement cannot erase its uncertain mutation diagnostic.
       this.port.lose(generation); return;
@@ -282,8 +292,8 @@ export class RequestPipeline {
       const operation = pending.request;
       if (operation.method === 'turn/start' || operation.method === 'turn/steer' || operation.method === 'inbound/queue') {
         const target = operation.params.target;
-        const accepted = 'result' in value && (value.result.type === 'inbound_accepted' || value.result.type === 'turn_input_accepted') && sameTarget(this.port.state().views[target.session_id]?.target, target)
-          ? { messageId: value.result.message_id, content: operation.params.content, submittedWhileRunning: pending.submittedWhileRunning } : undefined;
+        const accepted: Submission | undefined = 'result' in value && (value.result.type === 'inbound_accepted' || value.result.type === 'turn_input_accepted') && sameTarget(this.port.state().views[target.session_id]?.target, target)
+          ? { messageId: value.result.message_id, content: operation.params.content, placement: value.result.type === 'turn_input_accepted' ? (value.result.disposition === 'steered' ? 'steering' : 'transcript') : pending.submittedWhileRunning ? 'queued' : 'transcript' } : undefined;
         // One publication hands request ownership to exact acknowledged identity.
         // Never publish a zero count before publishing the accepted MessageId.
         this.port.inboundAnswered(target.session_id, accepted);

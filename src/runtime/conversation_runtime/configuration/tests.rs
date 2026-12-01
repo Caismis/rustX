@@ -35,12 +35,6 @@ fn prepare_context(runtime: &ConversationRuntime) -> PreparedConfiguration {
         .prepare_context_configuration(|configuration| crate::runtime::resources::ContextBinding {
             configuration: configuration.clone(),
             project_context_files: resources.project_context_files().to_vec(),
-            root_agent_project_files: resources
-                .root_profile()
-                .unwrap()
-                .project_instructions
-                .files
-                .clone(),
             skills: resources.capability().skills().clone(),
         })
         .expect("prepare bound context")
@@ -77,8 +71,9 @@ async fn subagent_settlement_commits_the_current_staged_configuration() {
     let adapter: Arc<dyn ModelAdapter> = model.clone();
     runtime_config.model = scripted_session_model(adapter);
     let config = crate::local_runtime::config::CurrentRuntimeConfig::from_toml_slice(
-        b"agent_id='agent-a'\n[context]\nreserve_tokens=0\nkeep_recent_tokens=0\n[agent]\nskills='all'\n[agent.model]\nmodel='scripted/scripted'\n",
-    ).expect("valid root configuration");
+        b"agent_id='agent-a'\n[agent]\nskills='all'\n[agent.model]\nmodel='scripted/scripted'\n",
+    )
+    .expect("valid root configuration");
     runtime_config.resources = Arc::new(runtime_config.resources.as_ref().clone().with_configuration(
         crate::runtime::resources::RuntimeConfiguration {
             config: Arc::new(config),
@@ -95,7 +90,7 @@ async fn subagent_settlement_commits_the_current_staged_configuration() {
     ));
     let runtime = ConversationRuntime::new(runtime_config).expect("bound runtime");
     runtime.activate();
-    let baseline = runtime.inner.lock_state().binding_revision;
+    let baseline = runtime.inner.lock_state().config.binding_revision;
     let stale_candidate = prepare_context(&runtime);
     let desire = Arc::new(std::sync::atomic::AtomicU64::new(1));
 
@@ -113,7 +108,6 @@ async fn subagent_settlement_commits_the_current_staged_configuration() {
                             execution_policy:
                                 crate::runtime::subagent::InheritedExecutionPolicy::default(),
                             resolved: test_resolved_subagent("explore"),
-                            approval_mode: crate::runtime::ApprovalMode::Policy,
                         },
                         admission: crate::runtime::subagent::ActivationAdmission {
                             attachments: Vec::new(),
@@ -123,6 +117,7 @@ async fn subagent_settlement_commits_the_current_staged_configuration() {
                                 tool_call_id: ToolCallId::new("call-busy-subagent"),
                             },
                             terminal: crate::runtime::subagent::SubagentTerminalMode::Normal,
+                            approval_mode: crate::runtime::types::ApprovalMode::FullAccess,
                         },
                     },
                     &crate::runtime::cancellation::CancellationSignal::new(),
@@ -161,7 +156,7 @@ async fn subagent_settlement_commits_the_current_staged_configuration() {
         DesiredApplication::new(desire.clone(), 1),
     );
     assert!(runtime.has_staged_configuration());
-    assert_eq!(runtime.inner.lock_state().binding_revision, baseline);
+    assert_eq!(runtime.inner.lock_state().config.binding_revision, baseline);
     // Newer desire is captured while V1 waits; V1 can never commit now.
     desire.store(2, std::sync::atomic::Ordering::SeqCst);
     let current = stage(
@@ -174,7 +169,7 @@ async fn subagent_settlement_commits_the_current_staged_configuration() {
         StagedOutcome::Superseded
     );
     assert!(runtime.has_staged_configuration());
-    assert_eq!(runtime.inner.lock_state().binding_revision, baseline);
+    assert_eq!(runtime.inner.lock_state().config.binding_revision, baseline);
 
     // The exact child settles through its real terminal publication.
     crate::runtime::subagent::ipc::write_child_frame(
@@ -208,7 +203,10 @@ async fn subagent_settlement_commits_the_current_staged_configuration() {
         StagedOutcome::Committed
     );
     assert!(!runtime.has_staged_configuration());
-    assert_eq!(runtime.inner.lock_state().binding_revision, baseline + 1);
+    assert_eq!(
+        runtime.inner.lock_state().config.binding_revision,
+        baseline + 1
+    );
     // The only model activity across settlement is the orphan result's
     // own continuation: the runtime consumes the terminal notice with one
     // attempt, admitted after the commit. The commit itself invokes no model.
@@ -242,7 +240,10 @@ async fn subagent_settlement_commits_the_current_staged_configuration() {
         stale.await.expect("stale outcome"),
         StagedOutcome::Superseded
     );
-    assert_eq!(runtime.inner.lock_state().binding_revision, baseline + 1);
+    assert_eq!(
+        runtime.inner.lock_state().config.binding_revision,
+        baseline + 1
+    );
     // An identical generation records no change fact.
     assert!(
         !store
@@ -315,12 +316,9 @@ fn configuration_change_fact_is_a_complete_transcript_row() {
             .append_configuration_change(envelope(None), "Instructions B", "{\"tools\":[\"B\"]}")
             .is_err()
     );
-    assert!(
-        store
-            .load_transcript_page(None, 8)
-            .unwrap()
-            .entries
-            .is_empty()
+    assert_eq!(
+        store.load_transcript_page(None, 8).unwrap().entries,
+        [] as [crate::durable::store::canonical::TranscriptEntry; 0]
     );
     let (event, cursor) = store
         .append_configuration_change(envelope(None), "Instructions B", "{\"tools\":[\"B\"]}")

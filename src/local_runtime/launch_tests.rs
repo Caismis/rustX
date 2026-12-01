@@ -1,4 +1,4 @@
-//! CFG-01 filesystem and real native composition regressions (Linux and macOS CI).
+//! CFG-01 filesystem and real native composition regressions (Linux CI, macOS locally).
 #![allow(clippy::needless_pass_by_value, clippy::too_many_lines)] // linear fixture scenarios
 use super::configuration::capture::workspace_identity;
 use super::configuration::*;
@@ -36,6 +36,7 @@ async fn compose_admitted_with_controller(
     super::LocalConversationCore::compose_with_access(
         launch,
         &dependencies,
+        std::sync::Arc::new(crate::runtime::types::SystemClock),
         registry,
         launch.config().clone(),
         SessionPersistentState::from_input(&launch.input),
@@ -171,7 +172,7 @@ fn cfg237_check_explain_zero_effects_precise_errors_and_authority() {
     );
     let config = json!({"subagents": {}, "agent": {"workflows": []}});
     let original = template_source("typed_agent");
-    let mut invalid_reference: serde_json::Value = serde_yaml::from_str(&original).unwrap();
+    let mut invalid_reference: serde_json::Value = serde_yaml_ng::from_str(&original).unwrap();
     invalid_reference["block"]["nodes"]["summarize"]["task"][2]["path"] =
         json!(["args", "missing"]);
     let scenarios = [
@@ -184,7 +185,7 @@ fn cfg237_check_explain_zero_effects_precise_errors_and_authority() {
             None,
         ),
         (
-            serde_yaml::to_string(&invalid_reference).unwrap(),
+            serde_yaml_ng::to_string(&invalid_reference).unwrap(),
             config.clone(),
             Validity::Invalid,
             Some("block.nodes.summarize.task.2"),
@@ -267,7 +268,7 @@ fn cfg237_graph_paths_reach_diagnostics_with_zero_side_effects() {
     );
     f.project(json!({"subagents": {}}));
     let original: serde_json::Value = serde_json::to_value(
-        serde_yaml::from_str::<crate::runtime::workflow::WorkflowDefinition>(&template_source(
+        serde_yaml_ng::from_str::<crate::runtime::workflow::WorkflowDefinition>(&template_source(
             "parallel_checks",
         ))
         .unwrap(),
@@ -287,7 +288,7 @@ fn cfg237_graph_paths_reach_diagnostics_with_zero_side_effects() {
     ] {
         let mut shape = original.clone();
         *shape.pointer_mut(pointer).unwrap() = value;
-        let source = serde_yaml::to_string(&shape).unwrap();
+        let source = serde_yaml_ng::to_string(&shape).unwrap();
         let file = install_workflow(&f, &source);
         for explain in [false, true] {
             let (report, effects) = super::static_effects::measure(|| {
@@ -374,7 +375,7 @@ fn cfg237_nested_paths_parser_locations_and_compiler_agreement() {
     );
     f.project(json!({"subagents": {}}));
     let definition: crate::runtime::workflow::WorkflowDefinition =
-        serde_yaml::from_str(&template_source("parallel_checks")).unwrap();
+        serde_yaml_ng::from_str(&template_source("parallel_checks")).unwrap();
     let root = serde_json::to_value(definition.block).unwrap();
     let original = json!({"description":"Nested checks", "block":{
         "input":root["input"], "nodes":{
@@ -397,7 +398,7 @@ fn cfg237_nested_paths_parser_locations_and_compiler_agreement() {
     ] {
         let mut shape = original.clone();
         *shape.pointer_mut(pointer).unwrap() = value;
-        install_workflow(&f, &serde_yaml::to_string(&shape).unwrap());
+        install_workflow(&f, &serde_yaml_ng::to_string(&shape).unwrap());
         let report = super::workflow_inspection::inspect(
             &crate::runtime::workflow::WorkflowId::parse("example").unwrap(),
             true,
@@ -417,7 +418,7 @@ fn cfg237_nested_paths_parser_locations_and_compiler_agreement() {
     );
     assert!(report.diagnostics[0].line.is_some());
     assert!(report.diagnostics[0].column.is_some());
-    install_workflow(&f, &serde_yaml::to_string(&original).unwrap());
+    install_workflow(&f, &serde_yaml_ng::to_string(&original).unwrap());
     let launch = analyze(&f.request, &f.host).unwrap();
     let id = crate::runtime::workflow::WorkflowId::parse("example").unwrap();
     let report = super::workflow_inspection::inspect(&id, true, &f.request, &f.host);
@@ -729,7 +730,7 @@ fn cfg235_static_check_show_have_zero_effects_and_redacted_outputs() {
 #[test]
 fn cfg235_prospective_values_and_origins_equal_runtime_resolution() {
     let f = Fixture::new();
-    f.project(json!({"context":{"reserve_tokens":8192},"environment":{"PRIVATE":"RUSTX_SECRET_SENTINEL_DO_NOT_LEAK"}}));
+    f.project(json!({"environment":{"PRIVATE":"RUSTX_SECRET_SENTINEL_DO_NOT_LEAK"}}));
     let prospective = analyze(&f.request, &f.host).unwrap();
     let runtime = f.resolve();
     assert_eq!(prospective.config(), runtime.config());
@@ -843,7 +844,7 @@ fn issue464_a_failure_spanning_both_documents_belongs_to_the_composition() {
     // Models of both documents, so neither owns the failure.
     f.user(json!({}));
     f.project(json!({"models":{"ws/x":{"provider":"missing","id":"x",
-        "protocol":"openai_responses","context_window":128_000,"max_output_tokens":4096,
+        "context_window":128_000,"max_output_tokens":4096,
         "capabilities":{"input_modalities":["text"],"output_modalities":["text"]}}}}));
     let failure = analyzed_failure(&f);
     assert!(!failure.incomplete);
@@ -863,9 +864,30 @@ fn issue464_a_failure_spanning_both_documents_belongs_to_the_composition() {
 fn cfg235_oversized_incomplete_projection_preserves_incomplete_diagnostic() {
     let f = Fixture::new();
     f.user(json!({}));
-    // Policies naming `.agents` MCP servers are composition facts: valid in
-    // the source, unresolved here, and large enough to omit the projection.
-    f.project(json!({"environment": {"PRIVATE":"RUSTX_SECRET_SENTINEL_DO_NOT_LEAK"}, "mcp_tool_policies": (0..12000).map(|index| (format!("unresolved_server_identity_{index}"), json!({"execution": "background_only"}))).collect::<serde_json::Map<_,_>>()}));
+    // Incomplete (no root model). The whole `environment` object redacts to one
+    // token, so pad non-secret projected `models` entries past 256 KiB.
+    let models = (0..2_500)
+        .map(|index| {
+            (
+                format!("host/pad{index}"),
+                json!({
+                    "provider": "host",
+                    "id": format!("pad{index}"),
+                    "context_window": 128_000,
+                    "max_output_tokens": 4096,
+                    "capabilities": {
+                        "input_modalities": ["text"],
+                        "output_modalities": ["text"],
+                        "json_schema_output": false
+                    }
+                }),
+            )
+        })
+        .collect::<serde_json::Map<_, _>>();
+    f.project(json!({
+        "models": models,
+        "environment": {"VAR_0": "RUSTX_SECRET_SENTINEL_DO_NOT_LEAK"},
+    }));
     let (report, _) = super::diagnostics::inspect("config_show", &f.request, &f.host);
     assert_eq!(report.exit_code(), 3);
     assert!(report.partial.is_some());
@@ -903,8 +925,8 @@ fn assert_bounded_cause(report: &super::diagnostics::Report, path: &str, categor
         .find(|d| d["path"] == path && d["category"] == category)
         .unwrap();
     assert_eq!(*cause, serde_json::to_value(original).unwrap());
-    assert!(!cause["reason"].as_str().unwrap().is_empty());
-    assert!(!cause["correction"].as_str().unwrap().is_empty());
+    assert_ne!(cause["reason"].as_str().unwrap(), "");
+    assert_ne!(cause["correction"].as_str().unwrap(), "");
     if category == "invalid" {
         assert_eq!(cause["classification"], "error");
         assert!(cause["file"].is_string());
@@ -1093,8 +1115,8 @@ fn cfg235_diagnostics_keep_source_field_classification_and_correction() {
         assert!(diagnostic.file.is_some());
         assert_eq!(diagnostic.classification, "error");
         assert_eq!(diagnostic.category, "invalid");
-        assert!(!diagnostic.reason.is_empty());
-        assert!(!diagnostic.correction.is_empty());
+        assert_ne!(diagnostic.reason, "");
+        assert_ne!(diagnostic.correction, "");
     }
     std::fs::write(
         f.host.launch_directory.join("rustx.toml"),
@@ -1430,15 +1452,14 @@ impl Fixture {
     fn user(&self, mut value: serde_json::Value) {
         // Test input owns the requested policy; this fixture explicitly supplies
         // its independent Provider and Model definitions in the same document.
-        value["providers"] =
-            json!({"host": {"base_url":"http://127.0.0.1:9/v1", "api_key":"fixture"}});
+        value["providers"] = json!({"host": {"protocol":"openai_chat_completions", "base_url":"http://127.0.0.1:9/v1", "api_key":"fixture"}});
         value["models"] = json!(
             ["one", "two"]
                 .into_iter()
                 .map(|name| (
                     format!("host/{name}"),
                     json!({"provider":"host", "id":name,
-                "protocol":"openai_chat_completions", "context_window":128_000,
+                "context_window":128_000,
                 "max_output_tokens":4096, "capabilities":{"input_modalities":["text"],
                 "output_modalities":["text"]},
                 "compat":{"chat_reasoning_replay":"omit"}})
@@ -1544,18 +1565,12 @@ async fn global_instruction_capture_uses_fixed_home_and_freezes_sources() {
         second.source_revisions[&global]
     );
     assert_eq!(second.project_context_files[0].content, "Global guidance B");
-    std::fs::write(global_root.join("AGENTS.override.md"), "Global override").unwrap();
-    let third = manager.resolve_session(&input).unwrap();
-    assert_eq!(third.project_context_files[0].content, "Global override");
-    assert_ne!(second.component_revisions, third.component_revisions);
-
     let admitted = first.admit(|| f.credentials.clone()).unwrap();
     let product = compose_admitted(&admitted).await.unwrap();
     let resources = product.runtime().runtime_resources();
     let prompt = resources.project_instructions().unwrap();
     assert!(prompt.contains("Global guidance A"));
     assert!(!prompt.contains("Global guidance B"));
-    assert!(!prompt.contains("Global override"));
     assert!(!prompt.contains("Wrong config-relative global"));
     product.shutdown().await.unwrap();
 }
@@ -1571,22 +1586,11 @@ async fn bom_instructions_are_valid_for_root_and_named_agents_with_inheritance_d
         "\u{feff}Workspace guidance",
     )
     .unwrap();
-    std::fs::write(
-        f.host.launch_directory.join("root.md"),
-        "\u{feff}Root guidance",
-    )
-    .unwrap();
-    // A second BOM is content, not another optional file encoding marker.
-    std::fs::write(
-        f.host.launch_directory.join("named.md"),
-        "\u{feff}\u{feff}Named guidance",
-    )
-    .unwrap();
-    f.project(json!({"agent":{"agents_md":{"inherit":false,"files":["root.md"]}}}));
+    f.project(json!({"agent":{"agents_md":{"inherit":false}}}));
     f.role(
         false,
         "reader",
-        json!({"description":"Reader", "agents_md":{"files":["named.md"]}}),
+        json!({"description":"Reader", "agents_md":{"inherit":false}}),
         "Read carefully",
     );
     let launch = f.resolve();
@@ -1595,24 +1599,14 @@ async fn bom_instructions_are_valid_for_root_and_named_agents_with_inheritance_d
         launch.project_context_files[1].content,
         "Workspace guidance"
     );
-    assert_eq!(launch.root_agent_project_files[0].content, "Root guidance");
     let product = compose_admitted(&launch).await.unwrap();
     let resources = product.runtime().runtime_resources();
-    assert_eq!(
-        resources.project_instructions(),
-        Some(format!(
-            "Project-specific instructions and guidelines:\n\n<project_instructions path=\"{}\">\nRoot guidance\n</project_instructions>",
-            f.host.launch_directory.join("root.md").display()
-        ).as_str())
-    );
+    assert_eq!(resources.project_instructions(), None);
     let reader = resources
         .subagents()
         .get(&crate::runtime::subagent::SubagentName::parse("reader").unwrap())
         .unwrap();
-    assert_eq!(
-        reader.project_instructions().files[0].content,
-        "\u{feff}Named guidance"
-    );
+    assert!(!reader.inherits_project_instructions());
     product.shutdown().await.unwrap();
 }
 
@@ -1715,7 +1709,7 @@ async fn cfg3_optional_root_failures_publish_unavailable_without_evaluating_unus
         let CapabilitySourceState::Unavailable { reason } = &availability[&selected] else {
             panic!("failed optional source must report unavailable: {availability:?}");
         };
-        assert!(!reason.is_empty());
+        assert_ne!(reason, "");
         if source == "credential" {
             assert!(reason.contains("REQUIRED_KEY"));
         }
@@ -1853,17 +1847,12 @@ fn precedence_absence_empty_and_whole_entries_keep_provenance() {
     f.role(false, "role", json!({"description":"new"}), "Project body");
     let builtin = f.resolve();
     assert_eq!(builtin.config.agent_id.as_str(), "rustx");
-    assert_eq!(builtin.config.context.reserve_tokens, 1024);
-    assert_eq!(
-        builtin.config.native_tools.to_policies(),
-        crate::tools::NativeToolPolicies::default()
-    );
     assert_eq!(builtin.provenance["agent_id"], Origin::Builtin);
     f.mcp(true, json!({"service":{"command":"old-command","args":["old"]},"retained":{"command":"retained"}}));
-    f.user(json!({"agent_id": "user", "context": {"reserve_tokens":2000,"keep_recent_tokens":6000}, "environment": {"USER_ENTRY":"one","REPLACED":"old"},  "subagents": {}, "agent": {"model": {"model":"host/one", "profile":"custom"}, "tools": {"builtin": ["read","bash"]}}}));
+    f.user(json!({"agent_id": "user", "environment": {"USER_ENTRY":"one","REPLACED":"old"},  "subagents": {}, "agent": {"model": {"model":"host/one", "profile":"custom"}, "tools": {"builtin": ["read","bash"]}}}));
     f.mcp(false, json!({"service":{"command":"new-command"}}));
     f.project(
-        json!({"context": {"reserve_tokens":3000}, "environment": {"REPLACED":"new"},  "subagents": {}, "agent": {"model": {"model":"host/two"}, "tools": {"builtin": []}}}),
+        json!({"environment": {"REPLACED":"new"},  "subagents": {}, "agent": {"model": {"model":"host/two"}, "tools": {"builtin": []}}}),
     );
     let resolved = f.resolve();
     assert!(matches!(
@@ -1871,12 +1860,10 @@ fn precedence_absence_empty_and_whole_entries_keep_provenance() {
         Origin::Workspace { .. }
     ));
     assert_eq!(resolved.config.agent_id.as_str(), "user");
-    assert_eq!(resolved.config.context.reserve_tokens, 3000);
     assert_eq!(
-        resolved.config.context.keep_recent_tokens,
-        super::config::ContextPolicyDocument::default().keep_recent_tokens
+        resolved.config.agent.tools.builtin,
+        [] as [std::string::String; 0]
     );
-    assert!(resolved.config.agent.tools.builtin.is_empty());
     assert_eq!(resolved.config.environment.len(), 2);
     assert_eq!(resolved.config.environment["REPLACED"], "new");
     let service =
@@ -1892,14 +1879,6 @@ fn precedence_absence_empty_and_whole_entries_keep_provenance() {
         source.overridden.as_ref().unwrap(),
         &f.host.config_directory.join(".agents/agents/role.toml")
     );
-    assert!(matches!(
-        resolved.provenance["context.keep_recent_tokens"],
-        Origin::Workspace { .. }
-    ));
-    assert!(matches!(
-        resolved.provenance["context.reserve_tokens"],
-        Origin::Workspace { .. }
-    ));
     f.request.model = Some("host/one".into());
     let cli = f.resolve();
     assert_eq!(cli.session_model().model.to_string(), "host/one");
@@ -1913,7 +1892,10 @@ fn precedence_absence_empty_and_whole_entries_keep_provenance() {
     assert_eq!(empty.config.environment.len(), 2);
     assert_eq!(empty.config.environment["REPLACED"], "old");
     assert_eq!(empty.config.mcp_servers.len(), 2);
-    assert!(empty.config.agent.agents.is_empty());
+    assert_eq!(
+        empty.config.agent.agents,
+        [] as [crate::runtime::subagent::catalog::SubagentName; 0]
+    );
     assert_eq!(empty.config.agent.tools.builtin, ["read", "bash"]);
 }
 
@@ -1936,7 +1918,11 @@ fn optional_explicit_malformed_and_typed_rejections_are_distinct() {
     f.project(
         json!({"agent":{"skills":[]}, "context":{"summary_output_cap":{"mode":"model_limit"}}}),
     );
-    assert_eq!(f.resolve().config.context.summary_output_cap, None);
+    assert!(
+        resolve(&f.request, &f.host)
+            .unwrap_err()
+            .contains("remove the obsolete [context]")
+    );
     std::fs::write(
         f.host.launch_directory.join("rustx.toml"),
         " ".repeat(1024 * 1024 + 1),
@@ -2054,20 +2040,6 @@ fn canonical_symlink_and_real_git_worktree_identities_are_stable_and_separate() 
     );
 
     assert!(resolve(&f.request, &f.host).is_ok(), "revocation is scoped");
-    let outside = host.launch_directory.join("untrusted.md");
-    std::fs::write(&outside, "other worktree").unwrap();
-    f.role(
-        false,
-        "other",
-        json!({"description": "other", "agents_md": {"files":[outside]}}),
-        "role",
-    );
-    f.project(json!({"agent":{"agents":["other"]}}));
-    assert!(
-        resolve(&f.request, &f.host)
-            .unwrap_err()
-            .contains("outside workspace boundary")
-    );
 }
 
 #[tokio::test]
@@ -2077,13 +2049,9 @@ async fn minimal_native_composition_and_frozen_launch_ignore_later_config_edits(
     f.user(json!({"agent_id": "edited", "agent": {"model": {"model":"host/two"}}}));
     f.project(json!({"agent": {"model": {"model":"missing/model"}}}));
     let product = compose_admitted(&launch).await.unwrap();
-    assert!(
-        product
-            .runtime()
-            .runtime_resources()
-            .subagents()
-            .names()
-            .is_empty()
+    assert_eq!(
+        product.runtime().runtime_resources().subagents().names(),
+        [] as [&crate::runtime::subagent::catalog::SubagentName; 0]
     );
     assert_eq!(launch.config.initial_model().model.to_string(), "host/one");
     assert_eq!(launch.config.agent_id.as_str(), "rustx");
@@ -2137,7 +2105,7 @@ fn no_model_or_protocol_is_guessed_and_host_paths_are_validated() {
     let model_path = f.host.config_directory.join("rustx.toml");
     let mut catalog: serde_json::Value =
         crate::toml_authoring::parse(&std::fs::read(&model_path).unwrap()).unwrap();
-    catalog["models"]["host/one"]
+    catalog["providers"]["host"]
         .as_object_mut()
         .unwrap()
         .remove("protocol");
@@ -2252,11 +2220,11 @@ agents = ["role", "role"]
             .contains("duplicate")
     );
     f.user(json!({"context": {"unknown":true}, "agent": {"model": {"model":"host/one"}}}));
-    f.project(json!({"context":{"reserve_tokens":7}}));
+    f.project(json!({"environment":{"PROJECT_ENTRY":"value"}}));
     assert!(
         resolve(&f.request, &f.host)
             .unwrap_err()
-            .contains("unknown field")
+            .contains("remove the obsolete [context]")
     );
     f.user(json!({"subagents": {}, "agent": {"model": {"model":"host/one"}, "agents": ["role","role"]}}));
     f.project(json!({"subagents":{}}));
@@ -2280,32 +2248,43 @@ agents = ["role", "role"]
 }
 
 #[test]
-fn workspace_authors_global_tool_policies_without_granting_root_tools() {
+fn workspace_authors_approval_mode_without_granting_root_tools() {
     let f = Fixture::new();
-    f.user(json!({"approval_mode":"full_access", "native_tools":{"bash":{"approval":"always", "execution":"background_only"}}, "agent":{"model":{"model":"host/one"}}}));
-    f.project(json!({"approval_mode":"policy", "native_tools":{"bash":{"approval":"never"}}}));
+    f.user(json!({"approval_mode":"full_access", "agent":{"model":{"model":"host/one"}}}));
+    f.project(json!({"approval_mode":"plan"}));
     let resolved = f.resolve();
     assert_eq!(
         resolved.config.approval_mode,
-        crate::runtime::ApprovalMode::Policy
+        crate::runtime::ApprovalMode::Plan
     );
-    assert!(resolved.config.agent.tools.builtin.is_empty());
-    let value = serde_json::to_value(resolved.config()).unwrap();
-    assert_eq!(value["nativeTools"]["bash"]["approval"], "never");
-    assert_ne!(value["nativeTools"]["bash"]["execution"], "background_only");
+    assert_eq!(
+        resolved.config.agent.tools.builtin,
+        [] as [std::string::String; 0]
+    );
     assert!(matches!(
-        resolved.provenance["native_tools.bash"],
+        resolved.provenance["approval_mode"],
         Origin::Workspace { .. }
     ));
 }
 
-#[tokio::test]
-async fn selected_workspace_guidance_cannot_escape_its_resource_root() {
+#[test]
+fn obsolete_native_tools_execution_overlay_is_rejected() {
     let f = Fixture::new();
-    let outside = f.root.path().join("outside.md");
-    std::fs::write(&outside, "Outside body").unwrap();
-    f.project(json!({"agent":{"agents_md":{"files":[outside]}}}));
-    assert!(resolve(&f.request, &f.host).is_err());
+    f.user(json!({"agent":{"model":{"model":"host/one"}}}));
+    f.project(json!({"native_tools":{"bash":{"execution":"model_selectable"}}}));
+    let error = resolve(&f.request, &f.host).unwrap_err();
+    assert!(
+        error.contains("native_tools") || error.contains("unknown field"),
+        "{error}"
+    );
+}
+
+#[tokio::test]
+async fn root_rejects_supplemental_guidance_and_retains_named_agent_discovery() {
+    let f = Fixture::new();
+    f.project(json!({"agent":{"agents_md":{"files":["notes.md"]}}}));
+    let error = resolve(&f.request, &f.host).unwrap_err();
+    assert!(error.contains("files"), "{error}");
     f.project(json!({}));
     f.role(
         true,
@@ -2330,10 +2309,9 @@ async fn selected_workspace_guidance_cannot_escape_its_resource_root() {
     product.shutdown().await.unwrap();
 }
 
-/// CFG3 binds exactly the captured User home and Workspace Skill roots;
-/// Workspace reserves a complete same-name shadow before package validation.
+/// Admitted configuration freezes the discovered project and User definitions.
 #[tokio::test]
-async fn cfg3_launch_freezes_two_skill_roots_with_whole_workspace_shadowing() {
+async fn launch_freezes_discovered_skills_with_workspace_precedence() {
     let f = Fixture::new();
     let user = f.host.home_directory.join("rustx/.agents/skills");
     let workspace = f.host.launch_directory.join(".agents/skills");
@@ -2350,7 +2328,8 @@ async fn cfg3_launch_freezes_two_skill_roots_with_whole_workspace_shadowing() {
         )
         .unwrap();
     }
-    f.project(json!({"agent":{"skills":"all"}}));
+    // No explicit Skill selection: pi-style automatic advertisement.
+    f.project(json!({"agent":{"tools":{"builtin":["read"]}}}));
     let launch = f.resolve();
     let shared = launch
         .inspection
@@ -2386,13 +2365,12 @@ fn project_directory_symlinks_cannot_authorize_builtin_or_declared_resources() {
     let other = f.root.path().join("B");
     std::fs::create_dir(&other).unwrap();
     std::fs::write(other.join("file"), "B").unwrap();
-    std::os::unix::fs::symlink(&other, f.host.launch_directory.join("link")).unwrap();
-    f.project(json!({"agent":{"agents_md":{"files":["link/file"]}}}));
-    assert!(resolve(&f.request, &f.host).is_err());
-    f.project(json!({}));
     std::os::unix::fs::symlink(&other, f.host.launch_directory.join(".agents")).unwrap();
     let candidate = analyze(&f.request, &f.host).unwrap();
-    assert!(!candidate.inspection.resource_diagnostics.is_empty());
+    assert_ne!(
+        candidate.inspection.resource_diagnostics,
+        [] as [crate::runtime::capability_inspection::ResourceDiagnostic; 0]
+    );
     std::os::unix::fs::symlink(
         other.join("file"),
         f.host.launch_directory.join("AGENTS.md"),
@@ -2558,7 +2536,7 @@ fn cfg274_obsolete_registration_and_manifest_fields_are_authoring_errors() {
         );
     }
     let mut value: serde_json::Value =
-        serde_yaml::from_str(&template_source("typed_agent")).unwrap();
+        serde_yaml_ng::from_str(&template_source("typed_agent")).unwrap();
     value["tools"] = json!([]);
     assert!(serde_json::from_value::<crate::runtime::workflow::WorkflowDefinition>(value).is_err());
 }
@@ -2592,7 +2570,7 @@ fn cfg275_offline_generation_projects_native_facts_once_without_effects_or_secre
     std::fs::create_dir_all(&broken).unwrap();
     std::fs::write(
         broken.join("SKILL.md"),
-        "---\nname: [SECRET_INVALID_VALUE]\ndescription: bad\n---\n",
+        "---\nname: broken\ndescription: [SECRET_INVALID_VALUE]\n---\n",
     )
     .unwrap();
     install_workflow(
@@ -2687,424 +2665,7 @@ fn cfg275_committed_end_to_end_example_uses_final_authoring_and_offline_admissio
 
 /// Shared source-owner regressions. CLI fixtures only author isolated inputs;
 /// every assertion below resolves through the same long-lived manager.
-mod session_resolution {
-    #[tokio::test]
-    async fn durable_omission_uses_current_sources_and_removed_explicit_model_fails_closed() {
-        let f = super::Fixture::new();
-        let (manager, input) = f.request.session_input(&f.host).unwrap();
-        let root = tempfile::tempdir().unwrap();
-        let catalog =
-            crate::local_runtime::session_controller::SessionController::open(root.path()).unwrap();
-        let omitted = crate::local_runtime::session::SessionPersistentState::from_input(&input);
-        let a = catalog.create_session(omitted).await.unwrap().session;
-        let mut explicit =
-            crate::local_runtime::session::SessionPersistentState::from_input(&input);
-        explicit.model = Some(crate::model::session::SessionModelConfig::of(
-            crate::model::catalog::ModelRef::parse("host/one").unwrap(),
-        ));
-        let b = catalog.create_session(explicit).await.unwrap().session;
-        drop(catalog);
-        let catalog =
-            crate::local_runtime::session_controller::SessionController::open(root.path()).unwrap();
-        let a = catalog.read_settings(&a.id).await.unwrap().1;
-        let b = catalog.read_settings(&b.id).await.unwrap().1;
-        f.user(serde_json::json!({"agent":{"model":{"model":"host/two"}}}));
-        assert_eq!(
-            manager
-                .resolve_session(&a.input())
-                .unwrap()
-                .session_model()
-                .model
-                .to_string(),
-            "host/two"
-        );
-        assert_eq!(
-            manager
-                .resolve_session(&b.input())
-                .unwrap()
-                .session_model()
-                .model
-                .to_string(),
-            "host/one"
-        );
-        let path = f.host.config_directory.join("rustx.toml");
-        let bytes = std::fs::read_to_string(&path).unwrap();
-        std::fs::write(path, bytes.replace("one", "removed")).unwrap();
-        let ((), effects) = crate::local_runtime::static_effects::measure(|| {
-            assert!(manager.resolve_session(&b.input()).is_err());
-        });
-        assert_eq!(effects, [0; 11]);
-    }
-    use super::*;
-    use crate::model::{catalog::ModelRef, session::SessionModelConfig};
-
-    #[test]
-    fn one_manager_isolates_explicit_cwd_and_captured_resources() {
-        let f = Fixture::new();
-        let (manager, input_a) = f.request.session_input(&f.host).unwrap();
-        let b = f.root.path().join("second");
-        std::fs::create_dir_all(b.join(".agents/skills/only-b")).unwrap();
-        std::fs::write(b.join("rustx.toml"), "[agent.model]\nmodel = 'host/two'\n").unwrap();
-        std::fs::write(b.join("AGENTS.md"), "B guidance").unwrap();
-        std::fs::write(
-            b.join(".agents/skills/only-b/SKILL.md"),
-            "---\nname: only-b\ndescription: B resource\n---\nB body\n",
-        )
-        .unwrap();
-        std::fs::write(input_a.cwd.join("AGENTS.md"), "A guidance").unwrap();
-        let a = manager.resolve_session(&input_a).unwrap();
-        let b = manager
-            .resolve_session(&SessionConfigInput::new(b))
-            .unwrap();
-        assert_eq!(a.session_model().model.to_string(), "host/one");
-        assert_eq!(b.session_model().model.to_string(), "host/two");
-        assert_eq!(a.project_context_files[0].content, "A guidance");
-        assert_eq!(b.project_context_files[0].content, "B guidance");
-        assert!(a.skill_provenance().is_empty());
-        assert_eq!(b.skill_provenance().len(), 1);
-        assert_ne!(a.workspace, b.workspace);
-        assert_eq!(a.runtime_root, b.runtime_root);
-        assert_eq!(
-            manager.resolve_session(&input_a).unwrap().config(),
-            a.config()
-        );
-    }
-
-    #[test]
-    fn fresh_sources_change_only_later_snapshots_and_omission_stays_omission() {
-        let f = Fixture::new();
-        let (manager, input) = f.request.session_input(&f.host).unwrap();
-        let a = manager.resolve_session(&input).unwrap();
-        f.user(json!({"agent":{"model":{"model":"host/two", "request_params":"{\"temperature\":0.3}"}, "skills": []}}));
-        let b = manager.resolve_session(&input).unwrap();
-        assert_eq!(a.session_model().model.to_string(), "host/one");
-        assert_eq!(b.session_model().model.to_string(), "host/two");
-        assert!(a.input.model.is_none());
-        assert!(b.input.model.is_none());
-        assert!(input.model.is_none());
-        assert!(!a.skill_sources.is_empty());
-        assert_eq!(
-            a.skill_sources, b.skill_sources,
-            "visibility never relocates collection roots"
-        );
-        let catalog = f.host.config_directory.join("rustx.toml");
-        let bytes = std::fs::read_to_string(&catalog).unwrap();
-        std::fs::write(&catalog, bytes.replace("128000", "64000")).unwrap();
-        let c = manager.resolve_session(&input).unwrap();
-        assert_ne!(format!("{:?}", b.models), format!("{:?}", c.models));
-        assert_eq!(b.session_model(), c.session_model());
-    }
-
-    #[test]
-    fn explicit_session_model_is_whole_state_and_beats_current_defaults() {
-        let f = Fixture::new();
-        f.user(json!({"agent":{"model":{"model":"host/one", "request_params":"{\"temperature\":0.3}", "max_output_tokens":{"mode":"limit","tokens":1024}}}}));
-        let (manager, mut input) = f.request.session_input(&f.host).unwrap();
-        let omitted = manager.resolve_session(&input).unwrap();
-        assert!(!omitted.session_model().request_params.is_empty());
-        let mut selected = SessionModelConfig::of(ModelRef::parse("host/two").unwrap());
-        selected.max_output_tokens = Some(2048);
-        input.model = Some(selected.clone());
-        let explicit = manager.resolve_session(&input).unwrap();
-        assert_eq!(explicit.session_model(), &selected);
-        assert!(explicit.session_model().request_params.is_empty());
-        f.user(
-            json!({"agent":{"model":{"model":"host/one", "request_params":"{\"temperature\":0.8}"}}}),
-        );
-        assert_eq!(
-            manager.resolve_session(&input).unwrap().session_model(),
-            &selected
-        );
-        input
-            .model
-            .as_mut()
-            .unwrap()
-            .request_params
-            .insert("messages".into(), json!([]));
-        let (invalid, effects) =
-            super::super::static_effects::measure(|| manager.resolve_session(&input));
-        assert!(invalid.is_err());
-        assert_eq!(effects, [0; 11]);
-    }
-
-    #[test]
-    fn invalid_sources_and_disabled_external_sources_have_zero_effects() {
-        let f = Fixture::new();
-        let (manager, input) = f.request.session_input(&f.host).unwrap();
-        for source in [
-            "secret_unknown = 'secret-value'",
-            "invalid = [",
-            "[skills]\nsources = ['unknown']",
-            "[agent.model]\nmodel = 'host/absent'",
-        ] {
-            std::fs::write(f.host.config_directory.join("rustx.toml"), source).unwrap();
-            let (result, effects) =
-                super::super::static_effects::measure(|| manager.resolve_session(&input));
-            assert!(result.is_err());
-            assert_eq!(effects, [0; 11]);
-        }
-        f.mcp(
-            true,
-            json!({"disabled":{"type":"stdio", "command":"/never-execute", "enabled":false}}),
-        );
-        f.user(json!({"agent":{"model":{"model":"host/one"}}}));
-        let (result, effects) =
-            super::super::static_effects::measure(|| manager.resolve_session(&input));
-        result.unwrap();
-        assert_eq!(effects, [0; 11]);
-
-        let prospective = manager.resolve_session(&input).unwrap();
-        let admitted = prospective.admit(|| f.credentials.clone()).unwrap();
-
-        assert!(admitted.project_context_files.is_empty());
-    }
-
-    /// The shared owner never resolves a Session cwd against the process's
-    /// ambient working directory: a relative cwd is refused before any
-    /// effect-owning boundary is entered.
-    #[test]
-    fn shared_resolver_refuses_relative_cwd_before_any_effect() {
-        let f = Fixture::new();
-        let (manager, _) = f.request.session_input(&f.host).unwrap();
-        let (result, effects) = super::super::static_effects::measure(|| {
-            manager.resolve_session(&SessionConfigInput::new(".".into()))
-        });
-        assert_eq!(
-            result.map(|_| ()).unwrap_err().to_string(),
-            "Session cwd must be absolute"
-        );
-        assert_eq!(effects, [0; 11]);
-    }
-
-    /// The CLI adds no configuration semantics of its own: for the same
-    /// explicit inputs its analysis is exactly the shared Session
-    /// configuration owner's resolution, and its refusal is the owner's.
-    #[test]
-    fn cli_analysis_is_the_shared_resolver_result() {
-        let mut f = Fixture::new();
-        f.project(json!({"agent": {"model": {"model": "host/two"}}}));
-        std::fs::write(
-            f.host.launch_directory.join("AGENTS.md"),
-            "Project guidance",
-        )
-        .unwrap();
-        f.request.model = Some("host/one".into());
-        let (manager, input) = f.request.session_input(&f.host).unwrap();
-        let shared = manager.resolve_session(&input).unwrap();
-        let cli = analyze(&f.request, &f.host).unwrap();
-        assert_eq!(
-            shared.session_model(),
-            &crate::model::session::SessionModelConfig::of(
-                crate::model::catalog::ModelRef::parse("host/one").unwrap()
-            )
-        );
-        assert_eq!(cli.session_model(), shared.session_model());
-        assert_eq!(cli.input.cwd, shared.input.cwd);
-        assert_eq!(cli.config, shared.config);
-        assert_eq!(cli.provenance, shared.provenance);
-        assert_eq!(cli.component_revisions, shared.component_revisions);
-        assert_eq!(cli.source_revisions, shared.source_revisions);
-        assert_eq!(cli.project_context_files, shared.project_context_files);
-        assert_eq!(shared.project_context_files[0].content, "Project guidance");
-
-        f.project(json!({"agent": {"model": {"model": "host/missing"}}}));
-        f.request.model = None;
-        let (manager, input) = f.request.session_input(&f.host).unwrap();
-        let shared = manager.resolve_session(&input).map(|_| ()).unwrap_err();
-        let cli = analyze(&f.request, &f.host).map(|_| ()).unwrap_err();
-        assert_eq!(cli.to_string(), shared.to_string());
-    }
-
-    /// Source convention, not a behavior proof: the shared configuration
-    /// owner's source never spells process working-directory or environment
-    /// mutation calls, nor the CLI-only launch types. Rust cannot restrict
-    /// imports or calls inside one crate, so this deliberately limited
-    /// lexical check cannot see an alias; the behavior is proven by the two
-    /// tests above and by `unsafe_code = "deny"`, which already rejects the
-    /// edition-2024 `unsafe` environment mutators crate-wide.
-    #[test]
-    fn configuration_owner_source_spells_no_ambient_process_state_or_cli_type() {
-        let source = include_str!("configuration.rs");
-        for forbidden in [
-            "current_dir(",
-            "set_current_dir(",
-            "set_var(",
-            "remove_var(",
-            "HostEnvironment",
-            "LaunchRequest",
-        ] {
-            assert!(
-                !source.contains(forbidden),
-                "shared owner must not contain {forbidden}"
-            );
-        }
-    }
-
-    #[tokio::test]
-    async fn captured_guidance_and_skills_survive_source_edits_before_composition() {
-        let f = Fixture::new();
-        let (manager, input) = f.request.session_input(&f.host).unwrap();
-        std::fs::write(input.cwd.join("AGENTS.md"), "Captured guidance").unwrap();
-        let skill = input.cwd.join(".agents/skills/frozen");
-        std::fs::create_dir_all(&skill).unwrap();
-        std::fs::write(
-            skill.join("SKILL.md"),
-            "---\nname: frozen\ndescription: Captured Skill\n---\nbody\n",
-        )
-        .unwrap();
-        let a = manager.resolve_session(&input).unwrap();
-        std::fs::remove_dir_all(&skill).unwrap();
-        std::fs::write(input.cwd.join("AGENTS.md"), "Later guidance").unwrap();
-        let b = manager.resolve_session(&input).unwrap();
-        assert_eq!(a.project_context_files[0].content, "Captured guidance");
-        assert_eq!(b.project_context_files[0].content, "Later guidance");
-        let admitted = a.admit(|| f.credentials.clone()).unwrap();
-        let product = compose_admitted(&admitted).await.unwrap();
-        let resources = product.runtime().runtime_resources();
-        assert_eq!(
-            resources.project_context_files()[0].content,
-            "Captured guidance"
-        );
-        assert_eq!(resources.inspection().skills.len(), 1);
-        assert!(b.skill_provenance().is_empty());
-        drop(product);
-        assert_eq!(
-            admitted.project_context_files[0].content,
-            "Captured guidance"
-        );
-    }
-    #[test]
-    fn session_input_and_provenance_redact_provider_native_values() {
-        let f = Fixture::new();
-        let (manager, mut input) = f.request.session_input(&f.host).unwrap();
-        let mut selected = SessionModelConfig::of(ModelRef::parse("host/one").unwrap());
-        selected
-            .request_params
-            .insert("custom".into(), json!("session-secret-value"));
-        input.model = Some(selected);
-        let prospective = manager.resolve_session(&input).unwrap();
-        for text in [
-            format!("{input:?}"),
-            format!("{prospective:?}"),
-            serde_json::to_string(prospective.provenance()).unwrap(),
-        ] {
-            assert!(!text.contains("session-secret-value"));
-        }
-    }
-
-    #[tokio::test]
-    async fn root_explicit_instruction_capture_survives_edit_and_fresh_resolution_refreshes() {
-        let f = Fixture::new();
-        let file = f.host.launch_directory.join("root-instructions.md");
-        std::fs::write(&file, "instruction A").unwrap();
-        f.project(json!({"agent":{"agents_md":{"files":["root-instructions.md"]}}}));
-        let (manager, input) = f.request.session_input(&f.host).unwrap();
-        let a = manager.resolve_session(&input).unwrap();
-        let inspection_a = a.inspection.clone();
-        assert_eq!(a.root_agent_project_files[0].content, "instruction A");
-        std::fs::write(&file, "instruction B").unwrap();
-        let b = manager.resolve_session(&input).unwrap();
-        assert_eq!(b.root_agent_project_files[0].content, "instruction B");
-        // Removal cannot cause a semantic reread failure at initial composition.
-        std::fs::remove_file(&file).unwrap();
-        let admitted_a = a.admit(|| f.credentials.clone()).unwrap();
-        let controller =
-            super::super::session_controller::SessionController::open(&admitted_a.runtime_root)
-                .expect("one native catalog owner");
-        let product_a = compose_admitted_with_controller(&admitted_a, &controller)
-            .await
-            .unwrap();
-        let resources_a = product_a.runtime().runtime_resources();
-        assert_eq!(
-            resources_a
-                .root_profile()
-                .unwrap()
-                .project_instructions
-                .files[0]
-                .content,
-            "instruction A"
-        );
-        assert_eq!(resources_a.inspection(), &inspection_a);
-        let old_files = resources_a
-            .root_profile()
-            .unwrap()
-            .project_instructions
-            .files
-            .clone();
-        drop(resources_a);
-        product_a.shutdown().await.unwrap();
-        drop(product_a);
-        let inspection_b = b.inspection.clone();
-        let admitted_b = b.admit(|| f.credentials.clone()).unwrap();
-        let product_b = compose_admitted_with_controller(&admitted_b, &controller)
-            .await
-            .unwrap();
-        let resources_b = product_b.runtime().runtime_resources();
-        assert_eq!(
-            resources_b
-                .root_profile()
-                .unwrap()
-                .project_instructions
-                .files[0]
-                .content,
-            "instruction B"
-        );
-        assert_eq!(resources_b.inspection(), &inspection_b);
-        assert_eq!(old_files[0].content, "instruction A");
-    }
-
-    #[test]
-    fn whole_session_model_provenance_covers_every_field_and_catalog_default_choice() {
-        use crate::model::catalog::ModelProfileId;
-        use crate::model::session::AuxiliaryModelPolicy;
-        let f = Fixture::new();
-        let path = f.host.config_directory.join("rustx.toml");
-        let mut catalog: serde_json::Value =
-            toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        let entry = &mut catalog["models"]["host/one"];
-        entry["default_profile"] = json!("off");
-        entry["profiles"] =
-            json!({"off":{},"on":{"request_params":"{\"reasoning_effort\":\"high\"}"}});
-        std::fs::write(path, toml::to_string_pretty(&catalog).unwrap()).unwrap();
-        let (manager, mut input) = f.request.session_input(&f.host).unwrap();
-        let mut model = SessionModelConfig::of(ModelRef::parse("host/one").unwrap());
-        model.profile = Some(ModelProfileId::parse("on").unwrap());
-        model
-            .request_params
-            .insert("custom".into(), json!("secret-model-parameter"));
-        model.max_output_tokens = Some(1024);
-        model.summary_model = AuxiliaryModelPolicy::Explicit {
-            model: ModelRef::parse("host/two").unwrap(),
-            profile: None,
-            request_params: serde_json::Map::default(),
-            max_output_tokens: Some(512),
-        };
-        for selected in [
-            model,
-            SessionModelConfig::of(ModelRef::parse("host/one").unwrap()),
-        ] {
-            input.model = Some(selected.clone());
-            let prospective = manager.resolve_session(&input).unwrap();
-            assert_eq!(prospective.session_model(), &selected);
-            assert_eq!(prospective.input.model.as_ref(), Some(&selected));
-            assert_eq!(
-                prospective.config().initial_model().model.to_string(),
-                "host/one"
-            );
-            assert!(matches!(
-                prospective.provenance()["agent.model"],
-                Origin::User { .. }
-            ));
-            for text in [
-                format!("{input:?}"),
-                format!("{prospective:?}"),
-                serde_json::to_string(prospective.provenance()).unwrap(),
-            ] {
-                assert!(!text.contains("secret-model-parameter"));
-            }
-        }
-    }
-}
+mod session_resolution;
 
 /// Every entry below `root`, with the bytes of every regular file.
 fn tree(root: &Path) -> std::collections::BTreeMap<std::path::PathBuf, Option<Vec<u8>>> {

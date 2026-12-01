@@ -9,7 +9,7 @@ import { displayText } from '../../locale/translation';
 import { useTranslation } from '../../locale/react';
 import { createPortal } from 'react-dom';
 import { useEffect, useLayoutEffect, useContext, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import type { AgentStatistics, RuntimeClientAgent, MethodResult } from '../../../../protocol/app-server/v75';
+import type { AgentStatistics, RuntimeClientAgent, MethodResult } from '../../../../protocol/app-server/v82';
 import type { Observation } from '../../client/session-lifecycle/port';
 import { AppServerClient } from '../../client/app-server';
 import { ArtifactContext } from './Artifact';
@@ -27,6 +27,7 @@ import { ArtifactResources } from '../../client/artifacts';
 import { IconRefreshOutline14, IconClockOutline16, IconCloseOutline16 } from '../../presentation/primitives/icons';
 
 import { useActivityRequest } from './useActivityRequest';
+import { ConversationRunCanvasHost } from '../workflows/run-canvas/ConversationRunCanvasHost';
 
 const detail = (value: string) => value.length > 1024 ? `${value.slice(0, 1024)}…` : value;
 type AgentWait = Extract<MethodResult, { type: 'agent_wait' }>;
@@ -34,7 +35,7 @@ type Controls = { client?: AppServerClient; sessionId?: string };
 const noSubscription = () => () => {};
 
 /** Durable identity is the React key; the selected transcript survives resume. */
-export function AgentCard({ agent, metrics, metricsError, mode = 'chat', visible = true, embedded = false, inspection = false, onMode, close, ...controls }: { agent: RuntimeClientAgent; metrics?: AgentStatistics; metricsError?: string; mode?: 'chat' | 'trajectory'; visible?: boolean; embedded?: boolean; inspection?: boolean; onMode?: (mode: 'chat' | 'trajectory') => void; close?: () => void } & Controls) {
+export function AgentCard({ agent, metrics, metricsError, mode = 'chat', visible = true, embedded = false, oneShot = false, onMode, close, ...controls }: { agent: RuntimeClientAgent; metrics?: AgentStatistics; metricsError?: string; mode?: 'chat' | 'trajectory'; visible?: boolean; embedded?: boolean; oneShot?: boolean; onMode?: (mode: 'chat' | 'trajectory') => void; close?: () => void } & Controls) {
   const tx = useTranslation();
   const trace = useRef<SubagentTraceHandle>(null);
   const [headerHost, setHeaderHost] = useState<HTMLElement | null>(null);
@@ -67,7 +68,7 @@ export function AgentCard({ agent, metrics, metricsError, mode = 'chat', visible
   // Event-driven native watch: every response is a coherent child-owned cut.
   // Cursor and activation travel together; no client invents stream identity.
   useEffect(() => {
-    if (!visible || (!inspection && mode !== 'chat') || !client || !sessionId || !admission || !client.isAttachmentObservationCurrent(sessionId, admission)) { setTranscriptLoading(false); return; }
+    if (!visible || (!oneShot && mode !== 'chat') || !client || !sessionId || !admission || !client.isAttachmentObservationCurrent(sessionId, admission)) { setTranscriptLoading(false); return; }
     let observing = true; const controller = new AbortController();
     const current = () => observing && currentViewOwner.current===viewOwner && client.isAttachmentObservationCurrent(sessionId, admission);
     setTranscriptLoading(true);
@@ -89,7 +90,7 @@ export function AgentCard({ agent, metrics, metricsError, mode = 'chat', visible
       }
     })().catch(cause => { if (current()) { setTranscriptError({ owner: viewOwner, cause }); setTranscriptLoading(false); } });
     return () => { observing = false; controller.abort(); };
-  }, [client, sessionId, admission, agent.agent_id, agent.child_conversation_id, agent.activation_id,agent.current_activation,agent.state,agent.activation_state,transcriptRefresh,visible,mode,inspection,viewOwner]);
+  }, [client, sessionId, admission, agent.agent_id, agent.child_conversation_id, agent.activation_id,agent.current_activation,agent.state,agent.activation_state,transcriptRefresh,visible,mode,oneShot,viewOwner]);
   const ownsContent = useMemo(() => () => Boolean(visible&&mode==='chat'&&currentViewOwner.current===viewOwner&&client&&sessionId&&admission&&observationOwner.current?.activationId===agent.activation_id&&client.isAttachmentObservationCurrent(sessionId,admission)),[client,sessionId,admission,viewOwner,visible,mode,agent.activation_id]);
   // Preview lifetime belongs to the admitted Child identity, rather than the
   // transcript's temporary visibility when the sidebar reveals that preview.
@@ -102,12 +103,31 @@ export function AgentCard({ agent, metrics, metricsError, mode = 'chat', visible
     openPreview: (artifact: Parameters<typeof preview.openPreview>[0]) => {if(artifact.source.kind==='session_file'&&artifact.source.conversationId!==agent.child_conversation_id)throw new Error('Obsolete Child delivery source');return preview.openPreview({ ...artifact, source: { ...artifact.source,agentId:agent.agent_id,owned:ownsPreview,subscribeOwned:subscribePreview } });},
     download: (artifact: Parameters<typeof preview.download>[0]) => {if(artifact.source.kind==='session_file'&&artifact.source.conversationId!==agent.child_conversation_id)throw new Error('Obsolete Child delivery source');return preview.download({ ...artifact, source: { ...artifact.source,agentId:agent.agent_id,owned:ownsPreview,subscribeOwned:subscribePreview } });},
   } : undefined, [preview,agent.agent_id,agent.child_conversation_id,ownsPreview,subscribePreview]);
-  const workflows = useWorkflowContent(client, admission && sessionId && conversation?.checkpoint ? { id: sessionId, target: admission.target, attachmentObservation: admission, snapshot: conversation.snapshot, checkpoint: conversation.checkpoint } : undefined, visible && mode === 'chat' && conversation?.activationId === agent.activation_id, agent.agent_id);
+  const childWorkflowView = admission && sessionId && conversation?.checkpoint
+    ? { id: sessionId, target: admission.target, attachmentObservation: admission, snapshot: conversation.snapshot, checkpoint: conversation.checkpoint }
+    : undefined;
+  const workflows = useWorkflowContent(client, childWorkflowView, visible && mode === 'chat' && conversation?.activationId === agent.activation_id, agent.agent_id);
   const unavailable = agent.state === 'unavailable';
   const acceptsMessage = agent.state === 'active' || agent.state === 'inactive';
   const observationError = transcriptError?.owner === viewOwner ? transcriptError : undefined;
   const childSnapshot = conversation?.activationId === agent.activation_id ? conversation.snapshot : undefined;
-  return <AgentConversationContext.Provider value={agent}><ArtifactContext.Provider value={artifacts}><PreviewContext.Provider value={scopedPreview}><section className={css.agentConversation} data-agent-id={agent.agent_id} data-agent-state={agent.state} data-view={mode} data-activation-id={agent.current_activation ?? undefined} aria-label={tx('common:activity.agent-label', { name: agent.agent })}>
+  const ownerCurrent = !unavailable && (!client || !sessionId || !admission || client.isAttachmentObservationCurrent(sessionId, admission));
+  return <AgentConversationContext.Provider value={agent}><ArtifactContext.Provider value={artifacts}><PreviewContext.Provider value={scopedPreview}><ConversationRunCanvasHost
+    client={client}
+    sessionId={sessionId}
+    conversationId={agent.child_conversation_id}
+    attachmentTarget={admission?.target}
+    attachmentObservation={admission}
+    ownerCurrent={ownerCurrent}
+    agentId={agent.agent_id}
+    expectedActivationId={agent.activation_id}
+    liveCheckpointCut={conversation?.checkpoint?.read_cut}
+    inlineRuns={childSnapshot?.workflows?.runs}
+    liveRuns={workflows.currentSnapshot?.runs}
+    liveRunsCurrentCut={workflows.isCurrentCut}
+    liveWorkflowView={visible && conversation?.activationId === agent.activation_id ? childWorkflowView : undefined}
+    pendingInteractions={childSnapshot?.pending_interactions}
+  ><section className={css.agentConversation} data-agent-id={agent.agent_id} data-agent-state={agent.state} data-view={mode} data-activation-id={agent.current_activation ?? undefined} aria-label={tx('common:activity.agent-label', { name: agent.agent })}>
     <div hidden={mode !== 'chat'} className={css.agentChat}><JournalSourceProvider content={conversation?.content} messages={conversation?.snapshot?.messages} transcript={conversation?.snapshot?.transcript} source={client&&admission&&conversation?.checkpoint ? {client,target:admission.target,agentId:agent.agent_id,cut:()=>conversation.checkpoint?.read_cut,owned:ownsContent} : undefined}><ToolInspectionContext value={inspect}><SubagentChat client={client} sessionId={sessionId} admission={admission} agent={agent} snapshot={conversation?.snapshot} workflows={workflows.snapshot} visible={visible && mode === 'chat'}>
       {transcriptLoading && !conversation && <p role="status">{tx('common:activity.reading')}</p>}
       {metricsError && <p role="alert">{metricsError}</p>}
@@ -119,16 +139,16 @@ export function AgentCard({ agent, metrics, metricsError, mode = 'chat', visible
     {client && sessionId && <div hidden={mode !== 'trajectory'} className={css.agentTrace}><SubagentTrajectory ref={trace} agent={agent} client={client} sessionId={sessionId} visible={visible && mode === 'trajectory'} observationRevision={conversation?.checkpoint?.cursor}/></div>}
     {visible && headerHost && client && createPortal(<div className={css.agentActions}>
       <span className={css.headerStatus} role="status"><StateDot state={agentDot(agent)}/>{agentStatus(agent, tx)}{request.pending && <span>{tx('common:activity.waiting-runtime')}</span>}</span>
-      <button type="button" aria-label={tx('common:activity.transcript')} title={tx('common:activity.transcript')} disabled={request.disabled} onClick={() => refreshTranscript(value => value + 1)}><IconRefreshOutline14/></button>
-      {!inspection && <button type="button" aria-label={tx('common:activity.wait-activation')} title={tx('common:activity.wait-activation')} disabled={waitRequest.disabled || unavailable} onClick={() => void waitRequest.run(async (client, target, current) => { const result = await client.request({ method: 'agent/wait', params: { target, agent_id: agent.agent_id } }, 'agent_wait', undefined, current); if (current()) observeSettlement(result, current); })}><IconClockOutline16/></button>}
+      {!oneShot && <button type="button" aria-label={tx('common:activity.transcript')} title={tx('common:activity.transcript')} disabled={request.disabled} onClick={() => refreshTranscript(value => value + 1)}><IconRefreshOutline14/></button>}
+      {!oneShot && <button type="button" aria-label={tx('common:activity.wait-activation')} title={tx('common:activity.wait-activation')} disabled={waitRequest.disabled || unavailable} onClick={() => void waitRequest.run(async (client, target, current) => { const result = await client.request({ method: 'agent/wait', params: { target, agent_id: agent.agent_id } }, 'agent_wait', undefined, current); if (current()) observeSettlement(result, current); })}><IconClockOutline16/></button>}
       {close && <button type="button" aria-label={tx('common:subagents.close-view')} title={tx('common:subagents.close-view')} onClick={close}><IconCloseOutline16/></button>}
     </div>, headerHost)}
     <ComposerSeat>
       {observationError && <SubagentObservationNotice error={observationError.cause} loading={transcriptLoading}
         disabled={!client || !sessionId || !client.isAttachmentObservationCurrent(sessionId, admission)} retry={() => refreshTranscript(value => value + 1)}/>}
       {!client && <div role="status"><StateDot state={agentDot(agent)}/>{agentStatus(agent, tx)}</div>}
-      {(inspection || unavailable) && <div className={css.readOnly} role="status"><strong>{tx(inspection ? 'common:subagents.one-shot-title' : 'common:subagents.read-only-title')}</strong><span>{tx(inspection ? 'common:subagents.one-shot' : 'common:subagents.read-only')}</span></div>}
-      {client && sessionId && !inspection && <div hidden={unavailable}><AgentComposer separateStop
+      {(oneShot || unavailable) && <div className={css.readOnly} role="status"><strong>{tx(oneShot ? 'common:subagents.one-shot-title' : 'common:subagents.read-only-title')}</strong><span>{tx(oneShot ? 'common:subagents.one-shot' : 'common:subagents.read-only')}</span></div>}
+      {client && sessionId && !oneShot && <div hidden={unavailable}><AgentComposer separateStop
         permission={childSnapshot && <PermissionSelect value={childSnapshot.effective_approval_mode} disabled choose={() => {}}/>}
         messageLabel={tx('common:activity.message-label', { name: agent.title })} busyEnterBehavior="steer" binding={`${sessionId}:${agent.agent_id}`}
         disabled={request.disabled && !request.pending || !acceptsMessage} busy={request.pending} active={agentRunning(agent)}
@@ -147,5 +167,5 @@ export function AgentCard({ agent, metrics, metricsError, mode = 'chat', visible
         client,target:admission.target,agentId:agent.agent_id,cut:()=>conversation.checkpoint?.read_cut,owned:ownsContent,
       }:undefined}><ConversationStats statistics={metrics?.statistics} occupancy={metrics?.occupancy}/></JournalSourceProvider>
     </ComposerSeat>
-  </section></PreviewContext.Provider></ArtifactContext.Provider></AgentConversationContext.Provider>;
+  </section></ConversationRunCanvasHost></PreviewContext.Provider></ArtifactContext.Provider></AgentConversationContext.Provider>;
 }

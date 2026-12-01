@@ -1,11 +1,11 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
-import type { ForegroundToolExecution, MessageBlock } from '../../protocol/app-server/v75';
+import type { ForegroundToolExecution, MessageBlock } from '../../protocol/app-server/v82';
 import { Tool } from '../src/app/agent/Tool';
 import { InboundMessage } from '../src/app/agent/InboundMessage';
 import { backgroundNotice } from '../src/bindings/jobs';
 import { toolCard } from '../src/bindings/tools';
-import { BackgroundJobMenu } from '../src/app/agent/BackgroundJobs';
+import { BackgroundJobsSection } from '../src/app/agent/BackgroundJobs';
 import { traceRecord } from './trace-fixture';
 import { SubagentContext } from '../src/app/agent/subagent-context';
 import { incrementalAgent } from './incremental-agent-fixture';
@@ -15,7 +15,7 @@ afterEach(() => { cleanup(); vi.useRealTimers(); });
 const receipt = { job_id: 'job-one', state: 'starting', tool: 'bash', output_path: '/workspace/output.txt', note: 'Native execution continuation instructions' };
 function tool(value: unknown = receipt, name = 'bash', id = 'tool-bash'): ForegroundToolExecution {
   return { committed_result_deferred: false, occurrence: { locator: { type: 'by_message_id', message_id: 'assistant' }, block_index: 0 }, assembly_complete: true, message_id: 'assistant', block_index: 0, call_id: 'call-one', name, tool_id: id,
-    state: { type: 'settled', arguments: '{"command":"sleep 5","execution_mode":"background"}', result: { status: { type: 'success' }, duration_ms: '0', content: [{ type: 'json', value: value as never }] } } };
+    state: { type: 'settled', arguments: '{"arguments":{"command":"sleep 5"},"execution_mode":"background"}', result: { status: { type: 'success' }, duration_ms: '0', content: [{ type: 'json', value: value as never }] } } };
 }
 
 it('renders a successful background launch as a static command receipt, without process-exit facts', () => {
@@ -83,12 +83,11 @@ it('uses a matching native Trace start for the open-menu clock and freezes at te
   vi.useFakeTimers(); vi.setSystemTime(new Date('2026-10-19T12:00:05Z'));
   const job = { job_id: 'job-one', tool_name: 'bash', state: 'running' as const };
   const records = [traceRecord(1, { kind: 'background', native_id: job.job_id, timing: { started_at: '2026-10-19T12:00:00Z' } })];
-  const ui = render(<BackgroundJobMenu jobs={[job]} records={records}/>);
-  fireEvent.click(ui.getByRole('button', { name: 'Background tasks' }));
+  const ui = render(<BackgroundJobsSection jobs={[job]} records={records}/>);
   expect(screen.getByText('5s')).toBeTruthy();
   await act(async () => vi.advanceTimersByTime(2000));
   expect(screen.getByText('7s')).toBeTruthy();
-  ui.rerender(<BackgroundJobMenu jobs={[{ ...job, state: 'succeeded', result: { status: { type: 'success' }, duration_ms: '6000' } }]} records={records}/>);
+  ui.rerender(<BackgroundJobsSection jobs={[{ ...job, state: 'succeeded', result: { status: { type: 'success' }, duration_ms: '6000' } }]} records={records}/>);
   await act(async () => vi.advanceTimersByTime(3000));
   expect(screen.getByText('6s')).toBeTruthy();
 });

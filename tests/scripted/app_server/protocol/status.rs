@@ -96,9 +96,12 @@ async fn thread_status_cold_reads_running_settlement_and_unload_need_no_attachme
         else {
             panic!("resident page")
         };
-        assert!(data.is_empty());
+        assert_eq!(
+            data,
+            [] as [crate::app_server::thread_status::ThreadStatusEntry; 0]
+        );
         assert!(f.manager.is_empty());
-        assert!(f.provider.request_bodies().is_empty());
+        assert_eq!(f.provider.request_bodies(), [] as [std::string::String; 0]);
         assert_eq!(
             f.manager
                 .probe(&id)
@@ -223,9 +226,16 @@ async fn thread_status_busy_metadata_lock_recovers_without_a_semantic_wake() {
         let id = f.id(0).await;
         let connection = AppServerConnection::new(f.host.clone());
         initialize(&connection).await;
+        // Park only after the observer's initial successful capture has fully
+        // returned. No in-flight capture can race the baseline/subscription or
+        // publish an old recovery while the test holds a native source lock.
+        let probe = f.manager.probe(&id);
+        probe.status_before_wait.arm();
         let managed = f.load(0).await.unwrap().unwrap();
-        let before = read(&connection, &id).await;
-        assert_eq!(before.status, ThreadStatus::Idle);
+        probe.status_before_wait.entered().await;
+        // Use that completed native publication as the baseline. A separate
+        // strong read could need recovery while its observer is parked here.
+        let before = next_status(&connection, &id, &ThreadStatus::Idle).await;
         let mut changes = f.manager.status_notifications();
         let gate = std::sync::Arc::new(Gate::default());
         let release = gate.arm_scoped();
@@ -254,14 +264,17 @@ async fn thread_status_busy_metadata_lock_recovers_without_a_semantic_wake() {
         assert_eq!(sessions[0].thread_id,id);
         assert!(sessions[0].thread_status.is_none());
         assert_eq!(connection.attachment_counts(),(0,0));
-        assert!(f.provider.request_bodies().is_empty());
+        assert_eq!(f.provider.request_bodies(), [] as [std::string::String; 0]);
         drop(release);
         held.await.unwrap();
+        // Resume the actual wait, not an unconditional capture: recovery must
+        // be driven by the failed read's retained wake without a semantic change.
+        probe.status_before_wait.release();
         loop {
             if let ThreadStatusEvent::Changed(status)=changes.recv().await.unwrap()
                 && status.thread_id==id
                 && status.status==crate::local_runtime::session_runtime_manager::status::ThreadRuntimeStatus::Idle {
-                assert!(status.revision>before.status_revision);
+                assert!(status.revision>before.revision);
                 break;
             }
         }
@@ -347,7 +360,7 @@ async fn archive_idle_probe_never_holds_registry_while_another_thread_is_observe
             ThreadStatus::Idle
         );
         assert!(!archiving.is_finished());
-        assert!(f.provider.request_bodies().is_empty());
+        assert_eq!(f.provider.request_bodies(), [] as [std::string::String; 0]);
         // The deliberate Unavailable observation wakes a recovery reader.
         // Keep it and the empty admission pass outside Coordinator while the
         // first archive claim runs; contention may legitimately refuse a claim.

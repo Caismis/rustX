@@ -1,6 +1,6 @@
 //! Native local user-session state (Issue #88).
 //!
-//! A product [`Session`] is deliberately above the conversation runtime. Its
+//! A product `Session` is deliberately above the conversation runtime. Its
 //! graph contains nodes, and every node points at exactly one independent
 //! durable [`ConversationId`]. Conversation tables therefore remain linear;
 //! this module never adds branch columns or teaches `ConversationSurface`
@@ -30,7 +30,7 @@
 //! remains a monotonic usage classifier; unused Sessions are still listed and
 //! are never implicitly reused. See docs/durable-sessions.md for ownership.
 
-use crate::durable::JournalStore;
+use catalog_file::PublishedCatalog;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self};
 
@@ -65,7 +65,7 @@ macro_rules! profile_stage {
 }
 
 #[cfg(test)]
-pub(crate) mod create_profile;
+pub use rustx_types::local_runtime::session::create_profile;
 
 /// The persisted native session-catalog schema.
 ///
@@ -124,7 +124,9 @@ pub(crate) mod create_profile;
 /// Version 7 co-locates live Sessions and pending-only frozen cleanup authority,
 /// with generation-checked publication. Older development schemas are rejected.
 /// Version 15 persists execution ownership generations at the active-node visibility commit.
-pub const SESSION_CATALOG_SCHEMA_VERSION: u32 = 19;
+/// Version 21 combines shared Auxiliary policy and resource permissions with
+/// model-derived compaction and source-identity preservation.
+pub const SESSION_CATALOG_SCHEMA_VERSION: u32 = 21;
 
 /// The largest display name a Session may carry.
 pub const SESSION_NAME_LIMIT: usize = 120;
@@ -336,6 +338,9 @@ pub struct SessionSummary {
     pub updated_at: DateTime<Utc>,
     /// Active node in the session.
     pub active_node: SessionNodeId,
+    /// A Session with multiple nodes can expose message versions.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub has_branches: bool,
 }
 
 /// One user-message boundary the native product exposes for `/fork` and
@@ -371,7 +376,7 @@ pub struct SessionUserMessageBoundary {
 /// `messages` and `canonical` together fix what the copy *is*; neither
 /// records its append boundaries. `projections` independently preserves every
 /// eligible historical activation, including distinct activations at one Ledger
-/// frontier, so later fork/tree reads retain the source semantics — see [`lineage_cut`].
+/// frontier, so later fork/tree reads retain the source semantics — see `lineage_cut`.
 ///
 /// Native `read_lineage_cut(R)` freezes authority (R, C): R selects structural
 /// history/canonical closure, C selects temporal execution-derived meaning.
@@ -427,7 +432,7 @@ struct CatalogDocument {
     schema_version: u32,
     next_session_ordinal: u64,
     next_node_ordinal: u64,
-    sessions: BTreeMap<SessionId, PersistedSession>,
+    sessions: imbl::OrdMap<SessionId, PersistedSession>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -479,10 +484,12 @@ struct PersistedSession {
 mod artifacts;
 mod catalog_commit;
 mod creation;
-mod invalidations;
+pub use rustx_types::local_runtime::session::invalidations;
 mod lineage;
 mod metadata;
 mod projection;
+#[cfg(test)]
+pub(crate) use projection::preview_of;
 pub mod threads;
 mod title;
 pub use catalog_commit::CatalogCommitError;
@@ -495,7 +502,6 @@ pub(crate) use invalidations::SessionSummaryInvalidations;
 pub(crate) use lineage::PreparedLineage;
 #[cfg(test)]
 pub(crate) use lineage::{lineage_cut, remap_seed};
-pub(crate) use projection::preview_of;
 pub(crate) mod deletion;
 pub mod uploads;
 
@@ -508,14 +514,14 @@ pub struct SessionCatalog {
     path: PathBuf,
     document: CatalogDocument,
     node_observation_index: Arc<BTreeMap<SessionId, Vec<SessionNodeId>>>,
-    /// Whether `document` has ever been written to `path`.
+    /// The validated bytes and generation last published at `path`.
     ///
     /// A first launch composes against a catalog that exists only in
     /// memory (see [`Self::create_unpublished`]), so an unpublished catalog
     /// has a pending first write even when nothing about the launch changed
     /// it: [`Self::plan_unchanged`] plans that write, and it lands in the
     /// same single startup transaction as every other catalog decision.
-    published: bool,
+    published: Option<Arc<PublishedCatalog>>,
     lifecycle: Option<std::sync::Arc<crate::runtime::local_storage::ProductController>>,
     #[cfg(test)]
     write_fault: Arc<Mutex<Option<CatalogWriteFault>>>,
@@ -534,7 +540,7 @@ pub struct SessionCatalog {
 
 impl SessionCatalog {
     pub(crate) fn is_published(&self) -> bool {
-        self.published
+        self.published.is_some()
     }
     pub(crate) fn empty(
         controller: &crate::runtime::local_storage::ProductController,
@@ -557,9 +563,9 @@ impl SessionCatalog {
                 schema_version: SESSION_CATALOG_SCHEMA_VERSION,
                 next_session_ordinal: 1,
                 next_node_ordinal: 1,
-                sessions: BTreeMap::new(),
+                sessions: imbl::OrdMap::new(),
             },
-            published: false,
+            published: None,
             lifecycle: None,
             #[cfg(test)]
             write_fault: Arc::new(Mutex::new(None)),
@@ -819,31 +825,35 @@ impl SessionCatalog {
                     detail: "ambiguous or cyclic durable ownership".into(),
                 });
             }
-            let store = SqliteConversationStore::recover_existing(id, &path, guard)
-                .map_err(SessionError::Store)?;
-            let mut cursor = None;
-            loop {
-                let page = store
-                    .read_events(cursor, 256)
+            let access =
+                crate::runtime::local_storage::ConversationAccess::existing_for_controller(
+                    guard.clone(),
+                    path.parent().ok_or(SessionError::Catalog {
+                        detail: "missing allocation".into(),
+                    })?,
+                )
+                .map_err(|e| SessionError::Store(ConversationStoreError::Storage(e.to_string())))?;
+            let store =
+                SqliteConversationStore::recover_existing(id, &path, std::sync::Arc::new(access))
                     .map_err(SessionError::Store)?;
-                if page.events.is_empty() {
-                    break;
-                }
-                cursor = page.next_sequence;
-                for event in page.events {
-                    if let crate::events::types::RuntimeEvent::SubagentOwnershipCommitted {
-                        child_conversation_id,
-                        ..
-                    } = event.event
-                    {
-                        validate_id(child_conversation_id.as_str(), "child conversation")?;
-                        let path = crate::runtime::subagent::child_conversation_store_path(
-                            guard.root(),
-                            session_id,
-                            &child_conversation_id,
-                        );
-                        pending.push((child_conversation_id, path));
-                    }
+            // Child references are the ownership facts alone, read through
+            // the Journal kind index.
+            for event in
+                crate::durable::presentation::all_facts(&store, &["subagent_ownership_committed"])
+                    .map_err(SessionError::Store)?
+            {
+                if let crate::events::types::RuntimeEvent::SubagentOwnershipCommitted {
+                    child_conversation_id,
+                    ..
+                } = event.event
+                {
+                    validate_id(child_conversation_id.as_str(), "child conversation")?;
+                    let path = crate::runtime::subagent::child_conversation_store_path(
+                        guard.root(),
+                        session_id,
+                        &child_conversation_id,
+                    );
+                    pending.push((child_conversation_id, path));
                 }
             }
         }
@@ -904,30 +914,18 @@ impl SessionCatalog {
             path: path.clone(),
             detail: error.to_string(),
         })?;
-        let envelope: serde_json::Value =
-            serde_json::from_slice(&bytes).map_err(|error| SessionError::Catalog {
-                detail: error.to_string(),
-            })?;
-        if envelope
-            .get("schema_version")
-            .and_then(serde_json::Value::as_u64)
-            != Some(u64::from(SESSION_CATALOG_SCHEMA_VERSION))
-        {
-            return Err(SessionError::Catalog { detail: "unsupported session catalog schema; CFG3 requires UUIDv7 identities and Session-owned intent; old development schemas are refused".into() });
-        }
-        let document: CatalogDocument =
-            serde_json::from_slice(&bytes).map_err(|error| SessionError::Catalog {
-                detail: format!("cannot decode {}: {error}", path.display()),
-            })?;
-        validate_document(&document)?;
+        let document = catalog_file::decode(&bytes, &path)?;
         Ok(Some(Self {
             identities: Arc::new(crate::runtime::identity::SystemUuidV7Generator),
             product: guard.clone(),
             root,
             path,
             node_observation_index: Arc::new(observation::node_index(&document)),
+            published: Some(Arc::new(PublishedCatalog {
+                generation: document.generation,
+                bytes,
+            })),
             document,
-            published: true,
             lifecycle: None,
             #[cfg(test)]
             write_fault: Arc::new(Mutex::new(None)),
@@ -1051,3 +1049,5 @@ impl SessionError {
 
 #[cfg(test)]
 pub(crate) mod tests;
+
+mod catalog_file;

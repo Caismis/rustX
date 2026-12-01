@@ -58,8 +58,8 @@ use rustx::tools::executor::{
     ToolExecutionContext, ToolExecutionHandle, ToolExecutor, ToolRegistry, ToolSettlement,
 };
 use rustx::tools::types::{
-    ToolCancellationPhase, ToolConcurrencyPolicy, ToolExecutionPolicy, ToolExecutionResult,
-    ToolExecutionStatus, ToolInvocation, ToolProgress,
+    ToolCancellationPhase, ToolExecutionPolicy, ToolExecutionResult, ToolExecutionStatus,
+    ToolInvocation, ToolProgress,
 };
 use support::fake::{
     FakeModel, FakeStep, FakeTool, ScriptedCall, await_started, fake_model, success_result,
@@ -98,11 +98,6 @@ fn context_runtime(
 ) -> rustx::context::ContextRuntime {
     let snapshot = support::attempt_model(model.clone(), "fake-model");
     rustx::context::ContextRuntime::for_attempt(
-        rustx::context::SessionContextPolicy {
-            reserve_tokens: 0,
-            keep_recent_tokens: 0,
-            summary_output_cap: None,
-        },
         Arc::new(rustx::context::DefaultTokenEstimator),
         Some(rustx::context::AgentStatusEngine::default()),
         &snapshot,
@@ -117,12 +112,17 @@ fn execution_policy(
     clock: Arc<dyn MonotonicClock>,
 ) -> crate::agent::execution::AgentExecutionRuntimePolicy {
     crate::agent::execution::AgentExecutionRuntimePolicy {
+        asynchronous: None,
         workspace_changes: None,
         model_timeout_policy: rustx::model::ModelTimeoutPolicy::default(),
         tool_deadline_policy,
         monotonic_clock: clock as Arc<dyn MonotonicClock>,
         subagent_context: None,
         workflow_output: None,
+        last_permission_reminder_mode: None,
+        permission_task_message: None,
+        recovered_permission_task_message: None,
+        approval_mode: rustx::runtime::ApprovalMode::FullAccess,
     }
 }
 
@@ -201,7 +201,6 @@ async fn native_agent_cancellation_preserves_attempt_provenance() {
         &mut tools,
         "user",
         "tool-user",
-        ToolConcurrencyPolicy::Sequential,
         success_result("not reached"),
         &[],
         ProbeCancelSettlement::Cancelled,
@@ -441,12 +440,7 @@ impl UncooperativeTool {
         );
         registry
             .register(
-                common::tool_policies(
-                    name,
-                    tool_id,
-                    ToolExecutionPolicy::ForegroundOnly,
-                    ToolConcurrencyPolicy::Sequential,
-                ),
+                common::tool_policies(name, tool_id, ToolExecutionPolicy::ForegroundOnly),
                 Arc::new(tool),
             )
             .expect("uncooperative tool registration");
@@ -503,7 +497,6 @@ fn register_probe(
     registry: &mut ToolRegistry,
     name: &str,
     tool_id: &str,
-    concurrency: ToolConcurrencyPolicy,
     result: ToolExecutionResult,
     phase_messages: &[&str],
     on_cancel: ProbeCancelSettlement,
@@ -535,12 +528,7 @@ fn register_probe(
     };
     registry
         .register(
-            common::tool_policies(
-                name,
-                tool_id,
-                ToolExecutionPolicy::ForegroundOnly,
-                concurrency,
-            ),
+            common::tool_policies(name, tool_id, ToolExecutionPolicy::ForegroundOnly),
             Arc::new(probe),
         )
         .expect("probe tool registration");
@@ -594,12 +582,7 @@ impl DetachedSettlementTool {
         };
         registry
             .register(
-                common::tool_policies(
-                    name,
-                    tool_id,
-                    ToolExecutionPolicy::ForegroundOnly,
-                    ToolConcurrencyPolicy::Sequential,
-                ),
+                common::tool_policies(name, tool_id, ToolExecutionPolicy::ForegroundOnly),
                 Arc::new(tool),
             )
             .expect("detached settlement tool registration");
@@ -705,12 +688,7 @@ impl RemoteFrontierTool {
         };
         registry
             .register(
-                common::tool_policies(
-                    name,
-                    tool_id,
-                    ToolExecutionPolicy::ForegroundOnly,
-                    ToolConcurrencyPolicy::Sequential,
-                ),
+                common::tool_policies(name, tool_id, ToolExecutionPolicy::ForegroundOnly),
                 Arc::new(tool),
             )
             .expect("remote frontier tool registration");
@@ -780,7 +758,7 @@ async fn run(
         execution_policy(policy, clock.clone()),
         context_runtime(model, clock.clone()),
         &tool_runtime,
-        rustx::agent::AttemptLifecycle::inert(),
+        support::full_access_lifecycle(),
     )
     .expect("conversation identity matches the tool runtime");
     let started = std::time::Instant::now();
@@ -1027,7 +1005,6 @@ async fn issue204_progress_refreshes_idle_liveness() {
         &mut tools,
         "progressive",
         "tool-progress",
-        ToolConcurrencyPolicy::Sequential,
         success_result("not reached"),
         &["phase one"],
         ProbeCancelSettlement::Cancelled,
@@ -1098,7 +1075,6 @@ async fn issue204_progress_never_extends_the_hard_deadline() {
         &mut tools,
         "chatty",
         "tool-chatty",
-        ToolConcurrencyPolicy::Sequential,
         success_result("not reached"),
         &["phase one", "phase two"],
         ProbeCancelSettlement::Cancelled,
@@ -1171,7 +1147,6 @@ async fn issue204_idle_deadline_cancels_a_silent_execution() {
         &mut tools,
         "silent",
         "tool-silent",
-        ToolConcurrencyPolicy::Sequential,
         success_result("not reached"),
         &[],
         ProbeCancelSettlement::Cancelled,
@@ -1228,7 +1203,6 @@ async fn issue204_simultaneous_hard_and_idle_have_one_winner() {
         &mut tools,
         "tied",
         "tool-tie",
-        ToolConcurrencyPolicy::Sequential,
         success_result("not reached"),
         &[],
         ProbeCancelSettlement::Cancelled,
@@ -1310,7 +1284,6 @@ async fn issue204_unconfirmed_external_termination_is_outcome_unknown() {
         &mut tools,
         "remote",
         "tool-remote",
-        ToolConcurrencyPolicy::Sequential,
         success_result("not reached"),
         &[],
         ProbeCancelSettlement::OutcomeUnknown,
@@ -1377,7 +1350,6 @@ async fn issue204_executor_proven_completion_survives_deadline_intent() {
         &mut tools,
         "racing",
         "tool-race",
-        ToolConcurrencyPolicy::Sequential,
         success_result("real completion"),
         &[],
         ProbeCancelSettlement::Completed,
@@ -1410,8 +1382,8 @@ async fn issue204_executor_proven_completion_survives_deadline_intent() {
     let messages = tool_messages(&audit);
     assert_eq!(messages.len(), 1);
     assert_eq!(
-        messages[0].result,
-        success_result("real completion"),
+        messages[0].result.as_ref(),
+        &success_result("real completion"),
         "a deadline winner never overwrites an executor-proven completion"
     );
     assert_eq!(
@@ -1434,7 +1406,6 @@ async fn issue204_physical_completion_winner_never_fires_a_deadline() {
         &mut tools,
         "fast",
         "tool-fast",
-        ToolConcurrencyPolicy::Sequential,
         success_result("immediate"),
         &[],
         ProbeCancelSettlement::Cancelled,
@@ -1473,7 +1444,7 @@ async fn issue204_physical_completion_winner_never_fires_a_deadline() {
         execution_policy(deadline_policy(5_000, None), clock.clone()),
         context_runtime(&model, clock),
         &tool_runtime,
-        rustx::agent::AttemptLifecycle::inert(),
+        support::full_access_lifecycle(),
     )
     .expect("conversation identity matches the tool runtime");
     execution.install_tool_physical_settlement_pause(pause);
@@ -1485,7 +1456,7 @@ async fn issue204_physical_completion_winner_never_fires_a_deadline() {
 
     let messages = tool_messages(&audit);
     assert_eq!(messages.len(), 1);
-    assert_eq!(messages[0].result, success_result("immediate"));
+    assert_eq!(messages[0].result.as_ref(), &success_result("immediate"));
     assert!(
         deadline_kinds(&audit, "call-fast").is_empty(),
         "a completed execution never emits deadline intent"
@@ -1551,7 +1522,6 @@ async fn issue204_repeated_cancellation_intent_settles_exactly_once() {
         &mut tools,
         "repeated",
         "tool-repeat",
-        ToolConcurrencyPolicy::Sequential,
         success_result("not reached"),
         &[],
         ProbeCancelSettlement::OutcomeUnknown,
@@ -1644,7 +1614,6 @@ async fn issue204_batch_siblings_settle_exactly_once_in_model_order() {
         &mut tools,
         "slow",
         "tool-slow",
-        ToolConcurrencyPolicy::Parallel,
         success_result("slow not reached"),
         &[],
         ProbeCancelSettlement::Cancelled,
@@ -1656,7 +1625,6 @@ async fn issue204_batch_siblings_settle_exactly_once_in_model_order() {
             "fast_sibling",
             "tool-fast-sibling",
             ToolExecutionPolicy::ForegroundOnly,
-            ToolConcurrencyPolicy::Parallel,
         ),
         success_result("sibling done"),
     )
@@ -1692,7 +1660,7 @@ async fn issue204_batch_siblings_settle_exactly_once_in_model_order() {
         execution_policy(deadline_policy(10_000, None), clock.clone()),
         context_runtime(&model, clock),
         &tool_runtime,
-        rustx::agent::AttemptLifecycle::inert(),
+        support::full_access_lifecycle(),
     )
     .expect("conversation identity matches the tool runtime");
     execution.install_tool_physical_settlement_pause(pause);
@@ -1718,7 +1686,7 @@ async fn issue204_batch_siblings_settle_exactly_once_in_model_order() {
         messages[0].result.status,
         ToolExecutionStatus::TimedOut
     ));
-    assert_eq!(messages[1].result, success_result("sibling done"));
+    assert_eq!(messages[1].result.as_ref(), &success_result("sibling done"));
     assert_eq!(
         fact_sequence(&audit, "call-slow"),
         vec![
@@ -1816,8 +1784,11 @@ async fn issue204_admitted_executions_obey_their_own_frozen_policy() {
     controller.await.expect("P2 controller");
     let messages = tool_messages(&audit_p2);
     assert_eq!(messages.len(), 1);
-    assert_eq!(messages[0].result, success_result("released"));
-    assert!(deadline_kinds(&audit_p2, "call-frozen-2").is_empty());
+    assert_eq!(messages[0].result.as_ref(), &success_result("released"));
+    assert_eq!(
+        deadline_kinds(&audit_p2, "call-frozen-2"),
+        [] as [ToolDeadlineKind; 0]
+    );
 }
 
 /// M (finite settlement, the primary #204 liveness goal): an executor whose
@@ -2097,7 +2068,7 @@ async fn issue204_remote_frontier_settlement_settles_unconfirmed() {
         execution_policy(deadline_policy(20_000, None), clock.clone()),
         context_runtime(&model, clock),
         &tool_runtime,
-        rustx::agent::AttemptLifecycle::inert(),
+        support::full_access_lifecycle(),
     )
     .expect("conversation identity matches the tool runtime");
     let result = tokio::time::timeout(GUARD, execution.run())
@@ -2337,8 +2308,8 @@ async fn issue204_idle_liveness_is_gated_by_progress_capability() {
     let messages = tool_messages(&audit);
     assert_eq!(messages.len(), 1);
     assert_eq!(
-        messages[0].result,
-        success_result("quiet done"),
+        messages[0].result.as_ref(),
+        &success_result("quiet done"),
         "a no-progress-capability executor is never idle-cancelled"
     );
     assert!(
@@ -2402,7 +2373,6 @@ async fn issue206_executor_panic_cannot_orphan_parallel_siblings() {
                     "panic_probe",
                     "tool-panic",
                     ToolExecutionPolicy::ForegroundOnly,
-                    ToolConcurrencyPolicy::Parallel,
                 ),
                 Arc::new(ConformancePanicTool {
                     construction,
@@ -2423,12 +2393,7 @@ async fn issue206_executor_panic_cannot_orphan_parallel_siblings() {
             ),
         ] {
             FakeTool::new(
-                common::tool_policies(
-                    name,
-                    id,
-                    ToolExecutionPolicy::ForegroundOnly,
-                    ToolConcurrencyPolicy::Parallel,
-                ),
+                common::tool_policies(name, id, ToolExecutionPolicy::ForegroundOnly),
                 result,
             )
             .register(&mut tools);
@@ -2459,7 +2424,7 @@ async fn issue206_executor_panic_cannot_orphan_parallel_siblings() {
                 "private operation ownership reclaimed before commit"
             );
         }
-        assert_eq!(messages[1].result, failure);
+        assert_eq!(messages[1].result.as_ref(), &failure);
         assert!(matches!(
             messages[2].result.status,
             ToolExecutionStatus::Success
@@ -2528,7 +2493,6 @@ async fn issue206_settlement_panic_never_manufactures_confirmed_timeout() {
                 "panic_probe",
                 "tool-panic",
                 ToolExecutionPolicy::ForegroundOnly,
-                ToolConcurrencyPolicy::Parallel,
             ),
             Arc::new(CancellationPanicTool {
                 started,

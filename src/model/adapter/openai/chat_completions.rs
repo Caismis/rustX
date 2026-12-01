@@ -1,68 +1,45 @@
 //! `OpenAI` Chat Completions adapter.
 //!
 //! Implements the canonical [`ModelAdapter`] for `ModelProtocol::OpenAiChatCompletions`.
-//! Requests are translated from canonical `MessageBlock` values into typed
-//! SDK request values; the response stream is consumed through the SDK's
-//! BYOT facility as raw JSON so that unknown finish reasons and future chunk
-//! fields are tolerated instead of failing the whole stream.
-//!
-//! Chat Completions has no Responses-style continuation: the adapter rejects
-//! any non-`None` canonical continuation state before executing.
-//!
-//! # Opaque request parameters
-//!
-//! Canonical translation still uses the typed SDK request builder. Before
-//! sending, the typed request is serialized to a `serde_json::Value`,
-//! required to be an object, checked against the runtime-owned protected
-//! wire keys, and shallow-overlaid with the request's effective
-//! `requestParams`. The resulting value is sent through the SDK's BYOT
-//! streaming entry point, so there is exactly one HTTP implementation and no
-//! invented `extra_body` nesting level.
-//!
+//! Borrowed request views are serialized directly, with a checked shallow
+//! overlay for opaque request parameters. Response events remain raw JSON so
+//! unknown finish reasons and additional chunk fields are tolerated.
+//! Chat rejects native continuation, which belongs to Responses.
 //! No request-level reasoning control is ever synthesized: whatever the
 //! selected Model Profile configured is exactly what appears on the
 //! wire. Previous assistant reasoning uses `reasoning_content` by default;
 //! an optional override selects `reasoning` or omission. Reasoning stays
 //! separate from visible assistant text.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, VecDeque};
 
-use async_openai::Client;
-use async_openai::config::OpenAIConfig;
 use async_openai::error::OpenAIError;
-use async_openai::types::chat::{
-    ChatCompletionMessageToolCall, ChatCompletionMessageToolCalls,
-    ChatCompletionRequestAssistantMessageContent, ChatCompletionRequestAssistantMessageContentPart,
-    ChatCompletionRequestMessage, ChatCompletionRequestMessageContentPartRefusal,
-    ChatCompletionRequestMessageContentPartText, ChatCompletionRequestSystemMessage,
-    ChatCompletionRequestSystemMessageContent, ChatCompletionRequestUserMessage,
-    ChatCompletionRequestUserMessageContent, ChatCompletionRequestUserMessageContentPart,
-    ChatCompletionStreamOptions, ChatCompletionTool, ChatCompletionTools,
-    CreateChatCompletionRequestArgs, FunctionCall, FunctionObject,
-};
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 
 use crate::message::types::AssistantContentBlock;
 use crate::message::types::ContentBlockIndex;
 use crate::model::adapter::block_index::BlockAllocator;
-use crate::model::adapter::openai::client::build_client;
+use crate::model::adapter::openai::client::OpenAiTransport;
 use crate::model::adapter::openai::config::OpenAiAdapterConfig;
 use crate::model::adapter::openai::mapping::{
-    map_chat_finish_reason, normalize_chat_usage, normalize_error, stream_retry_disposition,
+    is_explicit_format_rejection, map_chat_finish_reason, normalize_chat_usage, normalize_error,
+    normalize_error_for_format, stream_retry_disposition,
 };
 use crate::model::adapter::openai::qwen_xml::{self, QwenReservedEnvelope};
 use crate::model::adapter::proposal::{accept_tool_call_arguments, resolve_tool_identity};
-use crate::model::adapter::traits::{
+use crate::model::adapter::validation::{PreparedModelRequest, ValidatedTools, prepare_request};
+use crate::model::adapter::{
     ModelAdapter, ModelStream, ModelStreamItem, ModelStreamProgress, model_stream_of_failure,
 };
-use crate::model::adapter::validation::{ValidatedTools, validate_request};
-use crate::model::catalog::{ChatReasoningReplay, ChatStreamUsage, ChatToolProtocol};
+use crate::model::catalog::{
+    ChatMaxTokensField, ChatReasoningReplay, ChatStreamUsage, ChatToolProtocol,
+};
 use crate::model::error::{
     MalformedToolProposalSource, ModelError, ModelErrorKind, is_context_window_error,
 };
 use crate::model::event::ModelEvent;
-use crate::model::invocation::finalize_provider_request;
 use crate::model::projected::ModelMessageView;
 use crate::model::types::{ModelProtocol, ModelRequest, ModelUsage};
 use crate::runtime::cancellation::CancellationSignal;
@@ -70,8 +47,7 @@ use crate::runtime::identity::ToolCallId;
 
 /// Adapter for the `OpenAI` Chat Completions protocol.
 pub struct OpenAiChatCompletionsAdapter {
-    client: Client<OpenAIConfig>,
-    http_client: reqwest::Client,
+    client: OpenAiTransport,
 }
 
 impl std::fmt::Debug for OpenAiChatCompletionsAdapter {
@@ -86,10 +62,8 @@ impl OpenAiChatCompletionsAdapter {
     #[must_use]
     pub fn new(config: OpenAiAdapterConfig) -> Self {
         let (api_key, api_base, http_client) = config.into_parts();
-        let http_client = http_client.unwrap_or_default();
         Self {
-            client: build_client(&api_key, &api_base, Some(http_client.clone())),
-            http_client,
+            client: OpenAiTransport::new(&api_key, &api_base, http_client),
         }
     }
 }
@@ -100,34 +74,37 @@ impl ModelAdapter for OpenAiChatCompletionsAdapter {
     }
 
     fn stream(&self, request: ModelRequest, cancellation: CancellationSignal) -> ModelStream {
-        #[cfg(feature = "issue-387-profile")]
-        let _profile =
-            crate::model::adapter::profile::RequestScope::new(self.protocol(), "dispatch");
-        let validated = match validate_request(&request, self.protocol()) {
-            Ok(validated) => validated,
-            Err(error) => return model_stream_of_failure(error),
-        };
-        let translated = match translate_request(&request) {
-            Ok(translated) => translated,
-            Err(error) => return model_stream_of_failure(error),
-        };
-        let client = if let Some(limit) = request.response_byte_limit {
-            self.client
-                .clone()
-                .with_http_service(super::client::NoRetryService::bounded(
-                    self.http_client.clone(),
-                    limit,
-                ))
-        } else {
-            self.client.clone()
-        };
+        match prepare_request(request, self.protocol()) {
+            Ok(prepared) => self.stream_prepared(prepared, cancellation),
+            Err(error) => model_stream_of_failure(error),
+        }
+    }
+
+    fn stream_prepared(
+        &self,
+        request: PreparedModelRequest,
+        cancellation: CancellationSignal,
+    ) -> ModelStream {
+        let PreparedModelRequest {
+            input, body, tools, ..
+        } = request;
+        if input.protocol() != self.protocol() {
+            return model_stream_of_failure(invalid_request("prepared request protocol mismatch"));
+        }
         Box::pin(futures_util::stream::unfold(
             ChatPhase::Preparing {
-                client,
-                request: crate::model::adapter::provider_request(translated),
+                client: self.client.clone(),
+                request: body,
+                response_byte_limit: input.response_byte_limit,
                 normalizer: ChatStreamNormalizer::new(
-                    validated,
-                    request.invocation.compat.chat_tool_protocol,
+                    tools,
+                    input.invocation.compat.chat_tool_protocol,
+                )
+                .with_native_format(
+                    input
+                        .response_schema
+                        .as_ref()
+                        .is_some_and(crate::model::structured::PreparedResponseSchema::is_native),
                 ),
                 cancellation,
             },
@@ -141,6 +118,7 @@ async fn chat_phase_next(phase: ChatPhase) -> Option<(ModelStreamItem, ChatPhase
         ChatPhase::Preparing {
             client,
             request,
+            response_byte_limit,
             normalizer,
             cancellation,
         } => {
@@ -155,6 +133,7 @@ async fn chat_phase_next(phase: ChatPhase) -> Option<(ModelStreamItem, ChatPhase
                 ChatPhase::Opening {
                     client,
                     request,
+                    response_byte_limit,
                     normalizer,
                     cancellation,
                 },
@@ -163,12 +142,12 @@ async fn chat_phase_next(phase: ChatPhase) -> Option<(ModelStreamItem, ChatPhase
         ChatPhase::Opening {
             client,
             request,
+            response_byte_limit,
             mut normalizer,
             cancellation,
         } => {
-            let api = client.chat();
             let outcome = tokio::select! {
-                outcome = api.create_stream_byot(&request) => outcome,
+                outcome = client.stream("/chat/completions", request, response_byte_limit) => outcome,
                 () = cancellation.cancelled() => {
                     return Some((failed(cancelled_error()), ChatPhase::Finished));
                 }
@@ -190,7 +169,10 @@ async fn chat_phase_next(phase: ChatPhase) -> Option<(ModelStreamItem, ChatPhase
                     };
                     Some((event, next_phase))
                 }
-                Err(error) => Some((failed(normalize_error(error)), ChatPhase::Finished)),
+                Err(error) => Some((
+                    failed(normalizer.normalize_error(error)),
+                    ChatPhase::Finished,
+                )),
             }
         }
         ChatPhase::Streaming {
@@ -234,7 +216,7 @@ async fn chat_pull(
             }
         };
         match item {
-            Some(Ok(chunk)) => match normalizer.push(&chunk) {
+            Some(Ok(chunk)) => match normalizer.push(chunk) {
                 Ok(events) => pending.extend(events),
                 Err(error) => pending.push_back(failed(error)),
             },
@@ -243,7 +225,7 @@ async fn chat_pull(
                 break;
             }
             Some(Err(error)) => {
-                pending.push_back(failed(normalize_error(error)));
+                pending.push_back(failed(normalizer.normalize_error(error)));
                 break;
             }
             None => {
@@ -303,14 +285,16 @@ fn cancelled_error() -> ModelError {
 #[allow(clippy::large_enum_variant)]
 enum ChatPhase {
     Preparing {
-        client: Client<OpenAIConfig>,
-        request: crate::model::adapter::ProviderRequest,
+        client: OpenAiTransport,
+        request: bytes::Bytes,
+        response_byte_limit: Option<usize>,
         normalizer: ChatStreamNormalizer,
         cancellation: CancellationSignal,
     },
     Opening {
-        client: Client<OpenAIConfig>,
-        request: crate::model::adapter::ProviderRequest,
+        client: OpenAiTransport,
+        request: bytes::Bytes,
+        response_byte_limit: Option<usize>,
         normalizer: ChatStreamNormalizer,
         cancellation: CancellationSignal,
     },
@@ -573,7 +557,8 @@ struct ToolAssembly {
 /// Normalizes Chat Completions chunks into canonical events.
 #[derive(Debug)]
 struct ChatStreamNormalizer {
-    tools: ValidatedTools,
+    tools: std::sync::Arc<ValidatedTools>,
+    native_format: bool,
     /// The model's declared in-band tool protocol. It is the only evidence
     /// this adapter uses to recognize reserved tool-protocol markup that
     /// leaked into ordinary output; nothing is inferred from a provider name
@@ -590,9 +575,10 @@ struct ChatStreamNormalizer {
 }
 
 impl ChatStreamNormalizer {
-    fn new(tools: ValidatedTools, tool_protocol: ChatToolProtocol) -> Self {
+    fn new(tools: std::sync::Arc<ValidatedTools>, tool_protocol: ChatToolProtocol) -> Self {
         Self {
             tools,
+            native_format: false,
             tool_protocol,
             blocks: BlockAllocator::new(),
             tool_calls: BTreeMap::new(),
@@ -605,9 +591,22 @@ impl ChatStreamNormalizer {
         }
     }
 
+    fn with_native_format(mut self, native_format: bool) -> Self {
+        self.native_format = native_format;
+        self
+    }
+
+    fn normalize_error(&self, error: async_openai::error::OpenAIError) -> ModelError {
+        if self.native_format {
+            normalize_error_for_format(error, "response_format", None)
+        } else {
+            normalize_error(error)
+        }
+    }
+
     /// Processes one raw chunk, returning canonical events and ephemeral
     /// provider-derived progress in the same stream contract.
-    fn push(&mut self, chunk: &serde_json::Value) -> Result<Vec<ModelStreamItem>, ModelError> {
+    fn push(&mut self, chunk: serde_json::Value) -> Result<Vec<ModelStreamItem>, ModelError> {
         self.buffered_generation = false;
         let events = self.push_events(chunk)?;
         let mut items = events
@@ -624,11 +623,11 @@ impl ChatStreamNormalizer {
     /// cannot yet be attributed to a canonical call are reported by `push` as
     /// ephemeral generation progress, while remaining buffered here.
     #[allow(clippy::too_many_lines)] // one provider stream chunk state machine
-    fn push_events(&mut self, chunk: &serde_json::Value) -> Result<Vec<ModelEvent>, ModelError> {
+    fn push_events(&mut self, chunk: serde_json::Value) -> Result<Vec<ModelEvent>, ModelError> {
         if let Some(error) = chunk.get("error") {
-            return Err(chat_stream_error(error));
+            return Err(chat_stream_error(error, self.native_format));
         }
-        let chunk: ChatChunkWire = serde_json::from_value(chunk.clone())
+        let chunk: ChatChunkWire = serde_json::from_value(chunk)
             .map_err(|e| provider_error(format!("malformed chat chunk: {e}")))?;
         if value_has_output(chunk.moderation.as_ref())
             || value_has_output(chunk.video_result.as_ref())
@@ -1332,7 +1331,7 @@ fn value_has_output(value: Option<&serde_json::Value>) -> bool {
     })
 }
 
-fn chat_stream_error(error: &serde_json::Value) -> ModelError {
+fn chat_stream_error(error: &serde_json::Value, native_format: bool) -> ModelError {
     let message = error
         .get("message")
         .and_then(serde_json::Value::as_str)
@@ -1356,7 +1355,7 @@ fn chat_stream_error(error: &serde_json::Value) -> ModelError {
         })
         .or_else(|| error_type.map(str::to_owned));
     let provider_code = provider_code.as_deref();
-    let kind = if matches!(
+    let mut kind = if matches!(
         error_type,
         Some("authentication" | "authentication_error" | "permission_error" | "401" | "403")
     ) || matches!(
@@ -1395,15 +1394,31 @@ fn chat_stream_error(error: &serde_json::Value) -> ModelError {
     } else {
         ModelErrorKind::ProviderError
     };
+    if native_format
+        && kind == ModelErrorKind::InvalidRequest
+        && is_explicit_format_rejection(
+            error.get("type").and_then(serde_json::Value::as_str),
+            error.get("code").and_then(serde_json::Value::as_str),
+            error.get("param").and_then(serde_json::Value::as_str),
+            message,
+            "response_format",
+            None,
+        )
+        && error
+            .get("status")
+            .is_none_or(|value| value.as_u64() == Some(400) || value.as_str() == Some("400"))
+    {
+        kind = ModelErrorKind::NativeFormatUnsupported;
+    }
+    let retry_disposition = if kind == ModelErrorKind::NativeFormatUnsupported {
+        crate::model::ModelRetryDisposition::Never
+    } else {
+        stream_retry_disposition(error_type, provider_code, numeric_code, message)
+    };
     ModelError {
         kind,
         message: format!("OpenAI-compatible stream error: {message}"),
-        retry_disposition: stream_retry_disposition(
-            error_type,
-            provider_code,
-            numeric_code,
-            message,
-        ),
+        retry_disposition,
         retry_after_ms: None,
         provider_code: provider_code.map(str::to_owned),
         context_overflow: None,
@@ -1414,346 +1429,778 @@ fn chat_stream_error(error: &serde_json::Value) -> ModelError {
     .normalized()
 }
 
-/// Translates a provider-neutral request into the final Chat Completions request
-/// JSON.
-///
-/// Canonical translation uses the typed SDK builder; the runtime-owned
-/// structural fields are then written explicitly onto the serialized object
-/// (including the compat-selected max-token spelling), and the effective
-/// opaque request parameters are shallow-overlaid last under the
-/// protected-key contract.
-pub(crate) fn translate_request(request: &ModelRequest) -> Result<serde_json::Value, ModelError> {
+#[cfg(test)]
+mod native_format_rejection_tests {
+    use super::chat_stream_error;
+    use crate::model::{ModelErrorKind, ModelRetryDisposition};
+    use serde_json::json;
+
+    #[test]
+    fn type_message_only_stream_rejection_is_request_and_protocol_scoped() {
+        let detail = json!({
+            "type": "invalid_request_error",
+            "message": "'response_format.type' : value is not one of the allowed values ['text','json_object']"
+        });
+        let error = detail;
+        assert_eq!(
+            chat_stream_error(&error, true).kind,
+            ModelErrorKind::NativeFormatUnsupported
+        );
+        assert_eq!(
+            chat_stream_error(&error, false).kind,
+            ModelErrorKind::InvalidRequest
+        );
+    }
+
+    #[test]
+    fn stream_rejection_requires_native_request_and_exact_structured_fields() {
+        let mut error = json!({
+            "type": "invalid_request_error",
+            "code": "unsupported_parameter",
+            "param": "response_format",
+            "message": "feature unavailable"
+        });
+        let typed = chat_stream_error(&error, true);
+        assert_eq!(typed.kind, ModelErrorKind::NativeFormatUnsupported);
+        assert_eq!(typed.retry_disposition, ModelRetryDisposition::Never);
+        assert_eq!(
+            chat_stream_error(&error, false).kind,
+            ModelErrorKind::InvalidRequest
+        );
+        error["status"] = json!(401);
+        assert_ne!(
+            chat_stream_error(&error, true).kind,
+            ModelErrorKind::NativeFormatUnsupported
+        );
+        error.as_object_mut().unwrap().remove("status");
+        error["param"] = json!("text.format");
+        assert_eq!(
+            chat_stream_error(&error, true).kind,
+            ModelErrorKind::InvalidRequest
+        );
+        error["param"] = json!("response_format");
+        error["message"] = json!("maximum context length exceeded");
+        assert_eq!(
+            chat_stream_error(&error, true).kind,
+            ModelErrorKind::ContextWindowExceeded
+        );
+        error["type"] = json!("authentication_error");
+        assert_eq!(
+            chat_stream_error(&error, true).kind,
+            ModelErrorKind::Authentication
+        );
+    }
+}
+
+#[derive(Serialize)]
+pub(crate) struct WireRequest<'a> {
+    model: &'a str,
+    messages: WireMessages<'a>,
+    stream: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    max_tokens: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    max_completion_tokens: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stream_options: Option<WireStreamOptions>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tools: Option<std::sync::Arc<serde_json::value::RawValue>>,
+    #[serde(flatten)]
+    params: Cow<'a, crate::model::invocation::RequestParams>,
+}
+
+#[derive(Serialize)]
+struct WireStreamOptions {
+    include_usage: bool,
+}
+
+#[derive(Serialize)]
+struct WireTool<'a> {
+    r#type: &'static str,
+    function: WireFunction<'a>,
+}
+
+#[derive(Serialize)]
+struct WireFunction<'a> {
+    name: &'a str,
+    description: &'a str,
+    parameters: &'a serde_json::Value,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "role", rename_all = "lowercase")]
+enum WireMessage<'a> {
+    System {
+        content: &'a str,
+    },
+    User {
+        content: Vec<WirePart<'a>>,
+    },
+    Assistant {
+        content: AssistantContent<'a>,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        tool_calls: Vec<WireCall<'a>>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        reasoning: Option<Cow<'a, str>>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        reasoning_content: Option<Cow<'a, str>>,
+    },
+    Tool {
+        tool_call_id: serde_json::Value,
+        content: String,
+    },
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+enum AssistantContent<'a> {
+    Parts(Vec<WirePart<'a>>),
+    Text(String),
+}
+
+impl AssistantContent<'_> {
+    fn is_empty(&self) -> bool {
+        match self {
+            Self::Parts(parts) => parts.is_empty(),
+            Self::Text(text) => text.is_empty(),
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum WirePart<'a> {
+    Text { text: Cow<'a, str> },
+    Refusal { refusal: &'a str },
+    ImageUrl { image_url: ImageUrl },
+}
+
+#[derive(Serialize)]
+struct ImageUrl {
+    url: String,
+}
+
+#[derive(Serialize)]
+struct WireCall<'a> {
+    id: serde_json::Value,
+    r#type: &'static str,
+    function: WireCallFunction<'a>,
+}
+
+#[derive(Serialize)]
+struct WireCallFunction<'a> {
+    name: &'a str,
+    arguments: String,
+}
+
+#[derive(Default)]
+pub(crate) struct ChatPrefix {
+    prefix: crate::model::adapter::cache::Prefix,
+    replay: ChatReasoningReplay,
+    origin: Option<crate::model::replay::ReplayOrigin>,
+    images: crate::model::images::ResolvedImages,
+    epoch: u64,
+    pieces: imbl::Vector<EncodedMessage>,
+    count: usize,
+    bytes: usize,
+}
+
+#[derive(Clone, Default)]
+struct EncodedMessage {
+    main: Option<std::sync::Arc<serde_json::value::RawValue>>,
+    media: Option<std::sync::Arc<serde_json::value::RawValue>>,
+    is_tool: bool,
+}
+
+impl EncodedMessage {
+    fn count(&self) -> usize {
+        usize::from(self.main.is_some()) + usize::from(self.media.is_some())
+    }
+
+    fn bytes(&self) -> usize {
+        self.main.as_ref().map_or(0, |raw| raw.get().len())
+            + self.media.as_ref().map_or(0, |raw| raw.get().len())
+    }
+}
+
+struct TranslatedMessage<'a> {
+    main: Option<WireMessage<'a>>,
+    media: Option<WireMessage<'a>>,
+}
+
+impl TranslatedMessage<'_> {
+    fn label_media(&mut self) {
+        if let (Some(WireMessage::Tool { tool_call_id, .. }), Some(WireMessage::User { content })) =
+            (&self.main, &mut self.media)
+        {
+            content.insert(
+                0,
+                WirePart::Text {
+                    text: Cow::Owned(format!(
+                        "Images from tool result {}:",
+                        tool_call_id.as_str().expect("encoded tool call id")
+                    )),
+                },
+            );
+        }
+    }
+}
+
+enum WireMessages<'a> {
+    Cached {
+        system: &'a str,
+        pieces: imbl::Vector<EncodedMessage>,
+        count: usize,
+        bytes: usize,
+    },
+    #[cfg(test)]
+    Uncached(Vec<WireMessage<'a>>),
+}
+impl Serialize for WireMessages<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeSeq;
+        match self {
+            Self::Cached {
+                system,
+                pieces,
+                count,
+                ..
+            } => {
+                let mut array =
+                    serializer.serialize_seq(Some(count + usize::from(!system.is_empty())))?;
+                if !system.is_empty() {
+                    array.serialize_element(&WireMessage::System { content: system })?;
+                }
+                let mut media = Vec::new();
+                for piece in pieces {
+                    // A complete tool-result group must precede synthetic
+                    // user media. Interleaving user messages with the group's
+                    // remaining tool results is rejected by Chat services.
+                    if !piece.is_tool {
+                        for part in media.drain(..) {
+                            array.serialize_element(part)?;
+                        }
+                    }
+                    if let Some(main) = &piece.main {
+                        array.serialize_element(main.as_ref())?;
+                    }
+                    if let Some(part) = &piece.media {
+                        media.push(part.as_ref());
+                    }
+                }
+                for part in media {
+                    array.serialize_element(part)?;
+                }
+                array.end()
+            }
+            #[cfg(test)]
+            Self::Uncached(messages) => messages.serialize(serializer),
+        }
+    }
+}
+impl WireRequest<'_> {
+    pub(crate) fn capacity_hint(&self) -> usize {
+        match &self.messages {
+            WireMessages::Cached {
+                system,
+                bytes,
+                count,
+                ..
+            } => bytes
+                .saturating_add(*count)
+                .saturating_add(system.len())
+                .saturating_add(1024)
+                .saturating_add(self.tools.as_ref().map_or(0, |tools| tools.get().len())),
+            #[cfg(test)]
+            WireMessages::Uncached(_) => 128,
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn translate_request<'a>(
+    request: &'a ModelRequest,
+    tools: &ValidatedTools,
+) -> Result<WireRequest<'a>, ModelError> {
+    translate_request_with_limit(request, tools, None)
+}
+
+pub(crate) fn translate_request_with_limit<'a>(
+    request: &'a ModelRequest,
+    tools: &ValidatedTools,
+    limit: Option<usize>,
+) -> Result<WireRequest<'a>, ModelError> {
     #[cfg(feature = "issue-387-profile")]
     let _profile =
         crate::model::adapter::profile::phase(crate::model::adapter::profile::Phase::Translate);
-    construct_request(request)
+    let staged = stage_messages(request, &tools.correlation)?;
+    let params = crate::model::adapter::structured::request_params(request)?;
+    let catalog = tools.encoded_tools(
+        ModelProtocol::OpenAiChatCompletions,
+        limit,
+        &request.tools,
+        || translate_tools(&request.tools),
+    )?;
+    let input_limit = limit
+        .map(|limit| {
+            limit
+                .checked_sub(catalog.as_ref().map_or(0, |raw| raw.get().len()))
+                .ok_or_else(crate::model::adapter::validation::wire_budget_error)
+        })
+        .transpose()?;
+    let messages = finish_messages(request, &tools.correlation, staged, input_limit)?;
+    Ok(wire_request(request, messages, catalog, params))
 }
 
-fn construct_request(request: &ModelRequest) -> Result<serde_json::Value, ModelError> {
-    let messages = translate_messages(request)?;
-    let assistant_reasoning: Vec<Option<String>> = messages
-        .iter()
-        .map(|message| message.reasoning.clone())
-        .collect();
-    let mut builder = CreateChatCompletionRequestArgs::default();
-    builder
-        .model(request.model().to_owned())
-        .messages(Vec::<ChatCompletionRequestMessage>::new());
-    if request.invocation.compat.chat_stream_usage == ChatStreamUsage::Supported {
-        builder.stream_options(ChatCompletionStreamOptions {
-            include_usage: Some(true),
-            include_obfuscation: None,
-        });
-    }
-    if !request.tools.is_empty() {
-        builder.tools(translate_tools(&request.tools));
-    }
-    let typed = builder
-        .build()
-        .map_err(|e| invalid_request(&format!("failed to build Chat Completions request: {e}")))?;
-    let mut value = {
-        #[cfg(feature = "issue-387-profile")]
-        let _profile = crate::model::adapter::profile::phase(
-            crate::model::adapter::profile::Phase::TypedToValue,
-        );
-        serde_json::to_value(&typed)
-    }
-    .map_err(|e| {
-        invalid_request(&format!(
-            "failed to serialize the Chat Completions request: {e}"
-        ))
-    })?;
-    value["messages"] = {
-        #[cfg(feature = "issue-387-profile")]
-        let _profile = crate::model::adapter::profile::phase(
-            crate::model::adapter::profile::Phase::TypedToValue,
-        );
-        serde_json::to_value(
-            messages
-                .iter()
-                .map(|message| &message.message)
-                .collect::<Vec<_>>(),
-        )
-    }
-    .map_err(|error| invalid_request(&format!("failed to serialize Chat messages: {error}")))?;
-    let wire_messages = value
-        .get_mut("messages")
-        .and_then(serde_json::Value::as_array_mut)
-        .ok_or_else(|| {
-            invalid_request("serialized Chat Completions request has no message array")
-        })?;
-    if wire_messages.len() != assistant_reasoning.len() {
-        return Err(invalid_request(
-            "serialized Chat Completions message count changed unexpectedly",
-        ));
-    }
+struct StagedMessages<'a> {
+    prefix: ChatPrefix,
+    translated: Vec<(usize, TranslatedMessage<'a>)>,
+}
+
+fn stage_messages<'a>(
+    request: &'a ModelRequest,
+    plan: &crate::model::adapter::correlation::Plan,
+) -> Result<StagedMessages<'a>, ModelError> {
+    #[cfg(feature = "issue-387-profile")]
+    let _profile = crate::model::adapter::profile::phase(
+        crate::model::adapter::profile::Phase::TranslateMessages,
+    );
     let replay = request
         .invocation
         .compat
         .chat_reasoning_replay
         .unwrap_or_default();
-    for (wire_message, reasoning) in wire_messages.iter_mut().zip(assistant_reasoning) {
-        let Some(reasoning) = reasoning else {
-            continue;
-        };
-        let object = wire_message.as_object_mut().ok_or_else(|| {
-            invalid_request("serialized Chat Completions message is not an object")
-        })?;
-        if let Some(field) = replay.wire_name() {
-            object.insert(field.to_owned(), reasoning.into());
-        }
-    }
-    // Runtime-owned structural fields: streaming is always on, and exactly
-    // one max-token spelling is written, chosen by the model's compat
-    // metadata. Both spellings are protected, so no request parameter can add
-    // a second contradictory maximum.
-    value["stream"] = serde_json::Value::Bool(true);
-    value[request.invocation.compat.chat_max_tokens_field.wire_name()] =
-        request.max_output_tokens().into();
-    crate::model::adapter::correlation::encode(&mut value, ModelProtocol::OpenAiChatCompletions)
-        .map_err(invalid_request)?;
-    #[cfg(feature = "issue-387-profile")]
-    let _profile =
-        crate::model::adapter::profile::phase(crate::model::adapter::profile::Phase::FinalParams);
-    let value = finalize_provider_request(
-        value,
-        request.request_params(),
-        ModelProtocol::OpenAiChatCompletions,
-    )?;
-    crate::model::adapter::structured::finalize_request(value, request)
-}
-
-/// Translates the canonical message list into typed Chat Completions
-/// messages, rejecting canonical content the protocol cannot represent
-/// without changing its meaning.
-// The SDK's hosted-schema Tool content is text-only. This typed BYOT extension
-// defines rustX's single extended OpenAI-compatible multimodal Tool contract.
-#[derive(Serialize)]
-#[serde(untagged)]
-enum ChatMessage {
-    Standard(ChatCompletionRequestMessage),
-    Tool(MultimodalToolMessage),
-}
-
-#[derive(Serialize)]
-struct MultimodalToolMessage {
-    role: ToolRole,
-    tool_call_id: String,
-    content: Vec<ChatCompletionRequestUserMessageContentPart>,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "lowercase")]
-enum ToolRole {
-    Tool,
-}
-
-struct TranslatedChatMessage {
-    message: ChatMessage,
-    reasoning: Option<String>,
-}
-
-fn translate_messages(request: &ModelRequest) -> Result<Vec<TranslatedChatMessage>, ModelError> {
-    #[cfg(feature = "issue-387-profile")]
-    let _profile = crate::model::adapter::profile::phase(
-        crate::model::adapter::profile::Phase::TranslateMessages,
-    );
-    let mut system_messages = Vec::new();
-    let mut transcript_messages = Vec::new();
-    let reasoning_replay = request.invocation.compat.chat_reasoning_replay;
-    if !request.effective_system_prompt.is_empty() {
-        system_messages.push(TranslatedChatMessage {
-            message: ChatMessage::Standard(ChatCompletionRequestMessage::System(
-                ChatCompletionRequestSystemMessage {
-                    content: ChatCompletionRequestSystemMessageContent::Text(
-                        request.effective_system_prompt.clone(),
-                    ),
-                    name: None,
-                },
-            )),
-            reasoning: None,
+    let origin = request.invocation.replay_origin();
+    let mut prefix = crate::model::adapter::cache::lock(&request.messages)
+        .chat
+        .take()
+        .filter(|prefix| {
+            prefix.epoch == plan.epoch
+                && prefix.replay == replay
+                && prefix.origin == origin
+                && prefix.images == request.images
+                && prefix.prefix.matches(&request.messages)
+        })
+        .unwrap_or_else(|| ChatPrefix {
+            replay,
+            origin: origin.clone(),
+            images: request.images.clone(),
+            epoch: plan.epoch,
+            ..ChatPrefix::default()
         });
+    let mut dirty = plan.dirty.clone();
+    for index in prefix.prefix.len()..request.messages.len() {
+        prefix.pieces.push_back(EncodedMessage::default());
+        dirty.insert(index);
     }
-    #[cfg(feature = "issue-387-profile")]
-    let blocks = request.messages.iter().enumerate().map(|(index, block)| {
-        crate::model::adapter::profile::item(index);
-        block
-    });
-    #[cfg(not(feature = "issue-387-profile"))]
-    let blocks = &request.messages;
-    for block in blocks {
-        let (translated, reasoning) = match block.view() {
-            ModelMessageView::User(user) => (
-                ChatMessage::Standard(translate_user_message(user, &request.images)?),
-                None,
-            ),
-            ModelMessageView::Assistant(assistant) => {
-                let (message, reasoning) =
-                    translate_assistant_message(assistant, reasoning_replay)?;
-                (
-                    ChatMessage::Standard(ChatCompletionRequestMessage::Assistant(message)),
-                    reasoning,
-                )
-            }
-            ModelMessageView::Tool(tool_call_id, result) => (
-                ChatMessage::Tool(translate_tool_message(
-                    tool_call_id,
-                    result,
+    let mut translated = Vec::with_capacity(dirty.len());
+    for index in dirty {
+        if index < request.messages.len() {
+            translated.push((
+                index,
+                translate_message(
+                    &request.messages[index],
                     &request.images,
-                )?),
-                None,
-            ),
-            ModelMessageView::RequestOnly(carryover) => (
-                ChatMessage::Standard(translate_runtime_context(
-                    &carryover.render(),
-                    carryover.is_assistant(),
-                )),
-                None,
-            ),
-        };
-        let translated = TranslatedChatMessage {
-            message: translated,
-            reasoning,
-        };
-        if matches!(
-            &translated.message,
-            ChatMessage::Standard(ChatCompletionRequestMessage::System(_))
-        ) {
-            system_messages.push(translated);
-        } else {
-            transcript_messages.push(translated);
+                    replay,
+                    origin.as_ref(),
+                )?,
+            ));
         }
     }
-    let mut messages = system_messages;
-    messages.extend(transcript_messages);
-    if messages.is_empty() {
+    let count = prefix.count
+        - translated
+            .iter()
+            .map(|(index, _)| prefix.pieces[*index].count())
+            .sum::<usize>()
+        + translated
+            .iter()
+            .map(|(_, message)| {
+                usize::from(message.main.is_some()) + usize::from(message.media.is_some())
+            })
+            .sum::<usize>();
+    if count == 0 && request.effective_system_prompt.is_empty() {
         return Err(invalid_request(
             "a Chat Completions request requires at least one message",
         ));
     }
+    plan.validate_wire().map_err(invalid_request)?;
+    for (index, message) in &mut translated {
+        if let Some(message) = &mut message.main {
+            plan.encode_message_fields(*index, &request.messages[*index], |field| match message {
+                WireMessage::Assistant { tool_calls, .. } => {
+                    for call in tool_calls {
+                        field(true, &mut call.id);
+                    }
+                }
+                WireMessage::Tool { tool_call_id, .. } => field(false, tool_call_id),
+                _ => {}
+            })
+            .map_err(invalid_request)?;
+        }
+        message.label_media();
+    }
+    Ok(StagedMessages { prefix, translated })
+}
+
+fn finish_messages<'a>(
+    request: &'a ModelRequest,
+    plan: &crate::model::adapter::correlation::Plan,
+    staged: StagedMessages<'a>,
+    limit: Option<usize>,
+) -> Result<WireMessages<'a>, ModelError> {
+    let StagedMessages {
+        mut prefix,
+        translated,
+    } = staged;
+    for (index, _) in &translated {
+        let previous = &prefix.pieces[*index];
+        prefix.bytes -= previous.bytes();
+        prefix.count -= previous.count();
+    }
+    if limit.is_some_and(|limit| prefix.bytes > limit) {
+        return Err(crate::model::adapter::validation::wire_budget_error());
+    }
+    for (index, message) in translated {
+        let mut encoded = EncodedMessage {
+            is_tool: matches!(&message.main, Some(WireMessage::Tool { .. })),
+            ..EncodedMessage::default()
+        };
+        for (message, raw) in [
+            (message.main.as_ref(), &mut encoded.main),
+            (message.media.as_ref(), &mut encoded.media),
+        ] {
+            if let Some(message) = message {
+                let value = crate::model::adapter::cache::encode_raw(
+                    message,
+                    limit.map(|limit| limit - prefix.bytes),
+                )?;
+                prefix.bytes += value.get().len();
+                prefix.count += 1;
+                *raw = Some(value);
+            }
+        }
+        #[cfg(test)]
+        crate::model::adapter::cache::work(|work| {
+            work.encoded_items += 1;
+            work.encoded_bytes += encoded.bytes();
+        });
+        prefix.pieces.set(index, encoded);
+    }
+    prefix.prefix = crate::model::adapter::cache::Prefix::capture(&request.messages);
+    let messages = WireMessages::Cached {
+        system: &request.effective_system_prompt,
+        pieces: prefix.pieces.clone(),
+        count: prefix.count,
+        bytes: prefix.bytes,
+    };
+    let mut cache = crate::model::adapter::cache::lock(&request.messages);
+    if let Some(current) = cache
+        .correlation
+        .plan
+        .as_mut()
+        .filter(|current| current.epoch == plan.epoch && current.matches(&request.messages))
+    {
+        current.dirty.clear();
+        cache.chat = Some(prefix);
+    }
     Ok(messages)
 }
 
-fn translate_runtime_context(text: &str, assistant: bool) -> ChatCompletionRequestMessage {
-    if assistant {
-        return ChatCompletionRequestMessage::Assistant(
-            async_openai::types::chat::ChatCompletionRequestAssistantMessage {
-                content: Some(ChatCompletionRequestAssistantMessageContent::Text(
-                    text.to_owned(),
-                )),
-                ..Default::default()
-            },
-        );
+fn wire_request<'a>(
+    request: &'a ModelRequest,
+    messages: WireMessages<'a>,
+    catalog: Option<std::sync::Arc<serde_json::value::RawValue>>,
+    params: Cow<'a, crate::model::invocation::RequestParams>,
+) -> WireRequest<'a> {
+    let max = Some(request.max_output_tokens());
+    let (max_tokens, max_completion_tokens) = match request.invocation.compat.chat_max_tokens_field
+    {
+        ChatMaxTokensField::MaxTokens => (max, None),
+        ChatMaxTokensField::MaxCompletionTokens => (None, max),
+    };
+    WireRequest {
+        model: request.model(),
+        messages,
+        stream: true,
+        max_tokens,
+        max_completion_tokens,
+        stream_options: (request.invocation.compat.chat_stream_usage == ChatStreamUsage::Supported)
+            .then_some(WireStreamOptions {
+                include_usage: true,
+            }),
+        tools: catalog,
+        params,
     }
-    ChatCompletionRequestMessage::User(ChatCompletionRequestUserMessage {
-        content: ChatCompletionRequestUserMessageContent::Array(vec![
-            ChatCompletionRequestUserMessageContentPart::Text(
-                ChatCompletionRequestMessageContentPartText {
-                    text: text.to_owned(),
-                },
-            ),
-        ]),
-        name: None,
-    })
 }
 
-fn translate_user_message(
-    user: &[crate::message::types::UserContentBlock],
-    images: &crate::model::images::ResolvedImages,
-) -> Result<ChatCompletionRequestMessage, ModelError> {
-    let mut parts = Vec::new();
-    for content in user {
-        #[cfg(feature = "issue-387-profile")]
-        crate::model::adapter::profile::block();
-        match content {
-            crate::message::types::UserContentBlock::Text(text) => {
-                parts.push(ChatCompletionRequestUserMessageContentPart::Text(
-                    ChatCompletionRequestMessageContentPartText {
-                        text: text.text.clone(),
-                    },
-                ));
-            }
-            crate::message::types::UserContentBlock::Image(image) => {
-                parts.push(chat_image_part(image, images)?);
-            }
-            crate::message::types::UserContentBlock::UploadedFile(_)
-            | crate::message::types::UserContentBlock::File(_) => {
-                return Err(unsupported(
-                    "OpenAI Chat Completions cannot represent canonical file references",
-                ));
+#[cfg(test)]
+pub(crate) fn uncached_request(request: &ModelRequest) -> Result<WireRequest<'_>, ModelError> {
+    let tools = crate::model::adapter::validation::validate_request(
+        request,
+        ModelProtocol::OpenAiChatCompletions,
+    )?;
+    let origin = request.invocation.replay_origin();
+    let mut translated = Vec::new();
+    for block in &request.messages {
+        translated.push(translate_message(
+            block,
+            &request.images,
+            request
+                .invocation
+                .compat
+                .chat_reasoning_replay
+                .unwrap_or_default(),
+            origin.as_ref(),
+        )?);
+    }
+    let raw = request
+        .messages
+        .iter()
+        .flat_map(|message| match message.view() {
+            ModelMessageView::Assistant(content) => content
+                .iter()
+                .filter_map(|block| {
+                    if let AssistantContentBlock::ToolCall(call) = block {
+                        Some(call.id.to_string())
+                    } else {
+                        None
+                    }
+                })
+                .collect::<Vec<_>>(),
+            _ => Vec::new(),
+        })
+        .collect::<Vec<_>>();
+    let labels = crate::model::adapter::correlation::resolve_wire_labels(
+        &raw,
+        ModelProtocol::OpenAiChatCompletions,
+    );
+    crate::model::adapter::correlation::encode_fields(&labels, |field| {
+        for message in &mut translated {
+            match &mut message.main {
+                Some(WireMessage::Assistant { tool_calls, .. }) => {
+                    for call in tool_calls {
+                        field(true, &mut call.id);
+                    }
+                }
+                Some(WireMessage::Tool { tool_call_id, .. }) => field(false, tool_call_id),
+                _ => {}
             }
         }
+    })
+    .map_err(invalid_request)?;
+    let mut messages = Vec::new();
+    if !request.effective_system_prompt.is_empty() {
+        messages.push(WireMessage::System {
+            content: &request.effective_system_prompt,
+        });
     }
-    Ok(ChatCompletionRequestMessage::User(
-        ChatCompletionRequestUserMessage {
-            content: ChatCompletionRequestUserMessageContent::Array(parts),
-            name: None,
-        },
+    let mut media = Vec::new();
+    for mut translated in translated {
+        translated.label_media();
+        if !matches!(&translated.main, Some(WireMessage::Tool { .. })) {
+            messages.append(&mut media);
+        }
+        if let Some(message) = translated.main {
+            messages.push(message);
+        }
+        if let Some(message) = translated.media {
+            media.push(message);
+        }
+    }
+    messages.append(&mut media);
+    Ok(wire_request(
+        request,
+        WireMessages::Uncached(messages),
+        tools.encoded_tools(
+            ModelProtocol::OpenAiChatCompletions,
+            None,
+            &request.tools,
+            || translate_tools(&request.tools),
+        )?,
+        crate::model::adapter::structured::request_params(request)?,
     ))
 }
 
-/// Translates one canonical Assistant message into the provider's assistant
-/// message shape.
-///
-/// Like the OpenAI-compatible SDK path, concatenate exposed reasoning into
-/// one extension field. Opaque reasoning from another protocol has no Chat
-/// representation and is not replayed. The typed `OpenAI` SDK message and
-/// extension stay separate until the final BYOT JSON is assembled.
-fn translate_assistant_message(
-    assistant: &[crate::message::types::AssistantContentBlock],
-    reasoning_replay: Option<ChatReasoningReplay>,
-) -> Result<
-    (
-        async_openai::types::chat::ChatCompletionRequestAssistantMessage,
-        Option<String>,
-    ),
-    ModelError,
-> {
+fn translate_message<'a>(
+    block: &'a crate::model::ModelInputMessage,
+    images: &crate::model::images::ResolvedImages,
+    replay: ChatReasoningReplay,
+    origin: Option<&crate::model::replay::ReplayOrigin>,
+) -> Result<TranslatedMessage<'a>, ModelError> {
+    let translated = match block.view() {
+        ModelMessageView::User(user) => {
+            let mut content = Vec::with_capacity(user.len());
+            for block in user {
+                #[cfg(feature = "issue-387-profile")]
+                crate::model::adapter::profile::block();
+                match block {
+                    crate::message::types::UserContentBlock::Text(text) => {
+                        content.push(WirePart::Text {
+                            text: Cow::Borrowed(&text.text),
+                        });
+                    }
+                    crate::message::types::UserContentBlock::Image(image) => {
+                        content.push(chat_image_part(image, images)?);
+                    }
+                    _ => {
+                        return Err(unsupported(
+                            "OpenAI Chat Completions cannot represent canonical file references",
+                        ));
+                    }
+                }
+            }
+            WireMessage::User { content }
+        }
+        ModelMessageView::Assistant(assistant) => {
+            let translated = translate_assistant_message(assistant, replay, origin)?;
+            if matches!(&translated, WireMessage::Assistant { content, tool_calls, reasoning: None, reasoning_content: None } if content.is_empty() && tool_calls.is_empty())
+            {
+                return Ok(TranslatedMessage {
+                    main: None,
+                    media: None,
+                });
+            }
+            translated
+        }
+        ModelMessageView::Tool(tool_call_id, result) => {
+            return translate_tool_message(tool_call_id, result, images);
+        }
+        ModelMessageView::RequestOnly(carryover) if carryover.is_assistant() => {
+            WireMessage::Assistant {
+                content: AssistantContent::Text(carryover.render()),
+                tool_calls: Vec::new(),
+                reasoning: None,
+                reasoning_content: None,
+            }
+        }
+        ModelMessageView::RequestOnly(carryover) => WireMessage::User {
+            content: vec![WirePart::Text {
+                text: Cow::Owned(carryover.render()),
+            }],
+        },
+    };
+    Ok(TranslatedMessage {
+        main: Some(translated),
+        media: None,
+    })
+}
+
+/// Bridge kept on the tool message when ordered text and images follow.
+/// The follow-up carries the complete order; this string does not repeat it.
+const MIXED_TOOL_RESULT_BRIDGE: &str =
+    "Ordered text and images follow in the labelled user message.";
+
+fn translate_tool_message<'a>(
+    tool_call_id: &ToolCallId,
+    result: &crate::tools::types::ToolExecutionResult,
+    images: &crate::model::images::ResolvedImages,
+) -> Result<TranslatedMessage<'a>, ModelError> {
+    let projected = result.image_projection().map_err(unsupported)?;
+    let has_image = projected
+        .iter()
+        .any(|part| matches!(part, crate::tools::types::ModelToolResultPart::Image(_)));
+    if !has_image {
+        let content = projected
+            .into_iter()
+            .map(|part| match part {
+                crate::tools::types::ModelToolResultPart::Text(text) => text,
+                crate::tools::types::ModelToolResultPart::Image(_) => unreachable!("no image"),
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        return Ok(TranslatedMessage {
+            main: Some(WireMessage::Tool {
+                tool_call_id: tool_call_id.as_str().into(),
+                content,
+            }),
+            media: None,
+        });
+    }
+    let mut ordered = Vec::new();
+    for part in projected {
+        match part {
+            crate::tools::types::ModelToolResultPart::Text(text) if !text.is_empty() => {
+                ordered.push(WirePart::Text {
+                    text: Cow::Owned(text),
+                });
+            }
+            crate::tools::types::ModelToolResultPart::Text(_) => {}
+            crate::tools::types::ModelToolResultPart::Image(image) => {
+                ordered.push(chat_image_part(&image, images)?);
+            }
+        }
+    }
+    Ok(TranslatedMessage {
+        main: Some(WireMessage::Tool {
+            tool_call_id: tool_call_id.as_str().into(),
+            content: MIXED_TOOL_RESULT_BRIDGE.to_owned(),
+        }),
+        media: Some(WireMessage::User { content: ordered }),
+    })
+}
+
+fn translate_tools(tools: &[crate::tools::types::ModelToolDefinition]) -> Vec<WireTool<'_>> {
+    tools
+        .iter()
+        .map(|tool| WireTool {
+            r#type: "function",
+            function: WireFunction {
+                name: &tool.name,
+                description: &tool.description,
+                parameters: &tool.input_schema,
+            },
+        })
+        .collect()
+}
+
+fn translate_assistant_message<'a>(
+    assistant: &'a [AssistantContentBlock],
+    replay: ChatReasoningReplay,
+    origin: Option<&crate::model::replay::ReplayOrigin>,
+) -> Result<WireMessage<'a>, ModelError> {
     let mut parts = Vec::new();
     let mut tool_calls = Vec::new();
-    let mut reasoning = None;
+    let mut reasoning: Option<Cow<'_, str>> = None;
     for content in assistant {
         #[cfg(feature = "issue-387-profile")]
         crate::model::adapter::profile::block();
         match content {
-            AssistantContentBlock::Text(text) => {
-                parts.push(ChatCompletionRequestAssistantMessageContentPart::Text(
-                    ChatCompletionRequestMessageContentPartText {
-                        text: text.text.clone(),
-                    },
-                ));
-            }
-            AssistantContentBlock::Refusal(refusal) => {
-                parts.push(ChatCompletionRequestAssistantMessageContentPart::Refusal(
-                    ChatCompletionRequestMessageContentPartRefusal {
-                        refusal: refusal.text.clone(),
-                    },
-                ));
-            }
-            AssistantContentBlock::ToolCall(call) => {
-                let arguments = serde_json::to_string(&call.arguments).map_err(|e| {
-                    unsupported(format!(
-                        "tool call arguments are not JSON-serializable: {e}"
-                    ))
-                })?;
-                tool_calls.push(ChatCompletionMessageToolCalls::Function(
-                    ChatCompletionMessageToolCall {
-                        id: call.id.as_str().to_owned(),
-                        function: FunctionCall {
-                            name: call.name.clone(),
-                            arguments,
-                        },
-                    },
-                ));
-            }
+            AssistantContentBlock::Text(text) => parts.push(WirePart::Text {
+                text: Cow::Borrowed(&text.text),
+            }),
+            AssistantContentBlock::Refusal(refusal) => parts.push(WirePart::Refusal {
+                refusal: &refusal.text,
+            }),
+            AssistantContentBlock::ToolCall(call) => tool_calls.push(WireCall {
+                id: call.id.as_str().into(),
+                r#type: "function",
+                function: WireCallFunction {
+                    name: &call.name,
+                    arguments: serde_json::to_string(&call.arguments).map_err(|error| {
+                        unsupported(format!(
+                            "tool call arguments are not JSON-serializable: {error}"
+                        ))
+                    })?,
+                },
+            }),
             AssistantContentBlock::Reasoning(block) => {
-                // Omit is a translation policy, not a serialized-JSON
-                // cleanup step: this branch deliberately does nothing for
-                // that policy, without inspecting text or provider state.
-                if reasoning_replay != Some(ChatReasoningReplay::Omit)
-                    && let Some(text) = block.text.as_ref().filter(|text| !text.is_empty())
+                if !block.belongs_to(origin) {
+                    if let Some(text) = block.text.as_deref().filter(|text| !text.trim().is_empty())
+                    {
+                        parts.push(WirePart::Text {
+                            text: Cow::Borrowed(text),
+                        });
+                    }
+                    continue;
+                }
+                if replay != ChatReasoningReplay::Omit
+                    && let Some(text) = block.text.as_deref().filter(|text| !text.is_empty())
                 {
-                    reasoning.get_or_insert_with(String::new).push_str(text);
+                    if let Some(previous) = &mut reasoning {
+                        previous.to_mut().push_str(text);
+                    } else {
+                        reasoning = Some(Cow::Borrowed(text));
+                    }
                 }
             }
             AssistantContentBlock::Image(_) => {
@@ -1763,80 +2210,44 @@ fn translate_assistant_message(
             }
         }
     }
-    Ok((
-        async_openai::types::chat::ChatCompletionRequestAssistantMessage {
-            content: Some(ChatCompletionRequestAssistantMessageContent::Array(parts)),
-            tool_calls: (!tool_calls.is_empty()).then_some(tool_calls),
-            ..Default::default()
-        },
+    let (reasoning, reasoning_content) = match replay {
+        ChatReasoningReplay::Reasoning => (reasoning, None),
+        ChatReasoningReplay::ReasoningContent => (None, reasoning),
+        ChatReasoningReplay::Omit => (None, None),
+    };
+    let content = if parts
+        .iter()
+        .all(|part| matches!(part, WirePart::Text { .. }))
+    {
+        AssistantContent::Text(
+            parts
+                .iter()
+                .map(|part| match part {
+                    WirePart::Text { text } => text.as_ref(),
+                    _ => unreachable!("all parts are text"),
+                })
+                .collect(),
+        )
+    } else {
+        AssistantContent::Parts(parts)
+    };
+    Ok(WireMessage::Assistant {
+        content,
+        tool_calls,
         reasoning,
-    ))
-}
-
-/// Encode one request-owned PNG using the SDK image content part.
-fn chat_image_part(
-    image: &crate::message::content::ImageReference,
-    images: &crate::model::images::ResolvedImages,
-) -> Result<ChatCompletionRequestUserMessageContentPart, ModelError> {
-    use async_openai::types::chat::{ChatCompletionRequestMessageContentPartImage, ImageUrl};
-    Ok(ChatCompletionRequestUserMessageContentPart::ImageUrl(
-        ChatCompletionRequestMessageContentPartImage {
-            image_url: ImageUrl {
-                url: super::image_data_url(image, images).map_err(|error| unsupported(&error))?,
-                detail: None,
-            },
-        },
-    ))
-}
-
-/// Translates the canonical model-facing tool-result projection into the
-/// provider's tool-message shape. Projection policy, status rendering, and
-/// aggregate bounding are owned by the Tool Plane.
-fn translate_tool_message(
-    tool_call_id: &crate::runtime::identity::ToolCallId,
-    result: &crate::tools::types::ToolExecutionResult,
-    images: &crate::model::images::ResolvedImages,
-) -> Result<MultimodalToolMessage, ModelError> {
-    let parts = result
-        .image_projection()
-        .map_err(unsupported)?
-        .into_iter()
-        .map(|part| match part {
-            crate::tools::types::ModelToolResultPart::Text(text) => {
-                Ok(ChatCompletionRequestUserMessageContentPart::Text(
-                    ChatCompletionRequestMessageContentPartText { text },
-                ))
-            }
-            crate::tools::types::ModelToolResultPart::Image(image) => {
-                chat_image_part(&image, images)
-            }
-        })
-        .collect::<Result<Vec<_>, ModelError>>()?;
-    Ok(MultimodalToolMessage {
-        role: ToolRole::Tool,
-        content: parts,
-        tool_call_id: tool_call_id.as_str().to_owned(),
+        reasoning_content,
     })
 }
 
-/// Only model-facing tool fields are sent: name, description, and the input
-/// schema. Execution policy, replay policy, origin, and runtime semantics
-/// never reach the provider; the compiled model-facing definition is
-/// translated verbatim.
-fn translate_tools(tools: &[crate::tools::types::ModelToolDefinition]) -> Vec<ChatCompletionTools> {
-    tools
-        .iter()
-        .map(|tool| {
-            ChatCompletionTools::Function(ChatCompletionTool {
-                function: FunctionObject {
-                    name: tool.name.clone(),
-                    description: Some(tool.description.clone()),
-                    parameters: Some(tool.input_schema.clone()),
-                    strict: None,
-                },
-            })
-        })
-        .collect()
+fn chat_image_part<'a>(
+    image: &crate::message::content::ImageReference,
+    images: &crate::model::images::ResolvedImages,
+) -> Result<WirePart<'a>, ModelError> {
+    Ok(WirePart::ImageUrl {
+        image_url: ImageUrl {
+            url: super::image_data_url(image, images).map_err(|error| unsupported(&error))?,
+        },
+    })
 }
 
 fn unsupported(message: impl Into<String>) -> ModelError {
@@ -1870,7 +2281,10 @@ fn invalid_request(message: &str) -> ModelError {
 
 #[cfg(test)]
 mod tests {
-    use super::{ChatStreamNormalizer, translate_tool_message, translate_tools};
+    use super::{
+        ChatStreamNormalizer, translate_request, translate_tool_message, translate_tools,
+        uncached_request,
+    };
     use crate::message::content::TextBlock;
     use crate::message::types::ToolMessageBlock;
     use crate::model::adapter::validation::ValidatedTools;
@@ -1927,7 +2341,7 @@ mod tests {
             id: crate::runtime::identity::ToolId::new("tool-ask-user"),
             name: "ask_user".to_owned(),
             description: "structured questionnaire".to_owned(),
-            input_schema: schema.clone(),
+            input_schema: schema.clone().into(),
         }]))
         .expect("Chat Completions tools serialize");
         assert_eq!(encoded[0]["function"]["name"], "ask_user");
@@ -1937,9 +2351,9 @@ mod tests {
     #[test]
     fn chat_base_response_status_uses_structured_retry_evidence() {
         let mut normalizer =
-            ChatStreamNormalizer::new(ValidatedTools::default(), ChatToolProtocol::Native);
+            ChatStreamNormalizer::new(ValidatedTools::default().into(), ChatToolProtocol::Native);
         let error = normalizer
-            .push(&json!({
+            .push(json!({
                 "base_resp": {"status_code": 500, "status_msg": "upstream unavailable"}
             }))
             .expect_err("a non-zero base response is a provider failure");
@@ -1952,11 +2366,26 @@ mod tests {
         assert_eq!(error.provider_code.as_deref(), Some("500"));
 
         let error = normalizer
-            .push(&json!({
+            .push(json!({
                 "base_resp": {"status_code": 409, "status_msg": "request rejected"}
             }))
             .expect_err("a second non-zero base response is a provider failure");
         assert_eq!(error.retry_disposition, ModelRetryDisposition::Never);
+    }
+
+    #[test]
+    fn chat_in_band_error_precedes_typed_chunk_decoding() {
+        let mut normalizer =
+            ChatStreamNormalizer::new(ValidatedTools::default().into(), ChatToolProtocol::Native);
+        let error = normalizer
+            .push(json!({
+                "choices": "not a typed choice list",
+                "error": {"code": 429, "message": "upstream rate limit"}
+            }))
+            .expect_err("in-band errors are classified before decoding the rest of the chunk");
+        assert_eq!(error.kind, ModelErrorKind::RateLimit);
+        assert_eq!(error.provider_code.as_deref(), Some("429"));
+        assert_eq!(error.retry_disposition, ModelRetryDisposition::Transient);
     }
 
     #[test]
@@ -1982,7 +2411,8 @@ mod tests {
                 truncation: None,
                 workflow: None,
                 managed_output: None,
-            },
+            }
+            .into(),
         };
         let encoded = serde_json::to_string(
             &translate_tool_message(
@@ -1990,7 +2420,8 @@ mod tests {
                 &message.result,
                 &crate::model::images::ResolvedImages::new(),
             )
-            .expect("translate cancelled result"),
+            .expect("translate cancelled result")
+            .main,
         )
         .expect("serialize provider message");
         assert!(encoded.contains("runtime_shutdown"));
@@ -2033,7 +2464,8 @@ mod tests {
                     truncation: None,
                     workflow: None,
                     managed_output: None,
-                },
+                }
+                .into(),
             };
             let encoded = serde_json::to_value(
                 translate_tool_message(
@@ -2041,25 +2473,20 @@ mod tests {
                     &message.result,
                     &crate::model::images::ResolvedImages::new(),
                 )
-                .expect("translate status result"),
+                .expect("translate status result")
+                .main,
             )
             .expect("serialize provider message");
             let projection = message.result.model_facing_projection();
-            let wire_parts: Vec<String> = encoded["content"]
-                .as_array()
-                .expect("text content array")
-                .iter()
-                .map(|part| part["text"].as_str().expect("text part").to_owned())
-                .collect();
             assert_eq!(
-                wire_parts.as_slice(),
-                projection.parts(),
+                encoded["content"],
+                projection.as_text(),
                 "the wire content is the canonical projection, verbatim"
             );
             assert!(
-                wire_parts[0].contains(required),
+                encoded["content"].as_str().unwrap().contains(required),
                 "the typed status feedback reaches the wire: {}",
-                wire_parts[0]
+                encoded["content"]
             );
         }
     }
@@ -2093,7 +2520,8 @@ mod tests {
                 truncation: None,
                 workflow: None,
                 managed_output: None,
-            },
+            }
+            .into(),
         };
         let encoded = serde_json::to_value(
             translate_tool_message(
@@ -2101,18 +2529,251 @@ mod tests {
                 &message.result,
                 &crate::model::images::ResolvedImages::new(),
             )
-            .expect("translate rejected tool result"),
+            .expect("translate rejected tool result")
+            .main,
         )
         .expect("serialize provider message");
         assert_eq!(encoded["tool_call_id"], "call-failed");
         let projection = message.result.model_facing_projection();
-        let wire_parts: Vec<String> = encoded["content"]
+        assert_eq!(encoded["content"], projection.as_text());
+        assert!(
+            encoded["content"]
+                .as_str()
+                .unwrap()
+                .contains("input schema validation failed: query is required")
+        );
+    }
+
+    fn picture(name: &str) -> ToolResultContent {
+        use crate::message::content::ImageReference;
+        use crate::runtime::identity::ArtifactId;
+        ToolResultContent::Image(ImageReference {
+            artifact_id: ArtifactId::new(name),
+            alt: None,
+        })
+    }
+
+    fn text_result(text: &str) -> ToolResultContent {
+        ToolResultContent::Text(TextBlock {
+            text: text.to_owned(),
+        })
+    }
+
+    fn encode_ordered_tool_media(groups: &[Vec<ToolResultContent>]) -> serde_json::Value {
+        use crate::message::types::{
+            AssistantContentBlock, AssistantMessageBlock, ContentBlockIndex, MessageBlock,
+            ToolCallOccurrenceRef,
+        };
+        use crate::model::images::FrozenImage;
+        use crate::model::{ModelInputMessage, ModelProtocol};
+        use crate::tools::types::ToolCall;
+
+        let mut bytes = Vec::new();
+        png::Encoder::new(&mut bytes, 1, 1)
+            .write_header()
+            .unwrap()
+            .write_image_data(&[128])
+            .unwrap();
+        let frozen = FrozenImage::new(bytes).unwrap();
+        let mut request = crate::scripted_suites::common::simple_request(
+            ModelProtocol::OpenAiChatCompletions,
+            "fixture",
+            "inspect",
+        );
+        request.messages.clear();
+        request.tools.push(ModelToolDefinition {
+            id: ToolId::new("inspect"),
+            name: "inspect".into(),
+            description: "Inspect images".into(),
+            input_schema: serde_json::json!({"type":"object"}).into(),
+        });
+        request
+            .invocation
+            .capabilities
+            .input_modalities
+            .insert(crate::model::catalog::Modality::Image);
+        for group in groups {
+            for item in group {
+                if let ToolResultContent::Image(image) = item {
+                    request
+                        .images
+                        .insert(image.artifact_id.clone(), frozen.clone());
+                }
+            }
+        }
+        let assistant = MessageId::new("msg-a");
+        request
+            .messages
+            .push(ModelInputMessage::Canonical(MessageBlock::Assistant(
+                AssistantMessageBlock {
+                    id: assistant.clone(),
+                    content: (0..groups.len())
+                        .map(|index| {
+                            AssistantContentBlock::ToolCall(ToolCall {
+                                id: ToolCallId::new(format!("call_{}", index + 1)),
+                                tool_id: ToolId::new("inspect"),
+                                name: "inspect".into(),
+                                arguments: serde_json::json!({}),
+                            })
+                        })
+                        .collect(),
+                },
+            )));
+        for (index, content) in groups.iter().enumerate() {
+            let id = format!("call_{}", index + 1);
+            request
+                .messages
+                .push(ModelInputMessage::Canonical(MessageBlock::Tool(
+                    ToolMessageBlock {
+                        occurrence: ToolCallOccurrenceRef::new(
+                            assistant.clone(),
+                            ContentBlockIndex::new(u32::try_from(index).unwrap()),
+                        ),
+                        id: MessageId::new(format!("result-{id}")),
+                        tool_call_id: ToolCallId::new(id),
+                        tool_id: ToolId::new("inspect"),
+                        result: ToolExecutionResult {
+                            deliveries: Vec::new(),
+                            status: ToolExecutionStatus::Success,
+                            content: content.clone(),
+                            duration_ms: 0,
+                            exit_code: None,
+                            artifacts: Vec::new(),
+                            truncation: None,
+                            workflow: None,
+                            managed_output: None,
+                        }
+                        .into(),
+                    },
+                )));
+        }
+        let tools = crate::model::adapter::validation::validate_request(
+            &request,
+            ModelProtocol::OpenAiChatCompletions,
+        )
+        .unwrap();
+        let cached = serde_json::to_value(translate_request(&request, &tools).unwrap()).unwrap();
+        let uncached = serde_json::to_value(uncached_request(&request).unwrap()).unwrap();
+        assert_eq!(
+            cached["messages"], uncached["messages"],
+            "cached and uncached Chat encodings must agree"
+        );
+        cached["messages"].clone()
+    }
+
+    fn labelled_user(messages: &serde_json::Value, index: usize) -> &serde_json::Value {
+        messages
             .as_array()
-            .expect("text content array")
+            .unwrap()
             .iter()
-            .map(|part| part["text"].as_str().expect("text part").to_owned())
+            .filter(|message| message["role"] == "user")
+            .nth(index)
+            .unwrap()
+    }
+
+    #[test]
+    fn mixed_tool_results_keep_distinct_order_across_cached_and_uncached_encoding() {
+        let qualified = encode_ordered_tool_media(&[vec![
+            text_result("合格："),
+            picture("artifact-a"),
+            picture("artifact-b"),
+            text_result("不合格："),
+            picture("artifact-c"),
+        ]]);
+        let unqualified = encode_ordered_tool_media(&[vec![
+            text_result("合格："),
+            picture("artifact-a"),
+            text_result("不合格："),
+            picture("artifact-b"),
+            picture("artifact-c"),
+        ]]);
+        assert_ne!(
+            qualified, unqualified,
+            "different text/image boundaries must remain distinguishable"
+        );
+        assert_eq!(
+            labelled_user(&qualified, 0)["content"][4]["text"],
+            "不合格："
+        );
+        assert_eq!(
+            labelled_user(&unqualified, 0)["content"][3]["text"],
+            "不合格："
+        );
+        assert!(
+            labelled_user(&qualified, 0)["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("call_1")
+        );
+        let parallel = encode_ordered_tool_media(&[
+            vec![
+                text_result("合格："),
+                picture("artifact-a"),
+                text_result("不合格："),
+            ],
+            vec![
+                text_result("left"),
+                picture("artifact-b"),
+                text_result("right"),
+            ],
+        ]);
+        let roles: Vec<_> = parallel
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|message| message["role"].as_str().unwrap())
             .collect();
-        assert_eq!(wire_parts.as_slice(), projection.parts());
-        assert!(wire_parts[0].contains("input schema validation failed: query is required"));
+        let tool_positions: Vec<_> = roles
+            .iter()
+            .enumerate()
+            .filter_map(|(index, role)| (*role == "tool").then_some(index))
+            .collect();
+        assert_eq!(tool_positions, vec![1, 2], "tool results stay contiguous");
+        assert!(roles[3..].iter().all(|role| *role == "user"));
+        assert!(
+            labelled_user(&parallel, 0)["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("call_1")
+        );
+        assert_eq!(labelled_user(&parallel, 0)["content"][1]["text"], "合格：");
+        assert_eq!(
+            labelled_user(&parallel, 0)["content"][3]["text"],
+            "不合格："
+        );
+        assert!(
+            labelled_user(&parallel, 1)["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("call_2")
+        );
+        assert_eq!(labelled_user(&parallel, 1)["content"][1]["text"], "left");
+        assert_eq!(labelled_user(&parallel, 1)["content"][3]["text"], "right");
+    }
+}
+
+#[cfg(test)]
+mod prefix_publication_tests {
+    use super::*;
+    use crate::model::adapter::cache::tests::{append, oracle, prepared, request};
+
+    #[test]
+    fn late_old_preparation_cannot_replace_current_prefix() {
+        let mut current = request();
+        current.invocation.protocol = crate::model::ModelProtocol::OpenAiChatCompletions;
+        append(&mut current, 0, true, true);
+        let old = current.clone();
+        assert_eq!(prepared(&old), oracle(&old));
+        let tools =
+            crate::model::adapter::validation::validate_request(&old, old.protocol()).unwrap();
+        // Pause the old request after it has taken its immutable cached prefix.
+        let staged = stage_messages(&old, &tools.correlation).unwrap();
+        append(&mut current, 1, true, true);
+        let expected = oracle(&current);
+        assert_eq!(prepared(&current), expected);
+        // Complete the old preparation after the new one has published its
+        // prefix and consumed the old call/result's relabeling work.
+        finish_messages(&old, &tools.correlation, staged, None).unwrap();
+        assert_eq!(prepared(&current), expected);
     }
 }

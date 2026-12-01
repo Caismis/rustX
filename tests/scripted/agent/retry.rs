@@ -29,7 +29,10 @@ use rustx::model::error::{
 use rustx::model::event::ModelEvent;
 use rustx::model::finish::ModelFinishReason;
 use rustx::model::types::ModelUsage;
-use rustx::runtime::identity::{AgentId, AttemptId, ConversationId, MessageId, RequestId};
+use rustx::runtime::identity::{
+    AgentId, AttemptId, ContextContributorIdentity, ConversationId, MessageId,
+    NativeContextContributor, RequestId,
+};
 use rustx::runtime::inbound::{FreshInboundTurn, InitialTurnTrigger};
 use rustx::runtime::types::CancellationReason;
 use rustx::runtime::{ManualMonotonicClock, MonotonicClock};
@@ -318,6 +321,7 @@ impl AgentStatusClock for FixedStatusClock {
 /// replaying the same provider-neutral request semantics.
 #[tokio::test]
 async fn transient_retry_uses_shared_identity_and_frozen_request() {
+    crate::model::adapter::validation::take_preparation_work();
     let model = fake_model(vec![
         vec![
             FakeStep::Emit(ModelEvent::Started),
@@ -348,6 +352,10 @@ async fn transient_retry_uses_shared_identity_and_frozen_request() {
     )
     .await;
     let audit = finish_execution(execution, &tool_runtime, &publication).await;
+    assert_eq!(
+        crate::model::adapter::validation::take_preparation_work(),
+        (1, 1)
+    );
 
     assert!(matches!(
         audit.outcome,
@@ -729,8 +737,34 @@ async fn transient_retry_does_not_reset_overflow_budget() {
         snapshots[1].semantic_input_fingerprint,
         snapshots[2].semantic_input_fingerprint
     );
-    assert!(snapshots[1].request_context_ids.is_empty());
-    assert!(snapshots[2].request_context_ids.is_empty());
+    assert_eq!(snapshots[1].request_context_ids.len(), 1);
+    let reminder_id = &snapshots[1].request_context_ids[0];
+    assert!(
+        snapshots[2].request_context_ids.is_empty(),
+        "transient retry appends no new canonical context"
+    );
+    for index in 1..=2 {
+        let reminders = snapshots[index]
+            .contributions
+            .iter()
+            .filter(|contribution| &contribution.message_id == reminder_id)
+            .collect::<Vec<_>>();
+        assert_eq!(reminders.len(), 1);
+        assert_eq!(
+            reminders[0].producer,
+            ContextContributorIdentity::Native(NativeContextContributor::PermissionReminder),
+            "both starts select the same canonical permission reminder"
+        );
+        assert_eq!(
+            requests[index]
+                .messages
+                .iter()
+                .filter(|message| message.canonical_id() == Some(reminder_id))
+                .count(),
+            1,
+            "each selected request includes the exact reminder identity once"
+        );
+    }
     for id in &snapshots[0].request_context_ids {
         for request in &requests {
             assert_eq!(
@@ -1528,10 +1562,37 @@ async fn corrective_overflow_transient_retry_retains_latest_input_and_context() 
         snapshots[3].semantic_input_fingerprint
     );
     assert!(
-        snapshots[1..]
-            .iter()
-            .all(|s| s.request_context_ids.is_empty())
+        snapshots[1].request_context_ids.is_empty(),
+        "corrective retry adds no canonical context"
     );
+    assert_eq!(snapshots[2].request_context_ids.len(), 1);
+    let reminder_id = &snapshots[2].request_context_ids[0];
+    assert!(
+        snapshots[3].request_context_ids.is_empty(),
+        "transient retry appends no new canonical context"
+    );
+    for index in 2..=3 {
+        let reminders = snapshots[index]
+            .contributions
+            .iter()
+            .filter(|contribution| &contribution.message_id == reminder_id)
+            .collect::<Vec<_>>();
+        assert_eq!(reminders.len(), 1);
+        assert_eq!(
+            reminders[0].producer,
+            ContextContributorIdentity::Native(NativeContextContributor::PermissionReminder),
+            "both starts select the same canonical permission reminder"
+        );
+        assert_eq!(
+            requests[index]
+                .messages
+                .iter()
+                .filter(|message| message.canonical_id() == Some(reminder_id))
+                .count(),
+            1,
+            "each selected request includes the exact reminder identity once"
+        );
+    }
     for id in &snapshots[0].request_context_ids {
         for request in &requests {
             assert_eq!(

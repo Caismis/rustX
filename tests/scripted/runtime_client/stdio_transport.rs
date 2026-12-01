@@ -49,7 +49,7 @@ use tokio::sync::watch;
 
 /// The outer liveness guard of one whole wait. Every wait below is exact;
 /// no assertion depends on this value.
-const LIVENESS_GUARD: Duration = Duration::from_mins(2);
+const LIVENESS_GUARD: Duration = Duration::from_secs(45);
 
 /// The client pipe capacity for ordinary records.
 const PIPE_BYTES: usize = 256 * 1024;
@@ -672,7 +672,7 @@ async fn an_escaped_newline_stays_inside_one_record() {
     // Acceptance is durable and asynchronous from admission: wait for the
     // admitted attempt to settle so the committed inbound is deterministically
     // folded into the snapshot before it is read.
-    fixture.runtime.child_attempt_settlement(0).await;
+    fixture.runtime.attempt_settlement(0).await;
     let (snapshot, _) = fixture
         .host
         .checkpoint()
@@ -739,7 +739,7 @@ async fn invalid_records_are_fatal_and_write_nothing() {
         ),
         (
             "wrong-type",
-            br#"{"method":"initialize","id":"two","protocol_version":72}"#,
+            br#"{"method":"initialize","id":"two","protocol_version":89}"#,
         ),
     ];
     for (name, record) in cases {
@@ -1076,7 +1076,10 @@ async fn t04_large_canonical_source_has_bounded_stdio_initialize_and_checkpoint(
     else {
         panic!("independent bounded checkpoint");
     };
-    assert!(!checkpoint.snapshot.message_descriptors.is_empty());
+    assert_ne!(
+        checkpoint.snapshot.message_descriptors,
+        [] as [std::sync::Arc<crate::observation::transcript::RuntimeClientMessageDescriptor>; 0]
+    );
     let frontier = checkpoint
         .collections
         .iter()
@@ -1479,11 +1482,19 @@ async fn a_broken_output_pipe_detaches_without_retrying() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn detach_keeps_the_byte_stream_open() {
     let host = idle_host("conv_6c2736e7-af9c-7f31-899e-f7c0303b484c").await;
+    host.projection_settled().await;
+    let cursor = host.checkpoint().expect("settled startup cut").cursor;
+    // Subscribe at the joined startup cut. Replaying activation from zero
+    // would race a legitimate notification against the following detach.
+    let subscribe = format!(
+        "{{\"method\":\"subscribe_events\",\"id\":2,\"after_cursor\":{}}}\n",
+        cursor.get()
+    );
     let outcome = run_session(
         host.endpoint(),
         &[
             &initialize_record(1),
-            b"{\"method\":\"subscribe_events\",\"id\":2,\"after_cursor\":0}\n",
+            subscribe.as_bytes(),
             b"{\"method\":\"detach\",\"id\":3}\n",
             b"{\"method\":\"checkpoint_get\",\"id\":4}\n",
             &initialize_record(5),
@@ -1617,15 +1628,15 @@ async fn shutdown_does_not_close_the_transport() {
 
     // This idle shutdown has no attempt to cancel, so canonical history is
     // untouched.
-    assert!(
+    assert_eq!(
         fixture
             .host
             .checkpoint()
             .map(|checkpoint| (checkpoint.snapshot, checkpoint.cursor))
             .expect("snapshot")
             .0
-            .messages
-            .is_empty()
+            .messages,
+        [] as [crate::message::types::MessageBlock; 0]
     );
 }
 
@@ -1729,7 +1740,7 @@ async fn a_blocked_consumer_stalls_the_transport_not_the_runtime() {
         .expect("the emitted channel stays open");
     // Provider emission is not runtime settlement. Freeze the actual terminal
     // frontier before admitting the second turn or repairing a replay cursor.
-    tokio::time::timeout(LIVENESS_GUARD, fixture.runtime.child_attempt_settlement(0))
+    tokio::time::timeout(LIVENESS_GUARD, fixture.runtime.attempt_settlement(0))
         .await
         .expect("the first attempt settles while its consumer is blocked");
     fixture
@@ -1750,7 +1761,7 @@ async fn a_blocked_consumer_stalls_the_transport_not_the_runtime() {
     .await
     .expect("the runtime must keep executing while the transport is stalled")
     .expect("the emitted channel stays open");
-    tokio::time::timeout(LIVENESS_GUARD, fixture.runtime.child_attempt_settlement(1))
+    tokio::time::timeout(LIVENESS_GUARD, fixture.runtime.attempt_settlement(1))
         .await
         .expect("the second attempt settles before taking a repair cursor");
     let (progressed, _) = fixture

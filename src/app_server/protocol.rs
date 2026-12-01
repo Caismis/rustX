@@ -1,4 +1,4 @@
-//! Rust authority for the App Server v75 envelope and method vocabulary.
+//! Rust authority for the App Server v82 envelope and method vocabulary.
 //!
 //! Request identities correlate responses on a connection. They carry no
 //! execution identity, persistence, or exactly-once guarantee.
@@ -12,7 +12,7 @@ use crate::runtime_client::types::{AttachmentId, RuntimeClientCursor};
 
 /// Independent of crate, journal, manifest and local stdio protocol versions.
 /// One version identifies the complete mandatory method vocabulary. No compatibility mode.
-pub const APP_SERVER_PROTOCOL_VERSION: u16 = 75;
+pub const APP_SERVER_PROTOCOL_VERSION: u16 = 82;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub enum JsonRpcVersion {
@@ -372,7 +372,7 @@ pub enum Method {
     Trace {
         target: AttachmentTarget,
         #[serde(default)]
-        #[schemars(length(max = 8))]
+        #[schemars(length(max = 128))]
         records: Vec<crate::observation::trace::TraceCursor>,
         before: Option<crate::observation::trace::TraceCursor>,
         limit: usize,
@@ -388,6 +388,12 @@ pub enum Method {
         target: AttachmentTarget,
         #[schemars(length(max = 256))]
         record_id: String,
+    },
+    /// Indexed read-only navigation to an exact admitted Workflow run.
+    #[serde(rename = "session/traceLocateWorkflow")]
+    TraceLocateWorkflow {
+        target: AttachmentTarget,
+        run_id: crate::runtime::workflow::WorkflowRunId,
     },
     #[serde(rename = "session/traceLocateTool")]
     TraceLocateTool {
@@ -417,6 +423,10 @@ pub enum Method {
     ModelSet {
         target: AttachmentTarget,
         config: Box<crate::model::session::SessionModelConfig>,
+        /// Explicitly recover an unchanged auxiliary selection whose model is unavailable.
+        /// Ordinary primary-model or profile edits must omit this opt-in.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        recover_unavailable_auxiliary: Option<bool>,
     },
     /// Choose catalog defaults by finite native ordinals, even when names are deferred.
     #[serde(rename = "session/selectModel")]
@@ -430,9 +440,11 @@ pub enum Method {
     CompactContext {
         target: AttachmentTarget,
         request_id: crate::runtime::identity::ManualCompactionRequestId,
+        /// Optional focus hints; the native owner bounds their UTF-8 bytes.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        instructions: Option<String>,
     },
     /// Durable exact-node controls. These do not acquire a runtime attachment.
-
     #[serde(rename = "workflow/scheduled/getRecovery")]
     WorkflowScheduledRecovery {
         session_id: SessionId,
@@ -493,6 +505,11 @@ pub enum Method {
     Goal {
         target: AttachmentTarget,
         control: crate::goal::GoalControl,
+    },
+    #[serde(rename = "job/output")]
+    JobOutput {
+        target: AttachmentTarget,
+        job_id: crate::runtime::identity::ToolExecutionId,
     },
     #[serde(rename = "job/status")]
     JobStatus {
@@ -564,6 +581,12 @@ pub enum Method {
         target: AttachmentTarget,
         agent_id: crate::runtime::identity::AgentId,
         record_id: String,
+    },
+    #[serde(rename = "agent/traceLocateWorkflow")]
+    AgentTraceLocateWorkflow {
+        target: AttachmentTarget,
+        agent_id: crate::runtime::identity::AgentId,
+        run_id: crate::runtime::workflow::WorkflowRunId,
     },
     #[serde(rename = "agent/traceLocateTool")]
     AgentTraceLocateTool {
@@ -685,6 +708,31 @@ pub enum Method {
         #[schemars(range(min = 1, max = 65_536))]
         max_bytes: u32,
     },
+    #[serde(rename = "session/workflowRunSnapshotHeader")]
+    SessionWorkflowRunSnapshotHeader {
+        session_id: SessionId,
+        node_id: Option<SessionNodeId>,
+        cut: crate::observation::cut::CheckpointReadCut,
+        run_id: crate::runtime::workflow::WorkflowRunId,
+    },
+    #[serde(rename = "session/workflowRunSnapshotChunk")]
+    SessionWorkflowRunSnapshotChunk {
+        session_id: SessionId,
+        node_id: Option<SessionNodeId>,
+        cut: crate::observation::cut::CheckpointReadCut,
+        run_id: crate::runtime::workflow::WorkflowRunId,
+        #[schemars(range(max = 9_007_199_254_740_991_u64))]
+        offset: u64,
+        #[schemars(range(min = 1, max = 65_536))]
+        limit: usize,
+    },
+    #[serde(rename = "session/workflowTraceNode")]
+    SessionWorkflowTraceNode {
+        session_id: SessionId,
+        node_id: Option<SessionNodeId>,
+        cut: crate::observation::cut::CheckpointReadCut,
+        instance: crate::runtime::workflow::WorkflowNodeInstance,
+    },
     #[serde(rename = "session/historyContentRead")]
     SessionHistoryContentRead {
         session_id: SessionId,
@@ -763,6 +811,23 @@ pub enum Method {
     SessionBoundaries {
         target: AttachmentTarget,
         offset: usize,
+        limit: usize,
+    },
+    /// Resolve an ordinary human message at its original Surface append.
+    #[serde(rename = "session/messageBoundary")]
+    SessionMessageBoundary {
+        session_id: SessionId,
+        node_id: SessionNodeId,
+        boundary: crate::observation::content::CanonicalContentLocator,
+    },
+    /// Page the retry families visible in the selected native node.
+    #[serde(rename = "session/messageVersions")]
+    SessionMessageVersions {
+        session_id: SessionId,
+        node_id: SessionNodeId,
+        #[schemars(range(max = 9_007_199_254_740_991_u64))]
+        offset: usize,
+        #[schemars(range(min = 1, max = 32))]
         limit: usize,
     },
     #[serde(rename = "session/forkProjection")]
@@ -878,6 +943,36 @@ pub enum Method {
         offset: u64,
         limit: usize,
     },
+    #[serde(rename = "conversation/workflowRunSnapshotHeader")]
+    ConversationWorkflowRunSnapshotHeader {
+        target: AttachmentTarget,
+        #[serde(default)]
+        agent_id: Option<crate::runtime::identity::AgentId>,
+        #[serde(default)]
+        cut: Option<crate::observation::cut::CheckpointReadCut>,
+        run_id: crate::runtime::workflow::WorkflowRunId,
+    },
+    #[serde(rename = "conversation/workflowRunSnapshotChunk")]
+    ConversationWorkflowRunSnapshotChunk {
+        target: AttachmentTarget,
+        #[serde(default)]
+        agent_id: Option<crate::runtime::identity::AgentId>,
+        #[serde(default)]
+        cut: Option<crate::observation::cut::CheckpointReadCut>,
+        run_id: crate::runtime::workflow::WorkflowRunId,
+        #[schemars(range(max = 9_007_199_254_740_991_u64))]
+        offset: u64,
+        #[schemars(range(min = 1, max = 65_536))]
+        limit: usize,
+    },
+    #[serde(rename = "conversation/workflowTraceNode")]
+    ConversationWorkflowTraceNode {
+        target: AttachmentTarget,
+        #[serde(default)]
+        agent_id: Option<crate::runtime::identity::AgentId>,
+        cut: crate::observation::cut::CheckpointReadCut,
+        instance: crate::runtime::workflow::WorkflowNodeInstance,
+    },
     #[serde(rename = "session/checkpoint")]
     SessionCheckpoint {
         target: AttachmentTarget,
@@ -923,13 +1018,21 @@ pub enum Method {
     #[serde(rename = "inbound/edit")]
     InboundEdit {
         target: AttachmentTarget,
-        expected: crate::durable::inbox::PendingInboundRef,
+        expected: crate::durable::PendingInboundRef,
         text: String,
     },
     #[serde(rename = "inbound/remove")]
     InboundRemove {
         target: AttachmentTarget,
-        expected: crate::durable::inbox::PendingInboundRef,
+        expected: crate::durable::PendingInboundRef,
+    },
+    /// Promote one expected queued row, or every currently queued row, into the running attempt.
+    #[serde(rename = "inbound/steer")]
+    InboundSteer {
+        target: AttachmentTarget,
+        #[serde(rename = "expectedTurnId")]
+        expected_turn_id: crate::runtime::identity::AttemptId,
+        scope: crate::durable::PendingSteerScope,
     },
     #[serde(rename = "turn/interrupt")]
     TurnCancel {
@@ -961,6 +1064,13 @@ pub enum Method {
     #[serde(rename = "configuration/sourcesRead")]
     SourcesRead {
         target: crate::local_runtime::configuration::settings::SourceTarget,
+    },
+    /// Test a saved Model without creating a Session.
+    #[serde(rename = "model/probe")]
+    ModelProbe {
+        target: crate::local_runtime::configuration::settings::SourceTarget,
+        model: crate::model::catalog::ModelRef,
+        source: crate::local_runtime::model_probe::ModelProbeSource,
     },
     /// Finite configuration connectivity check; never an Agent connection.
     #[serde(rename = "mcp/probe")]
@@ -1062,6 +1172,8 @@ pub enum Method {
         source: Option<String>,
         #[serde(default)]
         cursor: Option<crate::local_runtime::workflow_tools::WorkflowToolCatalogCursor>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_scope: Option<crate::runtime::resources::SourceScope>,
     },
     /// Offline structural check, optional explanation, and dependency
     /// admission in an explicit Workspace context of one candidate document.
@@ -1158,11 +1270,14 @@ impl Method {
             | Self::ProjectionDetail { .. }
             | Self::TraceDetail { .. }
             | Self::TraceLocateTool { .. }
+            | Self::TraceLocateWorkflow { .. }
+            | Self::AgentTraceLocateWorkflow { .. }
             | Self::Transcript { .. }
             | Self::ConversationTurns { .. }
             | Self::ModelGet { .. }
             | Self::ModelCatalog { .. }
             | Self::Capability { .. }
+            | Self::JobOutput { .. }
             | Self::JobStatus { .. }
             | Self::JobList { .. }
             | Self::JobWait { .. }
@@ -1196,6 +1311,8 @@ impl Method {
             | Self::SessionHistoryValueRead { .. }
             | Self::SessionTree { .. }
             | Self::SessionBoundaries { .. }
+            | Self::SessionMessageBoundary { .. }
+            | Self::SessionMessageVersions { .. }
             | Self::SessionDeletePreview { .. }
             | Self::SessionCheckpoint { .. }
             | Self::ConversationContentRead { .. }
@@ -1224,6 +1341,12 @@ impl Method {
             | Self::WorkflowToolCatalog { .. }
             | Self::WorkflowCheck { .. }
             | Self::WorkflowAnalyze { .. }
+            | Self::SessionWorkflowRunSnapshotHeader { .. }
+            | Self::SessionWorkflowRunSnapshotChunk { .. }
+            | Self::SessionWorkflowTraceNode { .. }
+            | Self::ConversationWorkflowRunSnapshotHeader { .. }
+            | Self::ConversationWorkflowRunSnapshotChunk { .. }
+            | Self::ConversationWorkflowTraceNode { .. }
             | Self::McpProbe { .. }
             | Self::SettingsRead { .. }
             | Self::SettingsValueRead { .. }
@@ -1249,6 +1372,7 @@ impl Method {
             | Self::DeliveryCancel { .. }
             | Self::SessionUploadPrepare { .. }
             | Self::SessionSwitchNode { .. }
+            | Self::ModelProbe { .. }
             | Self::ModelSet { .. }
             | Self::ModelSelect { .. }
             | Self::CompactContext { .. }
@@ -1281,6 +1405,7 @@ impl Method {
             | Self::InboundQueue { .. }
             | Self::InboundEdit { .. }
             | Self::InboundRemove { .. }
+            | Self::InboundSteer { .. }
             | Self::TurnCancel { .. }
             | Self::SourcesWrite { .. }
             | Self::ConfigurationReconcile { .. } => true,
@@ -1371,6 +1496,9 @@ pub enum ErrorData {
         expected: String,
         actual: String,
     },
+    ResourceTransferRejected {
+        reason: crate::local_runtime::configuration::settings::TransferRejection,
+    },
     StaleSettings {
         expected: u64,
         actual: u64,
@@ -1399,6 +1527,8 @@ pub enum ErrorData {
     SubscriptionSuperseded,
     StaleAttachment,
     StaleRuntime,
+    /// Direct `turn/steer` was not admitted because the expected Turn is stale or not steerable.
+    SteerUnavailable,
     InvalidState,
     InvalidParams,
     ResyncRequired,
@@ -1584,10 +1714,10 @@ pub enum MethodResult {
     WorkspaceChanges { summary: Option<crate::workspace_changes::ChangesSummary> },
     WorkspaceChangeDiff { comparison: Option<crate::workspace_changes::FileComparison> },
     McpDraftAccepted {},
-    AuxiliarySubmitted { receipt: crate::runtime::conversation_runtime::auxiliary::AuxiliarySubmissionReceipt },
-    AuxiliaryStatus { status: crate::runtime::conversation_runtime::auxiliary::AuxiliaryStatus },
+    AuxiliarySubmitted { receipt: crate::runtime::auxiliary::external::AuxiliarySubmissionReceipt },
+    AuxiliaryStatus { status: crate::runtime::auxiliary::external::AuxiliaryStatus },
     AuxiliaryResult { result: Option<crate::runtime::auxiliary::delivery::AuxiliaryResult> },
-    AuxiliarySubmissionLookup { lookup: crate::runtime::conversation_runtime::auxiliary::AuxiliarySubmissionLookup },
+    AuxiliarySubmissionLookup { lookup: crate::runtime::auxiliary::external::AuxiliarySubmissionLookup },
     AuxiliaryCancelled { accepted: bool },
     AuxiliaryDiscarded { discarded: bool },
 
@@ -1610,7 +1740,7 @@ pub enum MethodResult {
         download: super::archive_download::ArchiveDownloadDescriptor,
     },
     InboundMutation {
-        outcome: crate::durable::inbox::PendingMutationOutcome,
+        outcome: crate::durable::PendingMutationOutcome,
     },
     ArtifactBytes {
         data: String,
@@ -1627,6 +1757,8 @@ pub enum MethodResult {
     ContextCompacted {
         compaction: Option<crate::observation::head::RuntimeClientCompactionView>,
     },
+    /// No eligible historical material was available to compact.
+    ContextCompactionSkipped,
     Projections {
         page: crate::runtime_client::projection_history::ProjectionPage,
     },
@@ -1635,9 +1767,15 @@ pub enum MethodResult {
     },
     Trace {
         page: crate::observation::trace::TracePage,
+        /// Complete input prefix examined; resubmit any remaining interests.
+        #[schemars(range(max = 128))]
+        refreshed: usize,
     },
     TraceToolLocation {
         location: Option<crate::runtime_client::trace::TraceToolLocation>,
+    },
+    TraceWorkflowLocation {
+        location: Option<crate::runtime_client::trace::TraceWorkflowLocation>,
     },
     SessionHistory {
         conversation_id: ConversationId,
@@ -1666,6 +1804,7 @@ pub enum MethodResult {
     GoalMutation {
         reference: Option<crate::goal::GoalRef>,
     },
+    JobOutput { text: String, truncated: bool },
     JobCancellationAccepted { job_id: crate::runtime::identity::ToolExecutionId },
     AgentInterruptionAccepted { agent_id: crate::runtime::identity::AgentId, activation_id: Option<crate::runtime::identity::SubagentId> },
     JobOutcome {
@@ -1733,6 +1872,12 @@ pub enum MethodResult {
         boundaries: Vec<crate::local_runtime::session::observation::SessionUserMessageBoundaryObservation>,
         next_offset: Option<usize>,
     },
+    SessionMessageBoundary {
+        boundary: Option<crate::local_runtime::session::observation::SessionMessageVersion>,
+    },
+    SessionMessageVersions {
+        page: crate::local_runtime::session::observation::SessionMessageVersionsPage,
+    },
     Deletion {
         result: crate::app_server::session_deletion::SessionDeletionResult,
     },
@@ -1758,6 +1903,15 @@ pub enum MethodResult {
     },
     CheckpointPage {
         page: crate::runtime_client::checkpoint::CheckpointPage,
+    },
+    WorkflowRunSnapshotHeader {
+        header: Option<crate::runtime::workflow::WorkflowRunSnapshotHeader>,
+    },
+    WorkflowRunSnapshotChunk {
+        chunk: Option<crate::runtime::workflow::WorkflowRunSnapshotChunk>,
+    },
+    WorkflowTraceNode {
+        node: Option<crate::durable::observation::WorkflowTraceNode>,
     },
     Checkpoint {
         checkpoint: Box<crate::runtime_client::checkpoint::RuntimeClientCheckpoint>,
@@ -1793,6 +1947,9 @@ pub enum MethodResult {
     },
     EffectiveConfiguration {
         projection: Box<crate::local_runtime::configuration::effective_observation::BoundedEffectiveConfiguration>,
+    },
+    ModelProbe {
+        outcome: crate::local_runtime::model_probe::ModelProbeOutcome,
     },
     McpProbe {
         result: crate::local_runtime::mcp_probe::McpProbeResult,
@@ -1940,7 +2097,7 @@ pub enum NotificationMethod {
         registration_id: String,
         target: AttachmentTarget,
         cursor: RuntimeClientCursor,
-        event: Box<crate::runtime_client::event::RuntimeClientEvent>,
+        event: std::sync::Arc<crate::runtime_client::event::RuntimeClientEvent>,
     },
     /// Source preparation failed. This registration is fenced without consuming a Cursor;
     /// recovery requires an explicit checkpoint/subscription after the source is serviceable.

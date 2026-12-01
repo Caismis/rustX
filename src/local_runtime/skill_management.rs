@@ -1,4 +1,4 @@
-//! Finite native Skills discovery and instruction reads, without model work.
+//! Native Skills discovery and paginated instruction reads, without model work.
 use super::configuration::observation::{digest, encode};
 use super::configuration::settings::{SettingsError, SourceTarget};
 use super::session_runtime_manager::SessionRuntimeManager;
@@ -7,12 +7,26 @@ use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
+mod display;
+mod operations;
+use display::{SkillDisplay, read_display};
+pub use display::{SkillDisplayWrite, SkillIconUpload};
+
+const SKILL_PAGE_DATA_BYTES: usize = 131_072;
+const SKILL_DESCRIPTION_PREVIEW_BYTES: usize = 4096;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SkillDescriptor {
     pub catalog: SkillCatalogEntry,
     pub provenance: SkillProvenance,
     pub metadata_revision: String,
+    pub disable_model_invocation: bool,
+    pub enabled_by_default: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub operation_revision: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub display: Option<SkillDisplay>,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -35,17 +49,56 @@ pub struct SkillContent {
 fn descriptor(
     package: &crate::skills::SkillPackage,
     provenance: &SkillProvenance,
-) -> Result<SkillDescriptor, SettingsError> {
-    Ok(SkillDescriptor {
+    collection: &Path,
+) -> Result<Option<SkillDescriptor>, SettingsError> {
+    let mut skill = SkillDescriptor {
         catalog: SkillCatalogEntry {
             name: package.name().into(),
             description: package.description().into(),
             location: package.location().into(),
         },
         provenance: provenance.clone(),
-        metadata_revision: digest(&package.definition()).map_err(|_| SettingsError::Io)?,
-    })
+        disable_model_invocation: package.disable_model_invocation(),
+        enabled_by_default: package.enabled_by_default(),
+        operation_revision: operations::operation_revision(package, collection),
+        metadata_revision: digest(&package.definition())
+            .map_err(|error| SettingsError::Io(std::io::Error::other(error)))?,
+        display: read_display(package, collection),
+    };
+    // Leave room for the surrounding array so every projected descriptor can
+    // be paged on its own. Only the WebUI preview is shortened.
+    let limit = SKILL_PAGE_DATA_BYTES - 2;
+    if rustx_bounded_file::json_fits(&skill, limit) {
+        return Ok(Some(skill));
+    }
+    let description = &mut skill.catalog.description;
+    if description.len() > SKILL_DESCRIPTION_PREVIEW_BYTES {
+        description.truncate(description.floor_char_boundary(SKILL_DESCRIPTION_PREVIEW_BYTES));
+        description.push('…');
+        if rustx_bounded_file::json_fits(&skill, limit) {
+            return Ok(Some(skill));
+        }
+    }
+    skill.provenance.shadowed.clear();
+    if rustx_bounded_file::json_fits(&skill, limit) {
+        return Ok(Some(skill));
+    }
+    skill.display = None;
+    Ok(rustx_bounded_file::json_fits(&skill, limit).then_some(skill))
 }
+fn skill_collection(
+    configuration: &super::configuration::UserConfigManager,
+    target: &SourceTarget,
+    source: crate::skills::SkillSource,
+) -> std::path::PathBuf {
+    configuration
+        .resource_root(match source {
+            crate::skills::SkillSource::User => &SourceTarget::User,
+            crate::skills::SkillSource::Workspace => target,
+        })
+        .join(crate::skills::SKILLS_ROOT)
+}
+
 impl SessionRuntimeManager {
     pub(crate) async fn skill_page(
         &self,
@@ -68,20 +121,26 @@ impl SessionRuntimeManager {
             let discovered = configuration
                 .discover_skills(target.workspace())
                 .ok_or(SettingsError::Invalid)?;
-            let descriptors: Vec<_> = discovered
-                .packages
-                .iter()
-                .map(|package| {
-                    let provenance = discovered
-                        .provenance
-                        .iter()
-                        .find(|entry| entry.name == package.name())
-                        .ok_or(SettingsError::Invalid)?;
-                    descriptor(package, provenance)
-                })
-                .collect::<Result<_, _>>()?;
-            let revision =
-                digest(&(&descriptors, &discovered.diagnostics)).map_err(|_| SettingsError::Io)?;
+            let mut descriptors = Vec::new();
+            let mut all_diagnostics = discovered.diagnostics;
+            for package in &discovered.packages {
+                let provenance = discovered
+                    .provenance
+                    .iter()
+                    .find(|entry| entry.name == package.name())
+                    .ok_or(SettingsError::Invalid)?;
+                let collection = skill_collection(&configuration, &target, package.source());
+                match descriptor(package, provenance, &collection)? {
+                    Some(descriptor) => descriptors.push(descriptor),
+                    None => all_diagnostics.push(SkillDiagnostic::PackageWarning {
+                        source: provenance.source,
+                        package: provenance.location.clone(),
+                        detail: "Skill identity is too large to display".into(),
+                    }),
+                }
+            }
+            let revision = digest(&(&descriptors, &all_diagnostics))
+                .map_err(|error| SettingsError::Io(std::io::Error::other(error)))?;
             if let Some(expected) = expected
                 && expected != revision
             {
@@ -91,27 +150,24 @@ impl SessionRuntimeManager {
                     actual: revision,
                 });
             }
-            if offset > discovered.packages.len() {
+            let total = descriptors.len();
+            if offset > total {
                 return Err(SettingsError::Invalid);
             }
             let mut data = Vec::new();
             for descriptor in descriptors.into_iter().skip(offset).take(limit) {
                 data.push(descriptor);
-                if !crate::bounded_file::json_fits(&data, 131_072) {
+                if !rustx_bounded_file::json_fits(&data, SKILL_PAGE_DATA_BYTES) {
                     data.pop();
                     break;
                 }
             }
-            if data.is_empty() && offset < discovered.packages.len() {
-                return Err(SettingsError::Invalid);
-            }
-            let next_offset =
-                (offset + data.len() < discovered.packages.len()).then_some(offset + data.len());
+            let next_offset = (offset + data.len() < total).then_some(offset + data.len());
             let mut diagnostics = Vec::new();
-            let diagnostic_count = discovered.diagnostics.len();
-            for diagnostic in discovered.diagnostics.into_iter().take(32) {
+            let diagnostic_count = all_diagnostics.len();
+            for diagnostic in all_diagnostics.into_iter().take(32) {
                 diagnostics.push(diagnostic);
-                if !crate::bounded_file::json_fits(&diagnostics, 65_536) {
+                if !rustx_bounded_file::json_fits(&diagnostics, 65_536) {
                     diagnostics.pop();
                     break;
                 }
@@ -125,7 +181,7 @@ impl SessionRuntimeManager {
             })
         })
         .await
-        .map_err(|_| SettingsError::Io)?
+        .map_err(|error| SettingsError::Io(std::io::Error::other(error)))?
     }
     #[allow(clippy::too_many_arguments)] // Native wire parameters and physical admission travel together.
     pub(crate) async fn skill_read(
@@ -161,22 +217,24 @@ impl SessionRuntimeManager {
                 .iter()
                 .find(|provenance| provenance.name == name)
                 .ok_or(SettingsError::Invalid)?;
-            let skill = descriptor(package, provenance)?;
+            let collection = skill_collection(&configuration, &target, package.source());
+            let skill =
+                descriptor(package, provenance, &collection)?.ok_or(SettingsError::Invalid)?;
             let (data_base64, next_offset, revision) = match kind {
                 SkillContentKind::Instructions => {
-                    let path = Path::new(package.location());
+                    let path = package.instruction_source();
                     let directory = crate::package_io::PackageDirectory::open(
                         path.parent().ok_or(SettingsError::Invalid)?,
                     )
                     .map_err(|_| SettingsError::Invalid)?;
                     let chunk = super::environment::files::read_range(
                         &directory,
-                        Path::new("SKILL.md"),
+                        Path::new(path.file_name().ok_or(SettingsError::Invalid)?),
                         offset,
                         max_bytes,
                         None,
                     )
-                    .map_err(|_| SettingsError::Io)?;
+                    .map_err(SettingsError::Io)?;
                     (
                         chunk.data_base64,
                         chunk.next_offset,
@@ -185,7 +243,7 @@ impl SessionRuntimeManager {
                 }
                 SkillContentKind::Metadata => {
                     let (bytes, total) = encode(&package.definition(), offset, max_bytes)
-                        .map_err(|_| SettingsError::Io)?;
+                        .map_err(|error| SettingsError::Io(std::io::Error::other(error)))?;
                     if offset > total {
                         return Err(SettingsError::Invalid);
                     }
@@ -226,7 +284,7 @@ impl SessionRuntimeManager {
             })
         })
         .await
-        .map_err(|_| SettingsError::Io)?
+        .map_err(|error| SettingsError::Io(std::io::Error::other(error)))?
     }
 }
 

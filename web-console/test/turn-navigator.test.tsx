@@ -5,7 +5,7 @@ import { turnRail, turnRailRange } from '../src/app/agent/turn-rail-items';
 import { TurnNavigator } from '../src/app/agent/TurnNavigator';
 import { Server } from './fixture';
 import { installTurnNavigatorObserver } from './turn-navigator-fixture';
-import type { ObservedTurn, RuntimeClientSnapshot } from '../../protocol/app-server/v75';
+import type { ObservedTurn, RuntimeClientSnapshot } from '../../protocol/app-server/v82';
 let server: Server;
 afterEach(() => { cleanup(); server?.client.disconnect(); vi.unstubAllGlobals(); });
 const turnsRequests = () => server.requests.filter(row => row.request.method === 'session/turns');
@@ -342,13 +342,11 @@ it('overlapping unloaded clicks retain only the newest page demand and navigatio
  expect(server.client.getSnapshot().views.A.history?.window?.target).toEqual(native(1).id);
 });
 
-it('native invalidation removes rail geometry; explicit recovery places the current native Turn again',async()=>{
+it('queue updates refresh the current turn outline without a recovery alert',async()=>{
  const {ui}=await thousandTurns();
  expect(scroller(ui).scrollTop).toBeGreaterThan(9000);
  await act(async()=>{server.cursor++;server.socket.deliver({jsonrpc:'2.0',method:'session/event',params:{target:server.target('A'),cursor:String(server.cursor),event:{type:'pending_inbound_changed',pending:[]}}});});
- expect(ui.queryByRole('navigation')).toBeNull();
- const recovery=ui.getByRole('alert').querySelector('button')!;
- await act(async()=>fireEvent.click(recovery));
+ expect(ui.queryByRole('alert')).toBeNull();
  expect(scroller(ui).scrollTop).toBeGreaterThan(9000);
  expect(ui.getByRole('button',{name:'Jump to turn 1000'}).getAttribute('aria-current')).toBe('true');
 });

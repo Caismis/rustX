@@ -140,6 +140,125 @@ async fn entered(receiver: &mut tokio::sync::mpsc::UnboundedReceiver<usize>) -> 
         .unwrap()
 }
 
+#[tokio::test(flavor = "current_thread")]
+#[allow(clippy::too_many_lines)] // Keep the prepared request and both physical settlement paths in one scenario.
+async fn permission_review_reaches_provider_and_settles_after_completion_or_cancellation() {
+    use crate::runtime::permission::review::{
+        AuxiliaryPermissionReviewer, PermissionReviewPort, PermissionReviewVerdict,
+    };
+    for (native, cancel) in [(false, false), (false, true), (true, false), (true, true)] {
+        let (fixture, adapter, mut entries, _) = structured_fixture(
+            native,
+            vec![completion(
+                r#"{"decision":"allow","explanation":"requested"}"#,
+            )],
+            AuxiliaryOutputFormat::Text,
+        );
+        drop(fixture.reservation);
+        let cancellation = CancellationSignal::new();
+        let reviewer = AuxiliaryPermissionReviewer::new(
+            fixture.executor.clone(),
+            fixture.frozen.invocation.clone(),
+            ModelTimeoutPolicy::default(),
+            7,
+            cancellation.child(),
+        );
+        let conversation_id = ConversationId::generate();
+        let attempt_id = crate::runtime::identity::AttemptId::new("review-attempt");
+        let invocation_id = crate::tools::types::ToolInvocationId::Agent {
+            call_id: crate::runtime::identity::ToolCallId::new("review-call"),
+        };
+        let tool_id = crate::runtime::identity::ToolId::new("write");
+        let origin = crate::tools::types::ToolOrigin::Builtin;
+        // Exercise both output strategies with escaped and multibyte content
+        // beyond the old combined prompt limit.
+        let content = format!("{}END OF FILE", "水\n\"".repeat(5_000));
+        let arguments = serde_json::json!({"path": "notes.txt", "content": content});
+        let audit_preview = serde_json::json!({"content": "preview"});
+        let task = crate::runtime::permission::PermissionTaskEvidence::canonical(
+            &MessageBlock::User(UserMessageBlock {
+                id: MessageId::new("task"),
+                source: UserSource::Human,
+                kind: InboundKind::Message,
+                timestamp: None,
+                content: vec![UserContentBlock::Text(TextBlock {
+                    text: "Write notes.txt".into(),
+                })],
+            }),
+        )
+        .unwrap();
+        let oversized = serde_json::json!({"path": "notes.txt", "content": "a".repeat(65_536)});
+        let mut view = crate::agent::lifecycle::PreToolView {
+            task: Some(&task),
+            conversation_id: &conversation_id,
+            execution: crate::runtime::interaction::InteractionExecution::Attempt {
+                attempt_id,
+                turn: 1,
+            },
+            invocation_id: &invocation_id,
+            tool_id: &tool_id,
+            tool_name: "write",
+            origin: &origin,
+            mode: crate::tools::types::ToolInvocationMode::Foreground,
+            arguments: &oversized,
+            audit_arguments: &audit_preview,
+            elevation_reason: None,
+            workspace_root: Some(std::path::Path::new("/workspace")),
+            mutation_target: Some(std::path::Path::new("/workspace/notes.txt")),
+            resource_permission: crate::runtime::permission::ResourcePermissionValue::Default,
+        };
+        let rejected = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            reviewer.review(&view, "workspace write", &cancellation),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(rejected, PermissionReviewVerdict::Failed { .. }));
+        assert!(adapter.requests.lock().unwrap().is_empty());
+        view.arguments = &arguments;
+        let review = reviewer.review(&view, "workspace write", &cancellation);
+        tokio::pin!(review);
+        tokio::select! {
+            result = &mut review => panic!("review settled before provider entry: {result:?}"),
+            _ = entered(&mut entries) => {}
+        }
+        {
+            let requests = adapter.requests.lock().unwrap();
+            let ModelInputMessage::RequestOnly(
+                crate::model::RequestOnlyModelContext::AuxiliaryQuestion { text },
+            ) = &requests[0].messages[0]
+            else {
+                panic!("expected the frozen review question")
+            };
+            let (_, encoded) = text.split_once("native_facts_json: ").unwrap();
+            let facts: serde_json::Value = serde_json::from_str(encoded).unwrap();
+            assert_eq!(facts["invocation"]["business_arguments"], arguments);
+            assert_eq!(
+                facts["invocation"]["mutation_target"],
+                "/workspace/notes.txt"
+            );
+        }
+        if cancel {
+            cancellation.cancel();
+        } else {
+            adapter.release.notify_one();
+        }
+        let result = tokio::time::timeout(std::time::Duration::from_secs(10), review)
+            .await
+            .unwrap();
+        if cancel {
+            assert!(matches!(result, PermissionReviewVerdict::Failed { .. }));
+        } else {
+            assert!(
+                matches!(result, PermissionReviewVerdict::Allow { .. }),
+                "{result:?}"
+            );
+        }
+        assert!(adapter.exited.load(Ordering::SeqCst));
+        assert!(!fixture.executor.with_activity(|active| active).unwrap());
+    }
+}
+
 struct CallbackConsumer {
     visible_limit: usize,
     registered: AtomicUsize,
@@ -184,6 +303,7 @@ impl AuxiliaryConsumer for CallbackConsumer {
     fn settled(&self, result: &Result<ConfirmedExecution, ContextError>) {
         *self.accepted.lock().unwrap() = Some(result.as_ref().unwrap().output.clone());
     }
+    fn retired(&self, _: &Result<ConfirmedExecution, ContextError>) {}
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -328,7 +448,12 @@ async fn malformed_or_mismatched_json_is_a_domain_failure_after_completed_settle
             adapter.release.notify_one();
             let completed = reply.await.unwrap().unwrap();
             let error = completed.output.unwrap_err();
-            assert_eq!(error.kind, ModelErrorKind::InvalidRequest, "{text}");
+            let expected = if native && !text.trim().is_empty() {
+                ModelErrorKind::StructuredOutputContractViolation
+            } else {
+                ModelErrorKind::InvalidRequest
+            };
+            assert_eq!(error.kind, expected, "{text}");
             assert_eq!(
                 error.retry_disposition,
                 crate::model::ModelRetryDisposition::Never
@@ -528,15 +653,59 @@ async fn structured_preflight_rejects_oversized_prepared_context_and_modified_pr
             ContextErrorKind::AuxiliaryNotStarted
         );
         assert!(adapter.requests.lock().unwrap().is_empty());
-        assert!(
-            fixture
-                .store
-                .read_events(None, 32)
-                .unwrap()
-                .events
-                .is_empty()
+        assert_eq!(
+            fixture.store.read_events(None, 32).unwrap().events,
+            [] as [crate::events::types::RuntimeEventEnvelope; 0]
         );
     }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn forged_fallback_cannot_use_another_compaction_scope() {
+    let (mut fixture, adapter, _, _) = structured_fixture(
+        true,
+        vec![completion(r#"{"label":"ok"}"#)],
+        AuxiliaryOutputFormat::JsonSchema(schema(128)),
+    );
+    let (_, cut, before) = historical_summary_input(&fixture);
+    let forged = CompactionOperationId::new("different-operation");
+    fixture.frozen.request.response_schema = None;
+    fixture.frozen.request = AuxiliaryOutputFormat::JsonSchema(schema(128))
+        .prepare_prompt_fallback(fixture.frozen.request, forged.clone())
+        .unwrap();
+    let strategy = fixture
+        .frozen
+        .request
+        .response_schema
+        .as_ref()
+        .unwrap()
+        .strategy
+        .clone();
+    fixture.frozen.start.business_source = AuxiliaryBusinessSource::Compaction {
+        operation_id: forged,
+        preceding_call: None,
+    };
+    fixture.frozen.start.input = AuxiliaryInputEvidence::Compaction {
+        cut,
+        source_ranges: Vec::new(),
+        previous_summary: None,
+        output_strategy: strategy,
+    };
+    refingerprint(&mut fixture.frozen);
+    let result = fixture
+        .reservation
+        .submit(fixture.frozen)
+        .unwrap()
+        .await
+        .unwrap();
+    assert_eq!(
+        result.unwrap_err().kind,
+        ContextErrorKind::AuxiliaryNotStarted
+    );
+    assert!(adapter.requests.lock().unwrap().is_empty());
+    assert_eq!(fixture.store.auxiliary_audit_cut().unwrap(), before);
+    assert_eq!(fixture.store.read_events(None, 32).unwrap().events.len(), 1);
+    assert!(!fixture.executor.0.resources.durability.is_failed());
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -573,5 +742,8 @@ fn assert_structured_completed(store: &SqliteConversationStore, call_id: &Auxili
     );
     assert_eq!(requests[0].usage, Some(usage(7)));
     assert_eq!(store.read_events(None, 32).unwrap().events.len(), 4);
-    assert!(store.load_canonical().unwrap().is_empty());
+    assert_eq!(
+        store.load_canonical().unwrap(),
+        [] as [crate::message::types::MessageBlock; 0]
+    );
 }

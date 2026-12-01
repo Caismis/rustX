@@ -30,6 +30,43 @@ fn request_with_tools(prompt: &str) -> ModelRequest {
     request
 }
 
+#[tokio::test]
+async fn compiled_kimi_tools_inline_single_use_business_objects() {
+    let server = crate::common::FixtureServer::start(|_attempt, _head| {
+        sse_fixture("openai_chat", "plain_text.sse")
+    })
+    .await;
+    let mut request = simple_request(
+        ModelProtocol::OpenAiChatCompletions,
+        "kimi-k3",
+        "Read a file",
+    );
+    let tool = rustx::tools::native::todo_tool_definition();
+    request.tools = vec![
+        rustx::tools::schema::compile_model_definition(
+            &tool,
+            rustx::runtime::permission::supports_elevation(&tool),
+        )
+        .unwrap(),
+    ];
+    let events = collect_events(&adapter(&server), request).await;
+    assert_normal_completion(&events);
+    let bodies = server.request_bodies();
+    assert_eq!(bodies.len(), 1);
+    let body: serde_json::Value = serde_json::from_str(&bodies[0]).unwrap();
+    let parameters = &body["tools"][0]["function"]["parameters"];
+    let arguments = &parameters["properties"]["arguments"];
+    assert_eq!(arguments["type"], "object");
+    assert_eq!(
+        arguments["properties"]["metadata"]["additionalProperties"],
+        true
+    );
+    assert!(parameters.get("$defs").is_none());
+    assert!(parameters.get("definitions").is_none());
+    assert!(!parameters.to_string().contains("json-schema:///"));
+    assert_eq!(parameters["required"], serde_json::json!(["arguments"]));
+}
+
 /// A request for a model that declares the Qwen in-band tool dialect.
 fn qwen_request(prompt: &str, expose_tools: bool) -> ModelRequest {
     let mut request = simple_request(ModelProtocol::OpenAiChatCompletions, "Qwen/Qwen3", prompt);
@@ -1184,14 +1221,12 @@ async fn http_errors_normalize() {
     for (fixture, status, reason, headers, expected_kind) in cases {
         let fixture = fixture.to_owned();
         let fixture_for_server = fixture.clone();
-        let headers: Vec<(String, String)> = headers
-            .map(|headers| {
-                headers
-                    .into_iter()
-                    .map(|(name, value)| (name.to_owned(), value.to_owned()))
-                    .collect()
-            })
-            .unwrap_or_default();
+        let headers: Vec<(String, String)> = headers.map_or_default(|headers| {
+            headers
+                .into_iter()
+                .map(|(name, value)| (name.to_owned(), value.to_owned()))
+                .collect()
+        });
         let server = crate::common::FixtureServer::start(move |_attempt, _head| {
             let mut reply = error_fixture(&fixture_for_server);
             reply.status = status;
@@ -1381,7 +1416,8 @@ async fn tool_then_consecutive_inbound_users_translate_in_order() {
                 truncation: None,
                 workflow: None,
                 managed_output: None,
-            },
+            }
+            .into(),
         })),
         rustx::model::ModelInputMessage::Canonical(user("msg-a", "A")),
         rustx::model::ModelInputMessage::Canonical(user("msg-b", "B")),
@@ -1399,7 +1435,8 @@ async fn tool_then_consecutive_inbound_users_translate_in_order() {
         "list_directory"
     );
     assert_eq!(messages[1]["role"], "tool");
-    assert_eq!(messages[1]["content"][0]["text"], "listed");
+    assert_eq!(messages[0]["content"], "");
+    assert_eq!(messages[1]["content"], "listed");
     assert_eq!(messages[2]["role"], "user");
     assert_eq!(messages[2]["content"][0]["text"], "A");
     assert_eq!(messages[3]["role"], "user");
@@ -1418,6 +1455,7 @@ async fn model_selectable_execution_mode_schema_reaches_the_provider_verbatim() 
     .await;
     let mut request = request_with_tools("List");
     request.tools = vec![model_selectable_tool("bash", "tool-bash")];
+    let expected_schema = request.tools[0].input_schema.clone();
     let events = collect_events(&adapter(&server), request).await;
     assert!(matches!(events.last(), Some(ModelEvent::Completed { .. })));
     let body: serde_json::Value =
@@ -1430,6 +1468,11 @@ async fn model_selectable_execution_mode_schema_reaches_the_provider_verbatim() 
             .expect("description")
             .contains("execution_mode"),
         "the compiled reminder is translated verbatim: {function}"
+    );
+    assert_eq!(
+        &function["parameters"],
+        expected_schema.as_ref(),
+        "the adapter preserves the entire compiled schema"
     );
     assert_compiled_execution_mode_schema(&function["parameters"], "command");
 }

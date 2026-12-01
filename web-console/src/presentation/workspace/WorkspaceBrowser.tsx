@@ -11,7 +11,7 @@ import css from './WorkspaceBrowser.module.css';
 
 /** Native adapters supply facts/gestures. This component owns only visual state. */
 export function WorkspaceBrowser({ unclassified = [], groups, sessions, selected, draft, query, search, open, rename, fork, remove, pin, copyId, closeView, closeAllViews,
-  selectWorkspace, create, renameWorkspace, removeWorkspace, workspaceSettings, addWorkspace, refresh, previous, next, notices, renderSession = (_node, render) => render(_node) }: {
+  selectWorkspace, create, renameWorkspace, removeWorkspace, workspaceSettings, addWorkspace, addingWorkspace, refresh, previous, next, notices, renderSession = (_node, render) => render(_node) }: {
   draft?: DraftConversation;
   unclassified?: readonly string[];
   renderSession?: (node: SessionNode, render: (node: SessionNode) => ReactNode) => ReactNode;
@@ -23,7 +23,7 @@ export function WorkspaceBrowser({ unclassified = [], groups, sessions, selected
   closeAllViews?: () => void;
   fork: (id: string) => void; remove: (id: string) => void; selectWorkspace: (id: string) => void; create: (id: string) => void;
   renameWorkspace: (id: string, title: string) => void; removeWorkspace: (id: string, title: string) => void;
-  addWorkspace?: () => void; refresh: () => void; previous?: () => void; next?: () => void; notices?: ReactNode;
+  addWorkspace?: () => void; addingWorkspace?: boolean; refresh: () => void; previous?: () => void; next?: () => void; notices?: ReactNode;
 }) {
   const tx = useTranslation();
   const [searchExpanded, setSearchExpanded] = useState(false), [flat, setFlat] = useState(false), [menu, setMenu] = useState(false);
@@ -32,14 +32,14 @@ export function WorkspaceBrowser({ unclassified = [], groups, sessions, selected
   useEffect(() => {
     if (draftGroup) setCollapsed(value => value.filter(key => key !== draftGroup));
   }, [draftGroup, draft?.binding]);
-  const draftRow = draft && <DraftConversationRow focus={draft.focus} flat={flat}/>;
+  const draftRow = draft && <DraftConversationRow focus={draft.focus}/>;
   const searchInput = useRef<HTMLInputElement>(null);
   // The Session tree is where keyboard navigation continues when a row's
   // actions menu loses its anchor: the row scrolled out of the tree, which
   // stays rendered and visible around it. Programmatically focusable, never a
   // Tab stop of its own; Tab from it enters its rows.
   const tree = useRef<HTMLDivElement>(null);
-  const row = (node: SessionNode) => renderSession(node, node => <SessionNodeItem key={node.id} node={node} currentId={selected} now={Date.now()} onOpen={open} onRename={rename} onFork={fork} onDelete={remove} onPin={pin} onCopyId={copyId} flat={flat || !!query} menuFocusOwner={tree} t={tx} />);
+  const row = (node: SessionNode) => renderSession(node, node => <SessionNodeItem key={node.id} node={node} currentId={selected} now={Date.now()} onOpen={open} onRename={rename} onFork={fork} onDelete={remove} onPin={pin} onCopyId={copyId} menuFocusOwner={tree} t={tx} />);
   return <section className={css.root} aria-label={tx('workspace:workspace-browser.workspaces-and-sessions')}>
     <div className={css.sectionHeader}>
       {<span className={clsx(css.sectionLabel, css.wide, searchExpanded && css.sectionLabelHidden)}>{flat ? tx('workspace:workspace-browser.sessions') : tx('workspace:workspace-browser.workspaces')}</span>}
@@ -54,7 +54,7 @@ export function WorkspaceBrowser({ unclassified = [], groups, sessions, selected
             ...(closeView && sessions.some(node => node.viewOpen) ? [{ id: 'close-view', label: tx('workspace:workspace-browser.close-view'), submenu: sessions.filter(node => node.viewOpen).map(node => ({ id: `close:${node.id}`, label: node.title })) }] : []),
             ...(closeAllViews ? [{ id: 'close-views', label: tx('workspace:workspace-browser.close-all-views') }] : [])]}
           onSelect={id => { setMenu(false); if (id === 'group') setFlat(!flat); else if (id === 'close-views') closeAllViews?.(); else if (id.startsWith('close:')) closeView?.(id.slice(6)); else refresh(); }} />}
-        {addWorkspace && <Tooltip label={tx('workspace:workspace-navigation.add-workspace')}><button type="button" className={css.iconButton} aria-label={tx('workspace:workspace-navigation.add-workspace')} onClick={addWorkspace}><IconProjectAddOutline16 size={16} /></button></Tooltip>}
+        {addWorkspace && <Tooltip label={tx('workspace:workspace-navigation.add-workspace')}><button type="button" className={css.iconButton} aria-label={tx('workspace:workspace-navigation.add-workspace')} disabled={addingWorkspace} aria-busy={addingWorkspace || undefined} onClick={addWorkspace}><IconProjectAddOutline16 size={16} /></button></Tooltip>}
       </div>
     </div>
 

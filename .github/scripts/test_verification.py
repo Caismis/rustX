@@ -1,5 +1,8 @@
+import os
 import pathlib
 import re
+import subprocess
+import tempfile
 import unittest
 
 import verification as v
@@ -223,8 +226,9 @@ class Planning(unittest.TestCase):
                 self.assertEqual(planned["profile"], "full")
                 self.assertTrue(all(planned["run"][job] for job in v.FULL_JOBS))
                 self.assertFalse(planned["run"]["rust-fast"])
+                # macOS lanes are suspended: never selected in any profile.
+                self.assertFalse(planned["run"]["rust-platform-boundaries"])
                 self.assertFalse(planned["run"]["rust-platform-core"])
-                self.assertTrue(planned["run"]["rust-platform-boundaries"])
 
     def test_a_pull_request_runs_fast_until_promoted(self):
         self.assertEqual(v.plan("pull_request", [], modified("src/lib.rs"))["profile"], "fast")
@@ -233,11 +237,17 @@ class Planning(unittest.TestCase):
     def test_fast_selects_the_affected_surfaces_only(self):
         run = v.plan("pull_request", [], modified("web-console/src/presentation/a.tsx"))["run"]
         self.assertEqual({job for job, selected in run.items() if selected},
-                         {"desktop-macos", "browser-prepare", "web-client", "browser-shard", "browser-report"})
+                         {"browser-prepare", "web-client", "browser-shard", "browser-report"})
         self.assertEqual(v.plan("pull_request", [], modified("web-console/src/presentation/a.tsx"))["risk"], "low")
         run = v.plan("pull_request", [], modified("src/lib.rs"))["run"]
-        self.assertTrue(run["rust-fast"] and run["rust-platform-core"] and run["web-client"])
+        self.assertTrue(run["rust-fast"] and run["web-client"])
+        self.assertFalse(run["rust-platform-core"])
         self.assertFalse(run["rust-contracts"] or run["rust-platform-boundaries"])
+        self.assertFalse(run["desktop-macos"])
+        for path in ("src/runtime/interactive_supervisor.rs", "src/runtime/supervised_unit.rs"):
+            with self.subTest(path=path):
+                # Suspended: no change selects the macOS jobs for now.
+                self.assertFalse(v.plan("pull_request", [], modified(path))["run"]["desktop-macos"])
         run = v.plan("pull_request", [], modified("README.md"))["run"]
         self.assertEqual({job for job, selected in run.items() if selected}, {"documentation-contracts"})
         run = v.plan("pull_request", [], modified("tests/README.md"))["run"]
@@ -247,7 +257,7 @@ class Planning(unittest.TestCase):
 class AffectedSteps(unittest.TestCase):
     def test_fast_runs_a_heavy_contract_group_only_when_its_component_changed(self):
         steps = v.plan("pull_request", [], modified("src/durable/sqlite.rs", "README.md"))["steps"]
-        self.assertEqual(steps, {"rust-fast:durable": True, "rust-fast:app-server": False,
+        self.assertEqual(steps, {"rust-fast:app-server": False,
                                  "rust-fast:runtime-client": False})
         steps = v.plan("pull_request", [], modified("tests/support/app_server_driver.rs"))["steps"]
         self.assertTrue(steps["rust-fast:app-server"])
@@ -263,9 +273,9 @@ class AffectedSteps(unittest.TestCase):
 
 
 class BrowserSelection(unittest.TestCase):
-    def test_full_runs_the_complete_inventory_in_two_shards(self):
+    def test_full_runs_the_complete_inventory_in_six_shards(self):
         self.assertEqual(v.plan("push", [], [])["browser"],
-                         {"selection": "full", "shards": [1, 2], "specs": [], "presentation": False})
+                         {"selection": "full", "shards": [1, 2, 3, 4, 5, 6], "specs": [], "presentation": False})
 
     def test_fast_is_one_shard_of_smoke_and_changed_specs(self):
         browser = v.plan("pull_request", [], modified("web-console/test/e2e/chat.spec.ts", "README.md"))["browser"]
@@ -328,13 +338,59 @@ class Gate(unittest.TestCase):
         self.assertEqual(v.gate(planned, passing(planned), "abc", "abc", stale),
                          ["the tested merge commit m joins ['base', 'older'], not base base and head abc"])
 
+    def test_a_github_stacked_merge_commit_requires_base_tree_not_mere_ancestry(self):
+        planned = v.plan("pull_request", [], modified("web-console/src/presentation/a.tsx"))
+        stacked = {"merge": "m", "parents": ["stack-merge", "abc"], "base": "base"}
+        # Intermediate stack merge with the same tree as the declared base, and
+        # a merge tree that matches the independent base+head integration.
+        self.assertEqual(
+            v.gate(planned, passing(planned), "abc", "abc", stacked,
+                   same_tree=lambda left, right: (left, right) == ("base", "stack-merge"),
+                   merge_tree_fn=lambda left, right: "merged-tree" if (left, right) == ("base", "abc") else None,
+                   tree_of=lambda commit: "merged-tree" if commit == "m" else None),
+            [],
+        )
+        # An ancestor-related first parent with foreign content must fail.
+        self.assertEqual(
+            v.gate(planned, passing(planned), "abc", "abc", stacked,
+                   same_tree=lambda left, right: False,
+                   merge_tree_fn=lambda left, right: "merged-tree",
+                   tree_of=lambda commit: "merged-tree"),
+            ["the tested merge commit m joins ['stack-merge', 'abc'], not base base and head abc"],
+        )
+        # Second parent must remain the PR head.
+        wrong_head = {"merge": "m", "parents": ["stack-merge", "other"], "base": "base"}
+        self.assertEqual(
+            v.gate(planned, passing(planned), "abc", "abc", wrong_head,
+                   same_tree=lambda left, right: True,
+                   merge_tree_fn=lambda left, right: "merged-tree",
+                   tree_of=lambda commit: "merged-tree"),
+            ["the tested merge commit m joins ['stack-merge', 'other'], not base base and head abc"],
+        )
+        # Same first-parent tree is not enough when the merge result differs.
+        self.assertEqual(
+            v.gate(planned, passing(planned), "abc", "abc", stacked,
+                   same_tree=lambda left, right: True,
+                   merge_tree_fn=lambda left, right: "expected-tree",
+                   tree_of=lambda commit: "actual-tree"),
+            ["the tested merge commit m joins ['stack-merge', 'abc'], not base base and head abc"],
+        )
+
     def test_a_superseded_fast_run_is_not_current_verification(self):
         planned = v.plan("pull_request", [], modified("web-console/src/presentation/a.tsx"))
         self.assertIn("superseded", v.gate(planned, passing(planned), "old", "new")[0])
 
-    def test_full_without_macos_full_fails(self):
+    def test_an_extracted_crate_change_selects_the_rust_surface(self):
+        # crates/** feeds the `rust` surface: rust-fast runs every member's
+        # lib tests unconditionally, so a rustx-durable change needs no
+        # component gate to keep its SQLite store contracts exercised.
+        planned = v.plan("pull_request", [], modified("crates/rustx-durable/src/lib.rs"))
+        self.assertIn("rust", planned["surfaces"])
+        self.assertTrue(planned["run"]["rust-fast"])
+
+    def test_full_without_a_selected_lane_fails(self):
         planned = v.plan("push", [], [])
-        for job in ("rust-platform-boundaries",):
+        for job in ("rust-contracts",):
             for result in ("skipped", "cancelled", "failure", None):
                 with self.subTest(job=job, result=result):
                     results = passing(planned)
@@ -345,12 +401,11 @@ class Gate(unittest.TestCase):
                     self.assertEqual(v.gate(planned, results, None, None),
                                      [f"{job}: selected for FULL but {result or 'missing'}"])
 
-    def test_a_promoted_pull_request_cannot_pass_on_macos_core_alone(self):
+    def test_a_suspended_macos_lane_running_anyway_fails(self):
         planned = v.plan("pull_request", [v.PROMOTION_LABEL], modified("src/runtime/process_runner.rs"))
-        results = {**passing(planned), "rust-platform-core": "success", "rust-platform-boundaries": "skipped"}
+        results = {**passing(planned), "rust-platform-core": "success"}
         self.assertEqual(v.gate(planned, results, "abc", "abc"),
-                         ["rust-platform-core: not selected for FULL but success",
-                          "rust-platform-boundaries: selected for FULL but skipped"])
+                         ["rust-platform-core: not selected for FULL but success"])
 
     def test_a_job_that_ran_without_being_selected_fails(self):
         planned = v.plan("pull_request", [], modified("web-console/src/presentation/a.tsx"))
@@ -396,6 +451,96 @@ class Workflow(unittest.TestCase):
         self.assertIn("VERIFICATION_PROFILE: fast\n", jobs["rust-platform-core"])
         for job in ("rust-contracts", "rust-boundaries", "rust-platform-boundaries"):
             self.assertIn("VERIFICATION_PROFILE: full", jobs[job])
+        self.assertIn('CARGO_BUILD_JOBS: "4"', jobs["rust-contracts"])
+        # rust-boundaries is back to -j2: -j4 crashed its runner mid-compile
+        # on three of four fresh first attempts (see ci.yml).
+        self.assertIn('CARGO_BUILD_JOBS: "2"', jobs["rust-boundaries"])
+        # macOS lanes overlap two codegen workers; one rustX compilation peaks
+        # near 3.5 GB RSS, so -j2 stays under the 7 GB runner (see ci.yml).
+        for job in ("rust-platform-core", "rust-platform-boundaries"):
+            self.assertIn('CARGO_BUILD_JOBS: "2"', jobs[job])
+
+
+class StackedMergeGit(unittest.TestCase):
+    """Real-git regressions for stacked Merge verification parents."""
+
+    GIT_IDENTITY = ("-c", "user.name=test", "-c", "user.email=test@example.com")
+
+    def git(self, repo, *args):
+        return subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, text=True)
+
+    def git_commit(self, repo, *args):
+        # CI runners often have no user.identity; merges also create commits.
+        return self.git(repo, *self.GIT_IDENTITY, *args)
+
+    def commit_tree(self, repo, message):
+        self.git(repo, "add", "-A")
+        self.git_commit(repo, "commit", "--allow-empty", "-m", message)
+        return self.git(repo, "rev-parse", "HEAD").stdout.strip()
+
+    def test_tree_equivalent_stack_merge_is_accepted_and_foreign_content_is_rejected(self):
+        planned = v.plan("pull_request", [], modified("README.md"))
+        with tempfile.TemporaryDirectory() as repo:
+            self.git(repo, "init", "-b", "main")
+            (pathlib.Path(repo) / "README.md").write_text("base\n", encoding="utf-8")
+            base = self.commit_tree(repo, "base")
+
+            # A branch literally named `head` makes every `HEAD` lookup
+            # ambiguous on case-insensitive filesystems (macOS APFS).
+            self.git(repo, "checkout", "-b", "stack-head")
+            (pathlib.Path(repo) / "README.md").write_text("head\n", encoding="utf-8")
+            head = self.commit_tree(repo, "head")
+
+            # Tree-equivalent intermediate: empty commit on base (same tree).
+            self.git(repo, "checkout", "-b", "stack-equiv", base)
+            equiv = self.commit_tree(repo, "stack-equiv-empty")
+            # Merge head into the equivalent intermediate (GitHub stack shape).
+            self.git_commit(repo, "merge", "--no-ff", "-m", "tested", head)
+            merge = self.git(repo, "rev-parse", "HEAD").stdout.strip()
+            parents = self.git(repo, "rev-list", "--parents", "-n", "1", merge).stdout.split()
+            tested = {"merge": parents[0], "parents": parents[1:], "base": base}
+
+            # Foreign-content intermediate: ancestor-related but different tree.
+            self.git(repo, "checkout", "-b", "stack-foreign", base)
+            (pathlib.Path(repo) / "impl.txt").write_text("extra\n", encoding="utf-8")
+            foreign = self.commit_tree(repo, "foreign")
+            self.git_commit(repo, "merge", "--no-ff", "-m", "tested-foreign", head)
+            merge_f = self.git(repo, "rev-parse", "HEAD").stdout.strip()
+            parents_f = self.git(repo, "rev-list", "--parents", "-n", "1", merge_f).stdout.split()
+            tested_f = {"merge": parents_f[0], "parents": parents_f[1:], "base": base}
+
+            # Include-then-revert history: tree(F)==tree(base) but merging F with
+            # head does not equal merging the declared base with head.
+            self.git(repo, "checkout", "-b", "h1", base)
+            (pathlib.Path(repo) / "x").write_text("new\n", encoding="utf-8")
+            h1 = self.commit_tree(repo, "h1")
+            self.git(repo, "checkout", "-b", "h2")
+            (pathlib.Path(repo) / "y").write_text("y\n", encoding="utf-8")
+            h2 = self.commit_tree(repo, "h2")
+            self.git(repo, "checkout", "-b", "reverted", h1)
+            self.git_commit(repo, "revert", "--no-edit", h1)
+            reverted = self.git(repo, "rev-parse", "HEAD").stdout.strip()
+            self.git_commit(repo, "merge", "--no-ff", "-m", "tested-reverted", h2)
+            merge_r = self.git(repo, "rev-parse", "HEAD").stdout.strip()
+            parents_r = self.git(repo, "rev-list", "--parents", "-n", "1", merge_r).stdout.split()
+            tested_r = {"merge": parents_r[0], "parents": parents_r[1:], "base": base}
+
+            previous = os.getcwd()
+            try:
+                os.chdir(repo)
+                self.assertEqual(v.git_tree(equiv), v.git_tree(base))
+                self.assertNotEqual(v.git_tree(foreign), v.git_tree(base))
+                self.assertEqual(v.gate(planned, passing(planned), head, head, tested), [])
+                errors = v.gate(planned, passing(planned), head, head, tested_f)
+                self.assertEqual(len(errors), 1)
+                self.assertIn("tested merge commit", errors[0])
+                self.assertEqual(v.git_tree(reverted), v.git_tree(base))
+                self.assertNotEqual(v.merge_tree(base, h2), v.git_tree(merge_r))
+                errors_r = v.gate(planned, passing(planned), h2, h2, tested_r)
+                self.assertEqual(len(errors_r), 1)
+                self.assertIn("tested merge commit", errors_r[0])
+            finally:
+                os.chdir(previous)
 
 
 if __name__ == "__main__":

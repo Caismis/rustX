@@ -131,7 +131,7 @@ impl SessionRuntimeManager {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "mcp-fixture"))]
 async fn probe(
     owner: UserConfigManager,
     target: SourceTarget,
@@ -180,7 +180,7 @@ async fn probe_query(
             )
         })
         .await
-        .map_err(|_| SettingsError::Io)??;
+        .map_err(|error| SettingsError::Io(std::io::Error::other(error)))??;
         let (outcome, page, unsettled) = run_query(
             &id,
             &binding,
@@ -207,7 +207,7 @@ async fn probe_query(
         let check_revision = revision.clone();
         tokio::task::spawn_blocking(move || capture(&owner, &target, &check_id, &check_revision))
             .await
-            .map_err(|_| SettingsError::Io)??;
+            .map_err(|error| SettingsError::Io(std::io::Error::other(error)))??;
         Ok(McpProbeResult {
             id,
             revision,
@@ -216,7 +216,7 @@ async fn probe_query(
         })
     })
     .await
-    .map_err(|_| SettingsError::Io)?
+    .map_err(|error| SettingsError::Io(std::io::Error::other(error)))?
 }
 
 fn capture(
@@ -246,10 +246,10 @@ fn capture(
         .get(id)
         .and_then(|value| value.as_ref().ok())
         .ok_or(SettingsError::Invalid)?;
-    let mut bindings = super::config::resolve_mcp_bindings(
-        &BTreeMap::from([(id.clone(), definition.clone().resolve())]),
-        &BTreeMap::new(),
-    )
+    let mut bindings = super::config::resolve_mcp_bindings(&BTreeMap::from([(
+        id.clone(),
+        definition.clone().resolve(),
+    )]))
     .map_err(|_| SettingsError::Invalid)?;
     let mut binding = bindings.remove(id).ok_or(SettingsError::Invalid)?;
     binding
@@ -260,7 +260,7 @@ fn capture(
     Ok((binding, workspace))
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "mcp-fixture"))]
 async fn run(
     id: &McpServerId,
     binding: &crate::tools::mcp::McpServerBinding,
@@ -328,7 +328,7 @@ async fn run_query(
 static CLOSE_PROBES: std::sync::LazyLock<
     std::sync::Mutex<BTreeMap<std::path::PathBuf, Arc<crate::tools::mcp::test_sync::CloseProbe>>>,
 > = std::sync::LazyLock::new(|| std::sync::Mutex::new(BTreeMap::new()));
-#[cfg(test)]
+#[cfg(all(test, feature = "mcp-fixture"))]
 pub(crate) fn install_close_probe(
     path: std::path::PathBuf,
     close: Arc<crate::tools::mcp::test_sync::CloseProbe>,

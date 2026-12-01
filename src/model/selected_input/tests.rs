@@ -3,15 +3,20 @@ use crate::message::content::TextBlock;
 use crate::message::types::{
     InboundKind, MessageBlock, UserContentBlock, UserMessageBlock, UserSource,
 };
+use crate::model::input::ModelInputMessage;
 use crate::model::input::{
     CarryoverOmissionCounts, RenderedUnresolvedOutputCarryover, RequestOnlyModelContext,
     UnresolvedOutputSettlement,
 };
+use crate::model::projected::{CanonicalMessageRef, FrozenModelInput};
 use crate::model::projected::{
     CheckpointSourceRef, DerivedModelMessage, ModelMessageView, ProjectedMessage,
     SemanticTransformation,
 };
-use crate::runtime::identity::{CheckpointId, MessageId, PublicationStreamId};
+use crate::model::selected_input::ACTUAL_VISITS;
+use rustx_identity::{CheckpointId, ConversationId, MessageId, PublicationStreamId};
+use sha2::{Digest, Sha256};
+use std::sync::Arc;
 
 fn user(index: usize) -> ModelInputMessage {
     ModelInputMessage::Canonical(MessageBlock::User(UserMessageBlock {
@@ -23,6 +28,18 @@ fn user(index: usize) -> ModelInputMessage {
         kind: InboundKind::Message,
         timestamp: None,
     }))
+}
+
+#[test]
+fn borrowed_skip_does_not_visit_covered_leaves() {
+    let selected: SelectedModelInput = (0..257).map(user).collect();
+    let visits = ACTUAL_VISITS.with(std::cell::Cell::get);
+    let mut tail = selected.iter();
+    assert_eq!(tail.nth(253), Some(&user(253)));
+    assert_eq!(tail.next_back(), Some(&user(256)));
+    assert_eq!(tail.nth(1), Some(&user(255)));
+    assert_eq!(tail.next(), None);
+    assert_eq!(ACTUAL_VISITS.with(std::cell::Cell::get) - visits, 3);
 }
 
 fn mixed(scope: &ConversationId) -> Vec<ModelInputMessage> {
@@ -109,13 +126,13 @@ fn flat_semantic(messages: &[ModelInputMessage]) -> String {
     format!("{:x}", digest.finalize())
 }
 
-fn assert_avl(node: &InputNode) -> (usize, u8) {
+fn assert_geometry(node: &InputNode) -> (usize, u8) {
     let (count, height) = match &node.kind {
         InputNodeKind::Leaf(_) => (1, 1),
         InputNodeKind::Branch { left, right } => {
-            let (left_count, left_height) = assert_avl(left);
-            let (right_count, right_height) = assert_avl(right);
-            assert!(left_height.abs_diff(right_height) <= 1);
+            let (left_count, left_height) = assert_geometry(left);
+            let (right_count, right_height) = assert_geometry(right);
+            assert!(node.height <= 64);
             (left_count + right_count, 1 + left_height.max(right_height))
         }
     };
@@ -169,7 +186,7 @@ fn assert_flat(
         serde_json::to_vec(&flat_frozen(scope, flat)).unwrap()
     );
     if let Some(root) = &selected.root {
-        assert_eq!(assert_avl(root).0, flat.len());
+        assert_eq!(assert_geometry(root).0, flat.len());
     }
 }
 
@@ -287,9 +304,9 @@ fn selected_append_insert_replace_share_old_leaves_with_logarithmic_actual_node_
         let inserted = old.insert(&scope, count / 2, &message);
         assert_delta_work(take_node_work(), height);
         assert_shared_leaves(&old, &inserted, None, Some(count / 2));
-        assert_avl(appended.root.as_ref().unwrap());
-        assert_avl(replaced.root.as_ref().unwrap());
-        assert_avl(inserted.root.as_ref().unwrap());
+        assert_geometry(appended.root.as_ref().unwrap());
+        assert_geometry(replaced.root.as_ref().unwrap());
+        assert_geometry(inserted.root.as_ref().unwrap());
         assert_eq!(serde_json::to_vec(&old).unwrap(), old_bytes);
     }
 }
@@ -365,9 +382,10 @@ fn direct_frozen_mutation_invalidates_producer_and_path_certificates_without_tou
 
 fn empty_snapshot(request: &crate::model::ModelRequest) -> crate::model::RequestSnapshot {
     crate::model::RequestSnapshot::new(
+        crate::runtime::types::ApprovalMode::FullAccess,
         crate::model::RequestIdentity {
-            attempt_id: crate::runtime::identity::AttemptId::new("selected-budget"),
-            turn: crate::runtime::identity::TurnId::new("1"),
+            attempt_id: rustx_identity::AttemptId::new("selected-budget"),
+            turn: rustx_identity::TurnId::new("1"),
             retry_number: 0,
         },
         crate::context::resources::LedgerFrontier(1),
@@ -378,7 +396,7 @@ fn empty_snapshot(request: &crate::model::ModelRequest) -> crate::model::Request
         128_000,
         None,
         request.tools.clone(),
-        crate::runtime::identity::CapabilityRevision::new(1),
+        rustx_identity::CapabilityRevision::new(1),
         crate::context::assembly::ContextGeneration {
             id: 1,
             contributors: Vec::new(),
@@ -431,4 +449,102 @@ fn cold_freeze_rejects_overbudget_before_constructing_cloning_or_hashing_input()
     assert_eq!(take_node_work(), (0, 0, 0, 0));
     assert_eq!(take_hash_work(), (0, 0));
     assert_eq!(snapshot, before);
+}
+
+#[test]
+fn skew_append_allocates_at_most_four_nodes_with_all_old_cuts_retained() {
+    let scope = ConversationId::generate();
+    let mut selected = SelectedInputManifest::default();
+    let mut roots = Vec::new();
+    for history in 0..8192 {
+        let message = user(history);
+        take_node_work();
+        selected = selected.append(&scope, &message);
+        let work = take_node_work();
+        assert_eq!((work.0, work.2, work.3), (1, 0, 0), "H={history}: {work:?}");
+        assert!(work.1 <= 3, "H={history}: {work:?}");
+        assert!(selected.root.as_ref().unwrap().height <= 40);
+        roots.push(selected.clone());
+    }
+    for history in [8, 64, 512, 4096, 8192] {
+        let old = &roots[history - 1];
+        assert_eq!(old.len(), history);
+        let expected = flat_frozen(&scope, &[user(0), user(history - 1)]);
+        assert_eq!(old.get(0), Some(&expected[0]));
+        assert_eq!(old.get(history - 1), Some(&expected[1]));
+        assert_eq!(old.messages().get(history / 2), Some(&user(history / 2)));
+    }
+}
+
+#[test]
+fn hashing_work_is_attributed_to_native_work_under_an_active_profile() {
+    let guard = crate::agent::execution::attribution::start();
+    take_hash_work();
+    let baseline = guard.snapshot().native_work.hash_bytes;
+    let input = user(90_001);
+    let _ = crate::model::types::semantic_messages_fingerprint(std::slice::from_ref(&input));
+    let (original_bytes, semantic_bytes) = take_hash_work();
+    assert!(original_bytes + semantic_bytes > 0);
+    let attributed = guard.snapshot().native_work.hash_bytes - baseline;
+    assert!(attributed >= (original_bytes + semantic_bytes) as u64);
+}
+
+/// The cross-domain lease contract: bodies the registry shares into a
+/// `SelectedInputManifest` must be the very allocations owned by the
+/// canonical Ledger and the active Surface, at the same history sizes the
+/// registry occupancy proof covers.
+#[test]
+fn manifest_ledger_and_surface_lease_the_same_body_at_8_64_512_4096() {
+    let bodies = std::sync::Arc::new(rustx_conversation::bodies::CanonicalBodies::default());
+    let mut state = rustx_conversation::ConversationState::new();
+    state.bind_bodies(std::sync::Arc::clone(&bodies));
+    let scope = ConversationId::generate();
+    let mut manifest = crate::model::selected_input::SelectedInputManifest::default();
+    let mut leases = Vec::new();
+    for h in 1..=4096usize {
+        let message = original(&format!("m{h}"));
+        let id = state.commit(message.clone()).unwrap();
+        let lease = bodies.share(message);
+        leases.push(std::sync::Arc::clone(&lease));
+        manifest = manifest.append_shared(&scope, lease);
+        if ![8, 64, 512, 4096].contains(&h) {
+            continue;
+        }
+        let selected = manifest.messages();
+        for (i, lease) in leases.iter().enumerate() {
+            let shared = selected.shared(i);
+            assert!(std::sync::Arc::ptr_eq(&shared, lease));
+            let actual = shared.as_canonical().unwrap();
+            assert!(std::ptr::eq(
+                actual,
+                state.ledger().get(actual.id()).unwrap()
+            ));
+            assert!(std::ptr::eq(
+                actual,
+                state
+                    .freeze_active_surface()
+                    .messages
+                    .get(actual.id())
+                    .unwrap()
+            ));
+        }
+        assert!(std::ptr::eq(
+            selected.shared(h - 1).as_canonical().unwrap(),
+            state.ledger().get(&id).unwrap()
+        ));
+        // Re-binding the registry must not disturb already-leased bodies.
+        state.bind_bodies(std::sync::Arc::clone(&bodies));
+    }
+}
+
+fn original(id: &str) -> MessageBlock {
+    MessageBlock::User(UserMessageBlock {
+        id: MessageId::new(id),
+        source: UserSource::Human,
+        kind: InboundKind::Message,
+        timestamp: None,
+        content: vec![UserContentBlock::Text(TextBlock {
+            text: format!("body {id}"),
+        })],
+    })
 }

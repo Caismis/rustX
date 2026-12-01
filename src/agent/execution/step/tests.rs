@@ -20,8 +20,8 @@ use crate::scripted_suites::common::{capability_lease, tool_runtime, tool_runtim
 use crate::scripted_suites::support::fake::inbound_message;
 use crate::tools::executor::{ToolExecutor, ToolRegistry};
 use crate::tools::types::{
-    ToolCall, ToolConcurrencyPolicy, ToolDefinition, ToolExecutionPolicy, ToolExecutionResult,
-    ToolExecutionStatus, ToolInvocation, ToolOrigin, ToolReplayPolicy,
+    ToolCall, ToolDefinition, ToolExecutionPolicy, ToolExecutionResult, ToolExecutionStatus,
+    ToolInvocation, ToolOrigin, ToolReplayPolicy,
 };
 use std::sync::Arc;
 
@@ -389,6 +389,10 @@ fn expected_trace(adopted: Option<&str>) -> Vec<crate::events::types::RuntimeEve
         RuntimeEvent::AssistantMessageCommitted {
             message_id: MessageId::new("attempt-1-agent-1"),
         },
+        RuntimeEvent::ToolCallRequested {
+            tool_call_id: ToolCallId::new("call-1"),
+            tool_id: ToolId::new("tool-alpha"),
+        },
         RuntimeEvent::ToolExecutionStarted {
             tool_call_id: ToolCallId::new("call-1"),
             tool_id: ToolId::new("tool-alpha"),
@@ -406,7 +410,8 @@ fn expected_trace(adopted: Option<&str>) -> Vec<crate::events::types::RuntimeEve
                 truncation: None,
                 workflow: None,
                 managed_output: None,
-            },
+            }
+            .into(),
         },
         RuntimeEvent::ToolMessageCommitted {
             // The existing tool owner derives new message identity from the
@@ -457,7 +462,7 @@ async fn cancellation_before_continuation_start_stops_the_tool_turn() {
         id: ToolCallId::new("call-1"),
         tool_id: ToolId::new("tool-alpha"),
         name: "alpha".to_owned(),
-        arguments: serde_json::json!({}),
+        arguments: crate::scripted_suites::common::tool_call_envelope(serde_json::json!({})),
     };
     let adapter = Arc::new(ScriptedAdapter::new(vec![
         tool_call_script(&call),
@@ -625,7 +630,7 @@ async fn cancellation_at_turn_boundary_stops_next_model_request_without_mailbox(
         id: ToolCallId::new("call-1"),
         tool_id: ToolId::new("tool-alpha"),
         name: "alpha".to_owned(),
-        arguments: serde_json::json!({}),
+        arguments: crate::scripted_suites::common::tool_call_envelope(serde_json::json!({})),
     };
     let adapter = Arc::new(ScriptedAdapter::new(vec![tool_call_script(&call)]));
     let mut tools = ToolRegistry::new();
@@ -726,7 +731,7 @@ async fn cancellation_after_drain_append_stops_before_the_next_turn() {
         id: ToolCallId::new("call-1"),
         tool_id: ToolId::new("tool-alpha"),
         name: "alpha".to_owned(),
-        arguments: serde_json::json!({}),
+        arguments: crate::scripted_suites::common::tool_call_envelope(serde_json::json!({})),
     };
     let adapter = Arc::new(ScriptedAdapter::new(vec![tool_call_script(&call)]));
     let mut tools = ToolRegistry::new();
@@ -831,10 +836,8 @@ impl ParkingBackgroundTool {
                     id: ToolId::new("tool-bg"),
                     name: "bg".to_owned(),
                     description: String::new(),
-                    input_schema: serde_json::json!({"type": "object"}),
+                    input_schema: serde_json::json!({"type": "object"}).into(),
                     execution_policy: ToolExecutionPolicy::ModelSelectable,
-                    concurrency_policy: ToolConcurrencyPolicy::Sequential,
-                    approval_policy: crate::tools::types::ToolApprovalPolicy::Never,
                     replay_policy: ToolReplayPolicy::Never,
                     origin: ToolOrigin::Builtin,
                 },
@@ -941,7 +944,9 @@ async fn terminal_inbound_after_snapshot_can_never_join_the_first_batch() {
         id: ToolCallId::new("call-bg"),
         tool_id: ToolId::new("tool-bg"),
         name: "bg".to_owned(),
-        arguments: serde_json::json!({"execution_mode": "background"}),
+        arguments: crate::scripted_suites::common::tool_call_envelope(
+            serde_json::json!({"execution_mode": "background"}),
+        ),
     };
     let adapter = Arc::new(ScriptedAdapter::new(vec![
         tool_call_script(&call),

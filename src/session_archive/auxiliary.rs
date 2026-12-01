@@ -177,7 +177,6 @@ impl ConversationCut {
 
 #[cfg(test)]
 mod tests {
-    use crate::durable::AuxiliaryStore;
     use crate::durable::ProjectionStore;
     use crate::durable::SqliteConversationStore;
     use crate::durable::auxiliary::auxiliary_settlement_envelope;
@@ -229,6 +228,7 @@ mod tests {
         store
             .commit_auxiliary_request_start(
                 &AuxiliaryRequestStart {
+                    invocation: crate::model::auxiliary::fixture_invocation_identity(),
                     call_id: call_id.clone(),
                     ordinal: 0,
                     request_id: request_id.clone(),
@@ -393,7 +393,7 @@ mod tests {
         .unwrap()
         .read_to_end(&mut generations)
         .unwrap();
-        assert!(generations.is_empty());
+        assert_eq!(generations, [] as [u8; 0]);
 
         let current_cut = writer.auxiliary_audit_cut().unwrap();
         let request = writer

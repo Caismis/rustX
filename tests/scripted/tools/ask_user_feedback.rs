@@ -89,7 +89,7 @@ fn call(id: &str, arguments: Value) -> ToolCall {
         id: ToolCallId::new(id),
         tool_id: ToolId::new("tool-ask-user"),
         name: "ask_user".to_owned(),
-        arguments,
+        arguments: common::tool_call_envelope(arguments),
     }
 }
 
@@ -215,11 +215,6 @@ async fn run(
         common::capability_lease(fixture.ordinary_registry.clone(), &fixture.runtime).await;
     let model_snapshot = support::attempt_model(model.clone(), "questionnaire-fixture");
     let context = rustx::context::ContextRuntime::for_attempt(
-        rustx::context::SessionContextPolicy {
-            reserve_tokens: 0,
-            keep_recent_tokens: 0,
-            summary_output_cap: None,
-        },
         Arc::new(rustx::context::DefaultTokenEstimator),
         Some(rustx::context::AgentStatusEngine::default()),
         &model_snapshot,
@@ -372,7 +367,7 @@ async fn unicode_arguments_survive_stream_normalization_history_and_questionnair
     else {
         panic!("the Unicode questionnaire is valid");
     };
-    let mut normalized = proposal.arguments.clone();
+    let mut normalized = proposal.arguments["arguments"].clone();
     normalized["questions"][0]["multi_select"] = json!(false);
     assert_eq!(
         prepared.invocation.arguments, normalized,

@@ -9,10 +9,11 @@ import { Workbench, type WorkbenchHandle } from './components/Workbench';
 import { WorkbenchPreviewRetention } from './workbench-previews';
 import { PreviewContentCache } from '../client/preview-content';
 import { DetachedFirstSubmissions } from './new-conversation/DetachedFirstSubmissions';
-import { message } from '../locale/translation';
 import { useTranslation } from '../locale/react';
 import { SettingsNavigationFeedback } from './settings/SettingsNavigationFeedback';
 import { ConversationHeader } from './agent/ConversationHeader';
+import { SessionPanelProvider } from './agent/session-panel-state';
+import { BtwPanel } from './agent/BtwPanel';
 import { DocumentTitle } from './DocumentTitle';
 import { useClientSelector, selectShell, sameValue } from '../client/selectors';
 import { ConversationWidthControls } from './agent/ConversationWidthControls';
@@ -35,8 +36,11 @@ import { WorkspaceSessionAdmission } from '../workspaces/session-admission';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useActorRef, useSelector } from '@xstate/react';
 import { shellNavigationMachine, isHomeRoute, committedRouteCurrent, draftSessionCurrent, type ShellNavigationActor } from './navigation/machine';
+import { navigationPreferencesKey, readNavigationPreferences, restoreRoute, resumableViews, saveRoute } from './navigation/preferences';
+import { RecentInactiveViews, recentViewSnapshot } from './navigation/recent-views';
+import { SessionPins } from '../workspaces/session-pins';
 import type { AppServerClient } from '../client/app-server';
-import type { CompletedResponseView, SourceTarget } from '../../../protocol/app-server/v75';
+import type { CompletedResponseView, SourceTarget } from '../../../protocol/app-server/v82';
 import { CommandPanel, type CommandRequest } from './commands/CommandPanel';
 import { type ResponseAction } from './commands/native';
 import { available, commands } from './commands/registry';
@@ -57,7 +61,7 @@ import { ConnectionFeedback } from './ConnectionFeedback';
 import { RightPanel } from '../presentation/right-panel/RightPanel';
 import agentCss from '../presentation/agent/Conversation.module.css';
 import { Button } from '../presentation/primitives/Button';
-import { IconPanelLeftOutline16 } from '../presentation/primitives/icons';
+import { IconPanelLeftOutline16, IconQuestionOutline14 } from '../presentation/primitives/icons';
 import { sessionDisplayTitle } from '../bindings/session-title';
 import { sessionDeletionNotice } from '../bindings/session-deletion';
 import { SessionDeletion } from './SessionDeletion';
@@ -72,6 +76,9 @@ import { draftPreparations } from './new-conversation/preparation';
 import { workflowSurfaceMachine, type WorkflowSurfaceActor } from './workflows/machines/surface';
 import { createWorkflowPort } from './workflows/port';
 import { WorkflowsSurface } from './workflows/ui/WorkflowsSurface';
+import { ResourceSurface } from './resources/ResourceSurface';
+import {McpIcon} from './resources/mcp/McpIcon';
+import {IconAgentPresetOutline16,IconCodeOutline16} from '../presentation/primitives/icons';
 import { IconWorkflow } from './workflows/ui/icons';
 import { TaskManagerPage } from './scheduler/TaskManagerPage';
 import { TaskDetail, TaskTabTitle } from './scheduler/TaskDetail';
@@ -81,14 +88,6 @@ import { IconClockOutline16, IconHomeOutline16, IconSettingsOutline16 } from '..
 import schedulerCss from './scheduler/scheduler.module.css';
 import { readShellLayout, saveShellLayout } from './shell-preferences';
 
-const PREFERENCES = 'rustx-console-view-v2';
-function readPreferences(): { endpoint?: string; openViews: string[]; draft?: boolean } {
-  try {
-    const value = JSON.parse(localStorage.getItem(PREFERENCES) ?? 'null');
-    if (value && typeof value.endpoint === 'string' && Array.isArray(value.openViews)) return { endpoint: value.endpoint, openViews: [...new Set<string>(value.openViews.filter((id: unknown) => typeof id === 'string'))].slice(0, 32), draft: value.draft === true };
-  } catch { /* Preferences are optional presentation, never recovery input. */ }
-  return { openViews: [] };
-}
 const defaultWorkspaceHost = new HttpWorkspaceHost();
 type AppProps = { client: AppServerClient; workspaceHost?: ProductHostWorkspaces; connection?: ConnectionController };
 /** Browser-session owners outlive the disposable rendered projection. */
@@ -104,8 +103,8 @@ export function App({ client, workspaceHost = defaultWorkspaceHost, connection: 
     lookup: createOwnerLookup(workspaceHost, client),
     inspected: inspectionAcknowledger(client, repairAcknowledgements),
   } });
-  const [preferences] = useState(readPreferences);
-  const first = !preferences.draft && sameEndpoint(preferences.endpoint, client.getSnapshot().endpoint) ? preferences.openViews[0] : undefined;
+  const [preferences] = useState(readNavigationPreferences);
+  const savedRoute = restoreRoute(preferences, client.getSnapshot());
   const drafts = draftPreparations(client, workspaceHost, workspaceAuthority);
   const [composerDraft] = useState(() => new ComposerDraft());
   // Browser-lifetime Workflows surface: its open file target and unsaved
@@ -113,8 +112,15 @@ export function App({ client, workspaceHost = defaultWorkspaceHost, connection: 
   // Each port binds the App Server and Product Host authorities current when
   // it is created; transactions keep their port, so they are never retargeted.
   const workflows = useActorRef(workflowSurfaceMachine, { input: { ports: scope => createWorkflowPort({ client, host: () => workspaceHost, hostAuthority: workspaceAuthority.capture(), scope }) } });
-  const navigation = useActorRef(shellNavigationMachine, { input: { drafts, client, settings, host: workspaceHost, workspaces: workspaceAuthority, workflows, route: first && client.isAttachmentControlCurrent(first, client.getSnapshot().views[first]?.attachmentObservation) ? { kind: 'session', sessionId: first } : undefined } });
+  const navigation = useActorRef(shellNavigationMachine, { input: { drafts, client, settings, host: workspaceHost, workspaces: workspaceAuthority, workflows, route: savedRoute?.kind === 'session' && !client.isAttachmentControlCurrent(savedRoute.sessionId, client.getSnapshot().views[savedRoute.sessionId]?.attachmentObservation) ? undefined : savedRoute } });
   return <AppSurface composerDraft={composerDraft} client={client} workspaceHost={workspaceHost} workspaceAuthority={workspaceAuthority} connection={connection} navigation={navigation} repairAcknowledgements={repairAcknowledgements} workflows={workflows}/>;
+}
+/** The Session a gesture or startup open is acquiring. Recent-view release must not detach it. */
+function navigationSession(shell: ShellNavigationActor): string | undefined {
+  const pending = shell.getSnapshot().context.pending?.destination;
+  if (pending && 'sessionId' in pending) return pending.sessionId;
+  const home = shell.getSnapshot().context.home;
+  return home.kind === 'session' || home.kind === 'session-draft' ? home.sessionId : undefined;
 }
 /** Route rendering and gestures; it owns no native admission or actor lifetime. */
 export function AppSurface({ client, workspaceHost, workspaceAuthority, connection, navigation: shell, composerDraft, repairAcknowledgements, workflows }: { composerDraft: ComposerDraft; client: AppServerClient; workspaceHost: ProductHostWorkspaces; workspaceAuthority: WorkspaceAuthority; connection: ConnectionController; navigation: ShellNavigationActor; repairAcknowledgements: RepairAcknowledgements; workflows: WorkflowSurfaceActor }) {
@@ -141,7 +147,7 @@ export function AppSurface({ client, workspaceHost, workspaceAuthority, connecti
   useLayoutEffect(() => {
     if (!previewReturnFocus) return;
     const opener = previewOpener.current;
-    const target = opener?.isConnected && !opener.closest('[inert]') && opener.checkVisibility() ? opener : document.querySelector<HTMLElement>('[data-preview-toggle]') ?? document.querySelector<HTMLElement>('#conversation-view');
+    const target = opener?.isConnected && !opener.closest('[inert]') && opener.checkVisibility() ? opener : (opener?.hasAttribute('data-side-question-toggle') ? document.querySelector<HTMLElement>('[data-side-question-toggle]') : null) ?? document.querySelector<HTMLElement>('[data-preview-toggle]') ?? document.querySelector<HTMLElement>('#conversation-view');
     target?.focus({ preventScroll: true });
   }, [previewReturnFocus]);
   const collapsePanel = () => { previewOwner.collapse(); returnPreviewFocus(); };
@@ -151,14 +157,14 @@ export function AppSurface({ client, workspaceHost, workspaceAuthority, connecti
   useLayoutEffect(() => { document.body.style.setProperty('--dsh-content-font-size', `${displayPreferences.fontSize}px`); }, [displayPreferences.fontSize]);
   const [requestedConversationMode, setConversationMode] = useState<'chat' | 'trajectory'>('chat');
   const conversationMode = displayPreferences.codingView ? requestedConversationMode : 'chat';
-  const [preferences] = useState(readPreferences);
+  const [preferences] = useState(readNavigationPreferences);
   const [workspaceSelection] = useState(() => {
     let storage: Storage | undefined;
     try { storage = globalThis.localStorage; } catch { /* Browser storage may be disabled. */ }
     return new WorkspaceSelectionPreference(storage);
   });
   const endpoint = state.endpoint ?? '';
-  const initialViews = sameEndpoint(preferences.endpoint, state.endpoint) ? preferences.openViews : [];
+  const initialViews = sameEndpoint(preferences.endpoint, state.endpoint) ? resumableViews(preferences.openViews, state) : [];
   const [openViews, setOpenViews] = useState<string[]>(initialViews);
   const routeState = useSelector(shell, snapshot => snapshot);
   useEffect(() => { const subscription = shell.subscribe(() => client.recheckAdmissions()); return () => subscription.unsubscribe(); }, [shell, client]);
@@ -187,22 +193,49 @@ export function AppSurface({ client, workspaceHost, workspaceAuthority, connecti
   const [consumed, setConsumed] = useState<{ id: string; sequence: number }>();
   // Existing navigation hints may restore wanted views, never a released claim.
   // Released views are not restored. Sidebar rows remain catalog-owned.
-  const resumeViews = JSON.stringify([...new Set([...(selected ? [selected] : []), ...openViews])].filter(id => state.views[id]?.attachmentIntent !== 'released'));
+  const resumeViews = JSON.stringify(resumableViews(openViews, state));
   const [error, setError] = useToastNotice();
   const [deletingSession, setDeletingSession] = useState<string>();
   const [presentationAuthority, setPresentationAuthority] = useState(state.authorityRevision);
+  const pinScope = JSON.stringify([state.endpoint, state.authorityId]);
+  const pins = useMemo(() => {
+    let storage: Storage | undefined;
+    try { storage = globalThis.localStorage; } catch { /* Browser storage is optional. */ }
+    return new SessionPins(pinScope, storage);
+  }, [pinScope]);
+  const recent = useMemo(() => new RecentInactiveViews(
+    () => recentViewSnapshot(client.getSnapshot(), new Set(pins.getSnapshot()), navigationSession(shell)),
+    (id, claim) => client.releaseHeldView(id, claim),
+  ), [client, pins, shell]);
   // The client owns authority retirement. This render adjustment retires only
   // browser presentation before any children can reinterpret an old Session ID.
   if (presentationAuthority !== state.authorityRevision) {
     setPresentationAuthority(state.authorityRevision);
     setOpenViews([]);
     setDeletingSession(undefined); setError(''); setConsumed(undefined);
+    recent.reset();
   }
 
   useEffect(() => { if (center.kind === 'session' || center.kind === 'session-draft') { client.restoreViews([center.sessionId]); setOpenViews(open => open.includes(center.sessionId) ? open : [...open, center.sessionId]); } }, [client, center]);
+  useEffect(() => {
+    recent.setListener(evicted => setOpenViews(open => {
+      const keep = navigationSession(shell);
+      const next = open.filter(id => id === keep || !evicted.includes(id));
+      return next.length === open.length ? open : next;
+    }));
+    const stopClient = client.subscribe(() => recent.sync());
+    const stopPins = pins.subscribe(() => recent.sync());
+    recent.sync();
+    return () => { recent.setListener(undefined); stopClient(); stopPins(); };
+  }, [client, pins, recent, shell]);
+  useEffect(() => { recent.show(selected); }, [recent, selected]);
 
   const selectedView = selected ? state.views[selected] : center.kind === 'new-conversation' && routeState.context.draftSession ? state.views[routeState.context.draftSession.sessionId] : undefined;
   const view = selectedView?.deleting && !selectedView.target ? undefined : selectedView;
+  const activeSessionId = view?.id ?? (!selectedView?.deleting ? selected : undefined);
+  const activeSummary = activeSessionId ? (state.sessions.find(session => session.id === activeSessionId) ?? view?.summary) : undefined;
+  const sideQuestionAvailable = !!view && (!!client.getSnapshot().capabilities?.delivery_access || !!client.auxiliary.snapshot(view.id));
+  const openSideQuestion = () => { previewOpener.current = document.activeElement as HTMLElement; previewOwner.showWorkbench(); fileWorkbench.current?.openSideQuestion(); };
   const workbenchTarget: WorkbenchTarget | undefined = view?.summary
     ? { session_id: view.id, active_node: view.summary.active_node }
     : center.kind === 'new-conversation' && workspace ? { workspace_id: workspace } : undefined;
@@ -245,9 +278,13 @@ export function AppSurface({ client, workspaceHost, workspaceAuthority, connecti
     const view = commandable();
     if (view) shell.send({ type: 'OPEN', destination: { kind: 'transition', sessionId: view.id, action, response } });
   };
+  const publishedVersion = routeState.context.publication?.intent?.destination;
+  const messageVersionFocus = publishedVersion?.kind === 'node' && publishedVersion.sessionId === activeSessionId
+    ? publishedVersion : undefined;
   const destination = routeState.context.pending?.destination;
   const sessionTransition = routeState.context.retry ? { sessionId: routeState.context.retry.view.id, action: 'retry' as const }
     : destination?.kind === 'fork-session' ? { sessionId: destination.sessionId, action: 'fork' as const }
+    : destination?.kind === 'retry-message' ? { sessionId: destination.sessionId, action: 'retry' as const }
     : destination?.kind === 'transition' && (destination.action === 'fork' || destination.action === 'retry') ? { sessionId: destination.sessionId, action: destination.action } : undefined;
   const forkingResponse = destination?.kind === 'transition' && destination.action === 'fork' ? destination.response : undefined;
   const runGlobal = (action: () => Promise<unknown>, current: () => boolean = () => true) => {
@@ -255,43 +292,55 @@ export function AppSurface({ client, workspaceHost, workspaceAuthority, connecti
     void action().catch(cause => { if (generation === client.getSnapshot().generation && current()) setError(actionError(cause)); });
   };
   // Subscription cleanup is presentation-only. No component owns socket/runtime life.
-  const preferencesApplied = useRef(false);
+  const [preferencesApplied, setPreferencesApplied] = useState(false);
   useEffect(() => {
-    if (!endpoint || state.connection !== 'connected' || settingsOpen || preferencesApplied.current) return;
-    preferencesApplied.current = true;
-    if (!sameEndpoint(preferences.endpoint, endpoint) || shell.getSnapshot().context.route.kind !== 'new-conversation' || shell.getSnapshot().context.binding !== 0 || shell.getSnapshot().context.pending) return;
-    client.restoreViews(preferences.openViews);
-    setOpenViews(preferences.openViews);
-    const primary = preferences.draft ? undefined : preferences.openViews[0];
-    if (primary) shell.send({ type: 'OPEN', destination: { kind: 'restore-session', sessionId: primary, sidebar: false } });
-    if (client.getSnapshot().connection === 'connected') for (const id of preferences.openViews.filter(id => id !== primary)) {
-      if (!client.getSnapshot().views[id]?.target && (!firstSubmissions(client).session(id) || ['admitted', 'discarded'].includes(firstSubmissions(client).session(id)!.phase))) void client.attach(id).catch(() => {});
+    if (!endpoint || state.connection !== 'connected' || settingsOpen || preferencesApplied) return;
+    setPreferencesApplied(true);
+    const owner = shell.getSnapshot().context, native = client.getSnapshot();
+    const route = restoreRoute(preferences, native);
+    if (!route || owner.intentRevision !== 0 || owner.pending) return;
+    const views = resumableViews(preferences.openViews, native);
+    setOpenViews(views);
+    recent.restore(views);
+    if (route.kind === 'session') shell.send({ type: 'OPEN', destination: { kind: 'restore-session', sessionId: route.sessionId, sidebar: false } });
+    else if (!sameValue(owner.route, route)) {
+      if (route.kind === 'workflows') shell.send({ type: 'WORKFLOWS' });
+      else if (route.kind === 'schedules') shell.send({ type: 'SCHEDULES' });
+      else if (route.kind === 'new-conversation') shell.send({ type: 'DRAFT', workspaceId: route.workspaceId });
+      else shell.send({ type: 'RESOURCES', module: route.kind });
     }
-  }, [client, shell, endpoint, preferences, state.connection, settingsOpen]);
+  }, [client, shell, endpoint, preferences, state.connection, settingsOpen, preferencesApplied]);
+  const resumeRoute = JSON.stringify(saveRoute(routeState.context, JSON.parse(resumeViews)));
   useEffect(() => {
     // Restore saved views before choosing a draft: selecting a Workspace owns
     // real preparation, even while its loading UI stays silent.
-    if (!endpoint || state.connection !== 'connected' || settingsOpen || !preferencesApplied.current) return;
+    if (!endpoint || state.connection !== 'connected' || settingsOpen || !preferencesApplied) return;
     const context = shell.getSnapshot().context;
     if (context.control !== routeState.context.control || context.route.kind !== 'new-conversation' || context.route.workspaceId || context.pending) return;
     const workspaceId = preferredWorkspace(associations.getSnapshot(), client.getSnapshot(), context.draftWorkspaceSession, workspaceSelection.read(client.getSnapshot().endpoint));
     if (workspaceId) shell.send({ type: 'DRAFT.WORKSPACE', workspaceId });
-  }, [associations, workspaceAssociations, workspaceSelection, client, shell, routeState.context.control, center, endpoint, state.connection, settingsOpen]);
+  }, [associations, workspaceAssociations, workspaceSelection, client, shell, routeState.context.control, center, endpoint, state.connection, settingsOpen, preferencesApplied]);
   useEffect(() => {
     try {
-      // Persist only safe navigation. Never the token, drafts, snapshots or requests.
-      if (endpoint) localStorage.setItem(PREFERENCES, json({ endpoint, openViews: JSON.parse(resumeViews), draft: center.kind === 'new-conversation' }));
+      // Initialization cannot overwrite the saved route before restoration has
+      // either published it or yielded to a newer explicit navigation intent.
+      // Read the actor now: an earlier effect may have started restoration
+      // after this render captured its placeholder route.
+      const current = shell.getSnapshot().context;
+      if (current !== routeState.context || current.pending?.destination.kind === 'restore-session') return;
+      if (endpoint && preferencesApplied) localStorage.setItem(navigationPreferencesKey, json({ endpoint, openViews: JSON.parse(resumeViews), route: JSON.parse(resumeRoute) }));
     } catch { /* Storage may be disabled in a trusted browser. */ }
-  }, [endpoint, resumeViews, center.kind]);
+  }, [shell, routeState.context, endpoint, resumeViews, resumeRoute, preferencesApplied]);
   const focusSession = (id?: string) => {
     if (id) shell.send({ type: 'OPEN', destination: { kind: 'session', sessionId: id, sidebar: false } });
     else shell.send({ type: 'DRAFT' });
   };
   const open = (id: string, command?: CommandRequest, sidebar?: SidebarGeometry, node?: { nodeId: string; conversationId: string }) => {
-    if (!openViews.includes(id) && openViews.length >= 32) { setError(message('common:copy.32-session-views-are-open-close-a-view-from-its-sidebar-session-actions-or-use-sidebar-vie')); return; }
     shell.send({ type: 'OPEN', destination: { kind: 'session', sessionId: id, sidebar: !!sidebar?.overlay, command, ...node } });
+    if (navigationSession(shell) === id) recent.show(id);
   };
   const closeView = (id: string) => {
+    recent.forget(id);
     const remaining = openViews.filter(item => item !== id);
     setOpenViews(remaining);
     if (selected === id) focusSession(remaining[0]);
@@ -299,6 +348,7 @@ export function AppSurface({ client, workspaceHost, workspaceAuthority, connecti
   };
   const closeAllViews = () => {
     const closing = [...openViews];
+    recent.reset();
     setOpenViews([]); shell.send({ type: 'DRAFT' });
     runGlobal(() => Promise.all(closing.map(id => client.release(id))));
   };
@@ -311,7 +361,7 @@ export function AppSurface({ client, workspaceHost, workspaceAuthority, connecti
     if (intent) runGlobal(() => workspaceHost.selectWorkspace({ authorityId: catalog.authorityId, endpoint: catalog.endpoint }, id, intent), () => workspaceSelection.current(intent));
     // Commit the unsent route at the gesture too, so an immediate refresh
     // cannot restore an older Session before React's persistence effect runs.
-    try { localStorage.setItem(PREFERENCES, json({ endpoint: native.endpoint, openViews, draft: true })); } catch { /* Storage disabled. */ }
+    try { localStorage.setItem(navigationPreferencesKey, json({ endpoint: native.endpoint, openViews: resumableViews(openViews, native), route: saveRoute(shell.getSnapshot().context, openViews) })); } catch { /* Storage disabled. */ }
   };
   const createInWorkspace = (id = workspace, remember = false) => {
     shell.send({ type: 'DRAFT', workspaceId: id });
@@ -332,25 +382,28 @@ export function AppSurface({ client, workspaceHost, workspaceAuthority, connecti
     else shell.send({ type: 'SETTINGS', destination: { type: 'OPEN.OWNER', directory: owner.directory } });
   };
   const openTaskSession = (task: TaskRef) => open(task.session_id, undefined, undefined, { nodeId: task.node_id, conversationId: task.id.conversation_id });
-  return <TaskNavigationProvider value={{ openTask: (task, title) => { previewOwner.showWorkbench(); fileWorkbench.current?.openTask(taskKey(task), title); }, openTasks: () => shell.send({ type: 'SCHEDULES' }) }}><SubagentScope onMode={setConversationMode} client={client} sessionId={view?.id} openAside={agent => { previewOwner.showWorkbench(); fileWorkbench.current?.openAgent(agent.agent_id, agent.title); }}><PreviewContext value={{ openPreview: artifact => { previewOpener.current = document.activeElement as HTMLElement; previewOwner.openPreview(artifact); setPreviewFocus(value => value + 1); }, download: artifact => { void previewOwner.download(artifact); } }}><ChangesReviewContext value={request => { previewOpener.current=document.activeElement as HTMLElement; previewOwner.showWorkbench(); fileWorkbench.current?.openChanges(request); }}><AppFrame home={home} initialSidebarPreference={initialSidebarPreference} onSidebarPreferenceChange={saveShellLayout} sidebarPublication={routeState.context.publication} dismissSidebarLabel={tx('sidebar:toggle.dismiss')} onSidebarDismiss={retirePendingSidebarNavigation}
+  return <TaskNavigationProvider value={{ openTask: (task, title) => { previewOwner.showWorkbench(); fileWorkbench.current?.openTask(taskKey(task), title); }, openTasks: () => shell.send({ type: 'SCHEDULES' }) }}><SubagentScope onMode={setConversationMode} client={client} sessionId={activeSessionId} openAside={(id, title) => { previewOwner.showWorkbench(); fileWorkbench.current?.openAgent(id, title); }}><PreviewContext value={{ openPreview: artifact => { previewOpener.current = document.activeElement as HTMLElement; previewOwner.openPreview(artifact); setPreviewFocus(value => value + 1); }, download: artifact => { void previewOwner.download(artifact); } }}><ChangesReviewContext value={request => { previewOpener.current=document.activeElement as HTMLElement; previewOwner.showWorkbench(); fileWorkbench.current?.openChanges(request); }}><AppFrame home={home} initialSidebarPreference={initialSidebarPreference} onSidebarPreferenceChange={saveShellLayout} sidebarPublication={routeState.context.publication} dismissSidebarLabel={tx('sidebar:toggle.dismiss')} onSidebarDismiss={retirePendingSidebarNavigation}
     primary={geometry => <PrimaryNavigationRail label={tx('sidebar:navigation.label')} activeId={home ? 'home' : primaryRoute.kind}
       items={[
         { id: 'home', label: tx('sidebar:navigation.home'), icon: <IconHomeOutline16 size={18}/>, controls: 'home-sidebar', expanded: geometry.sidebarExpanded, select: () => { if (home) geometry.expandSidebar(); else shell.send({ type: 'HOME' }); } },
         { id: 'workflows', label: tx('workflows:nav.label'), icon: <IconWorkflow size={18}/>, select: () => shell.send({ type: 'WORKFLOWS' }) },
+        { id: 'subagents', label: tx('resources:subagents.nav'), icon: <IconAgentPresetOutline16/>, select: () => shell.send({type:'RESOURCES',module:'subagents'}) },
+        { id: 'mcp', label: tx('resources:mcp.title'), icon: <McpIcon/>, select: () => shell.send({type:'RESOURCES',module:'mcp'}) },
+        { id: 'skills', label: tx('resources:skills.title'), icon: <IconCodeOutline16/>, select: () => shell.send({type:'RESOURCES',module:'skills'}) },
         { id: 'schedules', label: tx('sidebar:navigation.schedules'), icon: <IconClockOutline16 size={18}/>, select: () => shell.send({ type: 'SCHEDULES' }) },
       ]}
       settings={{ id: 'settings', label: tx('settings:settings.settings'), icon: <IconSettingsOutline16 size={18}/>, select: () => shell.send({ type: 'SETTINGS' }) }}
       feedback={<ConnectionFeedback client={client} connection={connection} wide={false} settings={openConnectionSettings}/>}/>}
     sidebar={geometry => <HomeSidebar width={geometry.width} toggleSidebar={geometry.toggleSidebar} startSession={() => { createInWorkspace(workspace); geometry.dismissSidebar(); }}
-      browser={<WorkspaceNavigation transition={sessionTransition} associations={associations} key={state.authorityRevision ?? 0} host={workspaceHost} client={client} state={state} endpoint={endpoint}
+      browser={<WorkspaceNavigation pins={pins} transition={sessionTransition} associations={associations} key={state.authorityRevision ?? 0} host={workspaceHost} client={client} state={state} endpoint={endpoint}
         metadataChanged={removed => { if (removed && center.kind === 'new-conversation' && center.workspaceId === removed) shell.send({ type: 'DRAFT' }); }}
         workspaceSettings={(id, label) => { openSettings(workspaceSettingsTarget(id, label)); geometry.dismissSidebar(); }} workspace={workspace} selected={selected}
         draft={center.kind === 'new-conversation' && workspace ? { workspaceId: workspace, binding: String(draftBinding), focus: focusDraft } : undefined} selectWorkspace={id => { createInWorkspace(id, true); geometry.dismissSidebar(); }}
         openSession={id => open(id, undefined, geometry)} openViews={openViews} closeView={closeView} closeAllViews={closeAllViews} createSession={id => { createInWorkspace(id, true); geometry.dismissSidebar(); }} deleteSession={setDeletingSession}
         forkSession={id => shell.send({ type: 'OPEN', destination: { kind: 'fork-session', sessionId: id, sidebar: !!geometry.overlay } })} />}/>}
     rightOpen={home && previews.mode !== 'collapsed'} rightPanel={geometry => <RightPanel docked={previews.mode !== 'preview'} {...geometry} fullscreen={previews.mode === 'workbench' ? workbenchFullscreen : previews.mode === 'preview' && previews.workspace?.fullscreen} open={home && previews.mode !== 'collapsed'} title={previews.mode === 'preview' ? tx('artifacts:workspace.title') : tx('artifacts:workbench.start')}>
-      <Workbench renderTaskTitle={(id, fallback) => <TaskTabTitle client={client} identity={id} fallback={fallback}/>} renderTask={id => { const task = parseTaskKey(id); return task && <div className={schedulerCss.taskTab}><TaskDetail client={client} task={task} openSession={openTaskSession}/></div>; }} renderAgent={(id, visible) => <SubagentAside id={id} visible={visible}/>} fileRef={fileWorkbench} key={JSON.stringify([state.generation, state.authorityRevision, selected, view?.target, workbenchTarget, fileAuthority])} closePanel={resetPresentation=>{if(resetPresentation)setWorkbenchFullscreen(false);collapsePanel();}} host={workspaceHost} previews={workbenchPreviews} scope={workspaceAuthority.getCatalog()} target={workbenchTarget} active={home} visible={previews.mode === 'workbench'} floatingVisible={previews.mode === 'workbench' || previews.mode === 'collapsed'} fullscreen={workbenchFullscreen || !geometry.canShow} toggleFullscreen={() => { if (!geometry.canShow) {setWorkbenchFullscreen(false);collapsePanel();} else setWorkbenchFullscreen(value => !value); }}/>
-      <PreviewWorkspace openWorkbench={() => previewOwner.showWorkbench()} owner={previewOwner} snapshot={previews} focusRequest={previewFocus} returnFocus={returnPreviewFocus}/>
+      <Workbench renderSideQuestion={sideQuestionAvailable ? visible => <BtwPanel client={client} sessionId={view!.id} visible={visible} close={collapsePanel}/> : undefined} renderTaskTitle={(id, fallback) => <TaskTabTitle client={client} identity={id} fallback={fallback}/>} renderTask={id => { const task = parseTaskKey(id); return task && <div className={schedulerCss.taskTab}><TaskDetail client={client} task={task} openSession={openTaskSession}/></div>; }} renderAgent={(id, visible) => <SubagentAside id={id} visible={visible}/>} fileRef={fileWorkbench} key={JSON.stringify([state.generation, state.authorityRevision, selected, view?.target, workbenchTarget, fileAuthority])} closePanel={resetPresentation=>{if(resetPresentation)setWorkbenchFullscreen(false);collapsePanel();}} host={workspaceHost} previews={workbenchPreviews} scope={workspaceAuthority.getCatalog()} target={workbenchTarget} active={home} visible={previews.mode === 'workbench'} floatingVisible={previews.mode === 'workbench' || previews.mode === 'collapsed'} fullscreen={workbenchFullscreen || !geometry.canShow} toggleFullscreen={() => { if (!geometry.canShow) {setWorkbenchFullscreen(false);collapsePanel();} else setWorkbenchFullscreen(value => !value); }}/>
+      <PreviewWorkspace active={home} openSideQuestion={sideQuestionAvailable ? openSideQuestion : undefined} openWorkbench={() => previewOwner.showWorkbench()} owner={previewOwner} snapshot={previews} focusRequest={previewFocus} returnFocus={returnPreviewFocus}/>
     </RightPanel>}
     overlay={<><SchedulerNotices client={client}/><SettingsNavigationFeedback navigation={navigationActor}/></>}>
     {Object.values(state.views).filter(item => item.deletionRecovery).map(item => <section key={item.id} className="notice" aria-label={tx('common:app.deletion-recovery-for-value', { p0: sessionDisplayTitle(tx, item.summary) })}>
@@ -377,22 +430,24 @@ export function AppSurface({ client, workspaceHost, workspaceAuthority, connecti
         if (next) open(next); else focusSession();
       }
     }}/>}
-    <DocumentTitle client={client} sessionId={home || settingsOpen ? view?.id : undefined}/>
+    <DocumentTitle client={client} sessionId={home || settingsOpen ? activeSessionId : undefined}/>
     <OverlayScope className="primary-page" active={settingsOpen}>
       <Settings visible={settingsOpen} associations={associations} navigation={navigationActor} connection={connection} client={client} host={workspaceHost} theme={theme} setTheme={setTheme} />
     </OverlayScope>
-    {primaryRoute.kind === 'schedules' && <TaskManagerPage client={client} newTask={() => createInWorkspace()} openSession={openTaskSession}/>}
+    {primaryRoute.kind === 'schedules' && <TaskManagerPage client={client} host={workspaceHost} authority={workspaceAuthority} openSession={openTaskSession}/>}
     {primaryRoute.kind === 'workflows' && <WorkflowsSurface surface={workflows} authority={workspaceAuthority} />}
-    <div className="primary-page" hidden={!home} inert={!home}><FileLinks.Provider value={file => { previewOwner.showWorkbench(); void fileWorkbench.current?.openFile(file.path, file.line); }}><section className={`session-panel ${agentCss.root}`} data-phase={view ? 'active' : 'hero'} data-shell-route={center.kind} id="session-view" role="region" aria-labelledby={view ? 'session-title' : undefined} aria-label={view ? undefined : tx('agent:conversation-header.product-title')}>
-      <ConversationHeader host={workspaceHost} authority={workspaceAuthority} client={client} view={view && { ...view, summary: state.sessions.find(session => session.id === view.id) ?? view.summary }} authorityRevision={state.authorityRevision}
+    {(['subagents','mcp','skills'] as const).map(module=><OverlayScope key={`${module}:${state.authorityRevision}`} className="primary-page" active={primaryRoute.kind===module}><ResourceSurface module={module} visible={primaryRoute.kind===module} client={client} host={workspaceHost} authority={workspaceAuthority} associations={associations} initialWorkspace={workspace}/></OverlayScope>)}
+    <div className="primary-page" hidden={!home} inert={!home}><FileLinks.Provider value={file => { previewOwner.showWorkbench(); void fileWorkbench.current?.openFile(file.path, file.line); }}><SessionPanelProvider><section className={`session-panel ${agentCss.root}`} data-phase={activeSessionId ? 'active' : 'hero'} data-shell-route={center.kind} id="session-view" role="region" aria-labelledby={activeSessionId ? 'session-title' : undefined} aria-label={activeSessionId ? undefined : tx('agent:conversation-header.product-title')}>
+      <ConversationHeader host={workspaceHost} authority={workspaceAuthority} client={client} sessionId={activeSessionId} summary={activeSummary} view={view} authorityRevision={state.authorityRevision}
         connected={connected} attached={attached} commandOpen={commandOpen}
-        previewToggle={previews.mode === 'collapsed' && <Button size="sm" className={agentCss.iconButton} data-preview-toggle aria-label={tx(previews.workspace ? 'artifacts:workspace.reopen' : 'artifacts:workbench.toggle')} title={tx('artifacts:workbench.toggle')} aria-expanded={false} onClick={event => { previewOpener.current = event.currentTarget; if (previews.workspace) previewOwner.reveal(); else previewOwner.showWorkbench(); setPreviewFocus(value => value + 1); }}><IconPanelLeftOutline16 className={agentCss.mirrored} /></Button>} invokeCommand={invokeCommand}
+        previewToggle={previews.mode === 'collapsed' && <>{sideQuestionAvailable && <Button size="sm" className={agentCss.iconButton} data-side-question-toggle aria-label={tx('agent:btw.title')} title={tx('agent:btw.title')} onClick={openSideQuestion}><IconQuestionOutline14/></Button>}<Button size="sm" className={agentCss.iconButton} data-preview-toggle aria-label={tx(previews.workspace ? 'artifacts:workspace.reopen' : 'artifacts:workbench.toggle')} title={tx('artifacts:workbench.toggle')} aria-expanded={false} onClick={event => { previewOpener.current = event.currentTarget; if (previews.workspace) previewOwner.reveal(); else previewOwner.showWorkbench(); setPreviewFocus(value => value + 1); }}><IconPanelLeftOutline16 className={agentCss.mirrored} /></Button></>} invokeCommand={invokeCommand}
         openOwningSettings={openOwningSettings} conversationMode={conversationMode} setConversationMode={setConversationMode}/>
 
       {view && <ConversationStatus client={client} sessionId={view.id} transition={sessionTransition?.sessionId === view.id ? sessionTransition.action : undefined} recover={action => {
         if (action === 'connection-settings') openConnectionSettings();
         else if (action === 'connect') void connection.reconnect();
         else if (action === 'refresh') runGlobal(() => client.refresh(view.id));
+        else if (client.getSnapshot().views[view.id]?.passiveHistory) focusSession(view.id);
         else {
           const current = committedRouteCurrent(shell);
           const route = shell.getSnapshot().context.route;
@@ -401,12 +456,22 @@ export function AppSurface({ client, workspaceHost, workspaceAuthority, connecti
         }
       }} />}
 
-      <section className={`conversation-panel ${agentCss.body}`} id="conversation-view" role={view && displayPreferences.codingView ? 'tabpanel' : undefined} aria-labelledby={view && displayPreferences.codingView ? `view-tab-${conversationMode}` : undefined} tabIndex={0}>
+      <section className={`conversation-panel ${agentCss.body}`} id="conversation-view" role={activeSessionId && displayPreferences.codingView ? 'tabpanel' : undefined} aria-labelledby={activeSessionId && displayPreferences.codingView ? `view-tab-${conversationMode}` : undefined} tabIndex={0}>
       <ConversationWidthControls active={!!view && conversationMode === 'chat'}/>
       <ConversationQuestionPanels client={client} sessionId={view?.id}>
       <ArtifactContext.Provider value={artifacts}><SubagentSurface mode={conversationMode}><div className={agentCss.scrollBody} data-conversation-scroll>
-      <ConversationLive previewCurrent={previewCurrent} onMode={setConversationMode} client={client} sessionId={view?.id} mode={conversationMode} retry={routeState.context.retry} forking={forkingResponse} historicalPending={routeState.matches('preparing')} disabled={commandOpen} onHistorical={transitionResponse}/>
-      <ConversationSeat intakeCommitted={center.kind !== 'session-draft'} draftOwner={composerDraft} client={client} host={workspaceHost} authority={workspaceAuthority} associations={associations} sessionId={view?.id}
+      <ConversationLive previewCurrent={previewCurrent} onMode={setConversationMode} client={client} sessionId={activeSessionId} mode={conversationMode} retry={routeState.context.retry} forking={forkingResponse} historicalPending={routeState.matches('preparing')} disabled={commandOpen} onHistorical={transitionResponse}
+        messageVersionFocus={messageVersionFocus}
+        onRetryMessage={(locator, replacementText) => {
+          const view = commandable();
+          if (view && lineageSwitchSafe(view)) shell.send({ type: 'OPEN', destination: { kind: 'retry-message', sessionId: view.id, locator, replacementText } });
+        }}
+        onSwitchMessageVersion={version => {
+          const view = commandable();
+          if (view && lineageSwitchSafe(view)) shell.send({ type: 'OPEN', destination: { kind: 'node', sessionId: view.id,
+            nodeId: version.node_id, conversationId: version.conversation_id, messageId: version.message_id ?? undefined } });
+        }}/>
+      <ConversationSeat visible={home} intakeCommitted={center.kind !== 'session-draft'} draftOwner={composerDraft} client={client} host={workspaceHost} authority={workspaceAuthority} associations={associations} sessionId={view?.id}
         initialWorkspace={workspace ?? (center.kind === 'new-conversation' ? center.workspaceId : undefined)}
         workspacePicked={id => { if (newConversationCurrent()) { shell.send({ type: 'DRAFT.WORKSPACE', workspaceId: id }); rememberWorkspace(id); } }}
         transitioning={!!routeState.context.retry} binding={String(draftBinding)} current={center.kind !== 'session' && routeState.context.draftSession ? startupCurrent : newConversationCurrent} executable={home && center.kind === 'session'} consumed={consumed} restored={restored}
@@ -428,6 +493,6 @@ export function AppSurface({ client, workspaceHost, workspaceAuthority, connecti
         close={() => shell.send({ type: 'COMMAND.CLOSE', command })}
         navigate={choice => { if (!commandCurrent() || command.route.kind !== 'session') return; shell.send({ type: 'OPEN', destination: choice.kind === 'node' ? { ...choice, sessionId: command.route.sessionId } : { kind: 'transition', sessionId: command.route.sessionId, action: choice.action, selection: choice.selection } }); }} />}
 
-    </section></FileLinks.Provider></div>
+    </section></SessionPanelProvider></FileLinks.Provider></div>
   </AppFrame></ChangesReviewContext></PreviewContext></SubagentScope></TaskNavigationProvider>;
 }

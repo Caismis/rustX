@@ -2,8 +2,8 @@
 //! capability materialization, preparation cancellation and parent loss.
 
 use crate::durable::CanonicalStore;
+use crate::durable::ConversationInboundCapability;
 use crate::durable::JournalStore;
-use crate::durable::inbox::ConversationInboundCapability;
 use std::sync::Arc;
 
 use super::super::{ChildPreparation, LocalConversationCore, LocalRuntimeDependencies};
@@ -14,21 +14,20 @@ use crate::runtime::subagent::catalog::SubagentName;
 use crate::runtime::subagent::ipc::{SUBAGENT_IPC_VERSION, SubagentChildSpec};
 use crate::runtime::subagent::resolver::{ResolvedSubagentSpec, ResolvedSubagentTool};
 use crate::tools::types::{
-    ToolApprovalPolicy, ToolConcurrencyPolicy, ToolDefinition, ToolExecutionPolicy,
-    ToolInvocationPolicy, ToolOrigin, ToolReplayPolicy,
+    ToolDefinition, ToolExecutionPolicy, ToolInvocationPolicy, ToolOrigin, ToolReplayPolicy,
 };
 
 #[cfg(feature = "mcp-fixture")]
 mod resources;
 
 const MODELS: &str = r#"[providers.local]
+protocol = "openai_chat_completions"
 base_url = "http://127.0.0.1:9/v1"
 api_key = "$RUSTX_CHILD_KEY"
 
 [models."local/model-a"]
 provider = "local"
 id = "model-a"
-protocol = "openai_chat_completions"
 context_window = 128000
 max_output_tokens = 512
 
@@ -181,8 +180,10 @@ fn spec_with_extensions(
                 ..Default::default()
             },
             agent: SubagentName::parse("explore").expect("canonical name"),
-            definition_digest: serde_json::from_value(serde_json::json!("sha256:frozen"))
-                .expect("digest"),
+            definition_digest: serde_json::from_value::<
+                crate::runtime::subagent::NamedAgentDefinitionDigest,
+            >(serde_json::json!("sha256:frozen"))
+            .expect("digest"),
             execution_deadline: None,
             instructions: "frozen child instructions".to_owned(),
             model: crate::model::frozen::test_frozen_model_spec(
@@ -195,14 +196,11 @@ fn spec_with_extensions(
                 crate::runtime::subagent::resolver::ResolvedSubagentMaterialization::default(),
             extensions,
         },
-        approval_mode: crate::runtime::ApprovalMode::Policy,
+        // Binding/gating proofs may carry tools; Full Access avoids Plan Ask
+        // stalls when a caller registers a mutating FakeTool.
+        approval_mode: crate::runtime::ApprovalMode::FullAccess,
         model_timeout_policy: crate::model::ModelTimeoutPolicy::default(),
         tool_deadline_policy: crate::tools::deadline::ToolExecutionDeadlinePolicy::default(),
-        context: crate::context::SessionContextPolicy {
-            reserve_tokens: 0,
-            keep_recent_tokens: 0,
-            summary_output_cap: None,
-        },
         workspace: root.join("workspace"),
         incarnation: "incarnation-test".to_owned(),
         terminal: crate::runtime::subagent::ipc::ChildTerminalMode::Normal,
@@ -274,7 +272,10 @@ async fn child_binding_gates_historical_guidance_before_activation() {
         store.load_pending().unwrap()[0].message_id,
         accepted.message_id
     );
-    assert!(store.load_canonical().unwrap().is_empty());
+    assert_eq!(
+        store.load_canonical().unwrap(),
+        [] as [crate::message::types::MessageBlock; 0]
+    );
     assert!(
         !store
             .read_events(None, 128)
@@ -370,12 +371,9 @@ async fn ext259_parent_and_concurrent_child_todo_lists_never_alias() {
             .todo_snapshot()
             .expect("a Todo-enabled child composes a list")
     };
-    assert!(
-        parent
-            .todo_snapshot()
-            .expect("parent list")
-            .tasks
-            .is_empty()
+    assert_eq!(
+        parent.todo_snapshot().expect("parent list").tasks,
+        [] as [crate::tools::todo::TodoTask; 0]
     );
     for child in &children {
         assert!(
@@ -464,7 +462,8 @@ fn todo_result_message(
             truncation: None,
             workflow: None,
             managed_output: None,
-        },
+        }
+        .into(),
     })
 }
 
@@ -537,12 +536,8 @@ async fn ext256_a_child_projects_only_its_frozen_extension_composition() {
     // enables the extension and configures it differently.
     std::fs::write(
         dir.path().join("workspace/rustx.toml"),
-        r#"schema_version = 10
+        r#"schema_version = 13
 agent_id = "agent-host"
-
-[context]
-reserve_tokens = 0
-keep_recent_tokens = 0
 
 
 [agent]
@@ -703,12 +698,8 @@ async fn ext256_child_materialization_never_rereads_configuration_for_its_extens
     let dir = lab();
     std::fs::write(
         dir.path().join("workspace/rustx.toml"),
-        r#"schema_version = 10
+        r#"schema_version = 13
 agent_id = "agent-host"
-
-[context]
-reserve_tokens = 0
-keep_recent_tokens = 0
 
 
 [agent]
@@ -939,6 +930,21 @@ async fn the_final_report_rule_is_runtime_owned_and_terminal_mode_aware() {
         ),
         "without a schema no workflow_output terminal is installed"
     );
+    let refusal = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        text.runtime()
+            .child_control()
+            .expect("child runtime")
+            .submit_parent_guidance(
+                crate::message::types::UserSource::Agent {
+                    agent_id: crate::runtime::identity::AgentId::new("agent-parent"),
+                },
+                Vec::new(),
+            )
+    }));
+    assert!(
+        refusal.is_err(),
+        "a schema-free Workflow AgentRun is WorkflowAgentRun, never SubagentChild"
+    );
 }
 
 /// Issue #146: the execution binding is not project-instruction
@@ -1039,7 +1045,6 @@ async fn frozen_skill_definitions_keep_live_locations_without_copying_assets() {
                 skill_id: package.id().clone(),
                 version_id: package.version_id().clone(),
             },
-            dependencies: package.dependencies().clone(),
             catalog_entry: crate::skills::SkillCatalogEntry {
                 name: "selected".into(),
                 description: "Frozen summary".into(),
@@ -1320,6 +1325,8 @@ fn fixture_binding(test_name: &str, prefix: &str) -> crate::tools::mcp::McpServe
             ]),
         },
         policy: ToolInvocationPolicy::default(),
+        permissions: None,
+        tool_permissions: std::collections::BTreeMap::new(),
     }
 }
 
@@ -1350,10 +1357,8 @@ async fn frozen_fixture_tool(
         id: ToolId::new(format!("mcp:{server_id}:{name}")),
         name: tool.name,
         description: tool.description,
-        input_schema: tool.input_schema,
+        input_schema: tool.input_schema.into(),
         execution_policy: binding.policy.execution,
-        concurrency_policy: binding.policy.concurrency,
-        approval_policy: binding.policy.approval,
         replay_policy: ToolReplayPolicy::Never,
         origin: ToolOrigin::Mcp {
             server_id: server_id.clone(),
@@ -1512,10 +1517,8 @@ async fn a_missing_mcp_definition_fails_before_the_child_is_ready() {
         id: ToolId::new("mcp:gamma:gamma_absent"),
         name: "gamma_absent".to_owned(),
         description: "a tool the server does not publish".to_owned(),
-        input_schema: serde_json::json!({"type": "object"}),
+        input_schema: serde_json::json!({"type": "object"}).into(),
         execution_policy: ToolExecutionPolicy::ForegroundOnly,
-        concurrency_policy: ToolConcurrencyPolicy::Sequential,
-        approval_policy: ToolApprovalPolicy::Never,
         replay_policy: ToolReplayPolicy::Never,
         origin: ToolOrigin::Mcp {
             server_id: server_id.clone(),
@@ -1566,10 +1569,8 @@ async fn an_unreachable_required_mcp_server_fails_child_composition() {
         id: ToolId::new("tool-get-issue"),
         name: "get_issue".to_owned(),
         description: "issue".to_owned(),
-        input_schema: serde_json::json!({"type": "object"}),
+        input_schema: serde_json::json!({"type": "object"}).into(),
         execution_policy: ToolExecutionPolicy::ForegroundOnly,
-        concurrency_policy: ToolConcurrencyPolicy::Sequential,
-        approval_policy: ToolApprovalPolicy::Never,
         replay_policy: ToolReplayPolicy::Never,
         origin: ToolOrigin::Mcp {
             server_id: server_id.clone(),
@@ -1600,6 +1601,8 @@ async fn an_unreachable_required_mcp_server_fails_child_composition() {
                 environment: std::collections::BTreeMap::new(),
             },
             policy: ToolInvocationPolicy::default(),
+            permissions: None,
+            tool_permissions: std::collections::BTreeMap::new(),
         },
     );
     let error = LocalConversationCore::compose_subagent_child(
@@ -1625,10 +1628,8 @@ async fn a_missing_frozen_mcp_binding_is_never_rediscovered() {
         id: ToolId::new("tool-get-issue"),
         name: "get_issue".to_owned(),
         description: "issue".to_owned(),
-        input_schema: serde_json::json!({"type": "object"}),
+        input_schema: serde_json::json!({"type": "object"}).into(),
         execution_policy: ToolExecutionPolicy::ForegroundOnly,
-        concurrency_policy: ToolConcurrencyPolicy::Sequential,
-        approval_policy: ToolApprovalPolicy::Never,
         replay_policy: ToolReplayPolicy::Never,
         origin: ToolOrigin::Mcp {
             server_id: server_id.clone(),
@@ -1658,4 +1659,19 @@ async fn a_missing_frozen_mcp_binding_is_never_rediscovered() {
         format!("{error:?}").contains("was not given a binding"),
         "the child refuses rather than looking a server up for itself: {error:?}"
     );
+}
+
+#[test]
+fn configured_baseline_keys_survive_child_reconstruction() {
+    let entries = vec![
+        ("HOME".to_owned(), "/home/ada".to_owned()),
+        ("LANG".to_owned(), "C.UTF-8".to_owned()),
+        ("LC_ALL".to_owned(), "C.UTF-8".to_owned()),
+        ("PATH".to_owned(), "/usr/local/bin:/usr/bin".to_owned()),
+        ("TOKEN".to_owned(), "kept".to_owned()),
+    ];
+    let environment =
+        super::configured_child_environment(entries.clone()).expect("configured baseline");
+    assert_eq!(environment.authorized_entries(), entries.as_slice());
+    assert!(crate::tools::environment::ToolEnvironment::from_authorized(entries).is_err());
 }

@@ -8,13 +8,13 @@ use crate::context::{
     PostToolBatchOpportunity,
 };
 use crate::conversation::ConversationState;
-use crate::durable::AuxiliaryStore;
 use crate::durable::CanonicalStore;
+use crate::durable::InboxStore;
 use crate::durable::JournalStore;
 use crate::durable::ObservationStore;
 use crate::durable::PublicationStore;
 use crate::durable::RequestStore;
-use crate::durable::inbox::InboxStore;
+use crate::durable::observation::EnvelopeNativeObservation;
 use crate::events::interaction::{InteractionSettlement, InteractionSubject};
 use crate::events::types::{EVENT_SCHEMA_VERSION, RuntimeEvent, RuntimeEventEnvelope};
 use crate::message::content::TextBlock;
@@ -151,7 +151,8 @@ fn checkpoint_model_status_tracks_body_eviction_under_shared_capture_budget() {
             sections: Vec::new(),
             rendered: "s".repeat(12_000),
         })
-        .collect();
+        .collect::<Vec<_>>()
+        .into();
     let checkpoint = projection
         .capture_working_seed()
         .checkpoint_candidate()
@@ -194,7 +195,7 @@ fn checkpoint_keeps_goal_control_state_when_history_exhausts_inline_budget() {
         origin: crate::goal::GoalOrigin::RuntimeControl,
         last_round_message_id: None,
     };
-    projection.snapshot.goal =
+    *projection.snapshot.goal =
         Some(crate::observation::goal::RuntimeClientGoalView::from_native(Some(&goal)));
     assert!(
         projection
@@ -220,17 +221,19 @@ fn checkpoint_keeps_goal_control_state_when_history_exhausts_inline_budget() {
             sections: Vec::new(),
             rendered: "s".repeat(12_000),
         })
-        .collect();
+        .collect::<Vec<_>>()
+        .into();
     let checkpoint = projection
         .capture_working_seed()
         .checkpoint_candidate()
         .unwrap();
     assert_eq!(
-        checkpoint.snapshot.goal, projection.snapshot.goal,
+        checkpoint.snapshot.goal,
+        projection.snapshot.goal.owned(),
         "history pressure must not erase the current Goal or its CAS controls"
     );
     assert!(
-        crate::observation::bounded::bounded_bytes(
+        rustx_types::observation::bounded::bounded_bytes(
             &checkpoint,
             crate::observation::bounded::CHECKPOINT_TARGET_BYTES
         )
@@ -270,7 +273,9 @@ fn t14_t20_workflow_native_revision_gaps_preserve_complete_replay_and_checkpoint
                 .iter()
                 .any(|(cursor, event)| { *cursor == record.cursor && event == &record.event })
         );
-        let RuntimeClientEvent::ProjectionTransition { events, metadata } = &record.event else {
+        let full = crate::runtime_client::delta::expand_event(&folded, &record.event)
+            .expect("valid cursor delta");
+        let RuntimeClientEvent::ProjectionTransition { events, metadata } = &full else {
             panic!("one complete Runtime transition");
         };
         let [
@@ -285,8 +290,8 @@ fn t14_t20_workflow_native_revision_gaps_preserve_complete_replay_and_checkpoint
         folded.snapshot.workflows.clone_from(replacement);
         folded.cursor = record.cursor;
         folded.read_cut.clone_from(&metadata.read_cut);
-        folded.collections.clone_from(&metadata.collections);
-        folded.content.clone_from(&metadata.content);
+        folded.collections = metadata.collections.clone();
+        folded.content = metadata.content.clone();
         assert_eq!(folded, projection.checkpoint_candidate().unwrap());
         projection
             .validate_checkpoint_cut(&initial.read_cut)
@@ -319,7 +324,10 @@ fn t14_t15_workflow_subdomain_page_and_value_use_the_same_native_owner_cut() {
     else {
         panic!("original native Workflow fixture");
     };
-    assert!(!original.runs.is_empty());
+    assert_ne!(
+        original.runs,
+        [] as [crate::runtime::workflow::read_model::WorkflowRunView; 0]
+    );
     let source =
         crate::observation::workflow_source::WorkflowReadSource::new(Arc::new(original.clone()));
     source.prepare();
@@ -632,7 +640,7 @@ fn r1_primary_request_usage_survives_reduced_native_witness_and_auxiliary_interl
             ))
             .unwrap();
         publish_source_fact(&mut projection, |projection| {
-            projection.apply_native_batch(attempt_started.observation.as_deref().unwrap());
+            projection.apply_native_batch(attempt_started.observation.native_batch().unwrap());
         });
 
         let snapshot = raw_publication_snapshot(crate::context::resources::LedgerFrontier(
@@ -641,7 +649,7 @@ fn r1_primary_request_usage_survives_reduced_native_witness_and_auxiliary_interl
         let started = store
             .commit_model_turn_start(&[], &snapshot, chrono::Utc::now())
             .unwrap();
-        let started_native = started.started.observation.as_deref().unwrap();
+        let started_native = started.started.observation.native_batch().unwrap();
         let NativeObservationTransition::RequestStart {
             started: started_witness,
             ..
@@ -689,7 +697,7 @@ fn r1_primary_request_usage_survives_reduced_native_witness_and_auxiliary_interl
                 },
             ))
             .unwrap();
-        let terminal_native = terminal.observation.as_deref().unwrap();
+        let terminal_native = terminal.observation.native_batch().unwrap();
         let NativeObservationTransition::Single(terminal_witness) = &terminal_native.transition
         else {
             panic!("primary request terminal has one native witness");
@@ -767,11 +775,12 @@ fn r1_primary_request_usage_survives_reduced_native_witness_and_auxiliary_interl
             )
             .unwrap();
         publish_source_fact(&mut projection, |projection| {
-            projection.apply_native_batch(call_started.event.observation.as_deref().unwrap());
+            projection.apply_native_batch(call_started.event.observation.native_batch().unwrap());
         });
         let request_started = store
             .commit_auxiliary_request_start(
                 &AuxiliaryRequestStart {
+                    invocation: crate::model::auxiliary::fixture_invocation_identity(),
                     call_id: call_id.clone(),
                     ordinal: 0,
                     request_id: auxiliary_request_id.clone(),
@@ -781,7 +790,8 @@ fn r1_primary_request_usage_survives_reduced_native_witness_and_auxiliary_interl
             )
             .unwrap();
         publish_source_fact(&mut projection, |projection| {
-            projection.apply_native_batch(request_started.event.observation.as_deref().unwrap());
+            projection
+                .apply_native_batch(request_started.event.observation.native_batch().unwrap());
         });
         let auxiliary_terminal = crate::durable::auxiliary::auxiliary_settlement_envelope(
             store.conversation_id().clone(),
@@ -826,7 +836,7 @@ fn r1_primary_request_usage_survives_reduced_native_witness_and_auxiliary_interl
             .as_ref()
             .unwrap()
             .observation
-            .as_deref()
+            .native_batch()
             .unwrap();
         let NativeObservationTransition::Single(auxiliary_witness) = &auxiliary_native.transition
         else {
@@ -839,7 +849,8 @@ fn r1_primary_request_usage_survives_reduced_native_witness_and_auxiliary_interl
         let before_auxiliary = projection.cursor;
         publish_source_fact(&mut projection, |projection| {
             projection.apply_native_batch(auxiliary_native);
-            projection.apply_native_batch(auxiliary.call_settled.observation.as_deref().unwrap());
+            projection
+                .apply_native_batch(auxiliary.call_settled.observation.native_batch().unwrap());
         });
         let auxiliary_events = collect(&mut projection, before_auxiliary);
         assert!(auxiliary_events.iter().flat_map(|event| event.event.facts()).any(|fact|
@@ -915,7 +926,7 @@ fn post_tool_batch_status(
         turn,
         ContributionOpportunities {
             fresh_inbound: None,
-            post_tool_batch: Some(PostToolBatchOpportunity),
+            post_tool_batch: Some(PostToolBatchOpportunity {}),
         },
         Some(crate::durable::TranscriptCursor::new(batch_cursor)),
     )
@@ -1180,7 +1191,7 @@ impl LiveStatusClient {
                             .iter()
                             .any(|existing| existing.status_message_id == status.status_message_id)
                         {
-                            self.statuses.push(status.clone());
+                            self.statuses.push(status.as_ref().clone());
                         }
                     }
                 }
@@ -1327,8 +1338,8 @@ fn replaying_a_composition_evicts_nothing_from_a_full_window() {
 //
 // Inbound acceptance is an independent durable boundary and may commit
 // anywhere in that window. The test below parks the loop at
-// `observe_status`, durably accepts an unrelated inbound message while it
-// is parked, folds that acceptance into the Runtime Client projection, and
+// `observe_status`, durably adopts an unrelated inbound message while it
+// is parked, folds that commit into the Runtime Client projection, and
 // only then releases the status. Anything that derived placement at the
 // fold would produce the inbound's cursor; the frozen fact does not.
 // -----------------------------------------------------------------------
@@ -1491,7 +1502,7 @@ impl AgentExecutionObserver for StatusParkObserver {
 /// blocked in `observe_status`, between the composition and its
 /// publication, for the whole body of this function. Returns the tool
 /// batch's own durable position and the later position the unrelated
-/// inbound was accepted at.
+/// inbound was adopted at.
 async fn drive_anchor_race(
     observer: Arc<StatusParkObserver>,
     projection: Arc<Mutex<RuntimeClientProjection>>,
@@ -1508,7 +1519,7 @@ async fn drive_anchor_race(
         .expect("the status park stays open");
     let batch_cursor = observer.tool_batch_cursor();
 
-    // An independent durable boundary: a new inbound message is accepted,
+    // An independent durable boundary: a new inbound message is adopted,
     // and the durable transcript advances past the batch.
     mailbox
         .enqueue(UserMessageBlock {
@@ -1525,25 +1536,22 @@ async fn drive_anchor_race(
         .select_pending_batch()
         .expect("select pending")
         .expect("the accepted inbound is pending");
-    let item = batch
-        .items()
-        .iter()
-        .find(|item| item.message().id == MessageId::new("unrelated-inbound"))
-        .expect("the accepted inbound is in the pending batch")
-        .clone();
-    let inbound_cursor = item
-        .transcript_cursor()
-        .expect("a visible inbound message is a durable transcript item");
-    assert!(
-        inbound_cursor > batch_cursor,
-        "the unrelated inbound is durably later than the tool batch"
+    let adopted = mailbox
+        .adopt_pending_batch(&batch, None)
+        .expect("canonical adoption");
+    let [receipt] = adopted.canonical_receipts.as_slice() else {
+        panic!("expected one adopted user");
+    };
+    let inbound_cursor = receipt
+        .transcript_cursor
+        .expect("canonical user transcript cursor");
+    assert!(inbound_cursor > batch_cursor);
+    projection.lock().expect("projection lock").apply(
+        ConversationObservation::CanonicalCommitted {
+            attempt_id: None,
+            receipt: receipt.clone(),
+        },
     );
-
-    // Fold the acceptance into the Runtime Client *before* the status.
-    projection
-        .lock()
-        .expect("projection lock")
-        .apply(ConversationObservation::InboundEnqueued(item));
     let (mid_flight, _) = projection
         .lock()
         .expect("projection lock")
@@ -1553,16 +1561,11 @@ async fn drive_anchor_race(
         mid_flight.statuses.is_empty(),
         "the parked composition has not been published yet"
     );
-    assert_eq!(
+    assert!(
         mid_flight
-            .inbound
-            .pending
-            .last()
-            .expect("the unrelated inbound is folded")
-            .message
-            .id,
-        MessageId::new("unrelated-inbound"),
-        "the projection has already folded the later durable position"
+            .messages
+            .iter()
+            .any(|message| message.id() == &MessageId::new("unrelated-inbound"))
     );
 
     release.send(()).expect("release the parked status");
@@ -1581,8 +1584,8 @@ async fn drive_anchor_race(
 /// 1. canonical ToolResult batch commits at cursor N
 /// 2. the PostToolBatch opportunity freezes N
 /// 3. the loop PARKS in observe_status, before the projection sees it
-/// 4. an unrelated inbound is durably accepted at cursor N+1
-/// 5. its InboundEnqueued observation is folded
+/// 4. an unrelated inbound is durably adopted at cursor N+1
+/// 5. its CanonicalCommitted observation is folded
 /// 6. the park is RELEASED and the status is folded
 /// 7. the published anchor is still N
 /// ```
@@ -1603,7 +1606,7 @@ fn anchor_race_model() -> Arc<FakeModel> {
         id: ToolCallId::new("call-anchor-1"),
         tool_id: ToolId::new(crate::tools::todo::TODO_TOOL_ID),
         name: "todo".to_owned(),
-        arguments: serde_json::json!({ "action": "create", "subject": "Anchor the status" }),
+        arguments: serde_json::json!({ "arguments": { "action": "create", "subject": "Anchor the status" } }),
     };
     let arguments_json = serde_json::to_string(&call.arguments).expect("serialize todo arguments");
     let stop_turn = || {
@@ -1737,6 +1740,10 @@ async fn a_later_inbound_cannot_relocate_a_prepared_post_tool_batch_status() {
     .expect("conversation identity matches the tool runtime");
     execution.observe(observer.as_ref());
     let _result = execution.run().await;
+    assert!(
+        *observer.parked.borrow(),
+        "the valid Todo invocation must reach the PostToolBatch rendezvous"
+    );
     let (batch_cursor, inbound_cursor) = controller.await.expect("controller task");
 
     let (snapshot, _) = projection
@@ -1757,7 +1764,7 @@ async fn a_later_inbound_cannot_relocate_a_prepared_post_tool_batch_status() {
     assert_ne!(
         published_anchor(status),
         Some(RuntimeClientTranscriptCursor::from(inbound_cursor)),
-        "an unrelated inbound accepted before the fold cannot relocate the status"
+        "an unrelated inbound adopted before the fold cannot relocate the status"
     );
 }
 
@@ -1796,7 +1803,7 @@ fn agent_status_opportunity_view_publishes_one_combined_observation() {
             fresh_inbound: Some(FreshInboundOpportunity {
                 target_message_id: MessageId::new("fresh-inbound"),
             }),
-            post_tool_batch: Some(PostToolBatchOpportunity),
+            post_tool_batch: Some(PostToolBatchOpportunity {}),
         },
         post_tool_batch_anchor: Some(crate::durable::TranscriptCursor::new(6)),
         status: AgentStatus {
@@ -1870,7 +1877,7 @@ fn todo_status_section_round_trips_the_wire_shape() {
 fn single_fact(
     event: &crate::runtime_client::types::RuntimeClientProtocolEvent,
 ) -> &RuntimeClientEvent {
-    let RuntimeClientEvent::ProjectionTransition { events, metadata } = &event.event else {
+    let RuntimeClientEvent::ProjectionTransition { events, metadata } = event.event.as_ref() else {
         panic!("complete native transition: {:?}", event.event);
     };
     assert_eq!(metadata.read_cut.revision, event.cursor.get());
@@ -2570,8 +2577,9 @@ fn trace_progress_retains_dependency_revision_but_retires_the_older_journal_cut(
         Ok(super::ReadDomainValues {
             projection_head: None,
             transcript: crate::observation::transcript::RuntimeClientTranscriptPage::default(),
+            transcript_rows: crate::observation::transcript::PreparedTranscriptHead::default(),
             occupancy: None,
-            trace: crate::observation::trace::TracePage::default(),
+            trace: Some(crate::observation::trace::TracePage::default()),
             trace_total: 0,
         }),
         true
@@ -2590,15 +2598,24 @@ fn t14_t19_worker_read_fence_keeps_one_native_cut_before_publication() {
         ))
         .unwrap();
     publish_source_fact(&mut projection, |projection| {
-        projection.apply_native_batch(first.observation.as_deref().unwrap());
+        projection.apply_native_batch(first.observation.native_batch().unwrap());
     });
     store
         .mark_observation_direct(first.sequence, first.sequence)
         .unwrap();
-    assert_eq!(
-        projection.checkpoint_candidate().unwrap(),
-        initial,
-        "a trace-only working update does not expose an unencoded published cut"
+    let first_published = projection.checkpoint_candidate().unwrap();
+    assert_eq!(first_published.cursor.get(), initial.cursor.get() + 1);
+    assert_eq!(first_published.read_cut.through, first.sequence);
+    assert_eq!(first_published.snapshot.trace, initial.snapshot.trace);
+    assert!(
+        projection
+            .replay
+            .back()
+            .unwrap()
+            .1
+            .facts()
+            .iter()
+            .any(|fact| { matches!(fact, RuntimeClientEvent::TraceChanged) })
     );
     let old_fence = projection.read_domain_cut().unwrap();
     assert_eq!(old_fence.through, first.sequence);
@@ -2622,7 +2639,7 @@ fn t14_t19_worker_read_fence_keeps_one_native_cut_before_publication() {
     second_event.turn_id = Some(TurnId::new("2"));
     let second = store.append_event(second_event).unwrap();
     publish_source_fact(&mut projection, |projection| {
-        projection.apply_native_batch(second.observation.as_deref().unwrap());
+        projection.apply_native_batch(second.observation.native_batch().unwrap());
     });
     store
         .mark_observation_direct(second.sequence, second.sequence)
@@ -2637,13 +2654,16 @@ fn t14_t19_worker_read_fence_keeps_one_native_cut_before_publication() {
         !projection.install_read_domains(&old_fence, Ok(old_read), true),
         "a coherent older worker read still cannot install at a newer native fence"
     );
-    assert_eq!(projection.checkpoint_candidate().unwrap(), initial);
+    let second_published = projection.checkpoint_candidate().unwrap();
+    assert_eq!(second_published.cursor.get(), initial.cursor.get() + 2);
+    assert_eq!(second_published.read_cut.through, second.sequence);
+    assert_eq!(second_published.snapshot.trace, initial.snapshot.trace);
     let read = current.read(&store).unwrap();
     publish_source_fact(&mut projection, |projection| {
         assert!(projection.install_read_domains(&current, Ok(read), true));
     });
     let published = projection.checkpoint_candidate().unwrap();
-    assert_eq!(published.cursor.get(), initial.cursor.get() + 1);
+    assert_eq!(published.cursor.get(), initial.cursor.get() + 3);
     assert_eq!(published.read_cut.through, second.sequence);
     assert_eq!(published.read_cut.source_cut, current.source_cut);
     assert_eq!(
@@ -2657,6 +2677,76 @@ fn t14_t19_worker_read_fence_keeps_one_native_cut_before_publication() {
             .journal,
         second.sequence
     );
+}
+
+#[test]
+fn display_reads_follow_observers_and_explicit_checkpoint_demand() {
+    let mut projection = projection();
+    projection.apply(event_observation(RuntimeEvent::TurnStarted));
+    let cut = projection.read_domain_cut().unwrap();
+    assert!(projection.read_domain_candidate().is_none());
+    let cursor = projection.cursor();
+    let (subscriber, _) = projection.subscribe(cursor).unwrap();
+    assert_eq!(projection.read_domain_candidate(), Some(cut.clone()));
+    projection.remove_subscriber(subscriber);
+    assert!(projection.read_domain_candidate().is_none());
+    assert_eq!(projection.read_domain_cut(), Some(cut.clone()));
+    assert_eq!(projection.request_read_domains(), Some((cut.clone(), true)));
+    assert_eq!(
+        projection.request_read_domains(),
+        Some((cut.clone(), false))
+    );
+    assert_eq!(projection.read_domain_candidate(), Some(cut.clone()));
+    assert_eq!(
+        projection.cursor(),
+        cursor,
+        "demand itself publishes nothing"
+    );
+    let domains = super::ReadDomainValues {
+        projection_head: projection.snapshot.context.projection_head.clone(),
+        transcript: projection.snapshot.transcript.owned(),
+        transcript_rows: projection.transcript_head.clone(),
+        occupancy: projection.snapshot.context.occupancy.clone(),
+        trace: Some(projection.snapshot.trace.owned()),
+        trace_total: 0,
+    };
+    assert!(projection.install_read_domains(&cut, Ok(domains), false));
+    assert!(!projection.read_domains_requested);
+    assert!(projection.read_domain_candidate().is_none());
+    projection.apply(event_observation(RuntimeEvent::TurnStarted));
+    assert!(projection.read_domain_cut().is_some());
+    assert!(
+        projection.read_domain_candidate().is_none(),
+        "a completed request is not a permanent observer"
+    );
+}
+
+#[test]
+fn dormant_display_preserves_serviceable_semantic_replay() {
+    let mut projection = projection();
+    let cursor = projection.cursor();
+    projection.apply(event_observation(RuntimeEvent::AttemptStarted {
+        attempt_id: attempt(),
+    }));
+    projection.apply(event_observation(RuntimeEvent::TurnStarted));
+    projection.apply(event_observation(RuntimeEvent::TurnCompleted));
+    assert!(projection.read_domain_candidate().is_none());
+    let published = projection.cursor();
+    assert!(published > cursor);
+    let (subscriber, _) = projection.subscribe(cursor).unwrap();
+    let mut consumed = cursor;
+    while consumed < published {
+        let super::SubscriberPoll::Event(event) = projection.poll_subscriber(subscriber) else {
+            panic!("every retained semantic event must remain replayable");
+        };
+        assert_eq!(event.cursor.get(), consumed.get() + 1);
+        consumed = event.cursor;
+    }
+    assert_eq!(
+        projection.poll_subscriber(subscriber),
+        super::SubscriberPoll::Pending
+    );
+    assert!(projection.read_domain_candidate().is_some());
 }
 
 #[test]
@@ -2675,11 +2765,11 @@ fn read_failure_requires_successful_source_read_at_the_current_dependency_revisi
     assert!(projection.read_domain_cut().is_none());
     let cursor = projection.cursor();
     assert_eq!(
-        projection.request_failed_read_repair(),
+        projection.request_read_domains(),
         Some((failed.clone(), true))
     );
     assert_eq!(
-        projection.request_failed_read_repair(),
+        projection.request_read_domains(),
         Some((failed.clone(), false))
     );
     assert_eq!(
@@ -2709,9 +2799,10 @@ fn read_failure_requires_successful_source_read_at_the_current_dependency_revisi
     );
     let domains = super::ReadDomainValues {
         projection_head: projection.snapshot.context.projection_head.clone(),
-        transcript: projection.snapshot.transcript.clone(),
+        transcript: projection.snapshot.transcript.owned(),
+        transcript_rows: projection.transcript_head.clone(),
         occupancy: None,
-        trace: crate::observation::trace::TracePage::default(),
+        trace: Some(crate::observation::trace::TracePage::default()),
         trace_total: 0,
     };
     assert!(!projection.install_read_domains(&failed, Ok(domains.clone()), true));
@@ -2748,8 +2839,9 @@ fn durable_read_cut_retires_stale_results_without_overwriting_semantics() {
         Ok(super::ReadDomainValues {
             projection_head: None,
             transcript: crate::observation::transcript::RuntimeClientTranscriptPage::default(),
+            transcript_rows: crate::observation::transcript::PreparedTranscriptHead::default(),
             occupancy: None,
-            trace: crate::observation::trace::TracePage::default(),
+            trace: Some(crate::observation::trace::TracePage::default()),
             trace_total: 0,
         }),
         true
@@ -2840,7 +2932,7 @@ fn t14_t19_audit_receipt_fences_exact_stream_and_preserves_deferred_settlement_h
             .is_none()
     );
     assert!(
-        matches!(&events[0],RuntimeClientEvent::AssistantPublicationDeferredSettled {settlement_head,..} if settlement_head==&projection.snapshot.publication_settlements)
+        matches!(&events[0],RuntimeClientEvent::AssistantPublicationDeferredSettled {settlement_head,..} if settlement_head==projection.snapshot.publication_settlements.value())
     );
     assert_eq!(projection.snapshot.publication_settlements.len(), 2);
     assert_eq!(
@@ -2969,7 +3061,7 @@ fn representative_sequence() -> Vec<ConversationObservation> {
         event_observation(RuntimeEvent::ToolExecutionCompleted {
             tool_call_id: ToolCallId::new("call_1"),
             tool_id: ToolId::new("tool-alpha"),
-            result: success_result(),
+            result: success_result().into(),
         }),
         event_observation(RuntimeEvent::TurnCompleted),
         event_observation(RuntimeEvent::AttemptCompleted {
@@ -3052,6 +3144,7 @@ fn request_payloads_stay_internal_and_trace_is_owned_by_journal_batch() {
             operation_id: crate::runtime::identity::CompactionOperationId::new(
                 "fixture-compaction",
             ),
+            mode: crate::context::operation::CompactionMode::Blocking,
         },
         RuntimeEvent::CompactionCompleted {
             operation_id: crate::runtime::identity::CompactionOperationId::new(
@@ -3101,6 +3194,139 @@ fn request_payloads_stay_internal_and_trace_is_owned_by_journal_batch() {
 }
 
 #[test]
+fn accepted_compaction_fragments_advance_only_matching_live_progress() {
+    use crate::model::auxiliary::{AuxiliarySourceRange, AuxiliarySourceRole};
+    use crate::runtime::identity::CompactionOperationId;
+    let mut projection = projection();
+    let operation = CompactionOperationId::new("progress");
+    let range = AuxiliarySourceRange {
+        projection_index: 0,
+        role: AuxiliarySourceRole::User,
+        byte_start: 0,
+        byte_end: 5,
+    };
+    let chunk = |operation_id, accepted_fragments| RuntimeEvent::CompactionChunkAccepted {
+        operation_id,
+        accepted_fragments,
+        source_ranges: vec![range.clone()],
+        generation: None,
+    };
+    apply_event(
+        &mut projection,
+        RuntimeEvent::CompactionStarted {
+            operation_id: operation.clone(),
+            mode: crate::context::operation::CompactionMode::Blocking,
+        },
+    );
+    apply_event(
+        &mut projection,
+        chunk(CompactionOperationId::new("other"), 1),
+    );
+    apply_event(&mut projection, chunk(operation.clone(), 2));
+    assert_eq!(
+        projection
+            .snapshot()
+            .unwrap()
+            .0
+            .context
+            .compaction_progress
+            .unwrap()
+            .accepted_fragments,
+        0
+    );
+    apply_event(&mut projection, chunk(operation.clone(), 1));
+    apply_event(
+        &mut projection,
+        RuntimeEvent::CompactionFailed {
+            operation_id: CompactionOperationId::new("other"),
+            error: "stale".into(),
+        },
+    );
+    apply_event(&mut projection, chunk(operation.clone(), 1));
+    apply_event(
+        &mut projection,
+        RuntimeEvent::CompactionStarted {
+            operation_id: operation.clone(),
+            mode: crate::context::operation::CompactionMode::Blocking,
+        },
+    );
+    let (snapshot, _) = projection.snapshot().unwrap();
+    assert_eq!(
+        snapshot
+            .context
+            .compaction_progress
+            .unwrap()
+            .accepted_fragments,
+        1
+    );
+    assert_eq!(snapshot.context.compaction_count, 0);
+    assert!(snapshot.context.occupancy.is_none());
+    let events = collect(&mut projection, RuntimeClientCursor::new(0));
+    assert_eq!(
+        events
+            .iter()
+            .flat_map(|event| event.event.facts())
+            .filter(|fact| matches!(fact, RuntimeClientEvent::ContextCompactionProgressed { .. }))
+            .count(),
+        1
+    );
+    apply_event(
+        &mut projection,
+        RuntimeEvent::CompactionSkipped {
+            operation_id: operation,
+        },
+    );
+    let context = projection.snapshot().unwrap().0.context;
+    assert!(!context.compaction_in_progress);
+    assert!(context.compaction_progress.is_none());
+    assert_eq!(context.compaction_count, 0);
+}
+
+#[test]
+fn manual_compaction_cancellation_is_not_a_failure_or_completion() {
+    let mut projection = projection();
+    let operation_id = crate::runtime::identity::CompactionOperationId::new("cancelled-compaction");
+    for event in [
+        RuntimeEvent::CompactionStarted {
+            operation_id: operation_id.clone(),
+            mode: crate::context::operation::CompactionMode::Blocking,
+        },
+        RuntimeEvent::CompactionCancelled { operation_id },
+    ] {
+        projection.apply(ConversationObservation::ManualCompactionEvent {
+            request_id: None,
+            event,
+        });
+    }
+    let context = projection.snapshot().unwrap().0.context;
+    let manual = context.manual_compaction.unwrap();
+    assert!(manual.released && manual.cancelled);
+    assert!(!manual.skipped);
+    assert!(manual.error.is_none());
+    assert!(!context.compaction_in_progress);
+    assert!(context.compaction_progress.is_none());
+    assert!(context.compaction_error.is_none());
+    assert_eq!(context.compaction_count, 0);
+    let events = collect(&mut projection, RuntimeClientCursor::new(0));
+    assert!(
+        events
+            .iter()
+            .flat_map(|event| event.event.facts())
+            .any(|fact| matches!(fact, RuntimeClientEvent::ContextCompactionCancelled { .. }))
+    );
+    assert!(
+        !events
+            .iter()
+            .flat_map(|event| event.event.facts())
+            .any(|fact| matches!(
+                fact,
+                RuntimeClientEvent::ContextCompacted { .. }
+                    | RuntimeClientEvent::ContextCompactionFailed { .. }
+            ))
+    );
+}
+
+#[test]
 fn manual_compaction_projects_without_fabricating_an_attempt_identity() {
     let mut projection = projection();
     projection.apply(ConversationObservation::ManualCompactionEvent {
@@ -3109,6 +3335,7 @@ fn manual_compaction_projects_without_fabricating_an_attempt_identity() {
             operation_id: crate::runtime::identity::CompactionOperationId::new(
                 "fixture-compaction",
             ),
+            mode: crate::context::operation::CompactionMode::Blocking,
         },
     });
     let admitted = projection
@@ -3515,7 +3742,7 @@ fn foreground_tool_identity_survives_reversed_completion() {
         RuntimeEvent::ToolExecutionCompleted {
             tool_call_id: ToolCallId::new("call_b"),
             tool_id: ToolId::new("tool-beta"),
-            result: success_result(),
+            result: success_result().into(),
         },
     );
     apply_event(
@@ -3523,7 +3750,7 @@ fn foreground_tool_identity_survives_reversed_completion() {
         RuntimeEvent::ToolExecutionCompleted {
             tool_call_id: ToolCallId::new("call_a"),
             tool_id: ToolId::new("tool-alpha"),
-            result: success_result(),
+            result: success_result().into(),
         },
     );
     let (snapshot, _) = projection.snapshot().expect("snapshot");
@@ -3616,7 +3843,7 @@ fn issue136_foreground_cancellation_phase_round_trips_through_projection() {
         RuntimeEvent::ToolExecutionCompleted {
             tool_call_id: call.id.clone(),
             tool_id: call.tool_id.clone(),
-            result: result.clone(),
+            result: result.clone().into(),
         },
     );
 
@@ -3711,7 +3938,7 @@ fn issue202_outcome_unknown_flows_through_projection_unchanged() {
         RuntimeEvent::ToolExecutionCompleted {
             tool_call_id: call.id.clone(),
             tool_id: call.tool_id.clone(),
-            result: result.clone(),
+            result: result.clone().into(),
         },
     );
 
@@ -3757,7 +3984,7 @@ fn issue136_before_start_commit_preserves_execution_distinction() {
             attempt_id: attempt(),
         }))
         .unwrap();
-    projection.apply_native_batch(started.observation.as_ref().unwrap());
+    projection.apply_native_batch(started.observation.native_batch().unwrap());
     let call = ToolCall {
         id: ToolCallId::new("call_before_start"),
         tool_id: ToolId::new("tool-before-start"),
@@ -3777,7 +4004,7 @@ fn issue136_before_start_commit_preserves_execution_distinction() {
         )
         .unwrap();
     projection.bootstrap_durable_message(&attempt(), &assistant);
-    projection.apply_native_batch(assistant_event.observation.as_ref().unwrap());
+    projection.apply_native_batch(assistant_event.observation.native_batch().unwrap());
     let result = cancelled_result(
         CancellationReason::RuntimeShutdown,
         ToolCancellationPhase::BeforeStart,
@@ -3790,7 +4017,7 @@ fn issue136_before_start_commit_preserves_execution_distinction() {
         id: MessageId::new("message-before-start"),
         tool_call_id: call.id.clone(),
         tool_id: call.tool_id.clone(),
-        result: result.clone(),
+        result: result.clone().into(),
     });
     let (_, before_commit) = projection.snapshot().unwrap();
     let (events, _) = store
@@ -3802,12 +4029,12 @@ fn issue136_before_start_commit_preserves_execution_distinction() {
             })],
         )
         .unwrap();
-    projection.apply_native_batch(events[0].observation.as_ref().unwrap());
+    projection.apply_native_batch(events[0].observation.native_batch().unwrap());
     let events = collect(&mut projection, before_commit);
     let facts: Vec<_> = events
         .iter()
         .flat_map(|event| event.event.facts())
-        .collect();
+        .collect::<Vec<_>>();
     assert_eq!(facts.iter().filter(|fact| matches!(fact,
         RuntimeClientEvent::ToolResultCommitted { result: projected, .. } if projected == &result
     )).count(), 1);
@@ -3861,7 +4088,7 @@ fn issue136_live_settlement_is_not_duplicated_by_tool_message_commit() {
         RuntimeEvent::ToolExecutionCompleted {
             tool_call_id: call.id.clone(),
             tool_id: call.tool_id.clone(),
-            result: result.clone(),
+            result: result.clone().into(),
         },
     );
     let (_, before_commit) = projection.snapshot().expect("snapshot before commit");
@@ -3875,7 +4102,7 @@ fn issue136_live_settlement_is_not_duplicated_by_tool_message_commit() {
             id: MessageId::new("message-during-execution"),
             tool_call_id: call.id.clone(),
             tool_id: call.tool_id.clone(),
-            result: result.clone(),
+            result: result.clone().into(),
         }),
         transcript_cursor: Some(crate::durable::TranscriptCursor::new(1)),
     });
@@ -4152,7 +4379,10 @@ fn inbound_diagnostics_fold_from_mailbox_observations() {
     // records the watermark.
     projection.apply(ConversationObservation::InboundDrained(drained));
     let (snapshot, _) = projection.snapshot().expect("snapshot");
-    assert!(snapshot.inbound.pending.is_empty());
+    assert_eq!(
+        snapshot.inbound.pending,
+        [] as [crate::runtime_client::snapshot::InboundItemView; 0]
+    );
     let last_drain = snapshot.inbound.last_drain.expect("drain recorded");
     assert_eq!(last_drain.watermark.get(), 2);
     assert_eq!(last_drain.count, 2);
@@ -4242,7 +4472,10 @@ fn interaction_pending_and_settled_fold_into_snapshot_and_events() {
         audit: Some((settled_audit, crate::durable::TranscriptCursor::new(2))),
     });
     let (snapshot, cursor) = projection.snapshot().expect("snapshot");
-    assert!(snapshot.pending_interactions.is_empty());
+    assert_eq!(
+        snapshot.pending_interactions,
+        [] as [crate::observation::interaction::RuntimeClientInteractionHeader; 0]
+    );
     assert_eq!(cursor, RuntimeClientCursor::new(2));
     let events = collect(&mut projection, RuntimeClientCursor::new(1));
     assert!(matches!(
@@ -4257,13 +4490,9 @@ fn interaction_pending_and_settled_fold_into_snapshot_and_events() {
 
     // The projection never turns a live prompt into a historical audit;
     // only the durable requested/settled audit observations do that.
-    assert!(
-        projection
-            .snapshot()
-            .expect("snapshot")
-            .0
-            .messages
-            .is_empty()
+    assert_eq!(
+        projection.snapshot().expect("snapshot").0.messages,
+        [] as [crate::message::types::MessageBlock; 0]
     );
 }
 
@@ -4365,7 +4594,10 @@ fn routed_interactions_keep_multiple_sources_and_removals_independent() {
             &primary
         )]
     );
-    assert!(snapshot.messages.is_empty());
+    assert_eq!(
+        snapshot.messages,
+        [] as [crate::message::types::MessageBlock; 0]
+    );
 }
 
 /// The snapshot and its cursor linearize: the returned cursor is the
@@ -4375,7 +4607,10 @@ fn snapshot_and_cursor_are_linearized() {
     let mut projection = projection();
     let (snapshot, cursor) = projection.snapshot().expect("snapshot");
     assert_eq!(cursor, RuntimeClientCursor::new(0));
-    assert!(snapshot.messages.is_empty());
+    assert_eq!(
+        snapshot.messages,
+        [] as [crate::message::types::MessageBlock; 0]
+    );
     apply_event(
         &mut projection,
         RuntimeEvent::AttemptStarted {
@@ -4883,7 +5118,7 @@ fn durable_agent_projection_preserves_identity_across_resume_and_rejects_old_act
             }
             _ => None,
         })
-        .collect();
+        .collect::<Vec<_>>();
     assert_eq!(
         states,
         vec![
@@ -4944,7 +5179,10 @@ fn workflow_activations_do_not_become_continuable_agent_rows() {
     });
     projection.apply(ConversationObservation::SubagentActivity(workflow));
     let (snapshot, cursor) = projection.snapshot().unwrap();
-    assert!(snapshot.agents.is_empty());
+    assert_eq!(
+        snapshot.agents,
+        [] as [crate::runtime_client::snapshot::RuntimeClientAgent; 0]
+    );
     assert_eq!(cursor, RuntimeClientCursor::new(0));
 }
 
@@ -5012,7 +5250,7 @@ fn t20_replay_byte_budget_covers_every_event_and_evicts_in_cursor_order() {
     );
     assert!(projection.replay_bytes <= RUNTIME_CLIENT_REPLAY_BYTES);
     assert!(projection.replay.iter().all(|(_, event)| {
-        crate::observation::bounded::bounded_bytes(
+        rustx_types::observation::bounded::bounded_bytes(
             event,
             crate::observation::bounded::CHECKPOINT_TARGET_BYTES,
         )
@@ -5031,8 +5269,8 @@ fn t14_t20_retained_cut_lookup_uses_exact_metadata_and_bounded_cursor_index() {
             events: Vec::new(),
             metadata: super::super::checkpoint::ProjectionMetadata {
                 read_cut: cut.clone(),
-                collections: Vec::new(),
-                content: Vec::new(),
+                collections: Arc::default(),
+                content: Arc::default(),
             },
         },
         1,
@@ -5101,7 +5339,7 @@ fn t06_t14_oversized_transition_is_one_foldable_checkpoint_and_converges() {
     projection.install_publication(encoded);
     assert_eq!(projection.cursor.get(), initial.cursor.get() + 1);
     let (cursor, event) = projection.replay.back().unwrap();
-    let RuntimeClientEvent::ProjectionTransition { events, metadata } = event else {
+    let RuntimeClientEvent::ProjectionTransition { events, metadata } = event.as_ref() else {
         panic!("one complete native transition");
     };
     let [
@@ -5117,15 +5355,15 @@ fn t06_t14_oversized_transition_is_one_foldable_checkpoint_and_converges() {
     assert_eq!(checkpoint.cursor, *cursor);
     let mut folded = checkpoint.as_ref().clone();
     folded.read_cut.clone_from(&metadata.read_cut);
-    folded.content.clone_from(&metadata.content);
-    folded.collections.clone_from(&metadata.collections);
+    folded.content = metadata.content.clone();
+    folded.collections = metadata.collections.clone();
     assert_eq!(
         folded,
         projection.checkpoint_candidate().unwrap(),
         "complete replacement preserves all cut, domain, identity, frontier, and settlement fields"
     );
     assert!(
-        crate::observation::bounded::bounded_bytes(
+        rustx_types::observation::bounded::bounded_bytes(
             event,
             crate::observation::bounded::CHECKPOINT_TARGET_BYTES
         )
@@ -5355,7 +5593,7 @@ fn t14_native_admission_publishes_frozen_model_before_execution_starts() {
             attempt_id: attempt(),
             model,
             resource_revision: crate::runtime::identity::RuntimeResourceRevision::new(7),
-            approval_mode: crate::runtime::types::ApprovalMode::Policy,
+            approval_mode: crate::runtime::types::ApprovalMode::Plan,
         });
     });
     let current = projection.checkpoint_candidate().unwrap();
@@ -5365,7 +5603,10 @@ fn t14_native_admission_publishes_frozen_model_before_execution_starts() {
     assert_eq!(admitted.phase, RuntimeClientAttemptPhase::Admitted);
     assert_eq!(admitted.model.as_deref(), frozen.as_ref());
     assert_eq!(admitted.turn, 0);
-    assert!(admitted.foreground.is_empty());
+    assert_eq!(
+        admitted.foreground,
+        [] as [crate::observation::tool::ForegroundToolExecution; 0]
+    );
     let event = &projection.replay.back().unwrap().1;
     assert!(
         !event
@@ -5406,7 +5647,7 @@ fn native_running_tool_fixture() -> (
     let (mut projection, store) = initialized_source_projection();
     let started = append_source_attempt_start(&store, "progress-attempt-start");
     publish_source_fact(&mut projection, |projection| {
-        projection.apply_native_batch(started.observation.as_deref().unwrap());
+        projection.apply_native_batch(started.observation.native_batch().unwrap());
     });
     store
         .mark_observation_direct(started.sequence, started.sequence)
@@ -5434,7 +5675,7 @@ fn native_running_tool_fixture() -> (
         )
         .unwrap();
     publish_source_fact(&mut projection, |projection| {
-        projection.apply_native_batch(committed.observation.as_deref().unwrap());
+        projection.apply_native_batch(committed.observation.native_batch().unwrap());
     });
     store
         .mark_observation_direct(committed.sequence, committed.sequence)
@@ -5445,7 +5686,8 @@ fn native_running_tool_fixture() -> (
     projection.snapshot.attempt.as_mut().unwrap().foreground =
         projection.snapshot.message_descriptors[0]
             .tool_calls
-            .clone();
+            .clone()
+            .into();
     let started = store
         .append_event(source_tool_event(
             &store,
@@ -5463,7 +5705,7 @@ fn native_running_tool_fixture() -> (
     assert!(!prepared.native_direct);
     assert!(prepared.tool_occurrence.is_some());
     publish_source_fact(&mut projection, |projection| {
-        projection.apply_native_batch(started.observation.as_deref().unwrap());
+        projection.apply_native_batch(started.observation.native_batch().unwrap());
     });
     store
         .mark_observation_direct(started.sequence, started.sequence)
@@ -5531,13 +5773,13 @@ fn t14_t19_prepared_started_witness_preserves_exact_live_progress_and_terminal_f
             RuntimeEvent::ToolExecutionCompleted {
                 tool_call_id: call.id,
                 tool_id: call.tool_id,
-                result: success_result(),
+                result: success_result().into(),
             },
             "progress-tool-completed",
         ))
         .unwrap();
     publish_source_fact(&mut projection, |projection| {
-        projection.apply_native_batch(terminal.observation.as_deref().unwrap());
+        projection.apply_native_batch(terminal.observation.native_batch().unwrap());
     });
     let settled = projection.checkpoint_candidate().unwrap();
     assert!(settled.cursor > before.cursor);
@@ -5648,7 +5890,7 @@ fn t14_t20_native_direct_receipts_wait_for_the_exact_earlier_source_prefix() {
         "native goal 72"
     );
     publish_source_fact(&mut projection, |projection| {
-        projection.apply_native_batch(earlier.observation.as_ref().unwrap());
+        projection.apply_native_batch(earlier.observation.native_batch().unwrap());
     });
     assert_eq!(
         projection.source_cut.as_ref().unwrap(),
@@ -5713,6 +5955,45 @@ fn assert_released_goal_prefix(projection: &RuntimeClientProjection, goal: &crat
 }
 
 #[test]
+fn canonical_cut_waits_for_its_pending_head_even_when_enqueue_has_no_transcript_cursor() {
+    let (mut projection, store) = initialized_source_projection();
+    let pending = store
+        .accept_inbound(crate::durable::InboundDraft {
+            message_id: None,
+            source: UserSource::Human,
+            kind: InboundKind::Message,
+            content: vec![UserContentBlock::Text(TextBlock {
+                text: "pending".into(),
+            })],
+            timestamp: chrono::DateTime::UNIX_EPOCH,
+            correlation: None,
+        })
+        .unwrap();
+    let canonical = store
+        .append_canonical(&MessageBlock::Assistant(AssistantMessageBlock {
+            id: MessageId::new("later-canonical"),
+            content: Vec::new(),
+        }))
+        .unwrap();
+    publish_source_fact(&mut projection, |projection| {
+        projection.apply(ConversationObservation::CanonicalCommitted {
+            attempt_id: None,
+            receipt: canonical,
+        });
+    });
+    assert!(projection.native_source_pending());
+    publish_source_fact(&mut projection, |projection| {
+        projection.apply_pending_receipt(pending.pending_observation.as_deref());
+    });
+    projection.validate_source_prefix().unwrap();
+    assert_eq!(
+        projection.checkpoint_read_cut().source_cut.unwrap(),
+        store.observation_read_cut().unwrap()
+    );
+    assert_eq!(projection.snapshot_ref().inbound.pending.len(), 1);
+}
+
+#[test]
 fn t14_t20_no_j_canonical_and_pending_cuts_do_not_authorize_a_held_journal_owner() {
     let (mut projection, store) = initialized_source_projection();
     let published = projection.checkpoint_read_cut();
@@ -5724,7 +6005,7 @@ fn t14_t20_no_j_canonical_and_pending_cuts_do_not_authorize_a_held_journal_owner
     let canonical = store.append_canonical(&message).unwrap();
     assert!(canonical.observation.journal_range.is_none());
     let pending = store
-        .accept_inbound(crate::durable::inbox::InboundDraft {
+        .accept_inbound(crate::durable::InboundDraft {
             message_id: None,
             source: crate::message::types::UserSource::Human,
             kind: crate::message::types::InboundKind::Message,
@@ -5750,7 +6031,7 @@ fn t14_t20_no_j_canonical_and_pending_cuts_do_not_authorize_a_held_journal_owner
     assert_eq!(projection.checkpoint_read_cut(), published);
     assert!(projection.working_read_cut().source_cut.is_none());
     publish_source_fact(&mut projection, |projection| {
-        projection.apply_native_batch(earlier.observation.as_ref().unwrap());
+        projection.apply_native_batch(earlier.observation.native_batch().unwrap());
     });
     assert_eq!(projection.source_cut.as_ref().unwrap(), &latest);
     assert_eq!(
@@ -5772,9 +6053,7 @@ fn t14_t20_no_j_canonical_and_pending_cuts_do_not_authorize_a_held_journal_owner
         .mark_observation_direct(earlier.sequence, earlier.sequence)
         .unwrap();
     store.mark_canonical_transcript_ready(1, 1).unwrap();
-    store
-        .mark_observation_transcript_ready(pending.read_cut.transcript)
-        .unwrap();
+
     publish_source_fact(&mut projection, |projection| {
         projection.apply(ConversationObservation::TranscriptSourceReady(
             store.transcript_source_ready().unwrap(),
@@ -5788,7 +6067,7 @@ fn t14_t20_no_j_canonical_and_pending_cuts_do_not_authorize_a_held_journal_owner
         pending.read_cut.mutation_revision
     );
     assert_eq!(source.ledger_through, 1);
-    assert_eq!(source.read.transcript, 2);
+    assert_eq!(source.read.transcript, 1);
     assert_eq!(projection.snapshot_ref().inbound.pending.len(), 1);
     assert_eq!(projection.snapshot_ref().message_descriptors.len(), 1);
     assert_eq!(
@@ -5892,10 +6171,14 @@ fn assert_canonical_header_fact(
     header: &crate::durable::observation::MessageHeader,
     owns_header: bool,
 ) {
-    assert!(
-        !projection
-            .fold_canonical_header(None, header.clone(), header.transcript_cursor, owns_header)
-            .is_empty()
+    assert_ne!(
+        projection.fold_canonical_header(
+            None,
+            header.clone(),
+            header.transcript_cursor,
+            owns_header
+        ),
+        [] as [crate::runtime_client::event::RuntimeClientEvent; 0]
     );
 }
 
@@ -5927,7 +6210,11 @@ fn t14_t19_complete_canonical_head_omits_only_exact_unchanged_rows() {
     assert_eq!(
         facts
             .iter()
-            .filter(|event| matches!(event, RuntimeClientEvent::MessageDescriptorCommitted { .. }))
+            .filter(|event| matches!(
+                event,
+                RuntimeClientEvent::MessageDescriptorCommitted { .. }
+                    | RuntimeClientEvent::MessageDescriptorPatched { .. }
+            ))
             .count(),
         1
     );
@@ -5939,10 +6226,9 @@ fn t14_t19_complete_canonical_head_omits_only_exact_unchanged_rows() {
         1
     );
     assert_eq!(projection.snapshot.message_descriptors.len(), 2);
-    assert!(
-        projection
-            .fold_canonical_header(None, earlier.clone(), earlier.transcript_cursor, false)
-            .is_empty()
+    assert_eq!(
+        projection.fold_canonical_header(None, earlier.clone(), earlier.transcript_cursor, false),
+        [] as [crate::runtime_client::event::RuntimeClientEvent; 0]
     );
     let mut changed_body = earlier.clone();
     let Some(MessageBlock::User(body)) = &mut changed_body.display else {
@@ -5955,13 +6241,12 @@ fn t14_t19_complete_canonical_head_omits_only_exact_unchanged_rows() {
     assert_canonical_header_fact(&mut projection, &changed_body, false);
     assert_canonical_header_fact(&mut projection, &earlier, false);
     let mut refined = earlier.clone();
-    refined.content[0].content_ref.readable_end += 1;
+    std::sync::Arc::make_mut(&mut refined.content[0].content_ref).readable_end += 1;
     assert_canonical_header_fact(&mut projection, &refined, false);
     assert_canonical_header_fact(&mut projection, &earlier, false);
-    assert!(
-        projection
-            .fold_canonical_header(None, earlier.clone(), earlier.transcript_cursor, false)
-            .is_empty()
+    assert_eq!(
+        projection.fold_canonical_header(None, earlier.clone(), earlier.transcript_cursor, false),
+        [] as [crate::runtime_client::event::RuntimeClientEvent; 0]
     );
     assert_canonical_header_fact(&mut projection, &earlier, true);
 }
@@ -6009,12 +6294,12 @@ fn canonical_capture_case(
                     target: target.clone(),
                     registration_id: "canonical-capture".into(),
                     cursor: *cursor,
-                    event: Box::new(event.clone()),
+                    event: event.clone(),
                 },
             })
         })
         .collect::<Vec<_>>();
-    assert!(!events.is_empty());
+    assert_ne!(events, [] as [serde_json::Value; 0]);
     let checkpoint = |value| {
         canonical_capture_wire(&Response::Success(Box::new(Success {
             jsonrpc: JsonRpcVersion::V2,
@@ -6087,7 +6372,7 @@ fn canonical_tool_result_capture_case() -> serde_json::Value {
             id: MessageId::new("canonical-boundary-result"),
             tool_call_id: call.id,
             tool_id: call.tool_id,
-            result: result.clone(),
+            result: result.clone().into(),
         }))
         .unwrap();
     publish_source_fact(&mut projection, |projection| {
@@ -6272,7 +6557,7 @@ fn t19_unobserved_transcript_position_fences_a_later_transition_until_its_owner_
     let (mut projection, store) = initialized_source_projection();
     let started = append_source_attempt_start(&store, "t-prefix-start");
     publish_source_fact(&mut projection, |projection| {
-        projection.apply_native_batch(started.observation.as_deref().unwrap());
+        projection.apply_native_batch(started.observation.native_batch().unwrap());
     });
     store
         .mark_observation_direct(started.sequence, started.sequence)
@@ -6322,7 +6607,7 @@ fn t19_unobserved_transcript_position_fences_a_later_transition_until_its_owner_
         Err(crate::runtime_client::RuntimeClientError::ReadCutExpired)
     ));
     publish_source_fact(&mut projection, |projection| {
-        projection.apply_native_batch(earlier.observation.as_deref().unwrap());
+        projection.apply_native_batch(earlier.observation.native_batch().unwrap());
     });
     store
         .mark_observation_direct(earlier.sequence, earlier.sequence)
@@ -6364,7 +6649,7 @@ fn t16_pending_adoption_receipt_releases_only_its_matching_mutation_fence() {
         .initialize_descriptor_heads(&store, store.observation_read_cut().unwrap())
         .unwrap();
     let accepted = store
-        .accept_inbound(crate::durable::inbox::InboundDraft {
+        .accept_inbound(crate::durable::InboundDraft {
             message_id: None,
             source: crate::message::types::UserSource::Human,
             kind: crate::message::types::InboundKind::Message,
@@ -6417,7 +6702,7 @@ fn t16_pending_adoption_receipt_releases_only_its_matching_mutation_fence() {
         .as_ref()
         .unwrap()
         .observation
-        .as_deref()
+        .native_batch()
         .unwrap();
     publish_source_fact(&mut projection, |projection| {
         projection.apply_native_batch(native);
@@ -6434,7 +6719,7 @@ fn t16_pending_adoption_receipt_releases_only_its_matching_mutation_fence() {
 #[test]
 fn t15_many_small_message_pages_advance_under_both_native_budgets() {
     let mut projection = projection();
-    projection.snapshot.messages = (0..1000)
+    projection.snapshot.messages = ((0..1000)
         .map(|index| {
             MessageBlock::Assistant(crate::message::types::AssistantMessageBlock {
                 id: MessageId::new(format!("message-{index}")),
@@ -6443,11 +6728,12 @@ fn t15_many_small_message_pages_advance_under_both_native_budgets() {
                 )],
             })
         })
-        .collect();
+        .collect::<Vec<_>>())
+    .into();
     let checkpoint = projection.checkpoint_candidate().unwrap();
     assert!(checkpoint.snapshot.messages.len() <= 32);
     assert!(
-        crate::observation::bounded::bounded_bytes(
+        rustx_types::observation::bounded::bounded_bytes(
             &checkpoint,
             crate::observation::bounded::CHECKPOINT_TARGET_BYTES
         )
@@ -6461,7 +6747,7 @@ fn t15_many_small_message_pages_advance_under_both_native_budgets() {
             .unwrap();
         assert!(page.items.len() <= 32);
         assert!(
-            crate::observation::bounded::bounded_bytes(
+            rustx_types::observation::bounded::bounded_bytes(
                 &page,
                 crate::observation::bounded::CHECKPOINT_TARGET_BYTES
             )
@@ -6490,6 +6776,7 @@ fn raw_publication_snapshot(
     frontier: crate::context::resources::LedgerFrontier,
 ) -> crate::model::RequestSnapshot {
     crate::model::RequestSnapshot::new(
+        crate::runtime::types::ApprovalMode::FullAccess,
         crate::model::RequestIdentity {
             attempt_id: attempt(),
             turn: TurnId::new("1"),
@@ -6500,6 +6787,7 @@ fn raw_publication_snapshot(
         Vec::new(),
         crate::runtime::RuntimeResourceRevision::new(1),
         crate::model::invocation::ModelInvocationConfig {
+            replay_binding: Some("test-binding".into()),
             model: "scripted".into(),
             protocol: crate::model::ModelProtocol::OpenAiChatCompletions,
             max_output_tokens: 100,
@@ -6543,7 +6831,7 @@ fn raw_publication_store(
         request_id: snapshot.request_id.clone(),
         message_id: snapshot.provisional_message_id.clone(),
     };
-    store.open_publication_stream(&start).unwrap();
+
     (store, start)
 }
 
@@ -6591,7 +6879,7 @@ fn t19_raw_assembled_arguments_and_observed_live_frontier_are_exact() {
             payload,
         };
         store
-            .stage_publication_frames(std::slice::from_ref(&frame))
+            .stage_publication_frames(&start, std::slice::from_ref(&frame))
             .unwrap();
         frame
     };
@@ -6723,4 +7011,280 @@ fn t14_t20_status_background_never_clones_or_serializes_hidden_job_body() {
         crate::tools::background::BackgroundLifecycle::PublishingTerminal
     );
     assert!(view.rendered.contains("publishing_terminal"));
+}
+
+#[test]
+fn asynchronous_status_is_bounded_and_terminal_cannot_reopen() {
+    use crate::context::operation::{CompactionOperationPhase as Phase, CompactionOperationStatus};
+    use crate::runtime::identity::CompactionOperationId;
+    let mut projection = projection();
+    let status = |id: &str, generation, phase| CompactionOperationStatus {
+        operation_id: CompactionOperationId::new(id),
+        admission_generation: generation,
+        triggering_attempt_id: None,
+        waiting_attempt_id: None,
+        phase,
+        accepted_fragments: 0,
+        diagnostic: None,
+    };
+    let publish = |projection: &mut RuntimeClientProjection, value| {
+        projection.fold_compaction_event(
+            None,
+            &RuntimeEvent::CompactionOperationUpdated { status: value },
+        );
+    };
+    publish(&mut projection, status("a", 1, Phase::Generating));
+    publish(&mut projection, status("a", 1, Phase::Ready));
+    publish(&mut projection, status("a", 1, Phase::Superseded));
+    publish(&mut projection, status("a", 1, Phase::Generating));
+    publish(&mut projection, status("b", 2, Phase::Generating));
+    assert_eq!(
+        projection.snapshot.context.compaction_operations[0]
+            .status
+            .phase,
+        Phase::Superseded
+    );
+    publish(&mut projection, status("c", 3, Phase::Generating));
+    publish(&mut projection, status("old", 1, Phase::Ready));
+    let operations = &projection.snapshot.context.compaction_operations;
+    assert_eq!(operations.len(), 2);
+    assert_eq!(operations[0].status.operation_id.as_str(), "b");
+    assert_eq!(operations[1].status.operation_id.as_str(), "c");
+    assert!(!projection.snapshot.context.compaction_in_progress);
+}
+
+#[test]
+fn background_completion_preserves_unrelated_foreground_progress() {
+    use crate::context::operation::CompactionMode;
+    use crate::runtime::identity::CompactionOperationId;
+    let mut projection = projection();
+    let foreground = CompactionOperationId::new("foreground");
+    let background = CompactionOperationId::new("background");
+    projection.fold_compaction_event(
+        None,
+        &RuntimeEvent::CompactionStarted {
+            operation_id: foreground.clone(),
+            mode: CompactionMode::Overflow,
+        },
+    );
+    projection.fold_compaction_event(
+        None,
+        &RuntimeEvent::CompactionChunkAccepted {
+            operation_id: foreground.clone(),
+            accepted_fragments: 1,
+            source_ranges: vec![crate::model::auxiliary::AuxiliarySourceRange {
+                projection_index: 0,
+                role: crate::model::auxiliary::AuxiliarySourceRole::User,
+                byte_start: 0,
+                byte_end: 1,
+            }],
+            generation: None,
+        },
+    );
+    projection.fold_compaction_event(
+        None,
+        &RuntimeEvent::CompactionCompleted {
+            operation_id: background,
+            generation: 1,
+            checkpoint_id: crate::runtime::identity::CheckpointId::new("checkpoint"),
+            activation_id: crate::context::checkpoint::ProjectionActivationId(1),
+            tokens_before: TokenMeasurement {
+                input_tokens: 1,
+                source: TokenMeasurementSource::Estimated,
+            },
+            estimated_tokens_after: 1,
+            occupancy: None,
+        },
+    );
+    assert!(projection.snapshot.context.compaction_in_progress);
+    assert_eq!(
+        projection
+            .snapshot
+            .context
+            .compaction_progress
+            .as_ref()
+            .unwrap()
+            .operation_id,
+        foreground
+    );
+    let progress = projection
+        .snapshot
+        .context
+        .compaction_progress
+        .as_ref()
+        .unwrap();
+    assert_eq!(progress.mode, CompactionMode::Overflow);
+    assert_eq!(progress.accepted_fragments, 1);
+    assert_eq!(projection.snapshot.context.compaction_count, 1);
+}
+
+mod metadata_ownership_tests {
+    use super::*;
+    include!("metadata_ownership_tests.rs");
+}
+
+mod shared_snapshot_tests {
+    use super::*;
+    include!("shared_snapshot_tests.rs");
+}
+
+mod shared_domain_detach_tests {
+    use super::*;
+    include!("shared_domain_detach_tests.rs");
+}
+
+mod incremental_checkpoint_tests {
+    use super::*;
+    include!("incremental_checkpoint_tests.rs");
+}
+
+mod attempt_capture_tests {
+    use super::*;
+    include!("attempt_capture_tests.rs");
+}
+
+mod capability_owner_tests {
+    use super::*;
+    include!("capability_owner_tests.rs");
+}
+
+mod attempt_first_turn_tests {
+    use super::*;
+    include!("attempt_first_turn_tests.rs");
+}
+
+mod canonical_owner_tests {
+    use super::*;
+    include!("canonical_owner_tests.rs");
+}
+
+mod model_turn_settlement_tests {
+    use super::*;
+    include!("model_turn_settlement_tests.rs");
+}
+
+#[test]
+fn replay_direct_index_survives_wrapping_and_shares_each_delivered_event() {
+    let mut projection = projection();
+    projection.replay_limit = 4;
+    let (lagging, _) = projection.subscribe(RuntimeClientCursor::new(0)).unwrap();
+    assert!(matches!(
+        projection.poll_subscriber(lagging),
+        SubscriberPoll::Pending
+    ));
+    for cursor in 1..=19 {
+        projection.cursor = RuntimeClientCursor::new(cursor);
+        projection.retain_replay(RuntimeClientEvent::TraceChanged, 1);
+    }
+    assert!(matches!(
+        projection.poll_subscriber(lagging),
+        SubscriberPoll::Lagged { .. }
+    ));
+    let (reader, _) = projection.subscribe(RuntimeClientCursor::new(15)).unwrap();
+    let (follower, _) = projection.subscribe(RuntimeClientCursor::new(18)).unwrap();
+    let mut last = None;
+    for (index, wanted) in (16..=19).enumerate() {
+        let SubscriberPoll::Event(delivered) = projection.poll_subscriber(reader) else {
+            panic!("retained event {wanted}");
+        };
+        assert_eq!(delivered.cursor.get(), wanted);
+        assert!(Arc::ptr_eq(&delivered.event, &projection.replay[index].1));
+        last = Some(delivered);
+    }
+    let SubscriberPoll::Event(tail) = projection.poll_subscriber(follower) else {
+        panic!("following subscriber reads the tail");
+    };
+    let last = last.unwrap();
+    assert!(Arc::ptr_eq(&tail.event, &last.event));
+    assert!(matches!(
+        projection.poll_subscriber(reader),
+        SubscriberPoll::Pending
+    ));
+    assert!(matches!(
+        projection.poll_subscriber(follower),
+        SubscriberPoll::Pending
+    ));
+    let owner = Arc::downgrade(&last.event);
+    for cursor in 20..=23 {
+        projection.cursor = RuntimeClientCursor::new(cursor);
+        projection.retain_replay(RuntimeClientEvent::TraceChanged, 1);
+    }
+    assert_eq!(owner.strong_count(), 2, "only in-flight deliveries remain");
+    drop((last, tail));
+    assert_eq!(owner.strong_count(), 0);
+}
+
+#[test]
+fn replay_direct_index_handles_last_cursor_without_wrapping() {
+    let mut projection = projection();
+    projection.cursor = RuntimeClientCursor::new(u64::MAX);
+    projection.retain_replay(RuntimeClientEvent::TraceChanged, 1);
+    let (subscriber, _) = projection
+        .subscribe(RuntimeClientCursor::new(u64::MAX - 1))
+        .unwrap();
+    let SubscriberPoll::Event(event) = projection.poll_subscriber(subscriber) else {
+        panic!("last event");
+    };
+    assert_eq!(event.cursor.get(), u64::MAX);
+    assert!(matches!(
+        projection.poll_subscriber(subscriber),
+        SubscriberPoll::Pending
+    ));
+    projection.exhausted = true;
+    assert!(matches!(
+        projection.poll_subscriber(subscriber),
+        SubscriberPoll::Exhausted
+    ));
+}
+
+#[test]
+fn app_server_input_id_projects_onto_pending_rows_from_durable_correlation_only() {
+    use crate::durable::SqliteConversationStore;
+    let mut projection = projection();
+    let store =
+        SqliteConversationStore::in_memory(projection.snapshot.conversation_id.clone()).unwrap();
+    projection
+        .initialize_descriptor_heads(&store, store.observation_read_cut().unwrap())
+        .unwrap();
+    let accept = |correlation: Option<&str>, text: &str, kind: InboundKind| {
+        store
+            .accept_inbound(crate::durable::InboundDraft {
+                message_id: None,
+                source: UserSource::Human,
+                kind,
+                content: vec![UserContentBlock::Text(TextBlock {
+                    text: text.to_owned(),
+                })],
+                timestamp: chrono::DateTime::UNIX_EPOCH,
+                correlation: correlation.map(str::to_owned),
+            })
+            .unwrap()
+    };
+    accept(
+        Some("app-server:send-1"),
+        "queued",
+        InboundKind::QueuedMessage,
+    );
+    accept(Some("background:send-1"), "foreign", InboundKind::Message);
+    accept(Some("app-server:bad/id"), "malformed", InboundKind::Message);
+    let last = accept(None, "plain", InboundKind::Message);
+    projection.apply_pending_receipt(last.pending_observation.as_deref());
+    assert_eq!(
+        projection
+            .snapshot_ref()
+            .inbound
+            .pending
+            .iter()
+            .map(|item| item.input_id.as_deref())
+            .collect::<Vec<_>>(),
+        vec![Some("send-1"), None, None, None]
+    );
+    let page = store.pending_header_page(&last.read_cut, None, 32).unwrap();
+    assert_eq!(
+        page.headers
+            .iter()
+            .map(|header| header.input_id.as_deref())
+            .collect::<Vec<_>>(),
+        vec![Some("send-1"), None, None, None]
+    );
 }

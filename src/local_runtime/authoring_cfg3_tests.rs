@@ -1,8 +1,8 @@
 //! Contract tests for atomic semantic overlay, independent of source I/O.
 use super::*;
 use crate::local_runtime::config::{
-    ConcurrencyPolicyDocument, McpStartupPolicyDocument, ModelTimeoutPolicyDocument,
-    SubagentsDocument, ToolDeadlinePolicyDocument,
+    McpStartupPolicyDocument, ModelTimeoutPolicyDocument, SubagentsDocument,
+    ToolDeadlinePolicyDocument,
 };
 
 fn parse(text: &str) -> RuntimeLayer {
@@ -44,12 +44,7 @@ model = "p/lower"
 request_params = '{"vendor":{"flag":true}}'
 max_output_tokens = { mode = "limit", tokens = 123 }
 profile = "lower"
-summary_model = { mode = "explicit", model = "p/summary" }
-title_model = { mode = "explicit", model = "p/title" }
-[context]
-reserve_tokens = 321
-keep_recent_tokens = 654
-summary_output_cap = { mode = "limit", tokens = 111 }
+auxiliary = { mode = "explicit", model = "p/summary" }
 [model_timeout_policy]
 response_start_timeout_ms = 1234
 stream_idle_timeout_ms = 5678
@@ -58,12 +53,6 @@ hard_deadline_ms = 4321
 idle_liveness_ms = { mode = "window", milliseconds = 8765 }
 [subagents]
 max_concurrent = 17
-[native_tools.bash]
-execution = "foreground_only"
-concurrency = "sequential"
-approval = "always"
-[native_tools.read]
-approval = "always"
 [environment]
 A = "lower"
 B = "retained"
@@ -74,19 +63,35 @@ fn absent_atomic_dimensions_inherit() {
     let (config, _) = effective(LOWER, "");
     assert_eq!(config.initial_model().model.to_string(), "p/lower");
     assert_eq!(config.initial_model().max_output_tokens, Some(123));
-    assert_eq!(
-        config
-            .initial_model()
-            .title_selection()
-            .unwrap()
-            .model
-            .as_str(),
-        "p/title"
-    );
-    assert_eq!(config.context.keep_recent_tokens, 654);
+    let crate::model::session::AuxiliaryModelPolicy::Explicit { model, .. } =
+        &config.initial_model().auxiliary
+    else {
+        panic!("expected explicit auxiliary");
+    };
+    assert_eq!(model.as_str(), "p/summary");
     assert_eq!(config.model_timeout_policy.stream_idle_timeout_ms, 5678);
     assert_eq!(config.tool_deadline_policy.idle_liveness_ms, Some(8765));
     assert_eq!(config.subagents.max_concurrent, 17);
+}
+
+#[test]
+fn removed_context_settings_are_rejected_in_authored_documents() {
+    for text in [
+        "[context]\nreserve_tokens = 321",
+        "[context]\nkeep_recent_tokens = 654",
+        "[context]\nsummary_output_cap = { mode = 'limit', tokens = 111 }",
+        "[context.summary_output_cap]\nmode = 'model_limit'",
+        "context.reserve_tokens = 321",
+        "context = { keep_recent_tokens = 654 }",
+    ] {
+        let error = parse_runtime_layer(text.as_bytes())
+            .expect_err("obsolete context settings must fail")
+            .into_detail();
+        assert!(
+            error.contains("context") && error.contains("remove"),
+            "{text}: {error}"
+        );
+    }
 }
 
 #[test]
@@ -101,8 +106,7 @@ fn model_selection_replacement_cannot_inherit_request_fields() {
         "request_params",
         "profile",
         "max_output_tokens",
-        "summary_model",
-        "title_model",
+        "auxiliary",
     ] {
         assert_eq!(origins[&format!("agent.model.{field}")], workspace());
     }
@@ -118,22 +122,6 @@ fn incomplete_higher_model_selection_does_not_borrow_lower_identity() {
         assert!(config.agent.model.is_none(), "{text}");
         assert!(config.validate().is_err(), "{text}");
     }
-}
-
-#[test]
-fn context_replacement_uses_product_defaults_for_omitted_members() {
-    let (config, origins) = effective(LOWER, "[context]\nreserve_tokens = 999");
-    let defaults = ContextPolicyDocument::default();
-    assert_eq!(config.context.reserve_tokens, 999);
-    assert_eq!(
-        config.context.keep_recent_tokens,
-        defaults.keep_recent_tokens
-    );
-    assert_eq!(
-        config.context.summary_output_cap,
-        defaults.summary_output_cap
-    );
-    assert_eq!(origins["context.keep_recent_tokens"], workspace());
 }
 
 #[test]
@@ -166,9 +154,8 @@ fn timeout_and_deadline_objects_never_splice() {
 fn explicit_empty_policy_objects_reset_to_domain_defaults() {
     let (config, _) = effective(
         LOWER,
-        "[context]\n[model_timeout_policy]\n[tool_deadline_policy]\n[subagents]",
+        "[model_timeout_policy]\n[tool_deadline_policy]\n[subagents]",
     );
-    assert_eq!(config.context, ContextPolicyDocument::default());
     assert_eq!(
         config.model_timeout_policy,
         ModelTimeoutPolicyDocument::default()
@@ -294,35 +281,32 @@ fn plugin_omission_empty_and_explicit_enable_are_distinct_without_splicing() {
             .background
             .enabled
     );
-    let named: super::super::config::AgentProfileDocument =
+    let named: super::super::config::NamedAgentProfileDocument =
         crate::toml_authoring::parse(b"[plugins.agent_status]\n[plugins.todo]\n").unwrap();
     assert!(named.extensions.resolve().is_empty());
 }
 
 #[test]
-fn native_policy_is_atomic_per_tool() {
-    let (config, origins) = effective(LOWER, "[native_tools.bash]\napproval = 'never'");
-    assert_eq!(config.native_tools.bash.execution, None);
-    assert_eq!(config.native_tools.bash.concurrency, None);
-    assert!(config.native_tools.read.approval.is_some());
-    assert_eq!(origins["native_tools.bash"], workspace());
-    let (config, _) = effective(LOWER, "[native_tools.bash]");
-    assert_eq!(
-        config.native_tools.bash,
-        NativePolicyOverrideDocument::default()
-    );
-    assert!(config.native_tools.read.approval.is_some());
+fn obsolete_native_and_mcp_execution_overlays_are_rejected() {
+    for text in [
+        "[native_tools.bash]\nexecution = 'background_only'",
+        "[native_tools]",
+        "native_tools = {}",
+        "[mcp_tool_policies.docs]\nexecution = 'foreground_only'",
+        "mcp_tool_policies = {}",
+    ] {
+        assert!(
+            crate::toml_authoring::parse::<RuntimeLayer>(text.as_bytes()).is_err(),
+            "obsolete execution authoring must fail: {text}"
+        );
+    }
 }
 
 #[test]
 fn empty_identity_maps_do_not_erase_unmentioned_identities() {
-    let (config, _) = effective(LOWER, "[environment]\n[native_tools]");
+    let (config, _) = effective(LOWER, "[environment]");
     assert_eq!(config.environment["A"], "lower");
     assert_eq!(config.environment["B"], "retained");
-    assert_eq!(
-        config.native_tools.bash.concurrency,
-        Some(ConcurrencyPolicyDocument::Sequential)
-    );
     let (config, _) = effective(LOWER, "[environment]\nA = ''");
     assert_eq!(config.environment["A"], "");
     assert_eq!(config.environment["B"], "retained");

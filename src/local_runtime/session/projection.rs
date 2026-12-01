@@ -20,8 +20,8 @@ use crate::conversation::SurfaceOp;
 use crate::conversation::SurfaceRevision;
 use crate::conversation::message_id_of;
 use crate::durable::CanonicalStore;
+use crate::durable::InboxStore;
 use crate::durable::LineageSeed;
-use crate::durable::inbox::InboxStore;
 use crate::message::types::InboundKind;
 use crate::message::types::MessageBlock;
 use crate::message::types::UserContentBlock;
@@ -443,6 +443,7 @@ fn project_summary(session: &PersistedSession) -> SessionSummary {
         preview: session.display_preview.clone(),
         updated_at: activity_at(session),
         active_node: session.active_node.clone(),
+        has_branches: session.nodes.len() > 1,
     }
 }
 

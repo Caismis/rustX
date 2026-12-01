@@ -14,6 +14,7 @@ use crate::model::catalog::ModelCatalog;
 #[derive(Debug)]
 pub struct InitializationRequest {
     pub template: Template,
+    pub protocol: Option<crate::model::ModelProtocol>,
     pub provider: String,
     pub endpoint: String,
     pub credential_env: String,
@@ -52,6 +53,17 @@ pub(super) fn documents(request: &InitializationRequest) -> Result<[Vec<u8>; 1],
             "--credential-env requires an environment variable name, never a key value".into(),
         );
     }
+    let protocol = match request.template {
+        Template::OpenaiChat => crate::model::ModelProtocol::OpenAiChatCompletions,
+        Template::OpenaiResponses => crate::model::ModelProtocol::OpenAiResponses,
+        Template::Anthropic => crate::model::ModelProtocol::AnthropicMessages,
+        Template::Custom => request
+            .protocol
+            .ok_or("custom requires --protocol for the provider")?,
+    };
+    if request.template != Template::Custom && request.protocol.is_some() {
+        return Err("--protocol requires --template custom".into());
+    }
     let model: Model = if request.template == Template::Custom {
         if request.model_id.is_some()
             || request.context_window.is_some()
@@ -64,18 +76,12 @@ pub(super) fn documents(request: &InitializationRequest) -> Result<[Vec<u8>; 1],
             .model_document
             .as_ref()
             .ok_or("custom requires --model-document")?;
-        crate::toml_authoring::parse(&crate::bounded_file::read_bounded(path)?)
+        crate::toml_authoring::parse(&rustx_bounded_file::read_bounded(path)?)
             .map_err(|_| "invalid custom model document".to_owned())?
     } else {
         if request.model_document.is_some() {
             return Err("--model-document requires --template custom".into());
         }
-        let protocol = match request.template {
-            Template::OpenaiChat => crate::model::ModelProtocol::OpenAiChatCompletions,
-            Template::OpenaiResponses => crate::model::ModelProtocol::OpenAiResponses,
-            Template::Anthropic => crate::model::ModelProtocol::AnthropicMessages,
-            Template::Custom => unreachable!(),
-        };
         let compat = request.compat.as_ref().map_or_else(
             || Ok(Compat::default()),
             |compat| {
@@ -84,9 +90,9 @@ pub(super) fn documents(request: &InitializationRequest) -> Result<[Vec<u8>; 1],
             },
         )?;
         Model {
+            hidden: false,
             provider: provider.into(),
             id: request.model_id.clone().ok_or("init requires --model-id")?,
-            protocol,
             context_window: request
                 .context_window
                 .ok_or("init requires --context-window")?,
@@ -111,6 +117,10 @@ pub(super) fn documents(request: &InitializationRequest) -> Result<[Vec<u8>; 1],
         providers: BTreeMap::from([(
             provider.into(),
             Provider {
+                display_name: None,
+                hidden: false,
+                icon: None,
+                protocol,
                 base_url: request.endpoint.clone(),
                 api_key: crate::model::catalog::CredentialSource::parse(
                     &format!("${credential}"),
@@ -141,20 +151,10 @@ pub(super) fn documents(request: &InitializationRequest) -> Result<[Vec<u8>; 1],
         .into_bytes();
     let config = super::config::CurrentRuntimeConfig::from_toml_slice(&settings_bytes)
         .map_err(|_| "invalid model selection")?;
-    let view = crate::model::invocation::analyze_selection(
-        parsed
-            .model(&config.initial_model().model)
-            .map_err(|_| "invalid model reference")?,
-        &config.initial_model().selection(),
-        crate::model::invocation::RequestParamsLayer::SessionOverrides,
-    )
-    .map_err(|_| "invalid model selection")?;
-    config
-        .context_policy()
-        .validate_budgets(
-            (view.context_window, view.max_output_tokens),
-            (view.context_window, view.max_output_tokens),
-        )
+    let (primary, auxiliary) =
+        crate::model::session::analyze_session_model_config(&parsed, config.initial_model())
+            .map_err(|_| "invalid model selection")?;
+    crate::context::policy::CompactionPolicy::for_invocations(&primary, &auxiliary)
         .map_err(|_| "declared model limits cannot fit native context budgets")?;
     Ok([settings_bytes])
 }
@@ -291,7 +291,7 @@ mod tests {
                 file.write_all(bytes)
             },
         );
-        assert!(result.written.is_empty());
+        assert_eq!(result.written, [] as [std::path::PathBuf; 0]);
         assert_eq!(result.failed, Some(root.path().join("rustx.toml")));
         assert!(!root.path().join("rustx.toml").exists());
         assert_eq!(std::fs::read(existing).unwrap(), b"existing user content");
@@ -354,9 +354,61 @@ mod tests {
         }
     }
 
+    #[test]
+    fn initialization_validates_the_derived_margin_against_the_declared_output_cap() {
+        let mut request = declarations();
+        request.context_window = Some(16_000);
+        request.max_output = Some(4_000);
+        assert!(documents(&request).is_ok());
+
+        request.max_output = Some(15_200);
+        assert!(
+            documents(&request)
+                .unwrap_err()
+                .contains("declared model limits cannot fit native context budgets")
+        );
+    }
+
+    #[test]
+    fn initialization_validates_frozen_thinking_against_summary_output_capability() {
+        let root = tempfile::tempdir().unwrap();
+        let mut base = declarations();
+        base.template = Template::Anthropic;
+        base.context_window = Some(16_000);
+        base.max_output = Some(8_000);
+        let bytes = documents(&base).unwrap();
+        let authored: super::super::authoring::RuntimeLayer =
+            crate::toml_authoring::parse(&bytes[0]).unwrap();
+        let mut model = authored.models.unwrap().into_values().next().unwrap();
+        let path = root.path().join("thinking.toml");
+        let custom = InitializationRequest {
+            template: Template::Custom,
+            protocol: Some(crate::model::ModelProtocol::AnthropicMessages),
+            model_id: None,
+            context_window: None,
+            max_output: None,
+            compat: None,
+            model_document: Some(path.clone()),
+            ..declarations()
+        };
+        for (budget, succeeds) in [(5_000, true), (7_500, false)] {
+            model.request_params = Some(crate::toml_authoring::AuthoredRequestParams(
+                [(
+                    "thinking".into(),
+                    serde_json::json!({"type":"enabled","budget_tokens":budget}),
+                )]
+                .into_iter()
+                .collect(),
+            ));
+            std::fs::write(&path, crate::toml_authoring::write(&model).unwrap()).unwrap();
+            assert_eq!(documents(&custom).is_ok(), succeeds);
+        }
+    }
+
     fn declarations() -> InitializationRequest {
         InitializationRequest {
             template: Template::OpenaiChat,
+            protocol: None,
             provider: "local".into(),
             endpoint: "http://127.0.0.1:9/v1".into(),
             credential_env: "RUSTX_TEST_KEY".into(),
@@ -380,6 +432,7 @@ mod tests {
         std::fs::write(&path, crate::toml_authoring::write(&model).unwrap()).unwrap();
         let mut custom = InitializationRequest {
             template: Template::Custom,
+            protocol: Some(crate::model::ModelProtocol::OpenAiChatCompletions),
             model_id: None,
             context_window: None,
             max_output: None,
@@ -460,7 +513,7 @@ mod tests {
         assert!(!workspace.join("rustx.toml").exists());
         assert!(!host.state_directory.exists());
         let repeated = initialize(&host, &documents);
-        assert!(repeated.written.is_empty());
+        assert_eq!(repeated.written, [] as [std::path::PathBuf; 0]);
         assert_eq!(
             repeated.conflicts,
             [host.config_directory.join("rustx.toml")]
@@ -480,7 +533,7 @@ mod tests {
         let result = publish(root.path(), &[b"configuration".to_vec()], |_, _| {
             panic!("preflight must stop publication")
         });
-        assert!(result.written.is_empty());
+        assert_eq!(result.written, [] as [std::path::PathBuf; 0]);
         assert!(!root.path().join("models.toml").exists());
         assert_eq!(
             std::fs::read_to_string(root.path().join("rustx.toml")).unwrap(),
@@ -514,7 +567,7 @@ mod tests {
                 .unwrap();
             release.send(()).unwrap();
             let result = writer.join().unwrap();
-            assert!(result.written.is_empty());
+            assert_eq!(result.written, [] as [std::path::PathBuf; 0]);
             assert_eq!(result.failed, Some(target.clone()));
             assert_eq!(result.conflicts.as_slice(), std::slice::from_ref(&target));
             assert_eq!(std::fs::read(target).unwrap(), b"racing creator");
@@ -531,7 +584,7 @@ mod tests {
                 Ok(())
             }
         });
-        assert!(result.written.is_empty());
+        assert_eq!(result.written, [] as [std::path::PathBuf; 0]);
         assert!(!root.path().join("rustx.toml").exists());
         assert!(result.failed.is_some());
         assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 1);

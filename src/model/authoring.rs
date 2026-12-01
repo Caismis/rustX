@@ -25,6 +25,17 @@ fn version() -> u32 {
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Provider {
+    /// Display label. The Provider's map key remains its identity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1, max = 100))]
+    pub display_name: Option<String>,
+    /// Hide this entry from new model choices. Existing selections stay resolvable.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
+    /// Presentation-only `LobeHub` icon slug. Never participates in model resolution.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+    pub protocol: ModelProtocol,
     pub base_url: String,
     /// A literal credential or an explicit $`ENV_VAR` reference. Never inferred.
     pub api_key: CredentialSource,
@@ -34,9 +45,11 @@ pub struct Provider {
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Model {
+    /// Hide this entry from new model choices. Existing selections stay resolvable.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
     pub provider: String,
     pub id: String,
-    pub protocol: ModelProtocol,
     pub context_window: u64,
     /// The hard maximum output budget of every invocation of this Model.
     pub max_output_tokens: u32,
@@ -105,6 +118,7 @@ impl From<Catalog> for ModelCatalogDocument {
                     (
                         id,
                         ProviderDocument {
+                            protocol: p.protocol,
                             base_url: p.base_url,
                             api_key: p.api_key,
                         },
@@ -124,7 +138,6 @@ impl From<Model> for ModelDocument {
         Self {
             provider: value.provider,
             id: value.id,
-            protocol: value.protocol,
             context_window: value.context_window,
             max_output_tokens: value.max_output_tokens,
             capabilities: ModelCapabilities {
@@ -161,19 +174,21 @@ mod tests {
         MapCredentialEnvironment, ModelCatalog, ModelCatalogError, ModelRef,
     };
     use crate::model::invocation::{ModelBindingRegistry, ModelSelection};
-    use crate::model::session::{AuxiliaryModelPolicy, SessionModelConfig, SessionModelState};
+    use crate::model::session::{
+        AuxiliaryModelPolicy, AuxiliaryProfileSelection, SessionModelConfig, SessionModelState,
+    };
     use serde_json::json;
 
     const CATALOG: &str = r#"
-schema_version = 1
+schema_version = 2
 [providers.p]
+protocol = "openai_chat_completions"
 base_url = "https://example.invalid/v1"
 api_key = "$NOT_CAPTURED"
 
 [models."p/plain"]
 provider = "p"
 id = "plain"
-protocol = "openai_chat_completions"
 context_window = 128000
 max_output_tokens = 4096
 request_params = '{"future":{"nested":[1,"text",{"new":true},null]},"temperature":0.1}'
@@ -184,7 +199,6 @@ output_modalities = ["text"]
 [models."p/m"]
 provider = "p"
 id = "m"
-protocol = "openai_chat_completions"
 context_window = 128000
 max_output_tokens = 4096
 default_profile = "balanced"
@@ -311,18 +325,26 @@ request_params = '{"thinking":{"type":"disabled"}}'
                 for auxiliary in [None, Some(None), Some(Some("off"))] {
                     let mut config = SessionModelConfig::of(ModelRef::parse("p/m").unwrap());
                     config.profile = primary.map(ModelProfileId::new);
-                    let policy = auxiliary.map_or(AuxiliaryModelPolicy::Session, |profile| {
-                        AuxiliaryModelPolicy::Explicit {
-                            model: config.model.clone(),
-                            profile: profile.map(ModelProfileId::new),
+                    // ModelDefault keeps this matrix order-independent; Lowest
+                    // resolution against reasoning_profile_order is covered elsewhere.
+                    config.auxiliary = match auxiliary {
+                        None => AuxiliaryModelPolicy::Session {
+                            profile: AuxiliaryProfileSelection::ModelDefault,
                             request_params: serde_json::Map::new(),
                             max_output_tokens: None,
-                        }
-                    });
-                    config.summary_model = policy.clone();
-                    config.title_model = policy.clone();
-                    config.classification_model = Box::new(policy.clone());
-                    config.btw_model = Box::new(policy);
+                        },
+                        Some(profile) => AuxiliaryModelPolicy::Explicit {
+                            model: config.model.clone(),
+                            profile: match profile {
+                                None => AuxiliaryProfileSelection::ModelDefault,
+                                Some(id) => AuxiliaryProfileSelection::Explicit {
+                                    id: ModelProfileId::new(id),
+                                },
+                            },
+                            request_params: serde_json::Map::new(),
+                            max_output_tokens: None,
+                        },
+                    };
                     let state = SessionModelState::new(bindings.clone(), config).unwrap();
                     let attempt = state.snapshot().unwrap();
                     let admitted = serde_json::to_value(attempt.view()).unwrap();

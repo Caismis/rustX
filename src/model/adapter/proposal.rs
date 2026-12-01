@@ -166,11 +166,14 @@ mod tests {
 
     fn tools() -> ValidatedTools {
         let request = ModelRequest {
+            prompt_fallback_authorization:
+                crate::model::types::PromptFallbackAuthorization::default(),
             response_schema: None,
             response_byte_limit: None,
             continuation_source: None,
             images: std::collections::BTreeMap::new(),
             invocation: crate::model::invocation::ModelInvocationConfig {
+                replay_binding: Some("test-binding".into()),
                 model: "m".to_owned(),
                 protocol: ModelProtocol::OpenAiChatCompletions,
                 max_output_tokens: 512,
@@ -183,7 +186,7 @@ mod tests {
                 id: ToolId::new("tool-write"),
                 name: "write_file".to_owned(),
                 description: "d".to_owned(),
-                input_schema: serde_json::json!({"type": "object"}),
+                input_schema: serde_json::json!({"type": "object"}).into(),
             }],
             effective_system_prompt: String::new(),
             continuation: None,

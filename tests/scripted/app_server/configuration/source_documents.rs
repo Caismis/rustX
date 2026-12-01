@@ -328,7 +328,7 @@ async fn reasoning_order_writes_are_atomic_revision_fenced_and_whole_model_scope
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn issue456_json_string_sources_round_trip_and_formatting_is_semantically_inert() {
     use crate::local_runtime::authoring::{
-        AuxiliaryModelAuthoring, ModelLayer, ModelOutput, RuntimeLayer,
+        AuxiliaryModelAuthoring, AuxiliaryProfileAuthoring, ModelLayer, ModelOutput, RuntimeLayer,
     };
     use crate::local_runtime::configuration::settings::SourceTarget;
     use crate::model::catalog::{ModelProfileId, ModelRef};
@@ -381,12 +381,9 @@ async fn issue456_json_string_sources_round_trip_and_formatting_is_semantically_
             profile: Some(ModelProfileId::new("creative")),
             request_params: Some(params(serde_json::json!({"seed": null}))),
             max_output_tokens: None,
-            title_model: None,
-            classification_model: None,
-            btw_model: None,
-            summary_model: Some(AuxiliaryModelAuthoring::Explicit {
+            auxiliary: Some(AuxiliaryModelAuthoring::Explicit {
                 model: ModelRef::parse("local/a").unwrap(),
-                profile: None,
+                profile: AuxiliaryProfileAuthoring::ModelDefault {},
                 request_params: params(serde_json::json!({"summary_tag": [null]})),
                 max_output_tokens: Some(ModelOutput::Limit { tokens: 128 }),
             }),
@@ -397,7 +394,7 @@ async fn issue456_json_string_sources_round_trip_and_formatting_is_semantically_
         let mut agent_model = crate::model::session::SessionModelConfig::of(ModelRef::parse("local/b").unwrap());
         agent_model.profile = Some(ModelProfileId::new("precise"));
         agent_model.request_params = params(serde_json::json!({"metadata": {"k": null}})).0;
-        let agent = crate::local_runtime::config::AgentProfileDocument {
+        let agent = crate::local_runtime::config::NamedAgentProfileDocument {
             description: "Profiles".into(),
             model: Some(agent_model.clone()),
             ..Default::default()
@@ -426,7 +423,7 @@ async fn issue456_json_string_sources_round_trip_and_formatting_is_semantically_
         );
         assert_eq!(json(&table["agent"]["model"]["request_params"]), serde_json::json!({"seed": null}));
         assert_eq!(
-            json(&table["agent"]["model"]["summary_model"]["request_params"]),
+            json(&table["agent"]["model"]["auxiliary"]["request_params"]),
             serde_json::json!({"summary_tag": [null]})
         );
         let agent_view = source.agents.iter().find(|view| view.name.as_str() == "profiled").unwrap();
@@ -499,7 +496,7 @@ async fn issue456_json_string_sources_round_trip_and_formatting_is_semantically_
             serde_json::Value::Object(view.effective.as_ref().unwrap().request_params.clone()),
             serde_json::json!({"temperature": 1.3, "seed": null})
         );
-        let Some(crate::model::session::AuxiliaryModelView::Explicit(summary)) = view.summary else {
+        let Some(crate::model::session::AuxiliaryModelView::Explicit { effective: summary }) = view.auxiliary else {
             panic!("explicit summary");
         };
         assert_eq!(summary.max_output_tokens, 128);
@@ -665,11 +662,9 @@ async fn issue456_effective_invocation_decides_preparation_and_commit() {
         assert_eq!(adopted.configured, explicit);
         assert_eq!(adopted.effective, view.effective);
         assert_eq!(runtime.runtime_resources().revision(), revision);
-        // Moving the default no longer reaches this Session's explicit
-        // selection; a new Session follows the moved default.
-        let resources = runtime.runtime_resources();
-        let invocation = runtime.model_snapshot();
-        let previous = fixture.manager.configuration_application(&id).unwrap();
+        // Moving the default leaves the pinned primary alone, but Lowest
+        // auxiliary follows the new default and must be prepared.
+        let primary_before = runtime.model_view().effective.clone();
         write(
             &fixture,
             0,
@@ -679,9 +674,15 @@ async fn issue456_effective_invocation_decides_preparation_and_commit() {
             ),
         )
         .await;
-        settled(&fixture, 0).await;
-        unchanged(&resources, &invocation, &previous);
-        assert_eq!(runtime.model_view().effective, view.effective);
+        applied(&fixture, 0).await;
+        assert_eq!(runtime.model_view().effective, primary_before);
+        let Some(crate::model::session::AuxiliaryModelView::Session {
+            effective: auxiliary,
+        }) = runtime.model_view().auxiliary
+        else {
+            panic!("session auxiliary");
+        };
+        assert_eq!(auxiliary.profile, Some(ModelProfileId::new("fast")));
         let created = fixture
             .manager
             .create_session(SessionPersistentState {
@@ -713,10 +714,11 @@ async fn issue456_effective_invocation_decides_preparation_and_commit() {
         // An explicit Summary is compared on its own: editing the Profile only
         // the Summary resolves through needs preparation and adoption.
         let summarized = SessionModelConfig {
-            title_model: crate::model::session::AuxiliaryModelPolicy::Session,
-            summary_model: AuxiliaryModelPolicy::Explicit {
+            auxiliary: AuxiliaryModelPolicy::Explicit {
                 model: ModelRef::parse("local/a").unwrap(),
-                profile: Some(ModelProfileId::new("creative")),
+                profile: crate::model::AuxiliaryProfileSelection::Explicit {
+                    id: ModelProfileId::new("creative"),
+                },
                 request_params: serde_json::Map::new(),
                 max_output_tokens: None,
             },
@@ -743,8 +745,8 @@ async fn issue456_effective_invocation_decides_preparation_and_commit() {
             !Arc::ptr_eq(&resources, &runtime.runtime_resources()),
             "the changed Summary invocation was prepared and committed"
         );
-        let Some(crate::model::session::AuxiliaryModelView::Explicit(summary)) =
-            runtime.model_view().summary
+        let Some(crate::model::session::AuxiliaryModelView::Explicit { effective: summary }) =
+            runtime.model_view().auxiliary
         else {
             panic!("explicit summary");
         };
@@ -757,9 +759,9 @@ async fn issue456_effective_invocation_decides_preparation_and_commit() {
         let mut settlement = SettlementReceiptWait::capture(&runtime);
         runtime.submit_inbound(input("request-A frozen")).unwrap();
         fixture.gates[0].wait_entered().await;
-        // A metadata-only publication during the real provider gate commits
-        // without waiting for the safe boundary, and keeps the admitted
-        // Attempt and explicit Summary invocation exactly as frozen.
+        // reasoning_profile_order is metadata-only here: auxiliary is Explicit
+        // Profile "creative", so Lowest order does not move the frozen
+        // invocation. Publication commits without the safe boundary.
         let admitted = runtime.model_snapshot();
         let resources = runtime.runtime_resources();
         let mut ordered = model(
@@ -865,6 +867,10 @@ async fn issue456_effective_invocation_decides_preparation_and_commit() {
             .await
             .unwrap();
         let provider = crate::local_runtime::configuration::settings::ProviderWrite {
+            display_name: None,
+            hidden: false,
+            icon: None,
+            protocol: crate::model::ModelProtocol::OpenAiChatCompletions,
             base_url: fixture.provider.url("/v2"),
             credential: crate::local_runtime::configuration::settings::CredentialEdit::Retain,
         };
@@ -964,6 +970,7 @@ async fn issue456_inexact_numbers_are_refused_before_any_write_and_exact_ones_ro
             ConfigMutation::Model {
                 id: "local/a".into(),
                 authored: Some(crate::model::authoring::Model {
+    hidden: false,
                     request_params: Some(params(json!({"seed": 9_007_199_254_740_993_u64}))),
                     ..authored.clone()
                 }),
@@ -976,10 +983,7 @@ async fn issue456_inexact_numbers_are_refused_before_any_write_and_exact_ones_ro
                     profile: None,
                     request_params: Some(params(json!({"seed": 9_007_199_254_740_993_u64}))),
                     max_output_tokens: None,
-                    title_model: None,
-            classification_model: None,
-            btw_model: None,
-                    summary_model: None,
+                    auxiliary: None,
                 }),
             },
         ] {
@@ -1019,7 +1023,7 @@ async fn issue456_inexact_numbers_are_refused_before_any_write_and_exact_ones_ro
             native,
             "{\"seed\":9007199254740993}",
             1,
-        ) + "\n[providers.extra]\nbase_url = \"https://example.invalid/v1\"\napi_key = \"sk-SECRET_NEIGHBOR\"\n";
+        ) + "\n[providers.extra]\nprotocol = \"openai_responses\"\nbase_url = \"https://example.invalid/v1\"\napi_key = \"sk-SECRET_NEIGHBOR\"\n";
         std::fs::write(&path, &unsafe_text).unwrap();
         let broken = f.manager.source_settings(&target).await.unwrap();
         assert!(broken.user.authored.is_none());
@@ -1037,7 +1041,7 @@ async fn issue456_inexact_numbers_are_refused_before_any_write_and_exact_ones_ro
             .await;
         assert!(refused.is_err());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), unsafe_text);
-        assert!(f.provider.request_bodies().is_empty());
+        assert_eq!(f.provider.request_bodies(), [] as [std::string::String; 0]);
     }))
     .await;
 }
@@ -1070,8 +1074,10 @@ fn raw_request(call: crate::app_server::protocol::Method, literal: &str) -> Stri
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn issue456_raw_request_param_literals_are_judged_before_any_rounding() {
     use crate::app_server::{connection::AppServerConnection, protocol::*};
-    use crate::local_runtime::authoring::{AuxiliaryModelAuthoring, ModelLayer};
-    use crate::local_runtime::config::AgentProfileDocument;
+    use crate::local_runtime::authoring::{
+        AuxiliaryModelAuthoring, AuxiliaryProfileAuthoring, ModelLayer,
+    };
+    use crate::local_runtime::config::NamedAgentProfileDocument;
     use crate::local_runtime::configuration::settings::SourceTarget;
     use crate::model::authoring::Profile;
     use crate::model::catalog::{ModelProfileId, ModelRef};
@@ -1118,21 +1124,19 @@ async fn issue456_raw_request_param_literals_are_judged_before_any_rounding() {
             expected_revision: source.user.revision.clone(),
             mutation: SourceMutation::Config { mutation },
         };
-        let layer = |request_params, summary_model| ModelLayer {
+        let layer = |request_params, auxiliary| ModelLayer {
             model: Some(local.clone()),
             profile: None,
             request_params,
             max_output_tokens: None,
-            title_model: None,
-            classification_model: None,
-            btw_model: None,
-            summary_model,
+            auxiliary,
         };
         let selection = SessionModelConfig { request_params: holes(), ..SessionModelConfig::of(local.clone()) };
         let entry_points = [
             write(ConfigMutation::Model {
                 id: "local/a".into(),
                 authored: Some(crate::model::authoring::Model {
+    hidden: false,
                     request_params: Some(AuthoredRequestParams(holes())),
                     ..authored.clone()
                 }),
@@ -1144,7 +1148,7 @@ async fn issue456_raw_request_param_literals_are_judged_before_any_rounding() {
                     None,
                     Some(AuxiliaryModelAuthoring::Explicit {
                         model: local.clone(),
-                        profile: None,
+                        profile: AuxiliaryProfileAuthoring::ModelDefault {},
                         request_params: AuthoredRequestParams(holes()),
                         max_output_tokens: None,
                     }),
@@ -1155,22 +1159,22 @@ async fn issue456_raw_request_param_literals_are_judged_before_any_rounding() {
                 expected_revision: source.user.revision.clone(),
                 mutation: SourceMutation::Agent {
                     name: crate::runtime::subagent::SubagentName::parse("reviewer").unwrap(),
-                    authored: Some(AgentProfileDocument {
+                    authored: Some(NamedAgentProfileDocument {
                         description: "Reviews".into(),
                         instructions: "Review.".into(),
                         model: Some(selection.clone()),
-                        ..AgentProfileDocument::default()
+                        ..NamedAgentProfileDocument::default()
                     }),
                 },
             },
-            Method::ModelSet { target: target.clone(), config: Box::new(selection.clone()) },
+            Method::ModelSet { recover_unavailable_auxiliary: None, target: target.clone(), config: Box::new(selection.clone()) },
             Method::ModelSet {
+                recover_unavailable_auxiliary: None,
                 target: target.clone(),
                 config: Box::new(SessionModelConfig {
-                    title_model: crate::model::session::AuxiliaryModelPolicy::Session,
-                    summary_model: AuxiliaryModelPolicy::Explicit {
+                    auxiliary: AuxiliaryModelPolicy::Explicit {
                         model: local.clone(),
-                        profile: None,
+                        profile: crate::model::AuxiliaryProfileSelection::ModelDefault,
                         request_params: holes(),
                         max_output_tokens: None,
                     },
@@ -1208,7 +1212,7 @@ async fn issue456_raw_request_param_literals_are_judged_before_any_rounding() {
         assert!(!path.parent().unwrap().join("agents/reviewer.toml").exists());
         assert_eq!(f.manager.configuration_application(&id), application);
         assert_eq!(runtime.model_view(), model);
-        assert!(f.provider.request_bodies().is_empty());
+        assert_eq!(f.provider.request_bodies(), [] as [std::string::String; 0]);
 
         // Exact literals, in any spelling, mean exactly what they spell at
         // every hop. A numeric-looking string stays a string.
@@ -1238,6 +1242,7 @@ async fn issue456_raw_request_param_literals_are_judged_before_any_rounding() {
         // A Session override from raw text reaches the provider wire exactly.
         let override_text = r#"{"o1":1.50,"o2":-9007199254740991,"o3":15e-1,"o4":[1e20,{"o5":0.1}]}"#;
         let call = Method::ModelSet {
+            recover_unavailable_auxiliary: None,
             target: target.clone(),
             config: Box::new(SessionModelConfig {
                 profile: Some(ModelProfileId::new("p")),
@@ -1275,8 +1280,10 @@ async fn issue456_raw_request_param_literals_are_judged_before_any_rounding() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn issue456_profile_key_collisions_are_refused_without_echoing_the_key() {
     use crate::app_server::{connection::AppServerConnection, protocol::*};
-    use crate::local_runtime::authoring::{AuxiliaryModelAuthoring, ModelLayer};
-    use crate::local_runtime::config::AgentProfileDocument;
+    use crate::local_runtime::authoring::{
+        AuxiliaryModelAuthoring, AuxiliaryProfileAuthoring, ModelLayer,
+    };
+    use crate::local_runtime::config::NamedAgentProfileDocument;
     use crate::local_runtime::configuration::settings::SourceTarget;
     use crate::model::authoring::Profile;
     use crate::model::catalog::{ModelProfileId, ModelRef};
@@ -1368,33 +1375,22 @@ async fn issue456_profile_key_collisions_are_refused_without_echoing_the_key() {
             (selection(json!({"temperature": false})), "session request-parameter overrides"),
             (
                 SessionModelConfig {
-                    title_model: crate::model::session::AuxiliaryModelPolicy::Session,
-                    summary_model: AuxiliaryModelPolicy::Explicit {
+                    auxiliary: AuxiliaryModelPolicy::Explicit {
                         model: local.clone(),
-                        profile: Some(p.clone()),
+                        profile: crate::model::AuxiliaryProfileSelection::Explicit { id: p.clone() },
                         request_params: object(json!({KEY: "x"})),
                         max_output_tokens: None,
                     },
                     ..SessionModelConfig::of(local.clone())
                 },
-                "explicit summary request-parameter overrides",
-            ),
-            (
-                SessionModelConfig {
-                    title_model: AuxiliaryModelPolicy::Explicit {
-                        model: local.clone(), profile: Some(p.clone()),
-                        request_params: object(json!({KEY: "title"})), max_output_tokens: Some(128),
-                    },
-                    ..SessionModelConfig::of(local.clone())
-                },
-                "explicit title request-parameter overrides",
+                "auxiliary request-parameter overrides",
             ),
         ] {
             let response = connection
                 .handle_request(Request {
                     jsonrpc: JsonRpcVersion::V2,
                     id: RequestId::Integer(1),
-                    call: Method::ModelSet { target: target.clone(), config: Box::new(config) },
+                    call: Method::ModelSet { recover_unavailable_auxiliary: None, target: target.clone(), config: Box::new(config) },
                 })
                 .await;
             let text = serde_json::to_string(&response).unwrap();
@@ -1417,7 +1413,7 @@ async fn issue456_profile_key_collisions_are_refused_without_echoing_the_key() {
         // An unrelated override key is no collision.
         assert!(matches!(super::super::protocol::call(
             &connection, 2,
-            Method::ModelSet { target: target.clone(), config: Box::new(selection(json!({"top_k": 40}))) },
+            Method::ModelSet { recover_unavailable_auxiliary: None, target: target.clone(), config: Box::new(selection(json!({"top_k": 40}))) },
         ).await, MethodResult::ModelSet { .. }));
         let model = super::super::protocol::read_model_result(
             &connection, &target,
@@ -1436,19 +1432,16 @@ async fn issue456_profile_key_collisions_are_refused_without_echoing_the_key() {
             profile: Some(p.clone()),
             request_params: Some(AuthoredRequestParams(object(request_params))),
             max_output_tokens: None,
-            title_model: None,
-            classification_model: None,
-            btw_model: None,
-            summary_model: summary.map(|params| AuxiliaryModelAuthoring::Explicit {
+            auxiliary: summary.map(|params| AuxiliaryModelAuthoring::Explicit {
                 model: local.clone(),
-                profile: Some(p.clone()),
+                profile: AuxiliaryProfileAuthoring::Explicit { id: p.clone() },
                 request_params: AuthoredRequestParams(object(params)),
                 max_output_tokens: None,
             }),
         };
         for (layer, expected) in [
             (root(json!({KEY: 0}), None), "session request-parameter overrides"),
-            (root(json!({}), Some(json!({"temperature": [KEY]}))), "explicit summary request-parameter overrides"),
+            (root(json!({}), Some(json!({"temperature": [KEY]}))), "auxiliary request-parameter overrides"),
         ] {
             write(&f, 0, ConfigMutation::RootModel { authored: Some(layer) }).await;
             let application = settled(&f, 0).await;
@@ -1475,7 +1468,7 @@ async fn issue456_profile_key_collisions_are_refused_without_echoing_the_key() {
         f.manager
             .write_source_settings(&user, source.absent_resource_revision.clone(), SourceMutation::Agent {
                         name: reviewer.clone(),
-                        authored: Some(AgentProfileDocument {
+                        authored: Some(NamedAgentProfileDocument {
                             description: "Reviews".into(),
                             instructions: "Review.".into(),
                             model: Some(SessionModelConfig {
@@ -1483,7 +1476,7 @@ async fn issue456_profile_key_collisions_are_refused_without_echoing_the_key() {
                                 request_params: object(json!({"top_k": 1, KEY: true})),
                                 ..SessionModelConfig::of(local.clone())
                             }),
-                            ..AgentProfileDocument::default()
+                            ..NamedAgentProfileDocument::default()
                         }),
                     })
             .await
@@ -1506,7 +1499,7 @@ async fn issue456_profile_key_collisions_are_refused_without_echoing_the_key() {
         sources_quiet(&connection).await;
         assert!(Arc::ptr_eq(&resources_after_default, &runtime.runtime_resources()));
         assert_eq!(runtime.model_view(), view);
-        assert!(f.provider.request_bodies().is_empty());
+        assert_eq!(f.provider.request_bodies(), [] as [std::string::String; 0]);
         f.close().await;
     }))
     .await;
@@ -1596,19 +1589,17 @@ async fn issue456_following_and_pinned_default_profiles_diverge_only_when_the_de
         let pinned_resources = runtime(&pinned).runtime_resources();
         let pinned_invocation = runtime(&pinned).model_snapshot();
 
-        // The default moves: only the following Session's invocation changes.
+        // The default moves: following rebuilds primary+auxiliary; pinned keeps
+        // its primary Profile but rebuilds Lowest auxiliary to the new default.
         let following_resources = runtime(&following).runtime_resources();
         write(&f, 0, model("fast")).await;
         applied(&f, 0).await;
         applied(&f, 1).await;
-        // The pinned Session only receives the published catalog.
-        let published = runtime(&pinned).runtime_resources();
-        assert_eq!(published.revision(), pinned_resources.revision().next());
-        assert!(Arc::ptr_eq(
-            pinned_resources.capability(),
-            published.capability()
+        assert!(!Arc::ptr_eq(
+            &pinned_resources,
+            &runtime(&pinned).runtime_resources()
         ));
-        assert_eq!(runtime(&pinned).model_snapshot(), pinned_invocation);
+        assert_ne!(runtime(&pinned).model_snapshot(), pinned_invocation);
         assert_eq!(
             runtime(&pinned).model_catalog().models[0]
                 .default_profile
@@ -1617,7 +1608,6 @@ async fn issue456_following_and_pinned_default_profiles_diverge_only_when_the_de
                 .as_deref(),
             Some("fast")
         );
-        // The followed default moved: its invocation was prepared and committed.
         assert!(!Arc::ptr_eq(
             &following_resources,
             &runtime(&following).runtime_resources()
@@ -1638,6 +1628,13 @@ async fn issue456_following_and_pinned_default_profiles_diverge_only_when_the_de
             pins.effective.as_ref().unwrap().profile,
             Some(ModelProfileId::new("balanced"))
         );
+        let Some(crate::model::session::AuxiliaryModelView::Session {
+            effective: pinned_aux,
+        }) = pins.auxiliary
+        else {
+            panic!("pinned session auxiliary");
+        };
+        assert_eq!(pinned_aux.profile, Some(ModelProfileId::new("fast")));
         assert_eq!(
             follows.effective.as_ref().unwrap().request_params["temperature"],
             json!(1.0)

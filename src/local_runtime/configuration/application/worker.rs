@@ -254,7 +254,7 @@ impl ConfigurationApplications {
                 return;
             }
             if let Some(old) = &adopted
-                && capture.preserves_adopted_models(old)
+                && capture.preserves_adopted_models(old, |_| false)
                 && (capture.same_session_model(old) || capture.selection_unavailable().is_some())
             {
                 let others_unchanged = capture.same_capabilities(old)
@@ -367,9 +367,21 @@ impl ConfigurationApplications {
             self.notify(&state);
             return;
         };
-        let context_only = adopted
-            .as_ref()
-            .is_some_and(|old| capture.same_capabilities(old));
+        // Context-only preparation requires unchanged capabilities, and a
+        // settled Provider/model plane: either this turn already published the
+        // catalog without changing invocations, or every adopted
+        // Session/Agent/Workflow model invocation (including Lowest auxiliary
+        // resolution) is unchanged. Capability equality alone is not enough —
+        // a default_profile or reasoning_profile_order edit can change Lowest
+        // while leaving capabilities identical (#543). provider_published
+        // alone is also not enough: a catalog publish paired with a capability
+        // change must still run full capability preparation.
+        let context_only = adopted.as_ref().is_some_and(|old| {
+            capture.same_capabilities(old)
+                && (provider_published
+                    || (capture.same_session_model(old)
+                        && capture.preserves_adopted_models(old, |_| false)))
+        });
         let bindings = |capture: &crate::local_runtime::configuration::ProspectiveSessionConfig| {
             capture
                 .models
@@ -413,7 +425,7 @@ impl ConfigurationApplications {
             let prepared_capture = capture.clone();
             let mut preparation = Box::pin(runtime.prepare_configuration(
                 |capability| resource_loader.prepare(capability, prepared_capture, &cancellation),
-                capture.config.initial_model().clone(),
+                capture.session_model().clone(),
             ));
             let prepared =
                 tokio::time::timeout(std::time::Duration::from_mins(2), &mut preparation).await;

@@ -44,6 +44,35 @@ fn has_tool_start(durable: &Durable) -> bool {
     durable.has_event(|event| matches!(event, RuntimeEvent::ToolExecutionStarted { .. }))
 }
 
+fn assert_one_summary_with_retained_originals(durable: &Durable) {
+    let projected = durable.store().projected_history().unwrap();
+    assert_eq!(
+        projected
+            .messages
+            .iter()
+            .filter(|message| matches!(message, crate::model::ModelInputMessage::Derived(_)))
+            .count(),
+        1,
+        "one independently durable Derived summary"
+    );
+    let retained: Vec<_> = projected
+        .messages
+        .iter()
+        .filter_map(|message| message.canonical_id().cloned())
+        .collect();
+    let expected: Vec<_> = durable
+        .canonical()
+        .iter()
+        .skip(1)
+        .map(|message| message.id().clone())
+        .collect();
+    assert_eq!(
+        retained, expected,
+        "the recent canonical tail is retained exactly"
+    );
+    assert_eq!(projected.messages.len(), retained.len() + 1);
+}
+
 /// The canonical model-visible message shapes, in order.
 fn shapes(messages: &[MessageBlock]) -> Vec<&'static str> {
     messages
@@ -132,15 +161,22 @@ fn status_texts(messages: &[MessageBlock]) -> Vec<String> {
     messages
         .iter()
         .filter_map(|message| match message {
-            MessageBlock::User(user) if matches!(user.kind, InboundKind::Context(_)) => Some(
-                user.content
-                    .iter()
-                    .map(|block| match block {
-                        UserContentBlock::Text(text) => text.text.clone(),
-                        other => format!("{other:?}"),
-                    })
-                    .collect::<String>(),
-            ),
+            MessageBlock::User(user)
+                if matches!(
+                    user.kind,
+                    InboundKind::Context(crate::message::types::ContextKind::AgentStatus(_))
+                ) =>
+            {
+                Some(
+                    user.content
+                        .iter()
+                        .map(|block| match block {
+                            UserContentBlock::Text(text) => text.text.clone(),
+                            other => format!("{other:?}"),
+                        })
+                        .collect::<String>(),
+                )
+            }
             _ => None,
         })
         .collect()
@@ -387,7 +423,6 @@ fn system_prompt(durable: &Durable, index: usize) -> String {
         .clone()
 }
 
-/// The model-facing tool names of one persisted request.
 fn tool_names(durable: &Durable, index: usize) -> Vec<String> {
     durable
         .request_snapshots()
@@ -517,7 +552,10 @@ fn accepted_inbound_is_never_adopted_by_a_dead_process() {
 
     let durable = lab.durable();
     assert_eq!(durable.store().load_pending().expect("pending").len(), 1);
-    assert!(durable.canonical().is_empty());
+    assert_eq!(
+        durable.canonical(),
+        [] as [crate::message::types::MessageBlock; 0]
+    );
     assert_eq!(durable.recover().pending_inbound(), 1);
 }
 
@@ -532,7 +570,10 @@ fn pending_adoption_is_atomic() {
 
     let durable = lab.durable();
     assert_eq!(durable.store().load_pending().expect("pending").len(), 1);
-    assert!(durable.canonical().is_empty());
+    assert_eq!(
+        durable.canonical(),
+        [] as [crate::message::types::MessageBlock; 0]
+    );
     assert_eq!(durable.recover().pending_inbound(), 1);
 }
 
@@ -546,7 +587,10 @@ fn adopted_inbound_is_canonical_and_no_longer_pending() {
     process.sigkill();
 
     let durable = lab.durable();
-    assert!(durable.store().load_pending().expect("pending").is_empty());
+    assert_eq!(
+        durable.store().load_pending().expect("pending"),
+        [] as [crate::durable::inbox::PendingInboundItem; 0]
+    );
     assert_eq!(shapes(&durable.canonical()), vec!["user"]);
     let report = durable.recover();
     assert_eq!(report.pending_inbound(), 0);
@@ -559,6 +603,61 @@ fn adopted_inbound_is_canonical_and_no_longer_pending() {
         report.resume(),
         ResumeDisposition::ContinueAdoptedTurn { goal: None }
     );
+}
+
+#[test]
+fn first_turn_admission_is_all_or_nothing_across_process_death() {
+    for (boundary, committed) in [
+        ("during:commit_attempt_first_turn", false),
+        ("after:event:attempt_started", true),
+    ] {
+        let lab = Lab::new();
+        let mut process = lab.spawn(child::TEXT_TURN, Some(boundary));
+        process.wait_reached(boundary);
+        process.sigkill();
+        let durable = lab.durable();
+        assert_eq!(shapes(&durable.canonical()), vec!["user"]);
+        assert_eq!(
+            durable.store().load_pending().unwrap(),
+            [] as [crate::durable::inbox::PendingInboundItem; 0]
+        );
+        assert_eq!(
+            durable.count_events(|event| matches!(event, RuntimeEvent::AttemptStarted { .. })),
+            usize::from(committed)
+        );
+        assert_eq!(
+            durable.count_events(|event| matches!(event, RuntimeEvent::TurnStarted)),
+            usize::from(committed)
+        );
+        assert!(!durable.has_event(|event| matches!(
+            event,
+            RuntimeEvent::ModelRequestStarted { .. } | RuntimeEvent::ToolExecutionStarted { .. }
+        )));
+        let report = durable.recover();
+        if committed {
+            assert!(matches!(
+                report.attempt_class(),
+                AttemptRecoveryClass::AdmittedWithoutExternalStart { .. }
+            ));
+        } else {
+            assert_eq!(report.attempt_class(), &AttemptRecoveryClass::NotStarted);
+        }
+        assert_eq!(
+            report.resume(),
+            ResumeDisposition::ContinueAdoptedTurn { goal: None }
+        );
+        let repeated = durable.recover();
+        assert_eq!(
+            repeated.resume(),
+            ResumeDisposition::ContinueAdoptedTurn { goal: None }
+        );
+        assert!(repeated.reconciliation().is_empty());
+        assert_eq!(
+            durable.count_events(|event| matches!(event, RuntimeEvent::InboundTurnAdopted { .. })),
+            1
+        );
+        assert_eq!(shapes(&durable.canonical()), vec!["user"]);
+    }
 }
 
 /// The same window one turn later, in an ordinary multi-turn conversation.
@@ -585,7 +684,7 @@ fn a_turn_adopted_after_a_settled_attempt_continues() {
     );
     assert_eq!(
         shapes(&durable.canonical()),
-        vec!["user", "context", "assistant", "user"],
+        vec!["user", "context", "context", "assistant", "user"],
         "the first turn is answered and the second turn is canonical"
     );
     let report = durable.recover();
@@ -613,16 +712,10 @@ fn a_turn_adopted_after_a_settled_attempt_continues() {
 #[test]
 fn a_turn_drained_into_a_live_attempt_continues() {
     let lab = Lab::new();
-    // Occurrence 1 is the admission adoption of the first message; occurrence
-    // 2 is the running attempt's safe-boundary drain of the second.
-    let mut process = lab.spawn_nth(
-        child::STREAMING_INBOUND,
-        Some("after:adopt_pending_batch"),
-        2,
-    );
+    let mut process = lab.spawn(child::STREAMING_INBOUND, Some("after:settle_model_turn"));
     process.wait_note("second-inbound-accepted");
     process.resume();
-    process.wait_reached("after:adopt_pending_batch");
+    process.wait_reached("after:settle_model_turn");
     process.sigkill();
 
     let durable = lab.durable();
@@ -632,7 +725,7 @@ fn a_turn_drained_into_a_live_attempt_continues() {
     );
     assert_eq!(
         shapes(&durable.canonical()),
-        vec!["user", "context", "assistant", "user"],
+        vec!["user", "context", "context", "assistant", "user"],
         "the drained message is canonical behind the answered first turn"
     );
     assert!(
@@ -687,7 +780,7 @@ fn an_adopted_turn_survives_the_recovery_terminal_of_a_second_death() {
     let durable = lab.durable();
     assert_eq!(
         shapes(&durable.canonical()),
-        vec!["user", "context", "assistant", "user"]
+        vec!["user", "context", "context", "assistant", "user"]
     );
 
     // Recovery #1 permits the continuation and terminalizes the dead attempt
@@ -746,10 +839,13 @@ fn an_adopted_turn_survives_the_recovery_terminal_of_a_second_death() {
     // Nothing was re-adopted, duplicated, or sent along the way.
     assert_eq!(
         shapes(&durable.canonical()),
-        vec!["user", "context", "assistant", "user"],
+        vec!["user", "context", "context", "assistant", "user"],
         "the adopted turn is canonical exactly once"
     );
-    assert!(durable.store().load_pending().expect("pending").is_empty());
+    assert_eq!(
+        durable.store().load_pending().expect("pending"),
+        [] as [crate::durable::inbox::PendingInboundItem; 0]
+    );
     assert_eq!(
         durable.count_events(|event| matches!(event, RuntimeEvent::InboundTurnAdopted { .. })),
         2,
@@ -789,25 +885,25 @@ fn an_answered_turn_is_not_continued_after_reopen() {
 #[test]
 fn assistant_canonical_commit_is_atomic() {
     let before = Lab::new();
-    let mut process = before.spawn(
-        child::TEXT_TURN,
-        Some("before:commit_canonical_publication"),
-    );
-    process.wait_reached("before:commit_canonical_publication");
+    let mut process = before.spawn(child::TEXT_TURN, Some("before:settle_model_turn"));
+    process.wait_reached("before:settle_model_turn");
     process.sigkill();
     let durable = before.durable();
-    assert_eq!(shapes(&durable.canonical()), vec!["user", "context"]);
+    assert_eq!(
+        shapes(&durable.canonical()),
+        vec!["user", "context", "context"]
+    );
     assert!(!has_c(&durable));
     assert_publication_implication(&durable);
 
     let after = Lab::new();
-    let mut process = after.spawn(child::TEXT_TURN, Some("after:commit_canonical_publication"));
-    process.wait_reached("after:commit_canonical_publication");
+    let mut process = after.spawn(child::TEXT_TURN, Some("after:settle_model_turn"));
+    process.wait_reached("after:settle_model_turn");
     process.sigkill();
     let durable = after.durable();
     assert_eq!(
         shapes(&durable.canonical()),
-        vec!["user", "context", "assistant"]
+        vec!["user", "context", "context", "assistant"]
     );
     assert_eq!(
         durable
@@ -829,9 +925,15 @@ fn tool_result_batch_commit_is_atomic() {
     let durable = before.durable();
     assert_eq!(
         shapes(&durable.canonical()),
-        vec!["user", "context", "assistant-call"]
+        vec!["user", "context", "context", "assistant-call"]
     );
-    assert!(tool_results(&durable.canonical()).is_empty());
+    assert_eq!(
+        tool_results(&durable.canonical()),
+        [] as [(
+            std::string::String,
+            crate::tools::types::ToolExecutionStatus
+        ); 0]
+    );
 
     let after = Lab::new();
     let mut process = after.spawn(child::TOOL_TURN, Some("after:append_canonical_batch"));
@@ -840,7 +942,7 @@ fn tool_result_batch_commit_is_atomic() {
     let durable = after.durable();
     assert_eq!(
         shapes(&durable.canonical()),
-        vec!["user", "context", "assistant-call", "tool"]
+        vec!["user", "context", "context", "assistant-call", "tool"]
     );
     assert!(
         durable
@@ -892,11 +994,8 @@ fn background_terminal_publication_is_atomic() {
 #[test]
 fn kill_before_p_with_released_frames_is_incomplete() {
     let lab = Lab::new();
-    let mut process = lab.spawn(
-        child::TEXT_TURN,
-        Some("before:event:model_request_completed"),
-    );
-    process.wait_reached("before:event:model_request_completed");
+    let mut process = lab.spawn(child::TEXT_TURN, Some("during:model_settlement_provider"));
+    process.wait_reached("during:model_settlement_provider");
     process.sigkill();
 
     let durable = lab.durable();
@@ -960,7 +1059,7 @@ fn structural_finish_failure_is_incomplete_without_p() {
 fn p_committed_and_u_missing_is_incomplete() {
     let lab = Lab::new();
     let mut process = lab.spawn(
-        child::TEXT_TURN,
+        child::REJECTED_TOOL_TURN,
         Some("after:event:model_request_completed"),
     );
     process.wait_reached("after:event:model_request_completed");
@@ -994,7 +1093,10 @@ fn p_committed_and_u_missing_is_incomplete() {
 #[test]
 fn u_committed_and_c_missing_is_unaccepted() {
     let lab = Lab::new();
-    let mut process = lab.spawn(child::TEXT_TURN, Some("after:commit_publication_terminal"));
+    let mut process = lab.spawn(
+        child::REJECTED_TOOL_TURN,
+        Some("after:commit_publication_terminal"),
+    );
     process.wait_reached("after:commit_publication_terminal");
     process.sigkill();
 
@@ -1023,28 +1125,90 @@ fn u_committed_and_c_missing_is_unaccepted() {
     );
 }
 
-/// A turn whose whole payload fits in the terminal transaction still reaches U
-/// as one atomic final frame plus terminal marker, and still never precedes P.
+/// A terminal-only turn commits provider outcome, frames, canonical acceptance
+/// and the empty-inbox Attempt terminal together, before any final publication.
 #[test]
-fn terminal_only_publication_reaches_u_atomically() {
+fn terminal_only_publication_settles_atomically() {
     let lab = Lab::new();
-    let mut process = lab.spawn(
-        child::TERMINAL_ONLY_TURN,
-        Some("after:commit_publication_terminal"),
-    );
-    process.wait_reached("after:commit_publication_terminal");
+    let gate = "after:settle_model_turn";
+    let mut process = lab.spawn(child::TERMINAL_ONLY_TURN, Some(gate));
+    process.wait_reached(gate);
     process.sigkill();
-
     let durable = lab.durable();
-    let streams = durable.unsettled_publications();
-    assert_eq!(streams.len(), 1);
-    assert!(streams[0].reached_publication_terminal());
-    assert!(has_p(&durable), "U may never precede P");
-    assert_publication_implication(&durable);
+    assert!(has_p(&durable) && has_c(&durable));
     assert_eq!(
-        durable.recover().publication_classes()[0].kind,
-        PublicationAuditKind::Unaccepted
+        durable.unsettled_publications(),
+        [] as [crate::publication::frame::PublicationStreamRecord; 0]
     );
+    assert_eq!(
+        shapes(&durable.canonical()),
+        vec!["user", "context", "context", "assistant"]
+    );
+    assert_publication_implication(&durable);
+    let report = durable.recover();
+    assert_eq!(
+        report.attempt_class(),
+        &AttemptRecoveryClass::AlreadyTerminal
+    );
+    assert_eq!(report.publication_classes(), []);
+}
+
+/// First-write admission is part of its payload transaction. Neither an
+/// unfinished final settlement nor a killed initial live flush creates a
+/// durable empty stream that recovery could turn into a phantom audit.
+#[test]
+fn first_publication_write_killed_before_commit_leaves_no_empty_audit() {
+    for (scenario, gate) in [
+        (child::TEXT_TURN, "before:stage_publication_frames"),
+        (child::TERMINAL_ONLY_TURN, "after:commit_model_turn_start"),
+        (
+            child::TERMINAL_ONLY_TURN,
+            "during:model_settlement_provider",
+        ),
+        (child::TERMINAL_ONLY_TURN, "during:model_settlement_frames"),
+        (
+            child::TERMINAL_ONLY_TURN,
+            "during:model_settlement_canonical",
+        ),
+    ] {
+        let lab = Lab::new();
+        let mut process = lab.spawn(scenario, Some(gate));
+        process.wait_reached(gate);
+        process.sigkill();
+        let durable = lab.durable();
+        assert!(
+            durable.has_event(|event| matches!(event, RuntimeEvent::ModelRequestStarted { .. })),
+            "request start at {gate}"
+        );
+        assert!(
+            !has_p(&durable) && !has_c(&durable),
+            "uncommitted output at {gate}"
+        );
+        assert!(
+            durable.unsettled_publications().is_empty(),
+            "first stream admission rolled back at {gate}"
+        );
+        for _ in 0..2 {
+            let report = durable.recover();
+            assert!(
+                report.publication_classes().is_empty(),
+                "no output to audit at {gate}"
+            );
+            assert_eq!(
+                report.reconciliation().publication_audits,
+                [] as [(
+                    crate::runtime::identity::PublicationStreamId,
+                    crate::publication::frame::PublicationAuditKind
+                ); 0]
+            );
+            assert_eq!(
+                audit_kinds(&durable.transcript()),
+                [] as [crate::publication::frame::PublicationAuditKind; 0]
+            );
+            assert!(!has_c(&durable) && !has_tool_start(&durable));
+            assert_publication_implication(&durable);
+        }
+    }
 }
 
 /// C committed: the Message Ledger is the authority, the stream settled
@@ -1052,8 +1216,8 @@ fn terminal_only_publication_reaches_u_atomically() {
 #[test]
 fn c_committed_settles_canonically_without_an_audit() {
     let lab = Lab::new();
-    let mut process = lab.spawn(child::TEXT_TURN, Some("after:commit_canonical_publication"));
-    process.wait_reached("after:commit_canonical_publication");
+    let mut process = lab.spawn(child::TEXT_TURN, Some("after:settle_model_turn"));
+    process.wait_reached("after:settle_model_turn");
     process.sigkill();
 
     let durable = lab.durable();
@@ -1080,14 +1244,13 @@ fn c_committed_settles_canonically_without_an_audit() {
 #[test]
 fn no_boundary_creates_u_without_p_or_c_without_u() {
     for gate in [
-        "after:open_publication_stream",
+        "after:commit_model_turn_start",
         "after:stage_publication_frames",
-        "before:event:model_request_completed",
-        "after:event:model_request_completed",
-        "before:commit_publication_terminal",
-        "after:commit_publication_terminal",
-        "before:commit_canonical_publication",
-        "after:commit_canonical_publication",
+        "during:model_settlement_provider",
+        "during:model_settlement_frames",
+        "during:model_settlement_canonical",
+        "before:settle_model_turn",
+        "after:settle_model_turn",
     ] {
         let lab = Lab::new();
         let mut process = lab.spawn(child::TEXT_TURN, Some(gate));
@@ -1096,6 +1259,14 @@ fn no_boundary_creates_u_without_p_or_c_without_u() {
 
         let durable = lab.durable();
         assert_publication_implication(&durable);
+        let committed = gate == "after:settle_model_turn";
+        assert_eq!(has_p(&durable), committed, "provider at {gate}");
+        assert_eq!(has_c(&durable), committed, "canonical at {gate}");
+        assert_eq!(
+            durable.has_event(|event| matches!(event, RuntimeEvent::AttemptCompleted { .. })),
+            committed,
+            "terminal at {gate}"
+        );
         // Recovery is the second chance to violate the implication, so it is
         // re-checked after the audits terminalize.
         durable.recover();
@@ -1107,27 +1278,25 @@ fn no_boundary_creates_u_without_p_or_c_without_u() {
 // 3. Model-proposed tool calls never become execution through audit
 // ---------------------------------------------------------------------------
 
-/// A complete proposal whose canonical acceptance never committed settles as
-/// Unaccepted and never authorizes an execution — not before the crash, and
+/// A proposal whose atomic final settlement never committed settles as
+/// Incomplete and never authorizes an execution — not before the crash, and
 /// not through recovery.
 #[test]
-fn an_unaccepted_proposal_never_becomes_an_execution() {
+fn an_uncommitted_proposal_never_becomes_an_execution() {
     let lab = Lab::new();
-    let mut process = lab.spawn(
-        child::TOOL_TURN,
-        Some("before:commit_canonical_publication"),
-    );
-    process.wait_reached("before:commit_canonical_publication");
+    let mut process = lab.spawn(child::TOOL_TURN, Some("before:settle_model_turn"));
+    process.wait_reached("before:settle_model_turn");
     process.sigkill();
 
     let durable = lab.durable();
+    assert!(!has_p(&durable));
     assert!(!has_c(&durable));
     assert!(!has_tool_start(&durable), "no execution started before C");
 
     let report = durable.recover();
     assert_eq!(
         report.publication_classes()[0].kind,
-        PublicationAuditKind::Unaccepted
+        PublicationAuditKind::Incomplete
     );
     assert!(
         !has_tool_start(&durable),
@@ -1145,7 +1314,10 @@ fn an_unaccepted_proposal_never_becomes_an_execution() {
 #[test]
 fn a_publication_audit_carryover_stays_request_only() {
     let lab = Lab::new();
-    let mut process = lab.spawn(child::TEXT_TURN, Some("after:commit_publication_terminal"));
+    let mut process = lab.spawn(
+        child::REJECTED_TOOL_TURN,
+        Some("after:commit_publication_terminal"),
+    );
     process.wait_reached("after:commit_publication_terminal");
     process.sigkill();
     let durable = lab.durable();
@@ -1153,7 +1325,7 @@ fn a_publication_audit_carryover_stays_request_only() {
 
     assert!(
         !audit_text(&durable.transcript()).is_empty(),
-        "the Unaccepted audit body exists"
+        "the rejected output audit body exists"
     );
     assert!(
         !durable
@@ -1322,17 +1494,17 @@ fn unresolved_output_carryover_recovery_reuses_the_same_audit_across_second_cras
 }
 
 /// Internal retry generations are not unresolved logical steps. If the final
-/// retry reaches canonical acceptance and the owning attempt dies before its
-/// terminal transaction, recovery must not resurrect an earlier partial audit
+/// retry atomically commits canonical acceptance and its terminal, process
+/// death before publication must not resurrect an earlier partial audit
 /// as carryover.
 #[test]
 fn recovery_of_internal_retry_success_does_not_install_old_carryover() {
     let lab = Lab::new();
     let mut process = lab.spawn(
         child::INTERNAL_RETRY_SUCCESS,
-        Some("before:event:attempt_completed"),
+        Some("after:settle_model_turn"),
     );
-    process.wait_reached("before:event:attempt_completed");
+    process.wait_reached("after:settle_model_turn");
     process.sigkill();
 
     let durable = lab.durable();
@@ -1365,14 +1537,16 @@ fn recovery_of_internal_retry_success_does_not_install_old_carryover() {
             .load_pending_unresolved_output_stream_id()
             .expect("pending carryover source before recovery"),
         None,
-        "the live attempt-terminal transaction had not installed carryover"
+        "the accepted final settlement did not install old carryover"
     );
 
-    // Recovery sees the accepted final retry through durable facts. It may
-    // terminalize the interrupted attempt, but the shared selector is not
-    // allowed to choose either older audit generation for this already
-    // canonical logical step.
-    durable.recover();
+    // Recovery sees the accepted final retry and terminal in one commit.
+    // It must not choose an older audit for this canonical logical step.
+    let report = durable.recover();
+    assert_eq!(
+        report.attempt_class(),
+        &AttemptRecoveryClass::AlreadyTerminal
+    );
     assert_eq!(
         durable
             .store()
@@ -1382,8 +1556,8 @@ fn recovery_of_internal_retry_success_does_not_install_old_carryover() {
     );
     assert_eq!(
         durable.count_events(|event| matches!(event, RuntimeEvent::AttemptFailed { .. })),
-        1,
-        "recovery terminalizes the interrupted attempt exactly once"
+        0,
+        "recovery cannot fabricate failure after atomic final completion"
     );
 
     // A later primary request remains ordinary canonical input: no old retry
@@ -1489,7 +1663,13 @@ fn known_tool_outcome_is_preserved_into_the_canonical_slot() {
     process.sigkill();
 
     let durable = lab.durable();
-    assert!(tool_results(&durable.canonical()).is_empty());
+    assert_eq!(
+        tool_results(&durable.canonical()),
+        [] as [(
+            std::string::String,
+            crate::tools::types::ToolExecutionStatus
+        ); 0]
+    );
     let report = durable.recover();
     assert!(matches!(
         report.attempt_class(),
@@ -1519,7 +1699,7 @@ fn known_tool_outcome_is_preserved_into_the_canonical_slot() {
 #[test]
 fn a_pending_interaction_leaves_a_requested_audit_and_nothing_else() {
     let lab = Lab::new();
-    lab.write_runtime_config("always");
+    lab.write_runtime_config(true);
     let mut process = lab.spawn(child::TOOL_APPROVAL_PENDING, None);
     process.wait_note("interaction-pending");
     process.sigkill();
@@ -1570,7 +1750,7 @@ fn a_pending_interaction_leaves_a_requested_audit_and_nothing_else() {
 #[test]
 fn a_settled_approval_never_authorizes_a_later_execution() {
     let lab = Lab::new();
-    lab.write_runtime_config("always");
+    lab.write_runtime_config(true);
     let mut process = lab.spawn(
         child::TOOL_APPROVAL,
         Some("before:event:tool_execution_started"),
@@ -1629,7 +1809,7 @@ fn kill_during_the_compaction_summary_keeps_the_old_surface() {
     );
     assert_eq!(
         shapes(&durable.surface()),
-        vec!["user", "context", "assistant"],
+        vec!["user", "context", "context", "assistant"],
         "the pre-compaction Surface is still authoritative"
     );
 }
@@ -1722,7 +1902,7 @@ fn compaction_checkpoint_receipt_and_activation_are_atomic() {
     assert!(!durable.has_event(|event| matches!(event, RuntimeEvent::CompactionCompleted { .. })));
     assert_eq!(
         shapes(&durable.surface()),
-        vec!["user", "context", "assistant"]
+        vec!["user", "context", "context", "assistant"]
     );
     let ledger_before = shapes(&durable.canonical());
 
@@ -1740,11 +1920,7 @@ fn compaction_checkpoint_receipt_and_activation_are_atomic() {
         1,
         "exactly one compaction fact"
     );
-    assert_eq!(
-        durable.store().projected_history().unwrap().messages.len(),
-        1,
-        "the model sees one independently durable Derived summary"
-    );
+    assert_one_summary_with_retained_originals(&durable);
     let ledger_after = shapes(&durable.canonical());
     assert_eq!(
         &ledger_after[..ledger_before.len()],
@@ -1824,7 +2000,7 @@ fn live_external_edits_never_expose_a_new_generation() {
     process.wait_note("first-attempt-settled");
     lab.write_project_instructions("R2 project instructions.");
     lab.write_skill("alpha", "R2 alpha summary", "R2 alpha body");
-    lab.write_runtime_config("always");
+    lab.write_divergent_full_access_config();
     process.resume();
     process.wait_note("settled");
     process.sigkill();
@@ -1835,10 +2011,15 @@ fn live_external_edits_never_expose_a_new_generation() {
     let first = system_prompt(&durable, 0);
     assert!(first.contains("R1 project instructions."));
     assert!(first.contains("R1 alpha summary"));
+    assert!(
+        !first.contains("Execution permission mode:"),
+        "permission reminders never enter the System prompt"
+    );
+    let first_generation = &first;
     for index in 1..snapshots.len() {
         assert_eq!(
-            system_prompt(&durable, index),
-            first,
+            &system_prompt(&durable, index),
+            first_generation,
             "request {index} still sends the R1 generation"
         );
         assert_eq!(
@@ -2118,6 +2299,7 @@ fn assert_cut_lineage(scenario: &str) {
         vec![
             "user",
             "context",
+            "context",
             "assistant-call",
             "tool",
             "assistant",
@@ -2318,6 +2500,7 @@ fn assert_publication_is_atomic(scenario: &str, boundary: &str, committed: bool)
         shapes(&seeded.canonical()),
         vec![
             "user",
+            "context",
             "context",
             "assistant-call",
             "tool",
@@ -2574,7 +2757,10 @@ async fn death_before_projection_observation_leaves_none_and_repairs_exactly() {
 
     let (session, conversation) = lab.source_lineage();
     let durable = lab.lineage(&session, &conversation);
-    assert!(durable.store().load_pending().expect("pending").is_empty());
+    assert_eq!(
+        durable.store().load_pending().expect("pending"),
+        [] as [crate::durable::inbox::PendingInboundItem; 0]
+    );
     assert_eq!(shapes(&durable.canonical()), vec!["user"]);
     let report = durable.recover();
     assert_eq!(report.attempt_class(), &AttemptRecoveryClass::NotStarted);
@@ -2696,7 +2882,10 @@ fn committed_background_ownership_terminalizes_exactly_once() {
 
     // Recovery is absorbing: a second restart adds no second terminal.
     let repeated = durable.recover();
-    assert!(repeated.reconciliation().background_terminals.is_empty());
+    assert_eq!(
+        repeated.reconciliation().background_terminals,
+        [] as [crate::runtime::identity::ToolExecutionId; 0]
+    );
     assert_eq!(
         durable.count_events(|event| matches!(
             event,
@@ -2769,6 +2958,7 @@ fn historical_status_and_history_never_revive_background_ownership() {
         shapes(&durable.canonical()),
         vec![
             "user",
+            "context",
             "context",
             "assistant-call",
             "tool",
@@ -3039,7 +3229,7 @@ fn the_transcript_pages_every_durable_owner_after_process_death() {
         ),
     ] {
         let lab = Lab::new();
-        let mut process = lab.spawn(child::TEXT_TURN, Some(gate));
+        let mut process = lab.spawn(child::REJECTED_TOOL_TURN, Some(gate));
         process.wait_reached(gate);
         process.sigkill();
         let durable = lab.durable();
@@ -3049,7 +3239,7 @@ fn the_transcript_pages_every_durable_owner_after_process_death() {
 
     // The interaction audit.
     let interaction = Lab::new();
-    interaction.write_runtime_config("always");
+    interaction.write_runtime_config(true);
     let mut process = interaction.spawn(child::TOOL_APPROVAL, None);
     process.wait_note("settled");
     process.sigkill();
@@ -3075,10 +3265,7 @@ fn the_transcript_pages_every_durable_owner_after_process_death() {
     process.wait_reached("after:commit_projection");
     process.sigkill();
     let durable = compacted.durable();
-    assert_eq!(
-        durable.store().projected_history().unwrap().messages.len(),
-        1
-    );
+    assert_one_summary_with_retained_originals(&durable);
     assert!(durable.store().projection_head().unwrap().is_some());
     assert!(
         durable.transcript().len() > 1,
@@ -3091,7 +3278,7 @@ fn the_transcript_pages_every_durable_owner_after_process_death() {
 /// with a client-facing consumer attached.
 #[test]
 fn client_presence_at_crash_time_changes_no_durable_result() {
-    let gate = "after:commit_publication_terminal";
+    let gate = "during:model_settlement_frames";
 
     let with_client = Lab::new();
     let mut process = with_client.spawn(child::TEXT_TURN, Some(gate));
@@ -3135,11 +3322,11 @@ fn streaming_output_and_pending_inbound_compose() {
     let lab = Lab::new();
     let mut process = lab.spawn(
         child::STREAMING_INBOUND,
-        Some("before:event:model_request_completed"),
+        Some("during:model_settlement_provider"),
     );
     process.wait_note("second-inbound-accepted");
     process.resume();
-    process.wait_reached("before:event:model_request_completed");
+    process.wait_reached("during:model_settlement_provider");
     process.sigkill();
 
     let durable = lab.durable();
@@ -3170,11 +3357,8 @@ fn streaming_output_and_pending_inbound_compose() {
 #[test]
 fn background_capable_turn_and_streaming_publication_compose() {
     let lab = Lab::new();
-    let mut process = lab.spawn(
-        child::BACKGROUND_TOOL,
-        Some("before:commit_canonical_publication"),
-    );
-    process.wait_reached("before:commit_canonical_publication");
+    let mut process = lab.spawn(child::BACKGROUND_TOOL, Some("before:settle_model_turn"));
+    process.wait_reached("before:settle_model_turn");
     process.sigkill();
 
     let durable = lab.durable();
@@ -3241,7 +3425,7 @@ fn settled_tool_result_and_new_inbound_compose_with_an_indeterminate_request() {
 #[test]
 fn approval_settlement_and_the_tool_start_boundary_compose() {
     let lab = Lab::new();
-    lab.write_runtime_config("always");
+    lab.write_runtime_config(true);
     let mut process = lab.spawn(
         child::TOOL_APPROVAL,
         Some("after:event:tool_execution_started"),
@@ -3310,7 +3494,10 @@ fn recovered_adopted_interrupt(initial: &str, resumed: &str, disable_on_reopen: 
     process.sigkill();
     let before = {
         let durable = lab.durable();
-        assert!(durable.store().load_pending().unwrap().is_empty());
+        assert_eq!(
+            durable.store().load_pending().unwrap(),
+            [] as [crate::durable::inbox::PendingInboundItem; 0]
+        );
         let events = durable.store().read_events(None, 256).unwrap().events;
         assert!(
             events
@@ -3334,14 +3521,17 @@ fn recovered_adopted_interrupt(initial: &str, resumed: &str, disable_on_reopen: 
     if disable_on_reopen {
         // The ordinary configuration composes no Goal extension. Durable
         // history still proves that this already-adopted turn is Goal work.
-        lab.write_runtime_config("never");
+        lab.write_runtime_config(false);
     }
     let mut process = lab.spawn(resumed, None);
     process.wait_note("recovered-interrupt-proved");
     process.sigkill();
     let durable = lab.durable();
     let after = durable.store().load_goal().unwrap().unwrap();
-    assert!(durable.store().load_pending().unwrap().is_empty());
+    assert_eq!(
+        durable.store().load_pending().unwrap(),
+        [] as [crate::durable::inbox::PendingInboundItem; 0]
+    );
     let events = durable.store().read_events(None, 256).unwrap().events;
     assert_eq!(
         events
@@ -3392,7 +3582,10 @@ fn recovered_adopted_interrupt(initial: &str, resumed: &str, disable_on_reopen: 
         process.sigkill();
         let durable = lab.durable();
         assert_eq!(durable.store().load_goal().unwrap(), Some(after));
-        assert!(durable.store().load_pending().unwrap().is_empty());
+        assert_eq!(
+            durable.store().load_pending().unwrap(),
+            [] as [crate::durable::inbox::PendingInboundItem; 0]
+        );
         assert_eq!(
             durable.count_events(|event| matches!(
                 event,

@@ -26,6 +26,12 @@
 //! fails: the scenario rejects a request it did not expect, and this driver
 //! rejects a runtime state it did not expect.
 
+#[path = "agent_loop/asynchronous_compaction.rs"]
+mod asynchronous_compaction;
+#[cfg(unix)]
+#[path = "agent_loop/asynchronous_process_death.rs"]
+mod asynchronous_process_death;
+
 use crate::launch_fixture::LaunchFixture;
 use rustx::durable::{CanonicalStore, JournalStore, ObservationStore, ProjectionStore};
 use std::path::PathBuf;
@@ -35,7 +41,7 @@ use crate::common::provider_emulator::ProviderEmulator;
 use rustx::app_server::connection::AppServerConnection;
 use rustx::app_server::host::AppServerHost;
 use rustx::app_server::protocol::{
-    APP_SERVER_PROTOCOL_VERSION, AttachmentTarget, ClientIdentity, InitializeParams,
+    APP_SERVER_PROTOCOL_VERSION, AttachmentTarget, ClientIdentity, ErrorData, InitializeParams,
     JsonRpcVersion, Method, MethodResult, NotificationMethod, PresentationCapabilities, Request,
     RequestId, Response, RpcError,
 };
@@ -92,29 +98,15 @@ const FILLER_ONE_MARKER: &str = "compaction-filler-one-marker-51f0";
 const FILLER_TWO_MARKER: &str = "compaction-filler-two-marker-b27d";
 const SUMMARY_ONE_TEXT: &str = "conformance summary one: the assistant produced filler report one.";
 const SUMMARY_TWO_TEXT: &str = "conformance summary two: the assistant produced filler report two.";
+const CHUNKED_PROMPT: &str = "conformance: write the chunked compaction history";
+const CHUNKED_SUMMARY: &str = "chunked compaction kept the user's goal";
+const PRIMARY_REASONING: &str = "private-primary-reasoning-522";
+const SUMMARY_REASONING: &str = "private-summary-reasoning-522";
 
 /// The compaction window and reserve.
-///
-/// The emulator's scripted turn-one reply is ~200 KB, which the frozen
-/// `ceil(bytes / 4)` estimator values at roughly 51k tokens. Two bounds have
-/// to hold at once, and both are structural, not statistical:
-///
-/// ```text
-/// trigger:  window - reserve - output   <=  the turn-two request estimate
-/// summary:  the selected span estimate  <=  window - reserve - summary output
-/// ```
-///
-/// Both budgets carry the reserve, so both bounds are the same number here
-/// (the primary and summary output budgets are both 1k), and that number has
-/// to land between the selected span's estimate (~51k) and the whole
-/// turn-two request estimate (~56k). The difference between the two is the
-/// non-retirable request input — the Effective System Prompt, the tool
-/// definitions, and the turn-two user message — so a 56k window with a 1.5k
-/// reserve puts the shared limit at ~53.4k, roughly centred in that band
-/// with ~2.4k of margin on each side. Compaction never splits a message to
-/// get there.
+/// The emulator's scripted turn-one reply is about 200 KB; this context
+/// window exercises compaction against the provider fixture.
 const COMPACTION_CONTEXT_WINDOW: u64 = 56_000;
-const COMPACTION_RESERVE_TOKENS: u64 = 1_536;
 
 // ---------------------------------------------------------------------------
 // The composed driver
@@ -154,35 +146,45 @@ impl ObservedEvents {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SummaryScenario {
+    Standard,
+    Chunked,
+    CrossProvider,
+}
+
 /// How a driver's catalog and session are shaped.
 struct Setup {
     /// The model the session selects.
     model: String,
-    instructions: Option<String>,
     images: bool,
     /// The declared context window of every catalog model.
     context_window: u64,
-    /// The session's safety reserve.
-    reserve_tokens: u64,
-    /// Tokens of recent history kept literal.
-    keep_recent_tokens: u64,
     /// The explicit summary-model policy, when the session declares one.
-    summary_model: Option<String>,
+    auxiliary: Option<String>,
+    /// The Summary model and profile arrangement exercised by this fixture.
+    summary_scenario: SummaryScenario,
+    native_summary_model: Option<&'static str>,
+    responses_summary_verbosity: bool,
+    summary_window: Option<u64>,
     /// Explicit Skill resources for this isolated provider fixture.
     skill_paths: Vec<PathBuf>,
+    responses_stateless: bool,
 }
 
 impl Setup {
     fn new(model: &str) -> Self {
         Self {
             model: model.to_owned(),
-            instructions: None,
             images: false,
             context_window: 128_000,
-            reserve_tokens: 1_024,
-            keep_recent_tokens: 8_192,
-            summary_model: None,
+            auxiliary: None,
+            summary_scenario: SummaryScenario::Standard,
+            native_summary_model: None,
+            responses_summary_verbosity: false,
+            summary_window: None,
             skill_paths: Vec::new(),
+            responses_stateless: false,
         }
     }
 }
@@ -197,6 +199,21 @@ impl Driver {
     /// (a Skill package must exist before the capability candidate is
     /// prepared, which happens inside composition).
     async fn start_in(root: tempfile::TempDir, emulator: &ProviderEmulator, setup: &Setup) -> Self {
+        Self::start_in_with_status_clock(
+            root,
+            emulator,
+            setup,
+            Arc::new(rustx::context::SystemClock),
+        )
+        .await
+    }
+
+    async fn start_in_with_status_clock(
+        root: tempfile::TempDir,
+        emulator: &ProviderEmulator,
+        setup: &Setup,
+        status_clock: Arc<dyn rustx::context::AgentStatusClock>,
+    ) -> Self {
         let workspace = root.path().join("workspace");
         std::fs::create_dir_all(&workspace).expect("workspace");
         if setup.images {
@@ -218,12 +235,12 @@ impl Driver {
             });
             std::fs::write(
                 workspace.join(".agents/workflows/image_review.yaml"),
-                serde_yaml::to_string(&workflow).unwrap(),
+                serde_yaml_ng::to_string(&workflow).unwrap(),
             )
             .unwrap();
             std::fs::write(
                 workspace.join("rustx.toml"),
-                "[agent]\nworkflows = [\"image_review\"]\n",
+                "approval_mode = \"full_access\"\n[agent]\nworkflows = [\"image_review\"]\n",
             )
             .unwrap();
         }
@@ -240,6 +257,7 @@ impl Driver {
             runtime_root: root.path().join("private"),
         };
         let dependencies = LocalRuntimeDependencies {
+            status_clock,
             credentials: Some(Arc::new(MapCredentialEnvironment::new([(
                 CREDENTIAL_VARIABLE.to_owned(),
                 CREDENTIAL_VALUE.to_owned(),
@@ -276,7 +294,7 @@ impl Driver {
             )]),
             dependencies,
             RuntimeResidencyPolicy {
-                max_resident_runtimes: 8,
+                max_resident_runtimes: None,
                 idle_grace_ms: 300_000,
             },
         )
@@ -357,8 +375,11 @@ impl Driver {
                             return;
                         }
                     }
-                    NotificationMethod::Closed { .. }
-                    | NotificationMethod::ResyncRequired { .. } => break,
+                    ending @ (NotificationMethod::Closed { .. }
+                    | NotificationMethod::ResyncRequired { .. }) => {
+                        eprintln!("conformance attachment stopped: {ending:?}");
+                        break;
+                    }
                     _ => {}
                 }
             }
@@ -468,6 +489,7 @@ impl Driver {
         rpc(
             &self.connection,
             Method::ModelSet {
+                recover_unavailable_auxiliary: None,
                 target: self.target.clone(),
                 config: Box::new(config),
             },
@@ -509,6 +531,7 @@ impl Driver {
             Method::CompactContext {
                 target: self.target.clone(),
                 request_id: "conformance-compact".to_owned().try_into().unwrap(),
+                instructions: None,
             },
         )
         .await
@@ -689,7 +712,15 @@ impl Driver {
             .await
             {
                 Ok(Some(record)) => record,
-                Ok(other) => panic!("the observation stream ended early: {other:?}"),
+                Ok(other) => panic!(
+                    "the observation stream ended early: {other:?}; native state: {:?}",
+                    self.snapshot().map(|(snapshot, cursor)| (
+                        cursor,
+                        snapshot
+                            .attempt
+                            .map(|attempt| (attempt.attempt_id, attempt.phase))
+                    ))
+                ),
                 Err(elapsed) => panic!(
                     "the attempt never settled ({elapsed}); {} complete records, cursor={}, owner={owner:?}",
                     observed.records.len(),
@@ -711,8 +742,15 @@ impl Driver {
                 previous + 1,
                 "complete native records stay contiguous"
             );
-            if let RuntimeClientEvent::ProjectionTransition { metadata, .. } = event.as_ref() {
-                assert_eq!(metadata.read_cut.revision, cursor.get());
+            match event.as_ref() {
+                RuntimeClientEvent::ProjectionTransition { metadata, .. } => {
+                    assert_eq!(metadata.read_cut.revision, cursor.get());
+                }
+                RuntimeClientEvent::ProjectionDelta { metadata, .. } => {
+                    assert_eq!(metadata.read_cut.revision, cursor.get());
+                    assert_eq!(metadata.base_cursor.get() + 1, cursor.get());
+                }
+                _ => {}
             }
             if owner.is_none() {
                 owner = self.submitted_attempt();
@@ -799,20 +837,65 @@ fn models_json(emulator: &ProviderEmulator, setup: &Setup) -> String {
     for id in [CHAT_MODEL, SECOND_MODEL, SUMMARY_MODEL] {
         let mut model = chat_model(id, window);
         model["provider"] = "emulator".into();
+        if setup.summary_scenario == SummaryScenario::Chunked && id == SUMMARY_MODEL {
+            model["context_window"] = setup.summary_window.unwrap_or(16_000).into();
+            model["max_output_tokens"] = 4_096.into();
+            model["capabilities"]["json_schema_output"] = true.into();
+            model["default_profile"] = "thinking".into();
+            model["profiles"] = serde_json::json!({
+                "thinking": {"request_params": "{\"reasoning_effort\":\"medium\"}"}
+            });
+        }
         models.insert(format!("emulator/{id}"), model);
     }
-    for (provider, id, protocol) in [
-        ("emulator", RESPONSES_MODEL, "openai_responses"),
-        ("emulator-anthropic", ANTHROPIC_MODEL, "anthropic_messages"),
+    for (reference_provider, provider, id, protocol) in [
+        (
+            "emulator",
+            "emulator-responses",
+            RESPONSES_MODEL,
+            "openai_responses",
+        ),
+        (
+            "emulator-anthropic",
+            "emulator-anthropic",
+            ANTHROPIC_MODEL,
+            "anthropic_messages",
+        ),
     ] {
-        models.insert(
-            format!("{provider}/{id}"),
-            serde_json::json!({
-                "provider": provider, "id": id, "protocol": protocol,
-                "context_window": window, "max_output_tokens": 1024,
-                "capabilities": if setup.images && protocol == "anthropic_messages" { serde_json::json!({"input_modalities": ["text", "image"], "output_modalities": ["text"]}) } else { text_capabilities() },
-            }),
-        );
+        let mut model = serde_json::json!({
+            "provider": provider, "id": id,
+            "context_window": window, "max_output_tokens": 1024,
+            "capabilities": if setup.images && protocol == "anthropic_messages" { serde_json::json!({"input_modalities": ["text", "image"], "output_modalities": ["text"]}) } else { text_capabilities() },
+        });
+        if setup.native_summary_model == Some(id) {
+            model["capabilities"]["json_schema_output"] = true.into();
+        }
+        if id == RESPONSES_MODEL && setup.responses_summary_verbosity {
+            model["request_params"] = r#"{"text":{"verbosity":"low"}}"#.into();
+        }
+        if setup.summary_scenario == SummaryScenario::CrossProvider
+            && protocol == "anthropic_messages"
+        {
+            model["context_window"] = 128_000.into();
+            model["default_profile"] = "ordinary".into();
+            model["profiles"] = serde_json::json!({
+                "ordinary": {"request_params": "{\"temperature\":0.7}"},
+                "precise": {"request_params": "{\"temperature\":0.2}"}
+            });
+        }
+        let reference = if setup.summary_scenario == SummaryScenario::CrossProvider
+            && protocol == "anthropic_messages"
+        {
+            "logical-summary-alias".to_owned()
+        } else {
+            format!("{reference_provider}/{id}")
+        };
+        models.insert(reference, model);
+    }
+    if setup.responses_stateless {
+        models
+            .get_mut(&format!("emulator/{RESPONSES_MODEL}"))
+            .unwrap()["compat"] = serde_json::json!({"responses_storage":"stateless"});
     }
     if setup.images {
         for (id, protocol) in [
@@ -820,7 +903,7 @@ fn models_json(emulator: &ProviderEmulator, setup: &Setup) -> String {
             ("responses-image", "openai_responses"),
         ] {
             models.insert(format!("emulator/{id}"), serde_json::json!({
-                "provider":"emulator", "id":id, "protocol":protocol,
+                "provider": if protocol == "openai_responses" { "emulator-responses" } else { "emulator" }, "id":id,
                 "compat": if protocol == "openai_chat_completions" { serde_json::json!({"chat_reasoning_replay":"omit"}) } else { serde_json::json!({}) },
                 "context_window":window, "max_output_tokens":1024,
                 "capabilities":{"input_modalities":["text","image"],"output_modalities":["text"]}
@@ -829,8 +912,9 @@ fn models_json(emulator: &ProviderEmulator, setup: &Setup) -> String {
     }
     toml::to_string_pretty(&serde_json::json!({
         "providers": {
-            "emulator": { "base_url": emulator.openai_base_url(), "api_key": format!("${CREDENTIAL_VARIABLE}") },
-            "emulator-anthropic": { "base_url": emulator.base_url(), "api_key": format!("${CREDENTIAL_VARIABLE}") },
+            "emulator": { "protocol": "openai_chat_completions", "base_url": emulator.openai_base_url(), "api_key": format!("${CREDENTIAL_VARIABLE}") },
+            "emulator-responses": { "protocol": "openai_responses", "base_url": emulator.openai_base_url(), "api_key": format!("${CREDENTIAL_VARIABLE}") },
+            "emulator-anthropic": { "protocol": "anthropic_messages", "base_url": emulator.base_url(), "api_key": format!("${CREDENTIAL_VARIABLE}") },
         },
         "models": models,
     })).unwrap()
@@ -839,7 +923,6 @@ fn models_json(emulator: &ProviderEmulator, setup: &Setup) -> String {
 fn chat_model(id: &str, window: u64) -> serde_json::Value {
     serde_json::json!({
         "id": id,
-        "protocol": "openai_chat_completions",
         "context_window": window,
         "max_output_tokens": 1024,
         "capabilities": text_capabilities(),
@@ -856,20 +939,18 @@ fn text_capabilities() -> serde_json::Value {
 
 fn session_json(setup: &Setup) -> String {
     let mut model = serde_json::json!({"model": setup.model});
-    if let Some(summary) = &setup.summary_model {
-        model["summary_model"] = serde_json::json!({"mode": "explicit", "model": summary});
+    if let Some(summary) = &setup.auxiliary {
+        model["auxiliary"] = serde_json::json!({"mode": "explicit", "model": summary});
+        if setup.summary_scenario == SummaryScenario::CrossProvider {
+            model["auxiliary"]["profile"] =
+                serde_json::json!({"mode": "explicit", "id": "precise"});
+        }
     }
-    let mut document = serde_json::json!({
+    let document = serde_json::json!({
+        "approval_mode": "full_access",
         "agent_id": "agent-issue47",
         "agent": {"model": model, "skills": "all", "tools": {"builtin": if setup.images { vec!["read", "write", "edit", "glob", "grep", "bash", "read_image"] } else { vec!["read", "write", "edit", "glob", "grep", "bash"] }}, "plugins": {"agent_status": {"enabled": true}, "todo": {"enabled": true}}},
-        "context": {
-            "reserve_tokens": setup.reserve_tokens,
-            "keep_recent_tokens": setup.keep_recent_tokens,
-        },
     });
-    if let Some(instructions) = &setup.instructions {
-        document["agent"]["instructions"] = serde_json::json!(instructions);
-    }
     toml::to_string_pretty(&document).unwrap()
 }
 
@@ -881,6 +962,204 @@ fn body_text(request: &serde_json::Value) -> String {
 // ---------------------------------------------------------------------------
 // Scenario A — a normal streamed turn, on every supported protocol
 // ---------------------------------------------------------------------------
+
+/// Changing protocols affects request serialization, never accepted history.
+/// Exercise the reported Responses -> Chat Completions -> Responses sequence
+/// through `ModelSet`, durable admission, preflight, tools and real HTTP/SSE.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn responses_chat_responses_switch_preserves_history_and_tool_results() {
+    let root = tempfile::tempdir().unwrap();
+    let workspace = root.path().join("workspace");
+    std::fs::create_dir_all(&workspace).unwrap();
+    std::fs::write(workspace.join(NOTE_PATH), NOTE_MARKER).unwrap();
+    let Some(emulator) =
+        ProviderEmulator::start_with_workspace("responses_chat_responses_switch", Some(&workspace))
+            .await
+    else {
+        return;
+    };
+    let responses = format!("emulator/{RESPONSES_MODEL}");
+    let driver = Driver::start_in(root, &emulator, &Setup::new(&responses)).await;
+
+    for (model, prompt) in [
+        (responses.as_str(), TURN_ONE),
+        ("emulator/chat-model", TURN_TWO),
+        (responses.as_str(), TURN_THREE),
+    ] {
+        let previous_history = driver.canonical_history();
+        driver
+            .model_set(SessionModelConfig::of(ModelRef::parse(model).unwrap()))
+            .await
+            .expect("select protocol for the next attempt");
+        driver.submit(prompt);
+        let (_, outcome) = driver.settle().await;
+        assert!(
+            matches!(outcome, RuntimeClientOutcome::Completed { .. }),
+            "{model}: {outcome:?}"
+        );
+        assert!(
+            driver.canonical_history().starts_with(&previous_history),
+            "switching does not rewrite accepted reasoning or tool identities"
+        );
+    }
+
+    let requests = emulator.requests().await;
+    assert_eq!(
+        requests.len(),
+        4,
+        "three user turns and one real tool continuation"
+    );
+    let input = requests[3]["body"]["input"].as_array().unwrap();
+    let mut text = Vec::new();
+    for item in input {
+        if item["type"] == "message" && item["role"] == "assistant" {
+            for part in item["content"].as_array().unwrap() {
+                assert_eq!(part["type"], "output_text");
+                text.push(part["text"].as_str().unwrap());
+            }
+        }
+    }
+    assert_eq!(
+        text,
+        [
+            "Responses plan",
+            "Responses answer",
+            "Chat tool plan",
+            "Chat final plan",
+            "Chat answer"
+        ]
+    );
+    assert!(
+        !input.iter().any(|item| item["type"] == "reasoning"),
+        "readable thoughts do not become fabricated native reasoning items"
+    );
+    assert_eq!(
+        input
+            .iter()
+            .filter(|item| item["type"] == "function_call" && item["call_id"] == "call-switch-read")
+            .count(),
+        1
+    );
+    assert_eq!(
+        input
+            .iter()
+            .filter(|item| item["type"] == "function_call_output"
+                && item["call_id"] == "call-switch-read")
+            .count(),
+        1
+    );
+    assert_eq!(
+        driver.committed_assistant_text(),
+        "Responses answerChat answerBack on Responses"
+    );
+    emulator.finish().await;
+}
+
+/// Every directed protocol switch goes through real admission and tool execution.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn every_protocol_switch_keeps_native_owners_history_and_tools() {
+    use rustx::message::types::AssistantContentBlock;
+    use rustx::model::ModelProtocol;
+    for stateless in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let workspace = root.path().join("workspace");
+        std::fs::create_dir_all(&workspace).unwrap();
+        std::fs::write(workspace.join(NOTE_PATH), NOTE_MARKER).unwrap();
+        let Some(emulator) = ProviderEmulator::start_with_workspace(
+            if stateless {
+                "all_protocol_switches_stateless"
+            } else {
+                "all_protocol_switches"
+            },
+            Some(&workspace),
+        )
+        .await
+        else {
+            return;
+        };
+        let models = [
+            ("emulator/responses-model", ModelProtocol::OpenAiResponses),
+            ("emulator/chat-model", ModelProtocol::OpenAiChatCompletions),
+            (
+                "emulator-anthropic/anthropic-model",
+                ModelProtocol::AnthropicMessages,
+            ),
+            ("emulator/responses-model", ModelProtocol::OpenAiResponses),
+            (
+                "emulator-anthropic/anthropic-model",
+                ModelProtocol::AnthropicMessages,
+            ),
+            ("emulator/chat-model", ModelProtocol::OpenAiChatCompletions),
+            ("emulator/responses-model", ModelProtocol::OpenAiResponses),
+        ];
+        let mut setup = Setup::new(models[0].0);
+        setup.responses_stateless = stateless;
+        let driver = Driver::start_in(root, &emulator, &setup).await;
+        for (index, (model, protocol)) in models.into_iter().enumerate() {
+            let before = driver.canonical_history();
+            driver
+                .model_set(SessionModelConfig::of(ModelRef::parse(model).unwrap()))
+                .await
+                .unwrap();
+            driver.submit(&format!("switch prompt {index}"));
+            let (_, outcome) = driver.settle().await;
+            assert!(
+                matches!(outcome, RuntimeClientOutcome::Completed { .. }),
+                "{model}: {outcome:?}"
+            );
+            let after = driver.canonical_history();
+            assert!(after.starts_with(&before));
+            let owned = after[before.len()..]
+                .iter()
+                .filter_map(|message| match message {
+                    MessageBlock::Assistant(a) => Some(a),
+                    _ => None,
+                })
+                .flat_map(|a| &a.content)
+                .filter_map(|block| match block {
+                    AssistantContentBlock::Reasoning(r) => r.origin.as_ref(),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            assert_ne!(owned, [] as [&rustx::model::replay::ReplayOrigin; 0]);
+            assert!(
+                owned
+                    .iter()
+                    .all(|origin| origin.protocol == protocol && origin.model == model_id(model))
+            );
+        }
+        let requests = emulator.requests().await;
+        assert_eq!(requests.len(), 14);
+        let history = driver.request_history();
+        let snapshots = history.page(None, 32).unwrap().snapshots;
+        assert_eq!(snapshots.len(), 14);
+        for pair in snapshots.as_chunks::<2>().0 {
+            assert!(
+                pair[0].continuation.is_none(),
+                "a changed Session model starts from full history"
+            );
+            let first = history.reconstruct(&pair[0].identity).unwrap();
+            let next = history.reconstruct(&pair[1].identity).unwrap();
+            assert_eq!(
+                first.invocation.replay_origin(),
+                next.invocation.replay_origin()
+            );
+            assert_eq!(
+                pair[1].continuation.is_some(),
+                first.protocol() != ModelProtocol::OpenAiChatCompletions
+            );
+        }
+        assert_eq!(
+            driver
+                .canonical_history()
+                .iter()
+                .filter(|m| matches!(m, MessageBlock::Tool(_)))
+                .count(),
+            7
+        );
+        emulator.finish().await;
+    }
+}
 
 /// One fixed user input produces exactly one provider request, one canonical
 /// agent commit, and exactly one successful terminal settlement — over each
@@ -918,23 +1197,58 @@ async fn a_normal_streamed_turn_settles_once_on_every_protocol() {
             "Hello world",
             "{scenario}: the streamed deltas commit as one canonical message"
         );
-        // The scripted response leads with the protocol's full normal
-        // reasoning lifecycle, so this also proves the real stream parser
-        // accepts it rather than only the text subset.
+        // Short streamed responses can settle without any intermediate partial.
+        // Verify the actual canonical client notification and its original native
+        // body, rather than requiring a transient inline-delta representation.
+        let committed: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                RuntimeClientEvent::MessageCommitted {
+                    message: MessageBlock::Assistant(assistant),
+                    ..
+                } => Some(assistant),
+                _ => None,
+            })
+            .collect();
         assert_eq!(
-            events
-                .iter()
-                .filter_map(|event| match event {
-                    RuntimeClientEvent::BlockContentAdvanced {
-                        kind,
-                        inline_delta: Some(delta),
-                        ..
-                    } if kind == "reasoning" => Some(delta.as_str()),
-                    _ => None,
-                })
-                .collect::<String>(),
-            "the conformance plan",
-            "{scenario}: the reasoning block reached the runtime"
+            committed.len(),
+            1,
+            "{scenario}: one canonical client answer"
+        );
+        let reasoning: String = committed[0]
+            .content
+            .iter()
+            .filter_map(|block| match block {
+                rustx::message::types::AssistantContentBlock::Reasoning(reasoning) => {
+                    reasoning.text.as_deref()
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            reasoning, "the conformance plan",
+            "{scenario}: exact reasoning"
+        );
+        assert!(
+            driver
+                .canonical_history()
+                .contains(&MessageBlock::Assistant(committed[0].clone())),
+            "{scenario}: canonical client content equals the original native body"
+        );
+        let partial_reasoning: String = events
+            .iter()
+            .filter_map(|event| match event {
+                RuntimeClientEvent::BlockContentAdvanced {
+                    kind,
+                    inline_delta: Some(delta),
+                    ..
+                } if kind == "reasoning" => Some(delta.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            reasoning.starts_with(&partial_reasoning),
+            "{scenario}: any released partial is the exact reasoning prefix"
         );
         assert_eq!(
             events
@@ -964,13 +1278,15 @@ async fn a_normal_streamed_turn_settles_once_on_every_protocol() {
                 .starts_with("You are an expert coding assistant operating inside rustX."),
             "{scenario}: the default System Prompt needs no authored instructions"
         );
+        let expected_credentials = if scenario == "anthropic_streamed_turn" {
+            // Compatible Messages services use either authentication spelling.
+            serde_json::json!(["authorization", "x-api-key"])
+        } else {
+            serde_json::json!(["authorization"])
+        };
         assert_eq!(
-            requests[0]["credentialHeaders"]
-                .as_array()
-                .expect("credential headers")
-                .len(),
-            1,
-            "{scenario}: the runtime authenticated the request itself"
+            requests[0]["credentialHeaders"], expected_credentials,
+            "{scenario}: the runtime authenticates with exactly the protocol's credential headers"
         );
         assert!(
             !body_text(&requests[0]).contains(CREDENTIAL_VALUE),
@@ -984,10 +1300,10 @@ async fn a_normal_streamed_turn_settles_once_on_every_protocol() {
     }
 }
 
-/// Built-in guidance, Agent instructions, global, workspace and explicit files cross
+/// Built-in guidance and global and workspace AGENTS.md cross
 /// every provider boundary in the same order and survive frozen reconstruction.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn default_system_prompt_layers_agent_and_project_instructions_on_every_protocol() {
+async fn default_system_prompt_layers_project_instructions_on_every_protocol() {
     for (scenario, model) in [
         (
             "openai_chat_streamed_turn",
@@ -1018,19 +1334,8 @@ async fn default_system_prompt_layers_agent_and_project_instructions_on_every_pr
         .unwrap();
         let project = "Project guidance: preserve the public API.";
         std::fs::write(workspace.join("AGENTS.md"), format!("\u{feff}{project}")).unwrap();
-        let explicit = "Explicit guidance: prefer focused changes.";
-        std::fs::write(workspace.join("extra.md"), format!("\u{feff}{explicit}")).unwrap();
-        std::fs::write(
-            workspace.join("rustx.toml"),
-            "[agent.agents_md]\nfiles = ['extra.md']\n",
-        )
-        .unwrap();
-        let instructions = "Agent guidance: explain the evidence for changes.";
-        let setup = Setup {
-            instructions: Some(instructions.to_owned()),
-            ..Setup::new(&model)
-        };
-        let driver = Driver::start_in(root, &emulator, &setup).await;
+        std::fs::write(workspace.join("extra.md"), "Supplemental guidance").unwrap();
+        let driver = Driver::start_in(root, &emulator, &Setup::new(&model)).await;
         driver.submit(TURN_ONE);
         let (_, outcome) = driver.settle().await;
         assert!(matches!(outcome, RuntimeClientOutcome::Completed { .. }));
@@ -1043,25 +1348,32 @@ async fn default_system_prompt_layers_agent_and_project_instructions_on_every_pr
             "Current working directory: {}",
             workspace.canonicalize().unwrap().display()
         )));
-        assert!(prompt.ends_with(&format!(
-            "\n\n{instructions}\n\nProject-specific instructions and guidelines:\n\n<project_instructions path=\"{}\">\n{global}\n</project_instructions>\n\n<project_instructions path=\"{}\">\n{project}\n</project_instructions>\n\n<project_instructions path=\"{}\">\n{explicit}\n</project_instructions>",
-            global_directory.canonicalize().unwrap().join("AGENTS.md").display(),
-            workspace.canonicalize().unwrap().join("AGENTS.md").display(),
-            workspace.canonicalize().unwrap().join("extra.md").display()
-        )));
+        let project_instructions = format!(
+            "\n\nProject-specific instructions and guidelines:\n\n<project_instructions path=\"{}\">\n{global}\n</project_instructions>\n\n<project_instructions path=\"{}\">\n{project}\n</project_instructions>",
+            global_directory
+                .canonicalize()
+                .unwrap()
+                .join("AGENTS.md")
+                .display(),
+            workspace
+                .canonicalize()
+                .unwrap()
+                .join("AGENTS.md")
+                .display()
+        );
+        assert!(prompt.contains(&project_instructions));
+        assert!(prompt.ends_with(&project_instructions));
+        assert!(!prompt.contains("Execution permission mode:"));
         let snapshots = driver.request_history().page(None, 32).unwrap().snapshots;
         assert_eq!(snapshots.len(), 1);
         assert_eq!(snapshots[0].effective_system_prompt, prompt);
         std::fs::write(global_directory.join("AGENTS.md"), "Later global edit").unwrap();
         std::fs::write(workspace.join("AGENTS.md"), "Later workspace edit").unwrap();
-        std::fs::write(workspace.join("extra.md"), "Later explicit edit").unwrap();
         let reconstructed = driver.reconstruct_request(&snapshots[0].identity).unwrap();
         assert_eq!(reconstructed.effective_system_prompt, prompt);
         assert!(driver.canonical_history().iter().all(|message| {
             let json = serde_json::to_string(message).unwrap();
-            ![instructions, global, project, explicit]
-                .iter()
-                .any(|text| json.contains(text))
+            ![global, project].iter().any(|text| json.contains(text))
         }));
         emulator.finish().await;
     }
@@ -1210,16 +1522,8 @@ async fn a_real_skill_reaches_the_provider_and_is_read_by_the_real_tool() {
         "the catalog publishes the package's host SKILL.md path: {published}"
     );
     assert!(
-        first.contains(
-            std::path::Path::new(&published)
-                .parent()
-                .unwrap()
-                .parent()
-                .unwrap()
-                .to_str()
-                .unwrap()
-        ) && !first.contains(&published),
-        "the provider receives the absolute Skill root and package name, without path enumeration"
+        first.contains(&published),
+        "the provider receives the absolute path of the Skill instruction file"
     );
     assert!(
         !first.contains(SKILL_BODY_MARKER),
@@ -1300,7 +1604,7 @@ async fn a_provider_failure_settles_once_without_a_retry() {
             .count(),
         1
     );
-    assert!(driver.committed_assistant_text().is_empty());
+    assert_eq!(driver.committed_assistant_text(), "");
     assert_eq!(
         emulator.requests().await.len(),
         1,
@@ -1444,7 +1748,7 @@ async fn cancellation_at_a_provider_gate_settles_once_and_closes_the_stream() {
 // it together preserves the request ordering that is the whole point.
 #[allow(clippy::too_many_lines)]
 async fn compaction_invokes_the_real_provider_on_both_summary_policies() {
-    for (scenario, summary_model, expected_summary_model) in [
+    for (scenario, auxiliary, expected_auxiliary) in [
         ("compaction_session_summary", None, CHAT_MODEL),
         (
             "compaction_explicit_summary",
@@ -1457,9 +1761,7 @@ async fn compaction_invokes_the_real_provider_on_both_summary_policies() {
         };
         let setup = Setup {
             context_window: COMPACTION_CONTEXT_WINDOW,
-            reserve_tokens: COMPACTION_RESERVE_TOKENS,
-            keep_recent_tokens: 256,
-            summary_model,
+            auxiliary,
             ..Setup::new(&format!("emulator/{CHAT_MODEL}"))
         };
         let driver = Driver::start(&emulator, &setup).await;
@@ -1530,7 +1832,7 @@ async fn compaction_invokes_the_real_provider_on_both_summary_policies() {
         );
         assert_eq!(
             requests[1]["model"],
-            serde_json::json!(expected_summary_model),
+            serde_json::json!(expected_auxiliary),
             "{scenario}: the summary used the configured summary model"
         );
         assert!(
@@ -1546,6 +1848,330 @@ async fn compaction_invokes_the_real_provider_on_both_summary_policies() {
     }
 }
 
+/// A selected Anthropic Profile supplies a locally validated Prompt-schema
+/// summary for an `OpenAI` primary request through both real provider adapters.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn compaction_uses_an_explicit_cross_provider_summary_profile() {
+    use rustx::events::types::RuntimeEvent as E;
+    use rustx::model::auxiliary::AuxiliaryInputEvidence;
+    use rustx::model::session::AuxiliaryModelView;
+    use rustx::model::structured::StructuredOutputStrategy;
+
+    let Some(emulator) = ProviderEmulator::start("compaction_cross_provider_summary").await else {
+        return;
+    };
+    let setup = Setup {
+        context_window: COMPACTION_CONTEXT_WINDOW,
+        auxiliary: Some("logical-summary-alias".to_owned()),
+        summary_scenario: SummaryScenario::CrossProvider,
+        ..Setup::new(&format!("emulator/{CHAT_MODEL}"))
+    };
+    let driver = Driver::start(&emulator, &setup).await;
+    driver.submit(TURN_ONE);
+    let (_, first) = driver.settle().await;
+    assert!(
+        matches!(first, RuntimeClientOutcome::Completed { .. }),
+        "{first:?}"
+    );
+    driver.submit(TURN_TWO);
+    let (_, second) = driver.settle().await;
+    assert!(
+        matches!(second, RuntimeClientOutcome::Completed { .. }),
+        "{second:?}"
+    );
+
+    let (snapshot, _) = driver.snapshot().unwrap();
+    assert_eq!(snapshot.context.compaction_count, 1);
+    let frozen = snapshot.attempt.as_ref().unwrap().model.as_ref().unwrap();
+    assert_eq!(
+        frozen.primary.model.to_string(),
+        format!("emulator/{CHAT_MODEL}")
+    );
+    let AuxiliaryModelView::Explicit { effective: summary } = &frozen.summary else {
+        panic!("the attempt must retain its explicit Summary binding")
+    };
+    assert_eq!(summary.model.to_string(), "logical-summary-alias");
+    assert_eq!(
+        summary.protocol,
+        rustx::model::ModelProtocol::AnthropicMessages
+    );
+    assert_eq!(summary.profile.as_ref().unwrap().as_str(), "precise");
+    assert_eq!(
+        summary.request_params["temperature"],
+        serde_json::json!(0.2)
+    );
+
+    let requests = emulator.requests().await;
+    assert_eq!(requests.len(), 3);
+    assert_eq!(requests[0]["protocol"], "openai_chat_completions");
+    assert_eq!(requests[1]["protocol"], "anthropic_messages");
+    assert_eq!(requests[1]["model"], ANTHROPIC_MODEL);
+    assert_eq!(requests[1]["body"]["temperature"], serde_json::json!(0.2));
+    assert!(requests[1]["body"].get("output_config").is_none());
+    assert!(body_text(&requests[1]).contains(COMPACTION_MARKER));
+    assert_eq!(requests[2]["protocol"], "openai_chat_completions");
+    assert!(body_text(&requests[2]).contains(SUMMARY_TEXT));
+    assert!(!body_text(&requests[2]).contains(COMPACTION_MARKER));
+
+    let journal = driver.store.read_events(None, 256).unwrap().events;
+    assert_eq!(
+        journal
+            .iter()
+            .filter(|e| matches!(e.event, E::CompactionCompleted { .. }))
+            .count(),
+        1
+    );
+    assert!(journal.iter().any(|e| matches!(
+        &e.event,
+        E::AuxiliaryCallStarted {
+            input: AuxiliaryInputEvidence::Compaction {
+                output_strategy: StructuredOutputStrategy::Prompt,
+                ..
+            },
+            ..
+        }
+    )));
+    assert!(snapshot.context.projection_head.is_some());
+    let summary_call = journal
+        .iter()
+        .find_map(|entry| match &entry.event {
+            E::AuxiliaryCallStarted {
+                call_id,
+                input: AuxiliaryInputEvidence::Compaction { .. },
+                ..
+            } => Some(call_id.clone()),
+            _ => None,
+        })
+        .expect("native Summary Call start");
+    let before_cut = driver.store.auxiliary_audit_cut().unwrap();
+    let before = driver
+        .store
+        .read_auxiliary_call_requests(&summary_call, before_cut, None, 2)
+        .unwrap();
+    assert_eq!(before.len(), 1);
+    assert_eq!(before[0].invocation.provider.as_str(), "emulator-anthropic");
+    assert_eq!(
+        before[0].invocation.model_ref.to_string(),
+        "logical-summary-alias"
+    );
+    assert_eq!(
+        before[0].invocation.profile.as_ref().unwrap().as_str(),
+        "precise"
+    );
+    assert_eq!(before[0].model, ANTHROPIC_MODEL);
+    driver
+        .model_set(SessionModelConfig::of(
+            ModelRef::parse(&format!("emulator/{SECOND_MODEL}")).unwrap(),
+        ))
+        .await
+        .unwrap();
+    let after = driver
+        .store
+        .read_auxiliary_call_requests(
+            &summary_call,
+            driver.store.auxiliary_audit_cut().unwrap(),
+            None,
+            2,
+        )
+        .unwrap();
+    assert_eq!(
+        after, before,
+        "historical request identity is independent of current Session configuration"
+    );
+    emulator.finish().await;
+}
+
+/// A native-format rejection downgrades only its current operation.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn native_format_rejections_downgrade_once_per_compaction_operation() {
+    assert_compaction_format_rejection(
+        "compaction_anthropic_format_rejection",
+        "emulator-anthropic",
+        ANTHROPIC_MODEL,
+        "anthropic_messages",
+        "output_config",
+    )
+    .await;
+    assert_compaction_format_rejection(
+        "compaction_responses_wrapper_rejection",
+        "emulator",
+        RESPONSES_MODEL,
+        "openai_responses",
+        "text",
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn authored_responses_text_rejection_never_downgrades_the_summary() {
+    let Some(emulator) =
+        ProviderEmulator::start("compaction_responses_authored_text_rejection").await
+    else {
+        return;
+    };
+    let setup = Setup {
+        context_window: COMPACTION_CONTEXT_WINDOW,
+        auxiliary: Some(format!("emulator/{RESPONSES_MODEL}")),
+        native_summary_model: Some(RESPONSES_MODEL),
+        responses_summary_verbosity: true,
+        ..Setup::new(&format!("emulator/{CHAT_MODEL}"))
+    };
+    let driver = Driver::start(&emulator, &setup).await;
+    driver.submit(TURN_ONE);
+    assert!(matches!(
+        driver.settle().await.1,
+        RuntimeClientOutcome::Completed { .. }
+    ));
+
+    let result = tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        loop {
+            let result = driver.compact_context().await;
+            if matches!(&result, Err(error) if matches!(error.data, Some(ErrorData::InvalidState)))
+                && emulator.requests().await.len() == 1
+            {
+                tokio::task::yield_now().await;
+                continue;
+            }
+            break result;
+        }
+    })
+    .await
+    .expect("manual compaction settles");
+    assert!(result.is_err(), "{result:?}");
+    assert_eq!(driver.snapshot().unwrap().0.context.compaction_count, 0);
+    let requests = emulator.requests().await;
+    assert_eq!(
+        requests.len(),
+        2,
+        "one primary and one rejected Summary request"
+    );
+    assert_eq!(requests[1]["body"]["text"]["verbosity"], "low");
+    assert_eq!(requests[1]["body"]["text"]["format"]["type"], "json_schema");
+    emulator.finish().await;
+}
+
+#[allow(clippy::too_many_lines)]
+async fn assert_compaction_format_rejection(
+    scenario: &str,
+    provider: &str,
+    model: &'static str,
+    protocol: &str,
+    wrapper: &str,
+) {
+    use rustx::events::types::RuntimeEvent as E;
+    use rustx::model::auxiliary::AuxiliaryInputEvidence;
+    use rustx::model::structured::StructuredOutputStrategy;
+
+    let Some(emulator) = ProviderEmulator::start(scenario).await else {
+        return;
+    };
+    let setup = Setup {
+        context_window: COMPACTION_CONTEXT_WINDOW,
+        auxiliary: Some(format!("{provider}/{model}")),
+        native_summary_model: Some(model),
+        ..Setup::new(&format!("emulator/{CHAT_MODEL}"))
+    };
+    let driver = Driver::start(&emulator, &setup).await;
+    for prompt in [TURN_ONE, TURN_TWO, TURN_THREE] {
+        driver.submit(prompt);
+        let (_, outcome) = driver.settle().await;
+        assert!(
+            matches!(outcome, RuntimeClientOutcome::Completed { .. }),
+            "{outcome:?}"
+        );
+    }
+    assert_eq!(driver.snapshot().unwrap().0.context.compaction_count, 2);
+    let requests = emulator.requests().await;
+    assert_eq!(
+        requests.len(),
+        7,
+        "three primary and two pairs of Summary requests"
+    );
+    let summaries: Vec<_> = requests
+        .iter()
+        .filter(|request| request["model"] == model)
+        .collect();
+    assert_eq!(summaries.len(), 4);
+    for pair in summaries.as_chunks::<2>().0 {
+        assert_eq!(pair[0]["body"][wrapper]["format"]["type"], "json_schema");
+        assert!(pair[1]["body"].get(wrapper).is_none());
+        assert!(pair.iter().all(|request| request["protocol"] == protocol));
+    }
+    let mut journal = Vec::new();
+    let mut after = None;
+    loop {
+        let page = driver.store.read_events(after, 128).unwrap();
+        if page.events.is_empty() {
+            break;
+        }
+        after = page.next_sequence;
+        journal.extend(page.events);
+    }
+    let calls: Vec<_> = journal
+        .iter()
+        .filter_map(|record| match &record.event {
+            E::AuxiliaryCallStarted {
+                call_id,
+                business_source:
+                    rustx::model::auxiliary::AuxiliaryBusinessSource::Compaction {
+                        operation_id, ..
+                    },
+                input:
+                    AuxiliaryInputEvidence::Compaction {
+                        output_strategy, ..
+                    },
+                ..
+            } => Some((call_id, operation_id, output_strategy)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(calls.len(), 4);
+    assert_ne!(
+        calls[0].1, calls[2].1,
+        "a later operation retries Native independently"
+    );
+    let cut = driver.store.auxiliary_audit_cut().unwrap();
+    for pair in calls.as_chunks::<2>().0 {
+        assert_eq!(pair[0].1, pair[1].1);
+        assert_eq!(*pair[0].2, StructuredOutputStrategy::Native);
+        assert!(
+            matches!(pair[1].2, StructuredOutputStrategy::PromptFallback { operation_id } if operation_id == pair[0].1)
+        );
+        let failed = driver
+            .store
+            .read_auxiliary_call_requests(pair[0].0, cut, None, 2)
+            .unwrap();
+        assert_eq!(failed.len(), 1, "the permanent format error is not retried");
+        assert_eq!(
+            failed[0].normalized_failure_kind,
+            Some(rustx::model::ModelErrorKind::NativeFormatUnsupported)
+        );
+        let accepted = driver
+            .store
+            .read_auxiliary_call_requests(pair[1].0, cut, None, 2)
+            .unwrap();
+        assert_eq!(
+            accepted.len(),
+            1,
+            "exactly one operation-local Prompt downgrade"
+        );
+        assert_eq!(accepted[0].normalized_failure_kind, None);
+    }
+    assert_eq!(
+        journal
+            .iter()
+            .filter(|record| matches!(record.event, E::CompactionCompleted { .. }))
+            .count(),
+        2
+    );
+    assert!(
+        !journal
+            .iter()
+            .any(|record| matches!(record.event, E::AuxiliaryRetryScheduled { .. }))
+    );
+    emulator.finish().await;
+}
+
 /// A transient failure crosses the real HTTP adapter, auxiliary retry writer,
 /// new physical request and normal checkpoint commit with byte-identical input.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1555,9 +2181,7 @@ async fn summary_retry_reuses_frozen_wire_input_and_commits_one_checkpoint() {
     };
     let setup = Setup {
         context_window: COMPACTION_CONTEXT_WINDOW,
-        reserve_tokens: COMPACTION_RESERVE_TOKENS,
-        keep_recent_tokens: 256,
-        summary_model: Some(format!("emulator/{SUMMARY_MODEL}")),
+        auxiliary: Some(format!("emulator/{SUMMARY_MODEL}")),
         ..Setup::new(&format!("emulator/{CHAT_MODEL}"))
     };
     let driver = Driver::start(&emulator, &setup).await;
@@ -1604,6 +2228,608 @@ async fn summary_retry_reuses_frozen_wire_input_and_commits_one_checkpoint() {
     emulator.finish().await;
 }
 
+/// A smaller real summary model processes more than twelve normal fragments
+/// after an explicit native-format rejection. The operation keeps the admitted
+/// model/Profile, accounts for every physical request and activates once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[allow(clippy::too_many_lines)]
+async fn chunked_compaction_falls_back_once_across_real_provider_requests() {
+    use rustx::context::tokens::{DefaultTokenEstimator, TokenEstimator};
+    use rustx::events::types::RuntimeEvent as E;
+    use rustx::model::ModelRequestOwner;
+    use rustx::model::auxiliary::{
+        AuxiliaryBusinessSource, AuxiliaryCallOutcome, AuxiliaryInputEvidence,
+        AuxiliaryRequestTerminal, AuxiliaryUsageCompleteness,
+    };
+    use rustx::model::projected::ProjectedMessage;
+    use rustx::model::structured::{
+        PreparedResponseSchema, ResponseSchema, StructuredOutputStrategy,
+    };
+    use sha2::{Digest, Sha256};
+    use std::collections::BTreeSet;
+    use std::fmt::Write as _;
+
+    let Some(emulator) = ProviderEmulator::start("chunked_compaction").await else {
+        return;
+    };
+    let setup = Setup {
+        context_window: 256_000,
+        auxiliary: Some(format!("emulator/{SUMMARY_MODEL}")),
+        summary_scenario: SummaryScenario::Chunked,
+        ..Setup::new(&format!("emulator/{CHAT_MODEL}"))
+    };
+    let driver = Driver::start(&emulator, &setup).await;
+    // Make the first source itself larger than the Summary allowance. This
+    // forces exact prefix pricing rather than leaving whole-message slack
+    // that could hide the added Prompt schema cost after the Native failure.
+    let mut source_padding = String::with_capacity(782 * 64);
+    for index in 0..782 {
+        write!(
+            source_padding,
+            "{:x}",
+            Sha256::digest(format!("chunked-source:{index}").as_bytes())
+        )
+        .expect("fixture string formatting");
+    }
+    let prompt = format!(
+        "{CHUNKED_PROMPT}\nHistorical fixture payload:\n{}",
+        &source_padding[..50_000]
+    );
+    driver.submit(&prompt);
+
+    // This barrier is reached on the Prompt retry after the Native failure.
+    // A Session update now cannot alter any remaining call in this operation.
+    tokio::select! {
+        _ = emulator.await_gate_with_timeout("first-prompt-summary", std::time::Duration::from_secs(300)) => {}
+        (_, early_outcome) = driver.settle_observing(|event| {
+            if let RuntimeClientEvent::InteractionPending { interaction } = event {
+                panic!("unexpected interaction while waiting for Summary: {interaction:?}");
+            }
+        }) => {
+            let requests = emulator.requests().await;
+            panic!(
+                "Attempt settled before the first Prompt summary: {early_outcome:?}; \
+                 provider requests: {}, last model: {:?}; provider diagnostics: {}",
+                requests.len(), requests.last().map(|r| &r["model"]), emulator.diagnostics(),
+            );
+        }
+    }
+    driver
+        .model_set(SessionModelConfig::of(
+            ModelRef::parse(&format!("emulator/{SECOND_MODEL}")).unwrap(),
+        ))
+        .await
+        .expect("a later Session model selection commits");
+    emulator.release_gate("first-prompt-summary").await;
+    let (_, outcome) = driver.settle().await;
+    assert!(
+        matches!(outcome, RuntimeClientOutcome::Completed { .. }),
+        "{outcome:?}"
+    );
+
+    let requests = emulator.requests().await;
+    let primary: Vec<_> = requests
+        .iter()
+        .filter(|r| r["model"] == CHAT_MODEL)
+        .collect();
+    let summary: Vec<_> = requests
+        .iter()
+        .filter(|r| r["model"] == SUMMARY_MODEL)
+        .collect();
+    assert!(primary.len() >= 15 && primary.len() <= 64);
+    assert!(
+        summary.len() > 13,
+        "one rejected Native and more than twelve accepted calls"
+    );
+    assert_eq!(requests.len(), primary.len() + summary.len());
+    assert_eq!(summary[0]["body"]["response_format"]["type"], "json_schema");
+    for request in &summary {
+        assert_eq!(request["body"]["reasoning_effort"], "medium");
+        assert!(!body_text(request).contains(PRIMARY_REASONING));
+        assert!(!body_text(request).contains(SUMMARY_REASONING));
+    }
+    for request in &summary[1..] {
+        assert!(
+            request["body"].get("response_format").is_none(),
+            "fallback is retained"
+        );
+    }
+    let frozen_schema = ResponseSchema::new(
+        summary[0]["body"]["response_format"]["json_schema"]["name"]
+            .as_str()
+            .unwrap()
+            .to_owned(),
+        summary[0]["body"]["response_format"]["json_schema"]["schema"].clone(),
+        64 * 1024,
+    )
+    .unwrap();
+    let prompt_instruction = frozen_schema.prompt_instruction();
+    // Reconstruct the provider-neutral Summary input from the observed wire
+    // body and use the production estimator over the complete frozen request.
+    let text_parts = |content: &serde_json::Value| -> Vec<String> {
+        match content {
+            serde_json::Value::String(text) => vec![text.clone()],
+            serde_json::Value::Array(parts) => parts
+                .iter()
+                .map(|part| {
+                    assert_eq!(
+                        part["type"], "text",
+                        "Summary wire input must contain only text"
+                    );
+                    part["text"]
+                        .as_str()
+                        .expect("typed text content")
+                        .to_owned()
+                })
+                .collect(),
+            _ => panic!("unexpected Summary wire content: {content}"),
+        }
+    };
+    let estimate = |body: &serde_json::Value, force_prompt: bool| {
+        let mut request = crate::common::simple_request(
+            rustx::model::ModelProtocol::OpenAiChatCompletions,
+            SUMMARY_MODEL,
+            "",
+        );
+        let messages = body["messages"].as_array().unwrap();
+        let users: Vec<_> = messages
+            .iter()
+            .filter(|message| message["role"] == "user")
+            .collect();
+        let systems: Vec<_> = messages
+            .iter()
+            .filter(|message| message["role"] == "system")
+            .collect();
+        assert_eq!(users.len(), 1, "one exact Summary user envelope");
+        assert!(systems.len() <= 1, "one effective system prompt");
+        assert_eq!(
+            messages.len(),
+            users.len() + systems.len(),
+            "no omitted Summary wire messages"
+        );
+        let mut input = rustx::context::summarizer::SummaryRequest::default()
+            .model_input()
+            .messages;
+        let rustx::model::ModelInputMessage::Derived(message) = &mut input[0] else {
+            unreachable!()
+        };
+        let ProjectedMessage::User { content, .. } = &mut message.message else {
+            unreachable!()
+        };
+        *content = text_parts(&users[0]["content"])
+            .into_iter()
+            .map(|text| UserContentBlock::Text(TextBlock { text }))
+            .collect();
+        request.messages = input.into();
+        request.effective_system_prompt = if force_prompt {
+            prompt_instruction.clone()
+        } else {
+            systems.first().map_or_else(String::new, |message| {
+                text_parts(&message["content"]).concat()
+            })
+        };
+        request.response_schema = Some(PreparedResponseSchema {
+            schema: frozen_schema.clone(),
+            strategy: if !force_prompt && body.get("response_format").is_some() {
+                StructuredOutputStrategy::Native
+            } else {
+                StructuredOutputStrategy::Prompt
+            },
+        });
+        DefaultTokenEstimator.estimate_frozen_request(&request)
+    };
+    let output = summary[0]["body"]
+        .get("max_completion_tokens")
+        .or_else(|| summary[0]["body"].get("max_tokens"))
+        .unwrap()
+        .as_u64()
+        .unwrap();
+    let input_limit = 16_000 - 800 - output;
+    let native_price = estimate(&summary[0]["body"], false);
+    let native_as_prompt_price = estimate(&summary[0]["body"], true);
+    let first_prompt_price = estimate(&summary[1]["body"], false);
+    assert!(
+        native_price <= input_limit,
+        "Native={native_price}, input_limit={input_limit}"
+    );
+    assert!(
+        native_as_prompt_price > input_limit,
+        "the unchanged Native source would overflow after adding the Prompt schema: Native={native_price}, Native as Prompt={native_as_prompt_price}, first Prompt={first_prompt_price}, input_limit={input_limit}, output={output}"
+    );
+    for request in &summary[1..] {
+        let system = request["body"]["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|message| message["role"] == "system")
+            .unwrap();
+        assert_eq!(
+            text_parts(&system["content"]).concat(),
+            prompt_instruction,
+            "the frozen schema is unchanged"
+        );
+        assert!(
+            estimate(&request["body"], false) <= input_limit,
+            "every complete Prompt request is independently repriced"
+        );
+    }
+    let final_primary = primary.last().unwrap();
+    let final_body = body_text(final_primary);
+    assert!(final_body.contains(CHUNKED_SUMMARY));
+    assert!(!final_body.contains("chunked-call-001"));
+    assert!(!final_body.contains(PRIMARY_REASONING));
+    assert!(!final_body.contains(SUMMARY_REASONING));
+    let messages = final_primary["body"]["messages"].as_array().unwrap();
+    let call_ids: Vec<_> = messages
+        .iter()
+        .filter_map(|m| m["tool_calls"].as_array())
+        .flatten()
+        .map(|call| call["id"].as_str().unwrap())
+        .collect();
+    let result_ids: Vec<_> = messages
+        .iter()
+        .filter(|m| m["role"] == "tool")
+        .map(|m| m["tool_call_id"].as_str().unwrap())
+        .collect();
+    let calls: BTreeSet<_> = call_ids.iter().copied().collect();
+    let results: BTreeSet<_> = result_ids.iter().copied().collect();
+    assert!(!calls.is_empty(), "a recent original tool pair remains");
+    assert_eq!(calls.len(), call_ids.len(), "retained call IDs are unique");
+    assert_eq!(
+        results.len(),
+        result_ids.len(),
+        "retained result IDs are unique"
+    );
+    assert_eq!(calls, results, "every retained call has exactly its result");
+
+    let canonical = driver.canonical_history();
+    let sizes: Vec<_> = canonical
+        .iter()
+        .map(|m| serde_json::to_vec(m).unwrap().len())
+        .collect();
+    assert!(sizes.iter().all(|size| *size < 1024 * 1024));
+    assert!(sizes.iter().sum::<usize>() < 16 * 1024 * 1024);
+    assert!(canonical.iter().any(|m| {
+        serde_json::to_string(m)
+            .unwrap()
+            .contains("chunked-call-001")
+    }));
+
+    // Read the immutable native journal in bounded pages, not the live client
+    // projection. These events carry the accepted ranges and real Call IDs.
+    let mut journal = Vec::new();
+    let mut after = None;
+    loop {
+        let page = driver.store.read_events(after, 128).unwrap();
+        if page.events.is_empty() {
+            break;
+        }
+        after = page.next_sequence;
+        journal.extend(page.events);
+    }
+    let completions: Vec<_> = journal
+        .iter()
+        .filter_map(|e| match &e.event {
+            E::CompactionCompleted { operation_id, .. } => Some(operation_id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(completions.len(), 1);
+    let operation = completions[0];
+    let accepted: Vec<_> = journal
+        .iter()
+        .filter_map(|e| match &e.event {
+            E::CompactionChunkAccepted {
+                operation_id,
+                accepted_fragments,
+                source_ranges,
+                generation,
+            } if operation_id == operation => {
+                Some((*accepted_fragments, source_ranges, generation))
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(accepted.len() > 12);
+    assert_eq!(accepted.len() + 1, summary.len());
+    let starts: Vec<_> = journal
+        .iter()
+        .filter_map(|e| match &e.event {
+            E::AuxiliaryCallStarted {
+                call_id,
+                business_source: AuxiliaryBusinessSource::Compaction { operation_id, .. },
+                ..
+            } if operation_id == operation => Some(call_id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(starts.len(), summary.len());
+    assert_eq!(
+        starts.iter().copied().collect::<BTreeSet<_>>().len(),
+        starts.len()
+    );
+    let physical_starts = journal
+        .iter()
+        .filter(|e| {
+            matches!(
+                &e.event,
+                E::ModelRequestStarted {
+                    owner: ModelRequestOwner::Auxiliary { .. },
+                    ..
+                }
+            )
+        })
+        .count();
+    assert_eq!(physical_starts, summary.len());
+    assert_eq!(
+        journal
+            .iter()
+            .filter(|e| matches!(
+                &e.event,
+                E::ModelRequestStarted {
+                    owner: ModelRequestOwner::Agent { .. },
+                    ..
+                }
+            ))
+            .count(),
+        primary.len()
+    );
+    assert!(
+        journal
+            .iter()
+            .filter_map(|e| match &e.event {
+                E::ModelRequestCompleted {
+                    owner: ModelRequestOwner::Agent { .. },
+                    usage,
+                    ..
+                } => Some(usage),
+                _ => None,
+            })
+            .all(Option::is_none),
+        "summary usage never becomes primary usage"
+    );
+
+    let cut = driver.store.auxiliary_audit_cut().unwrap();
+    let mut last_range: Option<(u32, u32)> = None;
+    let mut previous_accepted = None;
+    let mut frozen_invocation = None;
+    let mut rejected_ranges = None;
+    let mut captured_cut = None;
+    for (index, call_id) in starts.iter().enumerate() {
+        let call = driver
+            .store
+            .load_auxiliary_call(call_id, cut)
+            .unwrap()
+            .unwrap();
+        let requests = driver
+            .store
+            .read_auxiliary_call_requests(call_id, cut, None, 2)
+            .unwrap();
+        assert_eq!(
+            requests.len(),
+            1,
+            "each fragment has one real physical request"
+        );
+        assert_eq!(requests[0].model, SUMMARY_MODEL);
+        if let Some(frozen) = &frozen_invocation {
+            assert_eq!(
+                &call.invocation_fingerprint, frozen,
+                "the Model, Profile and resource revision stay frozen"
+            );
+        } else {
+            frozen_invocation = Some(call.invocation_fingerprint.clone());
+        }
+        let evidence = requests[0].request_evidence.as_ref().unwrap();
+        let AuxiliaryBusinessSource::Compaction {
+            operation_id,
+            preceding_call,
+        } = &call.business_source
+        else {
+            panic!("summary Call has a compaction business owner")
+        };
+        assert_eq!(operation_id, operation);
+        assert_eq!(
+            preceding_call.as_ref().map(|r| &r.call_id),
+            index.checked_sub(1).map(|i| starts[i])
+        );
+        let AuxiliaryInputEvidence::Compaction {
+            cut,
+            source_ranges,
+            previous_summary,
+            output_strategy,
+        } = &call.input
+        else {
+            panic!("summary Call has native compaction provenance")
+        };
+        if let Some(captured) = &captured_cut {
+            assert_eq!(
+                cut, captured,
+                "the captured historical source never changes"
+            );
+        } else {
+            captured_cut = Some(cut.clone());
+        }
+        assert_eq!(
+            previous_summary.as_ref().map(|r| &r.call_id),
+            previous_accepted
+        );
+        if index == 0 {
+            assert_eq!(*output_strategy, StructuredOutputStrategy::Native);
+            assert_eq!(call.outcome, Some(AuxiliaryCallOutcome::Failed));
+            assert_eq!(
+                requests[0].local_terminal,
+                Some(AuxiliaryRequestTerminal::Failed)
+            );
+            assert_eq!(
+                requests[0].normalized_failure_kind,
+                Some(rustx::model::ModelErrorKind::NativeFormatUnsupported)
+            );
+            assert_eq!(
+                evidence.observed_provider_terminal,
+                Some(
+                    rustx::model::auxiliary::AuxiliaryObservedProviderTerminal::Failed {
+                        kind: rustx::model::ModelErrorKind::NativeFormatUnsupported,
+                    }
+                )
+            );
+            rejected_ranges = Some(source_ranges.clone());
+            assert!(previous_summary.is_none());
+            assert!(evidence.usage.is_none());
+            assert_eq!(
+                evidence.usage_completeness,
+                AuxiliaryUsageCompleteness::Unreported
+            );
+            continue;
+        }
+        assert!(
+            matches!(output_strategy, StructuredOutputStrategy::PromptFallback { operation_id } if operation_id == operation)
+        );
+        if index == 1 {
+            let rejected = rejected_ranges.as_ref().unwrap();
+            let first = &source_ranges[0];
+            assert_eq!(
+                (first.projection_index, first.byte_start),
+                (rejected[0].projection_index, rejected[0].byte_start),
+                "the rejected Native request never advances the source cursor"
+            );
+            assert_ne!(
+                source_ranges, rejected,
+                "the complete Prompt request is replanned"
+            );
+        }
+        assert_eq!(call.outcome, Some(AuxiliaryCallOutcome::Completed));
+        let (ordinal, accepted_ranges, generation) = accepted[index - 1];
+        assert_eq!(ordinal as usize, index);
+        assert_eq!(source_ranges, accepted_ranges);
+        let generation = generation.as_ref().expect("accepted native generation");
+        assert_eq!(&generation.call_id, *call_id);
+        assert_ne!(source_ranges.as_slice(), []);
+        for range in source_ranges {
+            if let Some((prior_index, prior_end)) = last_range {
+                if range.projection_index == prior_index {
+                    assert_eq!(range.byte_start, prior_end);
+                } else {
+                    assert_eq!(range.projection_index, prior_index + 1);
+                    assert_eq!(range.byte_start, 0);
+                }
+            } else {
+                assert_eq!((range.projection_index, range.byte_start), (0, 0));
+            }
+            assert!(range.byte_end >= range.byte_start);
+            last_range = Some((range.projection_index, range.byte_end));
+        }
+        previous_accepted = Some(*call_id);
+        assert_eq!(
+            evidence.usage_completeness,
+            AuxiliaryUsageCompleteness::Partial
+        );
+        let usage = evidence.usage.as_ref().unwrap();
+        assert_eq!(usage.input_tokens, None);
+        assert_eq!(usage.total_tokens, None);
+        assert_eq!(usage.output_tokens, Some(49));
+        assert_eq!(usage.details.as_ref().unwrap().reasoning_tokens, Some(13));
+    }
+    let (snapshot, _) = driver.snapshot().unwrap();
+    let head = snapshot.context.projection_head.as_ref().unwrap();
+    assert_eq!(head.activation_id.0, 1, "one installed activation");
+    assert_eq!(
+        driver
+            .store
+            .projection_timeline(rustx::context::checkpoint::ProjectionActivationId(0), 64,)
+            .unwrap()
+            .len(),
+        1
+    );
+    // Independently enumerate canonical source records at the captured cut.
+    // Every retired occurrence must be covered through its complete rendering.
+    let mut at_cut = Vec::new();
+    let mut after = rustx::context::resources::LedgerFrontier(0);
+    loop {
+        let page = driver
+            .store
+            .compaction_message_page(
+                captured_cut.as_ref().unwrap(),
+                after,
+                None,
+                rustx::context::resources::ResourceLimits::default(),
+            )
+            .unwrap();
+        if page.rows.is_empty() {
+            break;
+        }
+        after = rustx::context::resources::LedgerFrontier(page.rows.last().unwrap().0);
+        at_cut.extend(page.rows.into_iter().map(|(_, message)| message));
+    }
+    // The installed checkpoint also retains post-capture appends. Identify
+    // the retired prefix against original canonical identities, never by
+    // subtracting its current tail size from the older capture length.
+    let installed = driver.store.projection_head().unwrap().unwrap();
+    let retained: std::collections::BTreeSet<_> = installed
+        .candidate
+        .items
+        .iter()
+        .filter_map(|item| {
+            if let rustx::context::checkpoint::CheckpointMessage::Original(source) = &item.message {
+                Some(source.message_id.clone())
+            } else {
+                None
+            }
+        })
+        .collect();
+    let retired_count = at_cut
+        .iter()
+        .take_while(|message| !retained.contains(message.id()))
+        .count();
+    assert!(
+        at_cut
+            .iter()
+            .skip(retired_count)
+            .all(|message| retained.contains(message.id()))
+    );
+
+    let expected_lengths: Vec<_> = at_cut
+        .into_iter()
+        .take(retired_count)
+        .map(|message| {
+            u32::try_from(
+                rustx::context::summarizer::SummaryRequest {
+                    retired: vec![message.into()],
+                    ..Default::default()
+                }
+                .render_transcript()
+                .len(),
+            )
+            .expect("bounded fixture source rendering")
+        })
+        .collect();
+    let mut endpoints = vec![0; expected_lengths.len()];
+    for (_, ranges, _) in &accepted {
+        for range in *ranges {
+            let index = range.projection_index as usize;
+            assert_eq!(range.byte_start, endpoints[index]);
+            assert!(range.byte_end <= expected_lengths[index]);
+            endpoints[index] = range.byte_end;
+        }
+    }
+    assert_eq!(
+        endpoints, expected_lengths,
+        "every retired source byte is covered exactly once"
+    );
+    assert_eq!(snapshot.context.compaction_count, 1);
+    let occupancy = snapshot
+        .context
+        .occupancy
+        .as_ref()
+        .expect("primary occupancy");
+    assert!(occupancy.estimated);
+    assert_eq!(occupancy.context_window_tokens, 256_000);
+    assert!(
+        occupancy.input_tokens > 49,
+        "summary output usage is not primary occupancy"
+    );
+    emulator.finish().await;
+}
+
 // ---------------------------------------------------------------------------
 // Scenario F2 — repeated compaction through the real provider boundary
 // ---------------------------------------------------------------------------
@@ -1622,7 +2848,7 @@ async fn summary_retry_reuses_frozen_wire_input_and_commits_one_checkpoint() {
 // it together preserves the request ordering that is the whole point.
 #[allow(clippy::too_many_lines)]
 async fn repeated_compaction_invokes_the_real_provider_on_both_summary_policies() {
-    for (scenario, summary_model, expected_summary_model) in [
+    for (scenario, auxiliary, expected_auxiliary) in [
         ("compaction_twice_session_summary", None, CHAT_MODEL),
         (
             "compaction_twice_explicit_summary",
@@ -1635,9 +2861,7 @@ async fn repeated_compaction_invokes_the_real_provider_on_both_summary_policies(
         };
         let setup = Setup {
             context_window: COMPACTION_CONTEXT_WINDOW,
-            reserve_tokens: COMPACTION_RESERVE_TOKENS,
-            keep_recent_tokens: 256,
-            summary_model,
+            auxiliary,
             ..Setup::new(&format!("emulator/{CHAT_MODEL}"))
         };
         let driver = Driver::start(&emulator, &setup).await;
@@ -1735,12 +2959,12 @@ async fn repeated_compaction_invokes_the_real_provider_on_both_summary_policies(
         );
         assert_eq!(
             requests[1]["model"],
-            serde_json::json!(expected_summary_model),
+            serde_json::json!(expected_auxiliary),
             "{scenario}: summary #1 used the configured summary model"
         );
         assert_eq!(
             requests[3]["model"],
-            serde_json::json!(expected_summary_model),
+            serde_json::json!(expected_auxiliary),
             "{scenario}: summary #2 used the configured summary model"
         );
         let bodies: Vec<String> = requests.iter().map(body_text).collect();
@@ -1846,8 +3070,7 @@ async fn a_running_attempt_keeps_its_frozen_model_while_the_session_moves_on() {
     // The first attempt is provably in flight and has already been billed
     // its provider request.
     let next_model = SessionModelConfig {
-        title_model: AuxiliaryModelPolicy::Session,
-        summary_model: AuxiliaryModelPolicy::Session,
+        auxiliary: AuxiliaryModelPolicy::default(),
         ..SessionModelConfig::of(
             ModelRef::parse(&format!("emulator/{SECOND_MODEL}"))
                 .expect("the second model reference parses"),
@@ -1860,7 +3083,10 @@ async fn a_running_attempt_keeps_its_frozen_model_while_the_session_moves_on() {
 
     emulator.release_gate("session-model-updated").await;
     let (_, outcome) = driver.settle().await;
-    assert!(matches!(outcome, RuntimeClientOutcome::Completed { .. }));
+    assert!(
+        matches!(outcome, RuntimeClientOutcome::Completed { .. }),
+        "{outcome:?}"
+    );
 
     let (snapshot, _) = driver.snapshot().expect("snapshot");
     let attempt = snapshot.attempt.as_ref().expect("the settled attempt");
@@ -1887,7 +3113,10 @@ async fn a_running_attempt_keeps_its_frozen_model_while_the_session_moves_on() {
 
     driver.submit(SECOND_ATTEMPT);
     let (_, outcome) = driver.settle().await;
-    assert!(matches!(outcome, RuntimeClientOutcome::Completed { .. }));
+    assert!(
+        matches!(outcome, RuntimeClientOutcome::Completed { .. }),
+        "{outcome:?}"
+    );
 
     let requests = emulator.requests().await;
     assert_eq!(requests.len(), 2);
@@ -1904,13 +3133,12 @@ async fn a_running_attempt_keeps_its_frozen_model_while_the_session_moves_on() {
 /// provider boundary.
 ///
 /// The first runtime is composed inside its **own** Tokio runtime on a
-/// dedicated thread. Dropping that Tokio runtime drops every runtime-owned
-/// task at its current await point and closes the provider connection, which
-/// is the closest honest model of process death available without spawning a
-/// second binary — and, unlike a `kill`, it is exact: the driver knows the
-/// provider had already received request #1 because it waited on the
-/// provider-side gate, and it knows the client really vanished because it
-/// waits on the provider's disconnect observation. Nothing sleeps.
+/// dedicated thread, using a current-thread executor. Once its driver returns,
+/// no concurrent executor worker can process cancellation and commit a provider
+/// outcome before teardown drops the parked tasks. The provider-side gate
+/// proves request #1 arrived after its start commit; the disconnect observation
+/// proves the client vanished. Nothing sleeps. Real process-death tests remain
+/// separate coverage; this fixture verifies the exact stopped-task prefix.
 ///
 /// ```text
 /// runtime #1 -> request-start durable commit -> provider observes request #1
@@ -1955,7 +3183,7 @@ async fn a_crash_after_the_request_start_commit_never_resends_the_request() {
     let (crash_tx, crash_rx) = tokio::sync::oneshot::channel::<()>();
     let first_paths = paths.clone();
     let first = std::thread::spawn(move || {
-        let execution = tokio::runtime::Builder::new_multi_thread()
+        let execution = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .expect("the first runtime's execution runtime");
@@ -2015,25 +3243,9 @@ async fn a_crash_after_the_request_start_commit_never_resends_the_request() {
     .expect("the second runtime recovers the durable conversation");
     let report = recovered.runtime().recovery();
 
-    // The crash boundary is the drop of the first execution runtime. The
-    // durable journal decides the honest classification, and both landings
-    // preserve the invariant under test: recovery resends nothing.
-    //
-    //   Landing A (the intended crash): the drop aborted the attempt while
-    //   it was parked on the gated stream, so the journal holds
-    //   `ModelRequestStarted` with no outcome and no terminal — the attempt
-    //   classifies as an indeterminate external outcome, the started
-    //   request is named explicitly, and continuation is blocked.
-    //
-    //   Landing B (platform-dependent drop semantics, observed on macOS):
-    //   the runtime drop lets the woken attempt settle its terminal as the
-    //   connection closes, so the journal honestly records the terminal —
-    //   the classification is the absorbing `AlreadyTerminal`. The exact
-    //   indeterminate classification is covered deterministically by the
-    //   store-prefix test (`started_request_with_unknown_outcome_is_indeterminate_and_never_resent`)
-    //   and the runtime test (`class_c_restart_issues_no_provider_request_of_its_own`);
-    //   what this scenario adds is the real-provider no-resend proof, which
-    //   must hold under both landings.
+    // All request tasks stopped at the provider gate. No worker could run
+    // their graceful cancellation epilogue during executor teardown, so the
+    // durable prefix has a started request with no externally known outcome.
     match report.attempt_class() {
         AttemptRecoveryClass::IndeterminateExternalOutcome {
             attempt_id,
@@ -2087,36 +3299,13 @@ async fn a_crash_after_the_request_start_commit_never_resends_the_request() {
                 "the reconstruction is the exact historical request"
             );
         }
-        AttemptRecoveryClass::AlreadyTerminal => {
-            // The dropped runtime settled the attempt before the process
-            // died; the durable journal is honest and absorbing.
-            assert_eq!(
-                report.resume(),
-                ResumeDisposition::PendingInboundOnly,
-                "an already-terminal attempt authorizes no continuation"
-            );
-            assert!(
-                report.reconciliation().is_empty(),
-                "a terminal attempt needs no recovery fact"
-            );
-            let history = recovered.runtime().request_history();
-            let page = history.page(None, 8).expect("the retained snapshot page");
-            assert_eq!(
-                page.snapshots.len(),
-                1,
-                "the started request retained its immutable snapshot"
-            );
-        }
         other => {
-            panic!(
-                "a committed request start must classify as indeterminate (or, when the \
-                 dropped runtime settled it first, as already terminal): {other:?}"
-            );
+            panic!("the stopped request must have an indeterminate external outcome: {other:?}");
         }
     }
 
-    // The whole point: the provider saw the request exactly once, under
-    // either crash landing. The scenario declares exactly one step, so any
+    // The provider saw the request exactly once. The scenario declares
+    // exactly one step, so any
     // resend would have been an unexpected provider request and would have
     // failed the run rather than pass quietly.
     assert_eq!(
@@ -2158,7 +3347,6 @@ async fn image_tool_round_trip_and_text_model_switch() {
     };
     let mut setup = Setup::new(&format!("emulator-anthropic/{ANTHROPIC_MODEL}"));
     setup.images = true;
-    setup.keep_recent_tokens = 0;
     let driver = Driver::start_in(root, &emulator, &setup).await;
     driver.submit("read the image");
     emulator.await_gate("image-admitted").await;
@@ -2315,39 +3503,78 @@ async fn image_tool_round_trip_and_text_model_switch() {
     assert!(!body_text(&requests[5]).contains("read_image"));
     assert!(driver.canonical_history().contains(&canonical_image));
 
-    // Manual compaction invokes the production summary request builder and
-    // adapter over the image-bearing canonical span, not a helper-only mock.
-    // Attempt settlement is logical; the coordinator may still own its tail.
-    // A Busy refusal admits nothing, so retry until the native owner returns.
-    tokio::time::timeout(std::time::Duration::from_secs(30), async {
-        loop {
-            match driver.compact_context().await {
-                Err(error)
-                    if error
-                        .message
-                        .contains("requires an idle conversation runtime") =>
-                {
-                    tokio::task::yield_now().await;
+    // The first shortest valid prefix covers ingress context. A second real
+    // compaction advances over the image ToolCall/result and retained Summary.
+    // Both invoke the production summary builder and provider adapter.
+    let canonical_before_compaction = driver.canonical_history();
+    for settled_provider_count in [7, 8] {
+        // Logical Attempt settlement can precede its physical tail. Busy admits
+        // no provider call; every error after an invocation is substantive.
+        tokio::time::timeout(std::time::Duration::from_secs(30), async {
+            loop {
+                let result = if settled_provider_count == 7 {
+                    driver.compact_context().await
+                } else {
+                    // A new operation needs its own idempotency key.
+                    rpc(
+                        &driver.connection,
+                        Method::CompactContext {
+                            target: driver.target.clone(),
+                            request_id: "conformance-image-compact".to_owned().try_into().unwrap(),
+                            instructions: None,
+                        },
+                    )
+                    .await
+                };
+                match result {
+                    Err(error)
+                        if matches!(error.data, Some(ErrorData::InvalidState))
+                            && emulator.requests().await.len() == settled_provider_count =>
+                    {
+                        tokio::task::yield_now().await;
+                    }
+                    Ok(result) => break result,
+                    Err(error) => panic!(
+                        "admitted manual compaction failed: {error:?}; {}; summary requests: {:?}",
+                        emulator.diagnostics(),
+                        emulator
+                            .requests()
+                            .await
+                            .iter()
+                            .skip(7)
+                            .map(body_text)
+                            .collect::<Vec<_>>()
+                    ),
                 }
-                result => break result.unwrap(),
             }
-        }
-    })
-    .await
-    .expect("native idle owners must return after the delegated Attempt settles");
+        })
+        .await
+        .expect("native idle owners must return after logical settlement");
+        assert_eq!(emulator.requests().await.len(), settled_provider_count + 1);
+        assert_eq!(
+            driver.canonical_history(),
+            canonical_before_compaction,
+            "each prefix compaction preserves the exact canonical ledger"
+        );
+    }
     let requests = emulator.requests().await;
-    assert_eq!(requests.len(), 8);
-    let summary = body_text(&requests[7]);
-    assert!(summary.contains("retired-conversation"));
-    assert!(summary.contains("artifact_1"));
-    assert!(!summary.contains(&data));
-    assert!(!summary.contains("image/png"));
-    assert!(!summary.contains("\"type\":\"image\""));
-    assert!(!summary.contains("image_url"));
-    assert!(
-        driver.canonical_history().contains(&canonical_image),
-        "compaction preserves the canonical ledger"
-    );
+    assert_eq!(requests.len(), 9);
+    let ingress_summary = body_text(&requests[7]);
+    assert!(ingress_summary.contains("retired-conversation"));
+    assert!(ingress_summary.contains("read the image"));
+    assert!(!ingress_summary.contains("artifact_1"));
+    let image_summary = body_text(&requests[8]);
+    assert!(image_summary.contains("retired-conversation"));
+    assert!(image_summary.contains("Image ingress retained."));
+    assert!(image_summary.contains("artifact_1"));
+    assert!(image_summary.contains("call-image"));
+    for summary in [&ingress_summary, &image_summary] {
+        assert!(!summary.contains(&data));
+        assert!(!summary.contains("image/png"));
+        assert!(!summary.contains("\"type\":\"image\""));
+        assert!(!summary.contains("image_url"));
+    }
+    assert!(driver.canonical_history().contains(&canonical_image));
     assert_eq!(
         driver
             .artifacts()
@@ -2484,11 +3711,47 @@ async fn image_coverage_driver(scenario: &str, model: &str) -> Option<(Driver, P
     let mut setup = Setup::new(model);
     setup.images = true;
     if scenario == "image_coverage_overflow_retry" {
-        setup.keep_recent_tokens = setup.context_window;
-        setup.summary_model = Some("emulator/summary-model".into());
+        setup.auxiliary = Some("emulator/summary-model".into());
     }
     let driver = Driver::start_in(root, &emulator, &setup).await;
     Some((driver, emulator))
+}
+
+fn assert_overflow_reminder_replay(snapshots: &[rustx::model::snapshot::RequestSnapshot]) {
+    let reminder_owner = rustx::runtime::identity::ContextContributorIdentity::Native(
+        rustx::runtime::identity::NativeContextContributor::PermissionReminder,
+    );
+    let refreshed = snapshots[3]
+        .contributions
+        .iter()
+        .filter(|contribution| {
+            contribution.producer == reminder_owner
+                && snapshots[3]
+                    .request_context_ids
+                    .contains(&contribution.message_id)
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        refreshed.len(),
+        1,
+        "overflow stages exactly one new native reminder"
+    );
+    assert_eq!(
+        snapshots[3].request_context_ids,
+        vec![refreshed[0].message_id.clone()]
+    );
+    assert!(
+        refreshed[0].opportunities.post_tool_batch.is_some(),
+        "the post-tool opportunity survives durable snapshot decoding"
+    );
+    assert_eq!(
+        snapshots[3].contributions, snapshots[4].contributions,
+        "transient retry keeps every immutable contribution receipt"
+    );
+    assert!(
+        snapshots[4].request_context_ids.is_empty(),
+        "transient retry introduces no context"
+    );
 }
 
 #[tokio::test]
@@ -2501,7 +3764,13 @@ async fn retired_native_coverage_does_not_anchor_overflow_compaction_or_frozen_r
     else {
         return;
     };
-    driver.submit("Read sixteen images, then one more.");
+    // The selected old prefix must be larger than the deterministic rendered
+    // JSON summary, so this overflow recovery can make actual progress while
+    // retaining the image call/result groups whose coverage is under test.
+    driver.submit(&format!(
+        "Read sixteen images, then one more. {}",
+        "Retain the image review context and its source. ".repeat(40)
+    ));
     let outcome = driver.settle().await.1;
     assert!(
         matches!(outcome, RuntimeClientOutcome::Completed { .. }),
@@ -2595,44 +3864,47 @@ async fn retired_native_coverage_does_not_anchor_overflow_compaction_or_frozen_r
             );
         }
     }
-    assert!(
-        snapshots[3..]
-            .iter()
-            .all(|s| s.request_context_ids.is_empty())
-    );
+    assert_overflow_reminder_replay(&snapshots);
     emulator.finish().await;
 }
 
 #[tokio::test]
-async fn invalidated_stored_reasoning_fails_compatibility_before_any_new_request_start() {
-    let Some((driver, emulator)) =
-        image_coverage_driver("image_coverage_missing_replay", "emulator/responses-image").await
+async fn invalidated_stored_reasoning_replays_readable_history_without_stale_coverage() {
+    let Some((driver, emulator)) = image_coverage_driver(
+        "image_coverage_stored_reasoning",
+        "emulator/responses-image",
+    )
+    .await
     else {
         return;
     };
     driver.submit("Read sixteen images, then one more.");
     let outcome = driver.settle().await.1;
-    let RuntimeClientOutcome::Failed { error, .. } = outcome else {
-        panic!("missing native replay must fail")
-    };
     assert!(
-        format!("{error:?}").contains("native model input compatibility"),
-        "{error:?}"
+        matches!(outcome, RuntimeClientOutcome::Completed { .. }),
+        "{outcome:?}"
     );
+    let requests = emulator.requests().await;
+    assert_eq!(requests.len(), 3);
+    let body = &requests[2]["body"];
     assert_eq!(
-        emulator.requests().await.len(),
-        2,
-        "failed preflight dispatches no third request"
+        body.get("previous_response_id"),
+        None,
+        "changed coverage retires the stored pointer"
     );
+    let input = body["input"].as_array().unwrap();
+    assert!(!input.iter().any(|item| item["type"] == "reasoning"));
+    assert!(input.iter().any(|item| item["role"] == "assistant"
+        && item["status"] == "completed"
+        && item["content"][0]
+            == serde_json::json!({"type":"output_text", "text":"stored response reasoning", "annotations": []})));
+    let snapshots = driver.request_history().page(None, 32).unwrap().snapshots;
+    assert_eq!(snapshots.len(), 3);
+    assert!(snapshots[1].continuation.is_some());
+    assert!(snapshots[2].continuation.is_none());
     assert_eq!(
-        driver
-            .request_history()
-            .page(None, 32)
-            .unwrap()
-            .snapshots
-            .len(),
-        2,
-        "failed preflight commits no third request start"
+        driver.committed_assistant_text(),
+        "stored reasoning history continued"
     );
     let canonical = driver.canonical_history();
     assert_eq!(
@@ -2647,8 +3919,8 @@ async fn invalidated_stored_reasoning_fails_compatibility_before_any_new_request
             .iter()
             .filter(|m| matches!(m, MessageBlock::Assistant(_)))
             .count(),
-        2,
-        "compatibility failure invents no Assistant output"
+        3,
+        "the fresh request commits one final Assistant output"
     );
     emulator.finish().await;
 }
@@ -2737,8 +4009,10 @@ async fn image_budget_continuation(scenario: &str, image_model: &str, text_model
             (body["messages"].as_array().unwrap(), "tool", "tool_call_id")
         };
         // Stored Responses sends only the tail after its continuation boundary.
-        // Chat retains the initial User plus request-only runtime context.
-        let expected_users = if body.get("previous_response_id").is_some() {
+        // Chat retains initial User/runtime context and projects tool images
+        // into labelled User media after the complete text-only result group.
+        let chat = !text_model.contains("responses");
+        let expected_context_users = if body.get("previous_response_id").is_some() {
             0
         } else {
             requests[0]["body"]["messages"]
@@ -2748,29 +4022,98 @@ async fn image_budget_continuation(scenario: &str, image_model: &str, text_model
                 .filter(|item| item["role"] == "user")
                 .count()
         };
+        let media: Vec<_> = items
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| {
+                item["role"] == "user"
+                    && item["content"]
+                        .as_array()
+                        .is_some_and(|parts| parts.iter().any(|part| part["type"] == "image_url"))
+            })
+            .collect();
+        assert_eq!(media.len(), if chat { 16 } else { 0 });
         assert_eq!(
             items.iter().filter(|item| item["role"] == "user").count(),
-            expected_users,
-            "image results add no synthetic User turn"
+            expected_context_users + media.len(),
+            "tool media adds exactly its own messages without changing native User context"
         );
-        assert!(
-            items
-                .iter()
-                .filter(|item| item["role"] == "user")
-                .all(|item| !item.to_string().contains(&encoded)),
-            "Tool images never move to User content"
+        let results: Vec<_> = items
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| item["role"] == tool_tag || item["type"] == tool_tag)
+            .collect();
+        assert_eq!(
+            results.len(),
+            17,
+            "every native result keeps its own wire slot"
         );
-        for i in 0..17 {
-            let tool = items
-                .iter()
-                .find(|item| {
-                    item[id_key] == format!("parallel-image-{i}")
-                        && (item["role"] == tool_tag || item["type"] == tool_tag)
-                })
-                .expect("each real native result retains its call identity");
+        let mut media_calls = std::collections::BTreeSet::new();
+        for (position, item) in media {
             assert!(
-                tool.to_string().contains(&encoded) || tool.to_string().contains("Image artifact")
+                results
+                    .iter()
+                    .all(|(result_position, _)| *result_position < position),
+                "the entire result group precedes synthetic User media"
             );
+            let content = item["content"].as_array().unwrap();
+            assert_eq!(
+                content.len(),
+                3,
+                "label, original text, and original image stay ordered"
+            );
+            assert_eq!(content[0]["type"], "text");
+            assert_eq!(content[1]["text"], "Read static PNG image");
+            let label = content[0]["text"].as_str().unwrap();
+            let call = label
+                .strip_prefix("Images from tool result ")
+                .unwrap()
+                .strip_suffix(':')
+                .unwrap();
+            assert!(
+                results.iter().any(|(_, tool)| tool[id_key] == call),
+                "media names an actual native result"
+            );
+            assert!(media_calls.insert(call.to_owned()), "one image per result");
+            assert_eq!(
+                content[2],
+                serde_json::json!({
+                    "type":"image_url", "image_url":{"url":format!("data:image/png;base64,{encoded}")}
+                }),
+                "synthetic media preserves exact frozen image bytes"
+            );
+        }
+        for (i, (_, tool)) in results.iter().enumerate() {
+            let call = format!("parallel-image-{i}");
+            assert_eq!(
+                tool[id_key], call,
+                "each native result retains its order and call identity"
+            );
+            if chat {
+                let content = tool["content"]
+                    .as_str()
+                    .expect("Chat tool content is text-only");
+                assert!(
+                    !content.contains(&encoded),
+                    "image bytes belong only to labelled media"
+                );
+                if media_calls.contains(&call) {
+                    assert_eq!(
+                        content,
+                        "Ordered text and images follow in the labelled user message."
+                    );
+                } else {
+                    assert!(
+                        content.contains("Image artifact"),
+                        "the budget-omitted image retains its text descriptor"
+                    );
+                }
+            } else {
+                assert!(
+                    tool.to_string().contains(&encoded)
+                        || tool.to_string().contains("Image artifact")
+                );
+            }
         }
     }
 

@@ -21,7 +21,7 @@
  *
  * Pure and browser-safe: generated types only.
  */
-import type { Request1 } from './v75.ts';
+import type { Request1 } from './v82.ts';
 
 export type MethodName = Request1['method'];
 export type MethodEffect = 'read' | 'side_effecting' | 'connection_local';
@@ -88,6 +88,8 @@ export const METHOD_POLICY: Readonly<Record<MethodName, MethodPolicy>> = Object.
   'agent/statistics': { effect: 'read' },
   'session/trace': { effect: 'read' },
   'session/traceLocateTool': { effect: 'read' },
+  'session/traceLocateWorkflow': { effect: 'read' },
+  'agent/traceLocateWorkflow': { effect: 'read' },
   // Inspection detail is a pure historical read: it advances no cursor,
   // consumes no pending work, and settles nothing, so a lost response is
   // safely retryable.
@@ -104,11 +106,15 @@ export const METHOD_POLICY: Readonly<Record<MethodName, MethodPolicy>> = Object.
   'session/uploadPrepare': { effect: 'side_effecting' },
   'session/uploadStatus': { effect: 'read' },
   'configuration/sourcesRead': { effect: 'read' },
+  'model/probe': { effect: 'side_effecting' },
   'mcp/probe': { effect: 'read', unbounded: true },
   'session/effectiveConfiguration': { effect: 'read' },
   'session/effectiveConfigurationValueRead': { effect: 'read' },
   'session/effectiveConfigurationPage': { effect: 'read' },
-  'configuration/sourceWrite': { effect: 'side_effecting' },
+  // Native owns the atomic source write and the following consumer-state
+  // capture. A large source or retained consumer set can outlive an RPC clock;
+  // expiring that clock cannot cancel publication and discards its receipt.
+  'configuration/sourceWrite': { effect: 'side_effecting', unbounded: true },
   // Exact scoped Workflow file reads and offline candidate checks: they
   // execute, prepare and write nothing (Issue #491).
   'workflow/list': { effect: 'read' },
@@ -139,6 +145,7 @@ export const METHOD_POLICY: Readonly<Record<MethodName, MethodPolicy>> = Object.
   'schedule/command': { effect: 'side_effecting' },
   'schedule/recoverStorage': { effect: 'side_effecting' },
   'goal/control': { effect: 'side_effecting', readWhen: request => request.method === 'goal/control' && request.params.control.action === 'show' },
+  'job/output': { effect: 'read' },
   'job/status': { effect: 'read' },
   'job/list': { effect: 'read' },
   'job/wait': { effect: 'read', unbounded: true },
@@ -181,6 +188,8 @@ export const METHOD_POLICY: Readonly<Record<MethodName, MethodPolicy>> = Object.
   'session/nodeValueRead': { effect: 'read' },
   'session/nodeOriginHistory': { effect: 'read' },
   'session/boundaries': { effect: 'read' },
+  'session/messageBoundary': { effect: 'read' },
+  'session/messageVersions': { effect: 'read' },
   'thread/fork': { effect: 'side_effecting' },
   'session/branch': { effect: 'side_effecting' },
   'session/deletePreview': { effect: 'read' },
@@ -201,6 +210,12 @@ export const METHOD_POLICY: Readonly<Record<MethodName, MethodPolicy>> = Object.
   'conversation/contentRead': { effect: 'read' },
   'conversation/checkpointPage': { effect: 'read' },
   'conversation/checkpointValueRead': { effect: 'read' },
+  'conversation/workflowRunSnapshotHeader': { effect: 'read' },
+  'conversation/workflowRunSnapshotChunk': { effect: 'read' },
+  'conversation/workflowTraceNode': { effect: 'read' },
+  'session/workflowRunSnapshotHeader': { effect: 'read' },
+  'session/workflowRunSnapshotChunk': { effect: 'read' },
+  'session/workflowTraceNode': { effect: 'read' },
   'session/subscribe': { effect: 'connection_local' },
   'turn/start': { effect: 'side_effecting' },
   'turn/steer': { effect: 'side_effecting' },
@@ -208,6 +223,7 @@ export const METHOD_POLICY: Readonly<Record<MethodName, MethodPolicy>> = Object.
   'inbound/queue': { effect: 'side_effecting' },
   'inbound/edit': { effect: 'side_effecting' },
   'inbound/remove': { effect: 'side_effecting' },
+  'inbound/steer': { effect: 'side_effecting' },
   'turn/interrupt': { effect: 'side_effecting', lane: 'control' },
   'session/settings': { effect: 'read', lane: 'metadata' },
   'session/settingsValueRead': { effect: 'read' },

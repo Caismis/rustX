@@ -51,7 +51,7 @@ async fn issue459_attempt_admitted_before_mixed_publication_stays_frozen() {
 
         issue459_edit(&fixture, |document| {
             issue459_replace_a_with_c(document);
-            issue459_set_instructions(document, "issue459 new instructions");
+            set_file_guidance(&fixture, "issue459 new instructions");
         })
         .await;
         let application = settled(&fixture, 0).await;
@@ -327,7 +327,7 @@ async fn issue459_publication_selection_race(selection_first: bool) {
             .unwrap()
             .remove("fast")
             .unwrap();
-        issue459_set_instructions(document, "issue459 raced instructions");
+        set_file_guidance(&fixture, "issue459 raced instructions");
         issue459_admit_reviewer(document);
     };
 
@@ -444,16 +444,13 @@ async fn issue459_publication_selection_race(selection_first: bool) {
         assert_eq!(runtime.model_view().configured, marker);
     }
     assert_eq!(
-        runtime
-            .runtime_resources()
-            .configuration()
-            .unwrap()
-            .config
-            .agent
-            .instructions,
+        guidance(runtime.runtime_resources().project_context_files()),
         "issue459 raced instructions"
     );
-    assert!(fixture.provider.request_bodies().is_empty());
+    assert_eq!(
+        fixture.provider.request_bodies(),
+        [] as [std::string::String; 0]
+    );
     fixture.close().await;
 }
 
@@ -604,7 +601,7 @@ async fn issue459_failed_mixed_generations_keep_last_good_authority() {
                 .as_table_mut()
                 .unwrap()
                 .insert("undeclared/x".into(), model);
-            issue459_set_instructions(document, "issue459 unpublished instructions");
+            set_file_guidance(&fixture, "issue459 unpublished instructions");
         })
         .await;
         let application = settled(&fixture, 0).await;
@@ -616,12 +613,7 @@ async fn issue459_failed_mixed_generations_keep_last_good_authority() {
         assert!(diagnostic.contains("model catalog"), "{diagnostic}");
         assert_eq!(ledger(), good);
         assert_eq!(
-            crate::local_runtime::configuration::settings::EffectiveConfiguration::adopted(
-                &runtime
-            )
-            .unwrap()
-            .root_agent
-            .instructions,
+            guidance(runtime.runtime_resources().project_context_files()).to_owned(),
             "issue459 adopted instructions"
         );
 
@@ -688,7 +680,10 @@ async fn issue459_failed_mixed_generations_keep_last_good_authority() {
                 .contains("fast")
         );
         assert!(runtime.runtime_resources().revision() > good.2);
-        assert!(fixture.provider.request_bodies().is_empty());
+        assert_eq!(
+            fixture.provider.request_bodies(),
+            [] as [std::string::String; 0]
+        );
         fixture.close().await;
     }))
     .await;
@@ -767,15 +762,15 @@ async fn issue459_failed_capability_preparation_keeps_published_catalog_and_retr
             &tools,
             runtime.runtime_resources().capability().tool_registry()
         ));
-        assert!(
+        assert_eq!(
             runtime
                 .runtime_resources()
                 .configuration()
                 .unwrap()
                 .config
                 .agent
-                .agents
-                .is_empty()
+                .agents,
+            [] as [crate::runtime::subagent::catalog::SubagentName; 0]
         );
 
         // A newer explicit selection recaptures; the Capability change retries.
@@ -839,21 +834,10 @@ async fn issue459_older_candidates_and_overtaken_generations_never_restore_autho
             .manager
             .probe(&fixture.sessions[0].active_conversation_id);
         issue459_pin_fast(&fixture).await;
-        let root_instructions = || {
-            crate::local_runtime::configuration::settings::EffectiveConfiguration::adopted(&runtime)
-                .unwrap()
-                .root_agent
-                .instructions
-        };
+        let root_instructions =
+            || guidance(runtime.runtime_resources().project_context_files()).to_owned();
 
-        write(
-            &fixture,
-            0,
-            ConfigMutation::Instructions {
-                authored: Some("issue459 first instructions".into()),
-            },
-        )
-        .await;
+        write_guidance(&fixture, "issue459 first instructions".into()).await;
         applied(&fixture, 0).await;
         let revision = runtime.runtime_resources().revision();
         issue459_edit(&fixture, |document| {
@@ -894,7 +878,7 @@ async fn issue459_older_candidates_and_overtaken_generations_never_restore_autho
         probe.before_catalog_publication.arm();
         issue459_edit(&fixture, |document| {
             profile(document, "overtaken");
-            issue459_set_instructions(document, "issue459 overtaken instructions");
+            set_file_guidance(&fixture, "issue459 overtaken instructions");
         })
         .await;
         probe.before_catalog_publication.entered().await;
@@ -906,7 +890,7 @@ async fn issue459_older_candidates_and_overtaken_generations_never_restore_autho
                 .remove("overtaken")
                 .unwrap();
             profile(document, "newest");
-            issue459_set_instructions(document, "issue459 newest instructions");
+            set_file_guidance(&fixture, "issue459 newest instructions");
         })
         .await;
         probe.before_catalog_publication.release();
@@ -921,7 +905,10 @@ async fn issue459_older_candidates_and_overtaken_generations_never_restore_autho
             changes + 1,
             "only the newest generation committed a change"
         );
-        assert!(fixture.provider.request_bodies().is_empty());
+        assert_eq!(
+            fixture.provider.request_bodies(),
+            [] as [std::string::String; 0]
+        );
         fixture.close().await;
     }))
     .await;
@@ -954,13 +941,12 @@ async fn issue459_mixed_generations_keep_the_summary_policy_and_clients_agree() 
         issue459_pin_fast(&fixture).await;
         let summary_on = |model: &str| AuxiliaryModelPolicy::Explicit {
             model: ModelRef::parse(model).unwrap(),
-            profile: None,
+            profile: crate::model::AuxiliaryProfileSelection::ModelDefault,
             request_params: RequestParams::new(),
-            max_output_tokens: Some(256),
+            max_output_tokens: None,
         };
         let with_summary = |profile, summary| SessionModelConfig {
-            title_model: crate::model::session::AuxiliaryModelPolicy::Session,
-            summary_model: summary,
+            auxiliary: summary,
             ..issue459_pinned(profile)
         };
         fixture
@@ -1006,7 +992,7 @@ async fn issue459_mixed_generations_keep_the_summary_policy_and_clients_agree() 
                 .unwrap()
                 .remove("fast")
                 .unwrap();
-            issue459_set_instructions(document, "issue459 summary instructions 1");
+            set_file_guidance(&fixture, "issue459 summary instructions 1");
         })
         .await;
         let application = applied(&fixture, 0).await;
@@ -1021,7 +1007,7 @@ async fn issue459_mixed_generations_keep_the_summary_policy_and_clients_agree() 
         );
         let view = runtime.model_view();
         assert!(view.unavailable.as_deref().unwrap().contains("fast"));
-        assert_eq!(view.configured.summary_model, summary_on("local/b"));
+        assert_eq!(view.configured.auxiliary, summary_on("local/b"));
         refused_by_owner(with_summary(Some("fast"), summary_on("local/b")), "fast").await;
         let view = fixture
             .manager
@@ -1030,19 +1016,19 @@ async fn issue459_mixed_generations_keep_the_summary_policy_and_clients_agree() 
             .unwrap()
             .0;
         assert!(view.unavailable.is_none());
-        let Some(AuxiliaryModelView::Explicit(summary)) = &view.summary else {
+        let Some(AuxiliaryModelView::Explicit { effective: summary }) = &view.auxiliary else {
             panic!("explicit summary")
         };
         assert_eq!(
             (summary.model.to_string(), summary.max_output_tokens),
-            ("local/b".to_owned(), 256)
+            ("local/b".to_owned(), 4096)
         );
         settled(&fixture, 0).await;
 
         // The Summary's Model goes; the primary stays valid.
         issue459_edit(&fixture, |document| {
             document["models"].as_table_mut().unwrap().remove("local/b");
-            issue459_set_instructions(document, "issue459 summary instructions 2");
+            set_file_guidance(&fixture, "issue459 summary instructions 2");
         })
         .await;
         // The idle Session commits the prepared instructions by itself.
@@ -1059,6 +1045,40 @@ async fn issue459_mixed_generations_keep_the_summary_policy_and_clients_agree() 
         );
         refused_by_owner(with_summary(None, summary_on("local/b")), "local/b").await;
 
+        // Catalog primary choice must not silently recover an unavailable explicit Summary.
+        let before = runtime.model_view();
+        let binding =
+            crate::local_runtime::configuration::settings::EffectiveConfiguration::adopted(
+                &runtime,
+            )
+            .unwrap()
+            .adopted_binding;
+        let catalog = runtime.model_read_source().catalog_source();
+        let model_position = (0..catalog.model_count() as u64)
+            .find(|position| catalog.model_at(*position).unwrap().model.as_str() == "local/a")
+            .unwrap();
+        let Err(ModelSelectionError::Model(
+            crate::runtime::conversation_runtime::ModelUpdateError::InvalidConfiguration(
+                diagnostic,
+            ),
+        )) = fixture
+            .manager
+            .select_catalog_model(
+                &id,
+                crate::model::session::CatalogModelSelection {
+                    binding_revision: binding,
+                    model_position,
+                    profile_position: None,
+                },
+            )
+            .await
+        else {
+            panic!("catalog primary choice must not mask an unavailable explicit Summary");
+        };
+        assert!(diagnostic.contains("local/b"), "{diagnostic}");
+        assert_eq!(runtime.model_view(), before);
+        assert_eq!(before.configured.auxiliary, summary_on("local/b"));
+
         // A complete correction committed by the owner is visible on both surfaces.
         let corrected = with_summary(None, summary_on("local/a"));
         let view = fixture
@@ -1071,15 +1091,13 @@ async fn issue459_mixed_generations_keep_the_summary_policy_and_clients_agree() 
         applied(&fixture, 0).await;
         assert_eq!(runtime.model_view(), view);
         assert_eq!(
-            crate::local_runtime::configuration::settings::EffectiveConfiguration::adopted(
-                &runtime
-            )
-            .unwrap()
-            .root_agent
-            .instructions,
+            guidance(runtime.runtime_resources().project_context_files()).to_owned(),
             "issue459 summary instructions 2"
         );
-        assert!(fixture.provider.request_bodies().is_empty());
+        assert_eq!(
+            fixture.provider.request_bodies(),
+            [] as [std::string::String; 0]
+        );
         drop(client);
         fixture.close().await;
     }))

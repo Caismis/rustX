@@ -108,7 +108,7 @@ Attempt, or model request.
 
 ## Authorized read and containment
 
-App Server v50 has no public `session/fileRead` Method. An ordinary authenticated
+App Server v52 has no public `session/fileRead` Method. An ordinary authenticated
 App Server connection cannot enter the file-read seam, even with the exact
 attachment, canonical Tool locator, delivery index, Session cwd, and reference.
 Initialize client names are metadata and have no authorization role.
@@ -414,6 +414,12 @@ scroll target and coalesces the newest intent while waiting for the previous
 physical read to settle. Exact filesystem/native ownership observations drive
 default automatic refresh; next-page version checks are an additional consistency
 fence. See the [full behavior contract](dsh-preview-behavior-alignment.md).
+
+Geometry previews use the same authorized source and physical read barrier with
+an explicit fixed-copy policy: version changes revalidate authority without
+replacing a completed copy. Refresh reads a new copy; close, eviction and scope
+retirement end its lifetime. Original Download still reads the current source.
+See [geometry previews](geometry-previews.md) for format and browser limits.
 
 An existing pages owner accepts a new explicit line or saved-prefix demand even
 when its mode is unchanged. After authority/version validation it reads only

@@ -1,5 +1,16 @@
 # Runtime Invariants
 
+## Native resource and notification ownership (#560)
+
+- Companion executables resolve beside the running executable; no Cargo
+  build-directory inference supplies production execution authority.
+- Python guards are runtime-owned embedded bytes, or an explicitly provisioned
+  executable sibling validated against those bytes. Failure to acquire a valid
+  guard fails Python lookup closed.
+- App Server command admission releases its State mutex before watch publication;
+  observers release watch borrows before acquiring State. Notification hints do
+  not replace exact command identity or physical process settlement.
+
 ## Environment service ownership (#533)
 
 1. Every authenticated, initialized ordinary client has equal command/file/management API eligibility; common native source, OS, state, secret and capacity restrictions remain effective.
@@ -49,8 +60,24 @@ Checkpoint descriptors are frozen under Projection synchronization, materialized
 off-lock at the same native cut, then validated within two attempts and one shared
 five-second deadline. Loaded bytes are caches. Native field/page ordinals, positive
 settlement heads and publication frontiers remain authority despite cache eviction
-(C1, N3). Native Journal readiness and direct-publication provenance index existing
+(C1, N3). A prepared metadata array can be shared by complete transitions and
+checkpoints. The arrays describe ordered immutable content. Each issued cut
+retains its own authority, source validation and replay admission, even when
+two publications share the same arrays. Clipping and enrichment that change
+the content detach before mutation. Published events are immutable and shared by
+the replay window and its consumers. The window retains a contiguous suffix of
+published cursors, allowing direct slot lookup. Each subscriber still advances
+its own cursor and must recover when its next position has been evicted.
+
+Native Journal readiness and direct-publication provenance index existing
 source facts; they create no second journal, client ACK registry or execution owner.
+Within a connection epoch, readiness retains only pending Journal and transcript
+positions. Releasing a native batch deletes its pending positions and unions its
+exact direct Journal runs in the same TEMP transaction. Direct ranges are
+disjoint and coalesced. A native deletion removes its position from the range;
+rollback restores the original range and holes. Independent opens start at the
+committed baseline with no direct claims. The publisher wakes readers only after
+the complete release commits.
 
 A successful manual compaction command returns its own native
 `ManualCompactionOutcome`: generation, checkpoint identity, activation identity,
@@ -113,7 +140,9 @@ Preview tabs are browser presentation metadata, never native file authority.
 An occurrence and its active lease must both be current before bytes or derived
 content can publish. Closing, hiding or replacing their scope retires the lease;
 reopening the same exact source cannot adopt the old occurrence's completion.
-At most two selected visible preview bodies own resources, and hidden tabs own
+At most two mounted geometry bodies, including parked bodies, own geometry
+resources. Parking retains the same admitted model and canvas; actual body
+retirement releases its Worker and renderer resources. Other inactive tabs own
 no workers or URLs. Versioned payloads may remain in the shared eight-entry /
 64 MiB inactive cache; reactivation reauthorizes and checks freshness before
 exposure. Close, scope/permission retirement, version change and eviction purge
@@ -126,7 +155,15 @@ Office derivation remains one active Host operation shared by both preview entry
 Cancellation removes waiting demand immediately but releases an admitted permit
 only on proven physical settlement. In particular, the private native file-read
 socket joins its canceled read before acknowledging clean close; unknown transport
-settlement keeps admission unavailable. The public authority/protocol contract is
+settlement keeps admission unavailable. A private geometry preview operation
+binds source identity, version and size, with at most two live source owners.
+An idle connection or descriptor holds no physical-read permit. Every actual
+open, page read and final validation shares the existing two-read bound. A
+reused descriptor does not freeze external writes: descriptor metadata checks
+and a final secure pathname check must succeed before complete source/model
+publication. Streamed STL chunks have bounded backpressure, and EOF is sent to
+the decoder only after final source validation. Cancellation retires all started
+physical reads before acknowledging the operation's close. The public authority/protocol contract is
 unchanged. See [preview workspace invariants](preview-workspace.md).
 
 A `present` delivery exists only in the typed `deliveries` of a successfully
@@ -210,13 +247,19 @@ Externally derived names, paths, descriptions and errors never reach the termina
 unsanitized, and a delivered name becomes an editable destination only when it
 renders as itself.
 
-Pending Inbound owns accepted queue mutation. `(ConversationId, InboundSequence,
-MessageId)` identifies one occurrence, and its native revision is a compare-and-set
-precondition. Mutation and canonical claim are ordered by the durable transaction.
-Claim constructs its own answer obligation and returns the exact committed rows;
-execution and observers never consume a selected payload after commit. Removal
-retires only a pending transcript reference and never cancels execution or edits
-canonical history. Lost responses are uncertain: clients reread and never replay.
+Pending Inbound owns accepted queue mutation (edit, remove, and queued-to-steer
+promotion). `(ConversationId, InboundSequence, MessageId)` identifies one
+occurrence, and its native revision is a compare-and-set precondition. Mutation
+and canonical claim are ordered by the durable transaction. Pending items
+remain in Pending Inbound without allocating a canonical transcript cursor
+until adoption; queued-to-steer promotion reclassifies the pending row in place
+without losing identity or revision authority, and derived display-header
+failures cannot abort that native commit. Claim constructs its own answer
+obligation and returns the exact committed rows in adoption order; execution
+and observers never consume a selected payload after commit. Removal deletes
+only the pending row (and any temporary display carrier) and never cancels
+execution or edits canonical history. Lost responses are uncertain: clients
+reread and never replay.
 See [exact pending controls](app-server-protocol.md#exact-pending-inbound-controls-web-06).
 
 `RuntimeClientProjection` exclusively owns externally visible Goal snapshot state
@@ -337,7 +380,7 @@ reply receivers and observers never own their release.
 
 Each Call has at most three physical request starts. Technical retries retain
 the same frozen semantic input, invocation, selected occurrences and captured
-media; they never renew the original five-minute authority. Retry-After is never
+media; they never renew the original operation deadline. Retry-After is never
 shortened: a required delay over 60 seconds or beyond the original deadline
 declines retry. Failure observation precedes local stream teardown, and both
 teardown and confirmed settlement consume the same absolute backoff. A fresh
@@ -355,9 +398,10 @@ owner retains the exact submitted intent, completion evidence and real thread
 join; a lost reply cannot release its permits or establish noncommit.
 
 One Compaction budget spans all input shrink, technical retry and carryover
-re-entry, including repeated entry in one logical Agent step: twelve
-confirmed or unresolved starts, three shrinks and one five-minute monotonic
-deadline. Its learned Summary input limit is retained across re-entry and
+re-entry, including repeated entry in one logical Agent step. A finite plan
+permits at most 256 normal starts, plus twelve shared recovery actions and at
+most three input shrinks. The original monotonic deadline is five minutes plus
+30 seconds for each planned start after the first, capped at two hours. Its learned Summary input limit is retained across re-entry and
 reduced atomically with its shrink count; carryover degradation cannot restore
 the configured limit or charge again for the same reduction. A matching Store receipt confirms a start; only Store-proven
 noncommit refunds it. Dropping a reservation preserves logical uncertainty
@@ -460,9 +504,11 @@ writer-absent registry entry so a later load can attempt exclusive recovery.
 An unproven physical exit must retain isolation. Neither failure is promoted
 to successful quiescence, and recovery never redispatches an old RequestId.
 
-Cancellation winning Summary operation admission settles the Agent Attempt as
-cancelled with its native reason. It emits neither CompactionFailed nor
-AttemptFailed, including when compaction was recovering a provider overflow.
+Attempt cancellation winning foreground Summary operation admission settles
+that Agent Attempt as cancelled with its native reason. It emits neither
+CompactionFailed nor AttemptFailed, including during provider-overflow recovery.
+Independent asynchronous admission and cancellation belong to the matching
+Session-scoped operation; they cannot cancel or reopen its triggering Attempt.
 Capacity and lifecycle-boundary refusals both arbitrate under the cancellation
 grant: completed cancellation cannot become Busy when Call slots are occupied
 or another native commit holds the lifecycle boundary. Active, uncancelled
@@ -487,6 +533,10 @@ refusal, missing required properties, unexpected properties, incomplete output
 and exceeded budgets cannot become a typed accepted result or business commit.
 Native rejection never causes a prompt-mode retry. Technical retries retain
 the exact prepared request, fingerprint, invocation and resource revision.
+The admitted native Call worker prepares one provider body before CallStart.
+Its ordinary retries share that body and the captured media. Every dispatch
+still requires its own confirmed RequestStart and one-shot grant. Workflow
+performs its bounded count-only validation before capacity admission.
 
 Manual maintenance keeps an actual native task join. Reply waiter loss does
 not release its native lifetime or lose the checked-out conversation. The
@@ -528,7 +578,7 @@ infallible hot-state installation or authoritative reload. File-backed SQLite
 uses WAL, `synchronous=NORMAL`, foreign keys, and the explicit bounded writer
 busy handler. Successful commits survive process death with a healthy OS and
 filesystem. Machine/OS failure can lose recent commits without a fixed loss window.
-P, U and C remain distinct commits; observed I/O failures never become success. Development
+Ordinary accepted P/U/C facts share one final commit; observed I/O failures never become success. Development
 schema `SQLITE_SCHEMA_VERSION` is the only accepted schema; incompatible
 development schemas fail explicitly at open and are not migrated. Version 36 records typed Session upload references and frozen
 request-time path projection. Version 35
@@ -570,14 +620,18 @@ schema are rejected rather than decoded with missing or invented workspace
 authority. The review-only
 intermediate schema history was never a supported format.
 
-SQLite schema 85 binds request fingerprints to the native JSON Schema capability
+SQLite schema 116 is the only accepted store. It binds admission-captured Workflow
+run definition snapshots (`workflow_definition_snapshots`, `workflow_snapshot_chunks`,
+and `workflow_run_snapshots`) atomically to `WorkflowStarted` events, and adds the
+generated workflow-agent node index, without staging tables or mutable YAML fallbacks.
+Schema 85 bound request fingerprints to the native JSON Schema capability
 and the per-Call prepared response schema and strategy. These semantics also
 change fingerprints for text requests. Schema 84 also admits bounded native
 `WorkflowNodeWaiting` Journal facts and reserved Auxiliary Call identities, plus
 `WorkflowNodeInputRecorded` / `WorkflowNodeOutputRecorded` and their data-node kinds.
 Exact run/type/sequence and full-instance/type/sequence indexes bound Workflow
 trace lookups to the selected run and visit, including absent I/O and terminals.
-Stores from schema 83 or earlier fail with
+Any store other than schema 116 fails with
 `SchemaVersionMismatch` at open, before historical reconstruction; no legacy
 fingerprint comparison, migration or compatibility reader is available.
 The Event envelope remains version 1; its framing did not change.
@@ -687,11 +741,14 @@ Runtime Client/TUI   bounded projection and presentation
 ```
 
 Every transcript reference is appended in the same SQLite transaction as its
-owning fact. Page reads resolve the referenced body on demand. A pending User
-delivery becomes transcript-visible only after durable acceptance; adopting it
-into the Ledger keeps its identity and ordering reference. Therefore a client
-cannot show semantic user input that may still be lost, and a client detach
-cannot lose accepted history.
+owning fact. Page reads resolve the referenced body on demand. Durable
+acceptance commits a User delivery into Pending Inbound without allocating a
+positive transcript cursor; adopting it into the Message Ledger preserves its
+identity and appends its transcript reference in adoption order (with steering
+and promoted inputs ordered ahead of queued follow-ups). Therefore a client
+never shows unaccepted semantic user input, pending queue rows stay distinct
+from canonical transcript history until adopted for model input, and a client
+detach cannot lose accepted or adopted history.
 
 Historical projections select model context independently of the canonical
 transcript. Normal transcript pages contain real User, Assistant and Tool facts;
@@ -712,7 +769,7 @@ spine; clients merge live and older pages by durable transcript cursor. Entry
 identity only detects the same durable fact, and page reads do not move the
 live event cursor.
 
-App Server v50 navigation adds native Turn-relative finite windows at a captured
+App Server v52 navigation adds native Turn-relative finite windows at a captured
 `ConversationReadCut`. It owns positioning and mutation rejection. Web presentation
 retains at most 256 historical entries / 8 MiB plus the independent finite live
 snapshot; it never walks from a distant Turn to the live tail. New navigation,
@@ -1172,10 +1229,11 @@ Loop replacement.
 ```text
 ToolRegistry::preflight
   -> canonical Assistant ToolCall
-  -> effective ToolApprovalPolicy / ApprovalMode
+  -> ExecutionPermissionMode via PreToolPolicy (Issue #544)
        Allow -> existing start frontier
        Deny  -> one ToolExecutionStatus::Denied result slot
-       Ask   -> InteractionCoordinator -> typed Runtime Client response
+       Elevate/Ask -> InteractionCoordinator -> typed Runtime Client response
+       Automatic Review -> Auxiliary (fail closed)
   -> exact original PreparedInvocation, or no executor
 ```
 
@@ -1204,11 +1262,12 @@ The ownership contract is:
   replace that owner with an arbitrary rendezvous. No public
   generic interaction trait is exposed. A standalone inert
   execution has no interaction provider and fails `Ask` closed. The
-  runtime-created policy is derived from the effective `ApprovalMode`:
-  `Policy` consults the resolved Tool's `Never`/`Always`
-  `ToolApprovalPolicy`, while `FullAccess` makes effective approval `Never`
-  only. There are no optional approval hooks, policy chains, priorities,
-  wrappers, or callbacks hidden in `ToolExecutor`.
+  runtime-created policy is derived from the effective `ApprovalMode`
+  (`plan` / `automatic` / `full_access`). The built-in matrix, resource
+  overrides, elevation, and Automatic review decide admission — see
+  `docs/permission-modes.md`. There are no per-tool Never/Always axes,
+  optional approval hooks, policy chains, priorities, wrappers, or callbacks
+  hidden in `ToolExecutor`.
 - `PreToolPolicy` runs only after `ToolRegistry::preflight` has resolved the
   tool identity, invocation metadata, execution mode, and validated business
   arguments, and after the Assistant `ToolCall` has committed canonically.
@@ -1590,8 +1649,9 @@ projection.
 
 ### Questionnaire and `ask_user`
 
-`ask_user` is one ordinary foreground, sequential, approval-never Tool. Its
-model-facing input is a single closed root object with required `questions`:
+`ask_user` is one ordinary foreground-only Tool (Issue #544 matrix: Allow in
+every mode). Its answer is not a Tool Approval token. Its model-facing input
+is a single closed root object with required `questions`:
 1–4 questions; each has required `question` (1–4096 Unicode scalar values),
 `header` (1–16), 2–4 options, and optional `multi_select` (default false).
 Each option has a non-empty `label` (at most 60 scalar values) and
@@ -2825,9 +2885,8 @@ ownership commits. Global invocation policies remain global, not profile prose.
   parent holds the exact `pgid` and owns catastrophic containment for it.
 - **One containment abstraction covers every supervised unit.** Native Bash,
   MCP stdio (a synthesized Python tool server's venv interpreter included),
-  the parent runtime's Python uv builds, and Skill environment
-  subprocesses all enter the same `AnchorGate`. There
-  is no `McpSubagentAnchor` or `BashSubagentAnchor`.
+  and the parent runtime's Python uv builds all enter the same `AnchorGate`.
+  There is no `McpSubagentAnchor` or `BashSubagentAnchor`.
 - **The top-level process is unchanged.** With no authority installed the
   gate resolves immediately, so the existing single-level lifecycle is
   bit-for-bit the same.
@@ -3118,27 +3177,32 @@ the launch-boundary policy inheritance.
   replace atomically. Agent selection never overrides invocation policy. Process
   bindings and User-only `app_server` policy remain process-owned.
 - **Project resource authority follows provenance, not absolute spelling.**
-  Project-origin Skills, Subagent instruction/agents_md files and path-valued
+  Project-origin Subagent definitions, AGENTS.md and path-valued
   MCP command/cwd must resolve within the canonical Workspace. Traversal,
   absolute paths, symlink targets and external `--config` cannot widen that
   authority. Initial preparation rechecks frozen path authority; candidate preparation rechecks
   its candidate from pinned slots. Failed candidates never replace the current
   generation. Automatic project roots and instruction/Workflow reads follow the
   same rule. Host/CLI resources and execution paths remain separate authorities;
-  this is not an OS sandbox.
+  this is not an OS sandbox. Skills follow the separate discovery and lazy
+  Tool-loading contract below.
 - **Canonical discovery establishes existence, never Agent authority.** Both
   roots supply Skills, named Agents, Workflows, MCP definitions and Python packages.
-  Workspace reserves a same-name identity before parsing, replacing the complete
-  User resource. A malformed Workspace winner never falls back to User. Unused
-  malformed resources yield bounded ordered diagnostics; selected invalid resources
+  For named Agents, Workflows, MCP and Python packages, Workspace reserves a
+  same-name identity before parsing, replacing the complete User resource. A
+  malformed Workspace winner never falls back to User. Skills instead select
+  the first valid definition in Workspace-then-User discovery order and
+  deduplicate aliases to the same instruction file. Skill file and directory
+  symlinks may resolve outside collections; broken links and cycles are skipped.
+  Unused malformed resources yield bounded ordered diagnostics; selected invalid resources
   fail typed resolution/admission. MCP/Python discovery has no materialization effects.
 - **Skill selection is prompt visibility; loading stays lazy.** Root and named
   Agents independently select `"all"`, exact names, or `[]`. The system prompt
-  supplies resolved absolute User and Workspace collection roots, without enumerating
-  every absolute package path. Package bodies are read through progressive disclosure.
-  Visibility is not filesystem authorization. Workspace whole-package shadowing
-  applies even when the higher package is malformed. A package declaring
-  `disable-model-invocation` remains outside model-facing prompt visibility.
+  enumerates selected names, descriptions and concrete absolute instruction
+  locations. Bodies and supporting files are read lazily through ordinary Tools
+  under their existing authorization rules. Visibility is not filesystem
+  authorization. A package declaring `disable-model-invocation` remains outside
+  model-facing prompt visibility.
 - **Discovery and admission are independent.** Whole project Agents replace user
   Agents without merging instructions or capabilities. `agent.agents` and
   `agent.workflows` select delegation and Workflow invocation capabilities from
@@ -3205,7 +3269,7 @@ the launch-boundary policy inheritance.
   transcripts.
 - **Native authorities remain native.** WorkflowRuntime composes the named
   SubagentRuntime, frozen model/capability/Skill resources, retry/timeout,
-  ApprovalMode, ToolApprovalPolicy, InteractionCoordinator,
+  ExecutionPermissionMode / ApprovalMode, InteractionCoordinator,
   process containment, the frozen Session workspace binding, and physical
   settlement. It creates no child scheduler, permission system, TUI path,
   Tool Plane dispatch path, or second Agent Loop.
@@ -3301,9 +3365,8 @@ An attempt sees one immutable capability revision for its entire lifetime.
 M6 makes this operational: one `AgentExecution` holds one RAII attempt
 capability lease (`src/capabilities`) pinning one immutable
 `CapabilitySnapshot` (revision, immutable ToolRegistry handle, immutable
-Skill snapshot/catalog with `SkillId` + `SkillVersionId` bindings, Python/
-Node environment identity and path when present, and the effective
-ToolEnvironment) for the complete lifetime of the attempt. There is no
+Skill snapshot/catalog with `SkillId` + `SkillVersionId` bindings and the
+effective ToolEnvironment) for the complete lifetime of the attempt. There is no
 capability-free execution constructor, and no model turn re-discovers
 Skills.
 
@@ -3318,14 +3381,14 @@ hold attempt leases and never block a capability commit.
   → the next independent Attempt captures the new revision. There is no unchecked window
   between the deciding quiescence observation and the active-snapshot
   swap, and no sleep-based coordination.
-- A candidate may be prepared independently (Skill discovery, dependency
-  merge, environment materialization); only its activation respects the
+- A candidate may be prepared independently (Skill discovery and optional
+  source preparation); only its activation respects the
   commit boundary. An identical rediscovery/preparation is a no-op that
   never fabricates a new revision; a candidate prepared from an obsolete
   base revision is rejected as stale.
 - The no-op equivalence covers the executable identity, not only the
   model-visible contract: a candidate is a no-op only when the tool
-  definitions, available catalog, Skills, environment digests **and** the
+  definitions, available catalog, Skills, **and** the
   effective frozen MCP server bindings are all equivalent. A changed
   executable binding — a configured server whose command/args/env/cwd/
   endpoint/headers/policy changed, or a managed Python package whose
@@ -3337,11 +3400,27 @@ hold attempt leases and never block a capability commit.
   generation until its leases settle.
 - Failed preparation or commit leaves the current active revision
   authoritative.
-- `CapabilityRevision`, `SkillVersionId`, `PythonEnvironmentDigest`, and
-  `NodeEnvironmentDigest` remain distinct identities: a description-only
-  Skill change yields a new Skill version and a new capability revision
-  without changing environment identities when dependency inputs are
-  unchanged.
+- `CapabilityRevision` and `SkillVersionId` remain distinct identities: a
+  description-only Skill change yields a new Skill version and a new
+  capability revision. It does not change the effective tool environment.
+  Managed Python package fingerprints are a separate identity owned by
+  `src/tools/python.rs`.
+- Native Agent Bash, Workflow Bash, and Subagent Bash inherit the launched
+  host environment, then the configured `[environment]` overrides, then the
+  Workspace `.venv` when it is ready. The command environment is frozen
+  before permission approval and is not recomputed when a background command
+  starts. Managed Python, manual terminals, generic `command/exec`, and MCP
+  keep the fixed `child_environment` baseline. Skills do not change either
+  environment. Workspace Python preparation never deletes or rebuilds an
+  existing `.venv`. `uv` is optional for reuse and must be at least 0.10.0
+  to create a missing environment. Preparation belongs to process/host drain,
+  not transport lifetime. The original root identity and one validated input
+  generation authorize physical work and Ready publication. Creation rechecks
+  its target after acquiring capacity, and uv selects over all root version
+  constraints. An existing empty directory is never initialized. Physical programs
+  inherit that Owner's cancellation signal. Command environments travel in
+  private snapshots retained through settlement, not an aggregated OS
+  environment string. See `docs/execution-environment.md`.
 - Skill, native-tool, and MCP capability mutations (a Python tool package's
   included, since it is an MCP source) in a live product
   runtime occur through native configuration coordination. Complete preserved
@@ -3381,29 +3460,20 @@ hold attempt leases and never block a capability commit.
   background processes, event-writer or drain transitions) remain the M9
   scheduler's concern, not part of the M6 commit guard.
 
-Capability environments are prepared and validated before an atomic
-revision swap. The prospective canonical environment-store path is checked
-against the canonical Workspace before any directory is created, including
-through symlinked existing ancestors. Python environments are built at their
-final digest path and become reusable only after an exact deterministic ready
-manifest is atomically committed; Node environments use private staging and
-atomic rename. Same-process preparations of one ecosystem/digest coalesce
-behind one `EnvironmentStore`-owned materialization task. Candidate
-preparation lifetime is distinct from shared build lifetime: dropping a
-caller only stops its wait, while the owner continues through supervised
-process settlement and publication. Published digest environments are
-immutable: they are reused only when their committed manifest matches the
-expected digest inputs and are never installed into again. The in-flight
-entry is released only after the owner returns, making a retry unable to
-overlap the previous physical writer.
+The runtime-private environment-store root stays disjoint from the model
+Workspace, including through symlinked ancestors. Managed Python may create
+`<store>/python-tools` when a package is prepared. Skill discovery, selection,
+refresh, and child propagation create no `python/` or `node/` environment
+there and start no uv, pip, npm, or interpreter probe.
 
-**Skill resource boundary.** Capability metadata and environment identities
-are snapshotted. Accepted Skill source files (`SKILL.md`, scripts,
-references, and assets) remain current filesystem resources, read at use time
-through ordinary native tool semantics at their host paths. The Skill catalog
-publishes the canonical absolute host path established at discovery time, and ordinary Workspace authorization is not
+**Skill resource boundary.** Admitted Skill definitions are snapshotted.
+Accepted Skill source files (`SKILL.md`, scripts, references, and assets)
+remain current filesystem resources, read at use time through ordinary native
+tool semantics at their host paths. The Skill catalog publishes the host path
+established at discovery time, and ordinary Workspace authorization is not
 weakened: native Read/Write/Edit/Grep/Glob already accept absolute host paths.
 A package rewrite is observed only at the next quiescent re-discovery.
+Discovery does not hash or watch package payloads.
 
 ### M7 external tool invariants
 
@@ -3413,10 +3483,12 @@ A package rewrite is observed only at the next quiescent re-discovery.
   servers are entries of the same sorted server map); active
   registries are never mutated in place. Global model-facing name collisions
   reject the whole candidate.
-- `ToolOrigin` identifies provenance only. Execution ownership and batch
-  scheduling remain `ToolExecutionPolicy` and `ToolConcurrencyPolicy`, and
-  all origins use the canonical Agent Loop, progress, cancellation, and
-  background paths.
+- `ToolOrigin` identifies provenance only. Execution ownership remains
+  `ToolExecutionPolicy` (foreground/background). Tool-level Sequential/Parallel
+  authoring is removed (Issue #544): independent authorized calls may start
+  concurrently; ToolResults commit in original call order; domain owners keep
+  their own barriers. All origins use the canonical Agent Loop, progress,
+  cancellation, and background paths.
 - **MCP Resources have a negotiated zero-or-three Tool contract.** Only a ready
   source with negotiated Resources support and the profile's `All` selection
   enters that profile's resource authority. `Exact` selection, configured or
@@ -3916,64 +3988,65 @@ Tool execution may be parallel. Runtime completion events may reflect actual com
 
 ## Tool plane (M5)
 
-- Foreground/background execution policy and sequential/parallel scheduling
-  are two independent axes: ownership/settlement is decided by
-  `ToolExecutionPolicy`, concurrency within a batch by
-  `ToolConcurrencyPolicy`. The two are never combined into one axis.
-- The canonical tool input schema is tool-owned and never mutated. The
-  model-facing execution-ownership selector `execution_mode` exists only in
-  the compiled model-facing schema of a `ModelSelectable` tool, is required
-  on every such invocation, is resolved exactly once at preflight, is
-  stripped before business-argument validation, and is never forwarded to
-  any executor. A missing or invalid value is a deterministic rejection with
-  actionable diagnostics, never a silent foreground default.
-- `execution_mode` is reserved, and the canonical root schema must match the
-  decoratable root profile, when and only when the effective execution policy
-  is `ModelSelectable`. The profile is an allowlist: the root instance
-  semantics must be owned entirely by `type`, `properties`, `required`, and
-  `additionalProperties`, plus purely descriptive keywords; every other root
-  keyword is refused whatever draft introduced it. Registration additionally
-  rejects a canonical schema claiming the top-level `execution_mode` name —
-  in root `properties`, in root `required`, or both — and one using a
-  reference applicator (`$ref`, `$dynamicRef`, `$recursiveRef`) at any depth,
-  since decoration edits the root in place and a reference may re-enter it.
-  Apart from references, nested subschemas stay unrestricted. None of this
-  carries an automatic compatibility mapping.
-- The three rejections together enforce the **projection equivalence** that
-  "clone and decorate the root" claims: `canonical(B)` ⇔
-  `compiled(B + top-level execution_mode)` for any business arguments `B` and
-  either mode, and any invocation the compiled schema accepts must satisfy
-  the canonical schema once the top-level selector is stripped. Each class
-  closes one way of breaking it — decoration contradicting a root assertion
-  (`maxProperties`, a root `const`/`enum`), stripping leaving arguments the
-  canonical schema must reject (a claimed `required` entry, a Draft-7
-  `dependencies`, an unaware composition branch), and a reference carrying
-  the injected property into nested objects. A registered tool therefore can
-  never reach a state where no correct model invocation can succeed.
-- None of the three rules applies under `ForegroundOnly`/`BackgroundOnly`,
-  which receive no synthetic field: an arbitrary composed, reference-heavy
-  root schema is valid there, `execution_mode` included. The policy-unaware
-  canonical schema validation stays permissive for fixed-policy tools, while
-  the native `ask_user` questionnaire remains a normal closed root object and
-  arbitrary MCP server schemas keep registering.
-- The `__rustx_` top-level namespace stays reserved for other runtime
-  concerns under every policy: registration rejects canonical schemas
-  claiming `__rustx_*` properties and preflight rejects invocations carrying
-  them.
-- The registry is a validity boundary: duplicate ids, duplicate model-facing
-  names, empty identities, invalid or non-root JSON Schema, reserved
-  property collisions, invalid policy combinations, and background-capable control Tool registrations are rejected. A canonical call whose id
+- Foreground/background ownership/settlement is decided by
+  `ToolExecutionPolicy`. Tool-level Sequential/Parallel authoring is removed
+  (Issue #544): independent authorized calls may start concurrently; ToolResults
+  still commit atomically in original call order. Domain owners (Todo, Goal, …)
+  retain their own synchronization. Ownership and permission are never combined
+  into one axis.
+- Every ordinary model Tool call uses a strict envelope with required
+  `arguments` business input. Tools that can require approval expose optional
+  `elevation_reason`. Only `ModelSelectable` requires `execution_mode`. Flat calls, unknown outer fields,
+  reserved `__rustx_*` envelope fields and invalid metadata fail preflight.
+  Executors and business normalizers receive only `arguments`.
+- Business schema semantics are independent of runtime metadata. Business
+  properties may use runtime-looking names. The compiler preserves original
+  resource identities, dialects and reference scopes rather than decorating
+  the business root. For valid metadata, `canonical(B)` equals
+  `compiled({arguments:B,...metadata})`, including finite objects,
+  property-name constraints, compositions and recursive references.
+- Schema compilation has no host file or network authority. Native resource
+  owners supply resource bytes in a self-contained document; bundled resource
+  IDs preserve reference semantics but never authorize retrieval. Missing
+  resources fail before host access, regardless of URI scheme or tool origin.
+  Registration freezes the canonical validator, supplied resources and model
+  definition atomically. Observation, cloning, selected catalogs and calls reuse
+  that capture without schema I/O. Structural catalog checks do not resolve
+  references; executable admission still rejects invalid contracts.
+- Git is `Unproven`: argv-only analysis cannot exclude repository-configured
+  helpers. Plan, Automatic and FullAccess apply their ordinary permission
+  decisions. Child Git environment defaults preserve real patch output, and
+  every forcibly supplied environment key is rejected as an authorized override.
+- Native Write/Edit keep the authorized parent directory object through commit.
+  Reads, temporary-file creation/write and final rename use held directory/file
+  handles. Ancestor pathname replacement after authorization cannot redirect
+  the mutation to another tree.
+- Automatic review inspects bounded native task provenance, prepared invocation
+  facts and structured Bash analysis. Model-authored task claims and elevation
+  reasons never substitute for Human authority. A successful primary request
+  start commits the current canonical task identity in its request snapshot.
+  A new Human input or unresolved native adoption supplies a request candidate;
+  cancellation before request start cannot replace the committed task. Live
+  settlement and reconstruction retain that same committed identity rather
+  than guessing from historical text. Agent input establishes only an initial
+  task; Runtime input cannot establish task authority.
+- Reminder consumption belongs to successful primary request starts. Recovery
+  uses the latest request's frozen mode and context activation; a successful
+  compaction followed by cancellation or failed start remains pending. Mode
+  changes without an intervening request do not erase consumed context identity.
+- The registry rejects duplicate ids/names, empty identities, invalid or non-root
+  JSON Schema, invalid policies and background-capable controls. A call whose id
   and name disagree is a contract violation, never an id-first fallback.
 - The native executor implementation and its execution-ownership policy are
   independent: each ordinary native tool (Read/Write/Edit/Glob/Grep/Bash)
-  independently selects its execution and concurrency policy through the
-  concrete bounded `NativeToolPolicies` configuration and may use any legal
-  execution policy (`ForegroundOnly`, `BackgroundOnly`, `ModelSelectable`);
-  defaults are intentional per-tool values in the
-  [native policy table](runtime-resources.md#exact-tool-authority-and-native-defaults). The
-  Job and Agent controls are fixed foreground/sequential Tools. Native image
-  reading is fixed foreground/parallel/approval-never; all three are outside
-  the configurable policy set.
+  independently selects ownership through the concrete bounded
+  `NativeToolPolicies` configuration and may use any legal execution policy
+  (`ForegroundOnly`, `BackgroundOnly`, `ModelSelectable`); defaults are
+  intentional per-tool values in the
+  [native policy table](runtime-resources.md#exact-tool-authority-and-native-defaults).
+  Job/Agent controls and native image reading are fixed foreground-only and
+  outside the configurable ownership set. Permission is the Issue #544 mode
+  matrix, not a per-tool never/always axis.
 - Invocation order is frozen: resolve tool, extract/resolve invocation
   metadata, strip metadata, apply tool-owned business-argument normalization,
   validate the normalized arguments against the canonical schema, dispatch
@@ -5120,6 +5193,29 @@ Delivery acceptance means the message was durably committed for delivery; it doe
 
 ## Compaction
 
+Asynchronous Summary lifetime belongs to the Session's active runtime. An
+Attempt's ordinary completion or cancellation cannot revoke that operation;
+blocking/manual work retains its native foreground owner. One proactive slot
+includes a retained ready result, with at most one competing foreground operation.
+The worker never installs. Current Safe Boundary, idle-maintenance or mandatory
+recovery authority validates before staging; ordinary late completion cannot
+change a frozen request or transient replay.
+
+Only a complete accepted ChunkPlan can seal source coverage. Comparable roots
+and strict continuous-prefix advancement permit current validation; equal
+coverage retains the active checkpoint, smaller coverage is superseded and
+incomparable coverage is refused. Installation preserves the exact current suffix
+and later appends, reprices the complete primary request and commits through
+current source/owner fences and Head CAS. Operation identity and admission
+generation fence all callbacks and progress. Clone/Fork/import does not transfer
+native installation coverage authority.
+
+Asynchronous generation retains its original Auxiliary deadline, request/EOF
+timeouts and cumulative work allowance, without an added compaction-wide
+deadline or ready-result TTL. Joining/retry/re-entry never renews it. A new
+blocking replacement keeps the separately derived blocking deadline. See
+[asynchronous compaction](asynchronous-compaction.md).
+
 Compaction preserves immutable canonical facts and commits a typed historical
 projection. It materializes Derived summary context with scoped provenance and
 retained Original references, makes a complete inclusion/exclusion decision
@@ -5133,22 +5229,12 @@ call-result combinations require explicit unambiguous pairing. Repeated wire
 labels across historical batches are valid; orphan or split batches reject.
 Projected tools never create execution events or statistics.
 
-The committed summary has two halves with different authorities (Issue #140):
-
-- **Semantic content** is the summary model's answer to one fixed structured
-  Markdown contract — Goal, Constraints & Preferences, Progress (Done / In
-  Progress / Blocked), Key Decisions, Next Steps, Critical Context — required
-  by the production summarizer instruction. Structured means exactly this
-  fixed contract: rustX never parses the generated Markdown back into fields,
-  and no free-form output is advertised.
-- **Canonical tool facts** are extracted deterministically from the retired
-  span's canonical tool-call structure into the typed
-  `CompactionSummaryMetadata` retained on the immutable checkpoint: native `read(path)` contributes a read, native
-  `edit(path)`/`write(path)` contribute a modification, and the owning native
-  tool module owns the argument decoding that identifies the path. Both lists
-  are unique, in canonical ascending order, and disjoint — modification wins
-  over read — and the durable round trip preserves the validated value
-  exactly.
+The committed summary combines a validated rolling JSON summary rendered as
+fixed Markdown sections with deterministic canonical tool facts. The runtime
+strict schema owns semantic fields; generated prose cannot create trusted paths.
+Native `read(path)` contributes a read and native `edit(path)`/`write(path)` a
+modification. Lists are unique, sorted and disjoint, with modification winning
+over read. Typed metadata is retained on the immutable checkpoint.
 
 Metadata accumulates over the selected compaction lineage only: the typed
 metadata of earlier compaction summaries inside the selected retired span is
@@ -5167,35 +5253,35 @@ Because canonical history has no System role, the whole structurally valid
 active prefix is eligible for replacement. Effective System authority remains
 outside Surface history and is carried exactly by each Request Snapshot.
 
-Planning bounds the actual summary-model request, not the raw retired span.
-`SummaryRequest::model_input()` is the shared deterministic assembly of the
-fixed instruction, the rendered retired transcript, and the canonical User
-wrapper. The transcript is a bounded plain-text rendering, never the canonical
-JSON encoding: JSON structure, field names, and escaping cost more model input
-than the conversation they describe, and tool results, replayed reasoning, and
-tool-call arguments are truncated with an explicit truncation notice, so a
-summary request is always smaller than the history it replaces. Its estimated
-input must fit the summary invocation's own effective context window minus the
-session reserve minus its effective output budget — the reserve applies to
-this request exactly as it applies to a primary one, because the estimate that
-sizes it is approximate. Tools, Agent Status, Skill catalog, and provider
-continuation are absent from this invocation. Retention remains a token
-target, not a message-count target.
+The runtime derives one deterministic policy from the frozen primary and Summary
+models. For context window C, the safety margin is `M(C) = clamp(ceil(C / 20),
+1, 65536)`. With primary window Cp and effective primary output Op, hard input
+limit `H = Cp - Op - M(Cp)` must be positive. Proactive compaction begins at
+`T = floor(0.9 * H)`; input above H requires compaction. The recent-history
+target is `min(ceil(0.15 * H), 20000)` tokens.
 
-A summary model that rejects the assembled request as larger than its own
-context window has measured that estimate, and the measurement is actionable:
-the pipeline replans the same compaction against a halved summary input budget
-(bounded, strictly decreasing, floored) rather than reporting failure. A
-compaction that recovers from a *primary* context overflow additionally plans
-against an `EstimateCorrection` — the exact integer ratio between the estimate
-of the rejected request and the provider-reported count for it, or a fixed
-three-quarters shrink when the provider reported no count. The correction
-scales the soft input limit and nothing else, so the recovery never targets
-the same budget the provider just rejected. It never scales the summary input
-limit, same summary model or not: a correction measures one request, and the
-summary request carries neither the continuation, the tools, nor the effective
-system prompt whose deviation the ratio may record. The summary budget is
-bounded by the summary model's own rejection.
+For Summary window Cs and output capability cap, initial total Summary output is
+`min(cap, max(1, floor(Cs / 4)), max(1, floor(H / 4)))`, raised when necessary
+to cover frozen explicit reasoning plus 1024 visible JSON tokens. An impossible
+reasoning/output combination is rejected. Summary input is independently limited
+to `Cs - M(Cs) - Summary output`; neither the primary nor Summary model borrows
+the other's window. Summary output can grow within the bounded derived ceiling
+when output is exhausted; frozen reasoning settings do not change.
+
+For example, Cp=256000, Op=16000, Cs=128000 and Summary cap=64000 give
+M(Cp)=12800, H=227200, T=204480, recent=20000, Summary output=32000 and
+Summary input=89600. With Cp=128000, Op=8000, Cs=16000, cap=8000 and an
+explicit 5000-token Summary reasoning budget, H=113600, recent=17040, Summary
+output=6024 and Summary input=9176. These are accounting values, not claims
+about the quality of a model's summary.
+
+Summary processing uses sequential largest-fitting UTF-8 source ranges and a
+private rolling JSON value validated against the runtime-owned strict schema.
+Each complete Summary request and the final complete primary request are priced
+independently. Summary input reductions and primary overflow corrections apply
+only to the respective measured request. No tools or spill-file fetching are
+available to Summary. One final checkpoint commits after all chunks and final
+fit validation; partial summaries never activate a projection.
 
 A provider-reported input measurement is authoritative for the request it
 measured and for every request context that measured one is an ordered prefix
@@ -5210,18 +5296,12 @@ The anti-loop compaction progress rule is unaffected: it compares two
 deterministic estimates of the actual request content and never a measurement
 of one provenance against a measurement of another.
 
-The primary request and summary side request have different lineages. A
-primary request uses the attempt-pinned Runtime Resource Snapshot and
-CapabilitySnapshot, current Effective System Prompt, active Surface, current
-Tools, and compatible primary continuation. The summary side request contains
-only runtime-owned summary guidance plus the exact selected retired messages.
-It has no Tools, primary System/project/Skill/extension guidance, primary
-continuation, prompt-prefix dependency, or provider-cache continuity. It does
-not recurse through the Agent Loop. The Pi-inspired organization of the
-guidance is optional free-form prompt guidance; the durable contract remains
-`Result<String, ContextError>`, with no JSON/schema/heading parser or typed
-summary fields. Any useful non-empty text is accepted, while empty or
-whitespace-only text fails.
+The primary request uses its frozen System, Tools, context and compatible
+continuation. The Summary side request has only runtime-owned guidance, the
+selected source range and previous private rolling summary. A typed native format
+rejection or completed contract violation can trigger one operation-local fallback
+only with sealed evidence of a real native execution. A locally validated JSON
+value is deterministically rendered to Markdown.
 
 Runtime observations in the retired span remain historical evidence. A
 summary may say that a task ran earlier and later completed, but summary text
@@ -5245,9 +5325,15 @@ Surface unchanged. The pending provider continuation is invalidated exactly
 once, only after the incompatible Surface rewrite succeeds. Overflow
 compact-and-retry remains bounded to one retry per model turn.
 
-`ContextWindowExceeded` is recovered through exactly one bounded
-compact-and-retry per model turn — the budget never persists across turns; a
-recoverable overflow never settles the attempt.
+Proactive work at or above T can defer only classified pre-commit failures, and
+only while the complete frozen primary request still fits H. Above H and after
+actual provider overflow, failure is terminal. A skipped compaction is distinct
+from completion; cancellation has its own typed fact. Rapid refill is evidenced
+by successive committed compactions at unchanged H, with at most one accepted
+Assistant step between them, both occupancies at least 80% of H, and each gain
+below 5% of H. Two rapid cycles suppress optional work; two consecutive mandatory
+cycles refuse the next mandatory compaction. Two accepted steps, restored
+headroom, meaningful gain, changed H or missing evidence reset the cycle counts.
 
 When a logical step has frozen unresolved-output carryover, the carryover is
 charged as the exact admitted request-only variant during fit planning and
@@ -6217,11 +6303,13 @@ semantic normalization boundary. The frozen invariants:
   merges live and older pages by durable transcript cursor (identity only
   rejects the same fact twice) and shows a transient failure if a page read
   fails.
-- **Durable acceptance is the user-input visibility frontier.** The TUI never
-  adds an optimistic semantic user row. It sends input through the Runtime
-  Client and shows the row only after the runtime publishes durable
-  acceptance. Context-kind User messages, including Agent Status and runtime
-  resource observations, are not normal transcript items.
+- **Durable acceptance and canonical adoption separate pending visibility from
+  transcript order.** The TUI never adds an optimistic semantic user row. It
+  sends input through the Runtime Client, shows accepted pending work only
+  after durable acceptance, and places the user message in canonical transcript
+  order only once adopted into the Message Ledger. Context-kind User messages,
+  including Agent Status and runtime resource observations, are not normal
+  transcript items.
 - **Historical audit rows are never actionable.** Incomplete and Unaccepted
   publication audits are distinct typed non-canonical Assistant output. Tool
   proposals inside them render as proposed/unaccepted/unexecuted and can
@@ -6521,20 +6609,28 @@ the publication plane and is never a canonical message.
 No semantic output is released to a user-facing Runtime Client before rustX
 has durably committed that publication.
 
-### Three linearization points
+### Final model settlement
 
-```text
-P — Provider outcome         ModelRequestCompleted durable   (Event Journal)
-U — Publication outcome      final frame + terminal marker   (publication plane)
-C — Conversation acceptance  canonical Assistant durable     (Message Ledger)
-```
+P (provider completion), U (final frames/terminal marker) and C (canonical
+Assistant acceptance) are distinct facts with the durable implication
+`C => U => P`. Ordinary accepted output commits them together. For no-tool output,
+TurnCompleted and either finite inbox adoption or empty-inbox AttemptCompleted
+share that same transaction. Before commit all final changes roll back; after
+commit the complete final result survives healthy-OS process death. Observer
+notification follows commit, including when a process dies before publishing it.
+A terminal commit failure cannot leave a canonical final answer behind.
+The final accepted output uses its canonical receipt; final staging frames are
+consumed inside COMMIT and their invalidated live-prefix receipts never escape.
+Partial streaming still uses committed frame receipts until canonical replacement.
 
-The required commit ordering is `P < U < C`, and the durable store — not only
-Agent Loop control flow — enforces `C => U => P`. P and U are never combined
-into one transaction: they are different facts and a crash between them must
-stay distinguishable. `ModelRequestCompleted` is likewise never merged with
-the Assistant commit, because provider completion remains an external
-execution fact even when canonicalization later fails.
+The existing mailbox publication mutex fences inbox selection through commit and
+terminal/adoption notification. Tool calls still need a later Tool Plane intent
+before external effects, and preserve unknown-outcome/replay policies. Workflow
+cross-owner preparation and rejected noncanonical output retain separate P/U/audit
+transitions; those cuts never authorize an unaccepted tool proposal. This is an
+intentional reduction in ordinary final crash cuts, authorized by the Pi Durable
+cost-model change. No exactly-once external execution or power-loss guarantee is
+introduced. Development schema 75 refuses older stores without conversion.
 
 The store re-proves the exact chain at U and C. It decodes the named Request
 Snapshot and its durable `ModelRequestStarted` envelope, checks the stream's
@@ -6557,16 +6653,21 @@ outcome that can establish P.
 ### The U transaction
 
 The final publication frame and the publication terminal marker commit in one
-transaction; only after it succeeds may the final buffered payload be
-released. When no visible payload remains, a terminal-only frame carries the
-terminal transition. There is no "write the final frame, publish, then mark
+transaction. Ordinary accepted output publishes the complete canonical receipt
+after that compound commit; consumed final staging references are not released.
+Prepared Workflow/rejected output releases its committed staging receipts. When
+no visible payload remains, a terminal-only frame carries the terminal transition. There is no "write the final frame, publish, then mark
 complete" sequence to crash inside.
 
 ### Bounded publication writes
 
 Provider chunk size is not the publication unit. The bounded coalescer flushes
-on maximum bytes, a structural boundary (a tool-call proposal start or
-completion), or the stream terminal. When the first payload enters an empty
+on 64 KiB of conservative payload weight, 128 nonmergeable frames, the 100 ms
+oldest-payload deadline, or the stream terminal. Tool proposal start/completion
+retain distinct ordered frames without forcing a transaction. Tool identities
+and completed arguments count toward pressure; one incoming oversized payload
+flushes immediately without truncation. These pressure exceptions differ from
+Pi Durable's timer-only snapshot cadence. When the first payload enters an empty
 buffer, it owns one absolute monotonic deadline `oldest_pending_time +
 max_latency`; later canonical provider events do not reset or extend it. The coalescer
 owns the deadline and the runtime monotonic clock owns the wake-up mechanism,
@@ -6597,7 +6698,9 @@ forbidden; once canonical acceptance commits, no audit may be created for it.
 The canonical transition validates that the exact stream is
 publication-complete, appends the Ledger fact, advances the Surface, records
 `AssistantMessageCommitted`, and clears the stream's publication staging — all
-in one transaction.
+in one transaction. The assembled Assistant body moves into the prepared
+commit. Durable writing borrows it, and successful installation moves it into
+the Ledger before observers or tools use the committed result.
 
 The first stream open is itself a durable generation admission: the named
 Request Snapshot must exist and decode, its start fact must be present, and
@@ -6610,7 +6713,10 @@ idempotent only after this validation succeeds.
 In-flight frames are transient lifecycle staging. Canonical acceptance deletes
 them; audit terminalization consolidates them into one bounded immutable
 audit and removes them. No settled stream leaves O(number-of-frames)
-permanent history.
+permanent history. Appending a content suffix extends the latest revision for
+that source, block and representation. The writer verifies its end against the
+current physical tail before advancing the frontier. Historical reads still
+verify their exact selected revision and stay within its end.
 
 ### Audit semantics
 
@@ -6842,6 +6948,21 @@ runtime supervision/quiescence contract.
   provider availability, current config, and client attachment),
   `RecoveryPlan::reconcile` (atomic durable commits), and a typed
   `ResumeDisposition` permission;
+
+- the recovered latest primary request and continuation task are frontier
+  pointers, not a full Journal scan. `rustx_store.recovery_frontier` is the
+  JSON fold through one Journal sequence, updated in that fact's append
+  transaction. `primary` holds the exact request id and sequence of the latest
+  Agent `ModelRequestStarted` row as `{id, at}`; the named row and its Agent
+  owner must agree with that identity. `task` names the unresolved
+  adoption winner as `{id, kind, at}`, where `kind` is `human` or `delegated`
+  and `at` is the `InboundTurnAdopted` sequence. The latest Human wins; the
+  first delegated input is kept only while no task is selected; a notice-only
+  batch does not erase it; consumption of the obligation clears it. Recovery
+  authenticates each pointer against its named row and, for `task`, against
+  the canonical message provenance. Disagreement fails closed. Reopen folds
+  only rows after `through`. Schema 116 rejects every other store; the frontier
+  has no older-shape reader;
 
 - recovery runs after the tool-runtime ownership transfer and before the
   runtime object exists, so a rejected construction reconciles nothing and
@@ -7255,7 +7376,7 @@ contracts and provider protocols. These invariants are frozen by M2:
   attempt's frozen primary invocation; `explicit` uses a separately resolved
   catalog model, also frozen at admission. There is no production path that
   injects an arbitrary unrelated summarizer beside the attempt's model, and
-  the context summary output cap flows through the runtime-owned protected
+  the derived Summary output allowance flows through the runtime-owned protected
   max-output field.
 
 ## Local runtime process (Issue #42, #428)
@@ -7973,10 +8094,10 @@ outside this historical rule.
 
 Default Summary planning renders history once. Exact monotone whole-request prices
 from `DefaultTokenEstimator` support complete binary interval selection without
-per-message rounded token sums: growing Summary transcript bytes cannot reduce its
-price; deleting a prefix with fixed core inputs cannot increase primary/recent
-prices. Production image/upload capture freezes validated resources for the logical
-generation (manual Compaction: operation lifetime). Shared upload-then-image
+per-message rounded token sums: deleting a prefix with fixed core inputs cannot
+increase primary/recent prices. Summary chunks are priced separately. Primary
+image/upload capture freezes validated resources for the logical generation;
+Compaction capture freezes its own resources for the operation lifetime. Shared upload-then-image
 materialization preserves surviving message bytes under prefix deletion: newest-16
 cannot promote an older omitted occurrence whose sixteen newer occurrences survive.
 Historical-only and complete-primary image unions are frozen separately for slot
@@ -7991,8 +8112,9 @@ Arbitrary estimators receive at most 64 descending complete-boundary queries. A
 preferred validated fit is conclusive; without it, only an exhaustive search can
 select the fallback or prove `CannotFit`. Unexamined candidates yield the distinct
 `SearchIncomplete` outcome, never inferred infeasibility. It admits no Summary or
-Checkpoint and settles once as runtime compaction failure, even after an actual
-provider overflow. Production planning bounds materialization to O(B log N), generic
+Checkpoint. It can be deferred only for eligible proactive work whose complete
+frozen request fits H; otherwise it settles as runtime compaction failure, even
+after actual provider overflow. Production planning bounds materialization to O(B log N), generic
 planning to O(64 B), with one O(N log N + B) preparation pass and O(N + B) retained
 memory. Cooperative yields observe existing Agent cancellation between full estimates
 and before Summary admission. Canonical facts, request starts, commit grants and
@@ -8029,7 +8151,7 @@ invented wire ID. Nullable `wire_id` distinguishes absence from explicit correla
 transmitted stored results use actual accepted native IDs. Stateless/full replay IDs
 match the adapter's relevant wire segment, independent of covered historical occurrences.
 Ambiguous duplicate unresolved wire IDs are rejected before detached wire mutation.
-This required observation change is carried by App Server v50 and Runtime Client v72.
+This required observation change is carried by App Server v50 and Runtime Client v80.
 
 ## PR #477 bounded activation header integrity
 
@@ -8156,6 +8278,11 @@ when required by lineage/dependency closure; no stronger global audit is implied
 
 Original admission scope, current controller and result reservation precede native transfer. Closure and registration share a fence. Exact local correlation never authorizes replay; negative confirmation requires closed original admission, joined physical writes and authoritative absence. Read/discard/expiry cannot release an executing Call permit or a response copy before physical disposition. Observation loss is independent of native cancellation. Domain acceptance, durable settlement and displayed completion are separate facts. [All enforced component limits and ownership points](auxiliary-consumers.md) are part of this contract.
 
+A failed preparation returns its public admission error only after the native
+owner has released its result reservation, active generation entry, physical
+Call capacity and lifecycle admission. Successful admission still returns at
+confirmed `CallStarted`, without waiting for inference or retirement.
+
 ## Workflow Model invariants (Issue #496)
 
 - Each concrete Model visit owns one logical, tool-free Auxiliary Call through
@@ -8189,7 +8316,7 @@ Original admission scope, current controller and result reservation precede nati
 - Before the first Send, one native connection owns at most one transferable
   unsent draft. Selection starts only its effective configured Root/enabled-Workflow
   MCP demand. No Session/catalog row, canonical input, upload receipt, provider
-  request, Agent execution, Skill environment or Python build is created.
+  request, Agent execution, or Python build is created.
 - A scope supervisor coalesces replacement intent. Superseded pending and ready
   resources are cancelled and physically settled before unsent replacement work
   starts. Global source reservations include live ready and retiring generations;
@@ -8338,11 +8465,12 @@ See [the storage and lifecycle contract](issue-520/README.md).
 ## Large local resources (Issue #527)
 
 - Skill bodies and assets have no discovery byte ceiling because discovery never
-  reads them. The YAML frontmatter prefix is bounded to 1 MiB to bound malformed
+  reads them. The YAML frontmatter prefix is bounded to 2 MiB to bound malformed
   input, with cancellable 4 KiB read-ahead. Only a normalized validated definition
-  affects SkillVersionId; source/location facts are compared separately. Root
-  escape and symlinked package/entry rejection remain discovery rules; internal
-  resource access belongs to ordinary Tools.
+  affects SkillVersionId; source/location facts are compared separately. File and
+  directory symlinks may point outside either collection; broken links and cycles
+  are skipped. Body and resource access belongs to ordinary Tools under their
+  existing authorization rules.
 - Managed Python authorization freezes disk-backed bytes, declarations and
   identity together. Later path edits cannot alter that source object. Capture
   and installation use fixed byte buffers, with no eager whole-package vector.
@@ -8354,7 +8482,7 @@ See [the storage and lifecycle contract](issue-520/README.md).
   document. Graph/node/depth, editor, value, context and decoder safeguards
   remain independent; source admission does not promise arbitrary execution
   payload or model-context capacity.
-- Workflow file data crosses v72 control records through native-owned document
+- Workflow file data crosses v80 control records through native-owned document
   scratch and 65,536-byte chunks. A ready scratch document is neither a partial
   source file nor a source commit. Only the existing revision-fenced source
   transaction publishes the complete canonical file with one atomic replacement.
@@ -8402,4 +8530,113 @@ visibility cannot prove owner release. Revision/incarnation fences prevent old
 reads or delayed notifications from replacing newer status, and transport loss or
 observation gaps display unavailability rather than fabricated idle. Bounded
 read repair never loads a cold runtime or repeats semantic work. See the
-[status ownership matrix](app-server/shared-control.md#thread-runtime-status-v74-amendment).
+[status ownership matrix](app-server/shared-control.md#thread-runtime-status-v82-amendment).
+
+## Workflow run snapshot identity, publication, and read authorization (Issue #552)
+
+- **Admission-bound immutable snapshot.** `WorkflowProgram` captures
+  `WorkflowRunDefinitionSnapshot` from the exact parsed bytes at resource admission
+  and compile time. Executable `program_digest` remains strictly independent of
+  `source_revision`, `has_source_presentation`, and `editor` layout coordinates.
+- **Single-transaction run start.** `JournalStore::publish_workflow_start` commits
+  `WorkflowStarted`, content-addressed `(workflow_id, program_digest, source_revision)`
+  definition chunks (<= 65,536 bytes per chunk, 16 MiB document bound), and
+  `workflow_run_snapshots` (`ON DELETE CASCADE` on `events(sequence)`) atomically;
+  ordinary `append_event` refuses `RuntimeEvent::WorkflowStarted` so starts cannot
+  bypass snapshot capture, any write failure rolls back all four tables cleanly, and
+  optional observability failures never alter execution outcomes.
+- **Cut- and conversation-authorized reads.** Live (`conversation/workflowRunSnapshot*`)
+  and cold (`session/workflowRunSnapshot*`) snapshot reads enforce
+  `run_id.conversation_id` equality, `ObservationReadCut` (`committed_sequence <=
+  cut.read.journal`), chunk bounds (`1 <= limit <= 65_536`, `offset <= byte_length`),
+  and SHA-256 verification before decoding. Missing or pre-cut runs return `null`
+  with no fallback to mutable `.agents/workflows/<id>.yaml` files.
+
+- **Observation remains observation.** Run lookup, snapshot reads, trace paging,
+  exact selected-visit lookups (`conversation/workflowTraceNode`, cold
+  `session/workflowTraceNode`), `TraceInspectionContent::Workflow` root identity,
+  selected I/O and child navigation reuse native inspection authority without
+  scanning runs, reading eager I/O bodies, preparing or replaying a tool/model call,
+  or appending a second status journal. Historical unsettled states need an exact
+  current run and instance to claim a live owner; absent/malformed identities remain
+  incomplete, `WorkflowStarted`-only roots never fall back to `nodes[0]` or disk
+  source, and old-cut selected headers never leak across cut advancements.
+- **View and authoring ownership are separate.** Run Canvas has no editor actor or
+  save port. Conversation, attachment, activation, cut, visit and reader
+  replacement retire callbacks and fence held successes, held errors and lazy reads.
+  Status/paging updates preserve camera and focus;
+  explicit current-owner closure alone may restore the opener.
+
+## ConversationRuntime boundary ownership (Issue #606)
+
+- **One foreground source of truth.** The coordinator owns a single typed
+  `ForegroundSlot` (`Idle`, `Attempt`, `ManualCompaction`, `Scheduled`,
+  `Poisoned`) inside `CoordinatorState.foreground`. Every ownership question —
+  who holds the lent `ConversationState`, whether an idle claim may proceed,
+  whether the slot is fenced — reads that one variant; there is no second
+  foreground fact, no implicit inference from task liveness, and no
+  `ConversationState` ownership outside the slot. `ManualTailState`
+  (`None`/`Pending`/`Joining`) lives in the same `foreground` group under the
+  same coordinator lock, so a claimed-but-unjoined manual compaction can never
+  be misread as reaped, and reclamation is installed before the lock releases.
+- **Panic is an absorbing failure, never a silent re-admission.** A lending
+  task that dies without returning `ConversationState` leaves the slot
+  `Poisoned` via `AttemptTaskPoisonGuard`; every subsequent foreground
+  admission, idle claim and staged commit fails against the recorded evidence
+  while drain still completes. No path recreates a slot out of thin air.
+- **Coordinator-lock recovery preserves the live owner.** When a panic
+  inside a critical section poisons the coordinator state lock, `lock_state`
+  recovers the guard, commits an explicit `DurabilityFailed` fact and clears
+  the poison mark so readers converge on the same recorded failure — but it
+  never poisons the foreground slot: a poisoned mutex proves only that the
+  critical section panicked, not that the task holding the slot exited. The
+  task's own cancellation and settlement ownership stays intact until it can
+  be proven the task exited or was joined; generic lock recovery commits the
+  irreversible health-failure fact and nothing more.
+- **The admitted scheduled task owns the runtime until settlement.** The
+  long-lived `ScheduledExecutor` keeps only a `Weak` link for admission
+  decisions, but every admitted scheduled task moves a strong
+  `RuntimeInner` reference into its spawn and holds it until execution, the
+  physical proof, the durable settlement, the exact slot release and the
+  admission release are all complete — so a settlement owner cannot lose its
+  runtime while a Claim it started is still open.
+- **Auxiliary admission is one atomic bundle.** `RuntimeInner::admit_auxiliary_work`
+  — not the extracted `ExternalAuxiliary` — is the authority that runs the
+  bundle inside a single coordinator critical section: it freezes the model
+  invocation, resource snapshot, timeout policy and revision, reserves
+  executor capacity (which itself acquires the Call's
+  `LifecycleAdmission`), and optionally takes the business admission that
+  outlives Call settlement. `ExternalAuxiliary` — the extracted owner of
+  classification, BTW and title auxiliary work — only invokes that
+  interface. The returned `AdmittedAuxiliaryWork` is the only way auxiliary
+  execution obtains these facts; no snapshot can be newer or older than the
+  capacity it was acquired with, and failure paths release everything
+  together.
+- **Scheduled claim is one atomic bundle.** `ScheduledExecutor` owns scheduled
+  workflow execution outside `RuntimeInner`. `claim_scheduled_start` validates
+  configuration freshness (resources Arc identity, model config, approval
+  mode) and freezes the permission-reviewer invocation inside the same
+  coordinator critical section as the durable Claim, so a concurrent
+  configuration commit cannot slide between preparation and claim. A stale
+  start is deferred through `scheduled_retries` backoff and a durable wait
+  receipt, never silently claimed. `finish_scheduled` requires
+  `ForegroundSlot::Scheduled` with the matching start identity — nothing else
+  may release the foreground right or retire the durable run.
+- **Roles are explicit.** `ConversationRole` (`Root` vs `SubagentChild`) is
+  chosen at construction, never inferred from configuration contents. Child
+  physical settlement moves behind `ChildControl`, reachable only through
+  `runtime.child_control()` on a child-role runtime; a `subagents` registry
+  configured on a `WorkflowAgentRun` role fails validation instead of
+  silently re-interpreting intent, while a `SubagentChild` keeps its
+  registry as the parent plane of deeper children (nested delegation).
+  Root runtimes observe the same physical drain
+  through `shutdown_outcome`/`rollback_preparation_outcome`.
+- **Session title publication owns its lifecycle boundary.** Title refresh
+  is a local-runtime owner (`SessionTitle`) driving auxiliary invocation
+  through the same `admit_auxiliary_work` path with its business admission
+  held across Call settlement; no title state machine lives inside
+  `ConversationRuntime`.
+- **No second linearization domain.** The regrouped `foreground` state and
+  the extracted owners still synchronize on the one coordinator lock: the
+  refactor narrows ownership surfaces without adding locks, parallel commit
+  paths, compatibility shims or retained duplicates of the moved logic.

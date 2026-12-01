@@ -25,13 +25,13 @@ use rustx::runtime_client::{RUNTIME_CLIENT_PROTOCOL_VERSION, RuntimeClientResult
 /// A catalog whose only model is never invoked: these tests compose the
 /// runtime and drive tools directly, they do not run an attempt.
 const MODELS_TOML: &str = r#"[providers.local]
+protocol = "openai_chat_completions"
 base_url = "https://local.fixture.invalid/v1"
 api_key = "$RUSTX_ISSUE81_KEY"
 
 [models."local/composed-model"]
 provider = "local"
 id = "composed-model"
-protocol = "openai_chat_completions"
 context_window = 128000
 max_output_tokens = 4096
 
@@ -43,10 +43,6 @@ chat_reasoning_replay = "omit"
 "#;
 
 const SESSION_TOML: &str = r#"agent_id = "agent-81"
-
-[context]
-reserve_tokens = 1024
-keep_recent_tokens = 8192
 
 
 [agent]
@@ -649,7 +645,7 @@ mod mcp {
                 },
             }),
         );
-        toml::to_string_pretty(&serde_json::json!({"agent_id": "agent-81", "context": {"reserve_tokens": 1024, "keep_recent_tokens": 8192},  "agent": {"model": {"model": "local/composed-model"}, "tools": {"builtin": ["read", "write", "edit", "glob", "grep", "bash", "job_status"], "sources": {"good": "all", "bad": "all"}}}}))
+        toml::to_string_pretty(&serde_json::json!({"agent_id": "agent-81", "agent": {"model": {"model": "local/composed-model"}, "tools": {"builtin": ["read", "write", "edit", "glob", "grep", "bash", "job_status"], "sources": {"good": "all", "bad": "all"}}}}))
         .unwrap()
     }
 
@@ -810,7 +806,7 @@ mod mcp {
                 },
             }),
         );
-        let session = toml::to_string_pretty(&serde_json::json!({"agent_id": "agent-81", "context": {"reserve_tokens": 1024, "keep_recent_tokens": 8192},  "agent": {"model": {"model": "local/composed-model"}, "tools": {"builtin": ["read", "write", "edit", "glob", "grep", "bash", "job_status"], "sources": {"alien": "all"}}}}))
+        let session = toml::to_string_pretty(&serde_json::json!({"agent_id": "agent-81", "agent": {"model": {"model": "local/composed-model"}, "tools": {"builtin": ["read", "write", "edit", "glob", "grep", "bash", "job_status"], "sources": {"alien": "all"}}}}))
         .unwrap();
         let (_canonical, paths) = startup(&root, &session);
 
@@ -833,7 +829,7 @@ mod mcp {
         else {
             panic!("negotiation failure must be unavailable: {availability:?}");
         };
-        assert!(!reason.is_empty());
+        assert_ne!(reason, "");
         assert!(reason.len() < 4096, "external diagnostics stay bounded");
         prove_native_tool_executes_with(runtime.capability(), runtime.tool_runtime()).await;
         runtime.shutdown().await.expect("physical settlement");
@@ -882,7 +878,7 @@ mod mcp {
                 },
             }),
         );
-        let session = toml::to_string_pretty(&serde_json::json!({"agent_id": "agent-81", "context": {"reserve_tokens": 1024, "keep_recent_tokens": 8192},  "agent": {"model": {"model": "local/composed-model"}, "tools": {"builtin": ["read", "write", "edit", "glob", "grep", "bash", "job_status"], "sources": {"loud": "all"}}}}))
+        let session = toml::to_string_pretty(&serde_json::json!({"agent_id": "agent-81", "agent": {"model": {"model": "local/composed-model"}, "tools": {"builtin": ["read", "write", "edit", "glob", "grep", "bash", "job_status"], "sources": {"loud": "all"}}}}))
         .unwrap();
         let (_canonical, paths) = startup(&root, &session);
 
@@ -905,7 +901,7 @@ mod mcp {
         else {
             panic!("failed catalog must be unavailable: {availability:?}");
         };
-        assert!(!reason.is_empty());
+        assert_ne!(reason, "");
         assert!(reason.len() < 4096, "external diagnostics stay bounded");
         prove_native_tool_executes_with(runtime.capability(), runtime.tool_runtime()).await;
         runtime.shutdown().await.expect("physical settlement");
@@ -987,7 +983,7 @@ async fn the_process_stays_alive_and_serves_when_optional_capabilities_fail() {
     )
     .expect("server source without the required requirements.txt");
     // ... and an MCP server whose program does not exist.
-    let session = serde_json::json!({"agent_id": "agent-81", "context": {"reserve_tokens": 1024, "keep_recent_tokens": 8192},  "agent": {"model": {"model": "local/composed-model"}, "tools": {"builtin": ["read", "write", "edit", "glob", "grep", "bash", "job_status"], "sources": {"exa": [], "python:broken-tool": []}}}});
+    let session = serde_json::json!({"agent_id": "agent-81", "agent": {"model": {"model": "local/composed-model"}, "tools": {"builtin": ["read", "write", "edit", "glob", "grep", "bash", "job_status"], "sources": {"exa": [], "python:broken-tool": []}}}});
     crate::launch_fixture::write_document(
         &root.path().join("rustx.toml"),
         &format!(

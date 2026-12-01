@@ -3,19 +3,15 @@ use crate::observation::bounded::prepare_capture_item;
 use crate::observation::capability_source::{CapabilityReadSource, PreparedCapabilityHead};
 use crate::observation::capability_source::{CapabilityView, RuntimeClientTool};
 use crate::observation::capture::Capture;
-use crate::tools::types::{
-    ToolApprovalPolicy, ToolConcurrencyPolicy, ToolExecutionPolicy, ToolOrigin, ToolReplayPolicy,
-};
+use crate::tools::types::{ToolExecutionPolicy, ToolOrigin, ToolReplayPolicy};
 
 fn tool() -> RuntimeClientTool {
     RuntimeClientTool {
         id: crate::runtime::identity::ToolId::new("tool-original"),
         name: "original".into(),
         description: "水🙂\\\"\n".into(),
-        input_schema: serde_json::json!({"type":"object","properties":{"n":{"minimum":1}}}),
+        input_schema: serde_json::json!({"type":"object","properties":{"n":{"minimum":1}}}).into(),
         execution_policy: ToolExecutionPolicy::ForegroundOnly,
-        concurrency_policy: ToolConcurrencyPolicy::Parallel,
-        approval_policy: ToolApprovalPolicy::Never,
         replay_policy: ToolReplayPolicy::Never,
         origin: ToolOrigin::Builtin,
     }
@@ -82,11 +78,11 @@ fn prepared_capability_preserves_large_initial_items_and_exact_rejection_frontie
     let mut giant_id = tool();
     giant_id.id = crate::runtime::identity::ToolId::new("x".repeat(CHECKPOINT_ITEM_BYTES));
     let mut giant_body = tool();
-    giant_body.input_schema = serde_json::json!({"text":"x".repeat(CHECKPOINT_ITEM_BYTES)});
+    giant_body.input_schema = serde_json::json!({"text":"x".repeat(CHECKPOINT_ITEM_BYTES)}).into();
     let mut unsafe_json = tool();
-    unsafe_json.input_schema = serde_json::json!({"integer":u64::MAX});
+    unsafe_json.input_schema = serde_json::json!({"integer":u64::MAX}).into();
     let mut wide = tool();
-    wide.input_schema = serde_json::json!(vec![0; 33]);
+    wide.input_schema = serde_json::json!(vec![0; 33]).into();
     let cases = [
         view(vec![large]),
         view(vec![tool(), giant_id, tool()]),
@@ -143,8 +139,6 @@ fn native_snapshot() -> std::sync::Arc<crate::capabilities::CapabilitySnapshot> 
             Vec::new(),
             Vec::new(),
         )),
-        None,
-        None,
         crate::tools::environment::ToolEnvironment::default(),
         std::sync::Arc::new(crate::tools::mcp::McpRuntimeLeaseAuthority::empty()),
         std::sync::Arc::default(),
@@ -189,7 +183,10 @@ fn prepared_capability_same_revision_model_and_availability_keep_exact_source_ow
     let changed_availability = CapabilityReadSource::new(snapshot, availability, None);
     changed_availability.prepare();
     assert!(!original.same_owner(&changed_availability.prepared_head()));
-    assert!(source.header().sources.is_empty());
+    assert_eq!(
+        source.header().sources,
+        [] as [crate::observation::capability_source::CapabilitySourceView; 0]
+    );
     assert_eq!(changed_availability.header().sources.len(), 1);
     for (head, header) in [
         (original, source.header()),

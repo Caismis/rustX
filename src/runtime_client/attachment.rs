@@ -23,7 +23,7 @@
 use std::sync::{Arc, Mutex, Weak};
 
 use super::host::{ClientInner, EventDelivery, EventSubscription};
-use super::types::{
+use crate::runtime_client::types::{
     AttachmentId, RuntimeClientError, RuntimeClientRequest, RuntimeClientResponse,
     RuntimeClientResult,
 };
@@ -216,8 +216,11 @@ impl RuntimeAttachment {
     pub async fn compact_context(
         &self,
         request_id: Option<crate::runtime::identity::ManualCompactionRequestId>,
+        instructions: Option<String>,
     ) -> Result<RuntimeClientResult, RuntimeClientError> {
-        self.access(true)?.compact_context(request_id).await
+        self.access(true)?
+            .compact_context(request_id, instructions)
+            .await
     }
 
     /// Capture native operation authority at admission. Only a server-owned
@@ -411,6 +414,9 @@ impl RuntimeAttachment {
             } => inner
                 .checkpoint_page(&cut, &domain, offset, limit)
                 .map(|page| RuntimeClientResult::CheckpointPage { page }),
+            RuntimeClientRequest::WorkflowTraceNode { cut, instance, .. } => inner
+                .workflow_trace_node(&cut, &instance)
+                .map(|node| RuntimeClientResult::WorkflowTraceNode { node }),
             RuntimeClientRequest::CheckpointValueRead {
                 cut,
                 domain,
@@ -451,6 +457,8 @@ impl RuntimeAttachment {
             | RuntimeClientRequest::AgentStatistics { .. }
             | RuntimeClientRequest::AgentTrace { .. }
             | RuntimeClientRequest::TraceLocateTool { .. }
+            | RuntimeClientRequest::TraceLocateWorkflow { .. }
+            | RuntimeClientRequest::AgentTraceLocateWorkflow { .. }
             | RuntimeClientRequest::AgentTraceLocateTool { .. }
             | RuntimeClientRequest::AgentTraceDetail { .. } => {
                 unreachable!("Agent statistics are read asynchronously")
@@ -524,6 +532,16 @@ impl RuntimeAttachment {
             RuntimeClientRequest::TraceLocateTool { locator, .. } => {
                 Some(inner.trace_locate_tool(locator.clone()).await)
             }
+            RuntimeClientRequest::TraceLocateWorkflow { run_id, .. } => {
+                Some(inner.trace_locate_workflow(run_id.clone()).await)
+            }
+            RuntimeClientRequest::AgentTraceLocateWorkflow {
+                agent_id, run_id, ..
+            } => Some(
+                inner
+                    .agent_trace_locate_workflow(agent_id, run_id.clone())
+                    .await,
+            ),
             RuntimeClientRequest::InteractionPageGet {
                 interaction,
                 path,
@@ -611,8 +629,8 @@ impl RuntimeAttachment {
             };
         }
         if !matches!(request, RuntimeClientRequest::Shutdown { .. }) {
-            if matches!(request, RuntimeClientRequest::CompactContext { .. }) {
-                let result = inner.compact_context(None).await;
+            if let RuntimeClientRequest::CompactContext { instructions, .. } = &request {
+                let result = inner.compact_context(None, instructions.clone()).await;
                 return match result {
                     Ok(result) => RuntimeClientResponse {
                         id,

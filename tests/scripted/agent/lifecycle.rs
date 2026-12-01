@@ -42,7 +42,7 @@ use rustx::agent::{
 use rustx::context::{
     ContextAssembly, ContextProposal, ContextRuntime, ContributorInputSnapshot,
     DefaultTokenEstimator, MAX_DEFERRED_CONTEXT_PROPOSALS, MAX_PROPOSALS_PER_CONTRIBUTOR,
-    SessionContextPolicy, UserMessageProposal,
+    UserMessageProposal,
 };
 use rustx::conversation::ConversationState;
 use rustx::events::types::{AttemptFailure, AttemptOutcome, RuntimeEvent};
@@ -63,9 +63,8 @@ use rustx::tools::executor::{
     ToolExecutionContext, ToolExecutionHandle, ToolExecutor, ToolRegistry,
 };
 use rustx::tools::types::{
-    ToolApprovalPolicy, ToolConcurrencyPolicy, ToolDefinition, ToolExecutionPolicy,
-    ToolExecutionResult, ToolExecutionStatus, ToolInvocation, ToolInvocationMode, ToolOrigin,
-    ToolReplayPolicy,
+    ToolDefinition, ToolExecutionPolicy, ToolExecutionResult, ToolExecutionStatus, ToolInvocation,
+    ToolInvocationMode, ToolOrigin, ToolReplayPolicy,
 };
 use support::fake::{FakeModel, FakeStep, ScriptedCall, fake_model, tool_call_events};
 
@@ -194,6 +193,7 @@ impl PreToolPolicy for ScriptedPreToolPolicy {
     fn evaluate<'a>(
         &'a self,
         view: &'a PreToolView<'a>,
+        _cancellation: &'a rustx::runtime::cancellation::ExecutionCancellation,
     ) -> BoxFuture<'a, Result<PreToolDecision, LifecycleError>> {
         self.observed
             .lock()
@@ -700,7 +700,8 @@ struct GatedToolHandle {
     invocations: Arc<Mutex<Vec<ToolInvocation>>>,
 }
 
-const GATED_TOOL_LIVENESS_GUARD: std::time::Duration = std::time::Duration::from_mins(2);
+// Short guard so a Plan/Ask stall fails the test instead of the CI job.
+const GATED_TOOL_LIVENESS_GUARD: std::time::Duration = std::time::Duration::from_secs(15);
 
 impl GatedToolHandle {
     async fn await_started(&mut self) {
@@ -868,12 +869,7 @@ fn text_of(content: &[UserContentBlock]) -> String {
 }
 
 fn parallel_tool(name: &str, id: &str) -> ToolDefinition {
-    common::tool_policies(
-        name,
-        id,
-        ToolExecutionPolicy::ForegroundOnly,
-        ToolConcurrencyPolicy::Parallel,
-    )
+    common::tool_policies(name, id, ToolExecutionPolicy::ForegroundOnly)
 }
 
 fn scripted_call(id: &str, tool_id: &'static str, name: &'static str) -> ScriptedCall {
@@ -969,11 +965,6 @@ fn bootstrap_revision() -> rustx::conversation::SurfaceRevision {
 
 fn context_runtime(model: &Arc<FakeModel>, assembly: ContextAssembly) -> ContextRuntime {
     ContextRuntime::for_attempt_with_assembly(
-        SessionContextPolicy {
-            reserve_tokens: 0,
-            keep_recent_tokens: 0,
-            summary_output_cap: None,
-        },
         Arc::new(DefaultTokenEstimator),
         Some(rustx::context::AgentStatusEngine::default()),
         assembly,
@@ -1755,7 +1746,10 @@ async fn every_contributor_proposal_reaches_the_same_policy() {
         "the policy sees every proposal in stable logical contributor order"
     );
     assert_eq!(ledger_shape(&result), vec!["user(Message):go".to_owned()]);
-    assert!(model.requests().is_empty());
+    assert_eq!(
+        model.requests(),
+        [] as [crate::model::types::ModelRequest; 0]
+    );
     assert_single_terminal(&result.event_history);
 }
 
@@ -1795,8 +1789,11 @@ async fn pre_step_policy_failure_admits_nothing_and_settles_once() {
         } if message == "policy exploded"
     ));
     assert_eq!(ledger_shape(&result), vec!["user(Message):go".to_owned()]);
-    assert!(result.snapshot_history().is_empty());
-    assert!(model.requests().is_empty());
+    assert_eq!(result.snapshot_history(), []);
+    assert_eq!(
+        model.requests(),
+        [] as [crate::model::types::ModelRequest; 0]
+    );
     assert_single_terminal(&result.event_history);
 }
 
@@ -1859,8 +1856,11 @@ async fn cancellation_during_pending_pre_step_policy_wins_admission() {
         }
     ));
     assert_eq!(ledger_shape(&result), vec!["user(Message):go".to_owned()]);
-    assert!(result.snapshot_history().is_empty());
-    assert!(model.requests().is_empty());
+    assert_eq!(result.snapshot_history(), []);
+    assert_eq!(
+        model.requests(),
+        [] as [crate::model::types::ModelRequest; 0]
+    );
     assert_single_terminal(&result.event_history);
 }
 
@@ -2063,9 +2063,14 @@ async fn deferred_post_tool_context_cannot_bypass_a_later_policy_rejection() {
 #[tokio::test]
 async fn native_mutation_defaults_gate_start_allow_deny_cancel_and_full_access() {
     use crate::agent::lifecycle::ConfiguredApprovalPolicy;
+    use crate::observation::trace::{TraceState, TraceToolOutcome};
     use crate::runtime::ApprovalMode;
+    use crate::runtime::permission::review::{PermissionReviewVerdict, ScriptedPermissionReviewer};
     for name in ["write", "edit", "bash"] {
-        for decision in ["allow", "deny", "cancel", "full_access"] {
+        for decision in ["allow", "deny", "cancel", "full_access", "automatic_deny"]
+            .into_iter()
+            .chain((name == "write").then_some("oversized_allow"))
+        {
             let fixture = common::native_fixture();
             let definition = fixture
                 .registry
@@ -2073,19 +2078,40 @@ async fn native_mutation_defaults_gate_start_allow_deny_cancel_and_full_access()
                 .into_iter()
                 .find(|tool| tool.name == name)
                 .unwrap();
-            assert_eq!(definition.approval_policy, ToolApprovalPolicy::Always);
             let (probe, mut handle) =
                 GatedTool::new(definition.clone(), Arc::new(Mutex::new(Vec::new())));
             let mut tools = ToolRegistry::new();
             probe.register(&mut tools);
-            let arguments = match name {
-                "write" => serde_json::json!({"path":"test.txt","content":"new"}),
-                "edit" => {
-                    serde_json::json!({"path":"test.txt","edits":[{"oldText":"old","newText":"new"}]})
-                }
-                "bash" => serde_json::json!({"command":"true","execution_mode":"foreground"}),
+            let mut arguments = match name {
+                // Plan elevates non-fast-path defaults only with a nonblank
+                // elevation_reason; otherwise the call is Denied and never Asks.
+                "write" => serde_json::json!({
+                    "path":"test.txt",
+                    "content":"new",
+                    "elevation_reason":"lifecycle approval fixture"
+                }),
+                "edit" => serde_json::json!({
+                    "path":"test.txt",
+                    "edits":[{"oldText":"old","newText":"new"}],
+                    "elevation_reason":"lifecycle approval fixture"
+                }),
+                // `true` is proven read-only; use an unproven redirect so Plan Asks.
+                "bash" => serde_json::json!({
+                    "command":"printf x >/tmp/rustx-lifecycle-ask",
+                    "execution_mode":"foreground",
+                    "elevation_reason":"lifecycle approval fixture"
+                }),
                 _ => unreachable!(),
             };
+            if decision == "oversized_allow" {
+                arguments["content"] = "x".repeat(70 * 1024).into();
+            }
+            if matches!(decision, "automatic_deny" | "oversized_allow") {
+                arguments
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("elevation_reason");
+            }
             let call = ScriptedCall {
                 id: "native-approval",
                 tool_id: match name {
@@ -2102,44 +2128,76 @@ async fn native_mutation_defaults_gate_start_allow_deny_cancel_and_full_access()
             let mut pending = rendezvous.subscribe_count();
             let facts = rendezvous.requests();
             let cancellation = AgentCancellation::new(CancellationReason::UserRequested);
-            let mode = if decision == "full_access" {
-                ApprovalMode::FullAccess
-            } else {
-                ApprovalMode::Policy
+            let mode = match decision {
+                "full_access" => ApprovalMode::FullAccess,
+                "automatic_deny" | "oversized_allow" => ApprovalMode::Automatic,
+                _ => ApprovalMode::Plan,
             };
+            let policy = ConfiguredApprovalPolicy::new(mode).with_reviewer(Arc::new(
+                ScriptedPermissionReviewer {
+                    verdict: PermissionReviewVerdict::Deny {
+                        explanation: "automatic review denied".into(),
+                    },
+                },
+            ));
+            let tool_runtime = common::tool_runtime("conv_393d0148-e012-70f2-88f3-59c22ab51ae1");
+            let store = tool_runtime.durable_store();
+            let capability = common::capability_lease(tools, &tool_runtime).await;
             let task = {
                 let model = model.clone();
                 let cancellation = cancellation.clone();
                 tokio::spawn(async move {
-                    run(
-                        &model,
-                        tools,
-                        ContextAssembly::new(),
-                        AttemptLifecycle::inert()
-                            .with_pre_tool_policy(Arc::new(ConfiguredApprovalPolicy::new(mode)))
-                            .with_test_interaction_rendezvous(rendezvous),
+                    let result = AgentExecution::new(
+                        request(tool_runtime.conversation_id().clone(), &model),
+                        capability.into_lease(),
                         &cancellation,
+                        support::default_execution_policy(),
+                        context_runtime(&model, ContextAssembly::new()),
+                        &tool_runtime,
+                        AttemptLifecycle::inert()
+                            .with_pre_tool_policy(Arc::new(policy))
+                            .with_test_interaction_rendezvous(rendezvous),
                     )
-                    .await
+                    .unwrap()
+                    .run()
+                    .await;
+                    common::durable_agent_result(result, tool_runtime.durable_store().as_ref())
                 })
             };
-            if decision != "full_access" {
+            let mut pending_record_id = None;
+            if !matches!(decision, "full_access" | "automatic_deny") {
                 pending.wait_for(|count| *count == 1).await.unwrap();
+                let trace = crate::runtime_client::trace::TraceProjection::new(store.as_ref())
+                    .unwrap()
+                    .page(None, 32)
+                    .unwrap();
+                let tool_record = trace
+                    .records
+                    .iter()
+                    .find(|record| record.tool.is_some())
+                    .expect("the request is already durable while approval is pending");
+                assert!(!tool_record.tool.as_ref().unwrap().started);
+                assert_eq!(tool_record.tool.as_ref().unwrap().outcome, None);
+                pending_record_id = Some(tool_record.id.clone());
                 assert!(!*handle.started.borrow(), "{name} started before approval");
-                assert!(handle.invocations().is_empty());
+                assert_eq!(
+                    handle.invocations(),
+                    [] as [crate::tools::types::ToolInvocation; 0]
+                );
                 let observed = facts.lock().unwrap()[0].clone();
                 assert_eq!(observed.tool_id, definition.id);
                 assert_eq!(observed.mode, ToolInvocationMode::Foreground);
-                // Bash's execution metadata was stripped at frozen preflight.
+                // Runtime metadata was stripped at frozen preflight.
                 let mut business = arguments.clone();
                 business.as_object_mut().unwrap().remove("execution_mode");
+                business.as_object_mut().unwrap().remove("elevation_reason");
                 assert_eq!(observed.arguments, business);
                 if decision == "cancel" {
                     cancellation.cancel();
                 } else {
                     tx.send(InteractionOutcome::Responded {
                         response: InteractionResponse::Approval {
-                            decision: if decision == "allow" {
+                            decision: if matches!(decision, "allow" | "oversized_allow") {
                                 ApprovalDecision::Allow
                             } else {
                                 ApprovalDecision::Deny {
@@ -2151,32 +2209,79 @@ async fn native_mutation_defaults_gate_start_allow_deny_cancel_and_full_access()
                     .unwrap();
                 }
             }
-            if decision == "allow" || decision == "full_access" {
+            if matches!(decision, "allow" | "oversized_allow" | "full_access") {
                 handle.await_started().await;
                 handle.release_and_await_completion().await;
             }
             let audit = task.await.unwrap();
             assert_single_terminal(&audit.event_history);
+            let trace = crate::runtime_client::trace::TraceProjection::new(store.as_ref())
+                .unwrap()
+                .page(None, 32)
+                .unwrap();
+            let tool_records = trace
+                .records
+                .iter()
+                .filter(|record| record.tool.is_some())
+                .collect::<Vec<_>>();
+            assert_eq!(
+                tool_records.len(),
+                1,
+                "one record survives every approval outcome"
+            );
+            let record = tool_records[0];
+            if let Some(id) = pending_record_id {
+                assert_eq!(
+                    record.id, id,
+                    "approval preserves the original request identity"
+                );
+            }
+            let summary = record.tool.as_ref().unwrap();
+            match decision {
+                "deny" | "automatic_deny" => {
+                    assert_eq!(record.state, TraceState::Denied);
+                    assert_eq!(summary.outcome, Some(TraceToolOutcome::Denied));
+                    assert!(!summary.started);
+                }
+                "cancel" => {
+                    assert_eq!(record.state, TraceState::Cancelled);
+                    assert_eq!(summary.outcome, Some(TraceToolOutcome::Cancelled));
+                    assert!(!summary.started);
+                }
+                _ => {
+                    assert_eq!(record.state, TraceState::Completed);
+                    assert!(summary.started);
+                }
+            }
             let starts = audit
                 .event_history
                 .iter()
                 .filter(|event| matches!(event, RuntimeEvent::ToolExecutionStarted { .. }))
                 .count();
-            if decision == "deny" || decision == "cancel" {
+            if matches!(decision, "deny" | "cancel" | "automatic_deny") {
                 assert_eq!(starts, 0);
-                assert!(handle.invocations().is_empty());
+                assert_eq!(
+                    handle.invocations(),
+                    [] as [crate::tools::types::ToolInvocation; 0]
+                );
             } else {
                 assert_eq!(starts, 1);
                 assert_eq!(handle.invocations().len(), 1);
-                assert_eq!(handle.invocations()[0].mode, ToolInvocationMode::Foreground);
+                // Foreground Bash privately stages its executor for timeout handoff.
+                let executor_mode = if name == "bash" {
+                    ToolInvocationMode::Background
+                } else {
+                    ToolInvocationMode::Foreground
+                };
+                assert_eq!(handle.invocations()[0].mode, executor_mode);
             }
-            if decision == "full_access" {
+            if matches!(decision, "full_access" | "automatic_deny") {
                 assert!(
                     facts.lock().unwrap().is_empty(),
-                    "only the Tool approval gate was bypassed"
+                    "these modes require no human approval"
                 );
             }
-            if decision == "deny" {
+            if matches!(decision, "deny" | "automatic_deny") {
                 assert!(matches!(
                     tool_messages(&audit)[0].result.status,
                     ToolExecutionStatus::Denied { .. }
@@ -2305,7 +2410,10 @@ async fn approval_allow_executes_the_exact_prepared_invocation() {
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0].id, ToolCallId::new("call-a"));
     assert_eq!(calls[0].tool_id, ToolId::new("tool-alpha"));
-    assert_eq!(calls[0].arguments, serde_json::json!({}));
+    assert_eq!(
+        calls[0].arguments,
+        common::tool_call_envelope(serde_json::json!({}))
+    );
     let messages = tool_messages(&result);
     assert_eq!(messages.len(), 1);
     assert_eq!(messages[0].tool_call_id, calls[0].id);
@@ -2357,7 +2465,10 @@ async fn approval_deny_emits_one_denied_result_without_starting_executor() {
         !*tool_handle.started.borrow(),
         "denial never starts an executor"
     );
-    assert!(tool_handle.invocations().is_empty());
+    assert_eq!(
+        tool_handle.invocations(),
+        [] as [crate::tools::types::ToolInvocation; 0]
+    );
     assert_eq!(
         result
             .event_history
@@ -2374,13 +2485,21 @@ async fn approval_deny_emits_one_denied_result_without_starting_executor() {
         &messages[0].result.status,
         ToolExecutionStatus::Denied { reason } if reason == "human denied"
     ));
+    assert_eq!(
+        result
+            .event_history
+            .iter()
+            .filter(|event| matches!(event, RuntimeEvent::ToolCallRequested { .. }))
+            .count(),
+        1
+    );
 }
 
-/// The strong parallel-batch contract resolves every approval in canonical
-/// call order before any executor start frontier advances. A denied sibling
-/// receives a result slot but never receives an executor future.
+/// P15: an allowed call may start while a sibling still waits for Ask. Denial
+/// of the sibling fills its result slot without an executor future. Committed
+/// `ToolMessages` stay in original call order.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn parallel_batch_resolves_approvals_before_any_tool_start() {
+async fn parallel_batch_allows_independent_work_while_sibling_awaits_ask() {
     let policy = Arc::new(ScriptedPreToolPolicy::new(vec![
         PreToolDecision::Ask {
             reason: "first".to_owned(),
@@ -2427,10 +2546,13 @@ async fn parallel_batch_resolves_approvals_before_any_tool_start() {
         })
     };
 
+    // Both Ask requests may publish concurrently; wait until both are pending.
     request_count
-        .wait_for(|count| *count == 1)
+        .wait_for(|count| *count == 2)
         .await
-        .expect("first approval request");
+        .expect("both approval requests");
+    assert!(!*alpha_handle.started.borrow());
+    assert!(!*beta_handle.started.borrow());
     first_tx
         .send(InteractionOutcome::Responded {
             response: InteractionResponse::Approval {
@@ -2438,12 +2560,12 @@ async fn parallel_batch_resolves_approvals_before_any_tool_start() {
             },
         })
         .expect("first approval waiter");
-    request_count
-        .wait_for(|count| *count == 2)
-        .await
-        .expect("second approval request");
-    assert!(!*alpha_handle.started.borrow());
-    assert!(!*beta_handle.started.borrow());
+    // Allowed work progresses without waiting for the sibling Ask.
+    alpha_handle.await_started().await;
+    assert!(
+        !*beta_handle.started.borrow(),
+        "pending Ask sibling never starts"
+    );
     second_tx
         .send(InteractionOutcome::Responded {
             response: InteractionResponse::Approval {
@@ -2453,7 +2575,6 @@ async fn parallel_batch_resolves_approvals_before_any_tool_start() {
             },
         })
         .expect("second approval waiter");
-    alpha_handle.await_started().await;
     assert!(
         !*beta_handle.started.borrow(),
         "denied sibling never starts"
@@ -2490,10 +2611,9 @@ async fn invalid_preflight_never_reaches_pre_tool_policy() {
             "type": "object",
             "required": ["path"],
             "properties": {"path": {"type": "string"}}
-        }),
+        })
+        .into(),
         execution_policy: ToolExecutionPolicy::ForegroundOnly,
-        concurrency_policy: ToolConcurrencyPolicy::Sequential,
-        approval_policy: ToolApprovalPolicy::Never,
         replay_policy: ToolReplayPolicy::Never,
         origin: ToolOrigin::Builtin,
     };
@@ -2548,7 +2668,8 @@ async fn observer_sees_the_exact_committed_result_and_changes_nothing() {
         assert_eq!(&observation.call_id, &message.tool_call_id);
         assert_eq!(&observation.tool_id, &message.tool_id);
         assert_eq!(
-            &observation.result, &message.result,
+            &observation.result,
+            message.result.as_ref(),
             "the observed result is the committed result"
         );
         assert_eq!(observation.origin, ToolOrigin::Builtin);
@@ -2575,9 +2696,15 @@ async fn observer_sees_the_exact_committed_result_and_changes_nothing() {
         .collect::<Vec<_>>();
     assert_eq!(calls.len(), 2);
     assert_eq!(calls[0].id, ToolCallId::new("call-a"));
-    assert_eq!(calls[0].arguments, serde_json::json!({}));
+    assert_eq!(
+        calls[0].arguments,
+        common::tool_call_envelope(serde_json::json!({}))
+    );
     assert_eq!(calls[1].id, ToolCallId::new("call-b"));
-    assert_eq!(calls[1].arguments, serde_json::json!({}));
+    assert_eq!(
+        calls[1].arguments,
+        common::tool_call_envelope(serde_json::json!({}))
+    );
 }
 
 /// A consumer distinguishes the native rustX Read capability from an
@@ -2645,12 +2772,8 @@ async fn native_read_is_distinguished_from_a_non_native_tool_named_read() {
 
     // 2. A non-native tool whose public name is also `read`.
     let mut tools = ToolRegistry::new();
-    let mut impostor = common::tool_policies(
-        "read",
-        "tool-mcp-read",
-        ToolExecutionPolicy::ForegroundOnly,
-        ToolConcurrencyPolicy::Sequential,
-    );
+    let mut impostor =
+        common::tool_policies("read", "tool-mcp-read", ToolExecutionPolicy::ForegroundOnly);
     impostor.origin = ToolOrigin::Mcp {
         server_id: rustx::runtime::identity::McpServerId::new("mcp-fs"),
     };
@@ -3611,7 +3734,7 @@ async fn deferred_context_never_changes_the_effective_system_prompt() {
     assert_eq!(prompts.len(), 2, "two admitted model steps");
     assert_eq!(
         prompts[0], prompts[1],
-        "the step that admitted deferred context has the same Effective System Prompt"
+        "deferred context preserves the system prompt"
     );
     assert!(
         !prompts[1].contains("deferred user fact"),

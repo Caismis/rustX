@@ -2,8 +2,8 @@ import { attemptOwnerKey } from '../../../protocol/app-server/attempt-identity.t
 import { messageDescriptors } from './message-descriptors.ts';
 import { contentRefKey } from '../../../protocol/app-server/content-identity.ts';
 import { displayInteraction } from './interaction-display.ts';
-import type { ContentBinding } from '../../../protocol/app-server/v75.ts';
-import { foldRuntimeEvent, checkpointSnapshot, contentBindings, observationCheckpoint, refineToolSlots, statusIdentity, transitionFacts } from '../../../protocol/app-server/projection.ts';
+import type { ContentBinding } from '../../../protocol/app-server/v82.ts';
+import { expandRuntimeEvent, foldRuntimeEvent, checkpointSnapshot, contentBindings, observationCheckpoint, refineToolSlots, statusIdentity, transitionFacts } from '../../../protocol/app-server/projection.ts';
 /**
  * The presentation reducer.
  *
@@ -94,7 +94,7 @@ export function emptyPresentationState(
     goal: null,
     runtimeShutdown: false,
     durabilityFailure: null,
-    effectiveApprovalMode: "policy",
+    effectiveApprovalMode: "plan",
   };
 }
 
@@ -127,8 +127,9 @@ function emptyResources(): PresentationState["resources"] {
  */
 const historyBindings = new WeakMap<PresentationState,ContentBinding[]>();
 const nativeSnapshots = new WeakMap<PresentationState, RuntimeClientSnapshot>();
-export function replaceFromSnapshot(snapshot: RuntimeClientSnapshot, cursor: RuntimeClientCursor): PresentationState {
+export function replaceFromSnapshot(snapshot: RuntimeClientSnapshot, cursor: RuntimeClientCursor, previous?: PresentationState): PresentationState {
   const state = presentSnapshot(snapshot, cursor);
+  reconcileCompactionNotices(previous, state);
   nativeSnapshots.set(state, snapshot);
   return state;
 }
@@ -176,16 +177,57 @@ export function deferredContent(state: PresentationState) {
  * Pure: the input state is never mutated, so a caller may keep the previous
  * value (for a diff, a test assertion, or an undo of a render).
  */
+function settledSummaryNotices(context: PresentationState['context']): string[] {
+  return (context.compaction_operations ?? [])
+    .filter(({status, live}) => ['failed', 'cancelled', 'superseded', 'no_effect'].includes(status.phase)
+      || (!live && ['generating', 'retrying', 'foreground_waiting', 'ready'].includes(status.phase)))
+    .map(({status}) => compactionNoticeKey(status));
+}
+
+export function compactionNoticeKey(status: { operation_id: string; admission_generation: string }): string {
+  return JSON.stringify([status.operation_id, status.admission_generation]);
+}
+
+function checkpointAdvanced(before: PresentationState['context'], after: PresentationState['context']): boolean {
+  const activation = after.projection_head?.activation_id ?? after.latest_compaction?.activation_id;
+  const previous = before.projection_head?.activation_id ?? before.latest_compaction?.activation_id;
+  return activation != null && activation !== previous && BigInt(activation) > BigInt(previous ?? 0);
+}
+
+function reconcileCompactionNotices(previous: PresentationState | undefined, next: PresentationState): void {
+  const prior = previous?.conversationId === next.conversationId ? previous : undefined;
+  const observed = new Set(prior ? settledSummaryNotices(prior.context) : []);
+  const dismissed = new Set(prior?.dismissedCompactionNotices);
+  const advanced = prior != null && checkpointAdvanced(prior.context, next.context);
+  const committed = (next.context.compaction_operations ?? []).filter(({ status }) => status.phase === 'committed');
+  const current = new Set(settledSummaryNotices(next.context));
+  for (const { status } of next.context.compaction_operations ?? []) {
+    const key = compactionNoticeKey(status);
+    if (current.has(key) && ((advanced && observed.has(key))
+      || committed.some(item => BigInt(item.status.admission_generation) > BigInt(status.admission_generation)))) dismissed.add(key);
+  }
+  const retained = [...dismissed].filter(key => current.has(key));
+  if (retained.length) next.dismissedCompactionNotices = retained;
+  else delete next.dismissedCompactionNotices;
+}
+
 export function reduce(state: PresentationState, protocolEvent: ProjectedEvent): PresentationState {
-  const { cursor, event } = protocolEvent;
-  if (event.type === 'checkpoint_advanced') return replaceFromSnapshot(checkpointSnapshot(event.checkpoint), cursor);
+  const { cursor } = protocolEvent;
+  let { event } = protocolEvent;
+  if (event.type === 'checkpoint_advanced') {
+    return replaceFromSnapshot(checkpointSnapshot(event.checkpoint), cursor, state);
+  }
   const native = nativeSnapshots.get(state);
   if (!native) throw new Error('No authoritative checkpoint for Runtime Client observation.');
+  event = expandRuntimeEvent(native, event);
   const projected = foldRuntimeEvent(native, event);
-  const adaptation: Adaptation = { projected, displayedInbound: new Map((native.inbound.pending ?? []).map(item => [item.message.id, item.sequence])) };
+  const fields = nativeFields(projected);
   let view: TranscriptView = transcriptView(state);
-  for (const fact of transitionFacts(event)) view = adaptTranscript(view, fact, adaptation);
-  const next: PresentationState = { ...view, ...nativeFields(projected), cursor };
+  for (const fact of transitionFacts(event)) {
+    view = adaptTranscript(view, fact, projected);
+  }
+  const next: PresentationState = { ...view, ...fields, cursor };
+  reconcileCompactionNotices(state, next);
   nativeSnapshots.set(next, projected);
   preserveHistoryBindings(state, next);
   return next;
@@ -219,32 +261,17 @@ function withNativeStreaming(view: TranscriptView, projected: RuntimeClientSnaps
   return { ...view, transcript: [...view.transcript.filter(isDurableTranscriptEntry), ...streamingRows(projected)] };
 }
 
-/**
- * What transcript adaptation reads while it walks one observation's facts.
- *
- * `projected` is the native snapshot after the complete observation, so a
- * fact inside a batch reads the batch's settled native head. The native fold
- * owns the pending inbound queue; `displayedInbound` is only the display
- * bookkeeping of which committed user rows currently show a pending inbound
- * message (by message id, with its native sequence), seeded from the native
- * queue before the observation and advanced fact by fact, so an edit or
- * removal inside a batch rewrites exactly the row it displayed.
- */
-interface Adaptation {
-  readonly projected: RuntimeClientSnapshot;
-  readonly displayedInbound: Map<string, string>;
-}
-
 /** Adapts the terminal transcript to one native fact. */
-function adaptTranscript(view: TranscriptView, event: RuntimeClientEvent, adaptation: Adaptation): TranscriptView {
-  const { projected, displayedInbound } = adaptation;
+function adaptTranscript(view: TranscriptView, event: RuntimeClientEvent, projected: RuntimeClientSnapshot): TranscriptView {
   switch (event.type) {
+    case 'projection_delta':
+    case 'read_domains_patched':
+    case 'message_descriptor_patched':
+    case 'checkpoint_patched': throw new Error('Unexpanded native projection delta.');
     case 'checkpoint_advanced':
-      displayedInbound.clear();
-      for (const item of event.checkpoint.snapshot.inbound.pending ?? []) displayedInbound.set(item.message.id, item.sequence);
       return snapshotTranscript(event.checkpoint.snapshot);
     case 'projection_transition':
-      return event.events.reduce((current, item) => adaptTranscript(current, item, adaptation), view);
+      return event.events.reduce((current, item) => adaptTranscript(current, item, projected), view);
     case 'read_domains_updated':
       return mergeNativeTranscript(view, {
         ...view,
@@ -339,37 +366,10 @@ function adaptTranscript(view: TranscriptView, event: RuntimeClientEvent, adapta
         nativeFactsPending: event.message.role === 'assistant',
       }) };
     }
-    case 'inbound_enqueued': {
-      // Durable acceptance is the display frontier. Context facts remain
-      // model-visible runtime input but are hidden from ordinary chat.
-      const transcriptCursor = validateTranscriptCursorContract(event.message, event.transcript_cursor);
-      if (isHiddenContextMessage(event.message)) return view;
-      if (transcriptCursor === undefined) throw new Error('visible inbound_enqueued event is missing its durable transcript cursor');
-      displayedInbound.set(event.message.id, event.sequence);
-      return { ...view, transcript: appendTranscriptEntry(view.transcript, {
-        kind: 'committed',
-        key: `committed:${event.message.id}`,
-        messageId: event.message.id,
-        cursor: transcriptCursor,
-        message: { role: 'user', ...event.message },
-      }) };
-    }
-    case 'pending_inbound_changed': {
-      // An edited pending message replaces its row; a removed one leaves it.
-      const previous = new Set(displayedInbound.keys());
-      const pending = new Map(event.pending.map(item => [item.message.id, item.message]));
-      displayedInbound.clear();
-      for (const item of event.pending) displayedInbound.set(item.message.id, item.sequence);
-      return { ...view, transcript: view.transcript.flatMap(entry => {
-        if (entry.kind !== 'committed' || !previous.has(entry.messageId)) return [entry];
-        const message = pending.get(entry.messageId);
-        return message ? [{ ...entry, message: { role: 'user' as const, ...message } }] : [];
-      }) };
-    }
+    // Pending input belongs to the native inbox until its canonical commit.
+    case 'inbound_enqueued':
+    case 'pending_inbound_changed':
     case 'inbound_drained':
-      // Drained messages are ordinary history now; their rows stay as shown.
-      for (const id of event.message_ids) displayedInbound.delete(id);
-      return view;
     case 'trace_changed': // Trace is a read capability; this client has no Trajectory UI.
     case 'goal_changed':
     case 'workflows_updated':
@@ -381,7 +381,11 @@ function adaptTranscript(view: TranscriptView, event: RuntimeClientEvent, adapta
     case 'interaction_pending':
     case 'interaction_settled':
     case 'interaction_removed':
+    case 'context_compaction_operation_updated':
     case 'context_compaction_started':
+    case 'context_compaction_progressed':
+    case 'context_compaction_cancelled':
+    case 'context_compaction_skipped':
     case 'context_compaction_failed':
     case 'context_compacted':
     case 'agent_status_composed':
@@ -543,8 +547,8 @@ function mergeNativeTranscript(state: TranscriptView, fresh: TranscriptView): Tr
   };
 }
 
-function boundedDeferred(rows: import('../../../protocol/app-server/v75.ts').CheckpointPageItem[]) {
- const unique=new Map(rows.map(row=>[row.offset,row])),kept:import('../../../protocol/app-server/v75.ts').CheckpointPageItem[]=[];let bytes=0;
+function boundedDeferred(rows: import('../../../protocol/app-server/v82.ts').CheckpointPageItem[]) {
+ const unique=new Map(rows.map(row=>[row.offset,row])),kept:import('../../../protocol/app-server/v82.ts').CheckpointPageItem[]=[];let bytes=0;
  for(const row of [...unique.values()].reverse()){const size=new TextEncoder().encode(JSON.stringify(row)).length;if(kept.length===512||bytes+size>4*1024*1024)break;bytes+=size;kept.push(row);}
  return kept.reverse();
 }

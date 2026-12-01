@@ -46,10 +46,6 @@ pub const MAX_SUBAGENT_DESCRIPTION_BYTES: usize = 512;
 /// The maximum byte length of one agent instruction document.
 pub const MAX_SUBAGENT_INSTRUCTIONS_BYTES: usize = 64 * 1024;
 
-/// The maximum number of explicit project-instruction files one definition
-/// may name.
-pub const MAX_SUBAGENT_PROJECT_FILES: usize = 8;
-
 /// The maximum whole-lifecycle wall-clock execution deadline one named
 /// subagent may hold.
 ///
@@ -59,115 +55,7 @@ pub const MAX_SUBAGENT_PROJECT_FILES: usize = 8;
 /// This is one domain field, not a generic timeout policy framework.
 pub const MAX_SUBAGENT_EXECUTION_DEADLINE_MS: u64 = 24 * 60 * 60 * 1000;
 
-/// The canonical typed name of one admitted subagent definition.
-///
-/// The keyspace is deliberately narrow: lowercase ASCII letters, digits,
-/// `-`, and `_`, starting with a letter. A name is the model-facing routing
-/// token, the durable ownership identity, and the Runtime Client projection
-/// identity, so an ambiguous or shell-shaped spelling is rejected at the
-/// configuration boundary rather than normalized later.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
-#[serde(transparent)]
-#[derive(schemars::JsonSchema)]
-pub struct SubagentName(String);
-
-impl SubagentName {
-    /// The maximum byte length of a canonical name.
-    pub const MAX_BYTES: usize = 64;
-
-    /// Parses one canonical subagent name.
-    ///
-    /// # Errors
-    ///
-    /// Returns the deterministic rejection detail of the first violated
-    /// rule.
-    pub fn parse(value: &str) -> Result<Self, SubagentNameError> {
-        if value.is_empty() {
-            return Err(SubagentNameError::Empty);
-        }
-        if value.len() > Self::MAX_BYTES {
-            return Err(SubagentNameError::TooLong { bytes: value.len() });
-        }
-        match value.chars().next() {
-            None => return Err(SubagentNameError::Empty),
-            Some(first) if !first.is_ascii_lowercase() => {
-                return Err(SubagentNameError::InvalidStart { found: first });
-            }
-            Some(_) => {}
-        }
-        if let Some(found) = value
-            .chars()
-            .find(|character| !matches!(character, 'a'..='z' | '0'..='9' | '-' | '_'))
-        {
-            return Err(SubagentNameError::InvalidCharacter { found });
-        }
-        Ok(Self(value.to_owned()))
-    }
-
-    /// The canonical name text.
-    #[must_use]
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-impl core::fmt::Display for SubagentName {
-    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        formatter.write_str(&self.0)
-    }
-}
-
-impl<'de> Deserialize<'de> for SubagentName {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let raw = String::deserialize(deserializer)?;
-        Self::parse(&raw).map_err(serde::de::Error::custom)
-    }
-}
-
-/// A canonical subagent-name violation.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SubagentNameError {
-    /// The name is empty.
-    Empty,
-    /// The name exceeds [`SubagentName::MAX_BYTES`].
-    TooLong {
-        /// The offending byte length.
-        bytes: usize,
-    },
-    /// The name does not start with a lowercase ASCII letter.
-    InvalidStart {
-        /// The offending first character.
-        found: char,
-    },
-    /// The name contains a character outside `[a-z0-9_-]`.
-    InvalidCharacter {
-        /// The offending character.
-        found: char,
-    },
-}
-
-impl core::fmt::Display for SubagentNameError {
-    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        match self {
-            Self::Empty => formatter.write_str("a subagent name must not be empty"),
-            Self::TooLong { bytes } => write!(
-                formatter,
-                "a subagent name exceeds the {}-byte bound ({bytes} bytes)",
-                SubagentName::MAX_BYTES
-            ),
-            Self::InvalidStart { found } => write!(
-                formatter,
-                "a subagent name must start with a lowercase ASCII letter, found {found:?}"
-            ),
-            Self::InvalidCharacter { found } => write!(
-                formatter,
-                "a subagent name accepts only [a-z0-9_-], found {found:?}"
-            ),
-        }
-    }
-}
-
-impl std::error::Error for SubagentNameError {}
+pub use rustx_types::runtime::subagent::{SubagentName, SubagentNameError};
 
 /// The deterministic semantic identity of one named subagent definition.
 ///
@@ -185,8 +73,8 @@ pub struct NamedAgentDefinitionDigest(String);
 /// behavior-affecting field bumps this constant, so two framings can never
 /// collide into the same digest.
 ///
-/// v6 (#462) removed the retired workspace policy from the preimage.
-pub const SUBAGENT_DEFINITION_DIGEST_VERSION: &str = "rustx-agent-definition-v6";
+/// v7 removes the retired nested delegation and supplemental guidance fields.
+pub const SUBAGENT_DEFINITION_DIGEST_VERSION: &str = "rustx-agent-definition-v7";
 
 impl NamedAgentDefinitionDigest {
     /// The stable textual form `sha256:<64 lowercase hex characters>`.
@@ -336,10 +224,10 @@ impl NamedAgentDefinition {
             execution_deadline,
             tools,
             skills,
-            project_instructions,
+            inherit_project_instructions,
             extensions,
-            agents,
             workflows,
+            permissions,
         } = profile;
         // AgentProfileDocument defaults omitted text to empty; bounds still apply.
         if description.len() > MAX_SUBAGENT_DESCRIPTION_BYTES {
@@ -352,12 +240,6 @@ impl NamedAgentDefinition {
             return Err(NamedAgentDefinitionError::InstructionsOversized {
                 agent: name,
                 bytes: instructions.len(),
-            });
-        }
-        if project_instructions.files.len() > MAX_SUBAGENT_PROJECT_FILES {
-            return Err(NamedAgentDefinitionError::TooManyProjectFiles {
-                agent: name,
-                count: project_instructions.files.len(),
             });
         }
         let mut tools = tools;
@@ -379,10 +261,10 @@ impl NamedAgentDefinition {
             execution_deadline,
             &tools,
             &skills,
-            &project_instructions,
+            inherit_project_instructions,
             &extensions,
-            &agents,
             &workflows,
+            permissions,
         );
         Ok(Self {
             name,
@@ -396,9 +278,9 @@ impl NamedAgentDefinition {
                 tools,
                 skills,
                 extensions,
-                agents,
                 workflows,
-                project_instructions,
+                inherit_project_instructions,
+                permissions,
             },
         })
     }
@@ -457,12 +339,10 @@ impl NamedAgentDefinition {
         self.profile.skills.names()
     }
 
-    /// The project-instruction inheritance policy and explicit resources.
+    /// Whether this child includes the invoking generation's AGENTS.md chain.
     #[must_use]
-    pub const fn project_instructions(
-        &self,
-    ) -> &crate::runtime::agent_profile::AgentProjectInstructionPolicy {
-        &self.profile.project_instructions
+    pub const fn inherits_project_instructions(&self) -> bool {
+        self.profile.inherit_project_instructions
     }
 
     /// The frozen native Agent Extension composition this role authored.
@@ -498,14 +378,6 @@ pub enum NamedAgentDefinitionError {
         /// The offending byte length.
         bytes: usize,
     },
-    /// The definition names more explicit project instruction files than the
-    /// bound allows.
-    TooManyProjectFiles {
-        /// The offending agent.
-        agent: SubagentName,
-        /// The offending count.
-        count: usize,
-    },
     /// A Skill selector is empty.
     EmptySkillSelector {
         /// The offending agent.
@@ -535,11 +407,6 @@ impl core::fmt::Display for NamedAgentDefinitionError {
                 formatter,
                 "subagent {agent:?} instructions exceed the \
                  {MAX_SUBAGENT_INSTRUCTIONS_BYTES}-byte bound ({bytes} bytes)"
-            ),
-            Self::TooManyProjectFiles { agent, count } => write!(
-                formatter,
-                "subagent {agent:?} names {count} project instruction files; at most \
-                 {MAX_SUBAGENT_PROJECT_FILES} are admitted"
             ),
             Self::EmptySkillSelector { agent } => {
                 write!(formatter, "subagent {agent:?} names an empty Skill")
@@ -727,17 +594,14 @@ fn compute_digest(
     execution_deadline: Option<SubagentExecutionDeadline>,
     tools: &[AgentToolSelection],
     skills: &crate::runtime::agent_profile::AgentSkillSelection,
-    project_instructions: &crate::runtime::agent_profile::AgentProjectInstructionPolicy,
+    inherit_project_instructions: bool,
     extensions: &crate::extensions::NativeAgentExtensions,
-    agents: &BTreeSet<SubagentName>,
     workflows: &BTreeSet<crate::runtime::workflow::WorkflowId>,
+    permissions: Option<crate::runtime::permission::ResourcePermissionSet>,
 ) -> NamedAgentDefinitionDigest {
     let mut hasher = Sha256::new();
     hasher.update(SUBAGENT_DEFINITION_DIGEST_VERSION.as_bytes());
     hasher.update(b"\n");
-    for agent in agents {
-        field(&mut hasher, "agent", agent.as_str());
-    }
     for workflow in workflows {
         field(&mut hasher, "workflow", workflow.as_str());
     }
@@ -784,28 +648,19 @@ fn compute_digest(
     field(
         &mut hasher,
         "project_instructions_inherit",
-        if project_instructions.inherit {
+        if inherit_project_instructions {
             "true"
         } else {
             "false"
         },
     );
-    count(
-        &mut hasher,
-        "project_instruction_files",
-        project_instructions.files.len(),
-    );
-    for file in &project_instructions.files {
-        // Content, not merely the path: a definition whose explicit
-        // instruction file changed is semantically a different definition,
-        // and an already-committed child must keep the digest it started
-        // with.
-        field(
+    match permissions {
+        None => field(&mut hasher, "permissions", "\u{0}absent"),
+        Some(set) => field(
             &mut hasher,
-            "project_instruction_path",
-            &file.path.display().to_string(),
-        );
-        field(&mut hasher, "project_instruction_content", &file.content);
+            "permissions",
+            &serde_json::to_string(&set).expect("permission object serializes"),
+        ),
     }
     // The role's native Agent Extension composition is part of its semantic
     // identity: two roles that differ only in Agent Status settings are
@@ -828,6 +683,12 @@ fn count(hasher: &mut Sha256, key: &str, value: usize) {
     hasher.update(format!("{key}#{value}\n").as_bytes());
 }
 
+impl AsRef<str> for NamedAgentDefinitionDigest {
+    fn as_ref(&self) -> &str {
+        self.as_str()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
@@ -838,14 +699,6 @@ mod tests {
         SubagentName, SubagentNameError,
     };
     use crate::capabilities::selection::AgentToolSelection;
-    use crate::runtime::resources::ProjectContextFile;
-
-    fn policy() -> crate::runtime::agent_profile::AgentProjectInstructionPolicy {
-        crate::runtime::agent_profile::AgentProjectInstructionPolicy {
-            inherit: true,
-            files: Vec::new(),
-        }
-    }
 
     fn definition(
         name: &str,
@@ -861,9 +714,9 @@ mod tests {
                 execution_deadline: None,
                 tools,
                 skills: crate::runtime::agent_profile::AgentSkillSelection::Exact(skills),
-                project_instructions: policy(),
+                inherit_project_instructions: true,
+                permissions: None,
                 extensions: crate::extensions::NativeAgentExtensionsDocument::default().resolve(),
-                agents: std::collections::BTreeSet::default(),
                 workflows: std::collections::BTreeSet::default(),
             },
             std::path::PathBuf::from("/w/.agents/agents/explore.toml"),
@@ -885,9 +738,9 @@ mod tests {
                 execution_deadline: None,
                 tools: Vec::new(),
                 skills,
-                project_instructions: policy(),
+                inherit_project_instructions: true,
+                permissions: None,
                 extensions: crate::extensions::NativeAgentExtensionsDocument::default().resolve(),
-                agents: std::collections::BTreeSet::default(),
                 workflows: std::collections::BTreeSet::default(),
             },
             std::path::PathBuf::from("/w/.agents/agents/reviewer.toml"),
@@ -1067,7 +920,7 @@ mod tests {
     )]
     fn instruction_and_project_policy_changes_change_the_digest() {
         let inherit = definition("explore", Vec::new(), Vec::new()).expect("definition");
-        let explicit_only = NamedAgentDefinition::new(
+        let without_guidance = NamedAgentDefinition::new(
             SubagentName::parse("explore").expect("name"),
             crate::runtime::agent_profile::AgentProfile {
                 description: "a description".to_owned(),
@@ -1076,61 +929,9 @@ mod tests {
                 execution_deadline: None,
                 tools: Vec::new(),
                 skills: crate::runtime::agent_profile::AgentSkillSelection::default(),
-                project_instructions:
-                    crate::runtime::agent_profile::AgentProjectInstructionPolicy {
-                        inherit: false,
-                        files: Vec::new(),
-                    },
+                inherit_project_instructions: false,
+                permissions: None,
                 extensions: crate::extensions::NativeAgentExtensionsDocument::default().resolve(),
-                agents: std::collections::BTreeSet::default(),
-                workflows: std::collections::BTreeSet::default(),
-            },
-            std::path::PathBuf::from("/w/.agents/agents/explore.toml"),
-        )
-        .expect("definition");
-        let with_file = NamedAgentDefinition::new(
-            SubagentName::parse("explore").expect("name"),
-            crate::runtime::agent_profile::AgentProfile {
-                description: "a description".to_owned(),
-                instructions: "instructions".to_owned(),
-                model: None,
-                execution_deadline: None,
-                tools: Vec::new(),
-                skills: crate::runtime::agent_profile::AgentSkillSelection::default(),
-                project_instructions:
-                    crate::runtime::agent_profile::AgentProjectInstructionPolicy {
-                        inherit: true,
-                        files: vec![ProjectContextFile {
-                            path: std::path::PathBuf::from("/w/.agents/agents/explore/AGENTS.md"),
-                            content: "explicit".to_owned(),
-                        }],
-                    },
-                extensions: crate::extensions::NativeAgentExtensionsDocument::default().resolve(),
-                agents: std::collections::BTreeSet::default(),
-                workflows: std::collections::BTreeSet::default(),
-            },
-            std::path::PathBuf::from("/w/.agents/agents/explore.toml"),
-        )
-        .expect("definition");
-        let changed_content = NamedAgentDefinition::new(
-            SubagentName::parse("explore").expect("name"),
-            crate::runtime::agent_profile::AgentProfile {
-                description: "a description".to_owned(),
-                instructions: "instructions".to_owned(),
-                model: None,
-                execution_deadline: None,
-                tools: Vec::new(),
-                skills: crate::runtime::agent_profile::AgentSkillSelection::default(),
-                project_instructions:
-                    crate::runtime::agent_profile::AgentProjectInstructionPolicy {
-                        inherit: true,
-                        files: vec![ProjectContextFile {
-                            path: std::path::PathBuf::from("/w/.agents/agents/explore/AGENTS.md"),
-                            content: "explicit, revised".to_owned(),
-                        }],
-                    },
-                extensions: crate::extensions::NativeAgentExtensionsDocument::default().resolve(),
-                agents: std::collections::BTreeSet::default(),
                 workflows: std::collections::BTreeSet::default(),
             },
             std::path::PathBuf::from("/w/.agents/agents/explore.toml"),
@@ -1145,9 +946,9 @@ mod tests {
                 execution_deadline: None,
                 tools: Vec::new(),
                 skills: crate::runtime::agent_profile::AgentSkillSelection::default(),
-                project_instructions: policy(),
+                inherit_project_instructions: true,
+                permissions: None,
                 extensions: crate::extensions::NativeAgentExtensionsDocument::default().resolve(),
-                agents: std::collections::BTreeSet::default(),
                 workflows: std::collections::BTreeSet::default(),
             },
             std::path::PathBuf::from("/w/.agents/agents/explore.toml"),
@@ -1155,14 +956,12 @@ mod tests {
         .expect("definition");
         let mut digests = vec![
             inherit.digest().clone(),
-            explicit_only.digest().clone(),
-            with_file.digest().clone(),
-            changed_content.digest().clone(),
+            without_guidance.digest().clone(),
             changed_instructions.digest().clone(),
         ];
         digests.sort();
         digests.dedup();
-        assert_eq!(digests.len(), 5);
+        assert_eq!(digests.len(), 3);
     }
 
     #[test]
@@ -1176,9 +975,9 @@ mod tests {
                 execution_deadline: None,
                 tools: Vec::new(),
                 skills: crate::runtime::agent_profile::AgentSkillSelection::default(),
-                project_instructions: policy(),
+                inherit_project_instructions: true,
+                permissions: None,
                 extensions: crate::extensions::NativeAgentExtensionsDocument::default().resolve(),
-                agents: std::collections::BTreeSet::default(),
                 workflows: std::collections::BTreeSet::default(),
             },
             std::path::PathBuf::from("/w/a.md"),
@@ -1193,9 +992,9 @@ mod tests {
                 execution_deadline: None,
                 tools: Vec::new(),
                 skills: crate::runtime::agent_profile::AgentSkillSelection::default(),
-                project_instructions: policy(),
+                inherit_project_instructions: true,
+                permissions: None,
                 extensions: crate::extensions::NativeAgentExtensionsDocument::default().resolve(),
-                agents: std::collections::BTreeSet::default(),
                 workflows: std::collections::BTreeSet::default(),
             },
             std::path::PathBuf::from("/elsewhere/b.md"),
@@ -1238,9 +1037,9 @@ mod tests {
                 execution_deadline: Some(deadline),
                 tools: Vec::new(),
                 skills: crate::runtime::agent_profile::AgentSkillSelection::default(),
-                project_instructions: policy(),
+                inherit_project_instructions: true,
+                permissions: None,
                 extensions: crate::extensions::NativeAgentExtensionsDocument::default().resolve(),
-                agents: std::collections::BTreeSet::default(),
                 workflows: std::collections::BTreeSet::default(),
             },
             std::path::PathBuf::from("/w/.agents/agents/explore.toml"),

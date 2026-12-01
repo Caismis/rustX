@@ -3,6 +3,7 @@
 //! Attempt.
 
 use super::*;
+use crate::durable::observation::NativeObservationBatch;
 
 /// The runtime admission worker's wake boundary.
 ///
@@ -217,15 +218,18 @@ impl RuntimeInner {
         &self,
         state: &CoordinatorState,
     ) -> Result<u64, IdleBusyReason> {
+        self.idle_epoch_probed(state, IdleProbe::Durable)
+    }
+
+    pub(super) fn idle_epoch_probed(
+        &self,
+        state: &CoordinatorState,
+        probe: IdleProbe,
+    ) -> Result<u64, IdleBusyReason> {
         use IdleBusyReason as Busy;
         let epoch = self.lifecycle.idle_epoch().ok_or(Busy::LifecycleOwner)?;
-        if (state.current_attempt.is_some() || state.scheduled.is_some())
-            || state.manual_compaction.is_some()
-            || self
-                .manual_tail
-                .lock()
-                .expect("manual tail owner")
-                .is_some()
+        if state.foreground.slot.is_foreground_active()
+            || state.foreground.manual_tail.is_unreaped()
         {
             return Err(Busy::Foreground);
         }
@@ -233,13 +237,17 @@ impl RuntimeInner {
         // catalog does not admit the configured selection: admission is closed
         // until a valid selection is committed, and committing one is exactly
         // the idle mutation this rule must leave open.
-        let admissible = state.model.unavailable().is_none();
-        if admissible && state.recovered_continuation.is_some() {
+        let admissible = state.config.model.unavailable().is_none();
+        if admissible && state.foreground.recovered_continuation.is_some() {
             return Err(Busy::Recovery);
         }
         if self.durability_gate.is_failed()
-            || state.mcp_settlement_failure.is_some()
-            || state.admission_durability_cycle.pending_retry.is_some()
+            || state.health.mcp_settlement_failure.is_some()
+            || state
+                .foreground
+                .admission_durability_cycle
+                .pending_retry
+                .is_some()
         {
             return Err(Busy::Durability);
         }
@@ -249,14 +257,18 @@ impl RuntimeInner {
         // Paused, Blocked, Complete, absent, an uncomposed extension, and an
         // Active Goal whose budget is exhausted all own nothing — an
         // exhausted Goal therefore cannot spin to pin residency forever.
-        if admissible
+        if matches!(probe, IdleProbe::Durable)
+            && admissible
             && self
                 .goal_owns_future_work(state)
                 .map_err(|_| Busy::Durability)?
         {
             return Err(Busy::AutonomousExtension);
         }
-        if admissible && self.mailbox.has_pending().map_err(|_| Busy::Durability)? {
+        if matches!(probe, IdleProbe::Durable)
+            && admissible
+            && self.mailbox.has_pending().map_err(|_| Busy::Durability)?
+        {
             return Err(Busy::Inbound);
         }
         if self.interaction.pending_count() != 0 {
@@ -304,6 +316,7 @@ impl RuntimeInner {
     ) -> Option<&'a crate::goal::GoalDomain> {
         self.tool_runtime.goal().filter(|_| {
             state
+                .config
                 .resources
                 .root_profile()
                 .is_some_and(|profile| profile.extensions.goal().is_some())
@@ -331,14 +344,11 @@ impl RuntimeInner {
         summary_backend: Arc<dyn crate::context::summarizer::SummaryBackend>,
     ) -> Result<ContextRuntime, crate::context::ContextError> {
         let configuration = resources.configuration();
-        let policy = configuration.map_or(self.context.policy, |generation| {
-            generation.config.context_policy()
-        });
         let status_engine = match configuration {
             Some(generation) => generation
                 .config
                 .extension_composition()
-                .agent_status_engine(Arc::new(crate::context::SystemClock)),
+                .agent_status_engine(Arc::clone(&self.context.status_clock)),
             None => self
                 .context
                 .status_engine
@@ -346,7 +356,6 @@ impl RuntimeInner {
                 .map(AgentStatusEngine::for_attempt),
         };
         let mut context = ContextRuntime::for_attempt_with_assembly(
-            policy,
             Arc::clone(&self.context.estimator),
             status_engine,
             assembly,
@@ -419,6 +428,7 @@ impl RuntimeInner {
         // client, polling or retry timer.
         self.executor.spawn(async move {
             let mut admit = false;
+            let mut check_idle_install = true;
             loop {
                 let lifecycle_changed = lifecycle.changed();
                 tokio::pin!(lifecycle_changed);
@@ -431,29 +441,40 @@ impl RuntimeInner {
                         break;
                     };
                     inner.reap_manual_tail(false).await;
+                    inner.reap_async_compaction(false).await;
                     {
                         let mut state = inner.lock_state();
+                        let revision = state.config.resources.revision();
                         inner.publish_runtime_catalogs_locked(&mut state);
                         inner.commit_staged_configuration_locked(&mut state);
-                        if !state.configuration_commit_waiting
-                            && std::mem::take(&mut state.configuration_admission_deferred)
+                        check_idle_install |= state.config.resources.revision() != revision;
+                        if !state.config.configuration_commit_waiting
+                            && std::mem::take(&mut state.config.configuration_admission_deferred)
                         {
                             admit = true;
                         }
                     }
-                    if admit && !inner.admit_next_scheduled() {
+                    if admit && !inner.scheduled_executor.admit_next() {
                         inner.admit_next_attempt();
                     }
+                    // Install only after this pass has offered the foreground
+                    // to scheduled work and accepted input.
+                    if check_idle_install {
+                        inner.install_ready_async_when_idle().await;
+                    }
                     let state = inner.lock_state();
-                    commit_blocked =
-                        state.catalog_commit_blocked || state.configuration_commit_waiting;
+                    commit_blocked = state.config.catalog_commit_blocked
+                        || state.config.configuration_commit_waiting;
                 }
+                check_idle_install = true;
                 admit = tokio::select! {
                     biased;
                     () = wake.notify.notified() => true,
                     () = mailbox_wake.notified() => true,
                     () = wake.eligibility.notified() => false,
-                    () = &mut lifecycle_changed => false,
+                    // Installation itself enters and leaves a lifecycle admission.
+                    // Recheck configuration blockers without retrying the identical Ready candidate.
+                    () = &mut lifecycle_changed => { check_idle_install = false; false },
                     () = lifecycle.commit_available(), if commit_blocked => false,
                     result = catalog_changes.changed() => {
                         if result.is_err() { break; }
@@ -532,11 +553,12 @@ impl RuntimeInner {
         }
         let mut state = self.lock_state();
         if !self.lifecycle.is_running()
-            || (state.current_attempt.is_some() || state.scheduled.is_some())
-            || state.manual_compaction.is_some()
+            || state.foreground.slot.is_foreground_active()
+            || state.foreground.manual_tail.is_unreaped()
             || state
-                .parent_turn_permits
-                .is_some_and(|permits| state.admitted_attempts >= permits)
+                .child()
+                .and_then(|child| child.parent_turn_permits)
+                .is_some_and(|permits| state.foreground.admitted_attempts >= permits)
         {
             return;
         }
@@ -545,19 +567,19 @@ impl RuntimeInner {
         // admitted; a candidate a real owner still blocks stays staged and the
         // Attempt runs with the last committed configuration.
         self.commit_staged_configuration_locked(&mut state);
-        if state.configuration_commit_waiting {
+        if state.config.configuration_commit_waiting {
             // A ready candidate is only waiting for the capability commit
             // boundary: this Attempt must capture it, so the pass is resumed
             // by the worker once that boundary is released.
-            state.configuration_admission_deferred = true;
+            state.config.configuration_admission_deferred = true;
             return;
         }
         if self.runtime_catalog_preparer.get().is_some()
-            && (state.catalog_commit_blocked
-                || state.pending_runtime_catalog.is_some()
-                || state.catalog_revision != self.capability.catalog_revision())
+            && (state.config.catalog_commit_blocked
+                || state.config.pending_runtime_catalog.is_some()
+                || state.config.catalog_revision != self.capability.catalog_revision())
         {
-            state.catalog_admission_deferred = true;
+            state.config.catalog_admission_deferred = true;
             // Transfer this existing kick to the worker's native frontier wait.
             self.wake.eligibility.notify_one();
             return;
@@ -574,7 +596,7 @@ impl RuntimeInner {
         // continuation or Goal round — until a valid selection is committed;
         // committing one wakes this pass. The invocation it last resolved is
         // never a substitute.
-        if state.model.unavailable().is_some() {
+        if state.config.model.unavailable().is_some() {
             return;
         }
         // Live admission guard: the coordinator may only adopt inbound when
@@ -635,7 +657,7 @@ impl RuntimeInner {
                 // A Class C conversation never reaches this branch: an
                 // indeterminate external outcome leaves the permission unset,
                 // so recovery starts nothing at all.
-                if state.recovered_continuation.is_some() {
+                if state.foreground.recovered_continuation.is_some() {
                     self.admit_continuation(state);
                     return;
                 }
@@ -693,12 +715,21 @@ impl RuntimeInner {
         // validate stable identities; committed receipts supply the content. On a validation failure
         // nothing is durably adopted and the items remain pending.
         {
-            let conversation = state
-                .conversation
-                .as_ref()
-                .expect("the coordinator owns the conversation state while idle");
+            let conversation = match state.foreground.slot.hydrate(self.store.as_ref()) {
+                Ok(conversation) => {
+                    &*conversation.expect("the coordinator owns the conversation state while idle")
+                }
+                Err(error) => {
+                    self.record_durability_failure(
+                        &mut state,
+                        DurableOperation::HydrateConversation,
+                        error.to_string(),
+                    );
+                    return;
+                }
+            };
             for item in batch.items() {
-                let block = crate::durable::inbox::canonical_block(item.message());
+                let block = crate::durable::canonical_block(item.message());
                 match conversation.prepare_commit(&block) {
                     Ok(_) => {}
                     Err(error) => {
@@ -737,15 +768,15 @@ impl RuntimeInner {
             self.mailbox.wake().notify_one();
             return;
         }
-        state.recovered_continuation = None;
+        state.foreground.recovered_continuation = None;
         // Mutation preserves identity. Every committed row is a subset of the
         // prevalidated identities; only the committed receipt supplies content.
-        let conversation = state.conversation.as_ref().expect("idle conversation");
+        let conversation = state.foreground.slot.owned().expect("idle conversation");
         let prepared_commits: Vec<_> = adopted
             .iter()
             .map(|item| {
                 conversation
-                    .prepare_commit(&crate::durable::inbox::canonical_block(item.message()))
+                    .prepare_commit(&crate::durable::canonical_block(item.message()))
                     .expect("adopted identity was validated under exclusive ownership")
             })
             .collect();
@@ -787,8 +818,9 @@ impl RuntimeInner {
         // `None` and the attempt is the single mutable conversation
         // authority.
         let mut conversation = state
-            .conversation
-            .take()
+            .foreground
+            .slot
+            .lend()
             .expect("the coordinator owns the conversation state while idle");
         for ((prepared, _item), receipt) in prepared_commits
             .into_iter()
@@ -809,7 +841,11 @@ impl RuntimeInner {
         if let Some(adoption) = adoption
             && let Some(fanout) = self.pending.get()
         {
-            if let Some(receipt) = adoption.observation.as_deref() {
+            if let Some(receipt) = adoption
+                .observation
+                .as_ref()
+                .and_then(|ephemeral| ephemeral.get::<NativeObservationBatch>())
+            {
                 RuntimeObserver::publish_native_batch(self, fanout, receipt, adoption.sequence);
             } else {
                 fanout.source_failed();
@@ -832,11 +868,23 @@ impl RuntimeInner {
         self: &Arc<Self>,
         mut state: MutexGuard<'_, CoordinatorState>,
     ) {
-        let conversation = state
-            .conversation
-            .take()
-            .expect("the coordinator owns the conversation state while idle");
+        let conversation = match state.foreground.slot.hydrate(self.store.as_ref()) {
+            Ok(_) => state
+                .foreground
+                .slot
+                .lend()
+                .expect("the coordinator owns the conversation state while idle"),
+            Err(error) => {
+                self.record_durability_failure(
+                    &mut state,
+                    DurableOperation::HydrateConversation,
+                    error.to_string(),
+                );
+                return;
+            }
+        };
         let provenance = state
+            .foreground
             .recovered_continuation
             .take()
             .expect("recovered answer obligation");
@@ -858,8 +906,9 @@ impl RuntimeInner {
         fresh: Option<FreshInboundTurn>,
         provenance: AttemptProvenance,
     ) {
-        let attempt_id = AttemptId::for_conversation(&self.conversation_id, state.next_attempt_seq);
-        state.next_attempt_seq = state.next_attempt_seq.saturating_add(1);
+        let attempt_id =
+            AttemptId::for_conversation(&self.conversation_id, state.foreground.next_attempt_seq);
+        state.foreground.next_attempt_seq = state.foreground.next_attempt_seq.saturating_add(1);
         // The coordinator-owned cancellation handle is the exact trigger
         // `cancel_current_attempt` requests on: the attempt task runs
         // against the same signal, so protocol cancellation always reaches
@@ -871,36 +920,44 @@ impl RuntimeInner {
         // arbitration resolves `CancelledBeforeStart` and no provider
         // request ever starts. The intent is consumed exactly once; the
         // child is one-shot, so at most one admission can ever consume it.
-        if let Some(reason) = state.one_shot_cancel.take() {
+        if let Some(reason) = state.foreground.one_shot_cancel.take() {
             // First winner by construction: the fresh attempt signal has no
             // prior cause.
             let _ = cancellation.request_cancel(reason);
         }
-        state.current_attempt = Some(CurrentAttempt {
-            configuration: AdmittedConfiguration {
-                approval_mode: state.effective_approval_mode,
-                model_timeout: state
-                    .resources
-                    .configuration()
-                    .map(|generation| generation.config.model_timeout_policy),
-                tool_deadline: state
-                    .resources
-                    .configuration()
-                    .map(|generation| generation.config.tool_deadline_policy),
-                attempt: attempt_id.clone(),
-                generation: state.resources.revision(),
-                model: state.model.view(),
-                resources: state.resources.inspection().clone(),
-            },
-            attempt_id: attempt_id.clone(),
-            cancellation: cancellation.clone(),
-            provenance,
-        });
+        let configuration = AdmittedConfiguration {
+            approval_mode: state.config.effective_approval_mode,
+            model_timeout: state
+                .config
+                .resources
+                .configuration()
+                .map(|generation| generation.config.model_timeout_policy),
+            tool_deadline: state
+                .config
+                .resources
+                .configuration()
+                .map(|generation| generation.config.tool_deadline_policy),
+            attempt: attempt_id.clone(),
+            generation: state.config.resources.revision(),
+            model: state.config.model.view(),
+            resources: state.config.resources.inspection().clone(),
+        };
+        state
+            .foreground
+            .slot
+            .start_attempt(CurrentAttempt {
+                configuration,
+                attempt_id: attempt_id.clone(),
+                cancellation: cancellation.clone(),
+                provenance,
+            })
+            .map_err(|_| ())
+            .expect("foreground idleness proven under this lock");
         // The one admission publication point is also where the admitted
         // attempt becomes countable (Issue #193): the subagent child driver
         // compares this against the terminals it has observed to prove it
         // has seen every attempt an accepted steer could have opened.
-        state.admitted_attempts = state.admitted_attempts.saturating_add(1);
+        state.foreground.admitted_attempts = state.foreground.admitted_attempts.saturating_add(1);
         {
             let mut steering = self.mailbox.steering.lock().expect("steering admission");
             steering.active = Some(attempt_id.clone());
@@ -926,6 +983,7 @@ impl RuntimeInner {
         // reconstructed only from its own frozen durable facts and is never
         // rewritten to resemble the new configuration.
         let model = state
+            .config
             .model
             .snapshot()
             .expect("admission checked the selection under this lock");
@@ -933,36 +991,34 @@ impl RuntimeInner {
         // same linearization point as its resolved snapshot. A named
         // subagent with no explicit model inherits exactly this — never live
         // mutable session state, and never a composition-time capture.
-        let model_config = state.model.config().clone();
-        let model_registry = state.model.registry().cloned();
+        let model_config = state.config.model.config().clone();
+        let model_registry = state.config.model.registry().cloned();
         // Freeze runtime execution policy at the same admission boundary as
         // the attempt's model snapshot. A later configuration change can
         // therefore affect only a future admitted attempt.
-        let model_timeout_policy =
-            state
-                .resources
-                .configuration()
-                .map_or(self.model_timeout_policy, |generation| {
-                    generation
-                        .config
-                        .timeout_policy()
-                        .expect("validated generation")
-                });
+        let model_timeout_policy = state.config.resources.configuration().map_or(
+            self.model_timeout_policy,
+            |generation| {
+                generation
+                    .config
+                    .timeout_policy()
+                    .expect("validated generation")
+            },
+        );
         // The tool execution-liveness policy freezes at the same boundary
         // (Issue #204): every foreground ToolCall of this attempt runs under
         // exactly this policy value.
-        let tool_deadline_policy =
-            state
-                .resources
-                .configuration()
-                .map_or(self.tool_deadline_policy, |generation| {
-                    generation
-                        .config
-                        .tool_deadline_policy()
-                        .expect("validated generation")
-                });
-        let approval_mode = state.effective_approval_mode;
-        let resources = state.resources.clone();
+        let tool_deadline_policy = state.config.resources.configuration().map_or(
+            self.tool_deadline_policy,
+            |generation| {
+                generation
+                    .config
+                    .tool_deadline_policy()
+                    .expect("validated generation")
+            },
+        );
+        let approval_mode = state.config.effective_approval_mode;
+        let resources = state.config.resources.clone();
         let capability = resources.capability().clone();
         let lease = self.capability.acquire_attempt_lease_for(capability);
         self.observe(ConversationObservation::AttemptAdmitted {
@@ -998,6 +1054,11 @@ impl RuntimeInner {
         self.enter_attempt_execution_probe();
         let inner = Arc::clone(self);
         self.executor.spawn(async move {
+            // The poison guard arms for the entire lending window: an unwind
+            // before the state is returned transitions the slot to
+            // `Poisoned` instead of leaving a phantom `Attempt` that hangs
+            // drain forever (Issue #606).
+            let mut poison_guard = AttemptTaskPoisonGuard::arm(&inner, attempt_id.clone());
             let result = inner
                 .run_attempt(
                     attempt_id.clone(),
@@ -1015,6 +1076,7 @@ impl RuntimeInner {
                 )
                 .await;
             inner.finish_attempt(attempt_id, result);
+            poison_guard.disarm();
             drop(attempt_admission);
             drop(activity);
         });
@@ -1136,7 +1198,11 @@ impl ConversationRuntime {
         // is read here, inside the very critical section that performs the
         // durable acceptance below, so acceptance and the seal have one
         // total order. Only a native child activation seals its local inbox.
-        if class.is_parent_guidance() && state.parent_guidance_sealed {
+        if class.is_parent_guidance()
+            && state
+                .child()
+                .is_some_and(|child| child.parent_guidance_sealed)
+        {
             return Err(InboundAdmissionError::GuidanceSealed);
         }
         match self.inner.lifecycle.state() {
@@ -1158,7 +1224,7 @@ impl ConversationRuntime {
         // Explicit refusal, ordered with catalog publication and model
         // commits by this lock: nothing is accepted for a selection the
         // Session's published catalog does not admit.
-        if let Some(error) = state.model.unavailable() {
+        if let Some(error) = state.config.model.unavailable() {
             return Err(InboundAdmissionError::ModelUnavailable {
                 diagnostic: error.to_string(),
             });
@@ -1227,14 +1293,13 @@ impl ConversationRuntime {
         if steering.waiting.len() >= 128 {
             return Err(InboundAdmissionError::NotSteerable);
         }
-        let current = state.current_attempt.as_ref();
+        let current = state.foreground.slot.as_attempt();
         if let Some(expected) = expected
             && current.is_none_or(|current| current.attempt_id != *expected)
         {
             return Err(InboundAdmissionError::StaleAttempt);
         }
-        if state.scheduled.is_some()
-            || state.manual_compaction.is_some()
+        if state.foreground.slot.steering_blocked()
             || current.is_some_and(|current| {
                 current.cancellation.is_cancelled()
                     || !steering.open
@@ -1288,6 +1353,41 @@ impl ConversationRuntime {
         )
     }
 
+    /// Promote one exact row or the observed queue into the running attempt.
+    /// The durable transaction preserves the original submission identities.
+    pub(crate) fn steer_queued(
+        &self,
+        expected: &AttemptId,
+        scope: &crate::durable::PendingSteerScope,
+    ) -> Result<crate::durable::PendingMutationOutcome, InboundAdmissionError> {
+        let state = self.inner.lock_state();
+        let steering = self
+            .inner
+            .mailbox
+            .steering
+            .lock()
+            .expect("steering admission");
+        let current = state.foreground.slot.as_attempt();
+        if current.is_none_or(|current| current.attempt_id != *expected) {
+            return Err(InboundAdmissionError::StaleAttempt);
+        }
+        if state.foreground.slot.steering_blocked()
+            || current.is_some_and(|current| {
+                current.cancellation.is_cancelled()
+                    || !steering.open
+                    || steering.active.as_ref() != Some(&current.attempt_id)
+            })
+        {
+            return Err(InboundAdmissionError::NotSteerable);
+        }
+        // Hold both locks across the writer so a model boundary cannot select
+        // a disagreeing batch and a replacement attempt cannot adopt the rows.
+        self.inner
+            .mailbox
+            .steer_pending(scope)
+            .map_err(InboundAdmissionError::Mailbox)
+    }
+
     fn require_new_input(&self, correlation: &str) -> Result<(), InboundAdmissionError> {
         if self
             .inner
@@ -1316,7 +1416,9 @@ impl ConversationRuntime {
             .state
             .lock()
             .expect("runtime lock")
-            .current_attempt
+            .foreground
+            .slot
+            .as_attempt()
             .is_some()
     }
 
@@ -1337,13 +1439,16 @@ impl ConversationRuntime {
         let Ok(state) = self.inner.state.try_lock() else {
             return false;
         };
-        if (state.current_attempt.is_some() || state.scheduled.is_some())
-            || state.manual_compaction.is_some()
-            || state.conversation.is_none()
-            || state.recovered_continuation.is_some()
+        if state.foreground.slot.is_foreground_active()
+            || state.foreground.manual_tail.is_unreaped()
+            || state.foreground.recovered_continuation.is_some()
             || !self.inner.durability_gate.healthy_for_idle_claim()
-            || state.mcp_settlement_failure.is_some()
-            || state.admission_durability_cycle.pending_retry.is_some()
+            || state.health.mcp_settlement_failure.is_some()
+            || state
+                .foreground
+                .admission_durability_cycle
+                .pending_retry
+                .is_some()
         {
             return false;
         }
@@ -1354,14 +1459,83 @@ impl ConversationRuntime {
 #[cfg(test)]
 mod tests;
 
+/// Advisory cache release never acquires persistence evidence or idle authority.
+#[derive(Clone, Copy)]
+pub(super) enum IdleProbe {
+    Durable,
+    InMemory,
+}
+
 fn input_correlation(id: &str) -> Result<String, InboundAdmissionError> {
-    if id.is_empty()
-        || id.len() > 64
-        || !id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
-    {
+    if !crate::durable::inbox::valid_public_input_id(id) {
         return Err(InboundAdmissionError::InvalidInputId);
     }
     Ok(format!("app-server:{id}"))
+}
+
+impl RuntimeInner {
+    /// `admit_auxiliary_work` (Issue #606): the coordinator-side auxiliary
+    /// admission critical section. Under the coordinator lock it freezes
+    /// the model invocation selected for `kind`, reserves generic capacity
+    /// on the runtime's own `AuxiliaryExecutor`, optionally holds a
+    /// business admission, and returns one frozen work package the
+    /// extracted external service executes — it never sees the
+    /// coordinator state itself.
+    pub(crate) fn admit_auxiliary_work(
+        &self,
+        kind: crate::runtime::auxiliary::external::AuxiliaryInvocationKind,
+        allowance: u8,
+        cancellation: &crate::runtime::cancellation::CancellationSignal,
+        hold_business_admission: bool,
+    ) -> Result<
+        crate::runtime::auxiliary::external::AdmittedAuxiliaryWork,
+        crate::context::ContextError,
+    > {
+        use crate::context::{ContextError, ContextErrorKind};
+        use crate::runtime::auxiliary::external::AuxiliaryInvocationKind;
+        let state = self.lock_state();
+        let invocation = match kind {
+            AuxiliaryInvocationKind::Classification => {
+                state.config.model.classification_invocation().cloned()
+            }
+            AuxiliaryInvocationKind::Btw => state.config.model.btw_invocation().cloned(),
+            AuxiliaryInvocationKind::Title => state.config.model.title_invocation(),
+        }
+        .map_err(|_| {
+            ContextError::new(
+                ContextErrorKind::AuxiliaryNotStarted,
+                "auxiliary model selection is unavailable",
+            )
+        })?;
+        let scope = self
+            .auxiliary_executor
+            .general_scope(allowance, cancellation);
+        let reservation = self.auxiliary_executor.reserve_general(&scope)?;
+        let business_admission = hold_business_admission
+            .then(|| {
+                self.lifecycle
+                    .try_enter_running()
+                    .map_err(|_| ContextError::new(ContextErrorKind::Cancelled, "runtime closed"))
+            })
+            .transpose()?;
+        let resources = state.config.resources.clone();
+        let timeout = resources
+            .configuration()
+            .map_or(self.model_timeout_policy, |generation| {
+                generation
+                    .config
+                    .timeout_policy()
+                    .expect("validated timeout")
+            });
+        let resource_revision = resources.revision().get();
+        Ok(crate::runtime::auxiliary::external::AdmittedAuxiliaryWork {
+            invocation,
+            resources,
+            timeout,
+            resource_revision,
+            scope,
+            reservation,
+            business_admission,
+        })
+    }
 }

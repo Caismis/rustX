@@ -111,6 +111,140 @@ async fn plain_text_normalizes() {
     assert_eq!(events.len(), 5, "{}", describe_events(&events));
 }
 
+/// Fresh requests replay canonical history after a turn or model switch.
+/// Assistant text is `output_text` even though it is part of the next input;
+/// only the new user prompt is `input_text`. Stored pointers are not replayed.
+#[tokio::test]
+async fn canonical_assistant_history_uses_output_text() {
+    use rustx::message::types::{AssistantMessageBlock, ReasoningBlock};
+    use rustx::runtime::identity::MessageId;
+
+    let server = crate::common::FixtureServer::start(|_, _| {
+        sse_fixture("openai_responses", "plain_text.sse")
+    })
+    .await;
+    for (attempt, stored_pointer) in [false, true].into_iter().enumerate() {
+        let mut request =
+            simple_request(ModelProtocol::OpenAiResponses, "gpt-test", "Next question");
+        let mut content = vec![AssistantContentBlock::Text(TextBlock {
+            text: "Previous answer".to_owned(),
+        })];
+        if stored_pointer {
+            content.push(AssistantContentBlock::Reasoning(ReasoningBlock {
+                origin: None,
+                text: None,
+                provider_state: Some(ProviderContinuationState::OpenAiResponses(
+                    OpenAiResponsesContinuation::Stored {
+                        previous_response_id: "resp_previous_model".to_owned(),
+                    },
+                )),
+            }));
+        }
+        request.messages.insert(
+            0,
+            rustx::model::ModelInputMessage::Canonical(MessageBlock::Assistant(
+                AssistantMessageBlock {
+                    id: MessageId::new("previous"),
+                    content,
+                },
+            )),
+        );
+        let events = collect_events(
+            &adapter(&server),
+            with_storage(request, ResponsesStorageMode::Stored),
+        )
+        .await;
+        assert!(matches!(events.last(), Some(ModelEvent::Completed { .. })));
+        let body: serde_json::Value = serde_json::from_str(&server.request_body(attempt)).unwrap();
+        assert_eq!(
+            body["input"],
+            serde_json::json!([
+                {"type":"message", "role":"assistant", "id":"msg_rustx_0", "status":"completed", "content":[{"type":"output_text", "text":"Previous answer", "annotations":[]}]},
+                {"type":"message", "role":"user", "content":[{"type":"input_text", "text":"Next question"}]},
+            ])
+        );
+        assert!(body.get("previous_response_id").is_none());
+    }
+}
+
+#[tokio::test]
+async fn synthesized_assistant_messages_follow_the_schema_and_do_not_relabel_native_items() {
+    use async_openai::types::responses::{InputItem, Item, MessageItem};
+    use rustx::message::types::{AssistantMessageBlock, ReasoningBlock, RefusalBlock};
+    use rustx::model::{ModelInputMessage, RequestOnlyModelContext};
+    use rustx::runtime::identity::MessageId;
+
+    let server = crate::common::FixtureServer::start(|_, _| {
+        sse_fixture("openai_responses", "plain_text.sse")
+    })
+    .await;
+    let mut request = simple_request(ModelProtocol::OpenAiResponses, "gpt-test", "Continue");
+    let native = serde_json::json!({
+        "type": "message",
+        "role": "assistant",
+        "id": "msg_rustx_0",
+        "status": "completed",
+        "content": [{"type": "output_text", "text": "Native answer.", "annotations": []}],
+        "future_field": "preserved",
+    });
+    request.messages.insert(
+        0,
+        MessageBlock::Assistant(AssistantMessageBlock {
+            id: MessageId::new("previous"),
+            content: vec![
+                AssistantContentBlock::Text(TextBlock {
+                    text: "Previous answer.".into(),
+                }),
+                AssistantContentBlock::Refusal(RefusalBlock {
+                    text: "Cannot help with that part.".into(),
+                }),
+            ],
+        })
+        .into(),
+    );
+    request.messages.insert(
+        1,
+        MessageBlock::Assistant(AssistantMessageBlock {
+            id: MessageId::new("native"),
+            content: vec![
+                AssistantContentBlock::Text(TextBlock {
+                    text: "Native answer.".into(),
+                }),
+                AssistantContentBlock::Reasoning(ReasoningBlock {
+                    origin: request.invocation.replay_origin(),
+                    text: None,
+                    provider_state: Some(ProviderContinuationState::OpenAiResponses(
+                        OpenAiResponsesContinuation::Stateless {
+                            items: vec![native.clone()].into(),
+                        },
+                    )),
+                }),
+            ],
+        })
+        .into(),
+    );
+    request.messages.insert(
+        2,
+        ModelInputMessage::RequestOnly(RequestOnlyModelContext::AuxiliaryAnswer {
+            text: "Example answer.".into(),
+        }),
+    );
+
+    let events = collect_events(&adapter(&server), request).await;
+    assert!(matches!(events.last(), Some(ModelEvent::Completed { .. })));
+    let wire: serde_json::Value = serde_json::from_str(&server.request_body(0)).unwrap();
+    let input = wire["input"].as_array().unwrap();
+    assert_eq!(input[1], native);
+    assert_eq!(input[0]["content"][1]["type"], "refusal");
+    for (index, expected_id) in [(0, "msg_rustx_0_1"), (2, "msg_rustx_2")] {
+        let item: InputItem = serde_json::from_value(input[index].clone()).unwrap();
+        let InputItem::Item(Item::Message(MessageItem::Output(message))) = item else {
+            panic!("expected a structured assistant output, got {item:?}");
+        };
+        assert_eq!(message.id, expected_id);
+    }
+}
+
 /// Reasoning summary and reasoning text merge into one canonical reasoning
 /// block per provider reasoning item.
 #[tokio::test]
@@ -736,9 +870,79 @@ async fn stateless_fresh_request_preserves_opaque_items() {
     );
 }
 
-/// Stateless continuation replays the preserved provider-native items first,
-/// then only the canonical context after the continuation boundary, without
-/// duplicating the previous generation.
+/// A stateless service's plaintext output is complete replay state, even when
+/// the caller requested server retention. No stored-response id is invented.
+#[tokio::test]
+async fn stateless_plaintext_reasoning_is_preserved() {
+    let server = crate::common::FixtureServer::start(|_, _| {
+        sse_fixture("openai_responses", "stateless_plaintext.sse")
+    })
+    .await;
+    let mut request = simple_request(ModelProtocol::OpenAiResponses, "deepseek-flash", "Think");
+    let events = collect_events(&adapter(&server), request.clone()).await;
+    assert!(
+        matches!(events.last(), Some(ModelEvent::Completed { .. })),
+        "{events:?}"
+    );
+    let reasoning: String = events
+        .iter()
+        .filter_map(|event| match event {
+            ModelEvent::ReasoningDelta { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(reasoning, "Original reasoning.");
+    let Some(ModelEvent::ContinuationState {
+        state:
+            ProviderContinuationState::OpenAiResponses(OpenAiResponsesContinuation::Stateless { items }),
+        ..
+    }) = events.get(events.len() - 2)
+    else {
+        panic!("expected original stateless output");
+    };
+    assert_eq!(items[0]["content"][0]["text"], reasoning);
+    assert!(items[0].get("encrypted_content").is_none());
+    let state =
+        ProviderContinuationState::OpenAiResponses(OpenAiResponsesContinuation::Stateless {
+            items: items.clone(),
+        });
+    request.messages.push(
+        MessageBlock::Assistant(rustx::message::types::AssistantMessageBlock {
+            id: rustx::runtime::identity::MessageId::new("plaintext-output"),
+            content: vec![
+                AssistantContentBlock::Reasoning(rustx::message::types::ReasoningBlock {
+                    origin: request.invocation.replay_origin(),
+                    text: Some(reasoning),
+                    provider_state: None,
+                }),
+                AssistantContentBlock::Text(TextBlock {
+                    text: "Answer.".into(),
+                }),
+                AssistantContentBlock::Reasoning(rustx::message::types::ReasoningBlock {
+                    origin: request.invocation.replay_origin(),
+                    text: None,
+                    provider_state: Some(state.clone()),
+                }),
+            ],
+        })
+        .into(),
+    );
+    request.continuation = Some(state);
+    crate::common::bind_accepted_continuation_source(&mut request, 1);
+    let events = collect_events(&adapter(&server), request).await;
+    assert!(
+        matches!(events.last(), Some(ModelEvent::Completed { .. })),
+        "{events:?}"
+    );
+    let body: serde_json::Value = serde_json::from_str(&server.request_body(1)).unwrap();
+    assert!(body.get("previous_response_id").is_none());
+    let input = body["input"].as_array().unwrap();
+    assert_eq!(input[0]["content"][0]["text"], "Think");
+    assert_eq!(&input[1..], items.as_ref());
+}
+
+/// Stateless continuation preserves earlier inputs and tool results, substituting
+/// the exact native output once at its original chronological position.
 #[tokio::test]
 async fn stateless_continuation_replays_items_without_duplication() {
     let server = crate::common::FixtureServer::start(|_attempt, _head| {
@@ -775,10 +979,24 @@ async fn stateless_continuation_replays_items_without_duplication() {
                     "status": "completed",
                     "content": [{"type": "output_text", "text": "Previous answer.", "annotations": []}],
                 }),
-            ],
+            ].into(),
         },
     ));
-    crate::common::bind_accepted_continuation_source(&mut request, 0);
+    let prefix = simple_request(
+        ModelProtocol::OpenAiResponses,
+        "gpt-test",
+        "Original user context",
+    )
+    .messages[0]
+        .clone();
+    request.messages.insert(0, prefix);
+    for (index, message) in crate::model_switching::tool_history("prefix", "prefix-call", None)
+        .into_iter()
+        .enumerate()
+    {
+        request.messages.insert(index + 1, message.into());
+    }
+    crate::common::bind_accepted_continuation_source(&mut request, 3);
     let events = collect_events(
         &adapter(&server),
         with_storage(request, ResponsesStorageMode::Stateless),
@@ -788,14 +1006,27 @@ async fn stateless_continuation_replays_items_without_duplication() {
     let body: serde_json::Value =
         serde_json::from_str(&server.request_body(0)).expect("request body is JSON");
     let input = body["input"].as_array().expect("input array");
-    assert_eq!(input.len(), 3, "items + tail user prompt, no duplication");
-    assert_eq!(input[0]["type"], "reasoning");
-    assert_eq!(input[0]["encrypted_content"], "opaque-blob");
-    assert_eq!(input[1]["type"], "message");
-    assert_eq!(input[1]["content"][0]["text"], "Previous answer.");
-    assert_eq!(input[2]["type"], "message");
-    assert_eq!(input[2]["role"], "user");
-    assert_eq!(input[2]["content"][0]["text"], "Continue");
+    assert_eq!(
+        input.len(),
+        6,
+        "original input + tool pair + native output + tail, exactly once"
+    );
+    assert_eq!(input[0]["content"][0]["text"], "Original user context");
+    assert_eq!(input[1]["type"], "function_call");
+    assert_eq!(input[2]["type"], "function_call_output");
+    assert_eq!(input[1]["call_id"], input[2]["call_id"]);
+    assert!(
+        input[2]["output"]
+            .as_str()
+            .unwrap()
+            .contains("prefix tool result")
+    );
+    assert_eq!(input[3]["type"], "reasoning");
+    assert_eq!(input[3]["encrypted_content"], "opaque-blob");
+    assert_eq!(input[4]["type"], "message");
+    assert_eq!(input[4]["content"][0]["text"], "Previous answer.");
+    assert_eq!(input[5]["role"], "user");
+    assert_eq!(input[5]["content"][0]["text"], "Continue");
     assert!(body.get("previous_response_id").is_none());
 }
 
@@ -981,10 +1212,9 @@ async fn stored_continuation_rejects_omitted_remote_coverage_and_changed_output(
     assert_eq!(server.attempt_count(), 0);
 }
 
-/// Storage mode and continuation variant contradictions are rejected before
-/// the network.
+/// Native continuation without accepted coverage is rejected before dispatch.
 #[tokio::test]
-async fn storage_mode_continuation_contradiction_is_rejected() {
+async fn continuation_without_accepted_native_coverage_is_rejected() {
     let server = crate::common::FixtureServer::start(|_attempt, _head| {
         sse_fixture("openai_responses", "plain_text.sse")
     })
@@ -993,7 +1223,7 @@ async fn storage_mode_continuation_contradiction_is_rejected() {
         (
             ResponsesStorageMode::Stored,
             ProviderContinuationState::OpenAiResponses(OpenAiResponsesContinuation::Stateless {
-                items: Vec::new(),
+                items: Vec::new().into(),
             }),
         ),
         (
@@ -1111,39 +1341,79 @@ async fn http_errors_normalize() {
     }
 }
 
-/// Canonical reasoning text without lossless provider-native state cannot be
-/// reconstructed as an `OpenAI` Responses reasoning item: the request fails
-/// before the network instead of fabricating provider ids, summary structure,
-/// or encrypted content.
+/// Readable history without a native Responses replay unit is assistant text,
+/// as in pi's cross-model conversion. Opaque foreign state and stored response
+/// pointers are not input items, and no reasoning item is fabricated.
 #[tokio::test]
-async fn reasoning_without_provider_state_is_unsupported() {
+async fn reasoning_without_responses_replay_state_is_readable_history() {
+    use rustx::message::types::{AssistantMessageBlock, ReasoningBlock};
+    use rustx::runtime::continuation::AnthropicContinuation;
+    use rustx::runtime::identity::MessageId;
+
     let server = crate::common::FixtureServer::start(|_attempt, _head| {
         sse_fixture("openai_responses", "plain_text.sse")
     })
     .await;
-    let mut request = simple_request(ModelProtocol::OpenAiResponses, "gpt-test", "hi");
-    request.messages.insert(
-        0,
-        rustx::model::ModelInputMessage::Canonical(MessageBlock::Assistant(
-            rustx::message::types::AssistantMessageBlock {
-                id: rustx::runtime::identity::MessageId::new("msg-reasoning"),
-                content: vec![AssistantContentBlock::Reasoning(
-                    rustx::message::types::ReasoningBlock {
-                        text: Some("Visible reasoning text.".to_owned()),
-                        provider_state: None,
-                    },
-                )],
-            },
-        )),
-    );
-    let events = collect_events(
-        &adapter(&server),
-        with_storage(request, ResponsesStorageMode::Stored),
-    )
-    .await;
-    assert_eq!(events.len(), 1, "rejected before the network");
-    assert_terminal_failed(&events, &ModelErrorKind::Unsupported);
-    assert_eq!(server.attempt_count(), 0);
+    for (attempt, (text, provider_state)) in [
+        (Some("Visible reasoning text."), None),
+        (
+            Some("Visible reasoning text."),
+            Some(ProviderContinuationState::Anthropic(AnthropicContinuation {
+                opaque: serde_json::json!({"type":"thinking", "thinking":"Visible reasoning text.", "signature":"foreign-signature"}).into(),
+            })),
+        ),
+        (
+            Some("Visible reasoning text."),
+            Some(ProviderContinuationState::OpenAiResponses(
+                OpenAiResponsesContinuation::Stored {
+                    previous_response_id: "resp_old".into(),
+                },
+            )),
+        ),
+        (
+            None,
+            Some(ProviderContinuationState::Anthropic(AnthropicContinuation {
+                opaque: serde_json::json!({"type":"redacted_thinking", "data":"foreign-encrypted-state"}).into(),
+            })),
+        ),
+        (Some(" \n\t"), None),
+        (None, None),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut request = simple_request(ModelProtocol::OpenAiResponses, "gpt-test", "hi");
+        request.messages.insert(
+            0,
+            MessageBlock::Assistant(AssistantMessageBlock {
+                id: MessageId::new("msg-reasoning"),
+                content: vec![
+                    AssistantContentBlock::Reasoning(ReasoningBlock {
+                        origin: None,
+                        text: text.map(str::to_owned),
+                        provider_state,
+                    }),
+                    AssistantContentBlock::Text(TextBlock { text: "Previous answer".into() }),
+                ],
+            }).into(),
+        );
+        let events = collect_events(&adapter(&server), request).await;
+        assert!(matches!(events.last(), Some(ModelEvent::Completed { .. })), "{events:?}");
+        let body: serde_json::Value = serde_json::from_str(&server.request_body(attempt)).unwrap();
+        let input = body["input"].as_array().unwrap();
+        assert_eq!(input.len(), 2, "one assistant and one user item");
+        assert!(input.iter().all(|item| item["type"] == "message"));
+        let mut expected = Vec::new();
+        if let Some(text) = text.filter(|text| !text.trim().is_empty()) {
+            expected.push(serde_json::json!({"type":"output_text", "text":text, "annotations":[]}));
+        }
+        expected.push(serde_json::json!({"type":"output_text", "text":"Previous answer", "annotations":[]}));
+        assert_eq!(input[0]["role"], "assistant");
+        assert_eq!(input[0]["content"], serde_json::json!(expected));
+        assert_eq!(input[1]["content"][0]["type"], "input_text");
+        assert!(body.get("previous_response_id").is_none());
+    }
+    assert_eq!(server.attempt_count(), 6);
 }
 
 /// Reasoning with preserved provider-native stateless items replays those
@@ -1169,10 +1439,11 @@ async fn reasoning_with_provider_state_replays_items_verbatim() {
                 id: rustx::runtime::identity::MessageId::new("msg-reasoning"),
                 content: vec![AssistantContentBlock::Reasoning(
                     rustx::message::types::ReasoningBlock {
+                        origin: request.invocation.replay_origin(),
                         text: None,
                         provider_state: Some(ProviderContinuationState::OpenAiResponses(
                             OpenAiResponsesContinuation::Stateless {
-                                items: preserved.clone(),
+                                items: preserved.clone().into(),
                             },
                         )),
                     },
@@ -1212,95 +1483,118 @@ async fn reasoning_with_provider_state_replays_items_verbatim() {
 async fn complete_stateless_output_replays_text_and_calls_once_and_rejects_edits() {
     use rustx::message::types::{AssistantMessageBlock, ToolCallOccurrenceRef, ToolMessageBlock};
     use rustx::runtime::identity::{MessageId, ToolCallId, ToolId};
-    let server = crate::common::FixtureServer::start(|_, _| {
-        sse_fixture("openai_responses", "plain_text.sse")
-    })
-    .await;
-    let native = vec![
-        serde_json::json!({"type":"reasoning", "id":"reasoning-original", "summary":[], "encrypted_content":"opaque-original", "future_field":"retained"}),
-        serde_json::json!({"type":"message", "role":"assistant", "id":"native-original", "content":[{"type":"output_text", "text":"accepted text", "annotations":[]}]}),
-        serde_json::json!({"type":"function_call", "id":"native-call", "call_id":"call-original", "name":"read", "arguments":"{}"}),
-    ];
-    let mut request = simple_request(ModelProtocol::OpenAiResponses, "gpt-test", "Continue");
-    request.messages.insert(
-        0,
-        rustx::model::ModelInputMessage::Canonical(MessageBlock::Assistant(
-            AssistantMessageBlock {
-                id: MessageId::new("accepted-output"),
-                content: vec![
-                    AssistantContentBlock::Reasoning(rustx::message::types::ReasoningBlock {
-                        text: None,
-                        provider_state: Some(ProviderContinuationState::OpenAiResponses(
-                            OpenAiResponsesContinuation::Stateless {
-                                items: native.clone(),
-                            },
-                        )),
-                    }),
-                    AssistantContentBlock::Text(TextBlock {
-                        text: "accepted text".into(),
-                    }),
-                    AssistantContentBlock::ToolCall(rustx::tools::types::ToolCall {
-                        id: ToolCallId::new("call-original"),
-                        tool_id: ToolId::new("tool-read"),
-                        name: "read".into(),
-                        arguments: serde_json::json!({}),
-                    }),
-                ],
+    for plaintext in [false, true] {
+        let server = crate::common::FixtureServer::start(|_, _| {
+            sse_fixture("openai_responses", "plain_text.sse")
+        })
+        .await;
+        let native = vec![
+            if plaintext {
+                serde_json::json!({"type":"reasoning", "id":"reasoning-original", "summary":[], "content":[{"type":"reasoning_text", "text":"Original reasoning."}], "future_field":"retained"})
+            } else {
+                serde_json::json!({"type":"reasoning", "id":"reasoning-original", "summary":[], "encrypted_content":"opaque-original", "future_field":"retained"})
             },
-        )),
-    );
-    request.messages.insert(
-        1,
-        rustx::model::ModelInputMessage::Canonical(MessageBlock::Tool(ToolMessageBlock {
-            id: MessageId::new("actual-result"),
-            occurrence: ToolCallOccurrenceRef::new(
-                MessageId::new("accepted-output"),
-                ContentBlockIndex::new(2),
-            ),
-            tool_call_id: ToolCallId::new("call-original"),
-            tool_id: ToolId::new("tool-read"),
-            result: rustx::tools::types::ToolExecutionResult {
-                workflow: None,
-                status: rustx::tools::types::ToolExecutionStatus::Success,
-                content: Vec::new(),
-                duration_ms: 0,
-                exit_code: None,
-                artifacts: Vec::new(),
-                deliveries: Vec::new(),
-                truncation: None,
-                managed_output: None,
-            },
-        })),
-    );
-    let events = collect_events(&adapter(&server), request.clone()).await;
-    assert!(matches!(events.last(), Some(ModelEvent::Completed { .. })));
-    let wire: serde_json::Value = serde_json::from_str(&server.request_body(0)).unwrap();
-    let items = wire["input"].as_array().unwrap();
-    assert_eq!(
-        items.len(),
-        5,
-        "complete native bundle, result and fresh user"
-    );
-    assert_eq!(&items[..3], native.as_slice());
-    assert_eq!(
-        items
-            .iter()
-            .filter(|item| item["type"] == "function_call")
-            .count(),
-        1
-    );
-    let rustx::model::ModelInputMessage::Canonical(MessageBlock::Assistant(assistant)) =
-        &mut request.messages[0]
-    else {
-        unreachable!()
-    };
-    let AssistantContentBlock::Text(text) = &mut assistant.content[1] else {
-        unreachable!()
-    };
-    text.text = "edited after native output capture".into();
-    let events = collect_events(&adapter(&server), request).await;
-    assert_terminal_failed(&events, &ModelErrorKind::Unsupported);
-    assert_eq!(server.attempt_count(), 1, "edited replay never dispatches");
+            serde_json::json!({"type":"message", "role":"assistant", "id":"native-original", "content":[{"type":"output_text", "text":"accepted text", "annotations":[]}]}),
+            serde_json::json!({"type":"function_call", "id":"native-call", "call_id":"call-original", "name":"read", "arguments":"{}"}),
+        ];
+        let mut request = simple_request(ModelProtocol::OpenAiResponses, "gpt-test", "Continue");
+        request.messages.insert(
+            0,
+            rustx::model::ModelInputMessage::Canonical(MessageBlock::Assistant(
+                AssistantMessageBlock {
+                    id: MessageId::new("accepted-output"),
+                    content: vec![
+                        AssistantContentBlock::Reasoning(rustx::message::types::ReasoningBlock {
+                            origin: request.invocation.replay_origin(),
+                            text: plaintext.then(|| "Original reasoning.".into()),
+                            provider_state: Some(ProviderContinuationState::OpenAiResponses(
+                                OpenAiResponsesContinuation::Stateless {
+                                    items: native.clone().into(),
+                                },
+                            )),
+                        }),
+                        AssistantContentBlock::Text(TextBlock {
+                            text: "accepted text".into(),
+                        }),
+                        AssistantContentBlock::ToolCall(rustx::tools::types::ToolCall {
+                            id: ToolCallId::new("call-original"),
+                            tool_id: ToolId::new("tool-read"),
+                            name: "read".into(),
+                            arguments: serde_json::json!({}),
+                        }),
+                    ],
+                },
+            )),
+        );
+        request.messages.insert(
+            1,
+            rustx::model::ModelInputMessage::Canonical(MessageBlock::Tool(ToolMessageBlock {
+                id: MessageId::new("actual-result"),
+                occurrence: ToolCallOccurrenceRef::new(
+                    MessageId::new("accepted-output"),
+                    ContentBlockIndex::new(2),
+                ),
+                tool_call_id: ToolCallId::new("call-original"),
+                tool_id: ToolId::new("tool-read"),
+                result: rustx::tools::types::ToolExecutionResult {
+                    workflow: None,
+                    status: rustx::tools::types::ToolExecutionStatus::Success,
+                    content: Vec::new(),
+                    duration_ms: 0,
+                    exit_code: None,
+                    artifacts: Vec::new(),
+                    deliveries: Vec::new(),
+                    truncation: None,
+                    managed_output: None,
+                }
+                .into(),
+            })),
+        );
+        let events = collect_events(&adapter(&server), request.clone()).await;
+        assert!(matches!(events.last(), Some(ModelEvent::Completed { .. })));
+        let wire: serde_json::Value = serde_json::from_str(&server.request_body(0)).unwrap();
+        let items = wire["input"].as_array().unwrap();
+        assert_eq!(
+            items.len(),
+            5,
+            "complete native bundle, result and fresh user"
+        );
+        assert_eq!(&items[..3], native.as_slice());
+        assert_eq!(
+            items
+                .iter()
+                .filter(|item| item["type"] == "function_call")
+                .count(),
+            1
+        );
+        if plaintext {
+            let mut edited = request.clone();
+            let rustx::model::ModelInputMessage::Canonical(MessageBlock::Assistant(assistant)) =
+                &mut edited.messages[0]
+            else {
+                unreachable!()
+            };
+            let AssistantContentBlock::Reasoning(reasoning) = &mut assistant.content[0] else {
+                unreachable!()
+            };
+            reasoning.text = Some("changed reasoning after capture".into());
+            let events = collect_events(&adapter(&server), edited).await;
+            assert_terminal_failed(&events, &ModelErrorKind::Unsupported);
+            assert_eq!(server.attempt_count(), 1);
+        }
+        let rustx::model::ModelInputMessage::Canonical(MessageBlock::Assistant(assistant)) =
+            &mut request.messages[0]
+        else {
+            unreachable!()
+        };
+        let AssistantContentBlock::Text(text) = &mut assistant.content[1] else {
+            unreachable!()
+        };
+        text.text = "edited after native output capture".into();
+        let events = collect_events(&adapter(&server), request).await;
+        assert_terminal_failed(&events, &ModelErrorKind::Unsupported);
+        assert_eq!(server.attempt_count(), 1, "edited replay never dispatches");
+    }
 }
 
 /// The serialized fresh request carries only model-facing tool fields, and no
@@ -1391,7 +1685,8 @@ async fn continuation_tail_preserves_tool_then_users_order() {
                 truncation: None,
                 workflow: None,
                 managed_output: None,
-            },
+            }
+            .into(),
         })),
         rustx::model::ModelInputMessage::Canonical(user("A")),
         rustx::model::ModelInputMessage::Canonical(user("B")),
@@ -1509,6 +1804,7 @@ async fn model_selectable_execution_mode_schema_reaches_the_provider_verbatim() 
     .await;
     let mut request = request_with_tools("List");
     request.tools = vec![crate::common::model_selectable_tool("bash", "tool-bash")];
+    let expected_schema = request.tools[0].input_schema.clone();
     let events = collect_events(
         &adapter(&server),
         with_storage(request, ResponsesStorageMode::Stored),
@@ -1519,12 +1815,21 @@ async fn model_selectable_execution_mode_schema_reaches_the_provider_verbatim() 
         serde_json::from_str(&server.request_body(0)).expect("request body is JSON");
     let tool = &body["tools"][0];
     assert_eq!(tool["name"], "bash");
+    assert_eq!(
+        tool["strict"], false,
+        "authored optional parameters must keep their meaning"
+    );
     assert!(
         tool["description"]
             .as_str()
             .expect("description")
             .contains("execution_mode"),
         "the compiled reminder is translated verbatim: {tool}"
+    );
+    assert_eq!(
+        &tool["parameters"],
+        expected_schema.as_ref(),
+        "the adapter preserves the entire compiled schema"
     );
     crate::common::assert_compiled_execution_mode_schema(&tool["parameters"], "command");
 }

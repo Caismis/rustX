@@ -1,5 +1,5 @@
 import { afterEach, expect, it } from 'vitest';
-import type { RuntimeClientTranscriptEntry } from '../../protocol/app-server/v75';
+import type { RuntimeClientTranscriptEntry } from '../../protocol/app-server/v82';
 import { Server, snapshot, readingWindow } from './fixture';
 import { prependTranscript, refreshTranscript, replaceTranscript, transcriptRepairs } from '../src/client/transcript';
 const entry = (n: number): RuntimeClientTranscriptEntry => ({ cursor: String(n), item: { type: 'message', message: { id: `m${n}`, role: 'assistant', content: [{ type: 'text', text: `Message ${n}` }] } } });
@@ -12,14 +12,25 @@ it('prepends overlapping pages exactly once and retains native numeric order', (
   expect(prependTranscript(next, { entries: [entry(9), entry(10)], next_cursor: '9' })).toEqual(next);
   expect(prependTranscript(next, { entries: [] }).page.next_cursor).toBeUndefined();
 });
-it('ordinary live refresh retains provable overlap; gaps discard the cache', () => {
+it('ordinary live refresh retains provable overlap; a forward head slide retains loaded history', () => {
   const first = replaceTranscript({ entries: [entry(8), entry(9)], next_cursor: '8' });
   const live = refreshTranscript(first, { entries: [entry(9), entry(10)], next_cursor: '9' });
   expect(live.epoch).toBe(first.epoch);
   expect(live.page.entries?.map(item => item.cursor)).toEqual(['8', '9', '10']);
-  const gap = refreshTranscript(live, { entries: [entry(20)], next_cursor: '20' });
-  expect(gap.epoch).toBeGreaterThan(live.epoch);
-  expect(gap.page.entries).toEqual([entry(20)]);
+  // Every held row is strictly older than the delivered head: an atomic burst
+  // slid the bounded window past them. Loaded committed rows stay retained.
+  const slid = refreshTranscript(live, { entries: [entry(20)], next_cursor: '20' });
+  expect(slid.epoch).toBe(live.epoch);
+  expect(slid.page.entries?.map(item => item.cursor)).toEqual(['8', '9', '10', '20']);
+  // The held page's deeper cursor survives: it alone proves rows below the
+  // held minimum are unread. The skipped region is re-found by gap detection
+  // when the next accepted page lands.
+  expect(slid.page.next_cursor).toBe('8');
+  // A backward or interleaved replacement is a genuine discontinuity.
+  const divergent = (n: number): RuntimeClientTranscriptEntry => ({ cursor: String(n), item: { type: 'message', message: { id: `other-${n}`, role: 'assistant', content: [{ type: 'text', text: `Other ${n}` }] } } });
+  const rewritten = refreshTranscript(slid, { entries: [divergent(9), divergent(20)], next_cursor: '9' });
+  expect(rewritten.epoch).toBeGreaterThan(slid.epoch);
+  expect(rewritten.page.entries?.map(item => item.cursor)).toEqual(['9', '20']);
 });
 it('a live message arriving during older read survives and advances only the live cursor', async () => {
   server = new Server(); server.snapshots.set('A', { ...snapshot(), transcript: { entries: [entry(10)], next_cursor: '10' } });
@@ -68,7 +79,7 @@ it('reattachment in the same connection rejects the old page and duplicate load 
 
 it('fresh native Tool projections replace overlaps while unresolved old rows remain available for silent rereading', () => {
   const call = entry(8);
-  call.tool_calls = [{committed_result_deferred:false,occurrence:{locator:{type:'by_message_id' as const,message_id:'m8'},block_index:0},assembly_complete:true, message_id: 'm8', block_index: 0, call_id: 'native-call', tool_id: 'tool-bash', name: 'bash', state: { type: 'assembled', arguments: '{}' } }];
+  call.tool_calls = [{committed_result_deferred:false,occurrence:{locator:{type:'by_message_id' as const,message_id:'m8'},block_index:0},assembly_complete:true, message_id: 'm8', block_index: 0, call_id: 'native-call', tool_id: 'tool-bash', name: 'bash', state: { type: 'assembled', arguments: "{\"arguments\":{}}" } }];
   const first = replaceTranscript({ entries: [call, entry(9)], next_cursor: '8' });
   const rebased = refreshTranscript(first, { entries: [entry(9), entry(10)], next_cursor: '9' });
   expect(rebased.page.entries).toEqual([call, entry(9), entry(10)]);
@@ -76,7 +87,7 @@ it('fresh native Tool projections replace overlaps while unresolved old rows rem
   expect(rebased.error).toBeUndefined();
   expect(transcriptRepairs(rebased, { entries: [entry(9), entry(10)] })).toEqual([call]);
   const settled = structuredClone(call);
-  settled.tool_calls![0].state = { type: 'settled', arguments: '{}', result: { status: { type: 'success' }, duration_ms: "1" } };
+  settled.tool_calls![0].state = { type: 'settled', arguments: "{\"arguments\":{}}", result: { status: { type: 'success' }, duration_ms: "1" } };
   const repaired = refreshTranscript(first, { entries: [settled, entry(9)], next_cursor: '8' });
   expect(repaired.page.entries![0].tool_calls![0].state.type).toBe('settled');
 });

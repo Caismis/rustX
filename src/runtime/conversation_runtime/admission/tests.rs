@@ -1,6 +1,7 @@
 use crate::durable::CanonicalStore;
+use crate::durable::ConversationInboundCapability;
 use crate::durable::JournalStore;
-use crate::durable::inbox::ConversationInboundCapability;
+use crate::runtime::conversation_runtime::ConversationRole;
 use crate::runtime::conversation_runtime::test_support::*;
 
 /// The headless full turn: a conversation runtime with zero Runtime
@@ -57,8 +58,8 @@ async fn headless_full_turn_without_any_runtime_client() {
         .collect();
     assert_eq!(
         roles,
-        vec!["user", "user", "assistant"],
-        "inbound + admitted Agent Status + assistant reply"
+        vec!["user", "user", "user", "assistant"],
+        "inbound + Agent Status + permission reminder + assistant reply"
     );
     // The real provider path observed the inbound message.
     let requests = fixture.model.requests();
@@ -161,10 +162,9 @@ async fn headless_tool_cycle_with_zero_attachments() {
         id: ToolId::new("tool-echo"),
         name: "echo".to_owned(),
         description: "echoes the call arguments".to_owned(),
-        input_schema: serde_json::json!({"type": "object", "properties": {"text": {"type": "string"}}}),
+        input_schema:
+            serde_json::json!({"type": "object", "properties": {"text": {"type": "string"}}}).into(),
         execution_policy: ToolExecutionPolicy::ForegroundOnly,
-        concurrency_policy: crate::tools::types::ToolConcurrencyPolicy::default(),
-        approval_policy: crate::tools::types::ToolApprovalPolicy::Never,
         replay_policy: ToolReplayPolicy::Never,
         origin: ToolOrigin::Builtin,
     };
@@ -198,7 +198,9 @@ async fn headless_tool_cycle_with_zero_attachments() {
                     id: ToolCallId::new(call_id),
                     tool_id: definition.id.clone(),
                     name: definition.name.clone(),
-                    arguments: serde_json::json!({"text": "hi"}),
+                    arguments: crate::scripted_suites::common::tool_call_envelope(
+                        serde_json::json!({"text": "hi"}),
+                    ),
                 },
             }),
             FakeStep::Emit(ModelEvent::Completed {
@@ -231,7 +233,7 @@ async fn headless_tool_cycle_with_zero_attachments() {
     // Deterministic settlement handoff: the settlement signal fires
     // once when the authoritative ConversationState returns to the
     // runtime.
-    runtime.child_attempt_settlement(0).await;
+    runtime.attempt_settlement(0).await;
     let ledger = runtime.coordinator_ledger().expect("settled");
 
     // The real tool executed exactly once under the canonical ToolCall
@@ -254,7 +256,7 @@ async fn headless_tool_cycle_with_zero_attachments() {
         .collect();
     assert_eq!(
         roles,
-        vec!["user", "user", "assistant", "tool", "assistant"],
+        vec!["user", "user", "user", "assistant", "tool", "assistant"],
         "inbound + status + tool call + canonical tool result + final reply"
     );
     // The canonical ToolResult commits under the real call identity.
@@ -302,6 +304,20 @@ async fn headless_tool_cycle_with_zero_attachments() {
         snapshots[0].effective_system_prompt,
         snapshots[1].effective_system_prompt
     );
+    for (index, snapshot) in snapshots.iter().enumerate() {
+        assert!(
+            !snapshot
+                .effective_system_prompt
+                .contains("Execution permission mode:")
+        );
+        assert_eq!(
+            snapshot.contributions.iter().any(|entry| entry.producer
+                == crate::runtime::identity::ContextContributorIdentity::Native(
+                    crate::runtime::identity::NativeContextContributor::PermissionReminder
+                )),
+            index == 0
+        );
+    }
     // The coordinator owns the one authoritative ConversationState
     // again: the runtime keeps no second derived read model to reset.
     assert!(runtime.coordinator_ledger().is_some());
@@ -327,7 +343,7 @@ async fn idle_async_inbound_wakes_the_runtime_without_a_client_request() {
 
     // No client command: the runtime wake gate admits exactly one
     // attempt.
-    fixture.runtime.child_attempt_settlement(0).await;
+    fixture.runtime.attempt_settlement(0).await;
     assert_eq!(
         fixture.model.requests().len(),
         1,
@@ -483,7 +499,7 @@ async fn recovered_durable_pending_drives_admission_without_a_client_request() {
         .map(Arc::new)
         .expect("durable store");
         store
-            .accept_inbound(crate::durable::inbox::InboundDraft {
+            .accept_inbound(crate::durable::InboundDraft {
                 message_id: None,
                 source: UserSource::Human,
                 kind: InboundKind::Message,
@@ -541,10 +557,8 @@ async fn automatic_compaction_keeps_attempt_pinned_resources_after_external_edit
             id: ToolId::new(id),
             name: name.to_owned(),
             description: description.to_owned(),
-            input_schema: serde_json::json!({"type": "object", "properties": {}}),
+            input_schema: serde_json::json!({"type": "object", "properties": {}}).into(),
             execution_policy: ToolExecutionPolicy::ForegroundOnly,
-            concurrency_policy: ToolConcurrencyPolicy::default(),
-            approval_policy: crate::tools::types::ToolApprovalPolicy::Never,
             replay_policy: ToolReplayPolicy::Never,
             origin: ToolOrigin::Builtin,
         };
@@ -587,7 +601,7 @@ async fn automatic_compaction_keeps_attempt_pinned_resources_after_external_edit
     ];
     let (runtime, model) = headless_runtime_with_options(
         &dir,
-        vec![overflow_script, text_turn_script("s"), one_turn_script()],
+        vec![overflow_script, summary_turn_script("s"), one_turn_script()],
         Some(tool_registry(
             "tool-generation-a",
             "tool_generation_a",
@@ -600,9 +614,7 @@ async fn automatic_compaction_keeps_attempt_pinned_resources_after_external_edit
             ),
             initial_messages: vec![seed_user(
                 "old",
-                "old history that the overflow compaction retires: this seed carries enough \
-                 retired content that replacing it with the compact summary is measurable \
-                 progress even with the validated metadata the immutable checkpoint carries",
+                &"old history and retained facts for the overflow compaction; ".repeat(32),
             )],
             project_context_files: vec![project_file(
                 &project_path,
@@ -660,8 +672,23 @@ async fn automatic_compaction_keeps_attempt_pinned_resources_after_external_edit
             .all(|tool| tool.name != "tool_generation_b")
     );
 
-    assert!(requests[1].tools.is_empty());
-    assert!(requests[1].effective_system_prompt.is_empty());
+    assert_eq!(
+        requests[1].tools,
+        [] as [crate::tools::types::ModelToolDefinition; 0]
+    );
+    let summary_schema = requests[1]
+        .response_schema
+        .as_ref()
+        .expect("isolated Summary has its own output schema");
+    assert_eq!(
+        summary_schema.strategy,
+        crate::model::structured::StructuredOutputStrategy::Prompt
+    );
+    assert_eq!(
+        requests[1].effective_system_prompt,
+        summary_schema.schema.prompt_instruction(),
+        "the isolated Summary contains only its runtime-owned output contract"
+    );
     assert!(requests[1].continuation.is_none());
 
     assert_eq!(
@@ -758,18 +785,15 @@ async fn admitted_attempt_executes_under_the_frozen_tool_deadline_policy() {
         explicit_model: true,
         agent_id: AgentId::new("agent-a"),
         model: scripted_session_model(adapter),
-        approval_mode: ApprovalMode::Policy,
+        approval_mode: ApprovalMode::FullAccess,
         model_timeout_policy: crate::model::ModelTimeoutPolicy::default(),
         tool_deadline_policy: crate::tools::deadline::ToolExecutionDeadlinePolicy::new(
             std::time::Duration::from_secs(10),
             None,
         ),
         context: ConversationContextConfig {
-            policy: crate::context::SessionContextPolicy {
-                reserve_tokens: 0,
-                keep_recent_tokens: 0,
-                summary_output_cap: None,
-            },
+            status_clock: std::sync::Arc::new(crate::context::SystemClock),
+
             estimator: Arc::new(DefaultTokenEstimator),
             status_engine: Some(AgentStatusEngine::default()),
         },
@@ -779,7 +803,7 @@ async fn admitted_attempt_executes_under_the_frozen_tool_deadline_policy() {
         clock: None,
         initial_messages: Vec::new(),
         subagents: None,
-        workflow_output: None,
+        role: ConversationRole::Root,
     };
     let runtime = ConversationRuntime::with_test_monotonic_clock(
         config,

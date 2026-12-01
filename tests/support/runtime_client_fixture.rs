@@ -15,9 +15,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use super::model::scripted_session_model;
-use rustx::context::{
-    AgentStatusEngine, DefaultTokenEstimator, SessionContextPolicy, TokenEstimator,
-};
+use rustx::context::{AgentStatusEngine, DefaultTokenEstimator, TokenEstimator};
 use rustx::message::types::MessageBlock;
 use rustx::model::session::SessionModelState;
 use rustx::runtime::conversation_runtime::{
@@ -73,11 +71,6 @@ impl RuntimeClientFixture {
                 ..Default::default()
             },
             session_model: None,
-            context_policy: SessionContextPolicy {
-                reserve_tokens: 0,
-                keep_recent_tokens: 0,
-                summary_output_cap: None,
-            },
         }
     }
 
@@ -140,8 +133,6 @@ pub struct RuntimeClientFixtureBuilder {
     /// catalog (several models, Model Profiles, or an explicit summary
     /// model). Defaults to the one scripted model.
     session_model: Option<SessionModelState>,
-    /// The static session context policy.
-    context_policy: SessionContextPolicy,
 }
 
 impl RuntimeClientFixtureBuilder {
@@ -268,13 +259,6 @@ impl RuntimeClientFixtureBuilder {
         self
     }
 
-    /// Replaces the static session context policy.
-    #[must_use]
-    pub const fn context_policy(mut self, policy: SessionContextPolicy) -> Self {
-        self.context_policy = policy;
-        self
-    }
-
     /// Builds the runtime.
     ///
     /// # Panics
@@ -366,7 +350,7 @@ impl RuntimeClientFixtureBuilder {
                 .entry(rustx::capabilities::ToolSourceId::Mcp(id.clone()))
                 .or_insert(rustx::capabilities::selection::SourceToolSelection::All);
         }
-        let coordinator = rustx::capabilities::CapabilityCoordinator::with_backend(
+        let coordinator = rustx::capabilities::CapabilityCoordinator::new(
             rustx::capabilities::CapabilityCoordinatorConfig {
                 source_demand: rustx::capabilities::source::ToolSourceDemand::new(
                     agent_activation.profile.tools.sources.iter()
@@ -386,7 +370,6 @@ impl RuntimeClientFixtureBuilder {
                 base_environment: tool_runtime.environment().clone(),
                 environment_store_root: workspace.path().join("skill-env"),
             },
-            Arc::new(crate::scripted_suites::common::FakeSkillEnvironmentBackend::new()),
         )
         .expect("capability coordinator");
         let candidate = coordinator.prepare_candidate().await.expect("prepare");
@@ -408,11 +391,15 @@ impl RuntimeClientFixtureBuilder {
             explicit_model: true,
             agent_id: AgentId::new("agent-a"),
             model: session_model,
-            approval_mode: rustx::runtime::ApprovalMode::Policy,
+            // Tool-execution conformance fixtures must not sit on Plan:
+            // Plan elevation denies FakeTool starts and turns await_started
+            // liveness waits into multi-minute failures that starve the
+            // Deterministic contracts lane.
+            approval_mode: rustx::runtime::ApprovalMode::FullAccess,
             model_timeout_policy: rustx::model::ModelTimeoutPolicy::default(),
             tool_deadline_policy: crate::tools::deadline::ToolExecutionDeadlinePolicy::default(),
             context: ConversationContextConfig {
-                policy: self.context_policy,
+                status_clock: std::sync::Arc::new(rustx::context::SystemClock),
                 estimator,
                 status_engine: Some(self.status_engine),
             },
@@ -428,7 +415,7 @@ impl RuntimeClientFixtureBuilder {
             clock: None,
             initial_messages: self.initial_messages,
             subagents: None,
-            workflow_output: None,
+            role: crate::runtime::conversation_runtime::ConversationRole::Root,
         })
         .expect("conversation runtime");
         let host = RuntimeClientHost::new(RuntimeClientHostConfig {

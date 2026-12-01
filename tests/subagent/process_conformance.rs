@@ -34,13 +34,13 @@ const LIVENESS: std::time::Duration = std::time::Duration::from_secs(27);
 fn models_json(base_url: &str) -> String {
     format!(
         r#"[providers.fixture]
+protocol = "openai_chat_completions"
 base_url = "{base_url}"
 api_key = "$RUSTX_SUBAGENT_TEST_KEY"
 
 [models."fixture/subagent-model"]
 provider = "fixture"
 id = "subagent-model"
-protocol = "openai_chat_completions"
 context_window = 128000
 max_output_tokens = 512
 
@@ -56,10 +56,7 @@ chat_reasoning_replay = "omit"
 /// The launch configuration with the deliberately tiny frozen timeout
 /// policy that every launched child must inherit.
 const SESSION_TOML: &str = r#"agent_id = "agent-parent"
-
-[context]
-reserve_tokens = 1024
-keep_recent_tokens = 8192
+approval_mode = "full_access"
 
 
 [model_timeout_policy]
@@ -349,7 +346,7 @@ async fn run_real_child_inherits_the_frozen_timeout_policy_and_retries_locally()
             records: Vec::new(),
         })
         .await;
-    let Ok(rustx::app_server::protocol::MethodResult::Trace { page }) = trace else {
+    let Ok(rustx::app_server::protocol::MethodResult::Trace { page, .. }) = trace else {
         panic!("the child's original timeout evidence: {trace:?}");
     };
     let cut = page.read_cut.as_ref().expect("standalone Child Trace cut");
@@ -441,8 +438,7 @@ async fn run_real_child_inherits_the_frozen_timeout_policy_and_retries_locally()
         })
         .expect("the child request body");
     assert!(
-        first_child_request.contains("Workspace Skill root")
-            && first_child_request.contains("workspace/.agents/skills")
+        first_child_request.contains("workspace/.agents/skills/conformance/SKILL.md")
             && first_child_request.contains("<name>conformance</name>"),
         "the named child request uses the captured roots and progressive disclosure metadata: {first_child_request}"
     );

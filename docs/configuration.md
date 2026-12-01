@@ -50,9 +50,8 @@ facts and keep unsaved drafts.
 ```
 
 There are exactly two ordinary scopes: User and Workspace. The Workspace is the
-selected directory; ancestor configuration and resource directories do not
-accumulate. Runtime files can also contain ownership locks, SQLite sidecars and
-physical execution scratch beneath their native owner directories.
+selected directory. Runtime files can also contain ownership locks, SQLite
+sidecars and physical execution scratch beneath their native owner directories.
 
 `--config /absolute/file.toml` replaces the User document binding for this
 process (`rustx app-server` and the offline configuration commands). Any file
@@ -100,10 +99,11 @@ The authoritative structural reference is
 [`rustx.schema.json`](../schemas/rustx.schema.json), generated from
 `local_runtime::authoring::RuntimeLayer`. Unknown fields are rejected by the
 parser; the App Server deletes them from a source at its native boundaries
-before parsing, together with a few other exactly recognizable constructs (see
-[Automatic source repair](#automatic-source-repair-464)). TOML tables and arrays
+before parsing, together with a few other exactly recognizable constructs. The
+obsolete `[context]` table requires manual removal and is never repaired silently
+(see [Automatic source repair](#automatic-source-repair-464)). TOML tables and arrays
 preserve authored omission versus explicit empty values. The current document
-version is `schema_version = 10`.
+version is `schema_version = 13`.
 
 | Top-level field | Owner and meaning |
 | --- | --- |
@@ -112,12 +112,9 @@ version is `schema_version = 10`.
 | `models` | Independently named Model definitions |
 | `agent` | Root capability profile and model default |
 | `agent_id` | Root runtime Agent identity label |
-| `approval_mode` | Global `policy` or `full_access` execution approval mode |
-| `context` | Context reserve, recent-history retention and summary cap |
+| `approval_mode` | Global `plan`, `automatic`, or `full_access` execution approval mode |
 | `model_timeout_policy` | Response-start and stream-idle deadlines |
 | `tool_deadline_policy` | Tool hard deadline and optional idle-liveness window |
-| `native_tools` | Global per-Native-Tool invocation policies |
-| `mcp_tool_policies` | Global per-MCP-source invocation policies |
 | `environment` | Literal Tool environment, keyed by variable; projections carry the identities only |
 | `subagents` | Runtime-global child capacity |
 | `app_server` | User-only process policy; changes require restart |
@@ -133,14 +130,15 @@ Ownership is layered, and each layer owns only its own facts:
 
 | Owner | Owns |
 | --- | --- |
-| Provider | `base_url` and the credential source |
-| Model | provider binding, provider-native `id`, `protocol`, `context_window`, the hard maximum `max_output_tokens`, declared `capabilities`, `compat`, and either native `request_params` or named `profiles` |
+| Provider | `protocol`, `base_url` and the credential source |
+| Model | provider binding, provider-native `id`, `context_window`, the hard maximum `max_output_tokens`, declared `capabilities`, `compat`, and either native `request_params` or named `profiles` |
 | Model Profile | one complete, independent invocation preset: an optional default `max_output_tokens` and its own native `request_params` |
 | Model selection | the chosen `model`, optional `profile`, explicit `request_params` overrides and an optional output limit |
 | Provider adapter | protocol structure, the output-token field spelling, and final protected-key validation |
 
 ```toml
 [providers.service]
+protocol = "openai_chat_completions"
 base_url = "https://api.example.invalid/v1"
 api_key = "$SERVICE_API_KEY"
 
@@ -148,7 +146,6 @@ api_key = "$SERVICE_API_KEY"
 [models.fast]
 provider = "service"
 id = "provider-wire-model-id"
-protocol = "openai_chat_completions"
 context_window = 128000
 max_output_tokens = 4096
 request_params = '{"temperature":0.2,"vendor":{"nested_option":true,"unset":null}}'
@@ -162,7 +159,6 @@ output_modalities = ["text"]
 [models.thinker]
 provider = "service"
 id = "provider-reasoning-model"
-protocol = "openai_chat_completions"
 context_window = 128000
 max_output_tokens = 8192
 default_profile = "balanced"
@@ -190,27 +186,74 @@ profile = "fast"
 request_params = '{"seed":7}'
 ```
 
-Each Provider requires `base_url` and `api_key`. Credentials are literal values
+Each Provider requires `protocol`, `base_url` and `api_key`. Its API protocol is
+shared by all Models that name it. Credentials are literal values
 or explicit `$ENV_VAR` references. The environment is resolved by the credential
 owner after admitted demand. Projections never return resolved secret values.
 A Workspace Provider must supply its own complete definition, including its
 credential source; no member is recovered from the shadowed User Provider.
 
-Each Model requires `provider`, provider-native `id`, explicit `protocol`,
+Each Model requires `provider`, provider-native `id`,
 `context_window`, `max_output_tokens`, and the complete `capabilities` object.
-Supported protocols and modality values are enumerated by the generated schema.
+A Model inherits its Provider’s protocol and cannot override it. Supported
+protocols and modality values are enumerated by the generated schema.
 rustX treats every configured model as supporting tool calls; there is no per-model capability switch.
 Agent tool selection and runtime permissions determine which tools are available.
 The obsolete `capabilities.tool_calls` field and `rustx init --tool-calls` flag are
 not accepted; remove them from existing configuration and launch commands.
 No `compat` declaration is required, including with `rustx init`. Like ZCode's
-OpenAI-compatible path, Chat Completions defaults to `max_completion_tokens`,
+site rules, built-in defaults match the actual protocol and endpoint, not the
+user's provider name. DeepSeek, GLM, Kimi and DashScope Chat endpoints use
+`max_tokens`; other Chat endpoints default to `max_completion_tokens`,
 `stream_options.include_usage = true`, native `tool_calls`, and replay of exposed
 assistant thinking through `reasoning_content`. The Chat response parser accepts
 either `reasoning_content` or `reasoning`; replay concatenates plaintext thinking blocks
 in order and skips opaque blocks that have no Chat representation. These rules
 do not enable thinking or synthesize reasoning request parameters. Profiles
 continue to own the exact provider parameters that control generation.
+Explicit compat overrides take precedence and all effective defaults are frozen
+with the invocation. Unknown or self-hosted endpoints keep protocol defaults.
+
+Chat assistant text and tool results use string content. Tool-result images
+are projected into user messages after the complete consecutive tool-result
+group, keeping the original image order. Responses function tools explicitly
+use `strict: false` so the provider cannot silently change optional parameters
+or open objects in the authored schema.
+The compiled invocation envelope keeps single-use business schemas inline;
+only shared or recursive references retain root `$defs`. This preserves
+free-form JSON metadata without introducing unnecessary reference boundaries
+that MFJS services can reject. Canonical business validation is unchanged.
+
+Anthropic endpoints accept either an API root or a root ending in `/v1`, and
+send both `x-api-key` and Bearer authentication for compatible services. Native
+thinking units retain their exact empty, absent, or nonempty signature; streaming
+signature fragments are concatenated. Missing native replay state remains an
+error. DeepSeek Responses endpoints default to stateless continuation, preserving
+their original plaintext reasoning items alongside the rest of the output.
+For any Responses endpoint, a provider response reporting `store: false` takes
+precedence over requested retention: subsequent requests replay the validated
+native output and full input history instead of using a nonexistent stored id.
+
+Switching from Chat Completions back to Responses keeps the conversation's
+answers and tool calls/results. Readable reasoning without a native Responses
+replay unit is sent as ordinary assistant history (`output_text`), following
+pi's cross-model conversion. Foreign opaque state and inactive stored-response
+pointers are not sent. Complete stateless Responses output, including encrypted
+or plaintext reasoning, remains a validated native replay unit. These wire conversions
+never rewrite the saved conversation.
+
+History can switch in either direction among Chat Completions, Responses and
+Anthropic Messages. Native reasoning is scoped to the producing provider
+binding (provider identity and endpoint), protocol and wire model. Profiles
+do not change that identity. Other models receive the readable reasoning as
+ordinary assistant history; opaque foreign thinking is not sent. Anthropic
+receives historical refusals as text. All protocols use bounded, valid tool
+IDs with the same ID on the matching result; Responses native bundles keep
+their original IDs. Stateless continuation resends the entire input history
+and each native output bundle once. Canonical tool IDs and reasoning stay
+unchanged. The replay owner is frozen with each actual request and retained
+on accepted reasoning, so retries, reconstruction and later model switches
+make the same translation decision.
 
 The bounded endpoint/model rules in `src/model/compat.rs` use `max_tokens` for
 the OpenCode Go API models listed there, following ZCode's built-in catalog.
@@ -236,11 +279,13 @@ is an explicit failure and never triggers an extra prompt-mode request.
 
 Optional `compat` declares the adapter behavior: `chat_max_tokens_field`,
 `chat_stream_usage`, `chat_reasoning_replay`, `chat_tool_protocol`, and
-`responses_storage` (Responses defaults to `stored`). Explicit overrides win
-over built-in rules. The model settings UI exposes API format, limits,
-capabilities, profiles and request parameters; protocol overrides belong to
-source configuration. Changing API format in the UI clears overrides belonging
-to the previous protocol. Protocol validation rejects foreign members.
+`responses_storage` (Responses defaults to `stored`, with `stateless` for
+official DeepSeek endpoints). Explicit overrides win
+over built-in rules. The Provider editor exposes its shared API format. The
+Model dialog exposes limits, capabilities, profiles and request parameters;
+compatibility overrides belong to source configuration. When changing a
+Provider's protocol, remove incompatible model `compat` members and request
+parameters in the source first. Native validation rejects foreign members.
 
 #### Provider-native request parameters
 
@@ -344,45 +389,44 @@ fields — model identity, messages/input/instructions, tools, streaming, provid
 continuation state and every output-token field — are protected in every layer
 and again at final wire construction. The output budget is the explicit
 selection limit, else the selected profile default, else the Model hard maximum;
-no limit may exceed the hard maximum, and the Context Engine summary cap still
-applies independently. An omitted `profile` selects `default_profile`; an
+no limit may exceed the hard maximum. Compaction determines its summary output
+allowance automatically from model capabilities. An omitted `profile` selects `default_profile`; an
 unknown or inapplicable explicit profile fails without fallback.
 
 The Root `agent.model` object contains `model` and optional `profile`,
-`request_params`, `max_output_tokens`, `summary_model`, and `title_model`. An output limit is
-`{ mode = "catalog_default" }` or `{ mode = "limit", tokens = 2048 }`. Summary and Title
-selection use the same native policy: `{ mode = "session" }` or `{ mode = "explicit", model = "...", ... }`
-with independent `profile`, output and request settings. An absent policy follows the
-Session primary. TOML auxiliary `request_params` is a JSON object string, while
-native/client protocol values are structured objects. Both apply the same shallow
-overlay, Profile key ownership, protected fields and Model hard output limit. The whole selection is
-replaced together. Domain defaults are evaluated inside that winning object.
-An admitted Attempt freezes the complete resolved invocation — Model, Profile,
-output budget and parameters — so later configuration changes
-affect only later admissions.
+`request_params`, `max_output_tokens`, and one shared `auxiliary` policy. An output limit is
+`{ mode = "catalog_default" }` or `{ mode = "limit", tokens = 2048 }`. Auxiliary selection is
+`{ mode = "session" }` or `{ mode = "explicit", model = "..." }` with an independent Profile
+strategy `{ mode = "lowest" }` (default), `{ mode = "model_default" }`, or
+`{ mode = "explicit", id = "..." }`. An omitted auxiliary policy means Follow Session + Lowest.
+Lowest uses the first Profile in that model's validated `reasoning_profile_order`; with no order,
+the model default Profile (or unprofiled parameters) is used. Follow Session selects the Session
+primary model without copying its already-resolved Profile or Session request-parameter overrides.
+TOML auxiliary `request_params` is a JSON object string, while native/client protocol values are
+structured objects. Both apply the same shallow overlay, Profile key ownership, protected fields
+and Model hard output limit. The whole selection is replaced together. Domain defaults are evaluated
+inside that winning object. An admitted Attempt freezes the complete resolved invocation — Model,
+Profile, output budget and parameters — so later configuration changes affect only later admissions.
 
-Automatic Title captures its independent invocation at admission using the current
-Session model and resource revision fences. A later settings change cannot restart
-that operation or reset its source eligibility. Technical retries reuse that captured
-invocation. Summary keeps the parent Attempt snapshot, or the independent manual
-Compaction admission snapshot. Bounded source/effective/model views retain both
-auxiliary policies in inline values, deferred reads and current-revision collection
-pages. These observations grant no execution authority. Web Settings exposes Title
-selection alongside Summary; native, Web and TUI primary-model changes preserve
-explicit auxiliary choices.
+Summary, Title, Classification, and BTW share this one policy and each freeze at their own admission
+boundary. Technical retries reuse that captured invocation. Bounded source/effective/model views
+retain the shared auxiliary policy in inline values, deferred reads and current-revision collection
+pages. These observations grant no execution authority. Web Settings and TUI expose one Auxiliary
+Model picker and Profile strategy; native, Web and TUI primary-model changes preserve an explicit
+auxiliary choice.
 
 ### Root Agent
 
-`agent` supports `description`, `instructions`, `model`, `tools`, `skills`,
+`agent` supports `description`, `model`, `tools`, `skills`,
 `plugins`, `agents`, `workflows`, and `agents_md`.
 
 Every primary Agent request includes rustX's built-in coding-assistant guidance
-and execution working directory, even when `instructions` is omitted.
-Agent instructions extend that baseline; they do not replace it.
-The effective System Prompt is ordered as built-in
-guidance, Agent instructions, project instructions selected by `agents_md`,
-certified-extension sections, and visible Skill guidance. Root and named Agents
-use the same baseline with their own admitted instructions and capabilities.
+and execution working directory. The effective System Prompt starts with that
+guidance, then includes any named Agent profile instructions, project instructions
+selected by `agents_md`, certified-extension sections, and visible Skill guidance.
+In WebUI User Settings, Agent → Global instructions edits
+`~/rustx/.agents/AGENTS.md` directly. The Workspace root's `AGENTS.md` holds
+project-specific rules.
 Auxiliary summary requests retain their separate task-specific input.
 
 ```toml
@@ -390,7 +434,6 @@ Auxiliary summary requests retain their separate task-specific input.
 skills = ["review"]
 agents = ["reviewer"]
 workflows = []
-instructions = "Explain the evidence for each proposed change."
 
 [agent.tools]
 builtin = ["read", "glob", "grep"]
@@ -450,17 +493,11 @@ Workspace that does not shadow it, and a Workspace enables its own files. The Wo
 file at a time (`workflow_enabled`). Dispatcher capabilities follow admission
 of those selections. Definition existence never selects a resource.
 
-`agents_md.inherit` defaults true and `files` defaults empty inside its winning
-object. Automatic instruction discovery loads one global file from
-`~/rustx/.agents/`, then one file from the resolved Workspace root. In each
-directory the first regular file wins in this order: `AGENTS.override.md`,
-`AGENTS.md`, `AGENTS.MD`, `CLAUDE.md`, `CLAUDE.MD`. The global resource directory
-stays bound to the User home even with an explicit `--config`. Workspace
-ancestors are not searched, and coincident global and Workspace paths contribute
-only once.
-
-Explicit `files` are appended in authored order. Setting `inherit = false`
-excludes both automatically discovered scopes while retaining explicit files.
+`agents_md.inherit` defaults to true. Automatic instruction discovery reads
+`AGENTS.md` from `~/rustx/.agents/`, then from the resolved Workspace root.
+The global directory stays bound to the User home even with an explicit
+`--config`. Coincident global and Workspace paths contribute only once.
+Setting `inherit = false` excludes both scopes from the prompt.
 All instruction files must be UTF-8; one optional leading BOM is removed.
 Each nonempty file is rendered in the System Prompt as
 `<project_instructions path="/absolute/source/path">` followed by its content
@@ -489,14 +526,18 @@ Root-only Goal pursuit. No dynamic plugin loading, hook API or marketplace exist
 
 ### Runtime policies
 
-`context` has `reserve_tokens` (default 1024), `keep_recent_tokens` (4096), and
-`summary_output_cap` (default 1024 tokens). The cap accepts
-`{ mode = "model_limit" }` or `{ mode = "limit", tokens = N }`.
+Context compaction adjusts automatically to the selected model. Remove the obsolete
+`[context]` table, including `reserve_tokens`, `keep_recent_tokens` and
+`summary_output_cap`, from existing configuration files.
 `model_timeout_policy` has positive `response_start_timeout_ms` and
 `stream_idle_timeout_ms`. `tool_deadline_policy` has positive `hard_deadline_ms`
 (default 120000) and `idle_liveness_ms`, either `{ mode = "disabled" }` or
 `{ mode = "window", milliseconds = N }`. Meaningful progress can satisfy an
 idle window but cannot extend a hard deadline.
+
+For native Bash, a foreground call can move to the background if its handoff
+budget is at or below `hard_deadline_ms`. If the hard deadline comes first,
+the runtime terminates the call through the normal deadline settlement path.
 
 Initial MCP readiness uses a separate native policy in `rustx.toml`:
 
@@ -551,23 +592,20 @@ every projection that leaves native authority carries the identities alone, so a
 client can discover, attribute and override an environment variable without ever
 reading its value.
 
-Each `native_tools.<read|write|edit|glob|grep|bash>` object and each
-`mcp_tool_policies.<source>` object has `execution` (`foreground_only`,
-`background_only`, `model_selectable`), `concurrency` (`sequential`, `parallel`),
-and `approval` (`never`, `always`). Native defaults are Tool-specific:
-Read/Glob/Grep use foreground, parallel, never; Write/Edit use foreground,
-sequential, always; Bash uses model-selectable, sequential, always. MCP policy
-defaults are foreground, sequential, never. Omitted members of a replacement
-object use these product defaults, never lower-source values. Python uses the
-same invocation engine with native source policy; it has no separate authored
-policy engine. Runtime control and Plugin Tools keep their domain-owned policies.
-`read_image` has fixed foreground/parallel/approval-never policy; its selection
-still uses `agent.tools.builtin`.
+Native and MCP invocation policies are product defaults (Issue #544): Bash is
+`model_selectable`, other native tools and MCP bindings are `foreground_only`.
+Tool-level `native_tools` / `mcp_tool_policies` execution overlays are removed
+and rejected as unknown fields. Permission is owned by `approval_mode` plus
+resource three-mode overrides. Python uses the same invocation engine with
+native source policy; it has no separate authored policy engine. Runtime
+control and Plugin Tools keep their domain-owned policies. `read_image` has
+fixed foreground-only policy; its selection still uses `agent.tools.builtin`.
 
-`app_server` accepts positive bounded `max_resident_runtimes` (8),
-`max_connections` (32), `max_external_attachments` (64), `idle_grace_ms` (300000),
-and `shutdown_deadline_ms` (30000). It is User-authored process policy. Workspace
-authoring is rejected and application cannot rebind the process.
+`app_server` accepts optional positive bounded `max_resident_runtimes` (unset /
+`None` by default so server residency is uncapped; when configured, `1..=256`),
+plus `max_connections` (32), `max_external_attachments` (64), `idle_grace_ms`
+(300000), and `shutdown_deadline_ms` (30000). It is User-authored process policy.
+Workspace authoring is rejected and application cannot rebind the process.
 
 ## Exact overlay matrix
 
@@ -576,7 +614,7 @@ units; there is no recursive TOML merge.
 
 | Domain | Atomic replacement unit | Explicit empty behavior |
 | --- | --- | --- |
-| Independent scalars | `agent_id`, `approval_mode`, Root `description`, Root `instructions` individually | Empty strings undergo the field's validation |
+| Independent scalars | `agent_id`, `approval_mode`, Root `description` individually | Empty strings undergo the field's validation |
 | Providers | Complete `providers.<name>` | An incomplete Provider fails; `{}` map replaces no identities |
 | Models | Complete `models.<name>` | An incomplete Model fails; `{}` map replaces no identities |
 | Root model | Complete `agent.model` | Missing required model fails; optional members use domain defaults |
@@ -587,10 +625,7 @@ units; there is no recursive TOML merge.
 | Plugins | Complete `agent.plugins.<plugin>` object | Empty object defaults off; omitted contributors use that Plugin's defaults |
 | Agent delegation | Complete `agent.agents` array | `[]` permits no named Agents and composes no Agent controls |
 | Workflow enablement | `agent.workflows` array, merged across User and Workspace | `[]` adds none; it never disables a Global Workflow |
-| Project guidance | Complete `agent.agents_md` object | `{}` uses inherit=true, files=[] |
-| Native invocation policy | Complete `native_tools.<tool>` object | `{}` restores that Tool's product defaults |
-| MCP invocation policy | Complete `mcp_tool_policies.<server>` object | `{}` restores domain defaults |
-| Context | Complete `context` object | `{}` restores product defaults |
+| Project guidance | Complete `agent.agents_md` object | `{}` uses inherit=true |
 | Model timeouts | Complete `model_timeout_policy` object | `{}` restores product defaults |
 | Tool deadlines | Complete `tool_deadline_policy` object | `{}` restores product defaults |
 | Initial MCP readiness wait | Complete `mcp_startup_policy` object | `{}` restores the 15,000 ms product default |
@@ -608,22 +643,22 @@ explicitly supplied members.
 
 ## Resources and admission
 
-For every Skill, Agent, Workflow, Python package and MCP identity, the Workspace
+For every Agent, Workflow, Python package and MCP identity, the Workspace
 definition shadows the complete User definition. Shadow selection occurs before
 validation. An invalid Workspace duplicate never restores a valid User duplicate.
 Unused invalid resources yield bounded ordered diagnostics; selecting an invalid
 resource fails the typed resolution or admission operation. A malformed collection
 whose identities cannot be read cannot expose lower definitions through fallback.
 
-Skills use standard Agent Skills packages at `skills/<name>/SKILL.md`. `skills`
-selection is prompt visibility, not a filesystem ACL. The system prompt provides
-the resolved absolute User and Workspace Skill collection roots without listing
-every absolute Skill path. Metadata supports progressive disclosure; bodies are
-read through ordinary model-independent Tool behavior. Discovery and source
-revisions read only normalized frontmatter definitions; bodies and assets never
-affect configuration identity. A child inherits frozen definitions, effective
-source roots and actual SKILL.md locations, without discovery or package copying.
-Tools read current runtime files. See [Skill discovery](skill-discovery.md).
+Skills are discovered from `<workspace>/.agents/skills` and
+`~/rustx/.agents/skills`, in that order. Collection and instruction symlinks
+may resolve outside these directories. The first valid definition of a name wins. The root Agent advertises eligible Skills
+by default, with exact selections and `[]` available in `agent.skills`.
+The system prompt includes names, descriptions, and real instruction paths
+when Read or Bash is available. Skill bodies and supporting files are read on
+demand. `disable-model-invocation: true` keeps a Skill in the management catalog
+and out of the automatic prompt. Child Agents receive frozen Skill metadata.
+See [Skill discovery](skill-discovery.md).
 
 Named Agents use complete TOML profiles at `agents/<name>.toml` with description,
 instructions, optional model selection, Native/source Tools, Skills, Plugins,
@@ -898,7 +933,10 @@ committed named Agent's explicit selection resolves to — the catalog arrives w
 that change's commit,
 together with any capability or context change of the same generation. A cold
 Session receives the catalog when it next becomes resident. New Sessions start
-from the Workspace's published creation catalog.
+from the Workspace's published creation catalog. A typed settings edit can
+publish a validated catalog and default for new Sessions at the source commit,
+including when no Session is resident. Other source units still go through their
+ordinary preparation and adoption.
 
 A configured selection the published catalog does not admit is **unavailable**.
 The Session keeps it configured — nothing switches it to the catalog default or
@@ -911,8 +949,10 @@ are refused with `model_unavailable`, and inbound accepted before the publicatio
 is held, never run on the removed selection and never dropped. Held work does not
 make the Session busy for the correction. The correction is an ordinary
 `session/setModel` with a complete selection the
-catalog admits, primary and explicit auxiliary selections alike; it commits through the usual
-fence and admits held work with exactly the new selection.
+catalog admits, primary and explicit auxiliary selections alike. The primary-model
+picker can explicitly request that a carried auxiliary policy whose model was removed
+follow the primary model. Both corrections commit through the usual fence and admit
+held work with the resulting selection.
 
 The committed generation's `source_revisions` stay the source manifest its context
 was resolved from. Independently published units — execution policy, shared
@@ -1016,12 +1056,11 @@ A bounded native watcher (the `notify` crate) feeds external edits into the same
 path as a native write. Coverage is the User document's directory, for that one
 file; the User resource root `~/rustx/.agents` for `mcp.toml`, with its
 `agents`, `tools` and `workflows` directories recursively (its parent
-until it exists), plus the Skill collection and each direct candidate directory
-non-recursively for candidate changes and `SKILL.md` replacement; each Workspace that holds source authority or a Session's
-configuration, for `rustx.toml`, root `*.md` and the guidance files; and that
-Workspace's `.agents` in the same way. The guidance files are exactly the
-loader's (`AGENTS.override.md`, `AGENTS.md`, `AGENTS.MD`, `CLAUDE.md`,
-`CLAUDE.MD`), at a Workspace root and at the User resource root. Anything else
+until it exists), plus Skill collections and grouping directories non-recursively
+for discovery changes and instruction replacement; each Workspace that holds source authority or a Session's
+configuration, for `rustx.toml` and `AGENTS.md`; and that Workspace's
+`.agents` in the same way. The User resource root also watches its
+`AGENTS.md`. Anything else
 under `.agents`, such as Session uploads, is neither watched nor routed. A
 notification for a watched directory or its ancestor may mean it was replaced at
 the same path, so those watches are registered again, and only a watch that
@@ -1057,7 +1096,7 @@ coerces or invents a value.
 | Unknown entry in `agent.tools.builtin` | That element is deleted |
 | Repeated ordinary `agent.tools.builtin` entry | Later occurrences are deleted; the first stays |
 | Agent control or Plugin-owned Tool in `agent.tools.builtin` | That element is deleted, with its classified reason |
-| Unsupported key under `native_tools` | That policy entry is deleted |
+| Obsolete `native_tools` / `mcp_tool_policies` overlay | That unknown top-level table is deleted |
 | Explicit `schema_version` other than the current version (older or newer) | Set to the current version, only if the whole candidate then validates |
 | Omitted `schema_version` | Stays omitted |
 | Invalid TOML syntax, wrong type or value of a known field, missing required facts, broken Provider/Model references, invalid `request_params` JSON, `app_server` in a Workspace, any other remaining failure | Nothing is edited; the source is unchanged and reported `unresolved` |
@@ -1065,14 +1104,14 @@ coerces or invents a value.
 Eligibility comes from the generated source schema of `RuntimeLayer`
 (`schemas/rustx.schema.json`): only keys of closed objects
 (`additionalProperties: false`) are fields. Declared open maps — Provider,
-Model and Profile identities, `agent.tools.sources`, `environment`,
-`mcp_tool_policies` — hold authored identities, never unknown fields, and the
-JSON inside `request_params` is an opaque string that is never entered. A union
-is entered only through the one alternative that admits the authored shape, so
-an unknown `mode` tag selects nothing and nothing beneath it is touched. Tool
-entries are classified by the native Tool domain itself (the Agent control
-vocabulary, the extension plane and the definitions a root profile can select),
-which is also the owner of the strict `agent.tools.builtin` validation.
+Model and Profile identities, `agent.tools.sources`, `environment` — hold
+authored identities, never unknown fields, and the JSON inside `request_params`
+is an opaque string that is never entered. A union is entered only through the
+one alternative that admits the authored shape, so an unknown `mode` tag
+selects nothing and nothing beneath it is touched. Tool entries are classified
+by the native Tool domain itself (the Agent control vocabulary, the extension
+plane and the definitions a root profile can select), which is also the owner
+of the strict `agent.tools.builtin` validation.
 
 Candidate construction uses `toml_edit` in one finite pass over one exact byte
 revision: comments, formatting, quoting, secrets and every unrelated value stay as
@@ -1086,12 +1125,12 @@ resolution and source inspection share:
   model: App Server process policy, every Provider and Model entry on its own
   terms (identities, endpoint, credential source, limits, capabilities, Profiles,
   compatibility fields, Model `request_params`), and every root runtime
-  constraint the document decides alone (context and deadline policies, the Tool
+  constraint the document decides alone (deadline policies, the Tool
   environment, the root Agent profile and Tool selection, subagent concurrency,
   admission and Workflow identities).
 - **Composition-dependent constraints apply once the composition is known**: a
   Model's Provider, a non-empty catalog, the selected models, their Profiles and
-  overrides, and the context budgets they bound. A source may leave these facts
+  overrides. A source may leave these facts
   to the other scope. A Workspace is composed over the current User source; the
   User is composed with the selected Workspace at Session creation, load and
   reconcile, and is checked on its own terms only at startup, where no Workspace
@@ -1100,16 +1139,16 @@ resolution and source inspection share:
   without a default model is incomplete, not invalid, once everything else holds.
 
 Every candidate is also bounded in bytes: its complete serialization must fit the
-1 MiB limit every authored file reader enforces (`bounded_file`), checked before
+1 MiB limit the authored document reader enforces (`bounded_file`), checked before
 any lock or backup. A repair that would grow a source past it — `schema_version
 = 9` becoming `10` in a document already at the limit — is `unresolved` with no
 backup, and the source is unchanged. The source publication primitive fences the
 same bound for every write, so `configuration/sourceWrite` refuses an oversized
 document as invalid; nothing is published that its own reader would refuse.
 
-`.agents` resources (MCP servers named by `mcp_tool_policies`, Agents, Skills)
-are not source facts. Nothing here resolves credentials, connects MCP, prepares
-Python, creates a Session or calls a model.
+`.agents` resources (MCP servers, Agents, Skills) are not source facts. Nothing
+here resolves credentials, connects MCP, prepares Python, creates a Session or
+calls a model.
 
 A changed source is committed through the same native writer primitive as
 `configuration/sourceWrite`, under the same physical authority: the directory
@@ -1242,7 +1281,7 @@ forgotten, which reads as having no receipt. Receipt ids name occurrences; they
 never order them. A receipt is withdrawn only when its source is found intrinsically healthy;
 a client deciding what to present reconciles against that order, never against
 which receipts it already showed (see [TUI and App Server](tui-app-server.md)
-and the [protocol](app-server-protocol.md#automatic-source-repair-receipts-v50)).
+and the [protocol](app-server-protocol.md#automatic-source-repair-receipts-v52)).
 A connection's interest is the User and the 64 Workspaces it most recently
 addressed. Each admission — including addressing a forgotten Workspace again —
 delivers the source's current level once, at the sequence it was read at: its
@@ -1405,13 +1444,13 @@ with those of an image-capable deployment:
 
 ```toml
 [providers.vision]
+protocol = "anthropic_messages"
 base_url = "https://api.example.invalid"
 api_key = "$VISION_API_KEY"
 
 [models.vision]
 provider = "vision"
 id = "image-capable-wire-model-id"
-protocol = "anthropic_messages"
 context_window = 128000
 max_output_tokens = 4096
 

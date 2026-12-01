@@ -22,7 +22,7 @@ from fake_provider.scenario import (
     Text,
     Usage,
 )
-from fake_provider.scenarios.conformance import SUMMARY_INSTRUCTION
+from fake_provider.scenarios.conformance import SUMMARY_INSTRUCTION, summary_json
 
 INTEGRATION_MODEL = "integration-model"
 PROMPT = "hello from the tui"
@@ -40,17 +40,9 @@ SUMMARY_TWO_TEXT = "tui summary two: the assistant produced filler report two."
 
 
 def _filler(marker: str) -> str:
-    """~200 KB of deterministic filler, worth roughly 51k estimated tokens.
-
-    The compaction describe block publishes a 56k-token window with a 1.5k
-    reserve and a 1k output budget. Both the soft input limit and the summary
-    input limit carry the reserve, so both are 53.4k: above this span's
-    estimate and below the whole next-turn request estimate. The block text is
-    byte-identical to the Rust conformance scenarios' so the same proven
-    margins hold.
-    """
+    """Match the conformance fixture's 49.6k-token automatic-policy range."""
     return (marker + " ") + " ".join(
-        f"compaction filler block {index:05d}." for index in range(6800)
+        f"compaction filler block {index:05d}." for index in range(6400)
     )
 
 
@@ -213,7 +205,7 @@ def tui_compaction() -> Scenario:
                 body_contains=(SUMMARY_INSTRUCTION, FILLER_ONE_MARKER),
                 body_excludes=(FILLER_TWO_MARKER,),
             ),
-            Stream(Text(SUMMARY_ONE_TEXT), Finish("stop")),
+            Stream(Text(summary_json(SUMMARY_ONE_TEXT)), Finish("stop")),
         ),
         Step(
             Expect(
@@ -232,7 +224,7 @@ def tui_compaction() -> Scenario:
                 body_contains=(SUMMARY_INSTRUCTION, SUMMARY_ONE_TEXT, FILLER_TWO_MARKER),
                 body_excludes=(FILLER_ONE_MARKER,),
             ),
-            Stream(Text(SUMMARY_TWO_TEXT), Finish("stop")),
+            Stream(Text(summary_json(SUMMARY_TWO_TEXT)), Finish("stop")),
         ),
         Step(
             Expect(
@@ -299,7 +291,12 @@ def tui_subagent_inspection() -> Scenario:
     question = json.dumps({"questions": [{"question": "Inspection checkpoint?", "header": "Inspect", "options": [{"label": "Continue", "description": "Continue inspection"}, {"label": "Stop", "description": "Stop inspection"}]}]})
     return Scenario("tui_subagent_inspection",
         Step(Expect(protocol=OPENAI_CHAT_COMPLETIONS, model=INTEGRATION_MODEL, tools_include=("subagent",)),
-             Stream(ToolCall("spawn-child", "subagent", '{"agent":"researcher","title":"Research canonical history","task":"Inspect canonical child history"}'), Finish("tool_calls"))),
+             Stream(ToolCall("spawn-child", "subagent", json.dumps({
+                 "agent": "researcher",
+                 "title": "Research canonical history",
+                 "task": "Inspect canonical child history",
+                 "elevation_reason": "integration fixture escalates subagent under Plan mode",
+             }, separators=(",", ":"))), Finish("tool_calls"))),
         *(Step(Expect(protocol=OPENAI_CHAT_COMPLETIONS, model=INTEGRATION_MODEL, tools_include=("ask_user",)),
                Stream(Gate(f"inspection-request-{index}"), ToolCall(f"inspection-question-{index}", "ask_user", question), Finish("tool_calls"), Usage(10, 2))) for index in range(2)),
         Step(Expect(protocol=OPENAI_CHAT_COMPLETIONS, model=INTEGRATION_MODEL, tools_include=("ask_user",)),
@@ -387,8 +384,11 @@ def tui_agent_interrupt() -> Scenario:
         Step(Expect(protocol=OPENAI_CHAT_COMPLETIONS, model=INTEGRATION_MODEL,
                     body_contains=("TUI_AGENT_PARENT",), tools_include=("subagent",)),
              Stream(ToolCall("tui-agent-create", "subagent", json.dumps({
-                 "agent": "reviewer", "title": "Review workspace", "task": "TUI_AGENT_CHILD: inspect the workspace",
-             })), Finish("tool_calls"))),
+                 "agent": "reviewer",
+                 "title": "Review workspace",
+                 "task": "TUI_AGENT_CHILD: inspect the workspace",
+                 "elevation_reason": "integration fixture escalates subagent under Plan mode",
+             }, separators=(",", ":"))), Finish("tool_calls"))),
         *(Step(Expect(protocol=OPENAI_CHAT_COMPLETIONS, model=INTEGRATION_MODEL),
                Stream(Gate(f"interrupt-initial-{index}"), Text("Initial request complete."), Finish()),
                allow_disconnect=True) for index in range(2)),

@@ -28,10 +28,21 @@ fn references(messages: &mut [MessageBlock], mut visit: impl FnMut(&mut Artifact
                 }
             }
             MessageBlock::Tool(tool) => {
-                for r in &mut tool.result.artifacts {
+                if tool.result.artifacts.is_empty()
+                    && !tool.result.content.iter().any(|block| {
+                        matches!(
+                            block,
+                            ToolResultContent::File(_) | ToolResultContent::Image(_)
+                        )
+                    })
+                {
+                    continue;
+                }
+                let result = std::sync::Arc::make_mut(&mut tool.result);
+                for r in &mut result.artifacts {
                     visit(&mut r.artifact_id);
                 }
-                for block in &mut tool.result.content {
+                for block in &mut result.content {
                     match block {
                         ToolResultContent::File(r) => visit(&mut r.artifact_id),
                         ToolResultContent::Image(r) => visit(&mut r.artifact_id),
@@ -166,6 +177,9 @@ pub(super) fn materialize(
         let messages: BTreeMap<_, _> = canonical.iter().map(|m| (m.id().clone(), m)).collect();
         let mut fingerprints = BTreeMap::new();
         for checkpoint in &mut projections {
+            // Artifact remapping changes the immutable source bodies. Never
+            // carry an old native coverage proof into the materialized seed.
+            checkpoint.candidate.prefix_coverage = None;
             let remap = |reference: &mut crate::model::projected::CanonicalMessageRef| -> Result<(),Box<dyn std::error::Error>> {
                 let message = messages.get(&reference.message_id).ok_or("missing destination-owned Original after artifact copy")?;
                 *reference = crate::model::projected::CanonicalMessageRef::of(conversation,message);

@@ -20,9 +20,8 @@ use rustx::runtime_client::{
     RuntimeClientRequest, RuntimeClientResult,
 };
 use rustx::tools::executor::ToolRegistry;
-use rustx::tools::types::{
-    ToolConcurrencyPolicy, ToolExecutionPolicy, ToolOrigin, ToolReplayPolicy,
-};
+use rustx::tools::types::{ToolExecutionPolicy, ToolOrigin, ToolReplayPolicy};
+use support::audit::assert_permission_reminder;
 use support::fake::{
     FakeModel, FakeStep, FakeTool, ScriptedCall, await_started, success_result, tool_call_events,
 };
@@ -208,7 +207,12 @@ async fn submit_idle_admits_and_settles_asynchronously() {
         .checkpoint()
         .map(|checkpoint| (checkpoint.snapshot, checkpoint.cursor))
         .expect("snapshot");
-    assert_eq!(snapshot.messages.len(), 3);
+    assert_eq!(snapshot.messages.len(), 4);
+    let reminder = assert_permission_reminder(&snapshot.messages);
+    assert!(requests[0].messages.iter().any(|message| {
+        matches!(message, rustx::model::ModelInputMessage::Canonical(MessageBlock::User(user))
+            if user.id == reminder.id)
+    }));
     assert!(matches!(
         snapshot.attempt.expect("attempt").phase,
         rustx::runtime_client::RuntimeClientAttemptPhase::Settled { .. }
@@ -307,7 +311,10 @@ async fn submit_while_busy_queues_for_the_next_drain() {
         .checkpoint()
         .map(|checkpoint| (checkpoint.snapshot, checkpoint.cursor))
         .expect("snapshot");
-    assert!(snapshot.inbound.pending.is_empty());
+    assert_eq!(
+        snapshot.inbound.pending,
+        [] as [crate::runtime_client::snapshot::InboundItemView; 0]
+    );
 }
 
 /// Protocol cancellation of the current attempt: acceptance is not
@@ -401,21 +408,11 @@ async fn foreground_tools_project_with_stable_identities() {
     }));
     let model = FakeModel::new(vec![first, one_turn_stop()]);
     let (tool_a, release_a) = FakeTool::parking(
-        common::tool_policies(
-            "alpha",
-            "tool-alpha",
-            ToolExecutionPolicy::ForegroundOnly,
-            ToolConcurrencyPolicy::Parallel,
-        ),
+        common::tool_policies("alpha", "tool-alpha", ToolExecutionPolicy::ForegroundOnly),
         success_result("a"),
     );
     let (tool_b, release_b) = FakeTool::parking(
-        common::tool_policies(
-            "beta",
-            "tool-beta",
-            ToolExecutionPolicy::ForegroundOnly,
-            ToolConcurrencyPolicy::Parallel,
-        ),
+        common::tool_policies("beta", "tool-beta", ToolExecutionPolicy::ForegroundOnly),
         success_result("b"),
     );
     let mut started_a = tool_a.started();
@@ -600,8 +597,8 @@ async fn streaming_repair_from_a_mid_stream_snapshot() {
         }]
     );
 
-    // Release and resume after C: exactly the remaining delta arrives, so
-    // the client reconstructs "hello world" with no duplicate output.
+    // Resume after the checkpoint cursor. The final canonical notification
+    // replaces the partial prefix; no transient final delta is replayed.
     release_tx.send(true).expect("release");
     let resumed = receive_until(&subscription, |event| {
         event
@@ -623,10 +620,33 @@ async fn streaming_repair_from_a_mid_stream_snapshot() {
             _ => None,
         })
         .collect();
+    assert!(
+        deltas.is_empty(),
+        "the final tail uses the canonical notification"
+    );
+    let committed: Vec<_> = resumed
+        .iter()
+        .flat_map(|event| event.event.facts())
+        .filter_map(|fact| match fact {
+            RuntimeClientEvent::MessageCommitted {
+                message: MessageBlock::Assistant(assistant),
+                ..
+            } => Some(assistant),
+            _ => None,
+        })
+        .collect();
     assert_eq!(
-        deltas,
-        vec!["world".to_owned()],
-        "no duplicated output after resume"
+        committed.len(),
+        1,
+        "one canonical rebind after the partial checkpoint"
+    );
+    assert_eq!(
+        committed[0].content,
+        vec![rustx::message::types::AssistantContentBlock::Text(
+            rustx::message::content::TextBlock {
+                text: "hello world".into()
+            }
+        )]
     );
 
     let (final_snapshot, _) = host
@@ -752,9 +772,10 @@ async fn stalled_subscriber_resyncs_explicitly_and_never_buffers() {
         .expect("snapshot");
     assert_eq!(
         snapshot.messages.len(),
-        2,
-        "the inbound message and admitted Agent Status fact committed"
+        3,
+        "the inbound message, Agent Status and permission reminder committed"
     );
+    let reminder_id = assert_permission_reminder(&snapshot.messages).id.clone();
     let mut resumed = attachment
         .subscribe_events(cursor)
         .expect("the snapshot cursor is always serviceable");
@@ -820,7 +841,11 @@ async fn stalled_subscriber_resyncs_explicitly_and_never_buffers() {
         .checkpoint()
         .map(|checkpoint| (checkpoint.snapshot, checkpoint.cursor))
         .expect("snapshot");
-    assert_eq!(final_snapshot.messages.len(), 3);
+    assert_eq!(final_snapshot.messages.len(), 4);
+    assert_eq!(
+        assert_permission_reminder(&final_snapshot.messages).id,
+        reminder_id
+    );
     assert!(matches!(
         final_snapshot.attempt.expect("attempt").phase,
         rustx::runtime_client::RuntimeClientAttemptPhase::Settled { .. }
@@ -1082,7 +1107,7 @@ async fn agent_status_shares_one_composition() {
     );
     assert_eq!(
         snapshot.statuses.as_slice(),
-        std::slice::from_ref(status_view),
+        std::slice::from_ref(status_view.as_ref()),
         "the snapshot window and the live event describe one composition"
     );
 }
@@ -1152,7 +1177,10 @@ async fn disabled_time_and_background_with_no_actionable_todos_emit_no_status() 
         .checkpoint()
         .map(|checkpoint| (checkpoint.snapshot, checkpoint.cursor))
         .expect("snapshot");
-    assert!(snapshot.statuses.is_empty());
+    assert_eq!(
+        snapshot.statuses,
+        [] as [crate::observation::status::AgentStatusView; 0]
+    );
 }
 
 /// Agent Status is composed **exactly once** per model request that
@@ -1182,12 +1210,7 @@ async fn agent_status_is_composed_exactly_once_per_request() {
     }));
     let model = FakeModel::new(vec![first, one_turn_stop()]);
     let tool = FakeTool::new(
-        common::tool_policies(
-            "alpha",
-            "tool-alpha",
-            ToolExecutionPolicy::ForegroundOnly,
-            ToolConcurrencyPolicy::Sequential,
-        ),
+        common::tool_policies("alpha", "tool-alpha", ToolExecutionPolicy::ForegroundOnly),
         success_result("a"),
     );
     let mut tools = ToolRegistry::new();
@@ -1316,10 +1339,8 @@ async fn capability_projection_carries_builtin_tools_and_revision() {
                 id: ToolId::new("tool-ls"),
                 name: "ls".to_owned(),
                 description: "list files".to_owned(),
-                input_schema: serde_json::json!({"type": "object"}),
+                input_schema: serde_json::json!({"type": "object"}).into(),
                 execution_policy: ToolExecutionPolicy::ForegroundOnly,
-                concurrency_policy: ToolConcurrencyPolicy::Sequential,
-                approval_policy: rustx::tools::types::ToolApprovalPolicy::Never,
                 replay_policy: ToolReplayPolicy::Never,
                 origin: ToolOrigin::Builtin,
             },
@@ -1328,10 +1349,8 @@ async fn capability_projection_carries_builtin_tools_and_revision() {
                     id: ToolId::new("tool-ls"),
                     name: "ls".to_owned(),
                     description: "list files".to_owned(),
-                    input_schema: serde_json::json!({"type": "object"}),
+                    input_schema: serde_json::json!({"type": "object"}).into(),
                     execution_policy: ToolExecutionPolicy::ForegroundOnly,
-                    concurrency_policy: ToolConcurrencyPolicy::Sequential,
-                    approval_policy: rustx::tools::types::ToolApprovalPolicy::Never,
                     replay_policy: ToolReplayPolicy::Never,
                     origin: ToolOrigin::Builtin,
                 },
@@ -1365,7 +1384,10 @@ async fn capability_projection_carries_builtin_tools_and_revision() {
     assert_eq!(capabilities.tools[0].id, ToolId::new("tool-ls"));
     assert_eq!(capabilities.tools[0].name, "ls");
     assert_eq!(capabilities.tools[0].origin, ToolOrigin::Builtin);
-    assert!(capabilities.skills.is_empty());
+    assert_eq!(
+        capabilities.skills,
+        [] as [crate::observation::capability_source::RuntimeClientSkill; 0]
+    );
 
     // The snapshot carries the same semantic projection (one
     // implementation, not two).
@@ -1373,5 +1395,5 @@ async fn capability_projection_carries_builtin_tools_and_revision() {
         .checkpoint()
         .map(|checkpoint| (checkpoint.snapshot, checkpoint.cursor))
         .expect("snapshot");
-    assert_eq!(snapshot.capabilities, capabilities);
+    assert_eq!(snapshot.capabilities.as_ref(), &capabilities);
 }

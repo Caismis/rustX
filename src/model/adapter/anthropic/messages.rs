@@ -20,10 +20,10 @@ use reqwest::header::HeaderValue;
 use crate::message::types::ContentBlockIndex;
 use crate::model::adapter::block_index::BlockAllocator;
 use crate::model::adapter::proposal::{accept_tool_call_arguments, resolve_tool_identity};
-use crate::model::adapter::traits::{
+use crate::model::adapter::validation::{PreparedModelRequest, ValidatedTools, prepare_request};
+use crate::model::adapter::{
     ModelAdapter, ModelStream, ModelStreamItem, ModelStreamProgress, model_stream_of_failure,
 };
-use crate::model::adapter::validation::{ValidatedTools, validate_request};
 use crate::model::error::{
     ModelError, ModelErrorKind, ModelRetryDisposition, is_context_window_error,
 };
@@ -36,8 +36,8 @@ use crate::tools::types::ToolCallStart;
 
 use super::config::AnthropicAdapterConfig;
 use super::mapping::{
-    is_refusal, map_finish_reason, normalize_http_error, normalize_usage, stream_retry_disposition,
-    translate_request,
+    NativeFormat, invalid_request, is_native_format_rejection, is_refusal, map_finish_reason,
+    normalize_http_error_for_format, normalize_usage, stream_retry_disposition,
 };
 use super::wire::{WireEvent, WireUsage, parse_event};
 
@@ -52,6 +52,15 @@ type SseStream = Pin<
             > + Send,
     >,
 >;
+
+fn messages_url(base: &str) -> String {
+    let base = base.trim_end_matches('/');
+    if base.ends_with("/v1") {
+        format!("{base}/messages")
+    } else {
+        format!("{base}/v1/messages")
+    }
+}
 
 /// Adapter for the Anthropic Messages protocol.
 pub struct AnthropicMessagesAdapter {
@@ -80,7 +89,7 @@ impl AnthropicMessagesAdapter {
             api_key,
             api_base,
             anthropic_version,
-            http_client: http_client.unwrap_or_default(),
+            http_client: http_client.unwrap_or_else(super::super::transport::default_client),
         }
     }
 }
@@ -91,31 +100,39 @@ impl ModelAdapter for AnthropicMessagesAdapter {
     }
 
     fn stream(&self, request: ModelRequest, cancellation: CancellationSignal) -> ModelStream {
-        #[cfg(feature = "issue-387-profile")]
-        let _profile =
-            crate::model::adapter::profile::RequestScope::new(self.protocol(), "dispatch");
-        let validated = match validate_request(&request, self.protocol()) {
-            Ok(validated) => validated,
-            Err(error) => return model_stream_of_failure(error),
-        };
-        let wire_request = match translate_request(&request, &validated) {
-            Ok(translated) => translated,
-            Err(error) => return model_stream_of_failure(error),
-        };
+        match prepare_request(request, self.protocol()) {
+            Ok(prepared) => self.stream_prepared(prepared, cancellation),
+            Err(error) => model_stream_of_failure(error),
+        }
+    }
+
+    fn stream_prepared(
+        &self,
+        request: PreparedModelRequest,
+        cancellation: CancellationSignal,
+    ) -> ModelStream {
+        let PreparedModelRequest {
+            input, body, tools, ..
+        } = request;
+        if input.protocol() != self.protocol() {
+            return model_stream_of_failure(invalid_request("prepared request protocol mismatch"));
+        }
         let state = AnthropicPhase::Preparing {
             api_key: self.api_key.clone(),
-            url: format!("{}/v1/messages", self.api_base),
+            url: messages_url(&self.api_base),
             anthropic_version: self.anthropic_version.clone(),
             http_client: self.http_client.clone(),
-            response_byte_limit: request.response_byte_limit,
-            wire_request: crate::model::adapter::provider_request(wire_request),
-            normalizer: AnthropicStreamNormalizer::new(validated),
+            response_byte_limit: input.response_byte_limit,
+            wire_request: body,
+            normalizer: AnthropicStreamNormalizer::new(tools)
+                .with_native_format(NativeFormat::from_request(&input)),
             cancellation,
         };
         Box::pin(futures_util::stream::unfold(state, anthropic_phase_next))
     }
 }
 
+#[allow(clippy::too_many_lines)] // Preserve cancellation and terminal precedence in the single stream state machine.
 async fn anthropic_phase_next(phase: AnthropicPhase) -> Option<(ModelStreamItem, AnthropicPhase)> {
     match phase {
         AnthropicPhase::Preparing {
@@ -170,8 +187,9 @@ async fn anthropic_phase_next(phase: AnthropicPhase) -> Option<(ModelStreamItem,
                 &url,
                 &anthropic_version,
                 &http_client,
-                &wire_request,
+                wire_request,
                 response_byte_limit,
+                normalizer.native_format,
                 cancellation.clone(),
             )
             .await
@@ -233,13 +251,15 @@ enum OpeningOutcome {
 /// cancellation-aware: cancellation while waiting for the response headers
 /// drops the in-flight request and terminates with `Failed(Cancelled)`
 /// without retry.
+#[allow(clippy::too_many_arguments)] // Provider-owned HTTP fields and explicit request/cancellation authority.
 async fn open_stream(
     api_key: &str,
     url: &str,
     anthropic_version: &str,
     http_client: &reqwest::Client,
-    wire_request: &crate::model::adapter::ProviderRequest,
+    wire_request: bytes::Bytes,
     response_byte_limit: Option<usize>,
+    native_format: NativeFormat,
     cancellation: CancellationSignal,
 ) -> OpeningOutcome {
     let send = http_client
@@ -249,8 +269,9 @@ async fn open_stream(
             HeaderValue::from_static("application/json"),
         )
         .header("x-api-key", api_key)
+        .bearer_auth(api_key)
         .header("anthropic-version", anthropic_version)
-        .json(wire_request)
+        .body(wire_request)
         .send();
     let response = tokio::select! {
         response = send => response,
@@ -273,9 +294,13 @@ async fn open_stream(
             let body = response
                 .bytes()
                 .await
-                .map(|bytes| bytes.to_vec())
-                .unwrap_or_default();
-            OpeningOutcome::Failed(normalize_http_error(status, &headers, &body))
+                .map_or_default(|bytes| bytes.to_vec());
+            OpeningOutcome::Failed(normalize_http_error_for_format(
+                status,
+                &headers,
+                &body,
+                native_format,
+            ))
         }
         Ok(response) => {
             let stream: SseStream = Box::pin(response.bytes_stream().eventsource());
@@ -402,7 +427,7 @@ enum AnthropicPhase {
         anthropic_version: String,
         http_client: reqwest::Client,
         response_byte_limit: Option<usize>,
-        wire_request: crate::model::adapter::ProviderRequest,
+        wire_request: bytes::Bytes,
         normalizer: AnthropicStreamNormalizer,
         cancellation: CancellationSignal,
     },
@@ -412,7 +437,7 @@ enum AnthropicPhase {
         anthropic_version: String,
         http_client: reqwest::Client,
         response_byte_limit: Option<usize>,
-        wire_request: crate::model::adapter::ProviderRequest,
+        wire_request: bytes::Bytes,
         normalizer: AnthropicStreamNormalizer,
         cancellation: CancellationSignal,
     },
@@ -478,7 +503,8 @@ enum AnthropicBlockState {
 /// Normalizes the Anthropic stream into canonical events.
 #[derive(Debug)]
 struct AnthropicStreamNormalizer {
-    tools: ValidatedTools,
+    tools: std::sync::Arc<ValidatedTools>,
+    native_format: NativeFormat,
     blocks: BlockAllocator<AnthropicBlockKey>,
     block_states: BTreeMap<u32, AnthropicBlockState>,
     message_start_usage: Option<WireUsage>,
@@ -491,8 +517,9 @@ struct AnthropicStreamNormalizer {
 }
 
 impl AnthropicStreamNormalizer {
-    fn new(tools: ValidatedTools) -> Self {
+    fn new(tools: std::sync::Arc<ValidatedTools>) -> Self {
         Self {
+            native_format: NativeFormat::Absent,
             tools,
             blocks: BlockAllocator::new(),
             block_states: BTreeMap::new(),
@@ -504,6 +531,11 @@ impl AnthropicStreamNormalizer {
             terminal_emitted: false,
             pending_progress: None,
         }
+    }
+
+    fn with_native_format(mut self, native_format: NativeFormat) -> Self {
+        self.native_format = native_format;
+        self
     }
 
     fn push_event(&mut self, data: &str) -> Result<Vec<ModelStreamItem>, ModelError> {
@@ -519,6 +551,7 @@ impl AnthropicStreamNormalizer {
         Ok(items)
     }
 
+    #[allow(clippy::too_many_lines)] // Normalize one closed wire event vocabulary without altering lifecycle order.
     fn push_events(&mut self, data: &str) -> Result<Vec<ModelEvent>, ModelError> {
         let event = parse_event(data)
             .map_err(|e| provider_error(format!("malformed Anthropic stream event: {e}")))?;
@@ -577,15 +610,14 @@ impl AnthropicStreamNormalizer {
                         .latest_usage
                         .as_ref()
                         .filter(|usage| usage_has_evidence(usage))
-                        .map(|usage| {
+                        .map_or_default(|usage| {
                             vec![ModelEvent::UsageUpdate {
                                 usage: normalize_usage(
                                     self.message_start_usage.as_ref(),
                                     Some(usage),
                                 ),
                             }]
-                        })
-                        .unwrap_or_default())
+                        }))
                 }
             }
             WireEvent::MessageStop => self.terminal(),
@@ -605,20 +637,38 @@ impl AnthropicStreamNormalizer {
                     .precise_error_type
                     .clone()
                     .or_else(|| error.error_type.clone());
+                let mut kind =
+                    stream_error_kind(provider_code.as_deref(), error.message.as_deref());
+                if matches!(
+                    kind,
+                    ModelErrorKind::InvalidRequest | ModelErrorKind::ProviderError
+                ) && is_native_format_rejection(
+                    self.native_format,
+                    error.error_type.as_deref(),
+                    error
+                        .code
+                        .as_deref()
+                        .or(error.precise_error_type.as_deref()),
+                    error.param.as_deref(),
+                    error.message.as_deref().unwrap_or_default(),
+                ) {
+                    kind = ModelErrorKind::NativeFormatUnsupported;
+                }
+                let retry_disposition = if kind == ModelErrorKind::NativeFormatUnsupported {
+                    ModelRetryDisposition::Never
+                } else {
+                    stream_retry_disposition(provider_code.as_deref(), error.message.as_deref())
+                };
                 Err(ModelError {
-                    kind: stream_error_kind(provider_code.as_deref(), error.message.as_deref()),
+                    kind,
                     message: format!(
                         "Anthropic stream error{}: {}",
                         provider_code
                             .as_deref()
-                            .map(|t| format!(" ({t})"))
-                            .unwrap_or_default(),
+                            .map_or_default(|t| format!(" ({t})")),
                         error.message.as_deref().unwrap_or("unknown")
                     ),
-                    retry_disposition: stream_retry_disposition(
-                        provider_code.as_deref(),
-                        error.message.as_deref(),
-                    ),
+                    retry_disposition,
                     retry_after_ms: None,
                     provider_code,
                     context_overflow: None,
@@ -889,8 +939,10 @@ impl AnthropicStreamNormalizer {
                 "signature delta for non-thinking block index {index}"
             )));
         };
-        if let Some(new_signature) = delta.signature.clone() {
-            *signature = Some(new_signature);
+        if let Some(new_signature) = &delta.signature {
+            signature
+                .get_or_insert_with(String::new)
+                .push_str(new_signature);
         }
         Ok(Vec::new())
     }
@@ -954,30 +1006,22 @@ impl AnthropicStreamNormalizer {
                 if *state_emitted {
                     return Ok(Vec::new());
                 }
-                // The streaming protocol always sends a `signature_delta`
-                // before the thinking block stops (the signature is the
-                // encrypted provider state that makes replay possible). A
-                // block without one (including the empty placeholder from
-                // `content_block_start`) cannot be replayed losslessly, so
-                // it is a provider protocol error instead of a reasoning
-                // block without continuation state.
-                let Some(signature) = signature.clone().filter(|s| !s.is_empty()) else {
-                    return Err(provider_error(
-                        "provider thinking block stopped without a signature; a \
-                         thinking block without provider state cannot be replayed \
-                         losslessly"
-                            .to_owned(),
-                    ));
-                };
+                // Compatible Messages APIs also return unsigned thinking.
+                // Preserve the complete native unit, including an empty or
+                // absent signature, instead of inventing one or dropping it.
                 *state_emitted = true;
-                let opaque = serde_json::json!({
+                let mut opaque = serde_json::json!({
                     "type": "thinking",
                     "thinking": buffer,
-                    "signature": signature,
                 });
+                if let Some(signature) = signature {
+                    opaque["signature"] = serde_json::Value::String(signature.clone());
+                }
                 Ok(vec![ModelEvent::ContinuationState {
                     block_index: *canonical_index,
-                    state: ProviderContinuationState::Anthropic(AnthropicContinuation { opaque }),
+                    state: ProviderContinuationState::Anthropic(AnthropicContinuation {
+                        opaque: opaque.into(),
+                    }),
                 }])
             }
             AnthropicBlockState::RedactedThinking {
@@ -998,7 +1042,9 @@ impl AnthropicStreamNormalizer {
                 });
                 Ok(vec![ModelEvent::ContinuationState {
                     block_index: *canonical_index,
-                    state: ProviderContinuationState::Anthropic(AnthropicContinuation { opaque }),
+                    state: ProviderContinuationState::Anthropic(AnthropicContinuation {
+                        opaque: opaque.into(),
+                    }),
                 }])
             }
             AnthropicBlockState::ToolUse {
@@ -1193,5 +1239,109 @@ fn unsupported(message: impl Into<String>) -> ModelError {
         malformed_tool_proposal: None,
         timeout_phase: None,
         generation: None,
+    }
+}
+
+#[cfg(test)]
+mod native_format_error_tests {
+    use super::{AnthropicStreamNormalizer, ModelErrorKind, ModelProtocol};
+    use futures_util::StreamExt;
+
+    #[test]
+    fn streamed_format_rejection_is_limited_to_native_request_and_exact_field() {
+        let request = crate::scripted_suites::common::simple_request(
+            ModelProtocol::AnthropicMessages,
+            "test",
+            "source",
+        );
+        let native = |enabled| {
+            AnthropicStreamNormalizer::new(
+                crate::model::adapter::validation::validate_request(
+                    &request,
+                    ModelProtocol::AnthropicMessages,
+                )
+                .unwrap()
+                .into(),
+            )
+            .with_native_format(if enabled {
+                super::NativeFormat::FormatOnly
+            } else {
+                super::NativeFormat::Absent
+            })
+        };
+        let classify = |body: &str, enabled| native(enabled).push_events(body).unwrap_err().kind;
+        let valid = r#"{"type":"error","error":{"type":"invalid_request_error","code":"unsupported_value","param":"output_config.format.type","message":"rejected"}}"#;
+        assert_eq!(
+            classify(valid, true),
+            ModelErrorKind::NativeFormatUnsupported
+        );
+        assert_ne!(
+            classify(valid, false),
+            ModelErrorKind::NativeFormatUnsupported
+        );
+        let type_message_only = r#"{"type":"error","error":{"type":"invalid_request_error","message":"output_config.format is not supported by this model."}}"#;
+        assert_eq!(
+            classify(type_message_only, true),
+            ModelErrorKind::NativeFormatUnsupported
+        );
+        assert_ne!(
+            classify(type_message_only, false),
+            ModelErrorKind::NativeFormatUnsupported
+        );
+        let unrelated = r#"{"type":"error","error":{"type":"invalid_request_error","code":"unsupported_value","param":"thinking","message":"output_config.format"}}"#;
+        assert_ne!(
+            classify(unrelated, true),
+            ModelErrorKind::NativeFormatUnsupported
+        );
+        let overflow = r#"{"type":"error","error":{"type":"invalid_request_error","code":"unsupported_value","param":"output_config.format.type","message":"prompt is too long: 213462 tokens > 200000 maximum"}}"#;
+        assert_eq!(
+            classify(overflow, true),
+            ModelErrorKind::ContextWindowExceeded
+        );
+    }
+
+    #[tokio::test]
+    async fn direct_adapter_rejects_forged_fallback_before_start() {
+        use crate::model::adapter::{ModelAdapter, ModelStreamItem};
+        use crate::model::event::ModelEvent;
+        use crate::model::structured::{
+            PreparedResponseSchema, ResponseSchema, StructuredOutputStrategy,
+        };
+        let mut request = crate::scripted_suites::common::simple_request(
+            ModelProtocol::AnthropicMessages,
+            "test",
+            "source",
+        );
+        request.invocation.capabilities.json_schema_output = true;
+        let schema = ResponseSchema::new(
+            "summary".into(),
+            serde_json::json!({
+                "type":"object", "properties":{"goal":{"type":"string"}},
+                "required":["goal"], "additionalProperties":false
+            }),
+            128,
+        )
+        .unwrap();
+        request
+            .effective_system_prompt
+            .push_str(&schema.prompt_instruction());
+        request.response_schema = Some(PreparedResponseSchema {
+            schema,
+            strategy: StructuredOutputStrategy::PromptFallback {
+                operation_id: crate::runtime::identity::CompactionOperationId::new("forged"),
+            },
+        });
+        let adapter = super::AnthropicMessagesAdapter::new(super::AnthropicAdapterConfig::new(
+            "test",
+            "http://127.0.0.1:1",
+        ));
+        let mut stream = adapter.stream(
+            request,
+            crate::runtime::cancellation::CancellationSignal::new(),
+        );
+        assert!(
+            matches!(stream.next().await, Some(ModelStreamItem::Event(ModelEvent::Failed { error })) if error.kind == ModelErrorKind::InvalidRequest)
+        );
+        assert!(stream.next().await.is_none());
     }
 }

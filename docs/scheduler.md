@@ -11,7 +11,7 @@ ConversationRuntime owns canonical adoption and Workflow execution.
 `SessionRuntimeManager::schedule_command`, `schedule_get`, and `schedule_list`
 address an explicit Session and node. Commands have stable caller-generated
 identities and revisioned mutations. These are trusted native product controls;
-App Server v74 exposes `schedule/list`, `schedule/get`, `schedule/command` and
+App Server v81 exposes `schedule/list`, `schedule/get`, `schedule/command` and
 `schedule/recoverStorage`. The manager derives the conversation binding from
 catalog authority. Root model Tools expose `get_schedule`, `list_schedules` and
 `schedule_command` with native current-Human authorization described below.
@@ -51,8 +51,24 @@ enabled task directly, or a task picker when several are enabled. The sidebar
 marks Sessions with enabled tasks and includes their upcoming times in its hover
 card. Details share one Rules/Task runs surface in the task page and Workbench.
 Opening its associated conversation selects the task's original Session/node.
-New task opens a conversation for a scheduling request to the Agent, matching
-the Harness creation flow.
+New task opens a centered configuration dialog. It accepts the instruction and
+native run-time rule directly, with registered Workspace, optional task name,
+and native Model/Profile choices in Advanced. Creating explicitly allocates one
+dedicated Session and writes its native Message schedule without attaching a
+runtime, sending a message or asking a model to author the rule. Later occurrences
+continue that same conversation. When no Model/Profile is explicitly selected,
+the UI omits `settings.model`; Native captures the initial model in
+`initial_binding` and persists it when creating the Session. Later changes to the
+Workspace default do not replace that Session's selected model. This does not
+freeze the rest of the model configuration.
+Cancel performs no mutation. Failed scheduling retains the acknowledged Session;
+retry reuses the exact command identity and payload rather than creating another
+Session. An uncertain Session creation is not automatically replayed.
+
+The root Agent must explicitly select `get_schedule`, `list_schedules`, and
+`schedule_command` in `[agent.tools] builtin` to use conversational Scheduler
+tools. These capabilities are unavailable to named subagents. Direct task creation
+does not require or automatically enable these model-facing capabilities.
 
 Task edits use the native command ID and expected revision. Name/instruction-only
 edits retain the saved timing and interval anchor. Workflow name/timing edits use
@@ -344,3 +360,28 @@ S4a preparation seam. The integration and resource results are recorded in
 [performance acceptance](issue-85-scheduler-performance.md). The current formats
 are SQLite 84, App Server 69, Runtime Client 81 and child IPC 37, with Session
 catalog 18 and Scheduled Workflow compiler contract 3. Older formats are refused without compatibility readers or migrations.
+
+## ScheduledExecutor ownership (Issue #606)
+
+Scheduled workflow execution — driving a due start through durable Claim,
+foreground occupation, run finish and retry bookkeeping — is owned by
+`ScheduledExecutor`, not by `RuntimeInner`. The runtime keeps only the
+coordinator bookkeeping the claim itself needs (`ForegroundSlot::Scheduled`
+and the `scheduled_retries` backoff map, both under the one coordinator
+lock); all sequencing lives in `runtime/workflow/scheduled/executor.rs`.
+
+`claim_scheduled_start` is one atomic critical section: it rejects a start
+whose frozen resources/model/approval no longer match the live
+configuration (recording retry backoff and a durable wait receipt so the
+occurrence is rescheduled, never silently claimed with stale facts), and it
+freezes the permission-reviewer invocation in the same section as the
+durable Claim, so no configuration commit can slide between preparation and
+claim. On success it returns the `ClaimedScheduledWorkflow`, the
+`AttemptCapabilityLease` and the frozen invocation together — there is no
+point between Preparation and Claim where a half-current bundle exists.
+
+`finish_scheduled` releases the foreground right only when the slot holds
+`ForegroundSlot::Scheduled` with the matching start identity, and retires
+the durable run through the same executor. Early capability-lease release
+or settlement without the matching owner record is impossible by
+construction, not by convention.

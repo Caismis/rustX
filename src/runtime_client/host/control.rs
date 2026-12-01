@@ -80,7 +80,7 @@ impl ClientInner {
             .as_ref()
             .expect("writable runtime")
             .start_or_steer(content, expected, input_id)
-            .map_err(input_admission_error)
+            .map_err(|error| admit_turn_error(error, expected.is_some()))
     }
 
     pub(crate) fn lookup_input(
@@ -319,29 +319,49 @@ impl ClientInner {
 
     pub(crate) fn edit_pending(
         &self,
-        expected: &crate::durable::inbox::PendingInboundRef,
+        expected: &crate::durable::PendingInboundRef,
         text: &str,
-    ) -> Result<crate::durable::inbox::PendingMutationOutcome, RuntimeClientError> {
+    ) -> Result<crate::durable::PendingMutationOutcome, RuntimeClientError> {
         self.ensure_writable_runtime()?;
         let runtime = self.runtime.as_ref().expect("writable runtime");
         Ok(runtime
             .tool_runtime()
             .mailbox()
             .edit_pending(expected, text)
-            .unwrap_or(crate::durable::inbox::PendingMutationOutcome::DurabilityUncertain))
+            .unwrap_or(crate::durable::PendingMutationOutcome::DurabilityUncertain))
     }
 
     pub(crate) fn remove_pending(
         &self,
-        expected: &crate::durable::inbox::PendingInboundRef,
-    ) -> Result<crate::durable::inbox::PendingMutationOutcome, RuntimeClientError> {
+        expected: &crate::durable::PendingInboundRef,
+    ) -> Result<crate::durable::PendingMutationOutcome, RuntimeClientError> {
         self.ensure_writable_runtime()?;
         let runtime = self.runtime.as_ref().expect("writable runtime");
         Ok(runtime
             .tool_runtime()
             .mailbox()
             .remove_pending(expected)
-            .unwrap_or(crate::durable::inbox::PendingMutationOutcome::DurabilityUncertain))
+            .unwrap_or(crate::durable::PendingMutationOutcome::DurabilityUncertain))
+    }
+
+    pub(crate) fn steer_queued(
+        &self,
+        expected: &crate::runtime::identity::AttemptId,
+        scope: &crate::durable::PendingSteerScope,
+    ) -> Result<crate::durable::PendingMutationOutcome, RuntimeClientError> {
+        self.ensure_writable_runtime()?;
+        match self
+            .runtime
+            .as_ref()
+            .expect("writable runtime")
+            .steer_queued(expected, scope)
+        {
+            Ok(outcome) => Ok(outcome),
+            Err(InboundAdmissionError::Mailbox(_)) => {
+                Ok(crate::durable::PendingMutationOutcome::DurabilityUncertain)
+            }
+            Err(error) => Err(input_admission_error(error)),
+        }
     }
 
     pub(crate) fn submit_session_inbound(
@@ -430,13 +450,14 @@ impl ClientInner {
     pub(crate) async fn compact_context(
         &self,
         request_id: Option<crate::runtime::identity::ManualCompactionRequestId>,
+        instructions: Option<String>,
     ) -> Result<RuntimeClientResult, RuntimeClientError> {
         self.ensure_writable_runtime()?;
         let handle = self
             .runtime
             .as_ref()
             .expect("a writable Runtime Client host has a runtime")
-            .admit_compaction(request_id)
+            .admit_compaction(request_id, instructions)
             .map_err(Self::compaction_error)?;
         #[cfg(test)]
         let gate = self.manual_compaction_response_gate.lock().unwrap().take();
@@ -451,6 +472,7 @@ impl ClientInner {
     pub(crate) fn admit_compaction_transfer(
         &self,
         request_id: Option<crate::runtime::identity::ManualCompactionRequestId>,
+        instructions: Option<String>,
     ) -> Result<
         futures_util::future::BoxFuture<'static, Result<RuntimeClientResult, RuntimeClientError>>,
         RuntimeClientError,
@@ -460,7 +482,7 @@ impl ClientInner {
             .runtime
             .as_ref()
             .expect("writable runtime")
-            .admit_compaction(request_id)
+            .admit_compaction(request_id, instructions)
             .map_err(Self::compaction_error)?;
         // The transferred reply must not retain the host's Runtime or Store
         // allocation after native retirement. Only the exact receipt travels.
@@ -499,6 +521,9 @@ impl ClientInner {
                     message: error.to_string(),
                 }
             }
+            ManualCompactionError::InvalidInstructions => RuntimeClientError::InvalidRequest {
+                message: error.to_string(),
+            },
             ManualCompactionError::Shutdown => RuntimeClientError::RuntimeShutdown,
             ManualCompactionError::ModelUnavailable { .. } => {
                 RuntimeClientError::InvalidModelConfiguration {
@@ -538,14 +563,27 @@ impl ClientInner {
             let _ = committed.send(outcome.clone());
             let _ = release.await;
         }
-        Ok(RuntimeClientResult::ContextCompacted {
-            compaction: Some(crate::observation::head::RuntimeClientCompactionView {
-                generation: outcome.generation,
-                checkpoint_id: outcome.checkpoint_id,
-                activation_id: outcome.activation_id,
-                tokens_before: outcome.tokens_before,
-                estimated_tokens_after: outcome.estimated_tokens_after,
-            }),
+        Ok(match outcome {
+            crate::runtime::conversation_runtime::ManualCompactionOutcome::Compacted {
+                operation_id,
+                generation,
+                checkpoint_id,
+                activation_id,
+                tokens_before,
+                estimated_tokens_after,
+            } => RuntimeClientResult::ContextCompacted {
+                compaction: Some(crate::observation::head::RuntimeClientCompactionView {
+                    operation_id,
+                    generation,
+                    checkpoint_id,
+                    activation_id,
+                    tokens_before,
+                    estimated_tokens_after,
+                }),
+            },
+            crate::runtime::conversation_runtime::ManualCompactionOutcome::Skipped => {
+                RuntimeClientResult::ContextCompactionSkipped
+            }
         })
     }
 
@@ -714,6 +752,27 @@ impl ClientInner {
         Ok(background_view(&snapshot))
     }
 
+    pub(crate) fn job_output(
+        &self,
+        id: &ToolExecutionId,
+    ) -> Result<(String, bool), RuntimeClientError> {
+        let registry = self
+            .runtime
+            .as_ref()
+            .map(crate::runtime::conversation_runtime::ConversationRuntime::background_registry)
+            .filter(|registry| registry.contains_execution(id))
+            .ok_or_else(|| RuntimeClientError::UnknownBackgroundExecution {
+                execution_id: id.clone(),
+            })?;
+        registry
+            .resources()
+            .tool_output
+            .live_tail(id)
+            .map_err(|error| RuntimeClientError::ObservationUnavailable {
+                message: error.to_string(),
+            })
+    }
+
     pub(crate) fn job_status_page(
         &self,
         id: &ToolExecutionId,
@@ -834,6 +893,18 @@ impl ClientInner {
     pub(crate) fn model_catalog(&self) -> Result<RuntimeClientResult, RuntimeClientError> {
         self.domain_page("model_catalog.models", 0, 32)
     }
+}
+
+fn admit_turn_error(error: InboundAdmissionError, steering: bool) -> RuntimeClientError {
+    if steering
+        && matches!(
+            error,
+            InboundAdmissionError::StaleAttempt | InboundAdmissionError::NotSteerable
+        )
+    {
+        return RuntimeClientError::SteerUnavailable;
+    }
+    input_admission_error(error)
 }
 
 fn input_admission_error(error: InboundAdmissionError) -> RuntimeClientError {

@@ -1,6 +1,7 @@
 /** File content budgets are independent of the ordinary App Server record size. */
 export const FILE_PREVIEW_LIMITS = Object.freeze({
   pageBytes: 2 * 1024 * 1024, pageLines: 5000, fileBytes: 32 * 1024 * 1024,
+  geometryBytes: 200 * 1024 * 1024,
   officeBytes: 50 * 1024 * 1024, pdfBytes: 32 * 1024 * 1024,
   convertedPdfBytes: 100 * 1024 * 1024,
   spreadsheetBytes: 16 * 1024 * 1024, spreadsheetCells: 250000, parserTimeoutMs: 15000,
@@ -36,4 +37,24 @@ export function validateFileRead(read: FileReadOptions): void {
       || !Number.isSafeInteger(range.offset) || range.offset < 0 || !Number.isSafeInteger(range.length)
       || range.length < 1 || range.length > FILE_PREVIEW_LIMITS.pageBytes || !Number.isSafeInteger(range.offset + range.length))) throw new Error('Invalid byte range');
   } else throw new Error('Invalid file read kind');
+}
+
+/** An aborted preview cannot validate a copy. Close rejects with this error
+ * only after its physical work settles. */
+export class PreviewCancelled extends Error {
+  constructor() {
+    super('Preview operation cancelled');
+    this.name = 'AbortError';
+  }
+}
+
+/** A bounded source owner. Idle owners hold no physical read permit. */
+export interface FilePreviewOperation {
+  readonly version: string;
+  readonly bytes: number;
+  readonly file?: import('../../protocol/app-server/v82.ts').SessionFileReference;
+  /** Pages remain provisional until close validates the complete source. */
+  read(range: { offset: number; length: number }, signal?: AbortSignal): Promise<FileBytes>;
+  /** Secure final validation and physical retirement precede success. */
+  close(): Promise<void>;
 }

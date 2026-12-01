@@ -1,7 +1,7 @@
 import { compactReceipt } from './fixture';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import type { RuntimeClientSnapshot } from '../../protocol/app-server/v75';
+import type { RuntimeClientSnapshot } from '../../protocol/app-server/v82';
 import { composerPreferences } from '../src/app/composer/preferences';
 import { App } from '../src/app/App';
 import { isOutcomeUncertain } from '../src/client/errors';
@@ -15,7 +15,7 @@ const input = () => screen.getByRole('textbox', { name: 'Message' }) as HTMLText
 const escape = () => fireEvent.keyDown(input(), { key: 'Escape' });
 async function mount(initial = running()) {
   server.snapshots.set('A', initial); await server.attached('A');
-  localStorage.setItem('rustx-console-view-v2', JSON.stringify({ endpoint, openViews: ['A'] }));
+  localStorage.setItem('rustx-console-view-v3', JSON.stringify({ endpoint, openViews: ['A'], route: { kind: 'session', sessionId: 'A' } }));
   await act(async () => { render(<App client={server.client} workspaceHost={server.workspaceHost}/>); });
   const editor = screen.queryByRole('textbox', { name: 'Message' });
   if (editor) act(() => editor.focus());
@@ -400,7 +400,7 @@ it.each(['queue', 'steer'] as const)('resident ContextSeat preserves %s submissi
   expect(input().value).toBe(''); expect(screen.queryByRole('dialog')).toBeNull();
   fireEvent.change(input(), { target: { value: 'later draft' } });
   const requestId = server.client.getSnapshot().views.A.compactionRequest!.requestId;
-  await act(async () => server.update('A', { ...snapshot(), context: { compaction_count: 1, compaction_in_progress: false, manual_compaction: { request_id: requestId, released: true, error: null } } }));
+  await act(async () => server.update('A', { ...snapshot(), context: { compaction_count: 1, compaction_in_progress: false, manual_compaction: { request_id: requestId, released: true, skipped: false, cancelled: false, error: null } } }));
   expect(screen.getByText('Context compacted')).toBeTruthy();
   expect(input().value).toBe('later draft');
   expect(server.requests.filter(row => ['inbound/queue', 'turn/steer'].includes(row.request.method))).toHaveLength(1);

@@ -183,16 +183,21 @@ async fn make_execution(setup: ExecutionSetup<'_>) -> AgentExecution<'_> {
         capability.into_lease(),
         cancellation,
         crate::agent::execution::AgentExecutionRuntimePolicy {
+            asynchronous: None,
             workspace_changes: None,
             subagent_context: None,
             workflow_output: None,
             model_timeout_policy: policy,
             tool_deadline_policy: crate::tools::deadline::ToolExecutionDeadlinePolicy::default(),
             monotonic_clock: Arc::clone(&clock) as Arc<dyn MonotonicClock>,
+            last_permission_reminder_mode: None,
+            permission_task_message: None,
+            recovered_permission_task_message: None,
+            approval_mode: rustx::runtime::ApprovalMode::FullAccess,
         },
         context_runtime(),
         tool_runtime,
-        rustx::agent::AttemptLifecycle::inert(),
+        support::full_access_lifecycle(),
     )
     .expect("conversation identity matches the tool runtime");
     execution.install_publication_policy(
@@ -607,14 +612,13 @@ async fn large_write_progress_crosses_idle_timeout_without_retry_or_duplicate_ex
 
     // This regression isolates provider progress and Write execution;
     // approval ordering is covered by the native policy boundary suite.
-    let mut policies = rustx::tools::NativeToolPolicies::default();
-    policies.write.approval = rustx::tools::ToolApprovalPolicy::Never;
+    let policies = rustx::tools::NativeToolPolicies::default();
     let fixture = common::native_fixture_with(Vec::new(), policies);
     let content = "0123456789abcdef".repeat(4096);
-    let arguments = serde_json::json!({
+    let arguments = common::tool_call_envelope(serde_json::json!({
         "path": "large.txt",
         "content": content,
-    });
+    }));
     let arguments_json = serde_json::to_string(&arguments).expect("serialize write arguments");
     let call = ToolCall {
         id: ToolCallId::new("call-write-168"),
@@ -706,7 +710,9 @@ async fn large_write_progress_crosses_idle_timeout_without_retry_or_duplicate_ex
         }
     });
     let publication = common::RecordingPublicationObserver::default();
-    let audit = tokio::time::timeout(Duration::from_secs(2), async {
+    // The manual clock above verifies the provider deadline. This wall-clock
+    // watchdog only detects a hung write or controller under test-suite load.
+    let audit = tokio::time::timeout(Duration::from_secs(15), async {
         execution.observe(&publication);
         common::durable_agent_result_with_publication(
             execution.run().await,
@@ -844,7 +850,7 @@ async fn summarizer_consumes_generation_and_liveness_progress_without_retry() {
         FakeStep::ParkUntilReleased(release_two_rx),
         FakeStep::Emit(ModelEvent::TextDelta {
             block_index: ContentBlockIndex::new(0),
-            text: "summary".to_owned(),
+            text: r#"{"goal":"summary","constraints_and_preferences":[],"progress":{"done":[],"in_progress":[],"blocked":[]},"key_decisions":[],"next_steps":[],"critical_context":[]}"#.to_owned(),
         }),
         FakeStep::Emit(ModelEvent::Completed {
             finish_reason: ModelFinishReason::Stop,
@@ -885,6 +891,7 @@ async fn summarizer_consumes_generation_and_liveness_progress_without_retry() {
                     .into_iter()
                     .map(Into::into)
                     .collect(),
+                ..Default::default()
             },
             rustx::runtime::CancellationSignal::new(),
         ),
@@ -893,7 +900,7 @@ async fn summarizer_consumes_generation_and_liveness_progress_without_retry() {
     .expect("summary progress test must settle")
     .expect("valid generation progress must not fail summary");
     controller.await.expect("summary controller completes");
-    assert_eq!(summary, "summary");
+    assert!(summary.starts_with("## Goal\n\n- summary\n"));
     assert_eq!(model.requests().len(), 1, "summarizer has no generic retry");
 }
 

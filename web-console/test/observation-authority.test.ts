@@ -1,7 +1,8 @@
+import {traceRefreshed} from './fixture';
 import{traceReceipt}from'./fixture';
 import { checkpoint } from "./fixture";
 import { afterEach, expect, it, vi } from 'vitest';
-import type { Request, RuntimeClientTranscriptEntry } from '../../protocol/app-server/v75';
+import type { Request, RuntimeClientTranscriptEntry } from '../../protocol/app-server/v82';
 import { Server, snapshot } from './fixture';
 import { tracePage, traceRecord, requestDetail } from './trace-fixture';
 const servers: Server[] = [];
@@ -64,9 +65,9 @@ it.each(['latest', 'earlier', 'detail'] as const)('held Trace %s cannot publish 
   const work = kind === 'detail' ? s.client.loadTraceDetail('A', 'trace:10') : kind === 'earlier' ? s.client.loadEarlierTrace('A')
     : (s.client as unknown as { traces: { refreshDomain(id: string): Promise<void> } }).traces.refreshDomain('A');
   const read = await s.waitFor(method, 1), closing = await revoke(s, 'release');
-  s.handlers.set('session/trace', request => ({ type: 'trace', page: tracePage(request, [traceRecord(9)]) }));
+  s.handlers.set('session/trace', request => ({refreshed:traceRefreshed(request), type: 'trace', page: tracePage(request, [traceRecord(9)]) }));
   s.held.delete(method);
-  s.socket.success(read, kind === 'detail' ? traceReceipt(requestDetail(10)) : { type: 'trace', page: { ...tracePage(read, [traceRecord(9)]), next_cursor: null } });
+  s.socket.success(read, kind === 'detail' ? traceReceipt(requestDetail(10)) : {refreshed:traceRefreshed(read), type: 'trace', page: { ...tracePage(read, [traceRecord(9)]), next_cursor: null } });
   await work;
   expect(view(s).trace?.page).toEqual(before.page); expect(view(s).trace?.details['trace:10']).toBeUndefined(); expect(view(s).trace?.loading).not.toBe(true);
   expect(count(s, method)).toBe(1); expect(view(s).target).toEqual(s.target('A'));
@@ -238,7 +239,7 @@ it('pending inbound replay during resync observes without restoring control befo
   expect(view(s).cursor).toBe('20');
   expect(s.client.isAttachmentObservationCurrent('A', proof)).toBe(true); expect(s.client.isAttachmentControlCurrent('A', proof)).toBe(false);
   const ready = published(s, () => view(s).attachment === 'attached'); s.reply(subscription); await ready;
-  s.socket.deliver({jsonrpc:'2.0',method:'session/event',params:{target,cursor:'21',event:{type:'pending_inbound_changed',pending:[]}}});expect(view(s).cursor).toBe('21');expect(view(s).turnOutline?.error).toContain('History changed');
+  s.socket.deliver({jsonrpc:'2.0',method:'session/event',params:{target,cursor:'21',event:{type:'pending_inbound_changed',pending:[]}}});expect(view(s).cursor).toBe('21');expect(view(s).turnOutline?.error).toBeUndefined();
   expect(s.client.isAttachmentControlCurrent('A', proof)).toBe(true); expect(count(s, 'session/checkpoint')).toBe(1); expect(count(s, 'session/subscribe')).toBe(1); expect(s.claims()).toHaveLength(1);
 });
 

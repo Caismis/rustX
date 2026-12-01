@@ -69,34 +69,13 @@ const ROW_CLASS: Record<DiffRow['kind'], string | undefined> = {
 const MAX_DIFF_EDIT_LENGTH = 256
 
 /** Derive exact local patches or a whole-fragment replacement when search exceeds the limit. */
-function localHunks(diff: DiffHunk) {
+export function localDiffHunks(diff: Pick<DiffHunk, 'oldText' | 'newText'>) {
   const oldLines = contentLines(diff.oldText ?? '')
   const newLines = contentLines(diff.newText)
   const normalize = (lines: string[]): string => lines.map(line => `${line}\n`).join('')
   return structuredPatch('', '', normalize(oldLines), normalize(newLines),
     undefined, undefined, { context: 3, maxEditLength: MAX_DIFF_EDIT_LENGTH })?.hunks
-    ?? [{ lines: [...oldLines.map(line => `-${line}`), ...newLines.map(line => `+${line}`)] }]
-}
-
-/**
- * Count displayed additions and deletions. Exact patches exclude shared context;
- * comparisons exceeding the edit limit count both complete fragments as replaced.
- * Text follows {@link contentLines}'s terminator rule.
- * @param diffs - the hunks to count.
- * @returns the +/- totals for summaries and the card footer.
- */
-export function diffTotals(diffs: DiffHunk[]): { added: number; removed: number } {
-  let added = 0
-  let removed = 0
-  for (const diff of diffs) {
-    for (const hunk of localHunks(diff)) {
-      for (const line of hunk.lines) {
-        if (line.startsWith('+')) added++
-        if (line.startsWith('-')) removed++
-      }
-    }
-  }
-  return { added, removed }
+    ?? [{ oldStart: 1, newStart: 1, lines: [...oldLines.map(line => `-${line}`), ...newLines.map(line => `+${line}`)] }]
 }
 
 /**
@@ -115,7 +94,7 @@ function buildRows(diffs: DiffHunk[]): { rows: DiffRow[]; added: number; removed
     if (diff.path !== prevPath) rows.push({ kind: 'path', text: diff.path })
     else rows.push({ kind: 'gap', text: '⋯' })
     prevPath = diff.path
-    for (const [index, hunk] of localHunks(diff).entries()) {
+    for (const [index, hunk] of localDiffHunks(diff).entries()) {
       if (index > 0) rows.push({ kind: 'gap', text: '⋯' })
       for (const line of hunk.lines) {
         const kind = line.startsWith('-') ? 'del' : line.startsWith('+') ? 'add' : 'context'
@@ -164,6 +143,12 @@ function copyText(rows: DiffRow[]): string {
       default: return assertNever(row.kind)
     }
   }).join('\n')
+}
+
+/** Serialize the admitted local diff with the same paths, gaps and prefixes as Copy. */
+export function diffCopyText(diffs: DiffHunk[]): string {
+  const { rows } = buildRows(diffs)
+  return rows.some(row => row.kind !== 'path' && row.kind !== 'gap') ? copyText(rows) : ''
 }
 
 /**

@@ -234,7 +234,7 @@ it('Settings drafts and a held exact-CAS write survive primary navigation withou
   expect(field.value).toBe('https://retained.example/');
   expect(server.requests.filter(row => row.request.method === 'configuration/sourcesRead')).toHaveLength(reads);
   server.held.add('configuration/sourceWrite');
-  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Save Provider transport' })));
+  await act(async () => fireEvent.keyDown(field, { key: 'Enter' }));
   await waitForUI(() => expect(server.requests.some(row => row.request.method === 'configuration/sourceWrite')).toBe(true));
   const write = server.requests.find(row => row.request.method === 'configuration/sourceWrite')!.request;
   expect(write.params).toMatchObject({ expected_revision: 'user-1', mutation: { kind: 'config', mutation: { unit: 'provider', id: 'transport', authored: { base_url: 'https://retained.example/' } } } });
@@ -243,7 +243,7 @@ it('Settings drafts and a held exact-CAS write survive primary navigation withou
   await act(async () => fireEvent.click(primary('Settings')));
   expect((screen.getByLabelText('Base URL') as HTMLInputElement).value).toBe('https://retained.example/');
   expect(server.requests.filter(row => row.request.method === 'configuration/sourceWrite')).toHaveLength(1);
-  expect((screen.getByRole('button', { name: 'Save Provider transport' }) as HTMLButtonElement).disabled).toBe(true);
+  expect(screen.queryByRole('button', { name: 'Save Provider transport' })).toBeNull();
 });
 
 it('returning Home while a cold attachment is pending keeps its draft and waits for the original lifecycle Open', async () => {
@@ -280,7 +280,7 @@ it('refresh hints restore the last Home Session while a different primary page i
   await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Open Session A' })));
   await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Open Session B' })));
   await act(async () => fireEvent.click(primary('Settings')));
-  expect(JSON.parse(localStorage.getItem('rustx-console-view-v2')!).openViews).toEqual(['B', 'A']);
+  expect(JSON.parse(localStorage.getItem('rustx-console-view-v3')!)).toEqual({ endpoint: server.client.getSnapshot().endpoint, openViews: ['A', 'B'], route: { kind: 'session', sessionId: 'B' } });
   const at = server.requests.length;
   first.unmount();
   await act(async () => { render(<App client={server.client} workspaceHost={server.workspaceHost}/>); });

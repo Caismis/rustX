@@ -1,7 +1,7 @@
 import { translator } from '../src/locale/translation';
 // @vitest-environment node
 import { expect, it } from 'vitest';
-import type { Model, Origin, RuntimeLayer, SourceMutation, SourceSettings } from '../../protocol/app-server/v75';
+import type { Model, Origin, RuntimeLayer, SourceMutation, SourceSettings } from '../../protocol/app-server/v82';
 import {
   applicationOwners, applicationScope, authoredUnit, catalogEntries, catalogIdentities, changeBehavior, changeBehaviorLabel, configAuthoring, documentAuthoring,
   effectiveStateLabel, inheritedResources, observedResult, observedResultLabel, openOwnerLabel, provenanceLabel,
@@ -122,8 +122,6 @@ const identities: readonly { unit: string; mutation: SourceMutation; path: strin
   { unit: 'provider', mutation: { kind: 'config', mutation: { unit: 'provider', id: 'a', authored: null } }, path: 'providers.a', sibling: 'providers.some-long-workspace-provider' },
   { unit: 'model', mutation: { kind: 'config', mutation: { unit: 'model', id: 'a', authored: null } }, path: 'models.a', sibling: 'models.some-long-workspace-model' },
   { unit: 'source_tools', mutation: { kind: 'config', mutation: { unit: 'source_tools', id: 'a', authored: null } }, path: 'agent.tools.sources.a', sibling: 'agent.tools.sources.some-long-workspace-source' },
-  { unit: 'native_policy', mutation: { kind: 'config', mutation: { unit: 'native_policy', id: 'read', authored: null } }, path: 'native_tools.read', sibling: 'native_tools.write' },
-  { unit: 'mcp_policy', mutation: { kind: 'config', mutation: { unit: 'mcp_policy', id: 'a', authored: null } }, path: 'mcp_tool_policies.a', sibling: 'mcp_tool_policies.some-long-workspace-server' },
   { unit: 'environment', mutation: { kind: 'config', mutation: { unit: 'environment', name: 'A', authored: null } }, path: 'environment.A', sibling: 'environment.SOME_LONG_WORKSPACE_VARIABLE' },
   { unit: 'mcp', mutation: { kind: 'mcp', id: 'a', authored: null }, path: 'mcp_servers.a', sibling: 'mcp_servers.some-long-workspace-server' },
 ];
@@ -152,10 +150,8 @@ it('S1-14 whole-unit semantic units use their exact whole-unit native paths', ()
     [{ kind: 'config', mutation: { unit: 'workflow_enabled', id: 'nightly', enabled: true } }, 'agent.workflows'],
     [{ kind: 'config', mutation: { unit: 'agent_identity', authored: null } }, 'agent_id'],
     [{ kind: 'config', mutation: { unit: 'description', authored: null } }, 'agent.description'],
-    [{ kind: 'config', mutation: { unit: 'instructions', authored: null } }, 'agent.instructions'],
     [{ kind: 'config', mutation: { unit: 'project_guidance', authored: null } }, 'agent.agents_md'],
     [{ kind: 'config', mutation: { unit: 'approval', authored: null } }, 'approval_mode'],
-    [{ kind: 'config', mutation: { unit: 'context', authored: null } }, 'context'],
     [{ kind: 'config', mutation: { unit: 'model_timeout', authored: null } }, 'model_timeout_policy'],
     [{ kind: 'config', mutation: { unit: 'tool_deadline', authored: null } }, 'tool_deadline_policy'],
     [{ kind: 'config', mutation: { unit: 'capacity', authored: null } }, 'subagents'],
@@ -167,23 +163,23 @@ it('S1-14 whole-unit semantic units use their exact whole-unit native paths', ()
   ];
   for (const [mutation, path] of paths) expect(unitProvenancePath(mutation)).toBe(path);
   expect(unitProvenance(resolvedSource({}, { 'agent.model': workspace }), paths[0][0])).toEqual({ state: 'known', origin: workspace });
-  expect(unitProvenance(resolvedSource({}, { 'providers.a': user }), paths[17][0])).toEqual({ state: 'unavailable' });
+  expect(unitProvenance(resolvedSource({}, { 'providers.a': user }), paths[16][0])).toEqual({ state: 'unavailable' });
 });
 
 it('S1-14 a member omitted from a replaced object belongs to that winning object, never a shadowed lower field', () => {
   // `replace_origin` drops a replaced path's descendants, so native records the
   // container; `record_default_origins` then resolves members from it.
-  const context: SourceMutation = { kind: 'config', mutation: { unit: 'context', authored: null } };
-  expect(unitProvenance(resolvedSource({}, { context: workspace, 'context.reserve_tokens': workspace }), context)).toEqual({ state: 'known', origin: workspace });
-  const policy: SourceMutation = { kind: 'config', mutation: { unit: 'native_policy', id: 'read', authored: null } };
-  expect(unitProvenance(resolvedSource({}, { native_tools: user }), policy)).toEqual({ state: 'known', origin: user });
+  const timeout: SourceMutation = { kind: 'config', mutation: { unit: 'model_timeout', authored: null } };
+  expect(unitProvenance(resolvedSource({}, { model_timeout_policy: workspace, 'model_timeout_policy.stream_idle_timeout_ms': workspace }), timeout)).toEqual({ state: 'known', origin: workspace });
+  const capacity: SourceMutation = { kind: 'config', mutation: { unit: 'capacity', authored: null } };
+  expect(unitProvenance(resolvedSource({}, { subagents: user }), capacity)).toEqual({ state: 'known', origin: user });
 });
 
 it('S1-14 a container whose identities disagree reports mixed origins instead of electing a sibling', () => {
   const capacity: SourceMutation = { kind: 'config', mutation: { unit: 'capacity', authored: null } };
   expect(unitProvenance(resolvedSource({}, { 'subagents.max_concurrent': user }), capacity)).toEqual({ state: 'known', origin: user });
-  const context: SourceMutation = { kind: 'config', mutation: { unit: 'context', authored: null } };
-  expect(unitProvenance(resolvedSource({}, { 'context.reserve_tokens': user, 'context.keep_recent_tokens': workspace }), context)).toEqual({ state: 'mixed' });
+  const timeout: SourceMutation = { kind: 'config', mutation: { unit: 'model_timeout', authored: null } };
+  expect(unitProvenance(resolvedSource({}, { 'model_timeout_policy.response_start_timeout_ms': user, 'model_timeout_policy.stream_idle_timeout_ms': workspace }), timeout)).toEqual({ state: 'mixed' });
 });
 
 it('S1-01/S1-02 entry ownership is named by the exact target, never by a selector value', () => {
@@ -236,14 +232,14 @@ it('S1-07 connecting, loading, ready, stale and failed are distinct lifecycle st
 });
 
 it('S1-14 a revision selector names the settling native document without any authored payload', () => {
-  const literal: SourceMutation = { kind: 'config', mutation: { unit: 'provider', id: 'secret', authored: { base_url: 'https://native.invalid', credential: { kind: 'literal', value: 'SECRET_SENTINEL' } } } };
+  const literal: SourceMutation = { kind: 'config', mutation: { unit: 'provider', id: 'secret', authored: { protocol: 'openai_responses', base_url: 'https://native.invalid', credential: { kind: 'literal', value: 'SECRET_SENTINEL' } } } };
   const mcp: SourceMutation = { kind: 'mcp', id: 'search', authored: { definition: { type: 'stdio', command: 'search', env: { TOKEN: 'SECRET_SENTINEL' } } } };
   const agent: SourceMutation = { kind: 'agent', name: 'reviewer', authored: { instructions: 'Inspect' } };
   const repair: SourceMutation = { kind: 'repair_config', document: '[agent]\n' };
-  // Only the family, and for a named resource its identity, is retained.
-  expect(revisionSelector(literal)).toEqual({ kind: 'config' });
+  // Only the document and the unit's address are retained.
+  expect(revisionSelector(literal)).toEqual({ kind: 'config', unit: 'provider', entry: 'secret' });
   expect(revisionSelector(repair)).toEqual({ kind: 'config' });
-  expect(revisionSelector(mcp)).toEqual({ kind: 'mcp' });
+  expect(revisionSelector(mcp)).toEqual({ kind: 'mcp', entry: 'search' });
   expect(revisionSelector(agent)).toEqual({ kind: 'agent', name: 'reviewer' });
   for (const mutation of [literal, mcp, agent]) expect(JSON.stringify(revisionSelector(mutation))).not.toContain('SECRET_SENTINEL');
   // Each selector resolves the exact revision of its own native document, in
@@ -264,15 +260,15 @@ it('S1-14 a revision selector names the settling native document without any aut
 });
 
 it('S1-15 a catalog enumerates native effective identities with this scope\'s authoring kept separate', () => {
-  const source = resolvedSource({ providers: { transport: { base_url: 'https://user.invalid', credential: { type: 'literal' } }, local: { base_url: 'https://workspace.invalid', credential: { type: 'environment', variable: 'W' } } } },
+  const source = resolvedSource({ providers: { transport: { protocol: 'openai_responses', base_url: 'https://user.invalid', credential: { type: 'literal' } }, local: { protocol: 'openai_responses', base_url: 'https://workspace.invalid', credential: { type: 'environment', variable: 'W' } } } },
     { 'providers.transport': user, 'providers.local': workspace });
-  source.workspace!.authored = { providers: { local: { base_url: 'https://workspace.invalid', credential: { type: 'environment', variable: 'W' } } } };
+  source.workspace!.authored = { providers: { local: { protocol: 'openai_responses', base_url: 'https://workspace.invalid', credential: { type: 'environment', variable: 'W' } } } };
   const entries = catalogEntries(source, 'workspace', 'providers');
   expect(entries.map(entry => entry.id)).toEqual(['transport', 'local']);
   // The inherited identity is present with the native effective value and the
   // native origin, while this scope authors nothing for it.
   expect(entries[0].authored).toBeUndefined();
-  expect(entries[0].effective).toEqual({ base_url: 'https://user.invalid', credential: { type: 'literal' } });
+  expect(entries[0].effective).toEqual({ protocol: 'openai_responses', base_url: 'https://user.invalid', credential: { type: 'literal' } });
   expect(provenanceLabel(translator('en'), entries[0].origin)).toBe('Inherited from User');
   expect(entries[1].authored).toBeTruthy();
   expect(provenanceLabel(translator('en'), entries[1].origin)).toBe('Workspace override');
@@ -320,7 +316,7 @@ it('S1-15 a Workspace reaches native effective identities of a named container, 
 
 // ── Identity discovery survives effective-resolution failure ────────────────
 
-const workspaceModel: Model = { provider: 'transport', id: 'wire-w', protocol: 'openai_responses', context_window: '128000', max_output_tokens: 8192, capabilities: { input_modalities: ['text'], output_modalities: ['text'], json_schema_output: false } };
+const workspaceModel: Model = { provider: 'transport', id: 'wire-w', context_window: '128000', max_output_tokens: 8192, capabilities: { input_modalities: ['text'], output_modalities: ['text'], json_schema_output: false } };
 const userModel: Model = { ...workspaceModel, id: 'wire-u' };
 
 it('ID-01 a Workspace keeps its own authored identities when a malformed User document makes resolution unavailable', () => {

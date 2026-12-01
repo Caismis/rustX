@@ -69,13 +69,14 @@
 //! Cancellation is a generic Agent Loop invariant for every execution:
 //! observable cancellation is checked before every model turn begins.
 
+use crate::events::types::RuntimeEvent;
 #[cfg(test)]
-pub(crate) mod attribution;
+pub(crate) use rustx_types::agent::execution::attribution;
 mod compaction;
 mod construction;
 mod publication;
 mod recovery;
-mod request;
+pub mod request;
 mod start;
 mod step;
 mod stream;
@@ -272,6 +273,10 @@ pub struct AgentExecutionResult {
     pub durable_failure: Option<String>,
     /// The typed durable stage associated with [`Self::durable_failure`].
     pub durable_failure_kind: Option<DurableFailureKind>,
+    /// Final reminder consumption identity for the current context activation.
+    pub permission_reminder_consumed: Option<crate::runtime::types::ApprovalMode>,
+    /// Native task identity of the last successful primary request start.
+    pub permission_task_message: Option<MessageId>,
 }
 
 impl AgentExecutionResult {
@@ -328,6 +333,16 @@ pub(crate) struct AgentExecutionRuntimePolicy {
     /// belongs to a Workflow-owned child. It is consumed before ordinary
     /// Tool Plane preflight and dispatch.
     pub(crate) workflow_output: Option<Arc<dyn crate::runtime::workflow::WorkflowOutputTerminal>>,
+    /// Frozen execution-permission mode for sparse reminders (Issue #544).
+    pub(crate) approval_mode: crate::runtime::types::ApprovalMode,
+    /// Mode last successfully injected on this conversation, when known.
+    pub(crate) last_permission_reminder_mode: Option<crate::runtime::types::ApprovalMode>,
+    /// Canonical task identity committed by the last primary request start.
+    pub(crate) permission_task_message: Option<MessageId>,
+    /// One-shot candidate from an outstanding native adoption during recovery.
+    pub(crate) recovered_permission_task_message: Option<MessageId>,
+    /// Session-owned asynchronous compaction; it never owns this Attempt.
+    pub(crate) asynchronous: Option<Arc<dyn crate::context::asynchronous::CompactionCoordinator>>,
 }
 
 /// One agent attempt execution.
@@ -339,6 +354,7 @@ pub(crate) struct AgentExecutionRuntimePolicy {
 /// bounded current read model, the retained continuation state, and the
 /// pending `FreshInbound` trigger and attempt-local `PostToolBatch` opportunity.
 pub struct AgentExecution<'a> {
+    asynchronous: Option<Arc<dyn crate::context::asynchronous::CompactionCoordinator>>,
     workspace_changes: Option<Arc<crate::workspace_changes::ChangeRecording>>,
     request: AgentExecutionRequest,
     capability: AttemptCapabilityLease,
@@ -397,6 +413,9 @@ pub struct AgentExecution<'a> {
     /// as one value at every logical-step boundary; the actual-request
     /// retries of the step reuse it.
     logical_step: LogicalStep,
+    /// Attempt-local compaction failure and refill evidence. A new Attempt
+    /// starts with a fresh tracker; it is never a Session circuit breaker.
+    compaction_control: compaction::CompactionControl,
     /// The Agent-Loop-owned staging buffer of deferred context.
     ///
     /// It is **not** canonical history and **not** a second transcript: a
@@ -462,7 +481,19 @@ pub struct AgentExecution<'a> {
     pauses: test_sync::ExecutionPauses,
     turn: u32,
     terminal_emitted: bool,
+    precommitted_terminal: Option<RuntimeEvent>,
+    /// Sparse permission-mode reminder eligibility for this attempt.
+    pub(crate) permission_reminder: crate::runtime::permission::PermissionReminderState,
+    /// Canonical opening task, refreshed at each new Human safe boundary.
+    pub(crate) permission_task:
+        Option<std::sync::Arc<crate::runtime::permission::PermissionTaskEvidence>>,
+    /// Task identity committed by the last successful primary request start.
+    pub(crate) committed_permission_task_message: Option<MessageId>,
+    /// One-shot recovered adoption candidate, resolved after Attempt start.
+    pub(crate) recovered_permission_task_message: Option<MessageId>,
 }
 
 #[cfg(test)]
 mod test_fixtures;
+
+mod model_settlement;

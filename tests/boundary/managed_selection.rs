@@ -131,7 +131,7 @@ async fn fastmcp4_availability_selection_request_and_invocation_share_one_author
         let store = rustx::tools::python::PythonToolStore::with_runner(
             fixture.dir().path().join("environments/python-tools"),
             Arc::new(PreparationRunner {
-                runner: RunnerBackedProcessRunner::default(),
+                runner: RunnerBackedProcessRunner,
                 staged: Mutex::new(Some(staged_tx)),
                 release: Mutex::new(Some(release_rx)),
             }),
@@ -214,7 +214,11 @@ async fn fastmcp4_availability_selection_request_and_invocation_share_one_author
             let definition = available.iter().find(|tool| tool.name == "ping").unwrap();
             assert_eq!(
                 expected[0],
-                rustx::tools::compile_model_definition(definition).unwrap()
+                rustx::tools::compile_model_definition(
+                    definition,
+                    rustx::runtime::permission::supports_elevation(definition),
+                )
+                .unwrap()
             );
             let expected_names = if source_wide {
                 vec![
@@ -234,7 +238,10 @@ async fn fastmcp4_availability_selection_request_and_invocation_share_one_author
                 expected_names
             );
         } else {
-            assert!(expected.is_empty());
+            assert_eq!(
+                expected,
+                [] as [crate::tools::types::ModelToolDefinition; 0]
+            );
         }
 
         let call_id = rustx::tools::mcp::mcp_tool_id(&python_server_id("healthy"), "ping");
@@ -266,11 +273,6 @@ async fn fastmcp4_availability_selection_request_and_invocation_share_one_author
         ]);
         let model_snapshot = support::attempt_model(model.clone(), "managed-selection");
         let context = rustx::context::ContextRuntime::for_attempt(
-            rustx::context::SessionContextPolicy {
-                reserve_tokens: 0,
-                keep_recent_tokens: 0,
-                summary_output_cap: None,
-            },
             Arc::new(rustx::context::DefaultTokenEstimator),
             None,
             &model_snapshot,
@@ -304,7 +306,7 @@ async fn fastmcp4_availability_selection_request_and_invocation_share_one_author
             support::default_execution_policy(),
             context,
             &fixture.runtime,
-            rustx::agent::AttemptLifecycle::inert(),
+            support::full_access_lifecycle(),
         )
         .unwrap();
         let result = tokio::time::timeout(std::time::Duration::from_secs(30), execution.run())

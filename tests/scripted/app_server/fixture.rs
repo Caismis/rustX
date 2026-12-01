@@ -201,6 +201,19 @@ impl Fixture {
                 } else if name == "present" { serde_json::json!({"files":[{"path":"报告 file.md", "description":"Declared report"}]}) } else { serde_json::json!({"path":"rustx.toml"}) };
                 return tool_call_reply("interaction", name, &arguments.to_string()).with_header_gate(server_gates[index].clone());
             }
+            if gate_summary && index == 1 {
+                let summary = serde_json::json!({
+                    "goal": "Continue the task",
+                    "constraints_and_preferences": [],
+                    "progress": {"done": [], "in_progress": [], "blocked": []},
+                    "key_decisions": [],
+                    "next_steps": [],
+                    "critical_context": []
+                });
+                let chunk = serde_json::json!({"id":"response","object":"chat.completion.chunk","created":1,"model":"a","choices":[{"index":0,"delta":{"content":summary.to_string()},"finish_reason":null}]});
+                let stream = format!("data: {chunk}\n\ndata: {{\"id\":\"response\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"a\",\"choices\":[{{\"index\":0,\"delta\":{{}},\"finish_reason\":\"stop\"}}]}}\n\ndata: [DONE]\n\n");
+                return FixtureReply::body(200, "OK", "text/event-stream", stream).with_header_gate(server_gates[index].clone());
+            }
             FixtureReply::body(200, "OK", "text/event-stream", concat!(
                 "data: {\"id\":\"response\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"a\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"done\"},\"finish_reason\":null}]}\n\n",
                 "data: {\"id\":\"response\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"a\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
@@ -257,8 +270,9 @@ impl Fixture {
         let mut catalog: toml::Value =
             toml::from_str(std::str::from_utf8(&documents[0]).unwrap()).unwrap();
         if anthropic {
+            catalog["providers"]["local"]["protocol"] =
+                toml::Value::String("anthropic_messages".into());
             let model = &mut catalog["models"]["local/a"];
-            model["protocol"] = toml::Value::String("anthropic_messages".into());
             model.as_table_mut().unwrap().remove("compat");
             model.as_table_mut().unwrap().insert(
                 "request_params".into(),
@@ -275,6 +289,16 @@ impl Fixture {
             .insert("local/b".into(), alternate);
         catalog["agent"].as_table_mut().unwrap().insert("tools".into(),
             toml::Value::try_from(serde_json::json!({"builtin":["read", "write", "edit", "glob", "grep", "bash", "present", "ask_user", "job_status"]})).unwrap());
+        // Tool-execution fixtures mutate via fake Builtin tools without a
+        // browser Ask; Full Access keeps Plan elevation from denying the turn.
+        // Configuration-transition fixtures keep the Plan product default so a
+        // later FullAccess write remains a real ExecutionPolicy change.
+        if tool.is_some() {
+            catalog.as_table_mut().unwrap().insert(
+                "approval_mode".into(),
+                toml::Value::String("full_access".into()),
+            );
+        }
         documents[0] = toml::to_string(&catalog).unwrap().into_bytes();
         crate::local_runtime::initialization::initialize(&host, &documents);
         phases.enter("launch analysis");
@@ -318,7 +342,7 @@ impl Fixture {
         phases.enter("manager construction");
         let residency = owner.as_ref().map_or(
             RuntimeResidencyPolicy {
-                max_resident_runtimes: 8,
+                max_resident_runtimes: None,
                 idle_grace_ms: 300_000,
             },
             |(_, policy)| RuntimeResidencyPolicy {
@@ -331,15 +355,8 @@ impl Fixture {
             UserConfigManager::new(paths.sources.clone()).unwrap(),
             CredentialSnapshot::new([("TEST_KEY".into(), "fixture".into())]),
             LocalRuntimeDependencies {
-                child_program: matches!(tool, Some("review" | "delivery-child")).then(|| {
-                    std::env::current_exe()
-                        .unwrap()
-                        .parent()
-                        .unwrap()
-                        .parent()
-                        .unwrap()
-                        .join("rustx")
-                }),
+                child_program: matches!(tool, Some("review" | "delivery-child"))
+                    .then(|| crate::runtime::process_runner::companion_binary("rustx")),
                 ..LocalRuntimeDependencies::default()
             },
             residency,
@@ -403,6 +420,11 @@ impl Fixture {
 /// One streamed OpenAI-chat completion that proposes a single tool call
 /// `<id>-call` and finishes with `tool_calls`.
 fn tool_call_reply(id: &str, name: &str, arguments: &str) -> FixtureReply {
+    let arguments = crate::scripted_suites::support::fake::scripted_call_envelope(
+        name,
+        &serde_json::from_str(arguments).expect("fixture business arguments are JSON"),
+    )
+    .to_string();
     let chunk = serde_json::json!({"id":id,"object":"chat.completion.chunk","created":1,"model":"a",
         "choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":format!("{id}-call"),"type":"function",
             "function":{"name":name,"arguments":arguments}}]},"finish_reason":"tool_calls"}]});

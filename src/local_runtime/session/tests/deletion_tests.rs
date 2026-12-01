@@ -12,7 +12,7 @@ pub(crate) fn admit_agent(
     mut envelope: crate::events::types::RuntimeEventEnvelope,
 ) -> (
     crate::events::types::RuntimeEventEnvelope,
-    crate::runtime::subagent::DurableAgentAuthority,
+    rustx_durable::PrivateAgentAuthority,
 ) {
     if let crate::events::types::RuntimeEvent::SubagentOwnershipCommitted {
         admitted_authority,
@@ -33,8 +33,10 @@ pub(crate) fn admit_agent(
                 skill_roots: Vec::new(),
                 selection: crate::runtime::agent_profile::FrozenAgentSelection::default(),
                 agent: crate::runtime::subagent::SubagentName::parse(agent).unwrap(),
-                definition_digest: serde_json::from_value(serde_json::json!(definition_digest))
-                    .unwrap(),
+                definition_digest: serde_json::from_value::<
+                    crate::runtime::subagent::NamedAgentDefinitionDigest,
+                >(serde_json::json!(definition_digest))
+                .unwrap(),
                 execution_deadline: None,
                 instructions: "fixture".into(),
                 model: crate::model::frozen::test_frozen_model_spec(
@@ -51,9 +53,12 @@ pub(crate) fn admit_agent(
                 .and_todo(),
             },
             execution_policy: crate::runtime::subagent::InheritedExecutionPolicy::default(),
-            approval_mode: crate::runtime::ApprovalMode::Policy,
         };
-        return (envelope, authority);
+        return (
+            envelope,
+            crate::runtime::inbound::private_authority(Some(&authority))
+                .expect("fixture authority converts"),
+        );
     }
     panic!("fixture requires native Agent ownership")
 }
@@ -84,9 +89,12 @@ pub(crate) fn child(
                 tool_call_id: ToolCallId::new(format!("call-{id}")),
             },
             &crate::runtime::subagent::SubagentName::parse("explore").unwrap(),
-            &serde_json::from_value(serde_json::json!("sha256:definition")).unwrap(),
-            &serde_json::from_value(serde_json::json!(format!("sha256:{}", "a".repeat(64))))
-                .unwrap(),
+            serde_json::from_value::<String>(serde_json::json!("sha256:definition")).unwrap(),
+            serde_json::from_value::<String>(serde_json::json!(format!(
+                "sha256:{}",
+                "a".repeat(64)
+            )))
+            .unwrap(),
             crate::events::types::SubagentOwnershipKind::Normal,
             &workspace,
             Utc::now(),
@@ -369,11 +377,11 @@ fn deletion_live_inspection_blocks_and_stale_marker_is_reusable() {
 }
 
 #[test]
+#[ignore = "fixture subprocess, invoked by its parent test"]
 fn deletion_process_writer_gate() {
     use std::io::{Read, Write};
-    let Some(root) = std::env::var_os("RUSTX_254_OWNERSHIP_ROOT") else {
-        return;
-    };
+    let root = std::env::var_os("RUSTX_254_OWNERSHIP_ROOT")
+        .expect("fixture parent must provide its environment");
     let root = std::path::Path::new(&root);
     let _authority = crate::runtime::local_storage::ProductController::acquire(root).unwrap();
     let catalog = SessionCatalog::create(root, &state()).unwrap();
@@ -421,6 +429,7 @@ fn deletion_cross_process_parent_death_preserves_nested_ownership() {
         .args([
             "--exact",
             "local_runtime::session::tests::deletion_tests::deletion_process_writer_gate",
+            "--ignored",
             "--nocapture",
             "--format=terse",
         ])
@@ -480,9 +489,12 @@ fn deletion_duplicate_and_cyclic_child_identity_fail_closed() {
                 tool_call_id: ToolCallId::new("cycle"),
             },
             &crate::runtime::subagent::SubagentName::parse("explore").unwrap(),
-            &serde_json::from_value(serde_json::json!("sha256:definition")).unwrap(),
-            &serde_json::from_value(serde_json::json!(format!("sha256:{}", "a".repeat(64))))
-                .unwrap(),
+            serde_json::from_value::<String>(serde_json::json!("sha256:definition")).unwrap(),
+            serde_json::from_value::<String>(serde_json::json!(format!(
+                "sha256:{}",
+                "a".repeat(64)
+            )))
+            .unwrap(),
             crate::events::types::SubagentOwnershipKind::Normal,
             &root.path().join("external"),
             Utc::now(),
@@ -523,6 +535,7 @@ fn deletion_hot_journal_reads_are_nonmutating_and_startup_recovers_owned_stores(
         .args([
             "--exact",
             "local_runtime::session::tests::deletion_tests::deletion_process_writer_gate",
+            "--ignored",
             "--nocapture",
             "--format=terse",
         ])
@@ -830,9 +843,12 @@ fn deletion_snapshot_freezes_native_ownership_commits_but_not_ordinary_events() 
                 tool_call_id: ToolCallId::new("call"),
             },
             &crate::runtime::subagent::SubagentName::parse("explore").unwrap(),
-            &serde_json::from_value(serde_json::json!("sha256:definition")).unwrap(),
-            &serde_json::from_value(serde_json::json!(format!("sha256:{}", "a".repeat(64))))
-                .unwrap(),
+            serde_json::from_value::<String>(serde_json::json!("sha256:definition")).unwrap(),
+            serde_json::from_value::<String>(serde_json::json!(format!(
+                "sha256:{}",
+                "a".repeat(64)
+            )))
+            .unwrap(),
             crate::events::types::SubagentOwnershipKind::Normal,
             &root.path().join("external"),
             Utc::now(),
@@ -877,9 +893,12 @@ fn deletion_cross_session_child_claim_is_ambiguous_not_a_revision_change() {
                 tool_call_id: ToolCallId::new("call"),
             },
             &crate::runtime::subagent::SubagentName::parse("explore").unwrap(),
-            &serde_json::from_value(serde_json::json!("sha256:definition")).unwrap(),
-            &serde_json::from_value(serde_json::json!(format!("sha256:{}", "a".repeat(64))))
-                .unwrap(),
+            serde_json::from_value::<String>(serde_json::json!("sha256:definition")).unwrap(),
+            serde_json::from_value::<String>(serde_json::json!(format!(
+                "sha256:{}",
+                "a".repeat(64)
+            )))
+            .unwrap(),
             crate::events::types::SubagentOwnershipKind::Normal,
             &root.path().join("external"),
             Utc::now(),
@@ -935,12 +954,12 @@ fn deletion_detached_private_stores_and_writers_retain_target_access() {
 }
 
 #[test]
+#[ignore = "fixture subprocess, invoked by its parent test"]
 fn deletion_target_process_gate() {
     use crate::runtime::local_storage::{ConversationAccess, ProductRoot};
     use std::io::{Read, Write};
-    let Some(root) = std::env::var_os("RUSTX_260_TARGET_ROOT") else {
-        return;
-    };
+    let root = std::env::var_os("RUSTX_260_TARGET_ROOT")
+        .expect("fixture parent must provide its environment");
     let root = ProductRoot::existing(std::path::Path::new(&root)).unwrap();
     let _owner: Box<dyn std::any::Any> = if let Ok(id) = std::env::var("RUSTX_260_TARGET_CHILD") {
         let database = crate::runtime::subagent::child_conversation_store_path(
@@ -996,6 +1015,7 @@ fn deletion_cross_process_target_child_unrelated_child_and_destructive_conflict(
             .args([
                 "--exact",
                 "local_runtime::session::tests::deletion_tests::deletion_target_process_gate",
+                "--ignored",
                 "--nocapture",
                 "--format=terse",
             ])

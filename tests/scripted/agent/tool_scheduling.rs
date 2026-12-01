@@ -1,33 +1,32 @@
 //! M5 deterministic Agent Loop scheduling tests.
 //!
 //! These tests prove the deterministic scheduling phases of one committed
-//! tool-call batch: parallel reversed physical completion with canonical
-//! result order, the exclusive sequential barrier, parallel-group plus
-//! sequential-barrier composition, mixed foreground/background groups that
-//! never wait for detached settlement, and the structural cancellation
-//! settlement of a batch. All synchronization is explicit (watches,
-//! notifies, and controller tasks); no wall-clock sleep proves any
-//! concurrency invariant.
+//! tool-call batch: concurrent independent starts with canonical result
+//! order, mixed foreground/background groups that never wait for detached
+//! settlement, and the structural cancellation settlement of a batch. All
+//! synchronization is explicit (watches, notifies, and controller tasks);
+//! no wall-clock sleep proves any concurrency invariant.
 
 #![allow(clippy::similar_names)] // scripted fixture names are intentionally similar
 
 use super::super::{common, support};
 
-use std::sync::Arc;
+use std::{fmt::Write as _, sync::Arc};
 
 use rustx::agent::{
     AgentCancellation, AgentExecution, AgentExecutionRequest, AgentExecutionResult,
 };
 use rustx::events::types::{AttemptOutcome, RuntimeEvent};
 use rustx::message::types::{
-    MessageBlock, ToolMessageBlock, UserContentBlock, UserMessageBlock, UserSource,
+    AssistantContentBlock, ContentBlockIndex, MessageBlock, ToolMessageBlock, UserContentBlock,
+    UserMessageBlock, UserSource,
 };
 use rustx::model::event::ModelEvent;
 use rustx::model::finish::ModelFinishReason;
 use rustx::runtime::identity::{AgentId, AttemptId, ConversationId, MessageId};
 use rustx::runtime::types::CancellationReason;
 use rustx::tools::executor::ToolRegistry;
-use rustx::tools::types::{ToolConcurrencyPolicy, ToolExecutionPolicy, ToolExecutionStatus};
+use rustx::tools::types::{ToolExecutionPolicy, ToolExecutionStatus};
 use support::fake::{
     FakeModel, FakeStep, FakeTool, ScriptedCall, await_started, fake_model, success_result,
     tool_call_events,
@@ -56,15 +55,10 @@ fn request(model: &std::sync::Arc<FakeModel>) -> AgentExecutionRequest {
 }
 
 fn runtime(model: &std::sync::Arc<FakeModel>) -> rustx::context::ContextRuntime {
-    use rustx::context::{ContextRuntime, DefaultTokenEstimator, SessionContextPolicy};
+    use rustx::context::{ContextRuntime, DefaultTokenEstimator};
     let estimator: Arc<dyn rustx::context::TokenEstimator> = Arc::new(DefaultTokenEstimator);
     let snapshot = support::attempt_model(model.clone(), "fake-model");
     ContextRuntime::for_attempt(
-        SessionContextPolicy {
-            reserve_tokens: 0,
-            keep_recent_tokens: 0,
-            summary_output_cap: None,
-        },
         estimator,
         Some(rustx::context::AgentStatusEngine::default()),
         &snapshot,
@@ -108,7 +102,7 @@ fn prepared_execution<'a>(
         support::default_execution_policy(),
         runtime(model),
         tool_runtime,
-        rustx::agent::AttemptLifecycle::inert(),
+        support::full_access_lifecycle(),
     )
     .expect("conversation identity matches the tool runtime")
 }
@@ -202,21 +196,11 @@ async fn parallel_reversed_completion_keeps_canonical_order() {
     let call_b = scripted("call-b", "tool-beta", "beta", serde_json::json!({"n": 2}));
     let model = fake_model(tool_turn_then_stop(&[&call_a, &call_b]));
     let (tool_a, release_a) = FakeTool::parking(
-        common::tool_policies(
-            "alpha",
-            "tool-alpha",
-            ToolExecutionPolicy::ForegroundOnly,
-            ToolConcurrencyPolicy::Parallel,
-        ),
+        common::tool_policies("alpha", "tool-alpha", ToolExecutionPolicy::ForegroundOnly),
         success_result("a"),
     );
     let (tool_b, release_b) = FakeTool::parking(
-        common::tool_policies(
-            "beta",
-            "tool-beta",
-            ToolExecutionPolicy::ForegroundOnly,
-            ToolConcurrencyPolicy::Parallel,
-        ),
+        common::tool_policies("beta", "tool-beta", ToolExecutionPolicy::ForegroundOnly),
         success_result("b"),
     );
     let mut started_a = tool_a.started();
@@ -287,29 +271,40 @@ async fn parallel_reversed_completion_keeps_canonical_order() {
     ));
 }
 
-/// The exclusive sequential barrier: a later sequential call cannot start
-/// before the earlier call's attempt-facing result exists.
+/// Issue #544: independent authorized calls may start concurrently. A parked
+/// sibling does not block another Allow tool from crossing the start frontier.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn sequential_barrier_blocks_later_calls() {
+async fn independent_authorized_calls_may_start_concurrently() {
     let call_a = scripted("call-a", "tool-alpha", "alpha", serde_json::json!({}));
     let call_b = scripted("call-b", "tool-beta", "beta", serde_json::json!({}));
-    let model = fake_model(tool_turn_then_stop(&[&call_a, &call_b]));
+    let mut turns = tool_turn_then_stop(&[&call_a, &call_b]);
+    let terminal = turns[0].pop().unwrap();
+    // Numbered lines exercise large blocks without triggering the runtime's
+    // deliberate repeating-output rejection.
+    let mut response_text = String::new();
+    let mut response_reasoning = String::new();
+    for index in 0..768 {
+        write!(response_text, "Observed result {index:04}. ").unwrap();
+        write!(response_reasoning, "Check point {index:04}. ").unwrap();
+    }
+    turns[0].extend([
+        FakeStep::Emit(ModelEvent::TextDelta {
+            block_index: ContentBlockIndex::new(2),
+            text: response_text.clone(),
+        }),
+        FakeStep::Emit(ModelEvent::ReasoningDelta {
+            block_index: ContentBlockIndex::new(3),
+            text: response_reasoning.clone(),
+        }),
+        terminal,
+    ]);
+    let model = fake_model(turns);
     let (tool_a, release_a) = FakeTool::parking(
-        common::tool_policies(
-            "alpha",
-            "tool-alpha",
-            ToolExecutionPolicy::ForegroundOnly,
-            ToolConcurrencyPolicy::Sequential,
-        ),
+        common::tool_policies("alpha", "tool-alpha", ToolExecutionPolicy::ForegroundOnly),
         success_result("a"),
     );
-    let tool_b = FakeTool::new(
-        common::tool_policies(
-            "beta",
-            "tool-beta",
-            ToolExecutionPolicy::ForegroundOnly,
-            ToolConcurrencyPolicy::Sequential,
-        ),
+    let (tool_b, release_b) = FakeTool::parking(
+        common::tool_policies("beta", "tool-beta", ToolExecutionPolicy::ForegroundOnly),
         success_result("b"),
     );
     let mut started_a = tool_a.started();
@@ -319,8 +314,6 @@ async fn sequential_barrier_blocks_later_calls() {
     tool_b.register(&mut tools);
     let cancellation = AgentCancellation::new(CancellationReason::UserRequested);
 
-    // Native storage/capability setup and initial conversation durability are
-    // preparation; the unchanged scheduling guard starts with execution.
     let tool_runtime = common::tool_runtime("conv_36524fd8-f674-7fc2-8125-06d01fee0e18");
     let store = tool_runtime.durable_store();
     let (lease, _capability) = common::capability_lease(tools, &tool_runtime)
@@ -328,16 +321,25 @@ async fn sequential_barrier_blocks_later_calls() {
         .into_lease_and_coordinator();
     let execution = prepared_execution(&model, lease, &cancellation, &tool_runtime);
     let release_on_unwind = release_a.clone();
+    let parked_store = store.clone();
 
     let controller = tokio::spawn(async move {
         await_started(&mut started_a, "A started").await;
-        // A is still parked: B must not have started.
-        assert!(
-            !*started_b.borrow(),
-            "B cannot start while the sequential barrier A is pending"
-        );
+        await_started(&mut started_b, "B started while A is still parked").await;
+        let canonical = parked_store
+            .load_canonical()
+            .expect("canonical assistant body committed while calls are in flight");
+        assert!(canonical.iter().any(|message| {
+            matches!(message, MessageBlock::Assistant(assistant) if matches!(
+                assistant.content.as_slice(),
+                [AssistantContentBlock::ToolCall(_), AssistantContentBlock::ToolCall(_),
+                 AssistantContentBlock::Text(text), AssistantContentBlock::Reasoning(reasoning)]
+                 if text.text == response_text
+                    && reasoning.text.as_deref() == Some(response_reasoning.as_str())
+            ))
+        }));
         release_a.send_replace(true);
-        await_started(&mut started_b, "B started after A's result existed").await;
+        release_b.send_replace(true);
     });
     let _controller_guard = SequentialControllerGuard {
         release: release_on_unwind,
@@ -346,6 +348,11 @@ async fn sequential_barrier_blocks_later_calls() {
     let result = tokio::time::timeout(std::time::Duration::from_secs(10), execution.run())
         .await
         .expect("run terminates");
+    assert!(
+        matches!(result.outcome, AttemptOutcome::Completed { .. }),
+        "attempt settled before completing both calls: {:?}",
+        result.outcome
+    );
     controller.await.expect("controller task");
     let result = common::durable_agent_result(result, store.as_ref());
     assert_eq!(
@@ -357,46 +364,29 @@ async fn sequential_barrier_blocks_later_calls() {
     );
 }
 
-/// Parallel group plus sequential barrier: P1/P2 may overlap and the
-/// sequential call starts only after both attempt-facing results exist.
+/// Issue #544: a third independent Allow call may start while earlier
+/// siblings are still parked — there is no tool-level sequential barrier.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn parallel_group_then_sequential_barrier() {
+async fn three_independent_calls_may_overlap_without_a_tool_barrier() {
     let call_p1 = scripted("call-p1", "tool-p1", "p1", serde_json::json!({}));
     let call_p2 = scripted("call-p2", "tool-p2", "p2", serde_json::json!({}));
     let call_s = scripted("call-s", "tool-s", "s", serde_json::json!({}));
     let model = fake_model(tool_turn_then_stop(&[&call_p1, &call_p2, &call_s]));
     let (tool_p1, release_p1) = FakeTool::parking(
-        common::tool_policies(
-            "p1",
-            "tool-p1",
-            ToolExecutionPolicy::ForegroundOnly,
-            ToolConcurrencyPolicy::Parallel,
-        ),
+        common::tool_policies("p1", "tool-p1", ToolExecutionPolicy::ForegroundOnly),
         success_result("p1"),
     );
     let (tool_p2, release_p2) = FakeTool::parking(
-        common::tool_policies(
-            "p2",
-            "tool-p2",
-            ToolExecutionPolicy::ForegroundOnly,
-            ToolConcurrencyPolicy::Parallel,
-        ),
+        common::tool_policies("p2", "tool-p2", ToolExecutionPolicy::ForegroundOnly),
         success_result("p2"),
     );
-    let tool_s = FakeTool::new(
-        common::tool_policies(
-            "s",
-            "tool-s",
-            ToolExecutionPolicy::ForegroundOnly,
-            ToolConcurrencyPolicy::Sequential,
-        ),
+    let (tool_s, release_s) = FakeTool::parking(
+        common::tool_policies("s", "tool-s", ToolExecutionPolicy::ForegroundOnly),
         success_result("s"),
     );
     let mut started_p1 = tool_p1.started();
     let mut started_p2 = tool_p2.started();
     let mut started_s = tool_s.started();
-    let mut completed_p1 = tool_p1.completed();
-    let mut completed_p2 = tool_p2.completed();
     let mut tools = ToolRegistry::new();
     tool_p1.register(&mut tools);
     tool_p2.register(&mut tools);
@@ -406,25 +396,10 @@ async fn parallel_group_then_sequential_barrier() {
     let controller = tokio::spawn(async move {
         await_started(&mut started_p1, "P1 started").await;
         await_started(&mut started_p2, "P2 started").await;
-        assert!(
-            !*started_s.borrow(),
-            "the sequential call cannot start before its barrier"
-        );
+        await_started(&mut started_s, "S started while P1/P2 are still parked").await;
         release_p1.send_replace(true);
         release_p2.send_replace(true);
-        completed_p1
-            .wait_for(|order| order.iter().any(|name| name == "p1"))
-            .await
-            .expect("P1 completed");
-        completed_p2
-            .wait_for(|order| order.iter().any(|name| name == "p2"))
-            .await
-            .expect("P2 completed");
-        await_started(
-            &mut started_s,
-            "S started only after both attempt-facing results",
-        )
-        .await;
+        release_s.send_replace(true);
     });
     let (result, _capability) = tokio::time::timeout(
         std::time::Duration::from_secs(10),
@@ -457,32 +432,17 @@ async fn mixed_foreground_background_group_does_not_wait_for_detached_terminal()
     let call_c = scripted("call-c", "tool-gamma", "gamma", serde_json::json!({}));
     let model = fake_model(tool_turn_then_stop(&[&call_a, &call_b, &call_c]));
     let (tool_a, release_a) = FakeTool::parking(
-        common::tool_policies(
-            "alpha",
-            "tool-alpha",
-            ToolExecutionPolicy::ForegroundOnly,
-            ToolConcurrencyPolicy::Parallel,
-        ),
+        common::tool_policies("alpha", "tool-alpha", ToolExecutionPolicy::ForegroundOnly),
         success_result("a"),
     );
     // The background tool parks forever: the originating attempt must not
     // wait for its detached terminal settlement.
     let (tool_b, _never_released) = FakeTool::parking(
-        common::tool_policies(
-            "beta",
-            "tool-beta",
-            ToolExecutionPolicy::ModelSelectable,
-            ToolConcurrencyPolicy::Parallel,
-        ),
+        common::tool_policies("beta", "tool-beta", ToolExecutionPolicy::ModelSelectable),
         success_result("b"),
     );
     let (tool_c, release_c) = FakeTool::parking(
-        common::tool_policies(
-            "gamma",
-            "tool-gamma",
-            ToolExecutionPolicy::ForegroundOnly,
-            ToolConcurrencyPolicy::Parallel,
-        ),
+        common::tool_policies("gamma", "tool-gamma", ToolExecutionPolicy::ForegroundOnly),
         success_result("c"),
     );
     let mut started_b = tool_b.started();
@@ -551,11 +511,11 @@ async fn mixed_foreground_background_group_does_not_wait_for_detached_terminal()
     assert_eq!(tool_message_ids, vec!["call-a", "call-b", "call-c"]);
 }
 
-/// Cancellation during a mixed batch: in-flight foreground work receives
-/// the physical cancellation signal and settles as cancelled, the committed
-/// background dispatch stays conversation-owned, the complete batch commits
-/// in call order, no next model request starts, and exactly one
-/// `AttemptCancelled` terminal event ends the trace.
+/// Cancellation during a mixed concurrent batch: in-flight foreground work
+/// receives the physical cancellation signal and settles as cancelled, the
+/// committed background dispatch stays conversation-owned, the complete
+/// batch commits in call order, no next model request starts, and exactly
+/// one `AttemptCancelled` terminal event ends the trace.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[allow(clippy::too_many_lines)]
 async fn cancellation_during_mixed_batch_settles_structurally() {
@@ -584,49 +544,28 @@ async fn cancellation_during_mixed_batch_settles_structurally() {
         FakeStep::Emit(tool_call_events(3, &call_d)[2].clone()),
         FakeStep::Emit(done(ModelFinishReason::ToolCalls)),
     ]]);
-    // alpha: parallel foreground, parking; beta: parallel background,
-    // parking (committed and conversation-owned); gamma: parallel
-    // foreground, parking; delta: sequential foreground after the parallel
-    // group — it must never start.
+    // alpha/gamma/delta: concurrent foreground, parking; beta: concurrent
+    // background, parking (committed and conversation-owned). Cancellation
+    // wins while A/C/D are in flight; D is no longer a sequential follower.
     let (tool_a, release_a) = FakeTool::parking(
-        common::tool_policies(
-            "alpha",
-            "tool-alpha",
-            ToolExecutionPolicy::ForegroundOnly,
-            ToolConcurrencyPolicy::Parallel,
-        ),
+        common::tool_policies("alpha", "tool-alpha", ToolExecutionPolicy::ForegroundOnly),
         success_result("a"),
     );
     let (tool_b, _never_released) = FakeTool::parking(
-        common::tool_policies(
-            "beta",
-            "tool-beta",
-            ToolExecutionPolicy::ModelSelectable,
-            ToolConcurrencyPolicy::Parallel,
-        ),
+        common::tool_policies("beta", "tool-beta", ToolExecutionPolicy::ModelSelectable),
         success_result("b"),
     );
     let (tool_c, release_c) = FakeTool::parking(
-        common::tool_policies(
-            "gamma",
-            "tool-gamma",
-            ToolExecutionPolicy::ForegroundOnly,
-            ToolConcurrencyPolicy::Parallel,
-        ),
+        common::tool_policies("gamma", "tool-gamma", ToolExecutionPolicy::ForegroundOnly),
         success_result("c"),
     );
-    let tool_d = FakeTool::new(
-        common::tool_policies(
-            "delta",
-            "tool-delta",
-            ToolExecutionPolicy::ForegroundOnly,
-            ToolConcurrencyPolicy::Sequential,
-        ),
+    let (tool_d, release_d) = FakeTool::parking(
+        common::tool_policies("delta", "tool-delta", ToolExecutionPolicy::ForegroundOnly),
         success_result("d"),
     );
     let mut started_a = tool_a.started();
     let mut started_c = tool_c.started();
-    let started_d = tool_d.started();
+    let mut started_d = tool_d.started();
     let mut started_b = tool_b.started();
     let mut completed_b = tool_b.completed();
     let mut tools = ToolRegistry::new();
@@ -637,10 +576,11 @@ async fn cancellation_during_mixed_batch_settles_structurally() {
     let cancellation = AgentCancellation::new(CancellationReason::UserRequested);
     let controller_cancellation = cancellation.clone();
     let controller = tokio::spawn(async move {
-        // The parallel group started: A and C are parked, B's detached
+        // The concurrent batch started: A/C/D are parked, B's detached
         // runner started after its dispatch commit.
         await_started(&mut started_a, "A started").await;
         await_started(&mut started_c, "C started").await;
+        await_started(&mut started_d, "D started").await;
         await_started(&mut started_b, "detached B started").await;
         // Attempt cancellation wins while the foreground work is in flight.
         controller_cancellation.cancel();
@@ -657,6 +597,7 @@ async fn cancellation_during_mixed_batch_settles_structurally() {
         );
         let _ = release_a;
         let _ = release_c;
+        let _ = release_d;
     });
     let (result, _capability) = tokio::time::timeout(
         std::time::Duration::from_secs(10),
@@ -666,10 +607,6 @@ async fn cancellation_during_mixed_batch_settles_structurally() {
     .expect("run terminates");
     controller.await.expect("controller task");
 
-    assert!(
-        !*started_d.borrow(),
-        "the sequential call after the cancelling group never starts"
-    );
     let messages = tool_messages(&result);
     assert_eq!(
         messages
@@ -711,7 +648,7 @@ async fn cancellation_during_mixed_batch_settles_structurally() {
         messages[3].result.status,
         ToolExecutionStatus::Cancelled {
             reason: CancellationReason::UserRequested,
-            phase: rustx::tools::types::ToolCancellationPhase::BeforeStart,
+            phase: rustx::tools::types::ToolCancellationPhase::DuringExecution,
         }
     ));
     assert_eq!(
@@ -752,30 +689,22 @@ async fn business_schema_violation_is_a_normal_failed_result_slot() {
     let call = scripted("call-1", "tool-read", "read", serde_json::json!({}));
     let model = fake_model(tool_turn_then_stop(&[&call]));
     let tool = FakeTool::new(
-        common::tool_policies(
-            "read",
-            "tool-read",
-            ToolExecutionPolicy::ForegroundOnly,
-            ToolConcurrencyPolicy::Sequential,
-        ),
+        common::tool_policies("read", "tool-read", ToolExecutionPolicy::ForegroundOnly),
         success_result("unexpected"),
     );
     let mut calls_seen = tool.calls();
     let mut tools = ToolRegistry::new();
     // The fixture definition is overridden with a strict schema so the
     // business arguments fail validation.
-    let mut definition = common::tool_policies(
-        "read",
-        "tool-read",
-        ToolExecutionPolicy::ForegroundOnly,
-        ToolConcurrencyPolicy::Sequential,
-    );
+    let mut definition =
+        common::tool_policies("read", "tool-read", ToolExecutionPolicy::ForegroundOnly);
     definition.input_schema = serde_json::json!({
         "type": "object",
         "properties": {"path": {"type": "string"}},
         "required": ["path"],
         "additionalProperties": false
-    });
+    })
+    .into();
     tools
         .register(definition, Arc::new(tool))
         .expect("register");
@@ -841,12 +770,7 @@ async fn missing_model_selectable_field_is_rejected_without_executor() {
     let call = scripted("call-1", "tool-sel", "sel", serde_json::json!({}));
     let model = fake_model(tool_turn_then_stop(&[&call]));
     let tool = FakeTool::new(
-        common::tool_policies(
-            "sel",
-            "tool-sel",
-            ToolExecutionPolicy::ModelSelectable,
-            ToolConcurrencyPolicy::Sequential,
-        ),
+        common::tool_policies("sel", "tool-sel", ToolExecutionPolicy::ModelSelectable),
         success_result("unexpected"),
     );
     let mut calls_seen = tool.calls();
@@ -885,12 +809,7 @@ async fn identity_mismatch_is_a_structural_contract_failure() {
         FakeStep::Emit(done(ModelFinishReason::ToolCalls)),
     ]]);
     let tool = FakeTool::new(
-        common::tool_policies(
-            "alpha",
-            "tool-alpha",
-            ToolExecutionPolicy::ForegroundOnly,
-            ToolConcurrencyPolicy::Sequential,
-        ),
+        common::tool_policies("alpha", "tool-alpha", ToolExecutionPolicy::ForegroundOnly),
         success_result("a"),
     );
     let mut tools = ToolRegistry::new();

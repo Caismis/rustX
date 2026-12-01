@@ -1,3 +1,68 @@
+## Provider brand icons (2026-11-08)
+
+Provider list, detail and searchable icon picker use the exact pinned
+`@lobehub/icons-static-svg` 1.102.0 package from LobeHub lobe-icons
+(`989535d6c13da2dec5a2937fe2789d4af4fdd8e0`, MIT). The upstream license is
+retained under licenses and in the production notices. The generated catalog
+selects 357 standalone brand symbols, preferring their color variants; wordmarks
+and alternate marks are excluded. SVG assets are bundled locally, with no CDN
+or Iconify API requests. Monochrome marks use the current theme's text color.
+The default Package glyph comes from the pinned Lucide/Iconify set (ISC).
+
+As in ZCode's ProviderLogo, an explicit provider field selects an asset; provider
+identity and protocol do not infer a logo. The optional native `icon` slug is
+carried through source read/write, redaction and TOML serialization, and omitted
+at the inference catalog boundary. App Server v82 is the mandatory contract;
+no old protocol path is retained. The picker uses existing Base UI modal and
+React Aria grid/search controls. Browser plugin is unavailable in this session;
+validation uses the repository's pinned Playwright/Chromium runner.
+
+## Settings information density (2026-11-08)
+
+Compared ZCode `29628c9acdb81b703bbd4080c207a0e7ce5e276e` SettingsPage,
+ProviderCardSections, SettingsFormActions and SkillsSection presentation. Removed
+per-form configuration metadata, raw projections, process internals and duplicate
+resource inspection facts. Common fields remain visible; credential source is
+under Connection options. Errors, conflicts, deletion confirmations and repair
+receipts retain their native lifecycle with shorter product wording. No ZCode
+implementation was copied. Coordination tests inspect the existing authority
+actor directly instead of exposing hashes and projections as product UI.
+
+Pinned Chromium references were recaptured for desktop, narrow, light, dark and
+Chinese settings. Two independent strict runs reproduced one RGB-level variant
+at the same single pixel on the narrow light Model input corner. Both raw PNG
+variants are frozen with the comparator; only that measured 1×1 site and delta
+are admitted. Larger deltas, adjacent pixels and other references remain strict.
+
+## Provider-first model authoring (2026-11-08)
+
+Reviewed ZCode `29628c9acdb81b703bbd4080c207a0e7ce5e276e` provider split
+layout, credential draft handling and Model dialog commit/cancel behavior.
+The existing rustX controls now use a wider provider detail, an explicit empty
+Model list, and one Model creation dialog. Its pending name and complete value
+stay in the Settings transaction actor until the explicit native write; the
+dialog closes only after the committed source is observed. As in ZCode, API
+format is authored on the Provider; every Model inherits it during native
+resolution. Model-level protocol authoring is removed. No ZCode runtime or implementation is
+imported, and no unsupported smart-configuration toggle is presented.
+
+Model-dialog inputs use full CSS-pixel borders. Typed forms submit through TanStack validation. Credential-mode changes replace
+the discriminated credential rather than retaining another mode's fields.
+Native source inspection treats a missing default Model as valid work in
+progress; Session creation still enforces readiness. Relevant visual references
+are recaptured in pinned Chromium. The earlier CAS screenshot/noise evidence is
+frozen with the comparator tests; the new live reference has no tolerance.
+
+## Primary navigation selection (2026-11-08)
+
+Selected primary navigation buttons use the existing active background token
+and rounded shape, without the inset leading marker. Hover and keyboard-focus
+styles remain separate. Affected shell references are recaptured in the pinned
+browser. Earlier deletion-dialog and narrow Model-dialog references and their
+measured raster noise move to the frozen comparator fixtures; the new live
+references are strict.
+No upstream code, assets, dependencies or native behavior change.
+
 ## Combined-shell reference verification (2026-11-07)
 
 The UI-experience branch incorporates main's dual-sidebar shell. Nineteen
@@ -811,7 +876,7 @@ sidebar still predated main's Workflows entry; dialog geometry is unchanged.
 The branch also merges main at `d730966ce54ba330529bffb0279d6e0c4a44fd17`
 (PR #494). Native temporary questions and classification retain their execution,
 publication and cancellation owners. The combined vocabulary is App Server v54,
-Runtime Client v75, SQLite v77 and archive v10; request inspection retains schema 5
+Runtime Client v75, SQLite v78 and archive v10; request inspection retains schema 5
 without declared reasoning metadata. Generated artifacts contain both workspace
 change inspection and auxiliary delivery. The existing simplified header, Fork
 presentation, model editor and right-sidebar interactions are preserved.
@@ -1861,7 +1926,7 @@ RightPanel gains occupant-appropriate close labels. The current ToolCard preserv
 exact native Tool names separately from display labels when reconciling #351.
 Native Settings adapters retain their historical attribution and record their
 new modifications; they are not relabelled as freshly copied upstream code.
-`SettingsContent.tsx`, ResourceInventory, NativeFacts, draft ownership and native
+`SettingsContent.tsx`, ResourceInventory, draft ownership and native
 artifact adapters are rustX-authored composition/props, not copied Harness sources.
 
 Every changed derived destination has an explicit treatment update and local hash.
@@ -2159,7 +2224,8 @@ Existing pinned source adaptations reused/extended:
 - `ui-permission-presets/.../PermissionSelect.tsx` and
   `ui-primitives/src/RiskConfirmation.tsx`: visual controls only. The upstream
   read-only/workspace-write presets and automatic permission controller are
-  excluded; rustX exposes only policy/full_access and reuses its source actor.
+  excluded; rustX exposes Issue #544 modes (`plan` / `automatic` / `full_access`)
+  and reuses its source actor.
 - `ui-chat/.../ReasoningRow.tsx` and the existing Markdown stack: compact
   Markdown typography, one parser/security/streaming implementation.
 - `ui-tool/.../components/ToolRow.tsx`: native-ID dispatch into the body primitives
@@ -2889,7 +2955,7 @@ and reproduced in `THIRD-PARTY-NOTICES.txt`. No runtime dependency was added.
 
 The main branch owns the bounded v37 navigation, outline demand scheduler and
 command menu presentation. This integration retains those owners and upgrades
-mandatory generated imports to the final v50 contract for the native Message window selector
+mandatory generated imports to the final v51 contract for the native Message window selector
 and the upstream committed-delivery contract.
 Existing source references and immutable upstream pins remain; hashes/import
 inventories reflect the reviewed combined files. The dedicated fork-source UI
@@ -3311,7 +3377,7 @@ icons remain stable on failure, summaries use native failure/stopped tones and
 lifecycle announcements are visually hidden. Keyboard expansion and running copy
 visibility follow the upstream flow.
 
-The Inspect pill is pure presentation. App Server v50 / Runtime Client v72 native
+The Inspect pill is pure presentation. App Server v50 / Runtime Client v73 native
 readers locate the canonical occurrence across the complete indexed Journal,
 including historical and exited child stores. RustX supplies bounded continuous
 windows, exact record IDs and lifecycle repairs, replacing Harness runtime/store
@@ -3344,7 +3410,7 @@ TanStack/XState unit bridge); invalid, non-object or duplicate-key text stays a
 local buffer that blocks submission, and formatting-only edits begin no draft.
 Native Rust remains the configuration authority. No upstream source is added.
 Inventory hashes and dependency closures describe this final source, including
-the v50 import renames.
+the v51 import renames.
 
 The #456 selection review separates configured from effective Profiles in the
 Harness-derived `ModelSelect`: its Profile submenu gains a "Model default
@@ -3450,10 +3516,10 @@ The integration keeps PR #461's native child conversation, Trace, attachment
 and file-delivery presentation. Agent workspace values now carry the frozen
 Session path, and retired worktree disposal and Candidate controls are absent.
 The historical entries above retain the versions reviewed at those snapshots.
-The combined current contracts are App Server v50, Runtime Client v72, SQLite 61,
+The combined current contracts are App Server v50, Runtime Client v73, SQLite 61,
 Session catalog16, Runtime Event1, Child IPC33 and Product Host file-read4; see the [format inventory](../docs/agent-workflow-shared-workspace.md#format-and-version-inventory)
 for owners and rejection behavior. Imports and generated client contracts use
-App Server v50. The source inventory
+App Server v51. The source inventory
 records the resulting local hashes and actual dependency closure; upstream
 Harness pins, licenses and source attribution remain unchanged.
 
@@ -3531,7 +3597,7 @@ Session Lifecycle retains every dispatched Switch transaction. Fresh Host author
 
 Four dark shell references deliberately retained the enabled Stop control in the preceding repair: settings-shell-dark, desktop-expanded-dark, mobile-rail-dark and mobile-expanded-dark. Their reference/actual/diff inspection showed 952 changed pixels per reference confined to Stop, with identical dimensions and surrounding pixels. This refactor retains that control contract. Screenshot comparator, noise, stabilization, timeout and retry policies remain unchanged.
 
-Session tree metadata uses App Server v50 `session/node`, which reuses the native Session catalog's exact node map lookup. Immutable source identity and inherited transcript placement remain native facts. The matching Runtime Client v72 and SQLite v58 contracts reject prior peers/stores before dependent work. Current generated imports and local provenance hashes are synchronized.
+Session tree metadata uses App Server v50 `session/node`, which reuses the native Session catalog's exact node map lookup. Immutable source identity and inherited transcript placement remain native facts. The matching Runtime Client v73 and SQLite v58 contracts reject prior peers/stores before dependent work. Current generated imports and local provenance hashes are synchronized.
 
 The intentional `mobile-settings-dark-linux.png` reference change removes the obsolete sidebar backdrop beneath the Settings modal after successful Settings navigation. The reference, actual and diff were inspected: modal content and geometry are identical, and the changed pixels are the surrounding backdrop. The pinned browser generator updates this one changed reference; screenshot thresholds, noise policy and stabilization are unchanged.
 
@@ -3727,7 +3793,7 @@ exercise workspace bytes, source/fork ownership and more than the old file limit
 The upload capability change is mandatory App Server v54. All current Web/TUI
 DTO imports and the binary carrier's control negotiation use v54; v50 artifacts
 are removed and old peers are rejected. This is a native protocol update only
-for other derived presentation files. Runtime Client v72 and TUI interactions
+for other derived presentation files. Runtime Client v73 and TUI interactions
 remain unchanged. The two old narrow attachment-card rasterizer-noise entries
 were removed along with that card. All four new attachment references compare
 exactly; no screenshot tolerance was expanded.
@@ -5435,7 +5501,7 @@ conditions, reuse exact numeric comparison, preserve prompt editor DOM during
 bounded expansion, correct inline variable spacing and narrow Loop/Assigner
 rows, and avoid automatic Output-name collisions. Dify's stores, component
 source and assets are not copied. No dependencies are added. Vision and AI
-generation controls are omitted. App Server v72 is the sole wire contract;
+generation controls are omitted. App Server v73 is the sole wire contract;
 v67 artifacts are removed. Runtime Client v81 is unchanged.
 
 Actual desktop and touch browser checks use the repository's exact pinned
@@ -5564,7 +5630,7 @@ configure/clear controls and keyboard-operable moves, inspired by ZCode's ordere
 reasoning control. No upstream mapping code or dependencies are imported. Profile
 identities remain stable keys, and the existing JSON editor and native whole-Model
 transaction retain parameter validation, scope and revision ownership. The mandatory
-App Server v72 imports are regenerated from Rust; Runtime Client is v83. Updated
+App Server v73 imports are regenerated from Rust; Runtime Client is v83. Updated
 local hashes and import inventories record these adaptations against the unchanged
 upstream baselines. Browser plugin is unavailable; validation uses the repository's
 pinned Playwright container and production native API path.
@@ -5573,3 +5639,82 @@ Explicit Model-dialog Cancel discards the whole unsaved Model unit through its
 existing transaction actor, including Profile membership and reasoning order.
 Close and navigation retain that draft for later editing; no transaction state
 or native configuration action is added.
+
+## Session model control scope (2026-11-08)
+
+Model catalog/configuration reads now follow the full existing attachment scope,
+including Session and Conversation identities, rather than just a runtime-local
+attachment counter and revisions. This prevents A → B → A navigation from
+clearing a deferred model label without issuing its authoritative reread. A
+component regression reproduces identical local counters and binding revisions;
+real-process browser coverage switches two native Sessions repeatedly without
+opening the picker or sending a model mutation.
+
+The narrow dark Model context input reproduced the light theme's previously
+measured one-level corner variance at (34,237). Independent stable captures
+reproduce both complete PNG variants with every other RGBA byte identical. The
+original dark reference is retained; both raw variants and their hashes are
+frozen with the comparator. Only that one dark-reference pixel now admits the
+measured delta of 1. Regression tests reject adjacent pixels, larger changes and
+other references; no global screenshot threshold changed.
+
+## Independent resource modules (2026-11-08)
+
+Reference inspected: ZCode `29628c9acdb81b703bbd4080c207a0e7ce5e276e`,
+`packages/ui/src/settings/{SubagentsSection,McpSettingsSection,SkillsSection}.tsx`
+and the app shell's resource navigation. The local implementation adopts separate
+resource destinations, explicit Global / Workspace scope, searchable installed
+resources, per-resource availability and compact MCP authoring. No ZCode source
+code or dependency is copied into this change.
+
+Subagents, MCP servers and Skills now have independent primary routes. Their
+source reads, drafts, exact revisions and writes reuse the existing native
+configuration actors; scope changes never copy configuration between owners.
+Workspace MCP and Agent definitions inherit read-only until explicitly overridden.
+Removing such an override restores Global configuration. Availability controls
+author the native scope's root selections, independently of definition saves.
+Unlike ZCode's current user-only subagent enablement, rustX supports Workspace
+selection through its existing native delegation allowlist.
+
+Skills use native revision-fenced, paginated discovery and chunked instruction
+reads. They have a read-only Markdown viewer and no file editor, Save or Delete.
+Settings no longer duplicates these resource inventories or their root selection
+controls. Runtime extensions and native Tool policies remain in Settings. Existing
+Harness-derived MCP and catalog materials are moved into `src/app/resources`;
+the inventory retains their upstream attribution and records their new paths.
+
+Validation uses the repository's pinned Chromium container (the Browser plugin
+is unavailable), real native global/workspace files and existing component and
+transaction regressions. Native browser cases cover desktop and narrow layouts,
+paginated skills, separate scopes, explicit MCP override/removal, read-only Skill
+instructions and preserving the Home draft without allocating a hidden Session.
+
+The large Skill catalog regression also exposed a bounded-source read racing
+native application settlement. The shared source reader now restarts a whole
+expired read cut, within three attempts, in both the Web client and Product Host.
+It publishes no partial projection and never resubmits a write. Exhaustion,
+authority replacement and other native failures remain explicit failures.
+
+Current UI references are refreshed for the added primary navigation. The former
+Workflow reference is frozen byte-for-byte in the comparator fixtures so its
+historical CI observations remain independently verifiable. Existing comparison
+policies, regions and deltas are unchanged.
+
+## Compaction presentation
+
+The compaction-specific reference is Harness
+`fcc0ad462172522aaf5c93a7b2e01f6b9f0b0159`. The source inventory records the
+verified CompactionItem, command-card, stylesheet, ContextMeter, Trajectory and
+regular icon artwork references. Other inventory baselines remain unchanged.
+`CompactionIcon` adapts only three regular SVG glyphs. The marker preserves
+reference grouping, disclosure, spacing, sticky header and hover-capability
+rules while native operation, receipt, activation and read-cut facts retain
+all lifecycle and installation authority.
+
+The Inspector adds native bounded Call/physical-request metadata and its exact
+committed checkpoint header through App Server v82 / Runtime Client v89.
+No intermediate summary, trusted input or reasoning text becomes a Chat
+summary. [The reference map, hashes, visual evidence and validation](../docs/compaction-presentation/README.md)
+describe the adapters and necessary native differences, including separate
+primary occupancy and Auxiliary usage. Web notices retain the DeepSeek MIT
+notice; the terminal adaptation carries Pi's separate notice in `tui`.

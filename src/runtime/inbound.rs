@@ -15,7 +15,7 @@
 //!
 //! The mailbox no longer owns [`InboundSequence`] allocation and no longer
 //! holds a process-local payload queue: the durable
-//! [`ConversationStore`](crate::durable::ConversationStore) owns the accepted
+//! [`ConversationStore`] owns the accepted
 //! pending state and the one per-conversation sequence domain. The mailbox
 //! is the narrow acceptance/publisher seam that validates eligibility and
 //! lifecycle, durably accepts through the store, then publishes the
@@ -29,512 +29,31 @@
 //! provenance shares the same ordering domain, so Human, Runtime, Agent,
 //! Fleet, and `ExternalSystem` producers sequence through one store.
 
-use std::error::Error;
-use std::fmt;
-use std::path::PathBuf;
+use rustx_durable::inbound::MailboxState;
 use std::sync::{Arc, Mutex};
-
-use serde::{Deserialize, Serialize};
 
 use crate::durable::{
     AcceptedInbound, ConversationInboundCapability, ConversationStore, ConversationStoreError,
-    InboundDraft, TranscriptCursor,
+    InboundDraft,
 };
 use crate::events::types::RuntimeEventEnvelope;
-use crate::message::types::{InboundKind, MessageBlock, UserMessageBlock};
+use crate::message::types::{InboundKind, UserMessageBlock};
 use crate::runtime::identity::{AttemptId, ConversationId, MessageId};
 use crate::runtime::types::{ConversationLifecycle, LifecycleAdmission};
-
-/// The read-only observation seam of the conversation inbound boundary.
-///
-/// A mailbox fact observer receives the authoritative accept/adopt facts at
-/// their linearization points. `on_enqueued` fires after durable acceptance
-/// commits; `on_drained` fires after the durable canonical adoption commits.
-/// An observer must never call back into the mailbox and must never mutate
-/// mailbox state; the Runtime Client projection (Issue #37) treats each
-/// callback as one projection fold under its own synchronization boundary.
-pub trait InboundObserver: Send + Sync {
-    /// Observes the finite native pending head captured by the commit transaction.
-    /// Missing derived evidence fences display reads without changing commitment.
-    fn on_pending(
-        &self,
-        receipt: Option<&Arc<crate::durable::inbox::PendingObservationReceipt>>,
-        cut: &crate::durable::reading::ConversationReadCut,
-    );
-}
-
-/// A conversation-scoped inbound sequence number.
-///
-/// The sequence identifies one item of the conversation's inbound ordering
-/// domain. It is **not**
-/// [`RuntimeEventEnvelope`](crate::events::types::RuntimeEventEnvelope)`::sequence`
-/// and is never allocated from the Event Journal sequence; the durable
-/// Pending Inbound Inbox owns allocation, and the first successful
-/// acceptance of a conversation receives `1`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(transparent)]
-#[derive(schemars::JsonSchema)]
-pub struct InboundSequence(u64);
-
-impl InboundSequence {
-    /// Creates a sequence from a raw value.
-    ///
-    /// This is the reconstruction constructor used by the durable Pending
-    /// Inbound Inbox when it reloads committed sequences; it is deliberately
-    /// separate from allocation, which only the store performs.
-    #[must_use]
-    pub const fn new(value: u64) -> Self {
-        Self(value)
-    }
-
-    /// Returns the raw sequence value.
-    #[must_use]
-    pub const fn get(self) -> u64 {
-        self.0
+pub use rustx_durable::inbound::{
+    AdoptedInbound, FreshInboundError, FreshInboundTurn, InboundBatch, InboundItem,
+    InboundObserver, InboundSequence, InitialTurnTrigger, MailboxError,
+};
+fn inbound_from_pending(item: crate::durable::PendingInboundItem) -> InboundItem {
+    InboundItem {
+        revision: item.revision,
+        sequence: item.sequence,
+        message: item.message,
+        transcript_cursor: item.transcript_cursor,
+        input_id: crate::durable::observation::app_server_input_id(item.correlation.as_deref()),
     }
 }
 
-impl fmt::Display for InboundSequence {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", self.0)
-    }
-}
-
-/// One accepted inbound item with its durable sequence.
-///
-/// The item preserves, through the canonical [`UserMessageBlock`] plus the
-/// sequence: message id, [`UserSource`](crate::message::types::UserSource),
-/// [`InboundKind`], timestamp, content/payload, the original message
-/// boundary, and the inbound sequence. Construction is store-owned, so an
-/// item cannot be fabricated with an arbitrary sequence.
-#[derive(Debug, Clone, PartialEq)]
-pub struct InboundItem {
-    revision: u64,
-    sequence: InboundSequence,
-    message: UserMessageBlock,
-    transcript_cursor: Option<TranscriptCursor>,
-}
-
-impl InboundItem {
-    /// Native content revision.
-    #[must_use]
-    pub fn revision(&self) -> u64 {
-        self.revision
-    }
-    pub(crate) fn from_observation_header(
-        revision: u64,
-        sequence: u64,
-        message: UserMessageBlock,
-    ) -> Self {
-        Self {
-            revision,
-            sequence: InboundSequence::new(sequence),
-            message,
-            transcript_cursor: None,
-        }
-    }
-
-    /// The durable inbound sequence of the item.
-    #[must_use]
-    pub fn sequence(&self) -> InboundSequence {
-        self.sequence
-    }
-
-    /// The canonical inbound message.
-    #[must_use]
-    pub fn message(&self) -> &UserMessageBlock {
-        &self.message
-    }
-
-    /// The durable transcript position allocated at acceptance, when this
-    /// item is visible in the ordinary transcript.
-    #[must_use]
-    pub fn transcript_cursor(&self) -> Option<TranscriptCursor> {
-        self.transcript_cursor
-    }
-
-    /// Consumes the item and returns its canonical inbound message.
-    #[must_use]
-    pub fn into_message(self) -> UserMessageBlock {
-        self.message
-    }
-}
-
-/// One finite watermark-bounded pending batch.
-///
-/// A batch is non-empty, belongs to exactly one [`ConversationId`], contains
-/// items in strictly increasing [`InboundSequence`] order, and its watermark
-/// equals the sequence of the final/highest selected item; no item sequence
-/// exceeds the watermark. One pending item still produces a one-item batch,
-/// and every item remains a separate canonical `UserMessageBlock`. An empty
-/// inbox produces `None`, never an empty batch.
-#[derive(Debug, Clone, PartialEq)]
-pub struct InboundBatch {
-    conversation_id: ConversationId,
-    watermark: InboundSequence,
-    items: Vec<InboundItem>,
-}
-
-impl InboundBatch {
-    /// The conversation the batch belongs to.
-    #[must_use]
-    pub fn conversation_id(&self) -> &ConversationId {
-        &self.conversation_id
-    }
-
-    /// The watermark: the highest selected inbound sequence.
-    #[must_use]
-    pub fn watermark(&self) -> InboundSequence {
-        self.watermark
-    }
-
-    /// The batch items in strictly increasing inbound sequence order.
-    #[must_use]
-    pub fn items(&self) -> &[InboundItem] {
-        &self.items
-    }
-
-    /// Consumes the batch and returns its items in order.
-    #[must_use]
-    pub fn into_items(self) -> Vec<InboundItem> {
-        self.items
-    }
-}
-
-/// A mailbox API validation failure.
-///
-/// These are API-level validation errors of the conversation inbound
-/// contract; they are not `RuntimeEvent` protocol expansion.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum MailboxError {
-    /// An ordinary inbound message must carry its persisted UTC timestamp;
-    /// no wall-clock time is fabricated by the mailbox.
-    MissingTimestamp,
-    /// The conversation inbound sequence space is exhausted; the durable
-    /// inbox fails explicitly instead of wrapping to zero.
-    SequenceExhausted,
-    /// The mailbox belongs to a different conversation than the operation
-    /// that tried to bind it.
-    ConversationMismatch {
-        /// The conversation the binding operation expected.
-        expected: ConversationId,
-        /// The conversation the mailbox actually belongs to.
-        actual: ConversationId,
-    },
-    /// The mailbox is owned by a conversation runtime that has not been
-    /// activated yet, so the conversation accepts no inbound work.
-    ///
-    /// See [`ConversationInboundMailbox::bind_inactive`]: this is the
-    /// Issue #61 activation contract, and it is what makes the pending
-    /// seed of the Runtime Client bootstrap handshake provably frozen.
-    ConversationInactive {
-        /// The conversation that has not been activated.
-        conversation_id: ConversationId,
-    },
-    /// The capability lease and tool runtime do not share the same
-    /// conversation/workspace ownership domain.
-    CapabilityOwnershipMismatch {
-        /// The capability lease's conversation owner.
-        capability_conversation: ConversationId,
-        /// The request/runtime conversation owner.
-        runtime_conversation: ConversationId,
-        /// The capability lease's canonical Workspace.
-        capability_workspace: PathBuf,
-        /// The tool runtime's canonical Workspace.
-        runtime_workspace: PathBuf,
-    },
-    /// The durable Pending Inbound Inbox rejected the operation.
-    Durable(ConversationStoreError),
-}
-
-impl From<ConversationStoreError> for MailboxError {
-    fn from(error: ConversationStoreError) -> Self {
-        Self::Durable(error)
-    }
-}
-
-impl fmt::Display for MailboxError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::MissingTimestamp => {
-                write!(
-                    f,
-                    "an ordinary inbound message requires its persisted timestamp"
-                )
-            }
-            Self::SequenceExhausted => write!(f, "the inbound sequence space is exhausted"),
-            Self::ConversationMismatch { expected, actual } => write!(
-                f,
-                "mailbox belongs to conversation {actual}, expected {expected}"
-            ),
-            Self::ConversationInactive { conversation_id } => write!(
-                f,
-                "conversation {conversation_id} is not activated and accepts no inbound"
-            ),
-            Self::CapabilityOwnershipMismatch {
-                capability_conversation,
-                runtime_conversation,
-                capability_workspace,
-                runtime_workspace,
-            } => write!(
-                f,
-                "capability owner ({capability_conversation}, {}) does not match tool runtime owner ({runtime_conversation}, {})",
-                capability_workspace.display(),
-                runtime_workspace.display(),
-            ),
-            Self::Durable(error) => error.fmt(f),
-        }
-    }
-}
-
-impl Error for MailboxError {}
-
-/// The runtime ownership binding of one conversation mailbox (Issue #61).
-///
-/// A mailbox with no conversation runtime bound over it is an ordinary
-/// standalone coordination contract and always accepts inbound. Once a
-/// [`ConversationRuntime`](crate::runtime::conversation_runtime::ConversationRuntime)
-/// claims its owning tool runtime, the mailbox carries that runtime's
-/// shared activation lifecycle
-/// ([`ConversationLifecycle`](crate::runtime::types::ConversationLifecycle)):
-/// a conversation accepts new inbound only while its lifecycle is `Running`.
-///
-/// The mailbox stores **no lifecycle state of its own**: runtime ownership is
-/// the presence of the lifecycle handle, and admission is answered by the
-/// lifecycle itself.
-struct MailboxState {
-    /// The shared activation lifecycle of the conversation runtime that
-    /// owns this mailbox, when one does. `None` = standalone/unbound.
-    lifecycle: Option<ConversationLifecycle>,
-    /// The read-only fact observer, installed by the owning runtime client
-    /// boundary (Issue #37). It fires after the durable acceptance/adoption
-    /// linearization points.
-    observer: Option<Arc<dyn InboundObserver>>,
-}
-
-impl core::fmt::Debug for MailboxState {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_struct("MailboxState")
-            .field(
-                "lifecycle",
-                &self.lifecycle.as_ref().map(|lifecycle| {
-                    if lifecycle.is_running() {
-                        "runtime-owned/running"
-                    } else {
-                        "runtime-owned/not-running"
-                    }
-                }),
-            )
-            .field(
-                "observer",
-                &self.observer.as_ref().map(|_| "<inbound observer>"),
-            )
-            .finish()
-    }
-}
-
-/// The explicit execution-domain identity of one fresh inbound turn.
-///
-/// Fresh inbound identity is explicit execution state, never inferred from
-/// message role, history shape, or timestamps: a compaction summary is
-/// user-role history and must never be marked fresh. Agent Status is attached
-/// to the final message of exactly one `FreshInboundTurn` per model turn.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FreshInboundTurn {
-    message_ids: Vec<MessageId>,
-}
-
-/// The explicit execution trigger of an attempt's first model turn.
-///
-/// The trigger makes the intended execution mode explicit. A `FreshInbound`
-/// value offers the optional Agent Status opportunity; it is not a status
-/// compatibility switch or a request to create another turn.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum InitialTurnTrigger {
-    /// The attempt's first model invocation observes a fresh inbound turn:
-    /// the model has not yet observed the referenced messages. Validation
-    /// against canonical history is mandatory, the optional `FreshInbound`
-    /// Agent Status opportunity is eligible, fresh-inbound compaction
-    /// protection applies, and the trigger remains
-    /// pending until one successful model invocation observes it — a
-    /// provider overflow failure does not consume it, while a successful
-    /// `ToolCalls` response does.
-    FreshInbound(FreshInboundTurn),
-    /// There is intentionally no new inbound user turn for the first model
-    /// invocation: the attempt continues committed canonical history, and
-    /// therefore no Agent Status is attached to the first request. This is
-    /// the explicit expression of a pure continuation, never a configuration
-    /// switch for disabling status on inbound messages.
-    Continuation,
-}
-
-/// A `FreshInboundTurn` contract violation.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum FreshInboundError {
-    /// A fresh inbound turn must contain at least one message.
-    Empty,
-    /// The turn contains the same message id twice.
-    DuplicateIds(MessageId),
-    /// The turn references a message that is not in canonical history.
-    UnknownMessage(MessageId),
-    /// A referenced message is not a `MessageBlock::User`.
-    NotUserRole(MessageId),
-    /// A referenced message is not an ordinary [`InboundKind::Message`] (for
-    /// example a compaction summary).
-    NotInboundMessage(MessageId),
-    /// A referenced message has no persisted timestamp.
-    MissingTimestamp(MessageId),
-    /// The referenced messages do not occur in canonical history in the
-    /// caller-supplied order: `next` precedes `previous` in canonical
-    /// position. A fresh inbound turn must name canonical messages in
-    /// strictly increasing canonical order, and the runtime never
-    /// reinterprets or sorts a caller-supplied order.
-    OutOfCanonicalOrder {
-        /// The previously validated message, canonically earlier.
-        previous: MessageId,
-        /// The message that violates the strictly increasing canonical
-        /// order.
-        next: MessageId,
-    },
-}
-
-impl core::fmt::Display for FreshInboundError {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        match self {
-            Self::Empty => write!(f, "a fresh inbound turn must contain at least one message"),
-            Self::DuplicateIds(id) => {
-                write!(f, "message {id} appears twice in the fresh inbound turn")
-            }
-            Self::UnknownMessage(id) => write!(f, "message {id} is not in canonical history"),
-            Self::NotUserRole(id) => write!(f, "message {id} is not a user-role message"),
-            Self::NotInboundMessage(id) => {
-                write!(f, "message {id} is not an ordinary inbound message")
-            }
-            Self::MissingTimestamp(id) => write!(f, "message {id} has no persisted timestamp"),
-            Self::OutOfCanonicalOrder { previous, next } => write!(
-                f,
-                "message {next} precedes {previous} in canonical history; \
-                 fresh inbound message ids must be in strictly increasing canonical order"
-            ),
-        }
-    }
-}
-
-impl Error for FreshInboundError {}
-
-impl FreshInboundTurn {
-    /// Creates a fresh inbound turn from its ordered message ids.
-    ///
-    /// The ids are ordered in the intended inbound order; the final id is the
-    /// message to which Agent Status is attached. Duplicate ids are invalid.
-    /// Canonical ordering is not checked here — a caller-supplied order must
-    /// name messages in strictly increasing canonical order, which
-    /// [`FreshInboundTurn::validate_against`] enforces against canonical
-    /// history.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`FreshInboundError::Empty`] for an empty id list and
-    /// [`FreshInboundError::DuplicateIds`] for a repeated id.
-    pub fn new(message_ids: Vec<MessageId>) -> Result<Self, FreshInboundError> {
-        if message_ids.is_empty() {
-            return Err(FreshInboundError::Empty);
-        }
-        let mut seen = std::collections::BTreeSet::new();
-        for id in &message_ids {
-            if !seen.insert(id.clone()) {
-                return Err(FreshInboundError::DuplicateIds(id.clone()));
-            }
-        }
-        Ok(Self { message_ids })
-    }
-
-    /// The ordered message ids of the turn.
-    #[must_use]
-    pub fn message_ids(&self) -> &[MessageId] {
-        &self.message_ids
-    }
-
-    /// The final message id: the message to which Agent Status is attached.
-    ///
-    /// # Panics
-    ///
-    /// Panics only when the turn is empty, which is impossible by
-    /// construction ([`FreshInboundTurn::new`] rejects empty turns).
-    #[must_use]
-    pub fn last_message_id(&self) -> &MessageId {
-        self.message_ids
-            .last()
-            .expect("a fresh inbound turn is never empty")
-    }
-
-    /// Validates the turn against one canonical history.
-    ///
-    /// Every referenced message must exist in the history, be
-    /// `MessageBlock::User` with [`InboundKind::Message`], and carry a
-    /// persisted timestamp. A compaction summary (user-role history that the
-    /// model has already observed through the summary projection) can never
-    /// be marked fresh. The referenced messages must also occur in canonical
-    /// history in the caller-supplied order: their canonical positions must
-    /// be strictly increasing in `message_ids` order. The runtime never
-    /// sorts or reinterprets a caller-supplied turn order; an invalid
-    /// execution state fails explicitly.
-    ///
-    /// # Errors
-    ///
-    /// Returns the specific [`FreshInboundError`] of the first violation.
-    pub fn validate_against(&self, history: &[MessageBlock]) -> Result<(), FreshInboundError> {
-        let mut previous_position: Option<usize> = None;
-        for id in &self.message_ids {
-            let position = history
-                .iter()
-                .position(|message| message_id_of(message) == *id)
-                .ok_or_else(|| FreshInboundError::UnknownMessage(id.clone()))?;
-            if let Some(previous) = previous_position
-                && position <= previous
-            {
-                return Err(FreshInboundError::OutOfCanonicalOrder {
-                    previous: message_id_of(&history[previous]),
-                    next: id.clone(),
-                });
-            }
-            let message = &history[position];
-            match message {
-                MessageBlock::User(user) => {
-                    if !matches!(
-                        user.kind,
-                        InboundKind::Message | InboundKind::GoalContinuation(_)
-                    ) {
-                        return Err(FreshInboundError::NotInboundMessage(id.clone()));
-                    }
-                    if user.timestamp.is_none() {
-                        return Err(FreshInboundError::MissingTimestamp(id.clone()));
-                    }
-                }
-                _ => return Err(FreshInboundError::NotUserRole(id.clone())),
-            }
-            previous_position = Some(position);
-        }
-        Ok(())
-    }
-}
-
-fn message_id_of(message: &MessageBlock) -> MessageId {
-    match message {
-        MessageBlock::User(user) => user.id.clone(),
-        MessageBlock::Assistant(assistant) => assistant.id.clone(),
-        MessageBlock::Tool(tool) => tool.id.clone(),
-    }
-}
-
-/// The conversation-owned inbound boundary.
-///
-/// The mailbox is bound to exactly one [`ConversationId`] (the durable
-/// store's conversation), is cheap to clone, and is shared by concurrent
-/// runtime/human producers while one `AgentExecution` borrows or holds the
-/// same conversation. Acceptance, selection, and adoption all pass through
-/// the one durable store; the mailbox owns validation, lifecycle gating,
-/// observation, and the process-local wake.
 #[derive(Clone)]
 pub struct ConversationInboundMailbox {
     pub(crate) steering: Arc<Mutex<SteeringState>>,
@@ -580,6 +99,35 @@ pub(crate) struct SteeringState {
     pub(crate) open: bool,
     pub(crate) waiting:
         std::collections::BTreeMap<MessageId, tokio::sync::oneshot::Sender<AttemptId>>,
+}
+
+/// Converts the runtime-owned authority document into the journal's opaque
+/// admission payload: serialized document plus escrowed process credentials.
+///
+/// # Panics
+/// Panics if the authority document fails to serialize as a plain record.
+#[must_use]
+pub fn private_authority(
+    authority: Option<&crate::runtime::subagent::DurableAgentAuthority>,
+) -> Option<rustx_durable::PrivateAgentAuthority> {
+    authority.map(|authority| {
+        let mut authority = authority.clone();
+        let mut credentials = Vec::new();
+        authority
+            .resolved
+            .model
+            .export_process_credentials(&mut credentials);
+        for binding in authority.resolved.materialization.sources.values_mut() {
+            binding
+                .credentials
+                .export_process_credentials(&mut credentials);
+        }
+        rustx_durable::PrivateAgentAuthority {
+            authority: serde_json::to_value(authority)
+                .expect("DurableAgentAuthority serializes as a plain record"),
+            credentials,
+        }
+    })
 }
 
 impl ConversationInboundMailbox {
@@ -686,12 +234,7 @@ impl ConversationInboundMailbox {
             .inbound
             .load_pending()?
             .into_iter()
-            .map(|item| InboundItem {
-                revision: item.revision,
-                sequence: item.sequence,
-                message: item.message,
-                transcript_cursor: item.transcript_cursor,
-            })
+            .map(inbound_from_pending)
             .collect();
         {
             let mut state = self.state.lock().expect("inbound mailbox lock poisoned");
@@ -899,33 +442,6 @@ impl ConversationInboundMailbox {
             content: message.content,
             timestamp,
             correlation: None,
-        })?;
-        Ok(accepted.sequence)
-    }
-
-    /// Enqueues one producer-correlated ordinary inbound message through the
-    /// durable acceptance owner (exactly-once producer retry semantics).
-    ///
-    /// A retry with the same committed `correlation` resolves to the same
-    /// acceptance without allocating a second sequence.
-    ///
-    /// # Errors
-    ///
-    /// Returns the same [`MailboxError`] variants as
-    /// [`ConversationInboundMailbox::enqueue`].
-    pub fn enqueue_correlated(
-        &self,
-        message: UserMessageBlock,
-        correlation: String,
-    ) -> Result<InboundSequence, MailboxError> {
-        let timestamp = message.timestamp.ok_or(MailboxError::MissingTimestamp)?;
-        let accepted = self.accept_draft(InboundDraft {
-            message_id: Some(message.id),
-            source: message.source,
-            kind: message.kind,
-            content: message.content,
-            timestamp,
-            correlation: Some(correlation),
         })?;
         Ok(accepted.sequence)
     }
@@ -1140,7 +656,9 @@ impl ConversationInboundMailbox {
         event: RuntimeEventEnvelope,
         authority: Option<&crate::runtime::subagent::DurableAgentAuthority>,
     ) -> Result<RuntimeEventEnvelope, MailboxError> {
-        Ok(self.inbound.commit_subagent_ownership(event, authority)?)
+        Ok(self
+            .inbound
+            .commit_subagent_ownership(event, private_authority(authority).as_ref())?)
     }
 
     /// Commits the durable terminal-settlement fact of a Workflow-owned
@@ -1193,16 +711,7 @@ impl ConversationInboundMailbox {
         Ok(Some(InboundBatch {
             conversation_id: self.conversation_id.clone(),
             watermark: batch.watermark,
-            items: batch
-                .items
-                .into_iter()
-                .map(|item| InboundItem {
-                    revision: item.revision,
-                    sequence: item.sequence,
-                    message: item.message,
-                    transcript_cursor: item.transcript_cursor,
-                })
-                .collect(),
+            items: batch.items.into_iter().map(inbound_from_pending).collect(),
         }))
     }
 
@@ -1213,10 +722,10 @@ impl ConversationInboundMailbox {
         batch
             .items
             .retain(|item| item.message.kind != InboundKind::QueuedMessage);
-        let Some(last) = batch.items.last() else {
+        let Some(watermark) = batch.items.iter().map(InboundItem::sequence).max() else {
             return Ok(None);
         };
-        batch.watermark = last.sequence;
+        batch.watermark = watermark;
         Ok(Some(batch))
     }
 
@@ -1225,7 +734,7 @@ impl ConversationInboundMailbox {
     ///
     /// This is a durable read of the same authority
     /// [`ConversationInboundMailbox::select_pending_batch`] reads and
-    /// [`ConversationInboundMailbox::accept_draft`] writes, so a caller that
+    /// `ConversationInboundMailbox::accept_draft` writes, so a caller that
     /// holds a lock which also serializes acceptance observes an exact
     /// answer: no item accepted before the observation can be missed, and no
     /// item accepted after it can be seen. The child conversation's terminal
@@ -1243,7 +752,7 @@ impl ConversationInboundMailbox {
         #[cfg(test)]
         if self
             .pending_probe_faults
-            .fetch_update(
+            .try_update(
                 std::sync::atomic::Ordering::SeqCst,
                 std::sync::atomic::Ordering::SeqCst,
                 |remaining| remaining.checked_sub(1),
@@ -1293,12 +802,7 @@ impl ConversationInboundMailbox {
             .inbound
             .load_pending()?
             .into_iter()
-            .map(|item| InboundItem {
-                revision: item.revision,
-                sequence: item.sequence,
-                message: item.message,
-                transcript_cursor: item.transcript_cursor,
-            })
+            .map(inbound_from_pending)
             .collect();
         Ok(Some(read(items)))
     }
@@ -1307,29 +811,33 @@ impl ConversationInboundMailbox {
     /// durable reread. Storage errors are uncertain and must never be replayed.
     pub(crate) fn edit_pending(
         &self,
-        expected: &crate::durable::inbox::PendingInboundRef,
+        expected: &crate::durable::PendingInboundRef,
         text: &str,
-    ) -> Result<crate::durable::inbox::PendingMutationOutcome, MailboxError> {
+    ) -> Result<crate::durable::PendingMutationOutcome, MailboxError> {
         self.pending_mutation(|| self.inbound.edit_pending(expected, text))
     }
     /// Removes pending user work without touching execution cancellation.
     pub(crate) fn remove_pending(
         &self,
-        expected: &crate::durable::inbox::PendingInboundRef,
-    ) -> Result<crate::durable::inbox::PendingMutationOutcome, MailboxError> {
+        expected: &crate::durable::PendingInboundRef,
+    ) -> Result<crate::durable::PendingMutationOutcome, MailboxError> {
         self.pending_mutation(|| self.inbound.remove_pending(expected))
+    }
+    /// Promotes queued input while retaining message IDs and acceptance sequences.
+    pub(crate) fn steer_pending(
+        &self,
+        scope: &crate::durable::PendingSteerScope,
+    ) -> Result<crate::durable::PendingMutationOutcome, MailboxError> {
+        self.pending_mutation(|| self.inbound.steer_pending(scope))
     }
     fn pending_mutation(
         &self,
-        commit: impl FnOnce() -> Result<
-            crate::durable::inbox::PendingMutationOutcome,
-            ConversationStoreError,
-        >,
-    ) -> Result<crate::durable::inbox::PendingMutationOutcome, MailboxError> {
+        commit: impl FnOnce() -> Result<crate::durable::PendingMutationOutcome, ConversationStoreError>,
+    ) -> Result<crate::durable::PendingMutationOutcome, MailboxError> {
         self.with_running_commit(|| {
             let _publication = self.publication.lock().expect("inbound publication lock");
             let outcome = commit()?;
-            let crate::durable::inbox::PendingMutationOutcome::Applied {
+            let crate::durable::PendingMutationOutcome::Applied {
                 read_cut,
                 pending_observation,
             } = &outcome
@@ -1346,6 +854,15 @@ impl ConversationInboundMailbox {
             }
             Ok::<_, MailboxError>(outcome)
         })?
+    }
+
+    /// Holds the existing pending publication ordering while the Agent owner
+    /// commits a final-output boundary. This lease owns no model semantics.
+    pub(crate) fn pending_publication(&self) -> PendingPublication<'_> {
+        PendingPublication {
+            mailbox: self,
+            _guard: self.publication.lock().expect("inbound publication lock"),
+        }
     }
 
     /// Claims current pending rows through the selected watermark and publishes
@@ -1367,32 +884,42 @@ impl ConversationInboundMailbox {
                 actual: batch.conversation_id().clone(),
             });
         }
-        let _publication = self.publication.lock().expect("inbound publication lock");
+        let publication = self.pending_publication();
         let adopted = self
             .inbound
             .adopt_pending_batch(batch.watermark(), attempt_id)?;
+        Ok(publication.publish_adoption(adopted))
+    }
+}
+
+/// Pending observation publication ordering, borrowed only for a native commit.
+pub(crate) struct PendingPublication<'a> {
+    mailbox: &'a ConversationInboundMailbox,
+    _guard: std::sync::MutexGuard<'a, ()>,
+}
+impl PendingPublication<'_> {
+    pub(crate) fn publish_adoption(&self, adopted: crate::durable::AdoptedBatch) -> AdoptedInbound {
         let adoption = adopted.adoption;
         let items: Vec<_> = adopted
             .items
             .into_iter()
-            .map(|item| InboundItem {
-                revision: item.revision,
-                sequence: item.sequence,
-                message: item.message,
-                transcript_cursor: item.transcript_cursor,
-            })
+            .map(inbound_from_pending)
             .collect();
         if !items.is_empty() {
-            let state = self.state.lock().expect("inbound mailbox lock poisoned");
+            let state = self
+                .mailbox
+                .state
+                .lock()
+                .expect("inbound mailbox lock poisoned");
             if let Some(observer) = &state.observer {
                 observer.on_pending(adopted.pending_observation.as_ref(), &adopted.read_cut);
             }
         }
-        Ok(AdoptedInbound {
+        AdoptedInbound {
             items,
             adoption,
             canonical_receipts: adopted.canonical_receipts,
-        })
+        }
     }
 }
 
@@ -1402,15 +929,6 @@ impl ConversationInboundMailbox {
 /// publish it with its exact Journal sequence: Trace consumes that fact as
 /// the ledger's User record, and the observation queue holds every
 /// Trace-affecting receipt until its owner publishes it.
-#[derive(Debug, Clone, PartialEq)]
-pub struct AdoptedInbound {
-    pub canonical_receipts: Vec<crate::durable::TranscriptCommitReceipt>,
-    /// The adopted items, in strict sequence order.
-    pub items: Vec<InboundItem>,
-    /// The committed adoption fact, present exactly when `items` is non-empty.
-    pub adoption: Option<crate::events::types::RuntimeEventEnvelope>,
-}
-
 #[cfg(test)]
 mod tests {
     use super::{
@@ -1428,12 +946,12 @@ mod tests {
 
     #[derive(Default)]
     struct PendingObserver {
-        receipts: std::sync::Mutex<Vec<Arc<crate::durable::inbox::PendingObservationReceipt>>>,
+        receipts: std::sync::Mutex<Vec<Arc<crate::durable::PendingObservationReceipt>>>,
     }
     impl super::InboundObserver for PendingObserver {
         fn on_pending(
             &self,
-            receipt: Option<&Arc<crate::durable::inbox::PendingObservationReceipt>>,
+            receipt: Option<&Arc<crate::durable::PendingObservationReceipt>>,
             _cut: &crate::durable::reading::ConversationReadCut,
         ) {
             self.receipts
@@ -1451,13 +969,13 @@ mod tests {
         let sequence = mailbox.enqueue(human("edited", "old")).unwrap();
         let removed = mailbox.enqueue(human("removed", "gone")).unwrap();
         let selected = mailbox.select_pending_batch().unwrap().unwrap();
-        let expected = crate::durable::inbox::PendingInboundRef {
+        let expected = crate::durable::PendingInboundRef {
             sequence,
             revision: 0,
         };
         mailbox.edit_pending(&expected, "committed").unwrap();
         mailbox
-            .remove_pending(&crate::durable::inbox::PendingInboundRef {
+            .remove_pending(&crate::durable::PendingInboundRef {
                 sequence: removed,
                 revision: 0,
             })
@@ -1485,7 +1003,7 @@ mod tests {
         assert!(mailbox.select_pending_batch().unwrap().is_none());
         assert_eq!(
             mailbox.edit_pending(&expected, "too late").unwrap(),
-            crate::durable::inbox::PendingMutationOutcome::NotPending
+            crate::durable::PendingMutationOutcome::NotPending
         );
         assert_eq!(observer.receipts.lock().unwrap().last().unwrap().total, 0);
     }
@@ -1632,7 +1150,7 @@ mod tests {
             .expect("select")
             .expect("one batch");
         assert_eq!(batch.items().len(), 1);
-        assert_eq!(batch.watermark(), InboundSequence(1));
+        assert_eq!(batch.watermark(), InboundSequence::new(1));
     }
 
     /// Selection is non-destructive and strictly sequence-ordered with a
@@ -1647,7 +1165,7 @@ mod tests {
             .select_pending_batch()
             .expect("select")
             .expect("one batch");
-        assert_eq!(batch.watermark(), InboundSequence(3));
+        assert_eq!(batch.watermark(), InboundSequence::new(3));
         let sequences: Vec<u64> = batch
             .items()
             .iter()
@@ -1663,7 +1181,7 @@ mod tests {
             .select_pending_batch()
             .expect("select")
             .expect("still there");
-        assert_eq!(again.watermark(), InboundSequence(3));
+        assert_eq!(again.watermark(), InboundSequence::new(3));
         // Adoption transfers exactly the watermark and removes the records.
         let adopted = mailbox.adopt_pending_batch(&batch, None).expect("adopt");
         assert_eq!(adopted.items.len(), 3);
@@ -1685,7 +1203,7 @@ mod tests {
             .select_pending_batch()
             .expect("select")
             .expect("first batch");
-        assert_eq!(first.watermark(), InboundSequence(2));
+        assert_eq!(first.watermark(), InboundSequence::new(2));
         mailbox.enqueue(runtime("m3", "c")).expect("c");
         // The selected watermark did not move; the new item is in the next
         // selection.
@@ -1693,7 +1211,7 @@ mod tests {
             .select_pending_batch()
             .expect("select")
             .expect("second batch");
-        assert_eq!(second.watermark(), InboundSequence(3));
+        assert_eq!(second.watermark(), InboundSequence::new(3));
         assert_eq!(
             second.items()[0].sequence().get(),
             1,
@@ -1708,7 +1226,7 @@ mod tests {
             .select_pending_batch()
             .expect("select")
             .expect("remaining");
-        assert_eq!(remaining.watermark(), InboundSequence(3));
+        assert_eq!(remaining.watermark(), InboundSequence::new(3));
         assert_eq!(remaining.items().len(), 1);
         assert_eq!(remaining.items()[0].message().id, MessageId::new("m3"));
     }
@@ -1819,7 +1337,8 @@ mod tests {
                 truncation: None,
                 workflow: None,
                 managed_output: None,
-            },
+            }
+            .into(),
         });
         let turn = FreshInboundTurn::new(vec![MessageId::new("tool-1")]).expect("valid ids");
         assert_eq!(

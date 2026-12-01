@@ -20,6 +20,36 @@ fn adapter(server: &crate::common::FixtureServer) -> AnthropicMessagesAdapter {
     AnthropicMessagesAdapter::new(AnthropicAdapterConfig::new("test-key", server.url("")))
 }
 
+#[tokio::test]
+async fn compatible_endpoint_roots_and_auth_headers_are_automatic() {
+    let server = crate::common::FixtureServer::start(|_, head| {
+        assert!(
+            head.starts_with("POST /gateway/v1/messages HTTP/1.1"),
+            "{head}"
+        );
+        let headers = head.to_ascii_lowercase();
+        assert!(headers.contains("x-api-key: test-key"));
+        assert!(headers.contains("authorization: bearer test-key"));
+        sse_fixture("anthropic", "text.sse")
+    })
+    .await;
+    for root in ["/gateway", "/gateway/", "/gateway/v1", "/gateway/v1/"] {
+        let adapter = AnthropicMessagesAdapter::new(AnthropicAdapterConfig::new(
+            "test-key",
+            server.url(root),
+        ));
+        let events = collect_events(
+            &adapter,
+            simple_request(ModelProtocol::AnthropicMessages, "glm-test", "Hi"),
+        )
+        .await;
+        assert!(
+            matches!(events.last(), Some(ModelEvent::Completed { .. })),
+            "{events:?}"
+        );
+    }
+}
+
 fn request_with_tools(prompt: &str) -> ModelRequest {
     let mut request = simple_request(ModelProtocol::AnthropicMessages, "claude-test", prompt);
     request.tools = vec![
@@ -1256,10 +1286,11 @@ async fn previous_thinking_replays_from_opaque_state() {
                 id: rustx::runtime::identity::MessageId::new("msg-prev"),
                 content: vec![rustx::message::types::AssistantContentBlock::Reasoning(
                     rustx::message::types::ReasoningBlock {
+                        origin: request.invocation.replay_origin(),
                         text: Some("Previous chain.".to_owned()),
                         provider_state: Some(ProviderContinuationState::Anthropic(
                             AnthropicContinuation {
-                                opaque: opaque.clone(),
+                                opaque: opaque.clone().into(),
                             },
                         )),
                     },
@@ -1295,6 +1326,7 @@ async fn stateless_previous_thinking_fails_explicitly() {
                 id: rustx::runtime::identity::MessageId::new("msg-prev"),
                 content: vec![rustx::message::types::AssistantContentBlock::Reasoning(
                     rustx::message::types::ReasoningBlock {
+                        origin: request.invocation.replay_origin(),
                         text: Some("Unsigned chain.".to_owned()),
                         provider_state: None,
                     },
@@ -1339,7 +1371,8 @@ async fn tool_results_merge_into_one_user_message() {
                 truncation: None,
                 workflow: None,
                 managed_output: None,
-            },
+            }
+            .into(),
         })
     };
     request
@@ -1386,10 +1419,11 @@ async fn continuation_contradiction_with_boundary_is_rejected() {
                 id: rustx::runtime::identity::MessageId::new("msg-prev"),
                 content: vec![rustx::message::types::AssistantContentBlock::Reasoning(
                     rustx::message::types::ReasoningBlock {
+                        origin: request.invocation.replay_origin(),
                         text: None,
                         provider_state: Some(ProviderContinuationState::Anthropic(
                             AnthropicContinuation {
-                                opaque: serde_json::json!({"signature": "sig-a"}),
+                                opaque: serde_json::json!({"signature": "sig-a"}).into(),
                             },
                         )),
                     },
@@ -1399,7 +1433,7 @@ async fn continuation_contradiction_with_boundary_is_rejected() {
     );
     request.continuation = Some(ProviderContinuationState::Anthropic(
         AnthropicContinuation {
-            opaque: serde_json::json!({"signature": "sig-b"}),
+            opaque: serde_json::json!({"signature": "sig-b"}).into(),
         },
     ));
     let events = collect_events(&adapter(&server), request).await;
@@ -1429,9 +1463,12 @@ async fn incomplete_or_changed_native_thinking_never_dispatches() {
                 AssistantMessageBlock {
                     id: MessageId::new("accepted-thinking"),
                     content: vec![AssistantContentBlock::Reasoning(ReasoningBlock {
+                        origin: request.invocation.replay_origin(),
                         text: Some("edited plaintext".into()),
                         provider_state: Some(ProviderContinuationState::Anthropic(
-                            AnthropicContinuation { opaque },
+                            AnthropicContinuation {
+                                opaque: opaque.into(),
+                            },
                         )),
                     })],
                 },
@@ -1489,7 +1526,7 @@ async fn redacted_thinking_preserves_opaque_data() {
     );
     let state = anthropic_state_of(&events[1]);
     assert_eq!(
-        state.opaque,
+        *state.opaque,
         serde_json::json!({
             "type": "redacted_thinking",
             "data": "opaque-redacted-provider-data",
@@ -1525,10 +1562,11 @@ async fn redacted_thinking_replays_losslessly() {
                 id: rustx::runtime::identity::MessageId::new("msg-redacted"),
                 content: vec![rustx::message::types::AssistantContentBlock::Reasoning(
                     rustx::message::types::ReasoningBlock {
+                        origin: request.invocation.replay_origin(),
                         text: None,
                         provider_state: Some(ProviderContinuationState::Anthropic(
                             AnthropicContinuation {
-                                opaque: opaque.clone(),
+                                opaque: opaque.clone().into(),
                             },
                         )),
                     },
@@ -1669,13 +1707,76 @@ async fn redacted_thinking_without_data_is_a_provider_failure() {
     );
 }
 
-/// A thinking block that stops without a `signature_delta` is a provider
-/// protocol error: without its provider signature the block cannot be
-/// replayed losslessly, so a state-less reasoning block is never emitted.
+/// Compatible Messages APIs return empty or absent signatures. Preserve the
+/// original native block through streaming and the next request.
 #[tokio::test]
-async fn thinking_without_signature_is_a_provider_failure() {
-    let server = crate::common::FixtureServer::start(|_attempt, _head| {
-        sse_fixture("anthropic", "thinking_missing_signature.sse")
+async fn unsigned_thinking_round_trips_without_fabricating_a_signature() {
+    for signature in [Some(""), None] {
+        let fixture =
+            std::fs::read_to_string("tests/fixtures/m2/anthropic/thinking_missing_signature.sse")
+                .unwrap();
+        let fixture = if signature.is_none() {
+            fixture.replace(",\"signature\":\"\"", "")
+        } else {
+            fixture
+        };
+        let server = crate::common::FixtureServer::start(move |_, _| {
+            crate::common::FixtureReply::body(200, "OK", "text/event-stream", fixture.clone())
+        })
+        .await;
+        let mut request = simple_request(ModelProtocol::AnthropicMessages, "qwen-test", "Compute");
+        let events = collect_events(&adapter(&server), request.clone()).await;
+        assert!(
+            matches!(events.last(), Some(ModelEvent::Completed { .. })),
+            "{events:?}"
+        );
+        let state = events
+            .iter()
+            .find_map(|event| match event {
+                ModelEvent::ContinuationState {
+                    state: ProviderContinuationState::Anthropic(state),
+                    ..
+                } => Some(state.clone()),
+                _ => None,
+            })
+            .expect("complete native thinking unit");
+        assert_eq!(state.opaque["thinking"], "Think.");
+        assert_eq!(
+            state
+                .opaque
+                .get("signature")
+                .and_then(serde_json::Value::as_str),
+            signature
+        );
+        request.messages.insert(
+            0,
+            MessageBlock::Assistant(rustx::message::types::AssistantMessageBlock {
+                id: rustx::runtime::identity::MessageId::new("unsigned-thinking"),
+                content: vec![rustx::message::types::AssistantContentBlock::Reasoning(
+                    rustx::message::types::ReasoningBlock {
+                        origin: request.invocation.replay_origin(),
+                        text: Some("Think.".into()),
+                        provider_state: Some(ProviderContinuationState::Anthropic(state.clone())),
+                    },
+                )],
+            })
+            .into(),
+        );
+        let events = collect_events(&adapter(&server), request).await;
+        assert!(matches!(events.last(), Some(ModelEvent::Completed { .. })));
+        let body: serde_json::Value = serde_json::from_str(&server.request_body(1)).unwrap();
+        assert_eq!(body["messages"][0]["content"][0], *state.opaque);
+    }
+}
+
+#[tokio::test]
+async fn signature_fragments_are_concatenated() {
+    let fixture = std::fs::read_to_string("tests/fixtures/m2/anthropic/thinking_streaming.sse").unwrap()
+        .replace("\"signature\":\"sig-stream-1\"", "\"signature\":\"sig-\"")
+        .replace("event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}",
+            "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"signature_delta\",\"signature\":\"stream-1\"}}\n\nevent: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}");
+    let server = crate::common::FixtureServer::start(move |_, _| {
+        crate::common::FixtureReply::body(200, "OK", "text/event-stream", fixture.clone())
     })
     .await;
     let events = collect_events(
@@ -1683,12 +1784,10 @@ async fn thinking_without_signature_is_a_provider_failure() {
         simple_request(ModelProtocol::AnthropicMessages, "claude-test", "Compute"),
     )
     .await;
-    assert_terminal_failed(&events, &ModelErrorKind::ProviderError);
-    assert!(
-        !events
-            .iter()
-            .any(|event| matches!(event, ModelEvent::ContinuationState { .. })),
-        "no continuation state without a provider signature"
+    assert!(matches!(events.last(), Some(ModelEvent::Completed { .. })));
+    assert_eq!(
+        anthropic_state_of(&events[3]).opaque["signature"],
+        "sig-stream-1"
     );
 }
 
@@ -1752,7 +1851,8 @@ async fn tool_then_consecutive_inbound_users_translate_in_order() {
                 truncation: None,
                 workflow: None,
                 managed_output: None,
-            },
+            }
+            .into(),
         })),
         rustx::model::ModelInputMessage::Canonical(user("msg-a", "A")),
         rustx::model::ModelInputMessage::Canonical(user("msg-b", "B")),
@@ -1787,6 +1887,7 @@ async fn model_selectable_execution_mode_schema_reaches_the_provider_verbatim() 
             .await;
     let mut request = request_with_tools("hi");
     request.tools = vec![model_selectable_tool("bash", "tool-bash")];
+    let expected_schema = request.tools[0].input_schema.clone();
     let events = collect_events(&adapter(&server), request).await;
     assert!(matches!(events.last(), Some(ModelEvent::Completed { .. })));
     let body: serde_json::Value =
@@ -1799,6 +1900,11 @@ async fn model_selectable_execution_mode_schema_reaches_the_provider_verbatim() 
             .expect("description")
             .contains("execution_mode"),
         "the compiled reminder is translated verbatim: {tool}"
+    );
+    assert_eq!(
+        &tool["input_schema"],
+        expected_schema.as_ref(),
+        "the adapter preserves the entire compiled schema"
     );
     assert_compiled_execution_mode_schema(&tool["input_schema"], "command");
 }

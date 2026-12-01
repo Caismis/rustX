@@ -25,6 +25,7 @@ pub(super) async fn dispatch_runtime(
     >,
     upload_host: AppServerHost,
     observation_cancel: Option<crate::app_server::admission::ObservationControl>,
+    workflow_documents: Arc<crate::app_server::workflow_documents::WorkflowDocuments>,
 ) -> Result<MethodResult, RpcError> {
     match method {
         Method::ConversationChanges { attempt_id, .. } => Ok(MethodResult::WorkspaceChanges {
@@ -152,9 +153,17 @@ pub(super) async fn dispatch_runtime(
         Method::ModelCatalog { target: _ } => {
             read_domain(authority, "model_catalog.models".into()).await
         }
-        Method::ModelSet { target, config } => {
+        Method::ModelSet {
+            target,
+            config,
+            recover_unavailable_auxiliary,
+        } => {
             let (_, settings_revision) = manager
-                .set_model(&target.session_id, *config)
+                .set_model_with_recovery(
+                    &target.session_id,
+                    *config,
+                    recover_unavailable_auxiliary.unwrap_or_default(),
+                )
                 .await
                 .map_err(model_selection_error)?;
             Ok(MethodResult::ModelSet { settings_revision })
@@ -186,6 +195,16 @@ pub(super) async fn dispatch_runtime(
             target: _,
             record_id,
         } => native_result(authority.trace_detail(record_id)),
+        Method::TraceLocateWorkflow { run_id, .. } => {
+            native_result(authority.trace_locate_workflow(run_id).await)
+        }
+        Method::AgentTraceLocateWorkflow {
+            agent_id, run_id, ..
+        } => native_result(
+            authority
+                .agent_trace_locate_workflow(&agent_id, run_id)
+                .await,
+        ),
         Method::TraceLocateTool { locator, .. } => {
             native_result(authority.trace_locate_tool(locator).await)
         }
@@ -212,6 +231,14 @@ pub(super) async fn dispatch_runtime(
             ..
         } => read_domain(authority, "goal".into()).await,
         Method::Goal { target: _, control } => native_result(authority.goal_control(control)),
+        Method::JobOutput { job_id, .. } => {
+            let (text, truncated) =
+                tokio::task::spawn_blocking(move || authority.job_output(&job_id))
+                    .await
+                    .map_err(|_| domain(ErrorData::OperationFailed))?
+                    .map_err(client_error)?;
+            Ok(MethodResult::JobOutput { text, truncated })
+        }
         Method::JobStatus { job_id, .. } => {
             read_domain(authority, format!("jobs.{}", job_id.as_str())).await
         }
@@ -410,6 +437,75 @@ pub(super) async fn dispatch_runtime(
             .map_err(client_error)?;
             Ok(MethodResult::CheckpointPage { page })
         }
+        Method::ConversationWorkflowRunSnapshotHeader {
+            target: _,
+            agent_id,
+            cut,
+            run_id,
+        } => {
+            let resolved = resolve_runtime_run_snapshot(
+                &authority,
+                &workflow_documents,
+                agent_id,
+                cut,
+                run_id,
+            )
+            .await?;
+            Ok(MethodResult::WorkflowRunSnapshotHeader {
+                header: resolved.map(|(header, _)| header),
+            })
+        }
+        Method::ConversationWorkflowTraceNode {
+            target: _,
+            agent_id,
+            cut,
+            instance,
+        } => {
+            let node = if let Some(agent_id) = agent_id {
+                authority
+                    .agent_workflow_trace_node(&agent_id, &cut, instance)
+                    .await
+            } else {
+                tokio::task::spawn_blocking(move || authority.workflow_trace_node(&cut, &instance))
+                    .await
+                    .map_err(|_| domain(ErrorData::OperationFailed))?
+            }
+            .map_err(client_error)?;
+            Ok(MethodResult::WorkflowTraceNode { node })
+        }
+        Method::ConversationWorkflowRunSnapshotChunk {
+            target: _,
+            agent_id,
+            cut,
+            run_id,
+            offset,
+            limit,
+        } => {
+            if limit == 0
+                || limit > crate::runtime::workflow::WORKFLOW_SNAPSHOT_CHUNK_BYTES
+                || offset > 9_007_199_254_740_991
+            {
+                return Err(domain(ErrorData::InvalidParams));
+            }
+            let Some((_, wire_bytes)) = resolve_runtime_run_snapshot(
+                &authority,
+                &workflow_documents,
+                agent_id,
+                cut,
+                run_id,
+            )
+            .await?
+            else {
+                return Ok(MethodResult::WorkflowRunSnapshotChunk { chunk: None });
+            };
+            let chunk =
+                crate::app_server::workflow_documents::WorkflowDocuments::slice_run_snapshot_chunk(
+                    &wire_bytes,
+                    offset,
+                    limit,
+                )?;
+            Ok(MethodResult::WorkflowRunSnapshotChunk { chunk: Some(chunk) })
+        }
         Method::SessionCheckpoint {
             target: _,
             trace_records,
@@ -536,6 +632,15 @@ pub(super) async fn dispatch_runtime(
         } => Ok(MethodResult::InboundMutation {
             outcome: authority.remove_pending(&expected).map_err(client_error)?,
         }),
+        Method::InboundSteer {
+            expected_turn_id,
+            scope,
+            ..
+        } => Ok(MethodResult::InboundMutation {
+            outcome: authority
+                .steer_queued(&expected_turn_id, &scope)
+                .map_err(client_error)?,
+        }),
         Method::TurnCancel { turn_id, .. } => native_result(
             route
                 .attachment
@@ -580,11 +685,17 @@ pub(super) fn native_result(
         RuntimeClientResult::ContextCompacted { compaction } => {
             MethodResult::ContextCompacted { compaction }
         }
+        RuntimeClientResult::ContextCompactionSkipped => MethodResult::ContextCompactionSkipped,
         RuntimeClientResult::ProjectionPage { page } => MethodResult::Projections { page },
         RuntimeClientResult::ProjectionDetail { detail } => {
             MethodResult::ProjectionDetail { detail }
         }
-        RuntimeClientResult::TracePage { page } => MethodResult::Trace { page },
+        RuntimeClientResult::TracePage { page, refreshed } => {
+            MethodResult::Trace { page, refreshed }
+        }
+        RuntimeClientResult::TraceWorkflowLocation { location } => {
+            MethodResult::TraceWorkflowLocation { location }
+        }
         RuntimeClientResult::TraceToolLocation { location } => {
             MethodResult::TraceToolLocation { location }
         }
@@ -648,6 +759,66 @@ pub(super) fn native_result(
     })
 }
 
+async fn resolve_runtime_run_snapshot(
+    authority: &Arc<crate::runtime_client::host::ClientInner>,
+    workflow_documents: &Arc<crate::app_server::workflow_documents::WorkflowDocuments>,
+    agent_id: Option<crate::runtime::identity::AgentId>,
+    cut: Option<crate::observation::cut::CheckpointReadCut>,
+    run_id: crate::runtime::workflow::WorkflowRunId,
+) -> Result<
+    Option<(
+        crate::runtime::workflow::WorkflowRunSnapshotHeader,
+        Arc<Vec<u8>>,
+    )>,
+    RpcError,
+> {
+    if agent_id.is_some() && cut.is_none() {
+        return Err(domain(ErrorData::InvalidParams));
+    }
+    let header_authority = authority.clone();
+    let header_agent = agent_id.clone();
+    let header_cut = cut.clone();
+    let header_run = run_id.clone();
+    let db_header = tokio::task::spawn_blocking(move || match header_agent {
+        Some(agent) => header_authority.agent_workflow_run_snapshot_header(
+            &agent,
+            header_cut.as_ref().expect("checked above"),
+            &header_run,
+        ),
+        None => header_authority.workflow_run_snapshot_header(header_cut.as_ref(), &header_run),
+    })
+    .await
+    .map_err(|_| domain(ErrorData::OperationFailed))?
+    .map_err(client_error)?;
+
+    let Some(db_header) = db_header else {
+        return Ok(None);
+    };
+    if let Some(hit) = workflow_documents.get_cached_run_snapshot(&db_header)? {
+        return Ok(Some(hit));
+    }
+
+    let doc_authority = authority.clone();
+    let loaded = tokio::task::spawn_blocking(move || match agent_id {
+        Some(agent) => doc_authority.agent_workflow_run_snapshot_document(
+            &agent,
+            cut.as_ref().expect("checked above"),
+            &run_id,
+        ),
+        None => doc_authority.workflow_run_snapshot_document(cut.as_ref(), &run_id),
+    })
+    .await
+    .map_err(|_| domain(ErrorData::OperationFailed))?
+    .map_err(client_error)?;
+
+    let Some((header, document)) = loaded else {
+        return Ok(None);
+    };
+    workflow_documents
+        .put_run_snapshot(header, &document)
+        .map(Some)
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -676,7 +847,7 @@ mod tests {
             read_cut: crate::observation::cut::CheckpointReadCut {
                 canonical_foreground: None,
                 live_publication: None,
-                collection_cuts: std::collections::BTreeMap::new(),
+                collection_cuts: crate::observation::metadata::MetadataFragment::default(),
                 conversation_id: crate::runtime::identity::ConversationId::new(
                     "conv_36524fd8-f674-7fc2-8125-06d01fee0e18",
                 ),
@@ -684,7 +855,7 @@ mod tests {
                 revision: 0,
                 through: 0,
                 source_cut: None,
-                domain_revisions: std::collections::BTreeMap::default(),
+                domain_revisions: crate::observation::metadata::MetadataFragment::default(),
             },
             domain: "jobs".into(),
             total: 67,

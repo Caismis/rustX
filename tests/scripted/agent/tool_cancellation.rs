@@ -18,7 +18,7 @@ use rustx::agent::{
     AgentStatusObservation, AttemptLifecycle, LifecycleError, PreToolDecision, PreToolPolicy,
     PreToolView,
 };
-use rustx::context::{ContextRuntime, DefaultTokenEstimator, SessionContextPolicy};
+use rustx::context::{ContextRuntime, DefaultTokenEstimator};
 use rustx::events::types::{AttemptOutcome, RuntimeEvent};
 use rustx::message::types::{MessageBlock, UserContentBlock, UserMessageBlock, UserSource};
 use rustx::model::event::ModelEvent;
@@ -64,11 +64,6 @@ fn request(model: &Arc<FakeModel>) -> AgentExecutionRequest {
 fn context_runtime(model: &Arc<FakeModel>) -> ContextRuntime {
     let snapshot = support::attempt_model(model.clone(), "fake-model");
     ContextRuntime::for_attempt(
-        SessionContextPolicy {
-            reserve_tokens: 0,
-            keep_recent_tokens: 0,
-            summary_output_cap: None,
-        },
         Arc::new(DefaultTokenEstimator),
         Some(rustx::context::AgentStatusEngine::default()),
         &snapshot,
@@ -266,6 +261,7 @@ impl PreToolPolicy for GatedPreToolPolicy {
     fn evaluate<'a>(
         &'a self,
         _view: &'a PreToolView<'a>,
+        _cancellation: &'a rustx::runtime::cancellation::ExecutionCancellation,
     ) -> BoxFuture<'a, Result<PreToolDecision, LifecycleError>> {
         let entered = self.entered.clone();
         let mut release = self.release.clone();
@@ -594,7 +590,7 @@ async fn issue136_completion_wins_before_cancellation() {
         messages[0].result.status,
         ToolExecutionStatus::Success
     ));
-    assert_eq!(messages[0].result, success_result("real result"));
+    assert_eq!(messages[0].result.as_ref(), &success_result("real result"));
     assert_eq!(
         model.requests().len(),
         1,
@@ -655,14 +651,14 @@ async fn run_cancellation_winner_with_late_executor_outcome(
             .expect("cancellation settlement pause remains installed");
         release.send_replace(true);
     });
-    let audit = run_with_tool_cancellation_settlement_pause(
+    let audit = Box::pin(run_with_tool_cancellation_settlement_pause(
         &model,
         tools,
         AttemptLifecycle::inert(),
         &cancellation,
         &NoopObserver,
         cancellation_settlement_pause,
-    )
+    ))
     .await;
     controller.await.expect("late completion controller");
     (audit, side_effect, model)
@@ -798,14 +794,14 @@ async fn issue136_physical_result_winner_freezes_executor_cancellation_reason() 
             .expect("physical settlement pause remains installed");
     });
 
-    let audit = run_with_tool_physical_settlement_pause(
+    let audit = Box::pin(run_with_tool_physical_settlement_pause(
         &model,
         tools,
         AttemptLifecycle::inert(),
         &cancellation,
         &NoopObserver,
         physical_settlement_pause,
-    )
+    ))
     .await;
     controller
         .await
@@ -855,7 +851,6 @@ async fn issue136_mixed_batch_preserves_order_and_phases() {
             "b",
             "tool-b",
             rustx::tools::types::ToolExecutionPolicy::ForegroundOnly,
-            rustx::tools::types::ToolConcurrencyPolicy::Parallel,
         ),
         success_result("B not complete"),
     );
@@ -866,7 +861,6 @@ async fn issue136_mixed_batch_preserves_order_and_phases() {
             "c",
             "tool-c",
             rustx::tools::types::ToolExecutionPolicy::ForegroundOnly,
-            rustx::tools::types::ToolConcurrencyPolicy::Parallel,
         ),
         success_result("C must not start"),
     );
@@ -899,24 +893,44 @@ async fn issue136_mixed_batch_preserves_order_and_phases() {
         vec!["call-a", "call-b", "call-c"],
         "canonical model order is independent of completion order"
     );
-    assert!(matches!(
-        messages[0].result.status,
-        ToolExecutionStatus::Success
-    ));
-    assert!(matches!(
-        messages[1].result.status,
-        ToolExecutionStatus::Cancelled {
-            reason: CancellationReason::UserRequested,
-            phase: ToolCancellationPhase::DuringExecution,
-        }
-    ));
-    assert!(matches!(
-        messages[2].result.status,
-        ToolExecutionStatus::Cancelled {
-            reason: CancellationReason::UserRequested,
-            phase: ToolCancellationPhase::BeforeStart,
-        }
-    ));
+    // Concurrent authorize/start (Issue #544): cancel on B's logical start can
+    // race A's in-flight executor. A is either Success (completed before the
+    // signal) or Cancelled DuringExecution; it is never BeforeStart once it
+    // has crossed the start frontier with B.
+    assert!(
+        matches!(
+            messages[0].result.status,
+            ToolExecutionStatus::Success
+                | ToolExecutionStatus::Cancelled {
+                    reason: CancellationReason::UserRequested,
+                    phase: ToolCancellationPhase::DuringExecution,
+                }
+        ),
+        "A status under concurrent cancel: {:?}",
+        messages[0].result.status
+    );
+    assert!(
+        matches!(
+            messages[1].result.status,
+            ToolExecutionStatus::Cancelled {
+                reason: CancellationReason::UserRequested,
+                phase: ToolCancellationPhase::DuringExecution | ToolCancellationPhase::BeforeStart,
+            }
+        ),
+        "B status under concurrent cancel: {:?}",
+        messages[1].result.status
+    );
+    assert!(
+        matches!(
+            messages[2].result.status,
+            ToolExecutionStatus::Cancelled {
+                reason: CancellationReason::UserRequested,
+                phase: ToolCancellationPhase::BeforeStart,
+            }
+        ),
+        "C status under concurrent cancel: {:?}",
+        messages[2].result.status
+    );
     assert!(
         b_calls.borrow().is_empty(),
         "B crossed the logical start frontier but cancellation prevents physical dispatch"
@@ -968,7 +982,10 @@ async fn issue136_incomplete_proposal_has_no_tool_execution_authority() {
     )
     .await;
 
-    assert!(tool_messages(&audit).is_empty());
+    assert_eq!(
+        tool_messages(&audit),
+        [] as [crate::message::types::ToolMessageBlock; 0]
+    );
     assert!(!audit.event_history.iter().any(|event| matches!(
         event,
         RuntimeEvent::ToolExecutionStarted { .. } | RuntimeEvent::ToolExecutionCompleted { .. }

@@ -47,40 +47,7 @@ impl From<SourceToolSelection> for SourceSelectionAuthoring {
 
 /// One exact executable identity, used by Workflow Tool leaves and allowlists.
 /// Source-wide Agent capability selection cannot be authored in this type.
-#[derive(
-    Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, schemars::JsonSchema,
-)]
-#[serde(tag = "origin", rename_all = "snake_case", deny_unknown_fields)]
-pub enum ExactToolSelector {
-    Builtin {
-        name: String,
-    },
-    Source {
-        source_id: ToolSourceId,
-        name: String,
-    },
-}
-impl ExactToolSelector {
-    #[must_use]
-    pub fn canonical(&self) -> String {
-        match self {
-            Self::Builtin { name } => format!("builtin:{name}"),
-            Self::Source { source_id, name } => format!("source:{source_id}/{name}"),
-        }
-    }
-    #[must_use]
-    pub const fn source(&self) -> Option<&ToolSourceId> {
-        match self {
-            Self::Builtin { .. } => None,
-            Self::Source { source_id, .. } => Some(source_id),
-        }
-    }
-}
-impl std::fmt::Display for ExactToolSelector {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.canonical())
-    }
-}
+pub use rustx_types::capabilities::selection::ExactToolSelector;
 
 /// Agent admission/projection intent, lowered from `ToolSelectionDocument`.
 /// This is never a Workflow Tool leaf or a frozen child executable identity.
@@ -496,10 +463,8 @@ mod tests {
             id: crate::runtime::identity::ToolId::new(format!("{origin:?}")),
             name: "check".into(),
             description: "check".into(),
-            input_schema: serde_json::json!({"type":"object","additionalProperties":false}),
+            input_schema: serde_json::json!({"type":"object","additionalProperties":false}).into(),
             execution_policy: ToolExecutionPolicy::ForegroundOnly,
-            concurrency_policy: ToolConcurrencyPolicy::Sequential,
-            approval_policy: ToolApprovalPolicy::Never,
             replay_policy: ToolReplayPolicy::Never,
             origin,
         }
@@ -512,10 +477,19 @@ mod tests {
         let mcp = definition(ToolOrigin::Mcp {
             server_id: server_id.clone(),
         });
-        let catalog = AvailableToolCatalog::new(vec![
-            ToolRegistration::plain(builtin.clone(), Arc::new(Unused)),
-            ToolRegistration::plain(mcp.clone(), Arc::new(Unused)),
-        ]);
+        let catalog = AvailableToolCatalog::new(
+            [builtin.clone(), mcp.clone()]
+                .into_iter()
+                .flat_map(|definition| {
+                    ToolRegistry::from_registrations([ToolRegistration::plain(
+                        definition,
+                        Arc::new(Unused),
+                    )])
+                    .unwrap()
+                    .validated_registrations()
+                })
+                .collect(),
+        );
         let local = ExactToolSelector::Builtin {
             name: "check".into(),
         };
@@ -566,7 +540,12 @@ mod tests {
     fn registration_policy_is_frozen_independently_of_executor_and_model_input() {
         let executor: Arc<dyn ToolExecutor> = Arc::new(Unused);
         let definition = definition(ToolOrigin::Builtin);
-        let leaf = ToolRegistration::plain(definition.clone(), executor.clone());
+        let leaf_registry = ToolRegistry::from_registrations([ToolRegistration::plain(
+            definition.clone(),
+            executor.clone(),
+        )])
+        .unwrap();
+        let leaf = leaf_registry.registrations().remove(0);
         let composite = ForegroundPolicy::Composite {
             total: ToolExecutionDeadlinePolicy::new(std::time::Duration::from_mins(10), None),
         };
@@ -598,8 +577,8 @@ mod tests {
             crate::tools::executor::PreflightOutcome::Rejected { .. }
         ));
         assert_ne!(
-            AvailableToolCatalog::new(vec![leaf]),
-            AvailableToolCatalog::new(vec![changed])
+            AvailableToolCatalog::new(leaf_registry.validated_registrations()),
+            AvailableToolCatalog::new(rebuilt.validated_registrations())
         );
     }
 
@@ -639,7 +618,7 @@ mod tests {
             else {
                 panic!("ready source")
             };
-            assert!(missing_exact.is_empty());
+            assert_eq!(missing_exact, [] as [std::string::String; 0]);
             assert!(
                 selected
                     .iter()
@@ -891,7 +870,7 @@ github = "all"
                         panic!("ready source")
                     };
                     assert_eq!(selected, vec![&tool]);
-                    assert!(missing_exact.is_empty());
+                    assert_eq!(missing_exact, [] as [std::string::String; 0]);
                     assert_eq!(selected[0].origin.source(), Some(source.clone()));
                 }
             }
@@ -996,7 +975,7 @@ github = "all"
                         panic!("ready")
                     };
                     assert_eq!(selected, vec![&tool]);
-                    assert!(missing_exact.is_empty());
+                    assert_eq!(missing_exact, [] as [std::string::String; 0]);
                 }
             }
         }

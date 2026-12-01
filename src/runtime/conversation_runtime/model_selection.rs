@@ -34,14 +34,8 @@ impl PreparedModelSelection {
             ModelUpdateError::InvalidConfiguration("catalog model position is unavailable".into())
         })?;
         let mut config = SessionModelConfig::of(row.model.clone());
-        // Catalog defaults replace primary-owned parameters only. Summary is
-        // independently configured and must survive deferred observation.
-        config.summary_model = self.model.config().summary_model.clone();
-        config.title_model = self.model.config().title_model.clone();
-        config
-            .classification_model
-            .clone_from(&self.model.config().classification_model);
-        config.btw_model.clone_from(&self.model.config().btw_model);
+        // Preserve the shared auxiliary policy across primary catalog choices.
+        config.auxiliary = self.model.config().auxiliary.clone();
         if let Some(position) = choice.profile_position {
             config.profile = Some(
                 source
@@ -56,6 +50,12 @@ impl PreparedModelSelection {
             );
         }
         Ok(config)
+    }
+
+    pub(crate) fn recover_auxiliary_models(&self, selection: &mut SessionModelConfig) {
+        if let Some(catalog) = self.model.catalog() {
+            selection.use_available_auxiliary_models(catalog, Some(self.model.config()));
+        }
     }
 }
 
@@ -108,56 +108,40 @@ pub(super) fn invalid_model(error: &ModelInvocationError) -> ModelUpdateError {
     ModelUpdateError::InvalidConfiguration(error.to_string())
 }
 
-/// Whether one model snapshot can run under the session context policy.
+/// Whether one model snapshot can satisfy the derived dual-model budgets.
 ///
-/// A model whose context window cannot accommodate the policy reserve plus
-/// the model output budget can never run an attempt. Rejecting it when the
-/// session model is *constructed* or *set* is what keeps the per-attempt
-/// context runtime construction infallible at admission, where there is no
-/// caller left to report a failure to.
+/// Reject impossible capacities when the Session model is constructed or
+/// updated, before an Attempt is admitted with a frozen model selection.
 ///
 /// # Errors
 ///
-/// Returns the engine configuration error.
-/// [`validate_context_policy`] for a Session's model state. An unavailable
-/// selection resolves no budget and admits no work, so there is nothing to
-/// fit; the selection that replaces it is validated when it is applied.
+/// Returns the context configuration error. An unavailable selection resolves
+/// no budget and admits no work; its replacement is validated when applied.
 pub(crate) fn validate_model_context(
-    policy: &SessionContextPolicy,
     model: &SessionModelState,
 ) -> Result<(), crate::context::ContextError> {
-    model.snapshot().map_or(Ok(()), |snapshot| {
-        validate_context_policy(policy, &snapshot)
-    })
+    model
+        .snapshot()
+        .map_or(Ok(()), |snapshot| validate_context_budgets(&snapshot))
 }
 
-pub(crate) fn validate_context_policy(
-    policy: &SessionContextPolicy,
+pub(crate) fn validate_context_budgets(
     model: &AttemptModelSnapshot,
 ) -> Result<(), crate::context::ContextError> {
-    policy.validate_budgets(
-        (
-            model.primary().context_window(),
-            model.primary().max_output_tokens(),
-        ),
-        (
-            model.summary_invocation().context_window(),
-            model.summary_invocation().max_output_tokens(),
-        ),
-    )
+    crate::context::policy::CompactionPolicy::for_models(model).map(|_| ())
 }
 
 impl ConversationRuntime {
     /// Reads the authoritative session model catalog.
     #[must_use]
     pub fn model_catalog(&self) -> ModelCatalogView {
-        self.inner.lock_state().model.catalog_view()
+        self.inner.lock_state().config.model.catalog_view()
     }
 
     /// Reads the authoritative effective/desired `ApprovalMode` control state.
     #[must_use]
     pub fn approval_mode(&self) -> ApprovalMode {
-        self.inner.lock_state().effective_approval_mode
+        self.inner.lock_state().config.effective_approval_mode
     }
 
     /// Replaces a standalone conversation's in-memory model configuration.
@@ -216,7 +200,7 @@ impl ConversationRuntime {
         &self,
         config: SessionModelConfig,
     ) -> Result<PreparedModelSelection, ModelUpdateError> {
-        self.resolve_model_selection(self.capture_model_selection()?, config)
+        Self::resolve_model_selection(self.capture_model_selection()?, config)
     }
 
     /// Cheap immutable capture; the Session owner calls this under its source fence.
@@ -227,14 +211,13 @@ impl ConversationRuntime {
         self.check_model_selection_lifecycle()?;
         Ok(PreparedModelSelection {
             owner: self.inner.configuration_owner.clone(),
-            baseline: state.binding_revision,
-            resources: state.resources.clone(),
-            model: state.model.clone(),
+            baseline: state.config.binding_revision,
+            resources: state.config.resources.clone(),
+            model: state.config.model.clone(),
         })
     }
 
     pub(crate) fn resolve_model_selection(
-        &self,
         mut candidate: PreparedModelSelection,
         config: SessionModelConfig,
     ) -> Result<PreparedModelSelection, ModelUpdateError> {
@@ -242,13 +225,7 @@ impl ConversationRuntime {
             .model
             .apply(config)
             .map_err(|error| invalid_model(&error))?;
-        let policy = candidate
-            .resources
-            .configuration()
-            .map_or(self.inner.context.policy, |generation| {
-                generation.config.context_policy()
-            });
-        validate_model_context(&policy, &candidate.model)
+        validate_model_context(&candidate.model)
             .map_err(|error| ModelUpdateError::InvalidConfiguration(error.message))?;
         Ok(candidate)
     }
@@ -324,17 +301,19 @@ impl ConversationRuntime {
         if let Some(gate) = commit_gate {
             gate.enter();
         }
-        if state.binding_revision != candidate.baseline
+        if state.config.binding_revision != candidate.baseline
             || !Arc::ptr_eq(&candidate.owner, &self.inner.configuration_owner)
-            || !Arc::ptr_eq(&candidate.resources, &state.resources)
+            || !Arc::ptr_eq(&candidate.resources, &state.config.resources)
         {
             return Err(ModelUpdateError::Conflict);
         }
-        let unchanged = state.explicit_model && state.model.view() == candidate.model.view();
+        let unchanged =
+            state.config.explicit_model && state.config.model.view() == candidate.model.view();
         let revision = if unchanged {
-            state.binding_revision
+            state.config.binding_revision
         } else {
             state
+                .config
                 .binding_revision
                 .checked_add(1)
                 .expect("Session binding revision exhausted")
@@ -344,21 +323,22 @@ impl ConversationRuntime {
         let persisted = commit(revision)?;
         if unchanged {
             return Ok(ModelSelectionCommit {
-                view: state.model.view(),
+                view: state.config.model.view(),
                 changed: persisted,
             });
         }
-        let reopens = state.model.unavailable().is_some();
-        state.model = candidate.model;
-        state.explicit_model = true;
-        state.binding_revision = revision;
-        let view = state.model.view();
+        let reopens = state.config.model.unavailable().is_some();
+        state.config.model = candidate.model;
+        state.config.explicit_model = true;
+        state.config.binding_revision = revision;
+        let view = state.config.model.view();
         self.inner
             .observe(ConversationObservation::SessionModelChanged {
                 model: state
+                    .config
                     .model
                     .read_source()
-                    .at_binding_revision(state.binding_revision),
+                    .at_binding_revision(state.config.binding_revision),
                 capability: None,
             });
         if reopens {
@@ -371,7 +351,7 @@ impl ConversationRuntime {
     }
 
     pub(crate) fn model_is_frozen(&self) -> bool {
-        self.inner.lock_state().model.registry().is_none()
+        self.inner.lock_state().config.model.registry().is_none()
     }
 
     /// Immutable native read evidence for transport boundary tests.
@@ -379,21 +359,22 @@ impl ConversationRuntime {
     pub(crate) fn model_read_source(&self) -> crate::model::session::SessionModelReadSource {
         let state = self.inner.lock_state();
         state
+            .config
             .model
             .read_source()
-            .at_binding_revision(state.binding_revision)
+            .at_binding_revision(state.config.binding_revision)
     }
 
     /// The authoritative session model view.
     #[must_use]
     pub fn model_view(&self) -> SessionModelView {
-        self.inner.lock_state().model.view()
+        self.inner.lock_state().config.model.view()
     }
 
     /// The authoritative session model configuration (test convenience).
     #[cfg(test)]
     pub(crate) fn model_config(&self) -> SessionModelConfig {
-        self.inner.lock_state().model.config().clone()
+        self.inner.lock_state().config.model.config().clone()
     }
 
     /// The resolved invocations the next Attempt would freeze, adapter
@@ -402,6 +383,7 @@ impl ConversationRuntime {
     pub(crate) fn model_snapshot(&self) -> AttemptModelSnapshot {
         self.inner
             .lock_state()
+            .config
             .model
             .snapshot()
             .expect("an admissible selection")

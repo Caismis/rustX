@@ -124,6 +124,27 @@ fn background_allocation_binds_full_identity_and_preserves_live_locator() {
 }
 
 #[test]
+fn live_tail_is_bounded_and_follows_the_original_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = store(dir.path());
+    let id = store.execution_identity().unwrap();
+    let path = store.allocate_background_output(&id).unwrap();
+    let mut sink = store.open_background_output_sink(&id).unwrap();
+    sink.append("early output").unwrap();
+    assert_eq!(
+        store.live_tail(&id).unwrap(),
+        ("early output".into(), false)
+    );
+    std::fs::remove_file(&path).unwrap();
+    std::fs::write(&path, "different file").unwrap();
+    let suffix = "x".repeat(16 * 1024 - 1);
+    sink.append(&format!("好{suffix}")).unwrap();
+    assert_eq!(store.live_tail(&id).unwrap(), (suffix, true));
+    store.settle_background_output(&id);
+    assert!(store.live_tail(&id).is_err());
+}
+
+#[test]
 fn rollback_and_write_failures_are_explicit() {
     let dir = tempfile::tempdir().unwrap();
     let store = store(dir.path());
@@ -287,10 +308,10 @@ fn a_symlinked_system_temp_root_is_canonicalized_legitimately() {
 }
 
 #[test]
+#[ignore = "fixture subprocess, invoked by its parent test"]
 fn cold_restart_child() {
-    let Some(root) = std::env::var_os("RUSTX_520_COLD_ROOT") else {
-        return;
-    };
+    let root = std::env::var_os("RUSTX_520_COLD_ROOT")
+        .expect("fixture parent must provide its environment");
     let root = Path::new(&root);
     let output = store(root);
     if let Some(old) = std::env::var_os("RUSTX_520_COLD_OLD") {
@@ -314,6 +335,7 @@ fn genuine_cold_restart_keeps_the_original_locator() {
             .args([
                 "--exact",
                 "tools::managed_output::tests::cold_restart_child",
+                "--ignored",
                 "--nocapture",
             ])
             .env("RUSTX_520_COLD_ROOT", root.path());
@@ -496,7 +518,7 @@ fn a_temporary_root_inside_the_workspace_reports_configuration_conflict() {
         let diagnostic = output.open_spill().unwrap_err().to_string();
         assert!(diagnostic.contains("inside workspace"), "{diagnostic}");
         assert!(!diagnostic.contains("collision"), "{diagnostic}");
-        assert!(output.roots().is_empty());
+        assert_eq!(output.roots(), [] as [std::path::PathBuf; 0]);
         assert!(
             output
                 .allocate_background_output(&output.execution_identity().unwrap())

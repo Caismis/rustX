@@ -1,13 +1,14 @@
-import {act,cleanup,fireEvent,render,screen,waitFor} from '@testing-library/react';
+import {traceRefreshed} from './fixture';
+import {act,cleanup,fireEvent,render,screen,waitFor,within} from '@testing-library/react';
 import {afterEach,expect,it,vi} from 'vitest';
-import type {CheckpointPage,CheckpointReadCut,TraceInspectionHead,TraceInspectionMessage,TraceRecord,ContentRef,ForegroundToolExecution} from '../../protocol/app-server/v75';
+import type {CheckpointPage,CheckpointReadCut,TraceInspectionHead,TraceInspectionMessage,TraceRecord,ContentRef,ForegroundToolExecution,SessionMessageVersion} from '../../protocol/app-server/v82';
 import {TrajectoryInspector,type TrajectoryInspectorProps} from '../src/app/trajectory/TrajectoryInspector';
 import {readTraceCollection} from '../src/client/trace-content';
 import {traceTool} from './trace-fixture';
 import {checkpoint,Server,snapshot} from './fixture';
 import {AgentTraceReader} from '../src/client/agent-trace';
 import {bindTraceDetailReader,type TraceDetailEntry,type TraceFieldReader} from '../src/client/trace';
-import { messageSource } from '../../protocol/app-server/content-identity';
+import { canonicalLocatorKey, messageSource } from '../../protocol/app-server/content-identity';
 const servers:Server[]=[];
 afterEach(()=>{cleanup();servers.splice(0).forEach(server=>server.client.disconnect());});
 const cut=()=>({...checkpoint(snapshot()).read_cut,revision:'9',through:'300'});
@@ -40,6 +41,27 @@ it('message continuation keeps native ordinals and displays the complete batch w
  await screen.findByText('ORIGINAL_PREVIEW_18');expect(screen.getByText('ORIGINAL_PREVIEW_0')).toBeTruthy();expect(screen.queryByRole('combobox')).toBeNull();
  expect(reader.page.mock.calls.map(args=>args.slice(0,3))).toEqual([[original,'trace.records.295.detail.messages',8],[original,'trace.records.295.detail.messages',16]]);
 });
+it.each([true, false])('switches an adopted input outside the first trace page (inline ID: %s)', async inlineId => {
+  const original = cut(), reader = direct(original);
+  const native = { ...record(), message_id: 'message-0' };
+  const version = (index: number): SessionMessageVersion => ({
+    node_id: 'current', conversation_id: original.conversation_id, boundary: row(index).locator,
+    message_id: index === 0 || inlineId ? row(index).identity : undefined, surface_revision: '20',
+  });
+  const next = { ...version(18), node_id: 'edited', conversation_id: 'edited-conversation' };
+  const switchVersion = vi.fn();
+  const versions = new Map([0, 18].map(index => {
+    const current = version(index);
+    return [canonicalLocatorKey(current.boundary), { current, current_index: 0, total: 2, next }];
+  }));
+  render(<TrajectoryInspector {...props(native)} facet="overview" detailPage={head(original)} detailReader={reader.reader}
+    messageHistory={{ switchVersion, versions }} />);
+  const item = await screen.findByRole('listitem');
+  expect(within(item).getByText('ORIGINAL_PREVIEW_18')).toBeTruthy();
+  expect(within(item).getByRole('status').textContent).toBe('1/2');
+  fireEvent.click(within(item).getByRole('button', { name: 'Switch to next message version' }));
+  expect(switchVersion).toHaveBeenCalledExactlyOnceWith(next);
+});
 it.each(['cursor','cut','offset','total','empty'] as const)('rejects changed %s on a native message continuation',async fault=>{
  const original=cut(),reader=direct(original),response=messagePage(original,8);
  if(fault==='cursor')response.cursor='10';if(fault==='cut')response.read_cut={...original,revision:'10'};if(fault==='offset')response.items[0].offset='9';if(fault==='total')response.total='20';if(fault==='empty')response.items=[];
@@ -50,7 +72,7 @@ async function selected(kind:'root'|'child'|'historical',total=1) {
  if(kind==='root'){
   server.snapshots.set('A',{...snapshot(),trace:{records:[native],next_cursor:null}});await server.attached('A');server.handlers.set('session/traceDetail',()=>({type:'domain_page',page:head(original,'user',total)}));await server.client.loadTraceDetail('A',native.id);entry=server.client.getSnapshot().views.A.trace!.details[native.id];retire=async()=>server.client.disconnect();
  }else if(kind==='child'){
-  await server.attached('A');server.handlers.set('agent/trace',()=>({type:'trace',page:{read_cut:original,records:[native],next_cursor:null}}));server.handlers.set('agent/traceDetail',()=>({type:'domain_page',page:head(original,'user',total)}));const reader=new AgentTraceReader(server.client,'A',server.client.getSnapshot().views.A.attachmentObservation!,{agent_id:'child',activation_id:'child-activation',child_conversation_id:'child',state:'active'});await reader.refresh();await reader.detail(native.id);entry=reader.snapshot().details[native.id];retire=async()=>reader.retire();
+  await server.attached('A');server.handlers.set('agent/trace',request =>({refreshed:traceRefreshed(request),type:'trace',page:{read_cut:original,records:[native],next_cursor:null}}));server.handlers.set('agent/traceDetail',()=>({type:'domain_page',page:head(original,'user',total)}));const reader=new AgentTraceReader(server.client,'A',server.client.getSnapshot().views.A.attachmentObservation!,{agent_id:'child',activation_id:'child-activation',child_conversation_id:'child',state:'active'});await reader.refresh();await reader.detail(native.id);entry=reader.snapshot().details[native.id];retire=async()=>reader.retire();
  }else{
   await server.connect();server.held.add('thread/resume');server.handlers.set('session/traceHistory',()=>({type:'session_trace_history',conversation_id:original.conversation_id,page:{read_cut:original,records:[native],next_cursor:null}}));server.handlers.set('session/traceHistoryDetail',()=>({type:'session_trace_history_detail',conversation_id:original.conversation_id,page:head(original,'user',total)}));const attach=server.client.attach('A'),request=await server.waitFor('thread/resume',1);await waitFor(()=>expect(server.client.getSnapshot().views.A.tracePreview?.cache.page.records).toHaveLength(1));await server.client.loadTraceDetail('A',native.id);entry=server.client.getSnapshot().views.A.tracePreview!.cache.details[native.id];retire=async()=>{server.reply(request);await attach;};
  }
@@ -83,7 +105,7 @@ it('Source retains original generated provenance without exposing content read c
  const original=cut(),page=head(original,'user',1),value=page.items[0].value as unknown as TraceInspectionHead;if(value.content.type!=='messages')throw Error('fixture');value.content.page.items[0].source={agent:{agent_id:'original-agent'}};
  render(<TrajectoryInspector {...props(record())} facet="source" detailPage={page}/>);expect(screen.getByRole('tree',{name:'Message source JSON'})).toBeTruthy();fireEvent.click(screen.getByRole('button',{name:'Expand'}));expect(screen.getAllByText('"original-agent"').length).toBeGreaterThan(0);expect(screen.queryByRole('button',{name:/Read original/})).toBeNull();expect(screen.queryByText('ORIGINAL_PREVIEW_0')).toBeNull();
 });
-function nativeForeground(block:number):ForegroundToolExecution{return {occurrence:{locator:{type:'by_ledger_position',position:1},block_index:block},message_id:'message-0',block_index:block,call_id:`original-call-${block}`,tool_id:'original-tool',name:`native-tool-${block}`,assembly_complete:true,committed_result_deferred:false,state:{type:'assembled',arguments:'{}'}};}
+function nativeForeground(block:number):ForegroundToolExecution{return {occurrence:{locator:{type:'by_ledger_position',position:1},block_index:block},message_id:'message-0',block_index:block,call_id:`original-call-${block}`,tool_id:'original-tool',name:`native-tool-${block}`,assembly_complete:true,committed_result_deferred:false,state:{type:'assembled',arguments:"{\"arguments\":{}}"}};}
 it('Tool index pages keep sparse native coordinates at the source boundary',async()=>{
  const original=cut(),reader=direct(original),domain='messages.ledger:1.tools';
  reader.page.mockImplementation(async(_cut,_domain,offset)=>{const block=offset===0?2:offset,next=block===2?'7':block===7?'11':null;return {read_cut:original,cursor:original.revision,domain,total:'3',next_offset:next,collections:[],items:[{offset:String(block),identity:`ledger:1:${block}`,key:null,value:JSON.parse(JSON.stringify(nativeForeground(block))),content:[],deferred:false,body_complete:null}]};});
@@ -98,6 +120,6 @@ it.each(['next','duplicate','unsafe','empty'] as const)('rejects malformed spars
 });
 it('a complete small canonical block preserves its original opaque JSON formatting automatically',async()=>{
  const original=cut(),reader=direct(original),domain='messages.ledger:1.blocks',initial=head(original,'user',1),raw=' {"n":1.0000,"integer":18446744073709551615} ',bytes=new TextEncoder().encode(raw),reference:ContentRef={conversation_id:original.conversation_id,source:{type:'canonical_message_block',component:'payload',locator:{type:'by_ledger_position',position:1},block_index:0},representation:'raw_json_utf8',version:1,content_revision:1,readable_end:bytes.length};advertise(initial,domain,'1');
- reader.page.mockResolvedValue({read_cut:original,cursor:original.revision,domain,total:'1',next_offset:null,collections:[],items:[{offset:'0',identity:'tool_call',key:null,value:{id:'original-call',tool_id:'original-tool',name:'native-tool',arguments:{n:1}},content:[{path:['value','arguments'],source_path:null,content_ref:reference,deferred:false}],deferred:false,body_complete:null}]});
+ reader.page.mockResolvedValue({read_cut:original,cursor:original.revision,domain,total:'1',next_offset:null,collections:[],items:[{offset:'0',identity:'tool_call',key:null,value:{id:'original-call',tool_id:'original-tool',name:'native-tool',arguments:{ arguments: {n:1} }},content:[{path:['value','arguments'],source_path:null,content_ref:reference,deferred:false}],deferred:false,body_complete:null}]});
  reader.content.mockResolvedValue({content_ref:reference,offset:0,data_base64:btoa(raw),end_offset:bytes.length,readable_end:bytes.length,next_offset:null,complete:true});render(<TrajectoryInspector {...props(record())} detailPage={initial} detailReader={reader.reader}/>);await waitFor(()=>expect(document.body.textContent).toContain('18446744073709551615'));expect(document.body.textContent).toContain('1.0000');expect(reader.content.mock.calls[0].slice(0,3)).toEqual([original,reference,0]);expect(reader.value).not.toHaveBeenCalled();
 });

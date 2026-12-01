@@ -217,7 +217,7 @@ fn protected_key_collisions_fail_at_every_layer() {
         RequestParamsLayer::ModelParams,
         RequestParamsLayer::ModelProfile,
         RequestParamsLayer::SessionOverrides,
-        RequestParamsLayer::SummaryOverrides,
+        RequestParamsLayer::AuxiliaryOverrides,
     ];
     let cases = [
         (ModelProtocol::OpenAiChatCompletions, "messages"),
@@ -518,6 +518,7 @@ async fn tools_are_sent_by_default_when_present() {
 #[test]
 fn the_invocation_configuration_is_credential_free_and_serializable() {
     let invocation = rustx::model::ModelInvocationConfig {
+        replay_binding: Some("test-binding".into()),
         model: "wire-test".to_owned(),
         protocol: ModelProtocol::AnthropicMessages,
         max_output_tokens: 256,
@@ -532,6 +533,7 @@ fn the_invocation_configuration_is_credential_free_and_serializable() {
     assert_eq!(decoded, invocation);
 
     let request = ModelRequest {
+        prompt_fallback_authorization: rustx::model::types::PromptFallbackAuthorization::default(),
         response_schema: None,
         response_byte_limit: None,
         continuation_source: None,
@@ -573,12 +575,12 @@ async fn profile_presets_authored_as_json_strings_reach_exact_wire_bodies() {
         let source = format!(
             r#"
 [providers.p]
+protocol = "{name}"
 base_url = "{base_url}"
 api_key = "fixture-key"
 [models."p/m"]
 provider = "p"
 id = "wire-test"
-protocol = "{name}"
 context_window = 128000
 max_output_tokens = 8192
 default_profile = "deep"

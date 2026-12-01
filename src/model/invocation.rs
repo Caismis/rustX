@@ -52,10 +52,11 @@
 //! runtime field.
 //!
 //! Provider-owned reasoning/sampling fields are deliberately *not* protected
-//! merely because rustX recognizes their names: a Model Profile is expected
+//! merely because the runtime recognizes their names: a Model Profile is expected
 //! to own fields such as `thinking`, `reasoning`, `temperature`, or
 //! `output_config`.
 
+pub use rustx_types::model::session::ModelSelection;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
@@ -73,46 +74,10 @@ use crate::model::error::{ModelError, ModelErrorKind};
 use crate::model::generation::GenerationSafetyPolicy;
 use crate::model::types::ModelProtocol;
 
-/// An opaque provider request-parameter object.
-///
-/// Values are preserved exactly as parsed; rustX never rewrites, coerces, or
-/// interprets them.
-pub type RequestParams = serde_json::Map<String, serde_json::Value>;
-
-/// Which configuration layer a set of request parameters came from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum RequestParamsLayer {
-    /// The native parameters of a Model without profiles.
-    ModelParams,
-    /// A declared Model Profile's parameters.
-    ModelProfile,
-    /// The session's request-parameter overrides.
-    SessionOverrides,
-    /// An explicit summary model's request-parameter overrides.
-    SummaryOverrides,
-    /// An explicit title model's request-parameter overrides.
-    TitleOverrides,
-    ClassificationOverrides,
-    BtwOverrides,
-    /// The effective parameters at final wire construction.
-    EffectiveRequest,
-}
-
-impl fmt::Display for RequestParamsLayer {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::ModelParams => "model request parameters",
-            Self::ModelProfile => "model profile request parameters",
-            Self::SessionOverrides => "session request-parameter overrides",
-            Self::SummaryOverrides => "explicit summary request-parameter overrides",
-            Self::TitleOverrides => "explicit title request-parameter overrides",
-            Self::ClassificationOverrides => "explicit classification request-parameter overrides",
-            Self::BtwOverrides => "explicit btw request-parameter overrides",
-            Self::EffectiveRequest => "effective request parameters",
-        })
-    }
-}
+pub use rustx_types::model::request_params::{
+    InexactNumber, RequestParams, RequestParamsLayer, exact_json_number, numbers_are_exact,
+    overlay_shallow, validate_request_params_numbers,
+};
 
 /// One configured collision with a runtime-owned protected wire key.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -208,119 +173,6 @@ pub fn validate_request_params_layer(
         }
     }
     Ok(())
-}
-
-/// One configured request-parameter number that does not survive a binary64
-/// round trip.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct InexactNumber {
-    /// The configuration layer that declared it.
-    pub layer: RequestParamsLayer,
-}
-
-impl fmt::Display for InexactNumber {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "{} carry a JSON number that is not exactly representable as an IEEE 754 binary64 value",
-            self.layer
-        )
-    }
-}
-
-impl std::error::Error for InexactNumber {}
-
-/// Whether one JSON number literal means the same value at every hop.
-///
-/// Authored request parameters travel through rustX, through binary64 JSON
-/// clients such as the browser, and back into native sources. Following the
-/// I-JSON interoperability rule (RFC 7493 §2.2), a number is accepted only when
-/// the value rustX holds and emits is the value its binary64 reading prints:
-/// `9007199254740993` (above 2^53), `2^60` and a decimal with more significant
-/// digits than binary64 carries are refused instead of being silently rounded
-/// by some later hop. The decision compares exact decimal values, so spelling
-/// (`1.50`, `15e-1`, `1.5`) is irrelevant.
-#[must_use]
-pub fn exact_json_number(literal: &str) -> bool {
-    // What rustX holds and emits for this literal.
-    let Ok(number) = serde_json::from_str::<serde_json::Number>(literal) else {
-        return false;
-    };
-    let emitted = number.to_string();
-    // What a binary64 reader holds, printed as its shortest round trip.
-    let Ok(binary) = emitted.parse::<f64>() else {
-        return false;
-    };
-    let value = decimal_value(literal);
-    binary.is_finite()
-        && value.is_some()
-        && value == decimal_value(&emitted)
-        && value == decimal_value(&format!("{binary:e}"))
-}
-
-/// The exact value of a decimal literal as `(negative, significant digits,
-/// exponent)`, with zero normalized to one value.
-fn decimal_value(literal: &str) -> Option<(bool, String, i64)> {
-    let (negative, unsigned) = literal
-        .strip_prefix('-')
-        .map_or((false, literal), |rest| (true, rest));
-    let (mantissa, exponent) = match unsigned.split_once(['e', 'E']) {
-        Some((mantissa, exponent)) => (mantissa, exponent.parse::<i64>().ok()?),
-        None => (unsigned, 0),
-    };
-    let (integer, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
-    let digits = format!("{integer}{fraction}");
-    let leading = digits.trim_start_matches('0');
-    let significant = leading.trim_end_matches('0');
-    if significant.is_empty() {
-        return Some((false, String::new(), 0));
-    }
-    let exponent = exponent
-        .checked_sub(i64::try_from(fraction.len()).ok()?)?
-        .checked_add(i64::try_from(leading.len() - significant.len()).ok()?)?;
-    Some((negative, significant.to_owned(), exponent))
-}
-
-/// Validates that every number of one configuration layer, at any depth, is
-/// an [`exact_json_number`].
-///
-/// # Errors
-///
-/// Returns [`InexactNumber`] naming the layer; never the value or its key.
-pub fn validate_request_params_numbers(
-    params: &RequestParams,
-    layer: RequestParamsLayer,
-) -> Result<(), InexactNumber> {
-    if numbers_are_exact(params) {
-        Ok(())
-    } else {
-        Err(InexactNumber { layer })
-    }
-}
-
-/// Whether every number of `params`, at any depth, is an
-/// [`exact_json_number`].
-#[must_use]
-pub fn numbers_are_exact(params: &RequestParams) -> bool {
-    fn exact(value: &serde_json::Value) -> bool {
-        match value {
-            serde_json::Value::Number(number) => exact_json_number(&number.to_string()),
-            serde_json::Value::Array(values) => values.iter().all(exact),
-            serde_json::Value::Object(map) => map.values().all(exact),
-            _ => true,
-        }
-    }
-    params.values().all(exact)
-}
-
-/// Applies one top-level shallow overlay.
-///
-/// A nested object or array value replaces the previous value atomically;
-/// rustX never deep-merges configuration.
-pub fn overlay_shallow(base: &mut RequestParams, overlay: &RequestParams) {
-    for (key, value) in overlay {
-        base.insert(key.clone(), value.clone());
-    }
 }
 
 /// Overlays the effective request parameters onto a final provider request
@@ -478,35 +330,7 @@ pub fn runtime_fallback_generation_safety_policy(max_output_tokens: u32) -> Gene
     }
 }
 
-/// The provider-neutral invocation configuration one model request carries
-/// to its adapter.
-///
-/// This is the only provider-configuration channel of a [`ModelRequest`]
-/// ([`crate::model::types::ModelRequest`]): it is immutable for the whole
-/// attempt, carries no credential and no adapter object, and never leaks
-/// into canonical conversation facts.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ModelInvocationConfig {
-    /// The provider-facing model identifier.
-    pub model: String,
-    /// The protocol the adapter must speak.
-    pub protocol: ModelProtocol,
-    /// The runtime-resolved effective maximum output tokens.
-    ///
-    /// The runtime resolves this before the adapter boundary: no adapter
-    /// invents a generation limit, and providers that require an explicit
-    /// maximum (Anthropic) are always satisfiable.
-    pub max_output_tokens: u32,
-    /// The effective opaque provider request parameters.
-    #[serde(default)]
-    pub request_params: RequestParams,
-    /// The effective capabilities of this invocation.
-    pub capabilities: ModelCapabilities,
-    /// The bounded structural translation metadata.
-    #[serde(default)]
-    pub compat: ModelCompat,
-}
+pub use rustx_types::model::invocation_config::ModelInvocationConfig;
 
 /// The immutable resolved model invocation of one attempt (or one explicit
 /// summary model).
@@ -523,6 +347,7 @@ pub struct ModelInvocationConfig {
 #[derive(Clone)]
 pub struct ResolvedModelInvocation {
     provider: ProviderId,
+    replay_binding: String,
     model_ref: ModelRef,
     wire_model: String,
     adapter: Arc<dyn ModelAdapter>,
@@ -540,6 +365,7 @@ pub struct ResolvedModelInvocation {
 impl fmt::Debug for ResolvedModelInvocation {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ResolvedModelInvocation")
+            .field("replay_binding", &self.replay_binding)
             .field("model", &self.model_ref)
             .field("wire_model", &self.wire_model)
             .field("protocol", &self.protocol)
@@ -562,6 +388,7 @@ impl PartialEq for ResolvedModelInvocation {
     /// and they share the same adapter binding.
     fn eq(&self, other: &Self) -> bool {
         self.model_ref == other.model_ref
+            && self.replay_binding == other.replay_binding
             && self.wire_model == other.wire_model
             && self.protocol == other.protocol
             && self.context_window == other.context_window
@@ -609,6 +436,17 @@ impl ResolvedModelInvocation {
     #[must_use]
     pub const fn max_output_tokens(&self) -> u32 {
         self.effective_output_tokens
+    }
+
+    /// Explicit provider-native reasoning allocation frozen in this Profile.
+    /// The caller must reserve additional output for the visible response.
+    /// `None` does not imply reasoning is disabled.
+    ///
+    /// # Errors
+    /// Rejects an enabled Anthropic thinking budget that is missing, below 1024,
+    /// nonintegral, or outside the supported output token domain.
+    pub fn reasoning_output_minimum(&self) -> Result<Option<u32>, String> {
+        reasoning_output_minimum(self.protocol, &self.request_params)
     }
 
     /// The resolved runtime generation-safety policy of this invocation.
@@ -663,6 +501,7 @@ impl ResolvedModelInvocation {
     #[must_use]
     pub fn invocation_config(&self) -> ModelInvocationConfig {
         ModelInvocationConfig {
+            replay_binding: Some(self.replay_binding.clone()),
             model: self.wire_model.clone(),
             protocol: self.protocol,
             max_output_tokens: self.effective_output_tokens,
@@ -697,6 +536,10 @@ impl ResolvedModelInvocation {
     ) -> Self {
         Self {
             provider: frozen.binding.provider.clone(),
+            replay_binding: super::replay::binding_id(
+                frozen.binding.provider.as_str(),
+                &frozen.binding.base_url,
+            ),
             model_ref: frozen.model.clone(),
             wire_model: frozen.wire_model.clone(),
             adapter,
@@ -742,6 +585,81 @@ impl ResolvedModelInvocation {
             capabilities: &self.capabilities,
             declared_capabilities: &self.declared_capabilities,
         }
+    }
+}
+
+pub(crate) fn reasoning_output_minimum(
+    protocol: ModelProtocol,
+    params: &RequestParams,
+) -> Result<Option<u32>, String> {
+    if protocol != ModelProtocol::AnthropicMessages {
+        return Ok(None);
+    }
+    let Some(thinking) = params.get("thinking") else {
+        return Ok(None);
+    };
+    if thinking.get("type").and_then(serde_json::Value::as_str) != Some("enabled") {
+        return Ok(None);
+    }
+    thinking
+        .get("budget_tokens")
+        .and_then(serde_json::Value::as_u64)
+        .and_then(|value| u32::try_from(value).ok())
+        .filter(|value| *value >= 1024)
+        .map(Some)
+        .ok_or_else(|| {
+            "enabled Anthropic thinking requires budget_tokens between 1024 and u32::MAX".into()
+        })
+}
+
+#[cfg(test)]
+mod reasoning_minimum_tests {
+    use super::{ModelProtocol, RequestParams, reasoning_output_minimum};
+    use serde_json::json;
+
+    #[test]
+    fn only_explicit_valid_anthropic_enabled_budget_is_a_minimum() {
+        let mut params = RequestParams::new();
+        params.insert(
+            "thinking".into(),
+            json!({"type":"enabled","budget_tokens":8192}),
+        );
+        assert_eq!(
+            reasoning_output_minimum(ModelProtocol::AnthropicMessages, &params).unwrap(),
+            Some(8192)
+        );
+        assert_eq!(
+            reasoning_output_minimum(ModelProtocol::OpenAiResponses, &params).unwrap(),
+            None
+        );
+        for bad in [
+            json!(null),
+            json!(0),
+            json!(500),
+            json!(1023),
+            json!(-1),
+            json!(1.5),
+            json!(u64::MAX),
+        ] {
+            params.insert(
+                "thinking".into(),
+                json!({"type":"enabled","budget_tokens":bad}),
+            );
+            assert!(reasoning_output_minimum(ModelProtocol::AnthropicMessages, &params).is_err());
+        }
+        params.insert(
+            "thinking".into(),
+            json!({"type":"enabled","budget_tokens":1024}),
+        );
+        assert_eq!(
+            reasoning_output_minimum(ModelProtocol::AnthropicMessages, &params).unwrap(),
+            Some(1024)
+        );
+        params.insert("thinking".into(), json!({"type":"adaptive"}));
+        assert_eq!(
+            reasoning_output_minimum(ModelProtocol::AnthropicMessages, &params).unwrap(),
+            None
+        );
     }
 }
 
@@ -793,39 +711,6 @@ pub struct ModelInvocationView {
     /// The raw capabilities the catalog claims, for clients that want to
     /// explain why an effective capability is absent.
     pub declared_capabilities: ModelCapabilities,
-}
-
-/// One desired model selection: the mutable configuration a session owns and
-/// a Runtime Client sets as a whole.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ModelSelection {
-    /// The selected catalog model.
-    pub model: ModelRef,
-    /// The selected Model Profile; the model's `default_profile` is used
-    /// when absent.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub profile: Option<ModelProfileId>,
-    /// The explicit request-parameter overrides.
-    #[serde(default)]
-    pub request_params: RequestParams,
-    /// The explicit output-budget override; the selected profile's default,
-    /// else the model's hard maximum, is used when absent.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_output_tokens: Option<u32>,
-}
-
-impl ModelSelection {
-    /// A selection of one model with every default.
-    #[must_use]
-    pub fn of(model: ModelRef) -> Self {
-        Self {
-            model,
-            profile: None,
-            request_params: RequestParams::new(),
-            max_output_tokens: None,
-        }
-    }
 }
 
 /// One authored top-level provider-native request key.
@@ -920,12 +805,7 @@ impl ModelInvocationError {
     #[must_use]
     pub fn classification(&self) -> (&'static str, &'static str) {
         let overrides = |layer: RequestParamsLayer| match layer {
-            RequestParamsLayer::SummaryOverrides => "agent.model.summary_model.request_params",
-            RequestParamsLayer::TitleOverrides => "agent.model.title_model.request_params",
-            RequestParamsLayer::ClassificationOverrides => {
-                "agent.model.classification_model.request_params"
-            }
-            RequestParamsLayer::BtwOverrides => "agent.model.btw_model.request_params",
+            RequestParamsLayer::AuxiliaryOverrides => "agent.model.auxiliary.request_params",
             RequestParamsLayer::ModelParams | RequestParamsLayer::ModelProfile => {
                 "models.*.request_params"
             }
@@ -1109,6 +989,25 @@ struct CredentialRedactingAdapter {
     credential: crate::model::catalog::ResolvedCredential,
 }
 
+impl CredentialRedactingAdapter {
+    fn redact_stream(
+        &self,
+        stream: crate::model::adapter::ModelStream,
+    ) -> crate::model::adapter::ModelStream {
+        use futures_util::StreamExt;
+        let credential = self.credential.clone();
+        Box::pin(stream.map(move |mut item| {
+            if let crate::model::adapter::ModelStreamItem::Event(
+                crate::model::event::ModelEvent::Failed { error },
+            ) = &mut item
+            {
+                redact_provider_error(error, &credential);
+            }
+            item
+        }))
+    }
+}
+
 fn redact_provider_error(
     error: &mut ModelError,
     credential: &crate::model::catalog::ResolvedCredential,
@@ -1131,21 +1030,15 @@ impl ModelAdapter for CredentialRedactingAdapter {
         request: crate::model::types::ModelRequest,
         cancellation: crate::runtime::cancellation::CancellationSignal,
     ) -> crate::model::adapter::ModelStream {
-        use futures_util::StreamExt;
-        let credential = self.credential.clone();
-        Box::pin(
-            self.inner
-                .stream(request, cancellation)
-                .map(move |mut item| {
-                    if let crate::model::adapter::ModelStreamItem::Event(
-                        crate::model::event::ModelEvent::Failed { error },
-                    ) = &mut item
-                    {
-                        redact_provider_error(error, &credential);
-                    }
-                    item
-                }),
-        )
+        self.redact_stream(self.inner.stream(request, cancellation))
+    }
+
+    fn stream_prepared(
+        &self,
+        request: crate::model::adapter::validation::PreparedModelRequest,
+        cancellation: crate::runtime::cancellation::CancellationSignal,
+    ) -> crate::model::adapter::ModelStream {
+        self.redact_stream(self.inner.stream_prepared(request, cancellation))
     }
 }
 
@@ -1247,6 +1140,7 @@ impl ModelBindingRegistry {
 
         Ok(ResolvedModelInvocation {
             provider: provider.id().clone(),
+            replay_binding: super::replay::binding_id(provider.id().as_str(), provider.base_url()),
             model_ref: analyzed.model,
             wire_model: model.id.as_str().to_owned(),
             adapter,
@@ -1258,9 +1152,12 @@ impl ModelBindingRegistry {
             request_params: analyzed.request_params,
             capabilities: analyzed.capabilities,
             declared_capabilities: analyzed.declared_capabilities,
-            compat: model
-                .compat
-                .for_binding(protocol, model.id.as_str(), provider.base_url()),
+            compat: crate::model::catalog::compat_for_binding(
+                model.compat,
+                protocol,
+                model.id.as_str(),
+                provider.base_url(),
+            ),
         })
     }
 
@@ -1465,73 +1362,12 @@ fn protocol_name(protocol: ModelProtocol) -> String {
         .unwrap_or_else(|| format!("{protocol:?}"))
 }
 
-/// Whether every canonical modality present in a message list is supported.
-///
-/// This is the early rejection boundary: the runtime refuses content its
-/// effective capabilities cannot represent *before* a provider request is
-/// opened, so the provider is never the first validator of a known rustX
-/// capability mismatch.
-///
-/// # Errors
-///
-/// Returns [`ModelErrorKind::Unsupported`] naming the unsupported modality.
-pub fn validate_content_modalities<'a>(
-    messages: impl IntoIterator<Item = &'a crate::model::input::ModelInputMessage>,
+pub(crate) fn validate_required_modalities(
+    required: &[Modality],
     capabilities: &ModelCapabilities,
 ) -> Result<(), ModelError> {
-    use crate::message::types::{AssistantContentBlock, UserContentBlock};
-    use crate::model::projected::ModelMessageView;
-    use crate::tools::types::ToolResultContent;
-
-    let mut required: Vec<Modality> = Vec::new();
-    let mut require = |modality: Modality| {
-        if !required.contains(&modality) {
-            required.push(modality);
-        }
-    };
-    for message in messages {
-        match message.view() {
-            ModelMessageView::User(user) => {
-                for content in user {
-                    match content {
-                        UserContentBlock::Text(_) | UserContentBlock::UploadedFile(_) => {
-                            require(Modality::Text);
-                        }
-                        UserContentBlock::Image(_) => require(Modality::Image),
-                        UserContentBlock::File(_) => require(Modality::File),
-                    }
-                }
-            }
-            ModelMessageView::Assistant(assistant) => {
-                for content in assistant {
-                    match content {
-                        AssistantContentBlock::Image(_) => require(Modality::Image),
-                        AssistantContentBlock::Text(_)
-                        | AssistantContentBlock::Refusal(_)
-                        | AssistantContentBlock::Reasoning(_)
-                        | AssistantContentBlock::ToolCall(_) => require(Modality::Text),
-                    }
-                }
-            }
-            ModelMessageView::Tool(_, result) => {
-                for content in &result.content {
-                    match content {
-                        ToolResultContent::Image(_) => require(Modality::Image),
-                        ToolResultContent::File(_) => require(Modality::File),
-                        ToolResultContent::Text(_) | ToolResultContent::Json { .. } => {
-                            require(Modality::Text);
-                        }
-                    }
-                }
-            }
-            // Every request-only context item is a runtime-authored textual
-            // narration. It never carries image/file semantics or a
-            // canonical identity.
-            ModelMessageView::RequestOnly(_) => require(Modality::Text),
-        }
-    }
     for modality in required {
-        if !capabilities.input_modalities.contains(&modality) {
+        if !capabilities.input_modalities.contains(modality) {
             return Err(ModelError {
                 kind: ModelErrorKind::Unsupported,
                 message: format!(
@@ -1553,6 +1389,108 @@ pub fn validate_content_modalities<'a>(
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn credential_wrapper_forwards_prepared_body_and_redacts_failures() {
+        use std::sync::Arc;
+
+        use futures_util::StreamExt;
+
+        use crate::model::adapter::validation::{
+            PreparedModelRequest, prepare_request, take_preparation_work,
+        };
+        use crate::model::adapter::{ModelAdapter, ModelStream, model_stream_of_failure};
+        use crate::model::catalog::ResolvedCredential;
+        use crate::model::deadline::ModelTimeoutPhase;
+        use crate::model::error::ModelError;
+        use crate::model::types::{ModelProtocol, ModelRequest};
+        use crate::runtime::cancellation::CancellationSignal;
+
+        struct ProbeAdapter {
+            protocol: ModelProtocol,
+            body: (usize, usize),
+        }
+        impl ModelAdapter for ProbeAdapter {
+            fn protocol(&self) -> ModelProtocol {
+                self.protocol
+            }
+            fn stream(&self, _: ModelRequest, _: CancellationSignal) -> ModelStream {
+                panic!("prepared dispatch must not rebuild the request")
+            }
+            fn stream_prepared(
+                &self,
+                request: PreparedModelRequest,
+                _: CancellationSignal,
+            ) -> ModelStream {
+                assert_eq!(request.ownership_probe().body, self.body);
+                let mut error = ModelError::timeout(ModelTimeoutPhase::ResponseStart);
+                error.message = "provider secret".into();
+                error.provider_code = Some("secret".into());
+                model_stream_of_failure(error)
+            }
+        }
+
+        for protocol in [
+            ModelProtocol::OpenAiChatCompletions,
+            ModelProtocol::OpenAiResponses,
+            ModelProtocol::AnthropicMessages,
+        ] {
+            take_preparation_work();
+            let input = crate::scripted_suites::common::simple_request(protocol, "model", "input");
+            let request = prepare_request(input, protocol).unwrap();
+            let adapter = super::CredentialRedactingAdapter {
+                inner: Arc::new(ProbeAdapter {
+                    protocol,
+                    body: request.ownership_probe().body,
+                }),
+                credential: ResolvedCredential::new("secret"),
+            };
+            let mut stream = adapter.stream_prepared(request, CancellationSignal::new());
+            assert_eq!(take_preparation_work(), (1, 1));
+            let Some(crate::model::adapter::ModelStreamItem::Event(
+                crate::model::event::ModelEvent::Failed { error },
+            )) = stream.next().await
+            else {
+                panic!("expected provider failure");
+            };
+            assert_eq!(error.message, "provider <redacted>");
+            assert_eq!(error.provider_code.as_deref(), Some("<redacted>"));
+            assert!(stream.next().await.is_none());
+        }
+    }
+
+    #[test]
+    fn unattributed_invocation_is_readable_but_cannot_authorize_native_replay() {
+        let config = crate::scripted_suites::common::simple_request(
+            crate::model::ModelProtocol::OpenAiResponses,
+            "model",
+            "prompt",
+        )
+        .invocation;
+        let origin = config.replay_origin();
+        let reasoning = crate::message::types::ReasoningBlock {
+            origin: origin.clone(),
+            text: None,
+            provider_state: None,
+        };
+        assert!(reasoning.belongs_to(origin.as_ref()));
+        let mut data = serde_json::to_value(&config).unwrap();
+        data.as_object_mut().unwrap().remove("replay_binding");
+        let unattributed: super::ModelInvocationConfig = serde_json::from_value(data).unwrap();
+        assert!(unattributed.replay_origin().is_none());
+        assert!(!reasoning.belongs_to(unattributed.replay_origin().as_ref()));
+        let unknown = crate::message::types::ReasoningBlock {
+            origin: None,
+            ..reasoning
+        };
+        assert!(!unknown.belongs_to(None));
+        assert_eq!(
+            serde_json::from_value::<super::ModelInvocationConfig>(
+                serde_json::to_value(config.clone()).unwrap()
+            )
+            .unwrap(),
+            config
+        );
+    }
     #[test]
     fn cfg233_provider_error_redaction_preserves_failure_semantics() {
         use crate::model::{
@@ -1750,12 +1688,12 @@ mod tests {
         let error = validate_request_params_layer(
             &params(serde_json::json!({"store": false})),
             ModelProtocol::OpenAiResponses,
-            RequestParamsLayer::SummaryOverrides,
+            RequestParamsLayer::AuxiliaryOverrides,
         )
         .expect_err("must fail");
         assert_eq!(error.key, "store");
-        assert_eq!(error.layer, RequestParamsLayer::SummaryOverrides);
+        assert_eq!(error.layer, RequestParamsLayer::AuxiliaryOverrides);
         let wrapped = ModelInvocationError::ProtectedKey(error);
-        assert!(wrapped.to_string().contains("summary"));
+        assert!(wrapped.to_string().contains("auxiliary"));
     }
 }
