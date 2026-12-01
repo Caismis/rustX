@@ -35,7 +35,7 @@ class Harness {
     delete: (_revision, admission) => this.rpc('delete', admission),
     recover: admission => this.rpc('recover', admission),
     inspectDeletion: async () => ({ status: 'preview', preview: { session_id: 'S', target_revision: this.selected, owned_node_count: 2, owned_conversation_count: 2, owned_child_count: 0 } }),
-    observeAttached: async () => {}, refresh: async () => {}, cold: () => {},
+    observeAttached: async () => {}, refresh: async () => {},
     classify: error => error instanceof Failure ? error.kind : 'local',
   };
   readonly system = new SessionLifecycles({

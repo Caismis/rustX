@@ -16,7 +16,7 @@ import { SourceRepairObserver } from './source-repairs';
 import { SessionCatalog } from './session-catalog';
 import { SessionReads } from './session-reads';
 import { ReadingNavigation } from './reading';
-import { ColdReads } from './cold-reads';
+import { ColdReads, isDurableColdRead } from './cold-reads';
 import { TraceReads } from './trace-reads';
 import { SessionControls } from './session-controls';
 import { observeCompactionNotices } from './compaction-notices';
@@ -240,6 +240,15 @@ export class AppServerClient {
       return;
     }
     this.publish({ views: { ...this.state.views, [id]: projection } });
+    const coldIdentityEstablished = !!facts.nodeId && !!facts.nodeConversationId
+      && (opening || facts.nodeId !== previous?.facts.nodeId || facts.nodeConversationId !== previous?.facts.nodeConversationId);
+    if (coldIdentityEstablished && isDurableColdRead(projection)) {
+      // Durable reads are pure observation. Start them when native identity is
+      // known; never behind attachment admission or a slow MCP/runtime resume.
+      void this.cold.readHistoryPreview(id, () => true);
+      void this.cold.readMetadata(id, () => true);
+      void this.traces.readPreview(id, () => true);
+    }
     if (facts.passiveHistory && !previous?.facts.passiveHistory) void this.cold.readPassiveHistory(id);
     if (attached && result) void this.readThreadStatus(result.target.conversation_id).catch(() => {});
     if (previous?.epoch !== context.epoch) this.catalog.epochChanged(id);
@@ -349,7 +358,6 @@ export class AppServerClient {
         void this.catalog.refreshDisplaySummary(id).catch(() => {});
       },
       refresh: () => this.refresh(id),
-      cold: current => { void this.cold.readHistoryPreview(id, current); void this.cold.readMetadata(id, current); void this.traces.readPreview(id, current); },
       classify: error => error instanceof RequestNotDispatched ? 'unsent' : isOutcomeUncertain(error) ? 'uncertain'
         : error instanceof RpcFailure && (error.error.data?.kind === 'residency_capacity' || error.error.data?.kind === 'attachment_capacity') ? 'capacity'
         : error instanceof RpcFailure ? error.error.data?.kind === 'stale_attachment' ? 'stale-route' : 'refused' : 'local',
