@@ -1,5 +1,5 @@
 import { useCallback, useLayoutEffect, useRef, type RefObject } from 'react';
-import { useSearchableHidden, type HiddenTransition } from './searchable-hidden';
+import { useSearchableHidden, type HiddenFocus, type HiddenTransition } from './searchable-hidden';
 
 const FADE_OUT_MS = 70;
 const CLOSE_DELAY_MS = 50;
@@ -28,7 +28,7 @@ function clearElementMotion(element: HTMLElement) {
  * `[data-chat-motion]`. Respects `prefers-reduced-motion: reduce` and commits
  * synchronously when the element has zero measured height (e.g. offscreen/jsdom).
  */
-export function useFlowHidden(hidden: boolean, reveal: () => void, grow = false): RefObject<HTMLDivElement | null> {
+export function useFlowHidden(hidden: boolean, reveal: () => void, grow = false, focus?: HiddenFocus): RefObject<HTMLDivElement | null> {
   const mountedElement = useRef<HTMLElement | null>(null);
   const cleanupRef = useRef<(() => void) | null>(null);
 
@@ -134,5 +134,5 @@ export function useFlowHidden(hidden: boolean, reveal: () => void, grow = false)
     cleanupRef.current = cleanup;
   }, [cancel, grow]);
 
-  return useSearchableHidden(hidden, reveal, transition);
+  return useSearchableHidden(hidden, reveal, transition, focus);
 }

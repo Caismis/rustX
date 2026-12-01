@@ -244,15 +244,16 @@ export function ChangeComparison({ request, index, visible = true, preview = fal
     // while a replaced owner restarts the read.
     if (!current || !visible || fetched.current?.key === fetchKey && fetched.current.owned === request.owned) return;
     fetched.current = { key: fetchKey, owned: request.owned };
-    let live = true;
+    let live = true, settled = false;
     const owned = () => live && request.owned();
     setRead({ identity });
     void request.client.request({ method: 'conversation/changeDiff', params: { target: request.target, attempt_id: request.attemptId, index } }, 'workspace_change_diff', undefined, owned)
-      .then(value => { if (owned()) setRead({ identity, comparison: value.comparison }); }, () => { if (owned()) setRead({ identity, error: true }); });
+      .then(value => { settled = true; if (owned()) setRead({ identity, comparison: value.comparison }); }, () => { settled = true; if (owned()) setRead({ identity, error: true }); });
     return () => {
       live = false;
-      // A retired owner must not leave its abandoned read marked as fetched.
-      if (!request.owned() && fetched.current?.key === fetchKey && fetched.current.owned === request.owned) fetched.current = undefined;
+      // A pending read abandoned by hiding or a replaced owner may run again.
+      // A settled read stays cached across a tab switch.
+      if ((!settled || !request.owned()) && fetched.current?.key === fetchKey && fetched.current.owned === request.owned) fetched.current = undefined;
     };
   }, [request.client, request.owned, identity, current, visible, retry, fetchKey]);
   const comparison = state.comparison;

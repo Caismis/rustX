@@ -65,12 +65,20 @@ const hasInlineBody = (entry: RuntimeClientTranscriptEntry) => entry.item.type =
   : entry.item.type === 'configuration_applied' ? hasConfigurationChangeRow(entry.item.change)
     : entry.item.type !== 'message' || entry.item.message.role !== 'tool' && !isContextInjection(entry.item.message);
 const noopReveal = () => {};
+/** The turn's own header is the visible disclosure when its content folds. */
+function turnProcessControl(owner: string | undefined, element: HTMLElement): HTMLElement | null {
+  if (owner === undefined) return null;
+  return [...element.ownerDocument.querySelectorAll<HTMLElement>('[data-turn-process]')]
+    .find(control => control.dataset.turnProcess === owner && !element.contains(control)
+      && control.closest('[hidden], [inert]') === null) ?? null;
+}
 function MessageSeat({ id, hidden, owner, turnOwner, reveal, onReveal, prefix, suffix, bodyHidden, message, tools, actions, editor, blocks, streaming, reasoningHidden, other }: {
   id: string; hidden?: boolean; owner?: string; turnOwner?: string; reveal?: string; onReveal?: () => void; prefix?: ReactNode; suffix?: ReactNode; bodyHidden?: boolean;
   message?: MessageBlock; tools?: ForegroundToolExecution[]; actions?: ReactNode; editor?: ReactNode; blocks?: InFlightBlock[]; streaming?: boolean; reasoningHidden?: boolean; other?: ReactNode;
 }) {
-  const seatRef = useFlowHidden(!!hidden, onReveal ?? noopReveal);
-  const bodyRef = useFlowHidden(!!bodyHidden, onReveal ?? noopReveal);
+  const focusProcess = (element: HTMLElement) => turnProcessControl(owner, element);
+  const seatRef = useFlowHidden(!!hidden, onReveal ?? noopReveal, false, focusProcess);
+  const bodyRef = useFlowHidden(!!bodyHidden, onReveal ?? noopReveal, false, focusProcess);
   return <div ref={seatRef} className={css.flow} data-chat-anchor-key={id} data-chat-turn-owner={turnOwner} data-turn-process-owner={owner} data-response-reveal={reveal}>
     {prefix}<div ref={bodyRef} className={css.flow}>{message ? <Message message={message} tools={tools} actions={actions} editor={editor} blocks={blocks} streaming={streaming} reasoningHidden={reasoningHidden}/> : other}</div>{suffix}
   </div>;

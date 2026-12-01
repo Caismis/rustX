@@ -105,7 +105,18 @@ export function StepGroup({ id, counts, open, onToggle, onReveal, hidden = false
     if (onReveal) onReveal();
     else if (!open) onToggle();
   }, [onReveal, onToggle, open]);
-  const body = useFlowHidden(!open && !direct, reveal, true);
+  const titleRef = useRef<HTMLButtonElement>(null);
+  const focusToggle = () => {
+    const toggle = titleRef.current;
+    if (toggle === null || toggle.closest('[hidden], [inert]') === null) return toggle;
+    // A folding process also hides this title. Keep focus on the Turn's visible
+    // header instead of reopening the step body.
+    const owner = toggle.closest<HTMLElement>('[data-turn-process-owner]')?.dataset.turnProcessOwner;
+    if (owner === undefined) return toggle;
+    return [...toggle.ownerDocument.querySelectorAll<HTMLElement>('[data-turn-process]')]
+      .find(control => control.dataset.turnProcess === owner && control.closest('[hidden], [inert]') === null) ?? toggle;
+  };
+  const body = useFlowHidden(!open && !direct, reveal, true, focusToggle);
   const content = useRef<HTMLDivElement>(null);
   const { edges, events, initialize } = useProcessScroll(body, content, open && !direct, !direct);
   const handleToggle = useCallback(() => {
@@ -114,7 +125,7 @@ export function StepGroup({ id, counts, open, onToggle, onReveal, hidden = false
   }, [initialize, onToggle, open, running]);
 
   return <div className={css.root} hidden={hidden} data-step-process={id} data-group-expanded-mode={direct || undefined}>
-    <button hidden={direct} type="button" className={css.title} aria-expanded={open} aria-controls={bodyId}
+    <button ref={titleRef} hidden={direct} type="button" className={css.title} aria-expanded={open} aria-controls={bodyId}
       data-process-activity={activity} onClick={event => { event.currentTarget.focus(); handleToggle(); }}>
       <span className={css.leading} aria-hidden="true">
         <span className={css.activityIcon} data-step-process-icon>{ICONS[activity]}</span>
