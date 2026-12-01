@@ -378,6 +378,19 @@ it('S2-06 a rejected definition and a saved selection are reported as two outcom
   expect(writes(s)[2].params.mutation.kind).toBe('mcp');
 });
 
+it('saves server permissions opened directly from the catalog', async () => {
+  const s = cfg3Client();
+  s.source.user_mcp!.authored = { search: { definition: { type: 'stdio', command: 'search-server' }, retained_env: [], retained_headers: [] } };
+  s.source.prospective_resources = inventory();
+  await user(s, 'Extensions');
+  await openResourceModule('mcp');
+  fireEvent.click(screen.getByRole('button', { name: 'Permissions search' }));
+  await chooseOption('Automatic', 'Allow', within(screen.getByRole('form', { name: 'Permissions' })));
+  fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+  await waitFor(() => expect(writes(s)).toHaveLength(1));
+  expect(writes(s)[0].params.mutation).toMatchObject({ kind: 'mcp', id: 'search', authored: { definition: { command: 'search-server', permissions: { automatic: 'allow' } } } });
+});
+
 it('S2-06 connection and permission edits land in a single definition write', async () => {
   const s = cfg3Client();
   await mcpDetail(s);

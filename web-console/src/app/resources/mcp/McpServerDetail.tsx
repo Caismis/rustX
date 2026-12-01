@@ -95,7 +95,7 @@ export function McpServerDetail({ source, scope, revision, focus, scopeControl, 
           </ul>}
       </TabPanel>
       <TabPanel id="permissions" className={mcpCss.serverPanel} shouldForceMount>
-        <McpPermissionDetail source={source} scope={scope} revision={revision} name={focus.name} tools={tools} />
+        <McpPermissionDetail embedded={openedConnection} source={source} scope={scope} revision={revision} name={focus.name} tools={tools} />
       </TabPanel>
       {openedConnection && <TabPanel id="connection" className={mcpCss.serverPanel} shouldForceMount>
         <McpEditor key={`${scope}:${focus.name}`} source={source} scope={scope} focus={focus} scopeControl={scopeControl} close={onClose} />

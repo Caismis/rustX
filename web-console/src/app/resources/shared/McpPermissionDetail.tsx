@@ -26,12 +26,14 @@ export function McpPermissionDetail({
   revision,
   name,
   tools,
+  embedded = false,
 }: {
   source: SourceSettings;
   scope: SourceScope;
   revision?: string;
   name: string;
   tools?: readonly WorkflowToolChoice[];
+  embedded?: boolean;
 }) {
   const tx = useTranslation();
   const mcp = documentAuthoring(scope === 'user' ? source.user_mcp : source.workspace_mcp);
@@ -42,7 +44,7 @@ export function McpPermissionDetail({
         <h4>{tx('resources:mcp.approval-rules')}</h4>
         <p className={mcpCss.hintCls}>{tx('resources:mcp.approval-rules-help')}</p>
         {mcp.state === 'structured' && authored ? <UnitForm<McpWrite>
-          embedded
+          embedded={embedded}
           title={tx('resources:mcp.permissions')}
           authored={authored}
           blank={{ definition: { type: 'stdio', command: '', args: [], permissions: blankResourcePermissions }, retained_env: [], retained_headers: [] }}
