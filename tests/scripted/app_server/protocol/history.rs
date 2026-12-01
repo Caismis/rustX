@@ -1031,6 +1031,12 @@ async fn ancestor_lineage_cut_survives_later_turns_on_the_source_version() {
             rejected(&connection, page_read(foreign_source)).await,
             ErrorData::ReadCutExpired
         );
+        let mut moved_outer_bound = held_detail_cut.clone();
+        moved_outer_bound.through += 1;
+        assert_eq!(
+            rejected(&connection, page_read(moved_outer_bound)).await,
+            ErrorData::ReadCutExpired
+        );
         let mut moved_bound = held_detail_cut;
         moved_bound.source_cut.as_mut().unwrap().read.journal += 1;
         assert_eq!(
