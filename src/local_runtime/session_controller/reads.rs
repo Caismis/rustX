@@ -189,7 +189,7 @@ impl SessionController {
         id: &SessionId,
         node: Option<&SessionNodeId>,
         read: impl FnOnce(
-            &dyn crate::durable::ConversationStore,
+            &crate::durable::SqliteConversationStore,
         ) -> Result<T, crate::runtime_client::RuntimeClientError>
         + Send
         + 'static,

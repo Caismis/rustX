@@ -146,23 +146,22 @@ impl AppServerConnection {
                 if limit == 0 || limit > 32 || offset > 9_007_199_254_740_991 {
                     return Err(domain(ErrorData::InvalidParams));
                 }
-                let (source_session, source_node, store_cut) = self
-                    .history_field_source(&session_id, node_id.as_ref(), &cut)
+                let mut page = self
+                    .read_history_field(
+                        &session_id,
+                        node_id.as_ref(),
+                        &cut,
+                        move |store, store_cut| {
+                            crate::runtime_client::trace_observation::history_page(
+                                store,
+                                store_cut,
+                                &collection,
+                                offset,
+                                limit,
+                            )
+                        },
+                    )
                     .await?;
-                let (_, page) = self
-                    .sessions
-                    .read_trace_observation(&source_session, Some(&source_node), move |store| {
-                        crate::runtime_client::trace_observation::history_page(
-                            store,
-                            &store_cut,
-                            &collection,
-                            offset,
-                            limit,
-                        )
-                    })
-                    .await
-                    .map_err(session_error)?;
-                let mut page = page.map_err(client_error)?;
                 page.read_cut = cut;
                 Ok(MethodResult::CheckpointPage { page })
             }
@@ -184,24 +183,23 @@ impl AppServerConnection {
                 {
                     return Err(domain(ErrorData::InvalidParams));
                 }
-                let (source_session, source_node, store_cut) = self
-                    .history_field_source(&session_id, node_id.as_ref(), &cut)
+                let mut chunk = self
+                    .read_history_field(
+                        &session_id,
+                        node_id.as_ref(),
+                        &cut,
+                        move |store, store_cut| {
+                            crate::runtime_client::trace_observation::history_value_read(
+                                store,
+                                store_cut,
+                                &collection,
+                                item_offset,
+                                &path,
+                                (offset, max_bytes),
+                            )
+                        },
+                    )
                     .await?;
-                let (_, chunk) = self
-                    .sessions
-                    .read_trace_observation(&source_session, Some(&source_node), move |store| {
-                        crate::runtime_client::trace_observation::history_value_read(
-                            store,
-                            &store_cut,
-                            &collection,
-                            item_offset,
-                            &path,
-                            (offset, max_bytes),
-                        )
-                    })
-                    .await
-                    .map_err(session_error)?;
-                let mut chunk = chunk.map_err(client_error)?;
                 chunk.cut = cut;
                 Ok(MethodResult::CheckpointValueChunk { chunk })
             }
@@ -241,21 +239,19 @@ impl AppServerConnection {
                 cut,
                 instance,
             } => {
-                let (source_session, source_node, store_cut) = self
-                    .history_field_source(&session_id, node_id.as_ref(), &cut)
+                let node = self
+                    .read_history_field(
+                        &session_id,
+                        node_id.as_ref(),
+                        &cut,
+                        move |store, store_cut| {
+                            crate::runtime_client::trace_observation::history_workflow_node(
+                                store, store_cut, &instance,
+                            )
+                        },
+                    )
                     .await?;
-                let (_, node) = self
-                    .sessions
-                    .read_trace_observation(&source_session, Some(&source_node), move |store| {
-                        crate::runtime_client::trace_observation::history_workflow_node(
-                            store, &store_cut, &instance,
-                        )
-                    })
-                    .await
-                    .map_err(session_error)?;
-                Ok(MethodResult::WorkflowTraceNode {
-                    node: node.map_err(client_error)?,
-                })
+                Ok(MethodResult::WorkflowTraceNode { node })
             }
             Method::SessionWorkflowRunSnapshotChunk {
                 session_id,
@@ -478,31 +474,60 @@ impl AppServerConnection {
         {
             return Err(domain(ErrorData::InvalidParams));
         }
-        let (source_session, source_node, store_cut) = self
-            .history_field_source(&session_id, node_id.as_ref(), &cut)
+        let chunk = self
+            .read_history_field(
+                &session_id,
+                node_id.as_ref(),
+                &cut,
+                move |store, store_cut| {
+                    crate::runtime_client::trace_observation::validate_history_cut(
+                        store, store_cut,
+                    )?;
+                    let source = store_cut
+                        .source_cut
+                        .as_ref()
+                        .ok_or(RuntimeClientError::ReadCutExpired)?;
+                    store
+                        .validate_content_source_cut(&content_ref, source)
+                        .map_err(|error| match error {
+                            crate::durable::ConversationStoreError::ObservationCutExpired => {
+                                RuntimeClientError::ReadCutExpired
+                            }
+                            _ => RuntimeClientError::ContentSourceUnavailable,
+                        })?;
+                    store
+                        .content_read(&content_ref, offset, max_bytes)
+                        .map_err(RuntimeClientError::content_read_error)
+                },
+            )
             .await?;
-        let (_, chunk) = self
-            .sessions
-            .read_trace_observation(&source_session, Some(&source_node), move |store| {
-                // Native source validation checks Conversation ownership,
-                // immutable cut, representation and committed source frontier.
-                crate::runtime_client::trace_observation::validate_history_cut(store, &store_cut)?;
-                let source = store_cut
-                    .source_cut
-                    .as_ref()
-                    .ok_or(RuntimeClientError::ReadCutExpired)?;
-                store
-                    .validate_content_source_cut(&content_ref, source)
-                    .map_err(|_| RuntimeClientError::ContentSourceUnavailable)?;
-                store
-                    .content_read(&content_ref, offset, max_bytes)
-                    .map_err(RuntimeClientError::content_read_error)
-            })
-            .await
-            .map_err(session_error)?;
-        Ok(MethodResult::ContentChunk {
-            chunk: chunk.map_err(client_error)?,
-        })
+        Ok(MethodResult::ContentChunk { chunk })
+    }
+
+    async fn read_history_field<T: Send + 'static>(
+        &self,
+        session: &crate::local_runtime::session::SessionId,
+        node: Option<&crate::local_runtime::session::SessionNodeId>,
+        cut: &crate::observation::cut::CheckpointReadCut,
+        read: impl Fn(
+            &dyn crate::durable::ConversationStore,
+            &crate::observation::cut::CheckpointReadCut,
+        ) -> Result<T, RuntimeClientError>
+        + Send
+        + 'static,
+    ) -> Result<T, RpcError> {
+        let (session, node, store_cut) = self.history_field_source(session, node, cut).await?;
+        let inherited = store_cut.conversation_id != cut.conversation_id;
+        let (_, result) = self.sessions.read_trace_observation(&session, Some(&node), move |store| {
+            if inherited {
+                crate::local_runtime::session_controller::SessionController::read_at_lineage_prefix(
+                    store, &store_cut, |cut| read(store, cut),
+                )
+            } else {
+                read(store, &store_cut)
+            }
+        }).await.map_err(session_error)?;
+        result.map_err(client_error)
     }
 
     /// Resolve the store-owning `(session, node)` and the effective cut for one
@@ -654,22 +679,17 @@ impl AppServerConnection {
         )>,
         RpcError,
     > {
-        let (source_session, source_node, store_cut) =
-            self.history_field_source(session_id, node_id, &cut).await?;
-        let header_cut = store_cut.clone();
         let header_run = run_id.clone();
-        let (_, db_header) = self
-            .sessions
-            .read_trace_observation(&source_session, Some(&source_node), move |store| {
+        let Some(db_header) = self
+            .read_history_field(session_id, node_id, &cut, move |store, store_cut| {
                 crate::runtime_client::trace_observation::history_workflow_run_snapshot_header(
                     store,
-                    &header_cut,
+                    store_cut,
                     &header_run,
                 )
             })
-            .await
-            .map_err(session_error)?;
-        let Some(db_header) = db_header.map_err(client_error)? else {
+            .await?
+        else {
             return Ok(None);
         };
         if let Some(hit) = self
@@ -678,16 +698,14 @@ impl AppServerConnection {
         {
             return Ok(Some(hit));
         }
-        let (_, loaded) = self
-            .sessions
-            .read_trace_observation(&source_session, Some(&source_node), move |store| {
+        let Some((header, document)) = self
+            .read_history_field(session_id, node_id, &cut, move |store, store_cut| {
                 crate::runtime_client::trace_observation::history_workflow_run_snapshot_document(
-                    store, &store_cut, &run_id,
+                    store, store_cut, &run_id,
                 )
             })
-            .await
-            .map_err(session_error)?;
-        let Some((header, document)) = loaded.map_err(client_error)? else {
+            .await?
+        else {
             return Ok(None);
         };
         self.workflow_documents

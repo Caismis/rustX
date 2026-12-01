@@ -16,7 +16,7 @@
 use super::{SessionController, SessionError, SessionId, SessionNodeId, SessionReadAccess};
 use crate::durable::observation::ObservationReadCut;
 use crate::durable::store::LineageRequest;
-use crate::durable::{ProjectionStore, RequestStore};
+use crate::durable::{ProjectionStore, RequestStore, SqliteConversationStore};
 use crate::observation::content::CanonicalContentLocator;
 use crate::observation::cut::CheckpointReadCut;
 use crate::observation::metadata::MetadataFragment;
@@ -421,6 +421,29 @@ impl SessionController {
         Ok(result)
     }
 
+    pub(crate) fn read_at_lineage_prefix<T>(
+        store: &SqliteConversationStore,
+        cut: &CheckpointReadCut,
+        read: impl Fn(&CheckpointReadCut) -> Result<T, RuntimeClientError>,
+    ) -> Result<T, RuntimeClientError> {
+        match read(cut) {
+            Err(RuntimeClientError::ReadCutExpired) => {
+                let source = cut
+                    .source_cut
+                    .as_ref()
+                    .ok_or(RuntimeClientError::ReadCutExpired)?;
+                let current = store
+                    .observation_prefix_cut(source.ledger_through)
+                    .map_err(RuntimeClientError::observation_store_error)?;
+                if presented_prefix(source) != presented_prefix(&current) {
+                    return Err(RuntimeClientError::ReadCutExpired);
+                }
+                read(&history_cut(&current))
+            }
+            result => result,
+        }
+    }
+
     /// Detail page for one composed record identity (`trace:N`, `N >= 2^48`).
     /// Returns `None` for ordinary node-local identities so callers keep the
     /// existing single-node path. The returned page presents the selected
@@ -476,9 +499,9 @@ impl SessionController {
                     .observation_prefix_cut(segment.bound)
                     .map_err(SessionError::Store)?;
                 let cut = history_cut(&native);
-                Ok(crate::runtime_client::trace_observation::history_detail(
-                    &store, &cut, &local_id,
-                ))
+                Ok(Self::read_at_lineage_prefix(&store, &cut, |cut| {
+                    crate::runtime_client::trace_observation::history_detail(&store, cut, &local_id)
+                }))
             },
         )
         .await
