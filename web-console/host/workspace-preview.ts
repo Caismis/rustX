@@ -3,14 +3,22 @@ import { openWorkspacePath } from './workbench.ts';
 import { WorkspaceHostError } from '../src/workspaces/host.ts';
 import { FILE_PREVIEW_LIMITS, PreviewCancelled, validateFileRead, type FileBytes, type FileReadOptions } from '../shared/file-preview.ts';
 const version = (stat: BigIntStats) => `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
-const descriptorVersion = (fd: number) => version(fstatSync(fd, { bigint: true }));
-function openPreviewPath(root: string, path: string) {
+export const descriptorVersion = (fd: number, stat = fstatSync(fd, { bigint: true })) => version(stat);
+export function openPreviewPath(root: string, path: string) {
   try { return openWorkspacePath(root, path, false); }
   catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
     if (code === 'ENOENT') throw new WorkspaceHostError('source_missing', 'source_missing');
     if (code === 'EACCES' || code === 'EPERM') throw new WorkspaceHostError('authorization_revoked', 'authorization_revoked');
     if (code === 'ENOTDIR' || code === 'ELOOP') throw new WorkspaceHostError('source_unavailable', 'source_unavailable');
+    throw error;
+  }
+}
+/** A bound source that can no longer be reopened changed after admission. */
+export function reopenPreviewPath(root: string, path: string) {
+  try { return openPreviewPath(root, path); }
+  catch (error) {
+    if (error instanceof WorkspaceHostError && error.kind === 'source_missing') throw new WorkspaceHostError('source_changed', 'source_changed');
     throw error;
   }
 }
@@ -90,7 +98,7 @@ export async function readWorkspacePreview(root: string, path: string, options: 
     // Reopen through the secure walk; a pathname replacement or a symlink at
     // any edge must not publish data from the old descriptor.
     if (initial !== descriptorVersion(fd)) throw new WorkspaceHostError('source_changed', 'source_changed');
-    const current = openPreviewPath(root, path);
+    const current = reopenPreviewPath(root, path);
     try { if (initial !== descriptorVersion(current)) throw new WorkspaceHostError('source_changed', 'source_changed'); }
     finally { closeSync(current); }
     return { data, version: initial, bytes, offset: options.kind === 'text' ? options.offset : options.range?.offset ?? 0, eof, ...(options.kind === 'text' ? { lines } : {}) };
@@ -113,7 +121,7 @@ export function openWorkspaceBytePreview(root: string, path: string, signal: Abo
     signal.throwIfAborted();
     if (descriptorVersion(fd) !== initial) throw new WorkspaceHostError('source_changed', 'source_changed');
     if (reopen) {
-      const current = openPreviewPath(root, path);
+      const current = reopenPreviewPath(root, path);
       try { if (descriptorVersion(current) !== initial) throw new WorkspaceHostError('source_changed', 'source_changed'); }
       finally { closeSync(current); }
     }
