@@ -1873,7 +1873,7 @@
         "@/components/ui/tooltip",
         "react"
       ],
-      "local_sha256": "26457a2ee591fd701218520445b35c7fc1799c01a78cc8c2af45bede93f65c54",
+      "local_sha256": "b915209dcc6a484f106089cbfd45602c29aca909d11fdb08353c4ac13fa820c3",
       "classification": "A",
       "additional_sources": [
         {
