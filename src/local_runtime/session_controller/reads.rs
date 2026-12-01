@@ -203,7 +203,7 @@ impl SessionController {
         let selected = self.catalog.lock().await.lineage(id, node)?.0;
         let access = self.acquire_read(id, Some(&selected.id)).await?;
         let lineage_request = if selected.parent.is_some() {
-            self.lineage_request(id, &selected.id).await?
+            self.lineage_request(id, &selected.id).await
         } else {
             None
         };

@@ -562,7 +562,6 @@ impl SessionRuntimeManager {
             self.sessions
                 .lineage_request(&access.session.id, &access.node.id)
                 .await
-                .map_err(error)?
         } else {
             None
         };

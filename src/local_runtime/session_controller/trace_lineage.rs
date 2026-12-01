@@ -178,7 +178,13 @@ impl SessionController {
                     });
                 };
                 (
-                    position - u64::from(read.side == super::super::session::LineageSide::Before),
+                    position
+                        .checked_sub(u64::from(
+                            read.side == super::super::session::LineageSide::Before,
+                        ))
+                        .ok_or_else(|| SessionError::Catalog {
+                            detail: "Fork origin precedes the first native ledger position".into(),
+                        })?,
                     Some((read.source_session, read.source_node)),
                 )
             } else {
@@ -259,13 +265,20 @@ impl SessionController {
         &self,
         id: &SessionId,
         node: &SessionNodeId,
-    ) -> Result<Option<Arc<LineageRequest>>, SessionError> {
-        let segments = self.lineage_segments(id, node).await?;
-        tokio::task::spawn_blocking(move || preceding_request(&segments[..segments.len() - 1]))
-            .await
-            .map_err(|error| SessionError::Catalog {
-                detail: error.to_string(),
-            })?
+    ) -> Option<Arc<LineageRequest>> {
+        let request = async {
+            let segments = self.lineage_segments(id, node).await?;
+            tokio::task::spawn_blocking(move || preceding_request(&segments[..segments.len() - 1]))
+                .await
+                .map_err(|error| SessionError::Catalog {
+                    detail: error.to_string(),
+                })?
+        };
+        // Lineage evidence only enriches presentation; it never gates execution.
+        request.await.unwrap_or_else(|error| {
+            tracing::warn!(session = %id, node = %node, %error, "Lineage request unavailable");
+            None
+        })
     }
 
     /// One bounded composed page: source-owned ancestor prefix records under
@@ -302,29 +315,37 @@ impl SessionController {
         let count = segments.len();
         let result = tokio::task::spawn_blocking(
             move || -> Result<(ConversationId, TracePage), SessionError> {
-                let selected = open_store(&segments[count - 1].access)?;
-                let selected_cut =
-                    crate::runtime_client::trace_observation::history_store_cut(&selected)
-                        .map_err(SessionError::Store)?;
+                // One native head read fixes both the selected records and the
+                // cut every composed page carries.
+                let selected = open_store(&segments[count - 1].access)?
+                    .with_lineage_request(preceding_request(&segments[..count - 1])?);
+                let selected_projection =
+                    TraceProjection::new(&selected).map_err(SessionError::Store)?;
+                let selected_cut = selected_projection
+                    .history_cut()
+                    .map_err(SessionError::Store)?;
                 for slot in (1..=start_slot).rev() {
                     let segment = &segments[slot - 1];
-                    let store = open_store(&segment.access)?
-                        .with_lineage_request(preceding_request(&segments[..slot - 1])?);
                     let local = (slot == start_slot)
                         .then_some(local_before)
                         .flatten()
                         .map(TraceCursor::at);
-                    let projection = if segment.bound == u64::MAX {
-                        TraceProjection::new(&store)
+                    let ancestor;
+                    let ancestor_projection;
+                    let projection = if slot == count {
+                        &selected_projection
                     } else {
-                        TraceProjection::at_cut(
-                            &store,
-                            &store
+                        ancestor = open_store(&segment.access)?
+                            .with_lineage_request(preceding_request(&segments[..slot - 1])?);
+                        ancestor_projection = TraceProjection::at_cut(
+                            &ancestor,
+                            &ancestor
                                 .observation_prefix_cut(segment.bound)
                                 .map_err(SessionError::Store)?,
                         )
-                    }
-                    .map_err(SessionError::Store)?;
+                        .map_err(SessionError::Store)?;
+                        &ancestor_projection
+                    };
                     let mut page = projection
                         .page(local.as_ref(), limit)
                         .map_err(SessionError::Store)?;
