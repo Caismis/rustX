@@ -14,6 +14,14 @@ export function openPreviewPath(root: string, path: string) {
     throw error;
   }
 }
+/** A bound source that can no longer be reopened changed after admission. */
+export function reopenPreviewPath(root: string, path: string) {
+  try { return openPreviewPath(root, path); }
+  catch (error) {
+    if (error instanceof WorkspaceHostError && error.kind === 'source_missing') throw new WorkspaceHostError('source_changed', 'source_changed');
+    throw error;
+  }
+}
 /** Read directly into the delivery buffer. Explicit positions keep concurrent
  * pages independent, and every started read settles before the owner closes fd. */
 async function readBytes(fd: number, size: number, options: Extract<FileReadOptions, { kind: 'bytes' }>, signal: AbortSignal, max: number) {
@@ -90,7 +98,7 @@ export async function readWorkspacePreview(root: string, path: string, options: 
     // Reopen through the secure walk; a pathname replacement or a symlink at
     // any edge must not publish data from the old descriptor.
     if (initial !== descriptorVersion(fd)) throw new WorkspaceHostError('source_changed', 'source_changed');
-    const current = openPreviewPath(root, path);
+    const current = reopenPreviewPath(root, path);
     try { if (initial !== descriptorVersion(current)) throw new WorkspaceHostError('source_changed', 'source_changed'); }
     finally { closeSync(current); }
     return { data, version: initial, bytes, offset: options.kind === 'text' ? options.offset : options.range?.offset ?? 0, eof, ...(options.kind === 'text' ? { lines } : {}) };
@@ -113,7 +121,7 @@ export function openWorkspaceBytePreview(root: string, path: string, signal: Abo
     signal.throwIfAborted();
     if (descriptorVersion(fd) !== initial) throw new WorkspaceHostError('source_changed', 'source_changed');
     if (reopen) {
-      const current = openPreviewPath(root, path);
+      const current = reopenPreviewPath(root, path);
       try { if (descriptorVersion(current) !== initial) throw new WorkspaceHostError('source_changed', 'source_changed'); }
       finally { closeSync(current); }
     }

@@ -30,6 +30,9 @@ function fixture(data: Uint8Array | string) {
   const path = join(root, 'file'); writeFileSync(path, data); return { root, path };
 }
 const signal = () => new AbortController().signal;
+// Linux filesystem timestamps can have millisecond granularity; crossing one
+// tick keeps same-size overwrite detection deterministic rather than lucky.
+const nextTimestampTick = () => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 3);
 it('returns exact concurrent pages, short tails, EOF, beyond EOF and empty bytes', async () => {
   const source = Uint8Array.from({ length: FILE_PREVIEW_LIMITS.pageBytes + 17 }, (_, i) => i % 251);
   const { root } = fixture(source);
@@ -81,7 +84,7 @@ it.each(['replacement', 'same descriptor', 'missing', 'symlink'])('rejects %s ch
   const { root, path } = fixture('original');
   boundary.before = () => {
     boundary.before = undefined;
-    if (change === 'same descriptor') writeFileSync(path, 'modified');
+    if (change === 'same descriptor') { nextTimestampTick(); writeFileSync(path, 'modified'); }
     else if (change === 'missing') unlinkSync(path);
     else {
       renameSync(path, join(root, 'old'));
@@ -123,7 +126,7 @@ it.each(['replacement', 'missing', 'symlink', 'same descriptor'])('persistent op
   const { root, path } = fixture('original');
   const operation = openWorkspaceBytePreview(root, 'file', signal());
   await operation.read({ offset: 0, length: 3 });
-  if (change === 'same descriptor') writeFileSync(path, 'modified');
+  if (change === 'same descriptor') { nextTimestampTick(); writeFileSync(path, 'modified'); }
   else if (change === 'missing') unlinkSync(path);
   else { renameSync(path, join(root, 'old')); if (change === 'symlink') symlinkSync('old', path); else writeFileSync(path, 'replacement'); }
   await expect(operation.close()).rejects.toBeDefined();

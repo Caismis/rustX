@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { FILE_PREVIEW_LIMITS, PreviewCancelled, type FilePreviewOperation, type NativeStepPreviewTiming } from '../shared/file-preview.ts';
 import { WorkspaceHostError } from '../src/workspaces/host.ts';
-import { descriptorVersion, openPreviewPath, openWorkspaceBytePreview } from './workspace-preview.ts';
+import { descriptorVersion, openPreviewPath, openWorkspaceBytePreview, reopenPreviewPath } from './workspace-preview.ts';
 
 export interface StepPreviewConverterConfig {
   executable: string;
@@ -95,7 +95,7 @@ export class NativeStepPreview {
       const verify = async () => {
         signal.throwIfAborted();
         await reauthorize(); signal.throwIfAborted();
-        const current = openPreviewPath(root, path);
+        const current = reopenPreviewPath(root, path);
         try {
           if (descriptorVersion(source) !== version || descriptorVersion(current) !== version)
             throw new WorkspaceHostError('source_changed', 'source_changed');
