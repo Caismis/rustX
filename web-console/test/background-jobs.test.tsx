@@ -67,8 +67,9 @@ it('shows the session working directory above background jobs, even with zero jo
     expect(row.textContent).toContain('A');
     expect(row.textContent).toContain('/workspace');
     const folder = row.querySelector<HTMLElement>('[tabindex="0"]') as HTMLElement;
+    fireEvent.keyDown(document.body, { key: 'Tab' });
     fireEvent.focus(folder);
-    const tip = within(panel).getByRole('tooltip');
+    const tip = await screen.findByRole('tooltip');
     expect(tip.textContent).toContain('Working folder');
     expect(tip.textContent).toContain('/workspace/A');
     const jobs = panel.querySelector('[data-session-panel-section="background-jobs"]') as HTMLElement;
@@ -92,8 +93,9 @@ it('splits a Windows working directory into name and parent and keeps the native
     const parts = folder.querySelectorAll('span');
     expect(parts[0]?.textContent).toBe('app');
     expect(parts[1]?.textContent).toBe('D:\\work');
+    fireEvent.keyDown(document.body, { key: 'Tab' });
     fireEvent.focus(folder);
-    const tip = within(panel).getByRole('tooltip');
+    const tip = await screen.findByRole('tooltip');
     expect(tip.textContent).toContain('D:\\work\\app');
   } finally { server.client.disconnect(); }
 });
