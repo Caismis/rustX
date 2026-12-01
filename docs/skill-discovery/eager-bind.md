@@ -138,3 +138,80 @@ build/lint work had finished before recording. Source materialization warmed the
 OS page cache, and each Client cache started empty. The runs used a shared Linux
 development host. Bandwidth, storage, processor load and application scheduling
 remain part of each recorded observation.
+
+## Cold WSS acceptance for many empty attachments
+
+`cold_wss_3100_empty_attachments_at_twenty_ms_added_rtt_are_complete` is a
+default regression with **3,100 empty regular attachments and one ordinary
+69-byte `SKILL.md`**. It uses the same pinned TLS/WSS proxy, 10 ms delay in
+each direction, fresh private tmpfs Client HOME, distinct source/cache devices,
+five request-latency samples and unchanged 120-second eager deadline as the
+streaming cases. Fixture creation and Client-side verification remain outside
+the measured eager interval. No pre-existing Client cache is available.
+
+The flat short-path layout fits the entry-batch count limit of 128 without
+reaching the 32 KiB path or 512 KiB raw-data batch bounds. The fixture requires
+at most `ceil(3101 / 128) = 25` serialized payload-record acknowledgments.
+The observer runs once after each successful `Entries` or streamed `Chunk`
+reply, including zero-byte batches. It counts acknowledged wire operations,
+not local file visits or a per-file callback. Fixed begin/commit/inquiry
+exchanges are outside this payload-record count. New measurement records use
+`serialized_skill_payload_acknowledgments` to make that distinction explicit.
+
+After cold catalog readiness, a managed process on the bound Client enumerates
+every returned package entry and opens every regular file without following a
+final link. It computes each complete file hash, sorts the complete flat
+relative-path/size/hash manifest and returns its digest, count, total bytes and
+device set through the WSS binding. These are compared with the complete
+expected 3,101-file manifest, so a missing, extra, renamed or changed empty
+attachment cannot be treated as ready. The proxy also records current queued
+bytes, queue high-water bytes and queue-full events in both directions.
+
+The large streaming case continues to require exactly 802 payload ACKs for its
+two marker chunks and 800 attachment chunks; those files exceed the small-file
+batch limit. The routine 4 MiB case keeps its nine-record and full-byte/hash
+checks even when its 64 KiB marker is sent as one entry batch.
+
+Run the many-entry case with the same freshly prepared native harness:
+
+```sh
+RUSTX_SKILL_WSS_MEASUREMENT_OUT="$PWD/docs/skill-discovery/measurements/cold-wss-batched-empty-3100-20ms-2026-12-01.json" \
+  "$harness" cold_wss_3100_empty_attachments_at_twenty_ms_added_rtt_are_complete --nocapture
+```
+
+This acceptance case addresses flat empty-entry latency at the configured
+delay. It does not establish a general throughput or arbitrary-network
+readiness guarantee for all entry layouts or payload sizes.
+
+### Recorded batched envelope, 2026-12-01
+
+The [3,100-empty record](measurements/cold-wss-batched-empty-3100-20ms-2026-12-01.json),
+[small streaming recheck](measurements/cold-wss-batched-small-20ms-2026-12-01.json)
+and [large streaming recheck](measurements/cold-wss-batched-400mib-20ms-2026-12-01.json)
+were recorded serially after final native preparation, lint and direct unit
+checks finished. Each is one cold Client-cache observation with a warm source
+page cache on the same shared Linux development host.
+[Provenance](measurements/cold-wss-batched-20ms-2026-12-01-environment.json)
+retains the measured source/artifact hashes, profile, commands and validation.
+
+| Cold layout | Raw file bytes | Serialized payload ACKs | Eager bind | Measured request RTT |
+| --- | ---: | ---: | ---: | ---: |
+| 3,100 empty attachments + normal marker | 69 | 25 | 1.517 s | 22.93–23.50 ms |
+| 4 MiB attachment + 64 KiB marker | 4,259,840 | 9 | 0.940 s | 21.79–23.69 ms |
+| 400 MiB attachment + 1 MiB marker | 420,478,976 | 802 | 68.697 s | 22.70–23.83 ms |
+
+The many-entry case verified all 3,101 expected regular files on the bound
+Client, including every empty attachment, against the full sorted manifest
+digest. Its Client readback took 175.17 ms outside the eager interval. Its proxy
+forwarded 230,467 Host-to-Client wire bytes, including entry metadata and
+verification traffic; the largest directional queue high-water was 9,242 bytes.
+Both directions had zero queue-full events and zero queued bytes at sampling.
+
+The large case retained its exact 802-ACK and full-file hash/head/tail checks,
+and stayed within the unchanged 120-second cutoff. Its [whole-fixture time
+record](measurements/cold-wss-batched-400mib-20ms-2026-12-01.time) was 73.45 seconds.
+Both streaming rechecks also recorded zero queue-full events and zero queued
+bytes at sampling; their largest queue high-water was 700,162 bytes. These
+observations validate these three layouts at this configured delay. They are
+not a general throughput comparison or a claim about other network/storage
+conditions.

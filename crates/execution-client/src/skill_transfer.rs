@@ -17,8 +17,9 @@ use base64::Engine as _;
 use rustix::fs::{AtFlags, FlockOperation, Mode, OFlags};
 use rustx_confined_fs::PackageDirectory;
 use rustx_execution_protocol::skills::{
-    CACHE_DIRECTORY as CACHE, CACHE_LOCK, LeaseId, MAX_PACKAGE_ENTRIES, MAX_SKILL_BYTES,
-    MAX_SKILL_CHUNK_BYTES, MAX_SYNC_BYTES, Reply, Request, valid_cache_id, valid_package_path,
+    BatchEntry, CACHE_DIRECTORY as CACHE, CACHE_LOCK, LeaseId, MAX_BATCH_BYTES,
+    MAX_PACKAGE_ENTRIES, MAX_SKILL_BYTES, MAX_SKILL_CHUNK_BYTES, MAX_SYNC_BYTES, Reply, Request,
+    valid_cache_id, valid_entry_batch, valid_package_path,
 };
 
 use super::mutation::Arbitration;
@@ -58,6 +59,8 @@ struct Stage {
     file: Option<PendingFile>,
     bytes: u64,
     entries: usize,
+    // An applied batch prefix must be aborted before this stage can be reused.
+    failed: bool,
     lease: File,
 }
 
@@ -66,6 +69,15 @@ struct PendingFile {
     length: u64,
     received: u64,
     executable: bool,
+}
+
+enum DecodedEntry<'a> {
+    Directory(&'a Path),
+    File {
+        path: &'a Path,
+        executable: bool,
+        bytes: Vec<u8>,
+    },
 }
 
 impl Transfer {
@@ -107,7 +119,7 @@ impl Transfer {
             }
             Request::BeginPackage { version } => self.begin_package(version),
             Request::Retain { version } => self.retain(version),
-            Request::Directory { path } => self.directory(path),
+            Request::Entries { entries } => self.entries(entries, arbitration),
             Request::BeginFile {
                 path,
                 length,
@@ -261,6 +273,7 @@ impl Transfer {
             file: None,
             bytes: 0,
             entries: 0,
+            failed: false,
             lease,
         });
         Ok(Reply::Accepted)
@@ -300,6 +313,93 @@ impl Transfer {
         })
     }
 
+    fn entries(&mut self, entries: &[BatchEntry], arbitration: &Arbitration) -> io::Result<Reply> {
+        self.entries_with_hook(entries, arbitration, |_| {})
+    }
+
+    fn entries_with_hook(
+        &mut self,
+        entries: &[BatchEntry],
+        arbitration: &Arbitration,
+        mut before_entry: impl FnMut(usize),
+    ) -> io::Result<Reply> {
+        if !valid_entry_batch(entries) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let mut decoded = Vec::with_capacity(entries.len());
+        let mut bytes = 0usize;
+        for entry in entries {
+            decoded.push(match entry {
+                BatchEntry::Directory { path } => DecodedEntry::Directory(path),
+                BatchEntry::File {
+                    path,
+                    executable,
+                    data_base64,
+                } => {
+                    let data = base64::engine::general_purpose::STANDARD
+                        .decode(data_base64)
+                        .map_err(|_| io::ErrorKind::InvalidInput)?;
+                    if data.len() > MAX_BATCH_BYTES.saturating_sub(bytes) {
+                        return Err(io::ErrorKind::InvalidInput.into());
+                    }
+                    bytes += data.len();
+                    DecodedEntry::File {
+                        path,
+                        executable: *executable,
+                        bytes: data,
+                    }
+                }
+            });
+        }
+        // All structural/content checks and aggregate quotas precede any write.
+        let sync = self.sync.as_ref().ok_or(io::ErrorKind::InvalidInput)?;
+        let stage = sync.stage.as_ref().ok_or(io::ErrorKind::InvalidInput)?;
+        if stage.failed {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        if stage.file.is_some() {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        if entries.len() > MAX_PACKAGE_ENTRIES.saturating_sub(stage.entries)
+            || bytes as u64 > MAX_SKILL_BYTES.saturating_sub(stage.bytes)
+            || bytes as u64 > MAX_SYNC_BYTES.saturating_sub(sync.bytes)
+        {
+            return Err(io::ErrorKind::FileTooLarge.into());
+        }
+        let result = (|| {
+            for (index, entry) in decoded.into_iter().enumerate() {
+                before_entry(index);
+                arbitration.check_grant()?;
+                match entry {
+                    DecodedEntry::Directory(path) => {
+                        self.directory(path)?;
+                    }
+                    DecodedEntry::File {
+                        path,
+                        executable,
+                        bytes,
+                    } => {
+                        self.begin_file(path, bytes.len() as u64, executable)?;
+                        if !bytes.is_empty() {
+                            self.append(0, &bytes)?;
+                        }
+                        self.end_file()?;
+                    }
+                }
+            }
+            arbitration.check_grant()?;
+            Ok(Reply::Accepted)
+        })();
+        if result.is_err()
+            && let Some(stage) = self.sync.as_mut().and_then(|sync| sync.stage.as_mut())
+        {
+            // A failed prefix remains private and owned until ordinary abort
+            // or lane cleanup removes it. It can never become a published version.
+            stage.failed = true;
+        }
+        result
+    }
+
     fn directory(&mut self, path: &Path) -> io::Result<Reply> {
         let stage = self.stage()?;
         if stage.file.is_some() {
@@ -314,6 +414,9 @@ impl Transfer {
     fn begin_file(&mut self, path: &Path, length: u64, executable: bool) -> io::Result<Reply> {
         let sync = self.sync.as_mut().ok_or(io::ErrorKind::InvalidInput)?;
         let stage = sync.stage.as_mut().ok_or(io::ErrorKind::InvalidInput)?;
+        if stage.failed {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
         if stage.file.is_some()
             || length > MAX_SKILL_BYTES.saturating_sub(stage.bytes)
             || length > MAX_SYNC_BYTES.saturating_sub(sync.bytes)
@@ -344,25 +447,35 @@ impl Transfer {
         if encoded.len() > MAX_SKILL_CHUNK_BYTES.div_ceil(3) * 4 {
             return Err(io::ErrorKind::InvalidInput.into());
         }
-        let pending = self
+        let received = self
             .stage()?
             .file
-            .as_mut()
-            .ok_or(io::ErrorKind::InvalidInput)?;
-        if offset != pending.received {
+            .as_ref()
+            .ok_or(io::ErrorKind::InvalidInput)?
+            .received;
+        if offset != received {
             return Err(io::ErrorKind::InvalidInput.into());
         }
         let bytes = base64::engine::general_purpose::STANDARD
             .decode(encoded)
             .map_err(|_| io::ErrorKind::InvalidInput)?;
-        if bytes.is_empty()
+        self.append(offset, &bytes)
+    }
+
+    fn append(&mut self, offset: u64, bytes: &[u8]) -> io::Result<Reply> {
+        let pending = self
+            .stage()?
+            .file
+            .as_mut()
+            .ok_or(io::ErrorKind::InvalidInput)?;
+        if offset != pending.received
+            || bytes.is_empty()
             || bytes.len() > MAX_SKILL_CHUNK_BYTES
-            || u64::try_from(bytes.len()).unwrap_or(u64::MAX)
-                > pending.length.saturating_sub(pending.received)
+            || bytes.len() as u64 > pending.length.saturating_sub(pending.received)
         {
             return Err(io::ErrorKind::InvalidInput.into());
         }
-        pending.file.write_all_at(&bytes, offset)?;
+        pending.file.write_all_at(bytes, offset)?;
         pending.received += bytes.len() as u64;
         Ok(Reply::Accepted)
     }
@@ -401,6 +514,9 @@ impl Transfer {
     ) -> io::Result<Reply> {
         let sync = self.sync.as_mut().ok_or(io::ErrorKind::InvalidInput)?;
         let stage = sync.stage.as_ref().ok_or(io::ErrorKind::InvalidInput)?;
+        if stage.failed {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
         if stage.file.is_some() {
             return Err(io::ErrorKind::InvalidInput.into());
         }
@@ -498,10 +614,15 @@ impl Transfer {
     }
 
     fn stage(&mut self) -> io::Result<&mut Stage> {
-        self.sync
+        let stage = self
+            .sync
             .as_mut()
             .and_then(|sync| sync.stage.as_mut())
-            .ok_or(io::ErrorKind::InvalidInput.into())
+            .ok_or(io::ErrorKind::InvalidInput)?;
+        if stage.failed {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        Ok(stage)
     }
 
     fn abort(&mut self) -> io::Result<()> {
@@ -1319,6 +1440,414 @@ mod tests {
         transfer.dispatch(root, &collection, &request, arbitration)
     }
 
+    fn batch_fixture() -> (tempfile::TempDir, PathBuf, Transfer) {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().join("rustx");
+        let collection = super::super::skills::UserSkills::collection_path(&root).unwrap();
+        let mut transfer = Transfer::default();
+        transfer
+            .begin_sync(&root, &collection, &authority())
+            .unwrap();
+        transfer.begin_package(&version('b')).unwrap();
+        (home, root, transfer)
+    }
+
+    fn batch_file(path: &str, bytes: &[u8], executable: bool) -> BatchEntry {
+        BatchEntry::File {
+            path: path.into(),
+            executable,
+            data_base64: base64::engine::general_purpose::STANDARD.encode(bytes),
+        }
+    }
+
+    fn assert_empty_batch_stage(transfer: &Transfer) {
+        let sync = transfer.sync.as_ref().unwrap();
+        let stage = sync.stage.as_ref().unwrap();
+        assert_eq!(
+            stage.data.names(MAX_PACKAGE_ENTRIES).unwrap(),
+            [] as [PathBuf; 0]
+        );
+        assert_eq!(stage.bytes, 0);
+        assert_eq!(stage.entries, 0);
+        assert!(stage.file.is_none());
+        assert!(!stage.failed);
+        assert_eq!(sync.bytes, 0);
+    }
+
+    #[test]
+    fn malformed_entry_batch_does_not_write_or_poison_existing_stage() {
+        use rustx_execution_protocol::skills::{MAX_BATCH_ENTRIES, MAX_BATCH_PATH_BYTES};
+        let (_home, root, mut transfer) = batch_fixture();
+        let arbitration = Arbitration::new();
+        let long_paths: Vec<_> = (0..MAX_BATCH_ENTRIES)
+            .map(|index| BatchEntry::Directory {
+                path: format!("{}/entry-{index:03}", "p".repeat(250)).into(),
+            })
+            .collect();
+        assert!(
+            long_paths
+                .iter()
+                .map(|entry| entry.path().as_os_str().len())
+                .sum::<usize>()
+                > MAX_BATCH_PATH_BYTES
+        );
+        for entries in [
+            Vec::new(),
+            vec![
+                batch_file("first", b"valid", false),
+                BatchEntry::File {
+                    path: "bad".into(),
+                    executable: false,
+                    data_base64: "!!!!".into(),
+                },
+            ],
+            vec![
+                batch_file("first", b"valid", false),
+                BatchEntry::Directory {
+                    path: "../escape".into(),
+                },
+            ],
+            (0..=MAX_BATCH_ENTRIES)
+                .map(|index| batch_file(&format!("file-{index}"), b"", false))
+                .collect(),
+            long_paths,
+        ] {
+            assert_eq!(
+                transfer.entries(&entries, &arbitration).unwrap_err().kind(),
+                io::ErrorKind::InvalidInput
+            );
+            assert_empty_batch_stage(&transfer);
+        }
+        transfer
+            .entries(&[batch_file("SKILL.md", b"keep", false)], &arbitration)
+            .unwrap();
+        assert!(
+            transfer
+                .entries(
+                    &[BatchEntry::File {
+                        path: "bad".into(),
+                        executable: false,
+                        data_base64: "!!!!".into(),
+                    }],
+                    &arbitration
+                )
+                .is_err()
+        );
+        let Reply::Published { package } = transfer.publish(&arbitration).unwrap() else {
+            panic!("valid previous contents remain publishable");
+        };
+        assert_eq!(
+            fs::read(root.join(".agents/skills").join(package).join("SKILL.md")).unwrap(),
+            b"keep"
+        );
+    }
+
+    #[test]
+    fn batch_decoding_checks_exact_aggregate_before_any_write() {
+        let (_home, _root, mut transfer) = batch_fixture();
+        let arbitration = Arbitration::new();
+        for entries in [
+            vec![batch_file(
+                "too-large",
+                &vec![b'x'; MAX_BATCH_BYTES + 1],
+                false,
+            )],
+            vec![
+                batch_file("first", &vec![b'x'; MAX_BATCH_BYTES - 1], false),
+                batch_file("second", b"xx", false),
+            ],
+        ] {
+            // Both overflow shapes pass the encoded-length bound, including
+            // the same base64 length at the single-file raw cap boundary.
+            assert!(valid_entry_batch(&entries));
+            assert_eq!(
+                transfer.entries(&entries, &arbitration).unwrap_err().kind(),
+                io::ErrorKind::InvalidInput
+            );
+            assert_empty_batch_stage(&transfer);
+        }
+        let entries = [
+            batch_file("first", &vec![b'x'; MAX_BATCH_BYTES - 1], false),
+            batch_file("second", b"y", false),
+        ];
+        assert_eq!(
+            transfer.entries(&entries, &arbitration).unwrap(),
+            Reply::Accepted
+        );
+        let sync = transfer.sync.as_ref().unwrap();
+        let stage = sync.stage.as_ref().unwrap();
+        assert_eq!(stage.bytes, MAX_BATCH_BYTES as u64);
+        assert_eq!(sync.bytes, MAX_BATCH_BYTES as u64);
+        assert_eq!(stage.entries, 2);
+        assert_eq!(
+            stage
+                .data
+                .file(Path::new("first"))
+                .unwrap()
+                .metadata()
+                .unwrap()
+                .len(),
+            (MAX_BATCH_BYTES - 1) as u64
+        );
+        assert_eq!(
+            stage
+                .data
+                .file(Path::new("second"))
+                .unwrap()
+                .metadata()
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn ordered_entry_batch_preserves_directories_contents_modes_and_empty_files() {
+        let (_home, root, mut transfer) = batch_fixture();
+        let arbitration = Arbitration::new();
+        let entries = vec![
+            BatchEntry::Directory {
+                path: "scripts".into(),
+            },
+            BatchEntry::Directory {
+                path: "scripts/nested".into(),
+            },
+            batch_file("SKILL.md", b"instructions", false),
+            batch_file("scripts/run.sh", b"#!/bin/sh\n", true),
+            batch_file("scripts/empty", b"", false),
+            batch_file("scripts/nested/data", &[0, 255, 10], false),
+        ];
+        assert_eq!(
+            call(
+                &mut transfer,
+                &root,
+                &arbitration,
+                Request::Entries { entries }
+            )
+            .unwrap(),
+            Reply::Accepted
+        );
+        let sync = transfer.sync.as_ref().unwrap();
+        let stage = sync.stage.as_ref().unwrap();
+        assert_eq!(stage.entries, 6);
+        assert_eq!(stage.bytes, 25);
+        assert_eq!(sync.bytes, 25);
+        assert!(stage.file.is_none());
+        let Reply::Published { package } = transfer.publish(&arbitration).unwrap() else {
+            panic!("the complete batch must publish");
+        };
+        let data = root.join(".agents/skills").join(package);
+        assert_eq!(fs::read(data.join("SKILL.md")).unwrap(), b"instructions");
+        assert_eq!(
+            fs::read(data.join("scripts/run.sh")).unwrap(),
+            b"#!/bin/sh\n"
+        );
+        assert_eq!(fs::read(data.join("scripts/empty")).unwrap(), [] as [u8; 0]);
+        assert_eq!(
+            fs::read(data.join("scripts/nested/data")).unwrap(),
+            [0, 255, 10]
+        );
+        assert_eq!(
+            fs::metadata(data.join("scripts/run.sh"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o700
+        );
+        assert_eq!(
+            fs::metadata(data.join("scripts/empty"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+    }
+
+    #[test]
+    fn batch_rejects_open_file_and_stage_quotas_before_writing() {
+        use rustx_execution_protocol::skills::MAX_BATCH_ENTRIES;
+        let (_home, _root, mut transfer) = batch_fixture();
+        let arbitration = Arbitration::new();
+        let two_bytes = [batch_file("new", b"xy", false)];
+        for (stage_bytes, sync_bytes) in [(MAX_SKILL_BYTES - 1, 0), (0, MAX_SYNC_BYTES - 1)] {
+            let sync = transfer.sync.as_mut().unwrap();
+            sync.bytes = sync_bytes;
+            sync.stage.as_mut().unwrap().bytes = stage_bytes;
+            assert_eq!(
+                transfer
+                    .entries(&two_bytes, &arbitration)
+                    .unwrap_err()
+                    .kind(),
+                io::ErrorKind::FileTooLarge
+            );
+            let stage = transfer.sync.as_ref().unwrap().stage.as_ref().unwrap();
+            assert_eq!(
+                stage.data.names(MAX_PACKAGE_ENTRIES).unwrap(),
+                [] as [PathBuf; 0]
+            );
+            assert!(!stage.failed);
+        }
+        let sync = transfer.sync.as_mut().unwrap();
+        sync.bytes = 0;
+        let stage = sync.stage.as_mut().unwrap();
+        stage.bytes = 0;
+        stage.entries = MAX_PACKAGE_ENTRIES - 1;
+        let empty_files = [batch_file("one", b"", false), batch_file("two", b"", false)];
+        assert_eq!(
+            transfer
+                .entries(&empty_files, &arbitration)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::FileTooLarge
+        );
+        transfer
+            .sync
+            .as_mut()
+            .unwrap()
+            .stage
+            .as_mut()
+            .unwrap()
+            .entries = 0;
+        transfer.begin_file(Path::new("pending"), 2, false).unwrap();
+        transfer.chunk(0, "eA==").unwrap();
+        assert_eq!(
+            transfer
+                .entries(&empty_files, &arbitration)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidInput
+        );
+        let stage = transfer.sync.as_ref().unwrap().stage.as_ref().unwrap();
+        assert_eq!(stage.file.as_ref().unwrap().received, 1);
+        assert!(!stage.failed);
+        transfer.chunk(1, "eQ==").unwrap();
+        transfer.end_file().unwrap();
+        let maximum: Vec<_> = (0..MAX_BATCH_ENTRIES)
+            .map(|index| batch_file(&format!("empty-{index}"), b"", false))
+            .collect();
+        assert_eq!(
+            transfer.entries(&maximum, &arbitration).unwrap(),
+            Reply::Accepted
+        );
+        assert_eq!(
+            transfer
+                .sync
+                .as_ref()
+                .unwrap()
+                .stage
+                .as_ref()
+                .unwrap()
+                .entries,
+            MAX_BATCH_ENTRIES + 1
+        );
+    }
+
+    #[test]
+    fn partial_batch_failure_is_unpublishable_until_owned_abort() {
+        let (_home, root, mut transfer) = batch_fixture();
+        let arbitration = Arbitration::new();
+        transfer.directory(Path::new("existing")).unwrap();
+        let name = transfer
+            .sync
+            .as_ref()
+            .unwrap()
+            .stage
+            .as_ref()
+            .unwrap()
+            .name
+            .clone();
+        let stage_path = root
+            .join(".agents/skills")
+            .join(CACHE)
+            .join(authority())
+            .join(name);
+        let entries = [
+            batch_file("SKILL.md", b"partial", false),
+            BatchEntry::Directory {
+                path: "existing".into(),
+            },
+        ];
+        assert_eq!(
+            transfer.entries(&entries, &arbitration).unwrap_err().kind(),
+            io::ErrorKind::AlreadyExists
+        );
+        assert_eq!(
+            fs::read(stage_path.join("data/SKILL.md")).unwrap(),
+            b"partial"
+        );
+        assert!(
+            transfer
+                .sync
+                .as_ref()
+                .unwrap()
+                .stage
+                .as_ref()
+                .unwrap()
+                .failed
+        );
+        assert_eq!(
+            transfer.publish(&arbitration).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+        assert!(!stage_path.join(SIZE).exists());
+        assert!(transfer.begin_file(Path::new("later"), 0, false).is_err());
+        assert!(
+            transfer
+                .entries(&[batch_file("later", b"", false)], &arbitration)
+                .is_err()
+        );
+        assert_eq!(
+            call(&mut transfer, &root, &arbitration, Request::AbortPackage).unwrap(),
+            Reply::Accepted
+        );
+        assert!(!stage_path.exists());
+        assert!(transfer.sync.as_ref().unwrap().stage.is_none());
+        transfer.begin_package(&version('c')).unwrap();
+        transfer
+            .entries(
+                &[batch_file("SKILL.md", b"replacement", false)],
+                &arbitration,
+            )
+            .unwrap();
+        assert!(matches!(
+            transfer.publish(&arbitration).unwrap(),
+            Reply::Published { .. }
+        ));
+    }
+
+    #[test]
+    fn cancellation_between_batch_entries_fences_the_remaining_prefix() {
+        let (_home, _root, mut transfer) = batch_fixture();
+        let arbitration = Arbitration::new();
+        let entries = [
+            batch_file("SKILL.md", b"first", false),
+            batch_file("late", b"second", false),
+        ];
+        assert_eq!(
+            transfer
+                .entries_with_hook(&entries, &arbitration, |index| {
+                    if index == 1 {
+                        arbitration.request_revoke();
+                    }
+                })
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::PermissionDenied
+        );
+        let stage = transfer.sync.as_ref().unwrap().stage.as_ref().unwrap();
+        assert_eq!(stage.entries, 1);
+        assert!(stage.data.file(Path::new("late")).is_err());
+        assert!(stage.failed);
+        assert_eq!(
+            transfer.publish(&Arbitration::new()).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+        transfer.lane_lost().unwrap();
+        assert!(transfer.sync.is_none());
+    }
+
     #[test]
     fn full_skill_chunk_frame_writes_exactly_and_plus_one_is_rejected_before_write() {
         use rustx_execution_protocol::transport::{read_record, write_record};
@@ -1883,8 +2412,10 @@ mod tests {
                 &mut first,
                 &root,
                 &arbitration,
-                Request::Directory {
-                    path: "scripts".into()
+                Request::Entries {
+                    entries: vec![BatchEntry::Directory {
+                        path: "scripts".into()
+                    }],
                 }
             )
             .unwrap(),

@@ -16,7 +16,7 @@ use rustx_execution_protocol::process::{
     OperationId, OperationState, ProcessProgram, ProcessReply, ProcessRequest, ProcessSpec,
     ProcessStdin, ProcessStream,
 };
-use rustx_execution_protocol::skills::{MAX_SKILL_CHUNK_BYTES, Request};
+use rustx_execution_protocol::skills::{MAX_BATCH_ENTRIES, MAX_SKILL_CHUNK_BYTES, Request};
 use rustx_execution_protocol::transport::{MAX_RECORD_BYTES, read_record, write_record};
 use rustx_execution_protocol::{Bootstrap, BootstrapEndpoint, MAX_ENCODED_FRAME_BYTES};
 use sha2::{Digest as _, Sha256};
@@ -47,6 +47,24 @@ for path in sys.argv[1:]:
 print(json.dumps(result))
 ";
 
+const MANIFEST_SCRIPT: &str = r"import hashlib,json,os,stat,sys
+manifest=hashlib.sha256()
+devices=set()
+total=0
+entries=sorted(os.scandir(sys.argv[1]),key=lambda entry:entry.name)
+for entry in entries:
+ with os.fdopen(os.open(entry.path,os.O_RDONLY|os.O_NOFOLLOW),'rb') as file:
+  metadata=os.fstat(file.fileno())
+  assert stat.S_ISREG(metadata.st_mode)
+  devices.add(metadata.st_dev)
+  digest=hashlib.sha256()
+  for chunk in iter(lambda:file.read(1024*1024),b''):
+   digest.update(chunk)
+  total+=metadata.st_size
+  manifest.update((entry.name+'\0'+str(metadata.st_size)+'\0'+digest.hexdigest()+'\n').encode('utf-8'))
+print(json.dumps(dict(entries=len(entries),bytes=total,devices=sorted(devices),manifest_sha256=manifest.hexdigest())))
+";
+
 #[derive(Default)]
 struct Direction {
     bytes: AtomicU64,
@@ -59,6 +77,7 @@ impl Direction {
     fn sample(&self) -> serde_json::Value {
         serde_json::json!({
             "wire_bytes": self.bytes.load(Ordering::Relaxed),
+            "queued_bytes_at_sample": self.queued.load(Ordering::Relaxed),
             "queued_high_water_bytes": self.high_water.load(Ordering::Relaxed),
             "full_queue_events": self.full_queue.load(Ordering::Relaxed),
         })
@@ -235,26 +254,14 @@ fn write_payload(
     }
 }
 
-async fn client_readback(
-    endpoint: Arc<crate::local_runtime::session_runtime_manager::LocalExecutionEndpoint>,
-    marker: PathBuf,
-) -> serde_json::Value {
+type Endpoint = Arc<crate::local_runtime::session_runtime_manager::LocalExecutionEndpoint>;
+
+async fn client_script(endpoint: Endpoint, argv: Vec<String>) -> serde_json::Value {
     tokio::task::spawn_blocking(move || {
         let key = endpoint.process_key(OperationId::new()).unwrap();
         let spec = ProcessSpec {
             cwd: PathBuf::new(),
-            program: ProcessProgram::Argv(vec![
-                "/usr/bin/python3".into(),
-                "-c".into(),
-                READBACK_SCRIPT.into(),
-                marker.display().to_string(),
-                marker
-                    .parent()
-                    .unwrap()
-                    .join("attachment.bin")
-                    .display()
-                    .to_string(),
-            ]),
+            program: ProcessProgram::Argv(argv),
             env: BTreeMap::new(),
             timeout_ms: 30_000,
             pty: None,
@@ -329,6 +336,140 @@ async fn client_readback(
     .unwrap()
 }
 
+async fn client_readback(endpoint: Endpoint, marker: PathBuf) -> serde_json::Value {
+    client_script(
+        endpoint,
+        vec![
+            "/usr/bin/python3".into(),
+            "-c".into(),
+            READBACK_SCRIPT.into(),
+            marker.display().to_string(),
+            marker
+                .parent()
+                .unwrap()
+                .join("attachment.bin")
+                .display()
+                .to_string(),
+        ],
+    )
+    .await
+}
+
+struct ColdClient {
+    home: tempfile::TempDir,
+    _bootstrap: tempfile::TempDir,
+    proxy: DelayedProxy,
+    client: tokio::process::Child,
+    endpoint: Endpoint,
+    host_device: u64,
+    client_device: u64,
+}
+
+impl ColdClient {
+    async fn start(fixture: &Fixture, package: &Path) -> Self {
+        let client_home = tempfile::tempdir_in("/dev/shm").expect("private tmpfs Client HOME");
+        std::fs::set_permissions(client_home.path(), std::fs::Permissions::from_mode(0o700))
+            .unwrap();
+        let host_device = std::fs::metadata(package).unwrap().dev();
+        let client_device = std::fs::metadata(client_home.path()).unwrap().dev();
+        assert_ne!(
+            host_device, client_device,
+            "source and Client cache must be on distinct filesystems"
+        );
+        assert!(!client_home.path().join("rustx").exists());
+        let bootstrap = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(bootstrap.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let published = fixture
+            .manager
+            .reserve_websocket_execution(
+                &fixture.sessions[0].id,
+                "127.0.0.1:0".parse().unwrap(),
+                bootstrap.path().join("original"),
+                None,
+            )
+            .await
+            .unwrap();
+        let crate::local_runtime::session_runtime_manager::ExecutionListener::WebSocket(listener) =
+            published.listener()
+        else {
+            panic!("expected WSS listener");
+        };
+        let proxy = DelayedProxy::start(listener.local_addr().unwrap()).await;
+        let mut bundle: Bootstrap =
+            read_record(&mut std::fs::File::open(published.bootstrap_path()).unwrap()).unwrap();
+        let BootstrapEndpoint::WebSocket { url, .. } = &mut bundle.endpoint else {
+            panic!("expected pinned TLS bootstrap");
+        };
+        let mut address = url::Url::parse(url).unwrap();
+        address.set_port(Some(proxy.address.port())).unwrap();
+        *url = address.to_string();
+        let binding = bootstrap.path().join("proxied");
+        let mut output = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&binding)
+            .unwrap();
+        write_record(&mut output, &bundle).unwrap();
+        drop(output);
+        let client = tokio::process::Command::new(
+            std::env::current_exe()
+                .unwrap()
+                .with_file_name("rustx-execution-client"),
+        )
+        .arg("--binding-file")
+        .arg(binding)
+        .arg("--workspace")
+        .arg(published.workspace())
+        .current_dir("/")
+        .env_clear()
+        .env("HOME", client_home.path())
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+        admit_wss_pair(published.clone()).await;
+        let endpoint = fixture
+            .manager
+            .execution_endpoint(&fixture.sessions[0].id)
+            .unwrap();
+        Self {
+            home: client_home,
+            _bootstrap: bootstrap,
+            proxy,
+            client,
+            endpoint,
+            host_device,
+            client_device,
+        }
+    }
+}
+
+async fn calibrated_rtt(endpoint: &Endpoint) -> Vec<f64> {
+    let mut rtt_ms = Vec::new();
+    for _ in 0..5 {
+        let measured = endpoint.clone();
+        let start = Instant::now();
+        tokio::task::spawn_blocking(move || {
+            measured.user_skills_inquiry(
+                &Request::RootIdentity,
+                Instant::now() + Duration::from_secs(5),
+            )
+        })
+        .await
+        .unwrap()
+        .unwrap();
+        rtt_ms.push(start.elapsed().as_secs_f64() * 1000.0);
+    }
+    assert!(
+        rtt_ms.iter().all(|elapsed| *elapsed >= 19.0),
+        "the proxy must actually add its propagation delay: {rtt_ms:?}"
+    );
+    rtt_ms
+}
+
 #[allow(clippy::too_many_lines)] // One authoritative cold bind includes network and physical-read evidence.
 async fn cold_distinct_filesystem_wss(attachment_mib: u64, full: bool) -> serde_json::Value {
     let fixture = Fixture::with_session_count(None, 1).await;
@@ -356,73 +497,15 @@ async fn cold_distinct_filesystem_wss(attachment_mib: u64, full: bool) -> serde_
         b"\nWSS ATTACHMENT TAIL\n",
         b'a',
     );
-    let client_home = tempfile::tempdir_in("/dev/shm").expect("private tmpfs Client HOME");
-    std::fs::set_permissions(client_home.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
-    let host_device = std::fs::metadata(&package).unwrap().dev();
-    let client_device = std::fs::metadata(client_home.path()).unwrap().dev();
-    assert_ne!(
-        host_device, client_device,
-        "source and Client cache must be on distinct filesystems"
-    );
-    assert!(!client_home.path().join("rustx").exists());
-    let bootstrap = tempfile::tempdir().unwrap();
-    std::fs::set_permissions(bootstrap.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
-    let published = fixture
-        .manager
-        .reserve_websocket_execution(
-            &fixture.sessions[0].id,
-            "127.0.0.1:0".parse().unwrap(),
-            bootstrap.path().join("original"),
-            None,
-        )
-        .await
-        .unwrap();
-    let crate::local_runtime::session_runtime_manager::ExecutionListener::WebSocket(listener) =
-        published.listener()
-    else {
-        panic!("expected WSS listener");
-    };
-    let proxy = DelayedProxy::start(listener.local_addr().unwrap()).await;
-    let mut bundle: Bootstrap =
-        read_record(&mut std::fs::File::open(published.bootstrap_path()).unwrap()).unwrap();
-    let BootstrapEndpoint::WebSocket { url, .. } = &mut bundle.endpoint else {
-        panic!("expected pinned TLS bootstrap");
-    };
-    let mut address = url::Url::parse(url).unwrap();
-    address.set_port(Some(proxy.address.port())).unwrap();
-    *url = address.to_string();
-    let binding = bootstrap.path().join("proxied");
-    let mut output = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&binding)
-        .unwrap();
-    write_record(&mut output, &bundle).unwrap();
-    drop(output);
-    let mut client = tokio::process::Command::new(
-        std::env::current_exe()
-            .unwrap()
-            .with_file_name("rustx-execution-client"),
-    )
-    .arg("--binding-file")
-    .arg(binding)
-    .arg("--workspace")
-    .arg(published.workspace())
-    .current_dir("/")
-    .env_clear()
-    .env("HOME", client_home.path())
-    .stdin(std::process::Stdio::null())
-    .stdout(std::process::Stdio::null())
-    .stderr(std::process::Stdio::null())
-    .kill_on_drop(true)
-    .spawn()
-    .unwrap();
-    admit_wss_pair(published.clone()).await;
-    let endpoint = fixture
-        .manager
-        .execution_endpoint(&fixture.sessions[0].id)
-        .unwrap();
+    let ColdClient {
+        home: client_home,
+        _bootstrap,
+        proxy,
+        mut client,
+        endpoint,
+        host_device,
+        client_device,
+    } = ColdClient::start(&fixture, &package).await;
     let payload_bytes = Arc::new(AtomicU64::new(0));
     let acknowledgments = Arc::new(AtomicU64::new(0));
     let largest = Arc::new(AtomicU64::new(0));
@@ -434,25 +517,7 @@ async fn cold_distinct_filesystem_wss(attachment_mib: u64, full: bool) -> serde_
         acknowledged.fetch_add(1, Ordering::Relaxed);
         maximum.fetch_max(bytes, Ordering::Relaxed);
     });
-    let mut rtt_ms = Vec::new();
-    for _ in 0..5 {
-        let measured = endpoint.clone();
-        let start = Instant::now();
-        tokio::task::spawn_blocking(move || {
-            measured.user_skills_inquiry(
-                &Request::RootIdentity,
-                Instant::now() + Duration::from_secs(5),
-            )
-        })
-        .await
-        .unwrap()
-        .unwrap();
-        rtt_ms.push(start.elapsed().as_secs_f64() * 1000.0);
-    }
-    assert!(
-        rtt_ms.iter().all(|elapsed| *elapsed >= 19.0),
-        "the proxy must actually add its propagation delay: {rtt_ms:?}"
-    );
+    let rtt_ms = calibrated_rtt(&endpoint).await;
     let copying = endpoint.clone();
     let start = Instant::now();
     let catalog = tokio::task::spawn_blocking(move || {
@@ -506,7 +571,7 @@ async fn cold_distinct_filesystem_wss(attachment_mib: u64, full: bool) -> serde_
         "attachment_bytes": attachment_length,
         "marker_bytes": marker_length,
         "outer_fixture_timeout_seconds": if full { 300 } else { 180 },
-        "skill_chunk_acknowledgments": chunks,
+        "serialized_skill_payload_acknowledgments": chunks,
         "maximum_skill_raw_record_bytes": raw_cap,
         "wire_frame_cap_bytes": MAX_ENCODED_FRAME_BYTES,
         "wire_record_body_cap_bytes": MAX_RECORD_BYTES,
@@ -533,6 +598,142 @@ async fn cold_distinct_filesystem_wss(attachment_mib: u64, full: bool) -> serde_
 async fn cold_wss_distinct_filesystem_with_twenty_ms_added_rtt_is_complete() {
     Box::pin(bounded(async {
         cold_distinct_filesystem_wss(4, false).await;
+    }))
+    .await;
+}
+
+#[allow(clippy::too_many_lines)] // One cold acceptance proof includes complete Client manifest and serialized ACK evidence.
+async fn cold_many_empty_attachments_wss(attachments: usize) -> serde_json::Value {
+    let fixture = Fixture::with_session_count(None, 1).await;
+    let host_home = fixture
+        .manager
+        .configuration
+        .source_bindings()
+        .home_directory
+        .clone();
+    let package = host_home.join("rustx/.agents/skills/guide");
+    std::fs::create_dir_all(&package).unwrap();
+    std::fs::write(package.join("SKILL.md"), GUIDE).unwrap();
+    let empty_digest = hex(&Sha256::digest(b""));
+    let mut expected_manifest = format!(
+        "SKILL.md\0{}\0{}\n",
+        GUIDE.len(),
+        hex(&Sha256::digest(GUIDE))
+    );
+    for index in 0..attachments {
+        let name = format!("empty-{index:04}.bin");
+        std::fs::File::create(package.join(&name)).unwrap();
+        writeln!(&mut expected_manifest, "{name}\0{}\0{empty_digest}", 0).unwrap();
+    }
+    let expected_digest = hex(&Sha256::digest(expected_manifest.as_bytes()));
+    let ColdClient {
+        home,
+        _bootstrap,
+        proxy,
+        mut client,
+        endpoint,
+        host_device,
+        client_device,
+    } = ColdClient::start(&fixture, &package).await;
+    let bytes = Arc::new(AtomicU64::new(0));
+    let acknowledgments = Arc::new(AtomicU64::new(0));
+    let largest = Arc::new(AtomicU64::new(0));
+    let (counted, acknowledged, maximum) =
+        (bytes.clone(), acknowledgments.clone(), largest.clone());
+    // This observes one successful payload-record ACK, including zero-byte
+    // Entries batches; it does not count local visits or individual entries.
+    endpoint.on_user_skill_chunk(move |length| {
+        counted.fetch_add(length, Ordering::Relaxed);
+        acknowledged.fetch_add(1, Ordering::Relaxed);
+        maximum.fetch_max(length, Ordering::Relaxed);
+    });
+    let rtt_ms = calibrated_rtt(&endpoint).await;
+    let copying = endpoint.clone();
+    let start = Instant::now();
+    let catalog = tokio::task::spawn_blocking(move || {
+        crate::skills::SkillDiscovery::user(&host_home).discover_bound(&copying)
+    })
+    .await
+    .unwrap()
+    .unwrap();
+    let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
+    assert!(elapsed_ms < 120_000.0);
+    assert_eq!(catalog.packages.len(), 1);
+    let marker = PathBuf::from(catalog.packages[0].location());
+    assert!(marker.starts_with(home.path().join("rustx/.agents/skills/.rustx-sync")));
+    let ack_count = acknowledgments.load(Ordering::Relaxed);
+    let maximum_acks = (attachments + 1).div_ceil(MAX_BATCH_ENTRIES);
+    assert!(
+        ack_count <= u64::try_from(maximum_acks).unwrap(),
+        "{ack_count} serialized payload ACKs exceed the flat-entry bound {maximum_acks}"
+    );
+    assert!(
+        ack_count > 1,
+        "the fixture must cross the bounded entry count"
+    );
+    assert_eq!(
+        bytes.load(Ordering::Relaxed),
+        u64::try_from(GUIDE.len()).unwrap()
+    );
+    assert_eq!(
+        largest.load(Ordering::Relaxed),
+        u64::try_from(GUIDE.len()).unwrap()
+    );
+    assert_eq!(proxy.client_to_host.full_queue.load(Ordering::Relaxed), 0);
+    assert_eq!(proxy.host_to_client.full_queue.load(Ordering::Relaxed), 0);
+    let read_start = Instant::now();
+    let readback = client_script(
+        endpoint,
+        vec![
+            "/usr/bin/python3".into(),
+            "-c".into(),
+            MANIFEST_SCRIPT.into(),
+            marker.parent().unwrap().display().to_string(),
+        ],
+    )
+    .await;
+    assert_eq!(readback["entries"], attachments + 1);
+    assert_eq!(readback["bytes"], GUIDE.len());
+    assert_eq!(readback["devices"], serde_json::json!([client_device]));
+    assert_eq!(readback["manifest_sha256"], expected_digest);
+    let result = serde_json::json!({
+        "scenario": "cold User Skill with flat empty regular attachments, distinct Host filesystem and private tmpfs Client HOME, real pinned TLS/WSS with controlled propagation delay",
+        "profile": "debug; debug info disabled",
+        "scope": "eager User capture/hash, all ordered entry batches and Client-visible catalog return; excludes fixture creation, process/TLS admission, RTT calibration and full manifest readback",
+        "absolute_budget_ms": 120_000,
+        "empty_attachment_count": attachments,
+        "file_count": attachments + 1,
+        "payload_bytes": bytes.load(Ordering::Relaxed),
+        "serialized_skill_payload_acknowledgments": ack_count,
+        "maximum_entry_batch_records": maximum_acks,
+        "entry_batch_limit": MAX_BATCH_ENTRIES,
+        "maximum_skill_raw_record_bytes": largest.load(Ordering::Relaxed),
+        "wire_frame_cap_bytes": MAX_ENCODED_FRAME_BYTES,
+        "wire_record_body_cap_bytes": MAX_RECORD_BYTES,
+        "eager_bind_elapsed_ms": elapsed_ms,
+        "calibration_round_trip_ms": rtt_ms,
+        "host_source_device": host_device,
+        "client_cache_device": client_device,
+        "proxy": proxy.sample(),
+        "bound_client_readback_elapsed_ms": read_start.elapsed().as_secs_f64() * 1000.0,
+        "bound_client_manifest": readback,
+        "manifest_encoding": "sorted flat UTF-8 relative path, NUL, decimal size, NUL, lowercase complete-file SHA-256, LF; manifest SHA-256 compared against every expected file",
+        "content": "normal GUIDE marker plus exact-count empty regular attachments; no shared cache, sparse files, compression or bandwidth shaping; source setup warms the OS page cache",
+    });
+    println!("SKILL_WSS_RTT_MEASUREMENT={result}");
+    if let Some(path) = std::env::var_os("RUSTX_SKILL_WSS_MEASUREMENT_OUT") {
+        std::fs::write(path, serde_json::to_vec_pretty(&result).unwrap()).unwrap();
+    }
+    fixture.close().await;
+    let _ = client.kill().await;
+    let _ = client.wait().await;
+    result
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn cold_wss_3100_empty_attachments_at_twenty_ms_added_rtt_are_complete() {
+    Box::pin(bounded(async {
+        cold_many_empty_attachments_wss(3_100).await;
     }))
     .await;
 }

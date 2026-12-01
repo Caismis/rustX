@@ -551,7 +551,8 @@ impl LocalConnection {
         deadline: Instant,
     ) -> io::Result<rustx_execution_protocol::skills::Reply> {
         use rustx_execution_protocol::skills::{
-            MAX_SKILL_CHUNK_BYTES, Reply, Request, valid_cache_id, valid_package_path,
+            MAX_SKILL_CHUNK_BYTES, Reply, Request, valid_cache_id, valid_entry_batch,
+            valid_package_path,
         };
         if self.owner.is_none() || !self.supports(Capability::UserSkills) {
             return Err(io::ErrorKind::Unsupported.into());
@@ -561,9 +562,8 @@ impl LocalConnection {
             Request::BeginPackage { version } | Request::Retain { version } => {
                 valid_cache_id(version)
             }
-            Request::Directory { path } | Request::BeginFile { path, .. } => {
-                valid_package_path(path)
-            }
+            Request::Entries { entries } => valid_entry_batch(entries),
+            Request::BeginFile { path, .. } => valid_package_path(path),
             Request::Chunk { data_base64, .. } => {
                 data_base64.len() <= MAX_SKILL_CHUNK_BYTES.div_ceil(3) * 4
             }
@@ -616,7 +616,7 @@ impl LocalConnection {
             )
             | (
                 Request::BeginPackage { .. }
-                | Request::Directory { .. }
+                | Request::Entries { .. }
                 | Request::BeginFile { .. }
                 | Request::Chunk { .. }
                 | Request::EndFile

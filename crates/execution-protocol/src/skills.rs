@@ -15,6 +15,12 @@ use crate::save::Sha256Hex;
 /// Its base64 payload and unchanged request envelope fit the existing 1 MiB
 /// frame cap. Ordinary file/tool chunk limits remain independent.
 pub const MAX_SKILL_CHUNK_BYTES: usize = 512 * 1024;
+/// Maximum ordered entries in one small-file/directory batch.
+pub const MAX_BATCH_ENTRIES: usize = 128;
+/// Maximum aggregate UTF-8 path bytes in one entry batch.
+pub const MAX_BATCH_PATH_BYTES: usize = 32 * 1024;
+/// Maximum aggregate decoded file bytes in one entry batch.
+pub const MAX_BATCH_BYTES: usize = MAX_SKILL_CHUNK_BYTES;
 /// Maximum package bytes transferred in one synchronization.
 pub const MAX_SKILL_BYTES: u64 = 512 * 1024 * 1024;
 /// Maximum instruction bytes inspected for the deduplication inquiry.
@@ -143,6 +149,61 @@ pub fn valid_standalone_names(names: &[String]) -> bool {
     true
 }
 
+/// One ordered creation in a bounded package entry batch.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub enum BatchEntry {
+    /// Create the package-relative directory before following entries.
+    Directory { path: PathBuf },
+    /// Create one complete regular file, including an empty file.
+    File {
+        path: PathBuf,
+        executable: bool,
+        data_base64: String,
+    },
+}
+
+impl BatchEntry {
+    /// The bounded, package-relative destination.
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        match self {
+            Self::Directory { path } | Self::File { path, .. } => path,
+        }
+    }
+}
+
+/// Bound the entry count, safe UTF-8 paths and encoded allocation before
+/// dispatch. The Client separately validates base64 and total decoded bytes.
+#[must_use]
+pub fn valid_entry_batch(entries: &[BatchEntry]) -> bool {
+    if entries.is_empty() || entries.len() > MAX_BATCH_ENTRIES {
+        return false;
+    }
+    let mut paths = 0usize;
+    let mut encoded = 0usize;
+    let mut files = 0usize;
+    for entry in entries {
+        let path = entry.path();
+        if !valid_package_path(path) {
+            return false;
+        }
+        paths = paths.saturating_add(path.to_str().map_or(usize::MAX, str::len));
+        if paths > MAX_BATCH_PATH_BYTES {
+            return false;
+        }
+        if let BatchEntry::File { data_base64, .. } = entry {
+            if data_base64.len() > MAX_BATCH_BYTES.div_ceil(3) * 4 {
+                return false;
+            }
+            files += 1;
+            encoded = encoded.saturating_add(data_base64.len());
+        }
+    }
+    // Each independently encoded file may add its own base64 padding.
+    encoded <= MAX_BATCH_BYTES.div_ceil(3) * 4 + files.saturating_sub(1) * 4
+}
+
 /// The Server's unique identifier for one completed catalog capture.
 pub type LeaseId = uuid::Uuid;
 
@@ -173,8 +234,8 @@ pub enum Request {
     BeginPackage { version: String },
     /// Provisionally pin an existing immutable version in the current sync.
     Retain { version: String },
-    /// Add one package-relative directory to the private stage.
-    Directory { path: PathBuf },
+    /// Create a bounded ordered group of directories and complete small files.
+    Entries { entries: Vec<BatchEntry> },
     /// Open one new package-relative file in the private stage.
     BeginFile {
         path: PathBuf,
@@ -281,6 +342,80 @@ pub enum Reply {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bounded_entry_batch_fits_one_frame_at_all_aggregate_limits() {
+        use base64::Engine as _;
+        let data_base64 = base64::engine::general_purpose::STANDARD
+            .encode(vec![b'x'; MAX_BATCH_BYTES / MAX_BATCH_ENTRIES]);
+        let entries: Vec<_> = (0..MAX_BATCH_ENTRIES)
+            .map(|index| BatchEntry::File {
+                path: PathBuf::from(format!("{}/{index:05}", "\"".repeat(250))),
+                executable: false,
+                data_base64: data_base64.clone(),
+            })
+            .collect();
+        assert_eq!(
+            entries
+                .iter()
+                .map(|entry| entry.path().to_str().unwrap().len())
+                .sum::<usize>(),
+            MAX_BATCH_PATH_BYTES
+        );
+        assert!(valid_entry_batch(&entries));
+        let request = crate::ClientRequest::UserSkills(Request::Entries { entries });
+        let mut framed = Vec::new();
+        crate::transport::write_record(&mut framed, &request).unwrap();
+        assert!(framed.len() <= crate::MAX_ENCODED_FRAME_BYTES);
+        assert_eq!(
+            crate::transport::read_record::<crate::ClientRequest>(&mut std::io::Cursor::new(
+                framed
+            ))
+            .unwrap(),
+            request
+        );
+    }
+
+    #[test]
+    fn entry_batch_preflight_rejects_count_path_and_encoded_overflow() {
+        use base64::Engine as _;
+        assert!(!valid_entry_batch(&[]));
+        let directory = BatchEntry::Directory {
+            path: "assets".into(),
+        };
+        assert!(valid_entry_batch(&vec![
+            directory.clone();
+            MAX_BATCH_ENTRIES
+        ]));
+        assert!(!valid_entry_batch(&vec![directory; MAX_BATCH_ENTRIES + 1]));
+        let mut entries = vec![
+            BatchEntry::Directory {
+                path: "é".repeat(128).into()
+            };
+            MAX_BATCH_ENTRIES
+        ];
+        assert!(valid_entry_batch(&entries));
+        entries[0] = BatchEntry::Directory {
+            path: format!("{}x", "é".repeat(128)).into(),
+        };
+        assert!(!valid_entry_batch(&entries));
+        assert!(!valid_entry_batch(&[BatchEntry::Directory {
+            path: "../outside".into()
+        }]));
+        let file = BatchEntry::File {
+            path: "file".into(),
+            executable: false,
+            data_base64: base64::engine::general_purpose::STANDARD
+                .encode(vec![b'x'; MAX_BATCH_BYTES]),
+        };
+        assert!(valid_entry_batch(std::slice::from_ref(&file)));
+        assert!(!valid_entry_batch(&[file.clone(), file]));
+        assert!(valid_entry_batch(&[BatchEntry::File {
+            path: "empty".into(),
+            executable: false,
+            data_base64: String::new()
+        }]));
+    }
 
     #[test]
     fn full_skill_chunk_keeps_the_existing_request_shape_and_frame_cap() {

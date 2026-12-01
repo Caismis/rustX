@@ -18,10 +18,11 @@ use rustx_confined_fs::{FileMetadata, NestedMounts, PackageDirectory};
 use rustx_execution_protocol::DecimalU64;
 use rustx_execution_protocol::save::Sha256Hex;
 use rustx_execution_protocol::skills::{
-    CACHE_DIRECTORY, CACHE_LOCK, COLLECTION_PROOF_DIRECTORY, COLLECTION_PROOF_MARKER,
-    COLLECTION_PROOF_MARKER_CONTENT, COLLECTION_PROOF_PUBLICATION, EntryIdentity, MAX_DIGEST_BYTES,
-    MAX_PACKAGE_ENTRIES, MAX_SKILL_BYTES, MAX_SKILL_CHUNK_BYTES, MAX_SYNC_BYTES, PackageIdentity,
-    Probe, Reply, Request, valid_identity_packages, valid_standalone_names,
+    BatchEntry, CACHE_DIRECTORY, CACHE_LOCK, COLLECTION_PROOF_DIRECTORY, COLLECTION_PROOF_MARKER,
+    COLLECTION_PROOF_MARKER_CONTENT, COLLECTION_PROOF_PUBLICATION, EntryIdentity, MAX_BATCH_BYTES,
+    MAX_BATCH_ENTRIES, MAX_BATCH_PATH_BYTES, MAX_DIGEST_BYTES, MAX_PACKAGE_ENTRIES,
+    MAX_SKILL_BYTES, MAX_SKILL_CHUNK_BYTES, MAX_SYNC_BYTES, PackageIdentity, Probe, Reply, Request,
+    valid_entry_batch, valid_identity_packages, valid_package_path, valid_standalone_names,
 };
 use rustx_execution_server::LocalConnection;
 use sha2::{Digest, Sha256};
@@ -1689,6 +1690,7 @@ fn sync_locked(
             .map_err(SkillMarkerChanged::if_missing)?;
         let (source, source_name) =
             marker_source(host_marker, package_dir).map_err(SkillMarkerChanged::if_missing)?;
+        let source = std::sync::Arc::new(source);
         marker.verify(&source, &source_name)?;
         let digest = if package_dir {
             marker_digest(&source, &source_name, signal, deadline)
@@ -1809,6 +1811,7 @@ fn sync_locked(
                 deadline,
                 flight,
                 marker,
+                batch: EntryBatch::default(),
             };
             if package_dir {
                 copy_directory(
@@ -1827,6 +1830,7 @@ fn sync_locked(
                     &mut budget,
                 )?;
             }
+            budget.flush(connection)?;
             #[cfg(test)]
             {
                 let hook = flight.state.lock().unwrap().after_transfer.take();
@@ -1974,6 +1978,56 @@ fn file_stamp(metadata: &std::fs::Metadata) -> (u64, u64, u64, i64, i64, i64, i6
     )
 }
 
+struct QueuedSource {
+    parent: std::sync::Arc<PackageDirectory>,
+    name: PathBuf,
+    revision: FileMetadata,
+    marker: bool,
+}
+
+impl QueuedSource {
+    fn changed(&self) -> io::Error {
+        if self.marker {
+            SkillMarkerChanged::io_error()
+        } else {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Skill source changed while entry batch was queued",
+            )
+        }
+    }
+
+    fn verify(&self) -> io::Result<()> {
+        let actual = self.parent.entry_metadata(&self.name).map_err(|error| {
+            if self.marker {
+                SkillMarkerChanged::if_missing(error)
+            } else {
+                error
+            }
+        })?;
+        if actual != self.revision {
+            return Err(self.changed());
+        }
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+struct EntryBatch {
+    entries: Vec<BatchEntry>,
+    sources: Vec<QueuedSource>,
+    bytes: u64,
+    path_bytes: usize,
+}
+
+impl EntryBatch {
+    fn fits(&self, path_bytes: usize, bytes: u64) -> bool {
+        self.entries.len() < MAX_BATCH_ENTRIES
+            && path_bytes <= MAX_BATCH_PATH_BYTES.saturating_sub(self.path_bytes)
+            && bytes <= (MAX_BATCH_BYTES as u64).saturating_sub(self.bytes)
+    }
+}
+
 struct CopyBudget<'a> {
     bytes: u64,
     entries: usize,
@@ -1982,9 +2036,90 @@ struct CopyBudget<'a> {
     deadline: Instant,
     flight: &'a SyncFlight,
     marker: &'a CapturedMarker,
+    batch: EntryBatch,
 }
 
 impl<'a> CopyBudget<'a> {
+    fn flush(&mut self, connection: &mut LocalConnection) -> io::Result<()> {
+        if self.batch.entries.is_empty() {
+            return Ok(());
+        }
+        check_sync_budget(self.signal, self.deadline)?;
+        let batch = std::mem::take(&mut self.batch);
+        for source in &batch.sources {
+            source.verify()?;
+        }
+        if !valid_entry_batch(&batch.entries) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        expect_accepted(
+            connection,
+            &Request::Entries {
+                entries: batch.entries,
+            },
+            self.deadline.min(wire_deadline()),
+        )?;
+        // One callback per acknowledged record, including metadata-only batches.
+        self.flight.transferred(batch.bytes);
+        for source in &batch.sources {
+            source.verify()?;
+        }
+        Ok(())
+    }
+
+    fn queue(
+        &mut self,
+        connection: &mut LocalConnection,
+        entry: BatchEntry,
+        source: QueuedSource,
+        bytes: u64,
+    ) -> io::Result<()> {
+        if !valid_package_path(entry.path()) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let path_bytes = entry
+            .path()
+            .to_str()
+            .ok_or(io::ErrorKind::InvalidInput)?
+            .len();
+        if !self.batch.fits(path_bytes, bytes) {
+            self.flush(connection)?;
+        }
+        if !self.batch.fits(path_bytes, bytes) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        self.batch.path_bytes += path_bytes;
+        self.batch.bytes += bytes;
+        self.batch.entries.push(entry);
+        self.batch.sources.push(source);
+        if self.batch.entries.len() == MAX_BATCH_ENTRIES
+            || self.batch.path_bytes == MAX_BATCH_PATH_BYTES
+            || self.batch.bytes == MAX_BATCH_BYTES as u64
+        {
+            self.flush(connection)?;
+        }
+        Ok(())
+    }
+
+    fn charge_file(&mut self, length: u64) -> io::Result<()> {
+        if length > MAX_SKILL_BYTES.saturating_sub(self.bytes)
+            || length > MAX_SYNC_BYTES.saturating_sub(*self.total)
+            || length
+                > self
+                    .flight
+                    .transfer_remaining()
+                    .saturating_sub(self.batch.bytes)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::FileTooLarge,
+                "User Skill exceeds the sync cap; exclude the package with .ignore",
+            ));
+        }
+        self.bytes += length;
+        *self.total += length;
+        Ok(())
+    }
+
     fn marker_at(&self, relative: &Path) -> Option<&'a CapturedMarker> {
         (Some(relative.as_os_str()) == self.marker.path.file_name()).then_some(self.marker)
     }
@@ -2001,7 +2136,7 @@ impl<'a> CopyBudget<'a> {
 
 fn copy_directory(
     connection: &mut LocalConnection,
-    source: &PackageDirectory,
+    source: &std::sync::Arc<PackageDirectory>,
     relative: &Path,
     collection_root: bool,
     budget: &mut CopyBudget<'_>,
@@ -2038,17 +2173,23 @@ fn copy_directory(
             } else { error }
         })?;
         if metadata.is_directory {
-            expect_accepted(
-                connection,
-                &Request::Directory {
-                    path: child_relative.clone(),
-                },
-                budget.deadline.min(wire_deadline()),
-            )?;
-            let child_dir = source.child(child.as_os_str())?;
+            let child_dir = std::sync::Arc::new(source.child(child.as_os_str())?);
             if child_dir.entry_metadata(Path::new(""))? != metadata {
                 return Err(io::ErrorKind::InvalidData.into());
             }
+            budget.queue(
+                connection,
+                BatchEntry::Directory {
+                    path: child_relative.clone(),
+                },
+                QueuedSource {
+                    parent: source.clone(),
+                    name: child.clone(),
+                    revision: metadata,
+                    marker: false,
+                },
+                0,
+            )?;
             copy_directory(connection, &child_dir, &child_relative, false, budget)?;
         } else if metadata.is_file {
             copy_file(connection, source, &child, &child_relative, budget)?;
@@ -2079,7 +2220,7 @@ fn source_entry(
 
 fn copy_file(
     connection: &mut LocalConnection,
-    source: &PackageDirectory,
+    source: &std::sync::Arc<PackageDirectory>,
     name: &Path,
     relative: &Path,
     budget: &mut CopyBudget<'_>,
@@ -2108,18 +2249,29 @@ fn copy_file(
         return Err(stale());
     }
     let before = file.metadata()?;
-    if !before.is_file()
-        || before.len() > MAX_SKILL_BYTES.saturating_sub(budget.bytes)
-        || before.len() > MAX_SYNC_BYTES.saturating_sub(*budget.total)
-        || before.len() > budget.flight.transfer_remaining()
-    {
-        return Err(io::Error::new(
-            io::ErrorKind::FileTooLarge,
-            "User Skill exceeds the sync cap; exclude the package with .ignore",
-        ));
+    if !before.is_file() || before.len() != entry.size {
+        return Err(stale());
     }
-    budget.bytes += before.len();
-    *budget.total += before.len();
+    let small = before.len() < MAX_BATCH_BYTES as u64;
+    if !small {
+        budget.flush(connection)?;
+    }
+    budget.charge_file(before.len())?;
+    if small {
+        return queue_small_file(
+            connection,
+            &mut file,
+            QueuedSource {
+                parent: source.clone(),
+                name: name.to_owned(),
+                revision: entry,
+                marker: marker.is_some(),
+            },
+            relative,
+            before.mode() & 0o111 != 0,
+            budget,
+        );
+    }
     expect_accepted(
         connection,
         &Request::BeginFile {
@@ -2167,6 +2319,34 @@ fn copy_file(
     )
 }
 
+fn queue_small_file(
+    connection: &mut LocalConnection,
+    file: &mut File,
+    source: QueuedSource,
+    relative: &Path,
+    executable: bool,
+    budget: &mut CopyBudget<'_>,
+) -> io::Result<()> {
+    let length = source.revision.size;
+    let mut bytes = vec![0u8; usize::try_from(length + 1).expect("small file bound")];
+    let count = read_skill_chunk(file, &mut bytes, budget.signal, budget.deadline)?;
+    if count as u64 != length || FileMetadata::of(file)? != source.revision {
+        return Err(source.changed());
+    }
+    source.verify()?;
+    bytes.truncate(count);
+    budget.queue(
+        connection,
+        BatchEntry::File {
+            path: relative.to_owned(),
+            executable,
+            data_base64: base64::engine::general_purpose::STANDARD.encode(&bytes),
+        },
+        source,
+        length,
+    )
+}
+
 fn read_skill_chunk(
     reader: &mut impl Read,
     buffer: &mut [u8],
@@ -2203,6 +2383,84 @@ fn expect_accepted(
 mod tests {
     use super::*;
     use std::os::unix::fs::symlink;
+
+    #[test]
+    fn queued_source_revision_checks_preserve_marker_and_attachment_drift_outcomes() {
+        for marker in [false, true] {
+            let temporary = tempfile::tempdir().unwrap();
+            let parent = std::sync::Arc::new(PackageDirectory::open(temporary.path()).unwrap());
+            let name = PathBuf::from(if marker { "SKILL.md" } else { "asset" });
+            std::fs::write(temporary.path().join(&name), b"before").unwrap();
+            let queued = QueuedSource {
+                revision: parent.entry_metadata(&name).unwrap(),
+                parent,
+                name: name.clone(),
+                marker,
+            };
+            queued.verify().unwrap();
+            std::fs::write(temporary.path().join(name), b"changed after queueing").unwrap();
+            let error = queued.verify().unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+            assert_eq!(SkillMarkerChanged::matches(&error), marker);
+        }
+    }
+
+    #[test]
+    fn pending_batch_checks_each_shared_limit_before_accepting_the_next_entry() {
+        let mut batch = EntryBatch::default();
+        assert!(batch.fits(MAX_BATCH_PATH_BYTES, MAX_BATCH_BYTES as u64));
+        batch.path_bytes = MAX_BATCH_PATH_BYTES - 1;
+        batch.bytes = MAX_BATCH_BYTES as u64 - 1;
+        assert!(batch.fits(1, 1));
+        assert!(!batch.fits(2, 0));
+        assert!(!batch.fits(0, 2));
+        batch.entries = vec![
+            BatchEntry::Directory {
+                path: "assets".into()
+            };
+            MAX_BATCH_ENTRIES
+        ];
+        assert!(!batch.fits(0, 0));
+    }
+
+    #[test]
+    fn queued_bytes_cannot_overbook_the_remaining_transfer_window() {
+        let temporary = tempfile::tempdir().unwrap();
+        let path = temporary.path().join("SKILL.md");
+        std::fs::write(&path, b"marker").unwrap();
+        let directory = PackageDirectory::open(temporary.path()).unwrap();
+        let marker = CapturedMarker {
+            path,
+            revision: directory.entry_metadata(Path::new("SKILL.md")).unwrap(),
+        };
+        let signal = crate::runtime::CancellationSignal::new();
+        let flight = SyncFlight::new(signal.clone(), wire_deadline());
+        flight.state.lock().unwrap().transfer_remaining = 10;
+        let mut total = 7;
+        let mut budget = CopyBudget {
+            bytes: 7,
+            entries: 0,
+            total: &mut total,
+            signal: &signal,
+            deadline: wire_deadline(),
+            flight: &flight,
+            marker: &marker,
+            batch: EntryBatch {
+                bytes: 7,
+                ..EntryBatch::default()
+            },
+        };
+        assert_eq!(
+            budget.charge_file(4).unwrap_err().kind(),
+            io::ErrorKind::FileTooLarge
+        );
+        assert_eq!(budget.bytes, 7);
+        assert_eq!(*budget.total, 7);
+        budget.charge_file(3).unwrap();
+        assert_eq!(budget.bytes, 10);
+        assert_eq!(*budget.total, 10);
+        assert_eq!(flight.transfer_remaining(), 10);
+    }
 
     #[test]
     fn skill_chunk_fills_short_reads_and_preserves_the_eof_tail() {

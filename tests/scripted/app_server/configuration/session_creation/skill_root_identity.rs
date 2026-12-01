@@ -393,7 +393,7 @@ async fn replacement_during_marker_stream_retries_with_the_new_marker() {
             package.join("SKILL.md"),
             format!(
                 "---\nname: guide\ndescription: Host guide\n---\n{}",
-                "x".repeat(256 * 1024)
+                "x".repeat(2 * rustx_execution_protocol::skills::MAX_SKILL_CHUNK_BYTES)
             ),
         )
         .unwrap();
