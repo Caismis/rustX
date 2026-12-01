@@ -23,6 +23,18 @@ it('a tooltip shows shortcut keycaps and withdraws when its action changes the l
   fireEvent.mouseEnter(button);
   expect(screen.getByRole('tooltip').textContent).toContain('Exit fullscreen');
 });
+it('a delayed tooltip reopens on hover after its trigger was clicked', async () => {
+  render(<Tooltip label="Wrap lines" delayMs={50}><button>Wrap</button></Tooltip>);
+  const trigger = screen.getByRole('button', { name: 'Wrap' });
+  fireEvent.mouseEnter(trigger);
+  await screen.findByRole('tooltip');
+  fireEvent.click(trigger);
+  expect(screen.queryByRole('tooltip')).toBeNull();
+  fireEvent.mouseLeave(trigger);
+  fireEvent.mouseEnter(trigger);
+  expect(screen.queryByRole('tooltip')).toBeNull();
+  expect((await screen.findByRole('tooltip')).textContent).toContain('Wrap lines');
+});
 it('a nested tooltip suppresses its ancestor bubble', () => {
   render(<Tooltip label="Outer tip" side="bottom">
     <span tabIndex={0}>Outer<Tooltip label="Inner tip" side="bottom"><button>Inner</button></Tooltip></span>

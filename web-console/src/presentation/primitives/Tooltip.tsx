@@ -56,6 +56,7 @@ export function Tooltip({ label, shortcutKeys, side = 'right', delayMs = 0, disa
         cancelOpenTimer()
         openTimer.current = setTimeout(() => {
           openTimer.current = null
+          setPressDismissed(false)
           setOpen(true)
         }, delayMs)
         return

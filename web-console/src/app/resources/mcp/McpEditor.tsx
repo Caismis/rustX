@@ -39,7 +39,7 @@ function Editor({ source, scope, revision, focus, scopeControl, close, document 
   const [error, setError] = useState('');
   const [imports, setImports] = useState<Record<string,McpWrite>>({});
   const [pendingImport, setPendingImport] = useState<{ value: McpWrite; revision: string }>();
-  const [jsonEdit, setJsonEdit] = useState<{ text: string; pinned: boolean }>();
+  const [jsonEdit, setJsonEdit] = useState<{ text: string; revision: string; startedClean: boolean }>();
   const [formReset, setFormReset] = useState(0);
   const authored = Object.hasOwn(document.document, name) ? document.document[name] : undefined;
   const unit = useUnitEditing<McpWrite>({ draftKey: focus.name ? undefined : JSON.stringify(['create-mcp', name]),
@@ -60,9 +60,11 @@ function Editor({ source, scope, revision, focus, scopeControl, close, document 
   const value = pendingImport?.value ?? unit.displayed;
   const validFields = mcpTransport(value.definition) === 'http'
     ? invalidFields.headers === undefined : invalidFields.args === undefined && invalidFields.env === undefined;
-  const formatted = mode === 'json' ? formatMcpJson(name, jsonEdit?.pinned ? authored ?? value : value) : '';
+  const formatted = mode === 'json' ? formatMcpJson(name, jsonEdit?.startedClean ? authored ?? value : value) : '';
   const json = jsonEdit?.text ?? formatted;
-  const reviewNeeded = unit.reviewNeeded || !!pendingImport && pendingImport.revision !== document.revision;
+  const reviewNeeded = unit.reviewNeeded
+    || (jsonEdit !== undefined && jsonEdit.revision !== document.revision)
+    || (pendingImport !== undefined && pendingImport.revision !== document.revision);
   const title = tx(focus.name ? 'settings:mcp.edit' : 'settings:mcp.new');
   const identityTitle = tx('settings:extension-detail.mcp-value',{p0:name});
   const restoresInherited = scope === 'workspace' && unit.shadowed !== undefined;
@@ -74,10 +76,11 @@ function Editor({ source, scope, revision, focus, scopeControl, close, document 
   const chooseMode = (next: 'form'|'json') => {
     if (next === mode) return;
     if (next === 'form') {
+      if (jsonEdit && reviewNeeded) return;
       // An unchanged JSON view may represent an unfinished form. Switching
       // views must not force that draft through completed-import validation.
       if (json === formatted) {
-        if (jsonEdit?.pinned) unit.discard();
+        if (jsonEdit?.startedClean) unit.discard();
         setJsonEdit(undefined); setMode('form'); setError('');
       }
       else applyJson();
@@ -87,12 +90,10 @@ function Editor({ source, scope, revision, focus, scopeControl, close, document 
   };
   const updateJson = (text: string) => {
     if (!unit.writable || duplicate) return;
-    // A raw buffer is page-local intent, like any other field edit: it marks
-    // the page dirty but holds no unit draft, so abandoning it can never
-    // resurrect it. `pinned` only records whether the buffer was opened over
-    // a clean definition — it picks the credential-retention base on import.
-    const pinned = jsonEdit?.pinned ?? !unit.draft;
-    setJsonEdit({ text, pinned });
+    // Pin the revision at the first raw edit. The buffer stays page-local
+    // until Save or Form imports it into the unit transaction.
+    setJsonEdit(current => current ? { ...current, text }
+      : { text, revision: document.revision, startedClean: !unit.draft });
     setImports({}); setError('');
   };
   const changeName = (next: string) => {
@@ -113,8 +114,8 @@ function Editor({ source, scope, revision, focus, scopeControl, close, document 
     const http = mcpTransport(next.definition) === 'http';
     // A raw-only transaction's seed may predate review. Retain credentials
     // from the currently observed definition unless the draft names them.
-    const retain = jsonEdit?.pinned ? authored : value;
-    setPendingImport({revision: document.revision, value: {...next,
+    const retain = jsonEdit?.startedClean ? authored : value;
+    setPendingImport({revision: jsonEdit?.revision ?? document.revision, value: {...next,
       retained_env:next.retained_env ?? (sameIdentity && !http ? retain?.retained_env ?? [] : []),
       retained_headers:next.retained_headers ?? (sameIdentity && http ? retain?.retained_headers ?? [] : []),
     }});
@@ -137,7 +138,7 @@ function Editor({ source, scope, revision, focus, scopeControl, close, document 
   }, [pendingImport, name, duplicate, unit.writable, reviewNeeded]);
 
   let jsonReady = false;
-  const jsonDirty = json !== formatted || unit.draft && !jsonEdit?.pinned;
+  const jsonDirty = json !== formatted || unit.draft && !jsonEdit?.startedClean;
   if (mode === 'json' && jsonDirty) {
     try {
       const entries = Object.entries(parseMcpJson(json));
@@ -173,6 +174,7 @@ function Editor({ source, scope, revision, focus, scopeControl, close, document 
   };
   const discard = () => { resetBuffers(); unit.discard(); };
   const review = () => {
+    if (jsonEdit) setJsonEdit({ ...jsonEdit, revision: document.revision });
     if (pendingImport) setPendingImport({ ...pendingImport, revision: document.revision });
     unit.review();
   };
@@ -180,6 +182,7 @@ function Editor({ source, scope, revision, focus, scopeControl, close, document 
   // buffers aren't saveable; a complete JSON buffer becomes the unit draft
   // synchronously before the page walks registered units.
   const commitJson = () => {
+    if (reviewNeeded && (jsonEdit || pendingImport)) return false;
     if (mode !== 'json') return complete && validFields;
     if (json === formatted) return undefined;
     // Synchronous so the import's rename + draft land before the page walks

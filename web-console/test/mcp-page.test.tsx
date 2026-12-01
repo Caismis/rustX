@@ -2,9 +2,10 @@ import {openResourceModule} from './settings-harness';
 import { changeJson, readJson } from './json-editor-helpers';
 // @vitest-environment jsdom
 import {afterEach,expect,it} from 'vitest';
-import {cleanup,fireEvent,render,screen,waitFor} from '@testing-library/react';
+import {act,cleanup,fireEvent,render,screen,waitFor} from '@testing-library/react';
 import {cfg3Client,cfg3Host} from './cfg3-fixture';
-import {SettingsSurface,settingsReady,openSettingsPage,chooseOption} from './settings-harness';
+import {cfg3SourceApplication} from './cfg3-data';
+import {SettingsSurface,settingsContext,settingsReady,openSettingsPage,chooseOption} from './settings-harness';
 import {userSettingsTarget} from '../src/app/settings/projection';
 import {formatMcpJson,parseMcpJson} from '../src/app/resources/mcp/json';
 afterEach(cleanup);
@@ -168,6 +169,60 @@ it('retained raw JSON cannot overwrite a newly observed MCP source revision', as
  expect(writes(s)).toHaveLength(2);
  expect(writes(s)[1]).toMatchObject({ expected_revision: 'external-mcp', mutation: {
    id: 'docs', authored: { definition: { command: 'stale-draft' }, retained_env: ['NEW_TOKEN'] },
+ } });
+});
+it.each([
+ ['Save', 'review'],
+ ['Form', 'review'],
+ ['Save', 'discard'],
+] as const)('%s keeps stale JSON visible until %s after an external MCP revision', async (action, recovery) => {
+ const s = await open();
+ fireEvent.click(screen.getByRole('button', { name: '＋ New MCP server' }));
+ fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'docs' } });
+ fireEvent.change(screen.getByLabelText('Command'), { target: { value: 'initial' } });
+ fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+ fireEvent.click(await screen.findByRole('button', { name: 'MCP docs' }));
+ fireEvent.click(screen.getByRole('button', { name: 'JSON' }));
+ const json = () => screen.getByLabelText('Complete configuration');
+ const draft = '{"docs":{"command":"initial","args":["local-argument"]}}';
+ changeJson(await screen.findByLabelText('Complete configuration'), draft);
+
+ s.source.user_mcp.revision = 'external-mcp';
+ s.source.user_mcp.authored!.docs = {
+   definition: { type: 'stdio', command: 'external-command', args: ['external-argument'] },
+   retained_env: ['NEW_TOKEN'], retained_headers: [],
+ };
+ const application = cfg3SourceApplication();
+ s.source.application = application;
+ act(() => s.publish({ configuration: { [application.scope]: application } }));
+ await waitFor(() => expect(settingsContext().observation?.user_mcp.revision).toBe('external-mcp'));
+
+ fireEvent.click(screen.getByRole('button', { name: action }));
+ expect(writes(s)).toHaveLength(1);
+ expect(readJson(json())).toBe(draft);
+ const revisedDraft = `${draft}\n`;
+ changeJson(json(), revisedDraft);
+ const review = screen.getByRole('button', { name: 'Use latest setting' });
+ if (recovery === 'discard') {
+   fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+   expect(JSON.parse(readJson(json()))).toEqual({ docs: s.source.user_mcp.authored!.docs.definition });
+   expect(screen.queryByRole('button', { name: 'Use latest setting' })).toBeNull();
+   expect(writes(s)).toHaveLength(1);
+   return;
+ }
+
+ fireEvent.click(review);
+ expect(readJson(json())).toBe(revisedDraft);
+ expect(writes(s)).toHaveLength(1);
+ if (action === 'Form') {
+   fireEvent.click(screen.getByRole('button', { name: 'Form' }));
+   expect((screen.getByLabelText('Arguments (space-separated)') as HTMLInputElement).value).toBe('local-argument');
+ }
+ fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+ await screen.findByRole('listitem', { name: 'docs' });
+ expect(writes(s)).toHaveLength(2);
+ expect(writes(s)[1]).toMatchObject({ expected_revision: 'external-mcp', mutation: {
+   id: 'docs', authored: { definition: { command: 'initial', args: ['local-argument'] }, retained_env: ['NEW_TOKEN'] },
  } });
 });
 it('an unfinished form can visit JSON and return without being forced to complete it',async()=>{
