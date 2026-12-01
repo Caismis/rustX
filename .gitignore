@@ -42,3 +42,6 @@ __pycache__/
 /docs/issue-480/evidence/**/*.zip
 /docs/issue-480/evidence/**/*.zst
 /docs/issue-480/evidence/**/*.tar
+
+# Verification skill proof artifacts
+/.verification-evidence/
