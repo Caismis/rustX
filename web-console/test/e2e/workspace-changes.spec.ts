@@ -28,20 +28,22 @@ for(const width of [1440,390])test(`completed turn changes and sampled back-to-b
   await card.getByRole('button',{name:'View changes to src/file-2.ts',exact:true}).click();
   const review=page.locator('[data-changes-review]');
   await expect(review).toBeVisible();
-  await expect(review.getByRole('combobox')).toHaveValue('1');
+  const fileSelector = review.getByRole('button',{name:'Select a file',exact:true});
+  await expect(review.locator('[data-review-file]')).toHaveAttribute('data-review-file','/workspace/A/src/file-2.ts');
+  const chooseFile = async (name: string) => { await fileSelector.click(); await page.getByRole('menuitem',{name:new RegExp(name.replaceAll('.','\\.'))}).click(); };
   await expect(review.locator('[data-change-comparison]')).toContainText('export const enabled = true;');
   await expectStableScreenshot(review,`turn-changes-review-${width}.png`);
-  await review.getByRole('combobox').selectOption('4');
-  await expect(review.locator('[data-change-comparison]')).toContainText('src/file-5.ts');
+  await chooseFile('src/file-5.ts');
+  await expect(review.locator('[data-review-file]')).toHaveAttribute('data-review-file','/workspace/A/src/file-5.ts');
   if(width===1440) {
     await page.getByRole('tab',{name:'Trajectory',exact:true}).click();
     await expect(page.getByRole('tab',{name:'Trajectory',exact:true})).toHaveAttribute('aria-selected','true');
-    await review.getByRole('combobox').selectOption('2');
+    await chooseFile('src/file-3.ts');
     await expect(review.locator('[data-change-comparison]')).toContainText('export const enabled = true;');
     await page.getByRole('tab',{name:'Chat',exact:true}).click();
     await expect(page.getByLabel('Canonical conversation')).toBeVisible();
-    await review.getByRole('combobox').selectOption('0');
-    await expect(review.locator('[data-change-comparison]')).toContainText('src/file-1.ts');
+    await chooseFile('src/file-1.ts');
+    await expect(review.locator('[data-review-file]')).toHaveAttribute('data-review-file','/workspace/A/src/file-1.ts');
     await expect(review.locator('[data-change-comparison]')).toContainText('export const enabled = true;');
   }
   expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
