@@ -1,6 +1,7 @@
-import { afterEach, expect, it } from 'vitest';
-import { cleanup, render } from '@testing-library/react';
+import { afterEach, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, waitFor } from '@testing-library/react';
 import { AssistantMarkdown } from '../src/presentation/markdown/AssistantMarkdown';
+import { ExpressEventContext } from '../src/presentation/markdown/ExpressCard';
 import { MarkdownText } from '../src/presentation/markdown/MarkdownText';
 afterEach(cleanup);
 const document = '# Heading\n\nText **bold** and *emphasis* [link](https://example.com) `inline`.\n\n> Quote\n\n1. First\n2. Second\n\n- Other\n\n| A | B |\n| - | - |\n| x | y |\n\n```rust\nfn main() {}\n```\n\nMath $x^2$ and \\(y\\).\n\n$$\na+b\n$$\n\nBad $\\notacommand$';
@@ -66,6 +67,59 @@ it('renders a fenced sample only when it explicitly wraps the A2UI surface', () 
   expect(live.getByText('Inline view')).toBeTruthy();
   expect(live.container.querySelector('pre')).toBeNull();
 });
+
+it('resolves references, images and footnotes across an inline view', () => {
+  const card = '<a2ui>\nroot = Text("Card")\n</a2ui>';
+  const view = render(<AssistantMarkdown text={`See [the site][site]. ![diagram][pic] Note.[^1]\n\n${card}\n\n[site]: https://example.com/\n\n[pic]: https://example.com/d.png\n\n[^1]: Body.`}/>);
+  expect(view.container.querySelector('a')?.getAttribute('href')).toBe('https://example.com/');
+  expect(view.container.querySelector('img')?.getAttribute('src')).toBe('https://example.com/d.png');
+  expect(view.container.querySelector('sup')?.textContent).toBe('1');
+  expect(view.container.querySelectorAll('[data-footnotes]')).toHaveLength(1);
+  expect(view.container.textContent).toContain('Body.');
+});
+
+it('renders an unclosed inline view as an invalid card once settled', async () => {
+  const text = 'Summary.\n\n<a2ui>\nroot = Text("unfinished")';
+  const view = render(<AssistantMarkdown text={text} streaming/>);
+  expect(view.getByRole('status').textContent).toContain('Preparing inline view');
+  view.rerender(<AssistantMarkdown text={text}/>);
+  const note = await view.findByRole('note');
+  expect(note.textContent).toContain('This inline view couldn’t be displayed.');
+  expect(note.querySelector('details')?.open).toBe(false);
+  expect(note.querySelector('code')?.textContent).toContain('root = Text("unfinished")');
+  expect(view.container.querySelector('[data-a2ui-invalid]')).toBe(note);
+});
+
+it('disables a playground pressable whose event cannot be delivered', async () => {
+  const send = vi.fn();
+  const card = '<a2ui>\nsurface("inline")\nroot = Column([Pressable(children=[Text("Blocked tile")], onClick=Event("tile")), CheckBox("Local toggle", false), Pressable(children=[Text("Guide")], href="https://example.com/guide")])\n</a2ui>';
+  const view = render(<ExpressEventContext value={send}><AssistantMarkdown text={card} streaming/></ExpressEventContext>);
+  const tile = await view.findByText('Blocked tile', undefined, { timeout: 15000 });
+  const pressable = tile.closest('[role="button"]');
+  expect(pressable?.getAttribute('aria-disabled')).toBe('true');
+  expect(pressable?.getAttribute('tabindex')).toBe('-1');
+  fireEvent.click(pressable!);
+  expect(send).not.toHaveBeenCalled();
+  const toggle = view.getByRole('checkbox', { name: 'Local toggle' }) as HTMLInputElement;
+  expect(toggle.checked).toBe(false);
+  fireEvent.click(toggle);
+  expect(toggle.checked).toBe(true);
+  const guide = (await view.findByText('Guide')).closest('[role="button"]');
+  expect(guide?.getAttribute('aria-disabled')).toBeNull();
+  expect(guide?.getAttribute('tabindex')).toBe('0');
+  view.rerender(<ExpressEventContext value={send}><AssistantMarkdown text={card}/></ExpressEventContext>);
+  await waitFor(() => expect(pressable?.getAttribute('aria-disabled')).toBeNull());
+  expect(pressable?.getAttribute('tabindex')).toBe('0');
+}, 30000);
+
+it('disables a playground pressable in a read-only transcript', async () => {
+  const card = '<a2ui>\nsurface("inline")\nroot = Pressable(children=[Text("Read-only tile")], onClick=Event("tile"))\n</a2ui>';
+  const view = render(<AssistantMarkdown text={card}/>);
+  const tile = await view.findByText('Read-only tile', undefined, { timeout: 15000 });
+  const pressable = tile.closest('[role="button"]');
+  expect(pressable?.getAttribute('aria-disabled')).toBe('true');
+  expect(pressable?.getAttribute('tabindex')).toBe('-1');
+}, 30000);
 
 it('explains an Express block that fails to compile instead of leaking it into prose', async () => {
   const source = '<a2ui>\nsurface("inline")\nroot = BarChart("Top stories", [{label: "A", value: 1}])\n</a2ui>';
