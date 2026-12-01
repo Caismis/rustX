@@ -85,6 +85,23 @@ it('StepGroup shimmers when running, marks collapsed body hidden=until-found, an
   expect(onReveal).toHaveBeenCalledTimes(1);
 });
 
+it('folds a focused step body onto its title instead of reopening it', () => {
+  const onReveal = vi.fn();
+  const onToggle = vi.fn();
+  const group = (open: boolean) => <StepGroup id="g1" counts={[]} open={open} onReveal={onReveal} onToggle={onToggle}>
+    <button type="button">Inspect step</button>
+  </StepGroup>;
+  const ui = render(group(true));
+  const inner = ui.getByRole('button', { name: 'Inspect step' });
+  inner.focus();
+  ui.rerender(group(false));
+  const title = ui.getByRole('button', { name: 'Analysis completed' });
+  expect(document.activeElement).toBe(title);
+  expect(onReveal).not.toHaveBeenCalled();
+  expect(onToggle).not.toHaveBeenCalled();
+  expect(ui.container.querySelector('[data-step-process-body]')?.getAttribute('hidden')).toBe('until-found');
+});
+
 it('MarkdownText turns unique inline-code produced file mentions into clickable buttons', () => {
   const openFile = vi.fn();
   const mentions = producedFileMentions(

@@ -108,3 +108,29 @@ it('shows Turn N changes tab title, split/wrap review controls, and Close others
   expect(ui.queryByRole('tab', { name: 'Turn 3 changes' })).toBeNull();
   expect(ui.getByRole('tab', { name: 'Turn 1 changes' })).toBeTruthy();
 });
+
+it('loads a pending comparison after the Workbench is collapsed and reopened', async () => {
+  server = new Server(); await server.attached('A');
+  const authority = new WorkspaceAuthority(server.workspaceHost); await authority.observe();
+  const previews = new WorkbenchPreviewRetention(server.client, authority, new PreviewContentCache()); stop = previews.start();
+  const ref = createRef<WorkbenchHandle>();
+  const request: ChangesReviewRequest = {
+    client: server.client, target: server.target('A'), index: 0, attemptId: 'attempt-1', owned: () => true,
+    summary: { files: [{ path: '/workspace/A/file.txt', display: 'file.txt', added: 1, deleted: 1, binary: false, oversized: false }], total: 1, added: 1, deleted: 1 },
+  };
+  const result = { type: 'workspace_change_diff' as const, comparison: { hunks: [{ old_start: 1, new_start: 1, old_text: 'before\n', new_text: 'updated line\n' }], binary: false, oversized: false, truncated: false } };
+  server.handlers.set('conversation/changeDiff', () => result);
+  server.held.add('conversation/changeDiff');
+  const workbench = (visible: boolean) => <Workbench fileRef={ref} host={server!.workspaceHost} previews={previews} scope={authority.getCatalog()!}
+    target={{ session_id: 'A', active_node: 'node-A' }} visible={visible} floatingVisible fullscreen={false} toggleFullscreen={() => {}} closePanel={() => {}}/>;
+  const ui = render(workbench(true));
+
+  act(() => ref.current!.openChanges(request));
+  const first = await server.waitFor('conversation/changeDiff', 1);
+  ui.rerender(workbench(false));
+  await act(async () => server!.socket.success(first, result));
+  server.held.delete('conversation/changeDiff');
+  await act(async () => ui.rerender(workbench(true)));
+  expect(await ui.findByText('updated line')).toBeTruthy();
+  expect(server.requests.filter(row => row.request.method === 'conversation/changeDiff')).toHaveLength(2);
+});
