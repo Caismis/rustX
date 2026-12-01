@@ -5,6 +5,7 @@ import { ExpressCard, ExpressEventContext } from './ExpressCard';
 import type { ExpressSurface } from './a2ui-express';
 import { MAX_SOURCE_LENGTH } from './express-values';
 import { ExpressInvalid } from './ExpressInvalid';
+import { PlaygroundActionsBlockedContext } from './playground-actions';
 import { playgroundParser } from './playground-parser';
 import catalog from './vendor/playground/catalog.json';
 import { playgroundUI } from './vendor/playground/ui';
@@ -96,12 +97,14 @@ export default function PlaygroundExpress({ source, tree, streaming }: {
     activation.current = nativeEvent;
     setTimeout(() => { if (activation.current === nativeEvent) activation.current = undefined; }, 0);
   }
-  return <div className={`${css.surface} rustx-playground`} data-a2ui-express="" data-a2ui-catalog="playground" data-ds="coss"
-    onClickCapture={({ nativeEvent }) => activate(nativeEvent)}
-    onKeyDownCapture={({ nativeEvent, key, repeat, target }) => {
-      if (!repeat && (key === 'Enter' || key === ' ') && target instanceof Element &&
-        target.matches('div[data-a2ui-input][role="button"], div[data-a2ui-entity-card][role="link"]')) activate(nativeEvent);
-    }}>
-    <GenerativeUIRuntimeContext value={runtime}><SurfaceView surface={view.surface}/></GenerativeUIRuntimeContext>
-  </div>;
+  return <PlaygroundActionsBlockedContext value={streaming || send === undefined}>
+    <div className={`${css.surface} rustx-playground`} data-a2ui-express="" data-a2ui-catalog="playground" data-ds="coss"
+      onClickCapture={({ nativeEvent }) => activate(nativeEvent)}
+      onKeyDownCapture={({ nativeEvent, key, repeat, target }) => {
+        if (!repeat && (key === 'Enter' || key === ' ') && target instanceof Element &&
+          target.matches('div[data-a2ui-input][role="button"], div[data-a2ui-entity-card][role="link"]')) activate(nativeEvent);
+      }}>
+      <GenerativeUIRuntimeContext value={runtime}><SurfaceView surface={view.surface}/></GenerativeUIRuntimeContext>
+    </div>
+  </PlaygroundActionsBlockedContext>;
 }

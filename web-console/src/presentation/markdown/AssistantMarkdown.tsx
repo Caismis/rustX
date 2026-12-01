@@ -1,12 +1,14 @@
 import { Fragment, lazy, useMemo, useRef } from 'react';
-import { MarkdownText } from './MarkdownText';
+import { MarkdownText, useSettledMarkdownParts } from './MarkdownText';
 import type { MarkdownFileMentions } from './FileLinks';
 import { parseExpress, type ExpressNode, type ExpressSurface } from './a2ui-express';
 import { ExpressCard } from './ExpressCard';
 import { ExpressGeneration } from './ExpressGeneration';
+import { ExpressInvalid } from './ExpressInvalid';
+import { useTranslation } from '../../locale/react';
 
 const PlaygroundExpress = lazy(() => import('./PlaygroundExpress'));
-type Part = { start: number; text: string; tree?: ExpressSurface; source?: string; draft?: string };
+type Part = { start: number; text: string; tree?: ExpressSurface; source?: string; draft?: string; invalid?: string };
 
 function needsPlayground(node: ExpressNode): boolean {
   return node.kind === 'Unsupported' || ['AreaChart', 'CandlestickChart', 'StockTicker'].includes(node.kind)
@@ -70,20 +72,37 @@ function expressParts(source: string, streaming: boolean, cache: Map<string, Exp
     parts.push({ start: pending, text: '', draft: body.replace(/^\s*<a2ui>\s*/, '') });
     return parts;
   }
+  if (pending !== undefined) {
+    if (consumed < pending) parts.push({ start: consumed, text: source.slice(consumed, pending) });
+    parts.push({ start: pending, text: '', invalid: source.slice(pending) });
+    return parts;
+  }
   if (consumed < source.length || !parts.length) parts.push({ start: consumed, text: source.slice(consumed) });
   return parts;
+}
+
+/** A part is prose when it carries none of the inline-view payloads. */
+function isProse(part: Part): boolean {
+  return part.tree === undefined && part.source === undefined && part.draft === undefined && part.invalid === undefined;
 }
 
 export function AssistantMarkdown({ text, streaming = false, fileMentions }: { text: string; streaming?: boolean; fileMentions?: MarkdownFileMentions }) {
   const cache = useRef(new Map<string, ExpressSurface | null>());
   const parts = useMemo(() => expressParts(text, streaming, cache.current), [text, streaming]);
+  const tx = useTranslation();
+  const prose = useMemo(() => !streaming && parts.length > 1 ? parts.map(part => isProse(part) ? part.text : null) : undefined, [parts, streaming]);
+  const document = useSettledMarkdownParts(prose, fileMentions);
   return <>{parts.map((part, index) => <Fragment key={part.start}>
-    {part.draft !== undefined || part.source || part.tree
-      ? <ExpressGeneration live={streaming} draft={part.draft} contentKey={part.source ?? (part.tree ? part.text : undefined)}>
+    {part.draft !== undefined || part.source || part.tree || part.invalid !== undefined
+      ? <ExpressGeneration live={streaming} draft={part.draft} contentKey={part.source ?? (part.tree ? part.text : part.invalid)}>
         {part.source
           ? <PlaygroundExpress key={part.source} source={part.source} tree={part.tree} streaming={streaming}/>
-          : part.tree && <ExpressCard key={part.text} surface={part.tree} streaming={streaming}/>}
+          : part.tree
+            ? <ExpressCard key={part.text} surface={part.tree} streaming={streaming}/>
+            : <ExpressInvalid source={part.invalid ?? ''} error={tx('interactions:express.unclosed')}/>}
       </ExpressGeneration>
-      : <MarkdownText text={part.text} streaming={streaming && index === parts.length - 1} fileMentions={fileMentions}/>}
-  </Fragment>)}</>;
+      : document ? document.parts[index] : <MarkdownText text={part.text} streaming={streaming && index === parts.length - 1} fileMentions={fileMentions}/>}
+  </Fragment>)}
+    {document?.footnotes}
+  </>;
 }

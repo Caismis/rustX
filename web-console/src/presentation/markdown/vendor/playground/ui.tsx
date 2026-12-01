@@ -1,4 +1,4 @@
-import type { ComponentType } from 'react';
+import { useContext, type ComponentType } from 'react';
 import { createGenerativeUI, standardUI } from '@copilotkit/react-core/v2/generative-ui';
 import { ownEntries } from './a2ui/catalog/entries';
 import { CATALOG_ID } from './a2ui/catalog/ids';
@@ -14,6 +14,7 @@ import { httpsUrl } from './a2ui/catalog/renderers/format';
 import type { ComponentName } from './a2ui/catalog/definitions';
 import { cossOwn, cossStandard } from './design-systems/coss';
 import type { StandardProps } from './design-systems/shared';
+import { PlaygroundActionsBlockedContext } from '../../playground-actions';
 import './surface.css';
 
 const renderers = {
@@ -35,13 +36,17 @@ function standard(name: string, Base: ComponentType<StandardProps>) {
   const Render = cossStandard[name] ?? Base;
   const csp = `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; form-action 'none'; base-uri 'none'">`;
   return (props: StandardProps) => {
+    const actionsBlocked = useContext(PlaygroundActionsBlockedContext);
+    const blocked = name === 'Pressable' && actionsBlocked
+      && typeof props.onClick === 'function' && httpsUrl(props.href) === undefined;
+    const target = blocked ? { ...props, onClick: undefined, disabled: true } : props;
     // The standard HtmlView owns an opaque, scriptless sandbox. Restrict
     // its subresources as well, while leaving inline HTML and SVG available.
-    const safe = name === 'HtmlView' && typeof props.html === 'string'
-      ? { ...props, html: csp + props.html }
-      : 'href' in props ? { ...props, href: httpsUrl(props.href) } : props;
-    const actions = name === 'EntityCard' && Array.isArray(props.actions)
-      ? { actions: props.actions.map(action => action && typeof action === 'object'
+    const safe = name === 'HtmlView' && typeof target.html === 'string'
+      ? { ...target, html: csp + target.html }
+      : 'href' in target ? { ...target, href: httpsUrl(target.href) } : target;
+    const actions = name === 'EntityCard' && Array.isArray(target.actions)
+      ? { actions: target.actions.map(action => action && typeof action === 'object'
           ? { ...action, href: httpsUrl(action.href) } : action) }
       : {};
     return <span data-a2-type={name} style={{ display: 'contents' }}><Render {...safe} {...actions}/></span>;

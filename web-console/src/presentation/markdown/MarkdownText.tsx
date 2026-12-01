@@ -29,12 +29,7 @@ import css from './MarkdownText.module.css'
 export type { MarkdownCodeLabels, MarkdownLabels } from './render.tsx'
 
 
-/** One settled full render: parse with math, resolve references, append the footnote section. */
-function renderSettled(
-  text: string,
-  labels: MarkdownLabels,
-  fileMentions?: MarkdownFileMentions,
-): ReactNode[] {
+function renderSettled(text: string, labels: MarkdownLabels, fileMentions?: MarkdownFileMentions, slots?: ReadonlyMap<number, number>) {
   const root = parseGfmWithMath(text)
   const targets = createReferenceTargets()
   collectReferenceTargets(root.children, targets)
@@ -46,16 +41,52 @@ function renderSettled(
     footnoteOrder: [],
     footnoteCounts: new Map(),
   }
-  const blocks = wrapBlockChildren(
-    renderBlocks(root.children.map((node, index) => ({
-      node,
-      /* v8 ignore next -- parseFull uses parseGfm, which stamps every top-level node. */
-      key: node.position?.start.offset ?? -(index + 1),
-    })), context),
-    false,
-  )
-  const section = renderFootnoteSection(context)
-  return section === null ? blocks : [...blocks, '\n', section]
+  const sections = new Map<number, ReactNode[]>()
+  let index = 0
+  let blocks: ReactNode[] = []
+  for (const [at, node] of root.children.entries()) {
+    const offset = node.position?.start.offset
+    const slot = node.type === 'html' && offset !== undefined ? slots?.get(offset) : undefined
+    if (slot !== undefined) {
+      sections.set(index, blocks)
+      index = slot + 1
+      blocks = []
+      continue
+    }
+    blocks.push(...renderBlocks([{ node, key: offset ?? -(at + 1) }], context))
+  }
+  sections.set(index, blocks)
+  return { sections, footnotes: renderFootnoteSection(context) }
+}
+
+function useMarkdownLabels() {
+  const tx = useTranslation()
+  return useMemo<MarkdownLabels>(() => ({ code: { copyLabel: tx('common:markdown.copy-code'), copiedLabel: tx('common:markdown.copied') }, footnotes: tx('common:markdown.footnotes') }), [tx])
+}
+
+/** Null parts mark inline views. Their block boundaries keep surrounding prose separate in one Markdown document. */
+export function useSettledMarkdownParts(parts: readonly (string | null)[] | undefined, suppliedFileMentions?: MarkdownFileMentions) {
+  const contextFileMentions = useContext(FileMentionsContext)
+  const fileMentions = suppliedFileMentions ?? contextFileMentions
+  const labels = useMarkdownLabels()
+  return useMemo(() => {
+    if (!parts) return undefined
+    let text = ''
+    const slots = new Map<number, number>()
+    for (const [index, part] of parts.entries()) {
+      if (part === null) {
+        text += '\n\n'
+        slots.set(text.length, index)
+        text += '<!-- -->\n\n'
+      } else text += part
+    }
+    const { sections, footnotes } = renderSettled(text, labels, fileMentions, slots)
+    const wrap = (children: ReactNode) => <div className={css.markdown} data-markdown-variant="normal">{children}</div>
+    return {
+      parts: parts.map((part, index) => part === null ? null : wrap(wrapBlockChildren(sections.get(index) ?? [], false))),
+      footnotes: footnotes && wrap(footnotes),
+    }
+  }, [parts, labels, fileMentions])
 }
 
 /**
@@ -162,17 +193,18 @@ export const MarkdownText = memo(function MarkdownText({ text, streaming = false
   labels?: MarkdownLabels
   fileMentions?: MarkdownFileMentions
 }) {
-  const tx = useTranslation();
   const contextFileMentions = useContext(FileMentionsContext);
   const fileMentions = suppliedFileMentions ?? contextFileMentions;
-  const defaults = useMemo<MarkdownLabels>(() => ({ code: { copyLabel: tx('common:markdown.copy-code'), copiedLabel: tx('common:markdown.copied') }, footnotes: tx('common:markdown.footnotes') }), [tx]);
+  const defaults = useMarkdownLabels();
   const labels = suppliedLabels ?? defaults;
   const streamRef = useRef<StreamingRenderer | null>(null)
   const streamLabelsRef = useRef<MarkdownLabels>(labels)
   const children = useMemo(() => {
     if (!streaming) {
       streamRef.current = null
-      return renderSettled(text, labels, fileMentions)
+      const { sections, footnotes } = renderSettled(text, labels, fileMentions)
+      const blocks = wrapBlockChildren(sections.get(0) ?? [], false)
+      return footnotes === null ? blocks : [...blocks, '\n', footnotes]
     }
     if (streamRef.current === null || streamLabelsRef.current !== labels) {
       streamRef.current = new StreamingRenderer(labels)

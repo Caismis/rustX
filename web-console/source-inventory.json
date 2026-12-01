@@ -2051,7 +2051,7 @@
       ],
       "license": "MIT; Copyright (c) 2026 DeepSeek",
       "commit": "c291e7961a515f6d7af9304e7fd1d257929aef26",
-      "local_sha256": "d8fad7bfe6975882aa17e64eae9a6bee2b02ae6d32c586b7415989c8cb6c7d3d"
+      "local_sha256": "67a8afa20d0f404a5b1a22058592d6bf05f0621ec2be8a18190de0ea8caac66c"
     },
     {
       "upstream": "packages/client/ui-primitives/src/markdown/cjkFriendlyStrong.ts",
@@ -4159,7 +4159,7 @@
         "dynamic language registration"
       ],
       "additional_sources": [],
-      "local_sha256": "afcbb439ff775b88868e367f879f5db788734007092d4df3057825232a928f6e"
+      "local_sha256": "2d4311ae907e66444f8011ed8c3ec6182907693a8d868684d80b3c3d388e39e6"
     },
     {
       "upstream": "packages/client/ui-conversation/src/client/locales.ts",
