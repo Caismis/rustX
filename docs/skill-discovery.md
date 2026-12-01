@@ -152,9 +152,9 @@ Executable files remain executable. When `SKILL.md` is at the collection root,
 the copy excludes rustX's reserved cache, cache lock, and identity probe
 entries from its traversal.
 
-Exceeding a cold-copy structural limit fails the eager bind before catalog
-publication. The diagnostic identifies the affected Skill and the limit. For a
-named package, add its collection-relative path to
+Exceeding a cold-copy structural or byte limit fails the eager bind before
+catalog publication. The diagnostic identifies the affected Skill and the limit.
+For a named package, add its collection-relative path to
 `~/rustx/.agents/skills/.ignore` on the Host and bind again. An excluded package
 is omitted from synchronization and from the catalog.
 

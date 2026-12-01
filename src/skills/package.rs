@@ -359,7 +359,7 @@ impl SkillMarkerChanged {
 #[error("User Skill marker must be a regular file")]
 struct SkillMarkerNotRegular;
 
-/// An actionable Host cold-copy structural limit, safe to expose at bind.
+/// An actionable Host cold-copy limit, safe to expose at bind.
 #[derive(Debug, Clone, thiserror::Error)]
 #[error("{message}")]
 pub(crate) struct SkillColdCopyLimit {

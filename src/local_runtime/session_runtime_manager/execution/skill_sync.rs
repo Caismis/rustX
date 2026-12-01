@@ -2091,12 +2091,12 @@ struct CopyBudget<'a> {
 }
 
 impl<'a> CopyBudget<'a> {
-    fn structural_error(&self, kind: io::ErrorKind, detail: impl std::fmt::Display) -> io::Error {
+    fn limit_error(&self, kind: io::ErrorKind, detail: impl std::fmt::Display) -> io::Error {
         SkillColdCopyLimit::io_error(kind, self.marker.path.clone(), self.collection, detail)
     }
 
     fn entry_limit_error(&self) -> io::Error {
-        self.structural_error(io::ErrorKind::FileTooLarge, format_args!(
+        self.limit_error(io::ErrorKind::FileTooLarge, format_args!(
             "exceeds the active limit of {MAX_PACKAGE_ENTRIES} entries (including SKILL.md, files and directories)"))
     }
 
@@ -2111,7 +2111,7 @@ impl<'a> CopyBudget<'a> {
     }
 
     fn path_depth_error(&self, path: &Path) -> io::Error {
-        self.structural_error(io::ErrorKind::InvalidInput, format_args!("package-relative path {} exceeds the active depth limit of {MAX_PACKAGE_DEPTH} components", path.display()))
+        self.limit_error(io::ErrorKind::InvalidInput, format_args!("package-relative path {} exceeds the active depth limit of {MAX_PACKAGE_DEPTH} components", path.display()))
     }
 
     fn path_bytes(&self, path: &Path) -> io::Result<usize> {
@@ -2126,7 +2126,7 @@ impl<'a> CopyBudget<'a> {
             return Err(self.path_depth_error(path));
         }
         if text.len() > MAX_PACKAGE_PATH_BYTES {
-            return Err(self.structural_error(io::ErrorKind::InvalidInput, format_args!(
+            return Err(self.limit_error(io::ErrorKind::InvalidInput, format_args!(
                 "package-relative path {} exceeds the active UTF-8 byte limit of {MAX_PACKAGE_PATH_BYTES} bytes", path.display())));
         }
         if !valid_package_path(path) {
@@ -2200,18 +2200,28 @@ impl<'a> CopyBudget<'a> {
     }
 
     fn charge_file(&mut self, length: u64) -> io::Result<()> {
-        if length > MAX_SKILL_BYTES.saturating_sub(self.bytes)
-            || length > MAX_SYNC_BYTES.saturating_sub(*self.total)
-            || length
-                > self
-                    .flight
-                    .transfer_remaining()
-                    .saturating_sub(self.batch.bytes)
+        let limit = if length > MAX_SKILL_BYTES.saturating_sub(self.bytes) {
+            Some(format!(
+                "exceeds the active per-package payload limit of {MAX_SKILL_BYTES} bytes"
+            ))
+        } else if length > MAX_SYNC_BYTES.saturating_sub(*self.total) {
+            Some(format!(
+                "exceeds the active per-bind payload limit of {MAX_SYNC_BYTES} bytes"
+            ))
+        } else if length
+            > self
+                .flight
+                .transfer_remaining()
+                .saturating_sub(self.batch.bytes)
         {
-            return Err(io::Error::new(
-                io::ErrorKind::FileTooLarge,
-                "User Skill exceeds the sync cap; exclude the package with .ignore",
-            ));
+            Some(format!(
+                "exceeds the active per-bind transfer limit of {MAX_SYNC_BYTES} bytes, including retries"
+            ))
+        } else {
+            None
+        };
+        if let Some(detail) = limit {
+            return Err(self.limit_error(io::ErrorKind::FileTooLarge, detail));
         }
         self.bytes += length;
         *self.total += length;
@@ -2737,16 +2747,39 @@ mod tests {
                 ..EntryBatch::default()
             },
         };
-        assert_eq!(
-            budget.charge_file(4).unwrap_err().kind(),
-            io::ErrorKind::FileTooLarge
+        let transfer_error = budget.charge_file(4).unwrap_err();
+        assert_eq!(transfer_error.kind(), io::ErrorKind::FileTooLarge);
+        assert!(
+            transfer_error
+                .to_string()
+                .contains("per-bind transfer limit")
         );
+        assert!(SkillColdCopyLimit::in_error(&transfer_error).is_some());
         assert_eq!(budget.bytes, 7);
         assert_eq!(*budget.total, 7);
         budget.charge_file(3).unwrap();
         assert_eq!(budget.bytes, 10);
         assert_eq!(*budget.total, 10);
         assert_eq!(flight.transfer_remaining(), 10);
+
+        let package_error = budget.charge_file(MAX_SKILL_BYTES).unwrap_err();
+        assert!(
+            package_error
+                .to_string()
+                .contains(&MAX_SKILL_BYTES.to_string())
+        );
+        assert!(
+            package_error
+                .to_string()
+                .contains("per-package payload limit")
+        );
+        assert!(SkillColdCopyLimit::in_error(&package_error).is_some());
+        budget.bytes = 0;
+        *budget.total = MAX_SYNC_BYTES;
+        let bind_error = budget.charge_file(1).unwrap_err();
+        assert!(bind_error.to_string().contains(&MAX_SYNC_BYTES.to_string()));
+        assert!(bind_error.to_string().contains("per-bind payload limit"));
+        assert!(SkillColdCopyLimit::in_error(&bind_error).is_some());
     }
 
     #[test]

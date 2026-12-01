@@ -17,8 +17,8 @@ use rustx_execution_protocol::process::{
     ProcessStdin, ProcessStream,
 };
 use rustx_execution_protocol::skills::{
-    BatchEntry, MAX_BATCH_BYTES, MAX_BATCH_ENTRIES, MAX_PACKAGE_ENTRIES, MAX_SKILL_CHUNK_BYTES,
-    Request,
+    BatchEntry, MAX_BATCH_BYTES, MAX_BATCH_ENTRIES, MAX_PACKAGE_ENTRIES, MAX_SKILL_BYTES,
+    MAX_SKILL_CHUNK_BYTES, Request,
 };
 use rustx_execution_protocol::transport::{MAX_RECORD_BYTES, read_record, write_record};
 use rustx_execution_protocol::{Bootstrap, BootstrapEndpoint, MAX_ENCODED_FRAME_BYTES};
@@ -910,9 +910,13 @@ async fn cold_wss_entry_count_overflow_names_skill_and_ignore_restores_other_ski
     .await;
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[allow(clippy::too_many_lines)] // One actual root-package refusal proves the advertised author repair on the original Client.
-async fn cold_wss_root_entry_overflow_requires_named_move_and_ignore_recovers_sibling() {
+enum RootOverflow {
+    Entries,
+    Bytes,
+}
+
+#[allow(clippy::too_many_lines)] // Both limits exercise the same real bind and author repair.
+async fn root_overflow_recovers_sibling(overflow: RootOverflow) {
     const VALID: &[u8] =
         b"---\nname: a-valid\ndescription: Preserved sibling\n---\nSibling instructions.\n";
     Box::pin(bounded(async {
@@ -927,7 +931,18 @@ async fn cold_wss_root_entry_overflow_requires_named_move_and_ignore_recovers_si
         std::fs::create_dir_all(&collection).unwrap();
         let root_marker = collection.join("SKILL.md");
         std::fs::write(&root_marker, GUIDE).unwrap();
-        for index in 0..MAX_PACKAGE_ENTRIES {
+        let attachment_count = match overflow {
+            RootOverflow::Entries => MAX_PACKAGE_ENTRIES,
+            RootOverflow::Bytes => 2050,
+        };
+        let large = collection.join("000-large.bin");
+        if matches!(overflow, RootOverflow::Bytes) {
+            std::fs::File::create(&large)
+                .unwrap()
+                .set_len(MAX_SKILL_BYTES + 1)
+                .unwrap();
+        }
+        for index in 0..attachment_count {
             std::fs::File::create(collection.join(format!("empty-{index:05}.bin"))).unwrap();
         }
         let sibling = collection.join("a-valid");
@@ -950,10 +965,16 @@ async fn cold_wss_root_entry_overflow_requires_named_move_and_ignore_recovers_si
             message.contains(&root_marker.display().to_string()),
             "{message}"
         );
-        assert!(
-            message.contains(&MAX_PACKAGE_ENTRIES.to_string()),
-            "{message}"
-        );
+        match overflow {
+            RootOverflow::Entries => assert!(
+                message.contains(&MAX_PACKAGE_ENTRIES.to_string()),
+                "{message}"
+            ),
+            RootOverflow::Bytes => {
+                assert!(message.contains(&MAX_SKILL_BYTES.to_string()), "{message}");
+                assert!(message.contains("per-package payload limit"), "{message}");
+            }
+        }
         assert!(
             message.contains("Move SKILL.md and its attachments into a named package directory"),
             "{message}"
@@ -976,12 +997,14 @@ async fn cold_wss_root_entry_overflow_requires_named_move_and_ignore_recovers_si
         );
         assert!(client.try_wait().unwrap().is_none());
 
-        // Perform exactly the advertised move. The independent sibling stays
-        // at its original authored path and is never placed under the ignore.
+        // Move the root package, leaving the independent sibling outside the ignore.
         let moved = collection.join("guide");
         std::fs::create_dir(&moved).unwrap();
         std::fs::rename(&root_marker, moved.join("SKILL.md")).unwrap();
-        for index in 0..MAX_PACKAGE_ENTRIES {
+        if matches!(overflow, RootOverflow::Bytes) {
+            std::fs::rename(&large, moved.join("000-large.bin")).unwrap();
+        }
+        for index in 0..attachment_count {
             let name = format!("empty-{index:05}.bin");
             std::fs::rename(collection.join(&name), moved.join(name)).unwrap();
         }
@@ -989,7 +1012,7 @@ async fn cold_wss_root_entry_overflow_requires_named_move_and_ignore_recovers_si
         assert!(!root_marker.exists());
         assert_eq!(
             std::fs::read_dir(&moved).unwrap().count(),
-            MAX_PACKAGE_ENTRIES + 1
+            attachment_count + 1 + usize::from(matches!(overflow, RootOverflow::Bytes))
         );
         assert_eq!(std::fs::read(sibling.join("SKILL.md")).unwrap(), VALID);
         fixture.load(0).await.unwrap().unwrap();
@@ -1017,6 +1040,16 @@ async fn cold_wss_root_entry_overflow_requires_named_move_and_ignore_recovers_si
         let _ = client.wait().await;
     }))
     .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn cold_wss_root_entry_overflow_requires_named_move_and_ignore_recovers_sibling() {
+    root_overflow_recovers_sibling(RootOverflow::Entries).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn cold_wss_root_byte_overflow_requires_named_move_and_ignore_recovers_sibling() {
+    root_overflow_recovers_sibling(RootOverflow::Bytes).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
