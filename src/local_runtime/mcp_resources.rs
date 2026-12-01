@@ -364,6 +364,20 @@ args = ["--config=production", "--input", "production", "--input", "./data.json"
         let workspace = Path::new("/work/project");
         for (args, expected) in [
             (
+                vec![
+                    "--env-file",
+                    "./base.env",
+                    "--env-file-if-exists=./missing/file",
+                    "./server.js",
+                ],
+                vec![
+                    "--env-file",
+                    "/work/project/base.env",
+                    "--env-file-if-exists=/work/project/missing/file",
+                    "/work/project/server.js",
+                ],
+            ),
+            (
                 vec!["--env-file-if-exists", "./missing/file", "./server.js"],
                 vec![
                     "--env-file-if-exists",

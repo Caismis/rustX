@@ -554,15 +554,15 @@ fn client_arguments(
     for arg in rustx_execution_protocol::mcp::stdio_argument_paths(program, &args) {
         let arg = arg.ok()?;
         let path = Path::new(arg.value);
-        let kind = existing_argument(root, workspace, path).ok()?;
+        let existing = || existing_argument(root, workspace, path).ok();
         let admitted = match arg.kind {
-            StdioPathKind::Input => kind.is_some(),
-            StdioPathKind::Directory => kind == Some(EntryKind::Directory),
-            StdioPathKind::CommonJs => commonjs_input_exists(root, workspace, path, kind)?,
-            StdioPathKind::OptionalInput => {
-                kind.is_some() || optional_argument_is_absent(root, workspace, path)
+            StdioPathKind::Input => existing()?.is_some(),
+            StdioPathKind::Directory => existing()? == Some(EntryKind::Directory),
+            StdioPathKind::CommonJs => commonjs_input_exists(root, workspace, path, existing()?)?,
+            StdioPathKind::OptionalInput => optional_argument_is_admitted(root, workspace, path),
+            StdioPathKind::WritableLeaf => {
+                existing()?.is_some() || writable_parent(root, workspace, path)
             }
-            StdioPathKind::WritableLeaf => kind.is_some() || writable_parent(root, workspace, path),
         };
         if !admitted {
             return None;
@@ -618,22 +618,29 @@ fn existing_argument(
     }
 }
 
-fn optional_argument_is_absent(
+fn optional_argument_is_admitted(
     root: &rustx_confined_fs::PackageDirectory,
     workspace: &Path,
     path: &Path,
 ) -> bool {
+    if !path.is_absolute() || path.components().any(|part| part == Component::ParentDir) {
+        return false;
+    }
+    if path == workspace {
+        return root.verify().is_ok();
+    }
     let Ok(relative) = path.strip_prefix(workspace) else {
-        return true;
+        return existing_argument(root, workspace, path).is_ok();
     };
     // Only a component actually reached by confined resolution may be absent.
     // External or cyclic links have no confined unresolved component.
     root.resolve_resource(workspace, relative)
-        .ok()
-        .and_then(|resolution| resolution.unresolved_path)
-        .is_some_and(|unresolved| {
-            root.entry_metadata(&unresolved)
-                .is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+        .is_ok_and(|resolution| {
+            resolution.entry.is_some()
+                || resolution.unresolved_path.is_some_and(|unresolved| {
+                    root.entry_metadata(&unresolved)
+                        .is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+                })
         })
 }
 

@@ -3289,15 +3289,33 @@ fn node_path_option_spellings_start_and_require_the_script() {
         .expect("Node.js is required for the real Node MCP startup regression")
         .canonicalize()
         .unwrap();
-    for (split, option, path) in [
-        (false, "--env-file-if-exists", "optional.env"),
-        (true, "--env-file-if-exists", "optional.env"),
-        (false, "--env-file-if-exists", "missing-dir/optional.env"),
-        (true, "--env-file-if-exists", "missing-dir/optional.env"),
-        (false, "--redirect-warnings", "warnings.log"),
-        (true, "--redirect-warnings", "warnings.log"),
+    for (split, option, path, with_base) in [
+        (false, "--env-file-if-exists", "optional.env", false),
+        (true, "--env-file-if-exists", "optional.env", false),
+        (
+            false,
+            "--env-file-if-exists",
+            "missing-dir/optional.env",
+            true,
+        ),
+        (
+            true,
+            "--env-file-if-exists",
+            "missing-dir/optional.env",
+            true,
+        ),
+        (false, "--env-file-if-exists", "linked.env", true),
+        (true, "--env-file-if-exists", "linked.env", true),
+        (false, "--redirect-warnings", "warnings.log", false),
+        (true, "--redirect-warnings", "warnings.log", false),
     ] {
         let rig = rig_with([Capability::Connection, Capability::StdioMcp].into());
+        fs::write(rig.workspace_path.join("base.env"), "BASE=present\n").unwrap();
+        std::os::unix::fs::symlink(
+            "missing-dir/target.env",
+            rig.workspace_path.join("linked.env"),
+        )
+        .unwrap();
         fs::write(rig.workspace_path.join("server.js"), r"
             process.emitWarning('node-startup-warning-fixture');
             require('node:readline').createInterface({input: process.stdin}).on('line', line => {
@@ -3318,7 +3336,7 @@ fn node_path_option_spellings_start_and_require_the_script() {
             generation: admission.generation,
             operation: OperationId::new(),
         };
-        let args = if split {
+        let mut args = if split {
             vec![
                 option.into(),
                 rig.workspace_path.join(path).display().to_string(),
@@ -3329,6 +3347,17 @@ fn node_path_option_spellings_start_and_require_the_script() {
                 format!("{option}={}", rig.workspace_path.join(path).display()),
                 rig.workspace_path.join("server.js").display().to_string(),
             ]
+        };
+        let optional_index = if with_base {
+            let base = rig.workspace_path.join("base.env");
+            if split {
+                args.insert(0, format!("--env-file={}", base.display()));
+            } else {
+                args.splice(0..0, ["--env-file".into(), base.display().to_string()]);
+            }
+            2
+        } else {
+            usize::from(split)
         };
         let launch = Launch {
             program: node.clone(),
@@ -3374,7 +3403,7 @@ fn node_path_option_spellings_start_and_require_the_script() {
             std::os::unix::fs::symlink(&outside, rig.workspace_path.join("escape")).unwrap();
             let mut escaped = launch.clone();
             let escaped_path = rig.workspace_path.join("escape/absent.env");
-            escaped.args[usize::from(split)] = if split {
+            escaped.args[optional_index] = if split {
                 escaped_path.display().to_string()
             } else {
                 format!("--env-file-if-exists={}", escaped_path.display())
@@ -3396,6 +3425,57 @@ fn node_path_option_spellings_start_and_require_the_script() {
                     .unwrap(),
                 Reply::Failed(Failure::Invalid)
             ));
+            std::os::unix::fs::symlink("cycle.env", rig.workspace_path.join("cycle.env")).unwrap();
+            let mut cyclic = launch.clone();
+            let cycle = rig.workspace_path.join("cycle.env");
+            cyclic.args[optional_index] = if split {
+                cycle.display().to_string()
+            } else {
+                format!("--env-file-if-exists={}", cycle.display())
+            };
+            assert!(matches!(
+                connection
+                    .mcp_by(
+                        Request::Open {
+                            key: ProcessOperationKey {
+                                operation: OperationId::new(),
+                                ..key.clone()
+                            },
+                            source_id: "cyclic-optional-input".into(),
+                            launch: cyclic,
+                        },
+                        deadline,
+                        || Ok(())
+                    )
+                    .unwrap(),
+                Reply::Failed(Failure::Invalid)
+            ));
+            if with_base {
+                let mut missing_base = launch.clone();
+                let missing = rig.workspace_path.join("missing-base.env");
+                if split {
+                    missing_base.args[0] = format!("--env-file={}", missing.display());
+                } else {
+                    missing_base.args[1] = missing.display().to_string();
+                }
+                assert!(matches!(
+                    connection
+                        .mcp_by(
+                            Request::Open {
+                                key: ProcessOperationKey {
+                                    operation: OperationId::new(),
+                                    ..key.clone()
+                                },
+                                source_id: "missing-required-env".into(),
+                                launch: missing_base,
+                            },
+                            deadline,
+                            || Ok(())
+                        )
+                        .unwrap(),
+                    Reply::Failed(Failure::Invalid)
+                ));
+            }
         } else {
             let output = rig.workspace_path.join(path);
             while !fs::read_to_string(&output)

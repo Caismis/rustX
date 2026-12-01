@@ -145,6 +145,7 @@ fn interpreter_operand(name: &str, option: &str) -> Option<Operand> {
             "--import" | "--loader" | "--experimental-loader" => Some(Operand::Loader),
             // Node consumes a writable output operand in either argv spelling.
             "--redirect-warnings" => Some(Operand::Value),
+            "--env-file" => Some(Operand::Input),
             "--env-file-if-exists" => Some(Operand::OptionalInput),
             _ => None,
         }
@@ -738,6 +739,30 @@ mod stdio_path_tests {
     #[test]
     fn node_optional_env_inputs_preserve_the_following_script_position() {
         for program in ["node", "nodejs"] {
+            assert_eq!(
+                path_values(
+                    program,
+                    &[
+                        "--env-file",
+                        "./base.env",
+                        "--env-file-if-exists=./missing/file",
+                        "./server.js"
+                    ]
+                ),
+                [(1, Input), (2, OptionalInput), (3, Input)]
+            );
+            assert_eq!(
+                path_values(
+                    program,
+                    &[
+                        "--env-file=./base.env",
+                        "--env-file-if-exists",
+                        "./missing/file",
+                        "./server.js"
+                    ]
+                ),
+                [(0, Input), (2, OptionalInput), (3, Input)]
+            );
             assert_eq!(
                 path_values(
                     program,
