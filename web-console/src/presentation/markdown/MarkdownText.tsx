@@ -29,34 +29,11 @@ import css from './MarkdownText.module.css'
 export type { MarkdownCodeLabels, MarkdownLabels } from './render.tsx'
 
 
-function renderSettled(text: string, labels: MarkdownLabels, fileMentions?: MarkdownFileMentions, slots?: ReadonlyMap<number, number>) {
-  const root = parseGfmWithMath(text)
-  const targets = createReferenceTargets()
-  collectReferenceTargets(root.children, targets)
-  const context: MarkdownRenderContext = {
-    streaming: false,
-    labels,
-    fileMentions,
-    targets,
-    footnoteOrder: [],
-    footnoteCounts: new Map(),
-  }
-  const sections = new Map<number, ReactNode[]>()
-  let index = 0
-  let blocks: ReactNode[] = []
-  for (const [at, node] of root.children.entries()) {
-    const offset = node.position?.start.offset
-    const slot = node.type === 'html' && offset !== undefined ? slots?.get(offset) : undefined
-    if (slot !== undefined) {
-      sections.set(index, blocks)
-      index = slot + 1
-      blocks = []
-      continue
-    }
-    blocks.push(...renderBlocks([{ node, key: offset ?? -(at + 1) }], context))
-  }
-  sections.set(index, blocks)
-  return { sections, footnotes: renderFootnoteSection(context) }
+function renderSettledBlocks(root: ReturnType<typeof parseGfmWithMath>, context: MarkdownRenderContext) {
+  return wrapBlockChildren(renderBlocks(root.children.map((node, index) => ({
+    node,
+    key: node.position?.start.offset ?? -(index + 1),
+  })), context), false)
 }
 
 function useMarkdownLabels() {
@@ -64,28 +41,36 @@ function useMarkdownLabels() {
   return useMemo<MarkdownLabels>(() => ({ code: { copyLabel: tx('common:markdown.copy-code'), copiedLabel: tx('common:markdown.copied') }, footnotes: tx('common:markdown.footnotes') }), [tx])
 }
 
-/** Null parts mark inline views. Their block boundaries keep surrounding prose separate in one Markdown document. */
 export function useSettledMarkdownParts(parts: readonly (string | null)[] | undefined, suppliedFileMentions?: MarkdownFileMentions) {
   const contextFileMentions = useContext(FileMentionsContext)
   const fileMentions = suppliedFileMentions ?? contextFileMentions
   const labels = useMarkdownLabels()
   return useMemo(() => {
     if (!parts) return undefined
-    let text = ''
-    const slots = new Map<number, number>()
-    for (const [index, part] of parts.entries()) {
-      if (part === null) {
-        text += '\n\n'
-        slots.set(text.length, index)
-        text += '<!-- -->\n\n'
-      } else text += part
+    let roots = parts.map(part => part === null ? null : parseGfmWithMath(part))
+    const definitions = createReferenceTargets()
+    for (const root of roots) if (root) collectReferenceTargets(root.children, definitions)
+    // CommonMark recognizes reference syntax only when its label is in scope.
+    // Parse each part with those labels and discard the synthetic definitions.
+    const labelsInScope = [
+      ...Array.from(definitions.definitions.values(), node => `[${node.identifier}]: <>`),
+      ...Array.from(definitions.footnotes.values(), node => `[^${node.identifier}]: .`),
+    ].join('\n')
+    if (labelsInScope) {
+      const prefix = `${labelsInScope}\n\n`
+      roots = parts.map(part => {
+        if (part === null) return null
+        const root = parseGfmWithMath(prefix + part.replace(/^\uFEFF/, ''))
+        return { ...root, children: root.children.filter(node => (node.position?.start.offset ?? 0) >= prefix.length) }
+      })
     }
-    const { sections, footnotes } = renderSettled(text, labels, fileMentions, slots)
+    const targets = createReferenceTargets()
+    for (const root of roots) if (root) collectReferenceTargets(root.children, targets)
+    const context: MarkdownRenderContext = { streaming: false, labels, fileMentions, targets, footnoteOrder: [], footnoteCounts: new Map() }
     const wrap = (children: ReactNode) => <div className={css.markdown} data-markdown-variant="normal">{children}</div>
-    return {
-      parts: parts.map((part, index) => part === null ? null : wrap(wrapBlockChildren(sections.get(index) ?? [], false))),
-      footnotes: footnotes && wrap(footnotes),
-    }
+    const rendered = roots.map(root => root === null ? null : wrap(renderSettledBlocks(root, context)))
+    const footnotes = renderFootnoteSection(context)
+    return { parts: rendered, footnotes: footnotes && wrap(footnotes) }
   }, [parts, labels, fileMentions])
 }
 
@@ -202,8 +187,12 @@ export const MarkdownText = memo(function MarkdownText({ text, streaming = false
   const children = useMemo(() => {
     if (!streaming) {
       streamRef.current = null
-      const { sections, footnotes } = renderSettled(text, labels, fileMentions)
-      const blocks = wrapBlockChildren(sections.get(0) ?? [], false)
+      const root = parseGfmWithMath(text)
+      const targets = createReferenceTargets()
+      collectReferenceTargets(root.children, targets)
+      const context: MarkdownRenderContext = { streaming: false, labels, fileMentions, targets, footnoteOrder: [], footnoteCounts: new Map() }
+      const blocks = renderSettledBlocks(root, context)
+      const footnotes = renderFootnoteSection(context)
       return footnotes === null ? blocks : [...blocks, '\n', footnotes]
     }
     if (streamRef.current === null || streamLabelsRef.current !== labels) {

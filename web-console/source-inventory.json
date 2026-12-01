@@ -2051,7 +2051,7 @@
       ],
       "license": "MIT; Copyright (c) 2026 DeepSeek",
       "commit": "c291e7961a515f6d7af9304e7fd1d257929aef26",
-      "local_sha256": "67a8afa20d0f404a5b1a22058592d6bf05f0621ec2be8a18190de0ea8caac66c"
+      "local_sha256": "5a6353aaf89d1b0c5eb276a3cebbf322a68b76c693f119507ee81cf9b62bd47f"
     },
     {
       "upstream": "packages/client/ui-primitives/src/markdown/cjkFriendlyStrong.ts",
