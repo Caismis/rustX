@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { afterEach, expect, it, vi } from 'vitest';
-import { appendFileSync, fstatSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, fstatSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 const boundary = vi.hoisted(() => ({ maxRead: Infinity, before: undefined as (() => void) | undefined, walks: 0, hold: undefined as ((fd: number, complete: () => void) => void) | undefined }));
@@ -28,6 +28,11 @@ afterEach(() => {
 function fixture(data: Uint8Array | string) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'rustx-preview-'))); directories.push(root);
   const path = join(root, 'file'); writeFileSync(path, data); return { root, path };
+}
+function nestedFixture(data: string) {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'rustx-preview-'))); directories.push(root);
+  mkdirSync(join(root, 'parent'));
+  const path = join(root, 'parent', 'file'); writeFileSync(path, data); return { root, path, name: 'parent/file' };
 }
 const signal = () => new AbortController().signal;
 // Linux filesystem timestamps can have millisecond granularity; crossing one
@@ -96,6 +101,13 @@ it.each(['replacement', 'same descriptor', 'missing', 'symlink'])('rejects %s ch
   else await expect(reading).rejects.toMatchObject({ kind: 'source_changed' });
 });
 
+it('reopens a bound file whose parent was renamed before publishing', async () => {
+  const { root, name } = nestedFixture('original');
+  boundary.before = () => { boundary.before = undefined; renameSync(join(root, 'parent'), join(root, 'moved')); };
+  await expect(readWorkspacePreview(root, name, { kind: 'bytes' }, signal())).rejects.toMatchObject({ kind: 'source_changed' });
+  expect(boundary.walks).toBe(2);
+});
+
 it('reports initially missing paths and rejects symlink paths', async () => {
   const { root, path } = fixture('data');
   await expect(readWorkspacePreview(root, 'missing', { kind: 'bytes' }, signal())).rejects.toMatchObject({ kind: 'source_missing' });
@@ -130,6 +142,15 @@ it.each(['replacement', 'missing', 'symlink', 'same descriptor'])('persistent op
   else if (change === 'missing') unlinkSync(path);
   else { renameSync(path, join(root, 'old')); if (change === 'symlink') symlinkSync('old', path); else writeFileSync(path, 'replacement'); }
   await expect(operation.close()).rejects.toBeDefined();
+});
+
+it('persistent operation reopens a bound file whose parent was renamed at final validation', async () => {
+  const { root, name } = nestedFixture('original');
+  const operation = openWorkspaceBytePreview(root, name, signal());
+  await operation.read({ offset: 0, length: 3 });
+  renameSync(join(root, 'parent'), join(root, 'moved'));
+  await expect(operation.close()).rejects.toMatchObject({ kind: 'source_changed' });
+  expect(boundary.walks).toBe(2);
 });
 
 it('operation cancellation settles both positional reads before closing the shared descriptor', async () => {
