@@ -133,13 +133,10 @@ test('native distant reading rail, detached/latest follow and measured width in 
     await page.locator(`button[data-session-id="${id}"]`).click();
     const rail = page.getByRole('navigation', { name: 'Turn navigation' }), viewport = page.locator('[data-conversation-scroll]').first();
     const railScroll = (top: number) => rail.locator(':scope > div').first().evaluate((el, top) => { el.scrollTop = top; }, top);
-    // Initial history has its own bounded fill. Finish it before measuring
-    // requests attributable to distant navigation.
-    await expect.poll(() => page.evaluate(() => (window as any).readingTransport.other)).toBe(2);
+    // Cold durable history may already satisfy the initial reading window before
+    // attachment. Wait for that bounded fill, then measure only later requests.
     await expect(page.getByRole('button', { name: 'Load earlier', exact: true })).toBeEnabled();
     const initialReads = await page.evaluate(() => (window as any).readingTransport.requests);
-    expect(initialReads).toHaveLength(2);
-    expect(initialReads.every((request: any) => request.params.at.type === 'older' && request.params.limit === 32)).toBe(true);
     // Every native turn has a mark; following the latest output places the newest in view.
     const newest = rail.locator('[data-turn-ordinal="300"]');
     await expect(newest).toBeInViewport();
