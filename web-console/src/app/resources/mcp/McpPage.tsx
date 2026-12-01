@@ -28,11 +28,11 @@ export function McpActions({ disabled, onFocus }: { disabled: boolean; onFocus: 
   return <div className={mcpCss.actions}>
     <Button variant="primary" icon={<IconPlusOutline16 />} disabled={disabled} onClick={() => onFocus({kind:'mcp'})}
       aria-label={`＋ ${tx('settings:mcp.new')}`}>{tx('settings:mcp.new')}</Button>
-    <Menu open={menu} onClose={() => setMenu(false)}
+    <Menu open={menu} onClose={() => setMenu(false)} autoFocus
       items={[{id:'import', label:tx('settings:mcp.import'), icon:<IconDownloadOutline16 />}]}
       onSelect={() => { setMenu(false); onFocus({kind:'mcp',mode:'json'}); }}
       anchor={<button className={catalogCss.dots} type="button" disabled={disabled} aria-label={tx('settings:mcp.more')}
-        aria-haspopup="menu" aria-expanded={menu} onClick={() => setMenu(!menu)}><IconEllipsisOutline16 /></button>} />
+        aria-haspopup="menu" aria-expanded={menu} onClick={() => setMenu(open => !open)}><IconEllipsisOutline16 /></button>} />
   </div>;
 }
 

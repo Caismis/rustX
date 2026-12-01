@@ -1,6 +1,39 @@
 import { test, expect } from '@playwright/test';
 import { openResourceModule } from './shell-actions';
 
+for (const width of [1440, 390]) test(`MCP More actions opens Import by keyboard and pointer at ${width}px`, async ({ page }) => {
+  await page.setViewportSize({ width, height: width === 390 ? 844 : 1000 });
+  await page.goto(`http://127.0.0.1:${process.env.RUSTX_E2E_FIXTURE_PORT ?? 5174}/test/fixtures/settings.html?scenario=mcp`);
+  const surface = await openResourceModule(page, 'mcp', 'Global');
+  const trigger = surface.getByRole('button', { name: 'More actions', exact: true });
+  const menu = page.getByRole('menu');
+  const importAction = menu.getByRole('menuitem', { name: 'Import', exact: true });
+  const form = surface.getByRole('form', { name: 'New MCP server', exact: true });
+  const json = form.getByRole('textbox', { name: 'Complete configuration', exact: true });
+
+  await trigger.press('Enter');
+  await expect(trigger).toHaveAttribute('aria-expanded', 'true');
+  await expect(importAction).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(menu).toBeHidden();
+  await expect(trigger).toHaveAttribute('aria-expanded', 'false');
+  await expect(trigger).toBeFocused();
+  await expect(form).toBeHidden();
+
+  await page.keyboard.press('Enter');
+  await expect(importAction).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(menu).toBeHidden();
+  await expect(json).toBeVisible();
+
+  await surface.getByRole('button', { name: 'MCP servers', exact: true }).click();
+  await expect(form).toBeHidden();
+  await trigger.click();
+  await importAction.click();
+  await expect(menu).toBeHidden();
+  await expect(json).toBeVisible();
+});
+
 test('MCP Back guards unsaved JSON and footer Cancel resets the JSON and form together', async ({ page }) => {
   await page.goto(`http://127.0.0.1:${process.env.RUSTX_E2E_FIXTURE_PORT ?? 5174}/test/fixtures/settings.html?scenario=mcp`);
   const surface = await openResourceModule(page, 'mcp', 'Global');
