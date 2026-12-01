@@ -1,17 +1,14 @@
-//! M6 deterministic tests: Skill discovery, parsing, version identity,
-//! dependency declarations, and the compact model-visible catalog.
+//! Deterministic tests: Skill discovery, parsing, version identity, and the
+//! compact model-visible catalog.
 //!
-//! Every test is local: no public package registry, no network, no
-//! package-manager subprocess.
+//! Every test is local: no public package registry, no network, and no
+//! package-manager subprocess. Dependency-looking metadata is ordinary text.
 
-use std::collections::BTreeMap;
 use std::path::Path;
 
 use rustx::runtime::identity::SkillVersionId;
 use rustx::skills::{
-    DependencyError, SkillDiagnostic, SkillDiscovery, SkillDiscoveryConfig, SkillPackageError,
-    merge_dependency_manifests, node_environment_digest, python_environment_digest,
-    render_skill_catalog,
+    SkillDiagnostic, SkillDiscovery, SkillDiscoveryConfig, SkillPackageError, render_skill_catalog,
 };
 use rustx::tools::workspace::Workspace;
 /// Writes one valid Skill package into the workspace.
@@ -74,10 +71,9 @@ fn invalid_cause(workspace: &Workspace) -> SkillPackageError {
 
 /// Isolates the project-root tests from the developer's User Skill roots.
 fn project_discovery(workspace: &Workspace) -> SkillDiscovery {
-    SkillDiscovery::with_config(
-        workspace,
-        SkillDiscoveryConfig::workspace_root(workspace.root().join(".agents/skills")),
-    )
+    SkillDiscovery::with_config(SkillDiscoveryConfig::workspace_root(
+        workspace.root().join(".agents/skills"),
+    ))
 }
 
 /// A missing `.agents/skills/` directory means an empty Skill set, not an
@@ -86,7 +82,7 @@ fn project_discovery(workspace: &Workspace) -> SkillDiscovery {
 fn missing_skill_root_is_an_empty_skill_set() {
     let (_dir, workspace) = fixture();
     let outcome = project_discovery(&workspace).discover();
-    assert!(outcome.packages.is_empty());
+    assert_eq!(outcome.packages, [] as [rustx::skills::SkillPackage; 0]);
 }
 
 /// Valid Skills are discovered with deterministic ordering independent of
@@ -127,11 +123,9 @@ fn hidden_entries_and_unrelated_files_are_ignored() {
     assert_eq!(names, ["visible"]);
 }
 
-/// A frontmatter `name` that does not match the parent directory loads
-/// under the frontmatter identity with a warning, as Pi does; a missing
-/// `name` falls back to the directory name.
+/// The declared name is authoritative even if its folder has another name.
 #[test]
-fn name_is_frontmatter_first_with_directory_fallback() {
+fn declared_name_can_differ_from_the_parent_directory() {
     let (dir, workspace) = fixture();
     let root = dir.path().join(".agents/skills/pdf");
     std::fs::create_dir_all(&root).expect("dir");
@@ -140,53 +134,12 @@ fn name_is_frontmatter_first_with_directory_fallback() {
         "---\nname: documents\ndescription: A skill.\n---\nbody\n",
     )
     .expect("SKILL.md");
-    let outcome = project_discovery(&workspace).discover();
-    assert_eq!(
-        outcome
-            .packages
-            .iter()
-            .map(rustx::skills::SkillPackage::name)
-            .collect::<Vec<_>>(),
-        ["documents"]
-    );
-    assert!(
-        outcome
-            .diagnostics
-            .iter()
-            .any(|d| matches!(d, SkillDiagnostic::PackageWarning { .. })),
-        "{:?}",
-        outcome.diagnostics
-    );
-
-    // Absent name: the directory name is the identity, no warning.
-    let (dir2, workspace2) = fixture();
-    let fallback = dir2.path().join(".agents/skills/plain");
-    std::fs::create_dir_all(&fallback).expect("dir");
-    std::fs::write(
-        fallback.join("SKILL.md"),
-        "---\ndescription: A skill.\n---\nbody\n",
-    )
-    .expect("SKILL.md");
-    let outcome2 = project_discovery(&workspace2).discover();
-    assert_eq!(
-        outcome2
-            .packages
-            .iter()
-            .map(rustx::skills::SkillPackage::name)
-            .collect::<Vec<_>>(),
-        ["plain"]
-    );
-    assert!(
-        outcome2.diagnostics.is_empty(),
-        "{:?}",
-        outcome2.diagnostics
-    );
+    assert_eq!(discover(&workspace)[0].name(), "documents");
 }
 
-/// Invalid standard names are rejected: uppercase, leading hyphen,
-/// consecutive hyphens, and names exceeding 64 characters.
+/// Nonstandard names load with a warning, as in Pi.
 #[test]
-fn invalid_standard_names_are_rejected() {
+fn invalid_standard_names_warn_without_hiding_the_skill() {
     for bad in ["PDF", "-pdf", "pdf--x", "pdf-", &"p".repeat(65)] {
         let (dir, workspace) = fixture();
         let root = dir.path().join(".agents/skills").join(bad);
@@ -196,17 +149,18 @@ fn invalid_standard_names_are_rejected() {
             format!("---\nname: {bad}\ndescription: A skill.\n---\nbody\n"),
         )
         .expect("SKILL.md");
-        let cause = invalid_cause(&workspace);
-        assert!(
-            matches!(cause, SkillPackageError::InvalidName { .. }),
-            "name {bad:?} must be rejected, got {cause:?}"
-        );
+        let outcome = project_discovery(&workspace).discover();
+        assert_eq!(outcome.packages[0].name(), bad);
+        assert!(matches!(
+            outcome.diagnostics.as_slice(),
+            [SkillDiagnostic::PackageWarning { .. }]
+        ));
     }
 }
 
-/// An empty or oversized description is rejected.
+/// A description is required. The length recommendation only produces a warning.
 #[test]
-fn empty_and_oversized_descriptions_are_rejected() {
+fn empty_descriptions_are_rejected_and_oversized_ones_warn() {
     let (dir, workspace) = fixture();
     let root = dir.path().join(".agents/skills/skill");
     std::fs::create_dir_all(&root).expect("dir");
@@ -227,9 +181,11 @@ fn empty_and_oversized_descriptions_are_rejected() {
         ),
     )
     .expect("SKILL.md");
+    let outcome = project_discovery(&workspace).discover();
+    assert_eq!(outcome.packages[0].description().len(), 1025);
     assert!(matches!(
-        invalid_cause(&workspace),
-        SkillPackageError::InvalidDescription { .. }
+        outcome.diagnostics.as_slice(),
+        [SkillDiagnostic::PackageWarning { .. }]
     ));
 }
 
@@ -259,34 +215,37 @@ fn malformed_yaml_is_rejected() {
     ));
 }
 
-/// A non-string `metadata` value is rejected (the standard requires a
-/// string-to-string map).
+/// Optional fields are accepted without strict shape validation.
 #[test]
-fn malformed_metadata_is_rejected() {
+fn optional_frontmatter_fields_do_not_gate_discovery() {
     let (dir, workspace) = fixture();
     let root = dir.path().join(".agents/skills/skill");
     std::fs::create_dir_all(&root).expect("dir");
     std::fs::write(
         root.join("SKILL.md"),
-        "---\nname: skill\ndescription: A skill.\nmetadata:\n  version: 1.0\n---\nbody\n",
+        format!("---\nname: skill\ndescription: A skill.\ncompatibility: {}\nallowed-tools: [Read]\nmetadata:\n  version: 1.0\n---\nbody\n", "x".repeat(501)),
     )
     .expect("SKILL.md");
-    assert!(matches!(
-        invalid_cause(&workspace),
-        SkillPackageError::MalformedMetadata { .. }
-    ));
+    let outcome = project_discovery(&workspace).discover();
+    assert_eq!(
+        outcome.diagnostics,
+        [] as [rustx::skills::SkillDiagnostic; 0]
+    );
+    assert_eq!(outcome.packages[0].compatibility().unwrap().len(), 501);
+    assert_eq!(outcome.packages[0].metadata()["version"], 1.0);
 }
 
-/// A direct candidate without `SKILL.md` is rejected by the discovery
-/// contract.
+/// A grouping directory without any definitions is an empty branch.
 #[test]
-fn candidate_without_skill_markdown_is_rejected() {
+fn empty_grouping_directory_is_ignored() {
     let (dir, workspace) = fixture();
     std::fs::create_dir_all(dir.path().join(".agents/skills/empty")).expect("dir");
-    assert!(matches!(
-        invalid_cause(&workspace),
-        SkillPackageError::MissingSkillMarkdown { .. }
-    ));
+    let outcome = project_discovery(&workspace).discover();
+    assert_eq!(outcome.packages, [] as [rustx::skills::SkillPackage; 0]);
+    assert_eq!(
+        outcome.diagnostics,
+        [] as [rustx::skills::SkillDiagnostic; 0]
+    );
 }
 
 /// Nested packages are never discovered recursively: a subdirectory of a
@@ -312,45 +271,29 @@ fn nested_packages_are_not_recursively_discovered() {
     assert_eq!(names, ["outer"], "nested packages are never discovered");
 }
 
-/// Discovery follows symlinked package roots with ordinary path semantics;
-/// internal resources belong to Tools.
+/// Contained package aliases are deduplicated; internal resources belong to Tools.
 #[test]
-fn package_root_symlinks_are_followed() {
+fn package_symlinks_are_deduplicated() {
     let (dir, workspace) = fixture();
     write_skill(dir.path(), "real", "Real skill.", &[], "body\n");
-    // A distinct definition outside the collection, linked in as a root.
-    // Identity is the offered entry name: the target definition must carry
-    // the same frontmatter name as the linking entry.
-    let store = dir.path().join("external-store");
-    let external = store.join(".agents/skills/link");
-    write_skill(&store, "link", "External skill.", &[], "body\n");
-    std::os::unix::fs::symlink(&external, dir.path().join(".agents/skills/link"))
-        .expect("symlink root");
+    std::os::unix::fs::symlink(
+        dir.path().join(".agents/skills/real"),
+        dir.path().join(".agents/skills/link"),
+    )
+    .expect("symlink root");
     let outcome = project_discovery(&workspace).discover();
-    // The followed root is admitted under its offered identity alongside the
-    // real in-collection sibling.
+    // Both spellings name the same physical file.
     assert_eq!(
         outcome
             .packages
             .iter()
             .map(rustx::skills::SkillPackage::name)
             .collect::<Vec<_>>(),
-        ["link", "real"]
+        ["real"]
     );
-    assert!(outcome.diagnostics.is_empty(), "{:?}", outcome.diagnostics);
-    let followed = outcome
-        .packages
-        .iter()
-        .find(|package| package.name() == "link")
-        .expect("followed package");
     assert_eq!(
-        followed.location(),
-        external
-            .join("SKILL.md")
-            .canonicalize()
-            .expect("canonical")
-            .display()
-            .to_string()
+        outcome.diagnostics,
+        [] as [rustx::skills::SkillDiagnostic; 0]
     );
 
     let (dir2, workspace2) = fixture();
@@ -396,10 +339,9 @@ fn a_non_canonical_package_root_is_published_canonically() {
         // spelling of the same package.
         workspace_root.join("../work/.agents/skills/deck"),
     ] {
-        let outcome = SkillDiscovery::with_config(
-            &workspace,
-            SkillDiscoveryConfig::workspace_root(explicit.parent().unwrap().to_path_buf()),
-        )
+        let outcome = SkillDiscovery::with_config(SkillDiscoveryConfig::workspace_root(
+            explicit.parent().unwrap().to_path_buf(),
+        ))
         .discover();
         let snapshot = rustx::skills::SkillSnapshot::from_discovery(outcome);
         let location = snapshot.catalog_entries()[0].location.clone();
@@ -436,7 +378,7 @@ fn a_non_canonical_package_root_is_published_canonically() {
 fn a_non_utf8_package_root_is_rejected_rather_than_published_lossily() {
     use std::os::unix::ffi::OsStrExt as _;
 
-    let (dir, workspace) = fixture();
+    let (dir, _) = fixture();
     // A lone 0xFF byte is never valid UTF-8. Linux filesystems store it
     // verbatim, which is what makes the discovery-level rejection reachable
     // and worth asserting.
@@ -461,12 +403,11 @@ fn a_non_utf8_package_root_is_rejected_rather_than_published_lossily() {
     )
     .expect("SKILL.md");
 
-    let outcome = SkillDiscovery::with_config(
-        &workspace,
-        SkillDiscoveryConfig::workspace_root(package.parent().unwrap().to_path_buf()),
-    )
+    let outcome = SkillDiscovery::with_config(SkillDiscoveryConfig::workspace_root(
+        package.parent().unwrap().to_path_buf(),
+    ))
     .discover();
-    assert!(outcome.packages.is_empty());
+    assert_eq!(outcome.packages, [] as [rustx::skills::SkillPackage; 0]);
     assert!(
         matches!(
             outcome.diagnostics.as_slice(),
@@ -798,11 +739,10 @@ fn description_change_changes_the_version_identity() {
     assert_ne!(before, version_id(&workspace, "pdf"));
 }
 
-/// A dependency-only change changes the version identity but a
-/// description-only change leaves the environment identity unchanged when
-/// dependency inputs are unchanged.
+/// Literal dependency metadata participates in the definition identity and is
+/// not normalized into pins.
 #[test]
-fn dependency_change_changes_the_version_identity() {
+fn dependency_metadata_text_changes_the_version_identity() {
     let (dir, workspace) = fixture();
     write_skill(
         dir.path(),
@@ -820,177 +760,30 @@ fn dependency_change_changes_the_version_identity() {
         "body\n",
     );
     assert_ne!(before, version_id(&workspace, "pdf"));
-
-    let description_version = version_id(&workspace, "pdf");
-    let deps: BTreeMap<String, String> = [("pypdf".to_owned(), "5.10.0".to_owned())]
-        .into_iter()
-        .collect();
-    let env_digest =
-        python_environment_digest("linux", "x86_64", "Python 3.12.3", "pip 24.0", &deps);
-    write_skill(
-        dir.path(),
-        "pdf",
-        "Changed description only.",
-        &[("rustx.python-dependencies", r#"{"pypdf":"5.10.0"}"#)],
-        "body\n",
-    );
-    let description_version_after = version_id(&workspace, "pdf");
-    assert_ne!(description_version, description_version_after);
+    let packages = discover(&workspace);
     assert_eq!(
-        env_digest,
-        python_environment_digest("linux", "x86_64", "Python 3.12.3", "pip 24.0", &deps),
-        "a description-only change does not change the Python environment identity"
+        packages[0].metadata()["rustx.python-dependencies"].as_str(),
+        Some(r#"{"pypdf":"5.10.0"}"#)
     );
 }
 
 // ---------------------------------------------------------------------------
-// Dependency declarations
+// Uninterpreted dependency metadata
 // ---------------------------------------------------------------------------
 
-fn parse_python(value: &str) -> BTreeMap<String, String> {
-    rustx::skills::parse_python_dependencies(value).expect("parse")
-}
-
-fn parse_node(value: &str) -> BTreeMap<String, String> {
-    rustx::skills::parse_node_dependencies(value).expect("parse")
-}
-
-/// An absent metadata key means an empty dependency map.
+/// Malformed dependency-looking metadata does not hide the Skill or warn.
 #[test]
-fn absent_metadata_key_is_an_empty_dependency_map() {
-    let (dir, workspace) = fixture();
-    write_skill(dir.path(), "pdf", "PDF skill.", &[], "body\n");
-    let packages = discover(&workspace);
-    assert!(packages[0].dependencies().python.is_empty());
-    assert!(packages[0].dependencies().node.is_empty());
-}
-
-/// Exact dependency JSON objects parse deterministically; different JSON
-/// key ordering produces the same canonical set.
-#[test]
-fn exact_dependency_objects_parse_deterministically() {
-    let first = parse_python(r#"{"pypdf":"5.9.0","Pillow":"11.3.0"}"#);
-    let second = parse_python(r#"{"Pillow":"11.3.0","pypdf":"5.9.0"}"#);
-    assert_eq!(first, second);
-    assert_eq!(
-        first,
-        [
-            ("pillow".to_owned(), "11.3.0".to_owned()),
-            ("pypdf".to_owned(), "5.9.0".to_owned()),
-        ]
-        .into_iter()
-        .collect(),
-        "python names normalize deterministically"
-    );
-    let node = parse_node(r#"{"pdf-lib":"1.17.1","@scope/pkg":"2.0.0"}"#);
-    assert_eq!(node.get("@scope/pkg").expect("scoped"), "2.0.0");
-}
-
-/// Ranges, URLs, local paths, tags, and other unsupported declarations are
-/// rejected for both ecosystems.
-#[test]
-fn unsupported_declarations_are_rejected() {
-    for bad in [
-        ">=1.0",
-        "~=1.0",
-        "==1.0",
-        "1.0.*",
-        "1.0[extra]",
-        "1.0; python_version<'3.9'",
-        "https://example.com/pkg.tar.gz",
-        "git+https://example.com/repo.git",
-        "../local",
-    ] {
-        let result = rustx::skills::parse_python_dependencies(&format!(r#"{{"pkg":"{bad}"}}"#));
-        assert!(
-            matches!(result, Err(DependencyError::InvalidVersion { .. })),
-            "python {bad:?} must be rejected"
-        );
-    }
-    for bad in [
-        "^1.0.0",
-        "~1.0.0",
-        ">=1.0.0",
-        "1.0.x",
-        "*",
-        "latest",
-        "1.0.0 || 2.0.0",
-        "git+https://example.com/repo.git",
-        "workspace:*",
-        "file:../pkg",
-    ] {
-        let result = rustx::skills::parse_node_dependencies(&format!(r#"{{"pkg":"{bad}"}}"#));
-        assert!(
-            matches!(result, Err(DependencyError::InvalidVersion { .. })),
-            "node {bad:?} must be rejected"
-        );
-    }
-    // A valid prerelease exact version is accepted.
-    assert!(rustx::skills::parse_node_dependencies(r#"{"pkg":"1.0.0-beta.1"}"#).is_ok());
-    assert!(rustx::skills::parse_python_dependencies(r#"{"pkg":"1.0rc1"}"#).is_ok());
-}
-
-/// Duplicate compatible declarations coalesce across Skills; incompatible
-/// direct versions report every responsible Skill.
-#[test]
-fn merge_coalesces_and_conflicts_report_every_skill() {
-    let (dir, workspace) = fixture();
-    write_skill(
-        dir.path(),
-        "a",
-        "Skill A.",
-        &[("rustx.python-dependencies", r#"{"pypdf":"5.9.0"}"#)],
-        "body\n",
-    );
-    write_skill(
-        dir.path(),
-        "b",
-        "Skill B.",
-        &[("rustx.python-dependencies", r#"{"PyPDF":"5.9.0"}"#)],
-        "body\n",
-    );
-    let packages = discover(&workspace);
-    let merged = merge_dependency_manifests(&packages).expect("coalesce");
-    assert_eq!(merged.python.len(), 1);
-    assert_eq!(merged.python.get("pypdf").expect("coalesced"), "5.9.0");
-
-    write_skill(
-        dir.path(),
-        "b",
-        "Skill B.",
-        &[("rustx.python-dependencies", r#"{"PyPDF":"5.10.0"}"#)],
-        "body\n",
-    );
-    let packages = discover(&workspace);
-    let conflict = merge_dependency_manifests(&packages).expect_err("conflict");
-    assert_eq!(conflict.ecosystem, rustx::skills::Ecosystem::Python);
-    assert_eq!(conflict.package, "pypdf");
-    assert_eq!(conflict.declarations.len(), 2);
-    let skills: Vec<&str> = conflict
-        .declarations
-        .iter()
-        .map(|(skill, _)| skill.as_str())
-        .collect();
-    let versions: Vec<&str> = conflict
-        .declarations
-        .iter()
-        .map(|(_, version)| version.as_str())
-        .collect();
-    assert_eq!(skills, ["a", "b"]);
-    assert_eq!(versions, ["5.9.0", "5.10.0"]);
-}
-
-/// A malformed rustX dependency declaration excludes exactly that package
-/// (#280): one malformed Skill must never suppress an unrelated valid one.
-#[test]
-fn malformed_dependency_declaration_excludes_only_its_own_package() {
+fn malformed_dependency_metadata_stays_on_the_skill() {
     let (dir, workspace) = fixture();
     write_skill(dir.path(), "good", "Good skill.", &[], "body\n");
     write_skill(
         dir.path(),
         "bad",
         "Bad skill.",
-        &[("rustx.python-dependencies", r#"{"pypdf":"not a version"}"#)],
+        &[
+            ("rustx.python-dependencies", r#"{"pypdf":"not a version"}"#),
+            ("rustx.node-dependencies", r#"{"typescript":"5.8.0"}"#),
+        ],
         "body\n",
     );
     let outcome = project_discovery(&workspace).discover();
@@ -1000,15 +793,24 @@ fn malformed_dependency_declaration_excludes_only_its_own_package() {
             .iter()
             .map(rustx::skills::SkillPackage::name)
             .collect::<Vec<_>>(),
-        ["good"]
+        ["bad", "good"]
     );
-    assert!(matches!(
-        outcome.diagnostics.as_slice(),
-        [SkillDiagnostic::PackageInvalid {
-            cause: SkillPackageError::InvalidDependencyDeclaration { .. },
-            ..
-        }]
-    ));
+    assert_eq!(
+        outcome.packages[0].metadata()["rustx.python-dependencies"].as_str(),
+        Some(r#"{"pypdf":"not a version"}"#)
+    );
+    assert_eq!(
+        outcome.packages[0].metadata()["rustx.node-dependencies"].as_str(),
+        Some(r#"{"typescript":"5.8.0"}"#)
+    );
+    assert!(
+        outcome
+            .diagnostics
+            .iter()
+            .all(|fact| !matches!(fact, SkillDiagnostic::PackageWarning { .. })),
+        "{:?}",
+        outcome.diagnostics
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -1040,17 +842,17 @@ fn catalog_rendering_is_exact_and_publishes_host_skill_locations() {
         rustx::skills::SkillSnapshot::new(packages.into_iter().map(std::sync::Arc::new).collect());
     let rendered = render_skill_catalog(
         snapshot.catalog_entries(),
-        &rustx::skills::automatic_skill_roots(None, workspace.root()),
+        rustx::skills::SkillReadTool::Read,
     );
     let skills_root = workspace.root().join(".agents/skills");
     let pdf = skills_root.join("pdf/SKILL.md").display().to_string();
     let slides = skills_root.join("slides/SKILL.md").display().to_string();
     assert!(rendered.contains(&skills_root.display().to_string()));
     assert!(rendered.contains("<name>pdf</name>") && rendered.contains("<name>slides</name>"));
-    assert!(rendered.contains("prompt visibility, not filesystem access"));
+    assert!(rendered.contains("Use the read tool to load"));
     assert!(
-        !rendered.contains(&pdf) && !rendered.contains(&slides),
-        "only root paths enter the prompt"
+        rendered.contains(&pdf) && rendered.contains(&slides),
+        "each instruction path enters the prompt"
     );
     assert!(!rendered.contains("body"), "SKILL.md bodies never appear");
     assert!(
@@ -1063,130 +865,5 @@ fn catalog_rendering_is_exact_and_publishes_host_skill_locations() {
     // The empty snapshot has no entries; CapabilitySnapshot consequently
     // omits the entire system section.
     let empty = rustx::skills::SkillSnapshot::new(Vec::new());
-    assert!(empty.catalog_entries().is_empty());
-}
-
-// ---------------------------------------------------------------------------
-// Environment identity (pure digest semantics)
-// ---------------------------------------------------------------------------
-
-/// Same canonical input → same digest; dependency order does not matter;
-/// the store path is not an input.
-#[test]
-fn environment_digests_are_deterministic() {
-    let deps: BTreeMap<String, String> = [
-        ("pypdf".to_owned(), "5.9.0".to_owned()),
-        ("pillow".to_owned(), "11.3.0".to_owned()),
-    ]
-    .into_iter()
-    .collect();
-    let mut reversed: BTreeMap<String, String> = BTreeMap::new();
-    reversed.insert("pillow".to_owned(), "11.3.0".to_owned());
-    reversed.insert("pypdf".to_owned(), "5.9.0".to_owned());
-    assert_eq!(
-        python_environment_digest("linux", "x86_64", "Python 3.12.3", "pip 24.0", &deps),
-        python_environment_digest("linux", "x86_64", "Python 3.12.3", "pip 24.0", &reversed)
-    );
-    let digest = python_environment_digest("linux", "x86_64", "Python 3.12.3", "pip 24.0", &deps);
-    assert_eq!(digest.as_str().len(), 7 + 64);
-
-    // Different dependency input → different digest.
-    let other: BTreeMap<String, String> = [("pypdf".to_owned(), "5.10.0".to_owned())]
-        .into_iter()
-        .collect();
-    assert_ne!(
-        digest,
-        python_environment_digest("linux", "x86_64", "Python 3.12.3", "pip 24.0", &other)
-    );
-
-    // A relevant runtime-version change → different digest.
-    assert_ne!(
-        digest,
-        python_environment_digest("linux", "x86_64", "Python 3.13.0", "pip 24.0", &deps)
-    );
-
-    // Python and Node digests are distinct identities.
-    let node_deps: BTreeMap<String, String> = [("pdf-lib".to_owned(), "1.17.1".to_owned())]
-        .into_iter()
-        .collect();
-    let node_digest = node_environment_digest("linux", "x86_64", "v22.1.0", "10.2.3", &node_deps);
-    assert_ne!(
-        node_digest.as_str(),
-        digest.as_str(),
-        "python and node identities remain distinct"
-    );
-}
-
-/// A symlinked collection root is followed with ordinary path semantics and
-/// its target's packages publish normally.
-#[test]
-fn a_symlinked_collection_root_is_followed() {
-    let (dir, workspace) = fixture();
-    write_skill(dir.path(), "real", "Real skill.", &[], "body\n");
-    let store = dir.path().join("store");
-    write_skill(&store, "stored", "Stored skill.", &[], "body\n");
-    std::fs::rename(
-        dir.path().join(".agents/skills"),
-        dir.path().join("skills-backup"),
-    )
-    .expect("move collection aside");
-    std::os::unix::fs::symlink(
-        store.join(".agents/skills"),
-        dir.path().join(".agents/skills"),
-    )
-    .expect("symlink collection root");
-    let outcome = project_discovery(&workspace).discover();
-    assert_eq!(
-        outcome
-            .packages
-            .iter()
-            .map(rustx::skills::SkillPackage::name)
-            .collect::<Vec<_>>(),
-        ["stored"]
-    );
-    assert!(outcome.diagnostics.is_empty(), "{:?}", outcome.diagnostics);
-}
-
-/// A symlinked SKILL.md resolves through its target; the package publishes
-/// the canonical target location.
-#[test]
-fn a_symlinked_skill_markdown_is_followed() {
-    let (dir, workspace) = fixture();
-    write_skill(
-        dir.path(),
-        "linked-md",
-        "Linked instructions.",
-        &[],
-        "body\n",
-    );
-    let target = dir.path().join("definitions/instructions.md");
-    std::fs::create_dir_all(dir.path().join("definitions")).expect("definitions");
-    std::fs::rename(
-        dir.path().join(".agents/skills/linked-md/SKILL.md"),
-        &target,
-    )
-    .expect("move instructions out");
-    std::os::unix::fs::symlink(
-        &target,
-        dir.path().join(".agents/skills/linked-md/SKILL.md"),
-    )
-    .expect("symlink SKILL.md");
-    let outcome = project_discovery(&workspace).discover();
-    assert_eq!(
-        outcome
-            .packages
-            .iter()
-            .map(rustx::skills::SkillPackage::name)
-            .collect::<Vec<_>>(),
-        ["linked-md"]
-    );
-    assert!(outcome.diagnostics.is_empty(), "{:?}", outcome.diagnostics);
-    assert_eq!(
-        outcome.packages[0].location(),
-        target
-            .canonicalize()
-            .expect("canonical")
-            .display()
-            .to_string()
-    );
+    assert_eq!(empty.catalog_entries(), []);
 }

@@ -2,56 +2,87 @@
 
 ## Contract and ownership
 
-A Skill is a registered capability definition, not an immutable asset bundle.
-The process binds exactly User `~/rustx/.agents/skills` and Workspace
-`<workspace>/.agents/skills`. Discovery enumerates their direct candidate entries
-once, validates each candidate's `SKILL.md` frontmatter, and preserves deterministic
-Workspace-over-User replacement. An invalid Workspace winner never exposes the
-lower User definition. Collection/candidate bounds, canonical
-UTF-8 locations and a resolved regular-file `SKILL.md` check remain in the
-discovery owner. Roots follow ordinary path semantics: a symlinked candidate
-root — or a symlinked collection root — is resolved and its target enumerated,
-wherever it points, inside or outside its collection — discovery performs no
-containment check on roots, and the tools that open package files own path and
-permission rules.
+Skill discovery visits `<workspace>/.agents/skills` and then
+`~/rustx/.agents/skills`. The first valid definition for a name wins and aliases
+to the same instruction file are deduplicated. Discovery skips hidden entries,
+`node_modules`, and entries excluded by `.gitignore`, `.ignore` or `.fdignore`.
+It stops traversal at a `SKILL.md`. Standalone Markdown files with Skill
+frontmatter are discovered directly in each collection root. Nested directories
+are searched for `SKILL.md` packages, not standalone Markdown files.
 
-`skills/frontmatter.rs` opens a resolved SKILL.md path through the existing
-anchored directory I/O owner; a symlinked SKILL.md is read through its canonical
-target like every other link. It reads a cancellable prefix with 4 KiB bounded
-read-ahead and stops on the closing YAML delimiter. Two matching prefix reads verify the definition without
-using mtime/size/inode as content equality. No body UTF-8 validation occurs.
-The **frontmatter prefix**, including malformed newline-free input, is bounded to
-1 MiB. The file, body and assets have no discovery size limit. Missing delimiters,
-invalid YAML, field shapes, names, directory mismatches, malformed dependency
-metadata and unresolvable (for example broken-link) roots retain explicit
-candidate diagnostics. Internal resource symlinks are
-not inspected; actual Native Tools own their ordinary path/permission rules.
+Directory and file symlinks can point outside either collection. Discovered
+paths retain links below the collection root so package-relative references
+resolve beside the offered instruction file. Broken links and directory cycles
+are skipped. Package bodies and supporting files are opened on demand by the
+tools that use them.
 
-Identity is frontmatter-first, as Pi resolves it: a present `name` is the
-effective identity and wins over the offering directory name; an absent
-`name` falls back to the directory name. A present-but-different or
-non-standard name loads with a `PackageWarning` diagnostic, never an
-exclusion; merge, shadowing, and `[agent].skills` selection all key on the
-effective identity.
+`skills/frontmatter.rs` reads up to 2 MiB of frontmatter with 4 KiB cancellable
+read-ahead and stops at the closing YAML delimiter. Two matching prefix reads verify the
+definition using content equality. Discovery requires parseable YAML and a
+nonempty string description. It uses the parent directory name when the
+frontmatter supplies no string name. Nonstandard names and descriptions over
+1024 characters produce warnings. Optional fields, including generic
+`metadata`, do not gate discovery and do not install anything.
 
-`SkillPackage` stores one normalized definition, its dependency manifest, version
-and effective binding. It has no resource file list or materialization root.
+`SkillPackage` stores one normalized definition, its version and effective
+binding. It has no dependency manifest, resource file list, or
+materialization root. `rustx.python-dependencies` and
+`rustx.node-dependencies`, when present inside otherwise valid metadata, are
+uninterpreted text.
 `SkillSnapshot` publishes immutable catalog metadata, bindings, provenance and
 diagnostics. `all`, `exact` and `none` remain visibility choices, never filesystem
-ACLs. Bodies and resource files are read or executed only by normal Tools, at the
-actual host paths and under their existing authorization rules.
+ACLs. During agent execution, normal Tools read or execute bodies and resource
+files at their host paths under the existing authorization rules.
+
+## Skill display information
+
+Add an optional `agents/openai.yaml` inside a skill directory to customize its
+card in the Web UI.
+
+```yaml
+interface:
+  display_name: PDF Toolkit
+  short_description: Extract and review PDF content
+  icon_small: ./assets/pdf.svg
+  icon: lucide:file-text
+```
+
+Images use paths relative to the skill directory under `assets/`. The card
+tries `icon_small`, then `icon_large`, then the RustX `icon` field with a
+bundled Iconify Lucide icon. Images can be SVG, PNG, JPEG, or WebP up to 32 KiB.
+When display fields are missing, the card uses the skill's name and description
+from `SKILL.md` and the default icon.
+
+For skills installed in the global or workspace skill directory, open the card
+menu and choose **Edit display information**. **Upload image** previews a local
+image in the editor. On save, rustX stores it in the skill's `assets/` directory
+and sets `interface.icon_small` to its relative path. Identical uploads reuse
+the same asset. Saving preserves other metadata and leaves existing asset
+files in place. The skill's identifier, instructions, and runtime description
+come from `SKILL.md`.
+
+In the Web UI's Workspace skill list, a directory skill's menu can copy or
+move the package between the current Workspace and Global. The operation
+includes all authored files and directories, including the presentation
+sidecar and assets. A changed destination name updates the `name` in
+`SKILL.md`. Copies also set `metadata.rustx-default-disabled: true`, so
+automatic selection leaves the copy off until it is explicitly selected.
+An unchanged-name move preserves the instruction file verbatim. **Delete**
+removes the confirmed directory from its own scope.
+
+Package transfer accepts regular files and directories, with limits of
+4,096 entries, 64 nested levels, and 256 MiB of files. Symlinked installs
+and standalone Markdown files remain browseable.
 
 ## Version and configuration semantics
 
 `SkillVersionId` is `sha256:<64 lowercase hex>` over the domain
 `rustx-skill-definition-v1\n` and stable JSON serialization of normalized validated
 frontmatter. Struct field order and sorted metadata keys are deterministic.
-Description and compatibility use their validated trimmed values; absent optional
-fields/default false are normalized. Every recognized standard field and all
-metadata, including dependency declarations, participate. Recognized dependency
-metadata uses the existing parsed normalized pins and canonical sorted JSON, so
-embedded JSON formatting and equivalent normalized package names stay inert. YAML key order,
-comments, quote style and line endings do not. Absolute paths, provenance, body
+Absent optional fields and default false are normalized. Recognized standard
+fields and metadata participate as preserved values. Dependency-looking
+metadata is not parsed, normalized, or solved. YAML key order, comments,
+quote style and line endings do not. Absolute paths, provenance, body
 bytes, scripts, assets, timestamps and filesystem enumeration order do not.
 
 Effective source and actual location remain independent binding facts. Equal
@@ -61,16 +92,16 @@ parser and validation rules, hashing its definitions, candidates, effective
 provenance, invalid candidates and necessary diagnostics. They never treat the
 Skill collection as a generic recursive resource tree.
 
-Native notifications invalidate observations; they never supply trusted content.
-The watcher registers the collection and each direct candidate directory
-non-recursively, so atomic SKILL.md replacement and directory recreation remain
-observable. Only candidate/collection structure and direct SKILL.md events route
-to Skill capture; every direct collection entry, including a hidden entry or an
-ordinary file, can change the collection admission budget and invalidates that
-observation. Hidden subtrees, resource files and deeper paths do not. Existing bounded merging,
-overflow rescan, rearming, physical-directory deduplication, case spelling and
-explicit `configuration/reconcile` remain. A rescan still observes definitions
-only. An explicitly configured non-Skill input keeps its own owner's semantics.
+Native notifications invalidate observations. The watcher registers collections,
+grouping directories and package directories non-recursively. Atomic instruction
+replacement, ignore-file edits and collection recreation are observed without
+walking package assets. Configuration capture compares the same discovered
+definitions on both sides of the capture fence for both collections. Changes
+to linked instruction files and linked collection directories are also observed.
+Every direct entry in a scanned collection or grouping directory participates
+in its admission budget, including hidden entries, so their creation/removal
+also invalidates source discovery. Hidden subtrees remain unobserved and package
+assets remain outside configuration scanning.
 
 A body/asset edit or semantically identical YAML produces no configuration
 revision, capability preparation or `configuration_applied` fact. Changes outside
@@ -80,11 +111,9 @@ fenced safe boundary, so future invocation overrides observe additions, edits,
 disabling and removal. This metadata publication shares existing Tool/environment
 owners, preserves CapabilityRevision and records no effective configuration fact;
 admitted Attempts retain their original catalog. The capability coordinator retains
-that published catalog for subsequent live-source recovery. Root dependency
-preparation merges only Root-selected
-Skills; a child prepares only its frozen selected declarations through the
-existing supervised EnvironmentStore. Unselected conflicting declarations cannot
-start package managers or fail an unrelated Agent's environment.
+that published catalog for subsequent live-source recovery. Selecting, hiding,
+or removing Skills does not change the effective tool environment and does
+not start an interpreter or package manager.
 
 Existing capture freshness checks, stale-preparation fences and safe publication
 boundaries remain authoritative. An Attempt owns its admitted immutable definition
@@ -95,33 +124,30 @@ by a configuration fact.
 
 ## Local child execution
 
-IPC **v38** carries selected Skill bindings, catalog metadata, dependency
-manifests and effective provenance. The child installs those values directly and
-retains the actual SKILL.md location and source roots. It never rediscovers Skills,
-receives a package file list, copies assets or verifies a full-content digest.
-Profile digest **v8** frames the definition, frozen dependencies and live
-source/location binding. No compatibility branch remains.
+IPC **v39** carries selected Skill bindings, catalog metadata and effective
+provenance. The child installs those values directly and retains the actual
+instruction file location. It never rediscovers Skills, receives a package
+file list, copies assets, verifies a full-content digest, or materializes a
+dependency environment. Profile digest **v9** frames the definition and the
+live source/location binding. No compatibility branch remains.
 
 The child's model-visible definition and authorization cannot expand when another
 Skill appears or frontmatter changes on disk. Ordinary Read/Bash operations can
 observe the current body or script at execution time. Deleted/moved runtime files
 fail through the ordinary Tool operation, rather than child initialization.
-The environment store uses the ordinary product/Conversation identity, so a
-resumed child reuses immutable prepared dependency environments across activations.
-Dependency preparation is explicit selected execution work; it does not inspect
-Skill bodies/assets. Existing child cancellation, parent-loss, ownership commit
-and terminal semantics remain the physical lifecycle authority. The child's
-environment backend receives the preparation owner's cancellation signal, and
-the guard awaits physical process settlement before reporting preparation failure.
+Existing child cancellation, parent-loss, ownership commit and terminal
+semantics remain the physical lifecycle authority. Managed Python keeps its
+own package store and supervised uv lifecycle; that owner is not a Skill
+environment.
 
 ## Structural proof and regression map
 
 | Path | Authoritative implementation | Excluded work and evidence |
 | --- | --- | --- |
-| Discovery | `skills/package.rs`, `frontmatter.rs`, `identity.rs` | Direct collection enumeration and SKILL.md prefix only. Tests use 10 GiB assets, a 4 GiB body, 4,200 nested files and an internal resource symlink; actual file-open/read counters admit only SKILL.md, with no package directory listing. |
-| Revision / rescan | `local_runtime/resource_directory.rs`, `resource_directory/evidence.rs` | The skills entry delegates to discovery before generic traversal. Both complete and overflow observations use the same definition evidence. Revision tests assert only two SKILL.md opens and zero resource-directory listings. |
-| Configuration preparation | `configuration/capture.rs`, `prospective.rs`, `capabilities/coordinator.rs` | Captured definitions are passed by value. Selected-only dependency merging; no body/asset inputs. Tests cover inert body edits, unused conflicts, safe Attempt snapshots, stale successors, source replacement and Journal differences. |
-| Child initialization | `runtime/subagent/resolver.rs`, `ipc.rs`, `composition/subagent_child.rs` | Metadata/manifest installation, explicit selected environment preparation, no Skill file I/O. `skills/materialization.rs`, recursive package walking and package-content identity APIs are deleted. Composition tests retain original host locations and versions across rewritten definitions/new ambient Skills; no private Skill copy exists. |
+| Discovery | `skills/package.rs`, `frontmatter.rs`, `identity.rs` | Collection traversal and instruction-file prefix only. Tests use 10 GiB assets, a 4 GiB body, 4,200 nested files and an internal resource symlink; actual file-open/read counters admit only SKILL.md, with no package directory listing. |
+| Revision / rescan | `local_runtime/resource_directory.rs`, `resource_directory/evidence.rs` | Skill discovery owns its revision separately from generic resource traversal. Revision tests assert only two SKILL.md opens and zero resource-directory listings. |
+| Configuration preparation | `configuration/capture.rs`, `prospective.rs`, `capabilities/coordinator.rs` | Captured definitions are passed by value. No dependency merge and no environment writes. Tests cover inert body edits, conflicting metadata, safe Attempt snapshots, stale successors, source replacement and Journal differences. |
+| Child initialization | `runtime/subagent/resolver.rs`, `ipc.rs`, `composition/subagent_child.rs` | Frozen metadata and location only. IPC v39 and profile digest v9 carry no dependency manifest. Composition tests retain original host locations across rewritten definitions; no private Skill copy or Skill environment exists. |
 
 Native Tool, lifecycle, automatic watch (atomic replacement/recreation, overflow,
 merging and repeated-rescan no-op), source precedence and client protocol suites
@@ -155,3 +181,27 @@ of hardware timing. Configuration revision and child-copy boundaries are proved
 by their dedicated tests and deleted call paths, rather than extrapolated from
 this discovery-only benchmark. See the [validation report](skill-discovery/validation.md) for completed commands,
 counts, comparison data and CI status.
+
+## Pi parity and removal map
+
+Reference pin: `earendil-works/pi` `473515f9c297c75cf2c3ebb3ba027049ed836d27`
+(`packages/coding-agent/src/core/skills.ts`, `resource-loader.ts`,
+`docs/skills.md`, and regression `2781-skill-collision-precedence`).
+
+Pi is the feature boundary for instruction discovery, not a product to copy.
+rustX keeps its own User and Workspace directories and does not adopt Pi's
+package distribution, `~/.pi` layout, slash commands, or plugin host.
+
+| Pi behavior | rustX |
+| --- | --- |
+| Discover `SKILL.md` and publish a compact name/description/location catalog | Preserved. Bodies and assets stay on demand. |
+| Project sources win over user sources; the same real file is one Skill | Preserved as Workspace over User, with same-file deduplication. |
+| Malformed YAML or a missing description skips that Skill and leaves the others usable | Preserved. Name and description-length warnings do not hide a valid definition. |
+| `disable-model-invocation` hides a Skill from the model catalog | Preserved. |
+| Standard `metadata`, `compatibility`, and `allowed-tools` are descriptive | Preserved, including uninterpreted `rustx.python-dependencies` and `rustx.node-dependencies`. They grant no install and no permission. |
+| No Skill-owned virtualenv, `PATH` prefix, or package-manager probe | Removed from rustX. `skills/dependencies.rs`, `skills/environments.rs`, `ToolEnvironmentOverlay`, and the Skill fields on snapshots, IPC, and profile digests are deleted. |
+| Managed executable packages keep their own environment | Preserved on Managed Python (`src/tools/python.rs`), which is not a Skill. |
+
+The following Pi product surfaces are intentionally absent: slash commands,
+skill installers, package registries, and a second watcher. Native refresh
+and configuration publication remain the only application path.

@@ -55,18 +55,29 @@ fn definition_identity_normalizes_yaml_and_includes_all_standard_fields() {
 }
 
 #[test]
-fn dependency_metadata_uses_normalized_pins_rather_than_embedded_json_formatting() {
+fn dependency_metadata_is_uninterpreted_frontmatter() {
     let dir = tempfile::tempdir().unwrap();
     let one = skill(
         dir.path(),
-        "---\nname: guide\ndescription: Guide\nmetadata:\n  rustx.python-dependencies: '{\"PyPDF\":\"1.0\", \"Pillow\": \"2.0\"}'\n---\n",
+        "---\nname: guide\ndescription: Guide\nmetadata:\n  rustx.python-dependencies: '{\"PyPDF\":\"1.0\", \"Pillow\": \"2.0\"}'\n  rustx.node-dependencies: not-a-manifest\n---\n",
     );
     let two = skill(
         dir.path(),
-        "---\nname: guide\ndescription: Guide\nmetadata:\n  rustx.python-dependencies: '{\"pillow\":\"2.0\",\"pypdf\":\"1.0\"}'\n---\n",
+        "---\nname: guide\ndescription: Guide\nmetadata:\n  rustx.python-dependencies: '{\"pillow\":\"2.0\",\"pypdf\":\"1.0\"}'\n  rustx.node-dependencies: not-a-manifest\n---\n",
     );
-    assert_eq!(one.dependencies(), two.dependencies());
-    assert_eq!(one.version_id(), two.version_id());
+    assert_eq!(
+        one.metadata()["rustx.python-dependencies"].as_str(),
+        Some(r#"{"PyPDF":"1.0", "Pillow": "2.0"}"#)
+    );
+    assert_eq!(
+        one.metadata()["rustx.node-dependencies"].as_str(),
+        Some("not-a-manifest")
+    );
+    assert_ne!(
+        one.version_id(),
+        two.version_id(),
+        "uninterpreted metadata keeps its literal text in the definition"
+    );
 }
 
 #[test]
@@ -126,27 +137,34 @@ fn sparse_gigabytes_and_thousands_of_assets_cost_only_bounded_header_io() {
 }
 
 #[test]
-fn malformed_prefixes_are_bounded_cancellable_and_diagnosed() {
+fn malformed_prefixes_are_diagnosed_and_large_definitions_are_loaded() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
     std::fs::create_dir(root.join("guide")).unwrap();
     for header in ["not YAML", "---\nname: guide\n", "---\nname: [\n---\n"] {
         std::fs::write(root.join("guide/SKILL.md"), header).unwrap();
         let outcome = SkillDiscovery::user_root(root.clone()).discover();
-        assert!(outcome.packages.is_empty());
+        assert_eq!(
+            outcome.packages,
+            [] as [crate::skills::package::SkillPackage; 0]
+        );
         assert_eq!(outcome.diagnostics.len(), 1);
     }
-    let mut file = std::fs::File::create(root.join("guide/SKILL.md")).unwrap();
-    file.write_all(b"---\nname: guide\ndescription: ").unwrap();
-    file.set_len(4 * 1024 * 1024 * 1024).unwrap();
-    super::frontmatter::READ_BYTES.with(|v| v.set(0));
-    assert!(
-        super::frontmatter::read(&root.join("guide/SKILL.md"), &CancellationSignal::new())
-            .unwrap_err()
-            .contains("1 MiB")
+    let note = "x".repeat(1024 * 1024 + 1);
+    std::fs::write(
+        root.join("guide/SKILL.md"),
+        format!("\u{feff}---\rname: guide\rdescription: Guide\rmetadata:\r  note: {note}\r---\r"),
+    )
+    .unwrap();
+    let outcome = SkillDiscovery::user_root(root.clone()).discover();
+    assert_eq!(
+        outcome.packages[0].metadata()["note"].as_str(),
+        Some(note.as_str())
     );
-    super::frontmatter::READ_BYTES
-        .with(|v| assert!(v.get() <= super::frontmatter::MAX_FRONTMATTER_BYTES as u64 + 4096));
+    assert_eq!(
+        outcome.diagnostics,
+        [] as [crate::skills::diagnostics::SkillDiagnostic; 0]
+    );
     let signal = CancellationSignal::new();
     signal.cancel();
     super::frontmatter::READ_BYTES.with(|v| v.set(0));
@@ -156,6 +174,22 @@ fn malformed_prefixes_are_bounded_cancellable_and_diagnosed() {
             .contains("cancelled")
     );
     super::frontmatter::READ_BYTES.with(|v| assert_eq!(v.get(), 0));
+}
+
+#[test]
+fn unterminated_frontmatter_stops_at_the_prefix_budget() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().canonicalize().unwrap().join("SKILL.md");
+    let mut file = std::fs::File::create(&path).unwrap();
+    file.write_all(b"---\nname: guide\ndescription: ").unwrap();
+    file.set_len(64 * 1024 * 1024).unwrap();
+    super::frontmatter::READ_BYTES.with(|count| count.set(0));
+    let error = super::frontmatter::read(&path, &CancellationSignal::new()).unwrap_err();
+    assert!(error.contains("frontmatter exceeds"), "{error}");
+    super::frontmatter::READ_BYTES.with(|count| {
+        let limit = super::frontmatter::MAX_FRONTMATTER_BYTES as u64;
+        assert!((limit..=limit + 4096).contains(&count.get()));
+    });
 }
 
 #[test]
