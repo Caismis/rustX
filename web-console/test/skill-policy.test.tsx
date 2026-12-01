@@ -1,9 +1,9 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { afterEach, expect, it } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 import { cfg3Client, cfg3Host } from './cfg3-fixture';
 import { chooseOption, openResourceModule, settingsReady, SettingsSurface } from './settings-harness';
 import { userSettingsTarget, workspaceSettingsTarget } from '../src/app/settings/projection';
-import type { MethodResult } from '../../protocol/app-server/v82';
+import type { MethodResult, SkillDisplay } from '../../protocol/app-server/v82';
 
 afterEach(cleanup);
 const writes = (subject: ReturnType<typeof cfg3Client>) => subject.request.mock.calls.flatMap(([op]) => op.method === 'configuration/sourceWrite' ? [op.params] : []);
@@ -41,6 +41,83 @@ async function skills(workspace = false, options: {
   return subject;
 }
 const toggle = (name: string) => within(screen.getByRole('listitem', { name })).getByRole('switch');
+
+it.each(['own catalog', 'early Save', 'external catalog'] as const)(
+  'preserves a second display edit and its revision across %s', async timing => {
+    const workspace = timing === 'early Save';
+    const page = catalogPage(['proof']).page;
+    const skill = page.data[0];
+    if (workspace) skill.provenance.source = 'workspace';
+    let display: SkillDisplay = { revision: 'display-1', authored: { short_description: 'Original' } };
+    const iconPath = './assets/icon-generated.svg';
+    let release!: () => void;
+    const refresh = new Promise<void>(resolve => { release = resolve; });
+    let heldLists = 0;
+    const subject = cfg3Client(async op => {
+      if (op.method === 'skills/list') {
+        if (workspace && op.params.target.kind === 'user') return catalogPage([]);
+        if (display.revision !== 'display-1') { heldLists++; await refresh; }
+        return { type: 'skills', page: { ...page, data: [{ ...skill, display: structuredClone(display) }] } };
+      }
+      if (op.method === 'skills/read' && op.params.kind === 'metadata') {
+        return { type: 'skill_content', content: { skill: { ...skill, display }, revision: skill.metadata_revision,
+          kind: 'metadata', data_base64: 'ew==', next_offset: '1' } };
+      }
+      if (op.method === 'configuration/sourceWrite' && op.params.mutation.kind === 'skill_display') {
+        if (op.params.expected_revision !== display.revision) throw new Error('Display revision conflict');
+        const { authored, upload } = op.params.mutation;
+        const revision = display.revision === 'display-1' ? 'display-2' : 'display-3';
+        display = { revision, authored: upload ? { ...authored, icon_small: iconPath } : authored };
+        return { type: 'sources_written', revision, configuration_revision: 'config-revision' };
+      }
+    });
+    render(<SettingsSurface client={subject.client} target={workspace ? workspaceSettingsTarget('A', 'A') : userSettingsTarget} host={cfg3Host(subject)} />);
+    await settingsReady();
+    await openResourceModule('skills');
+    fireEvent.click(await screen.findByRole('button', { name: 'proof' }));
+    const description = () => screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Short description' });
+    const save = () => screen.getByRole<HTMLButtonElement>('button', { name: 'Save' });
+    fireEvent.change(description(), { target: { value: 'First edit' } });
+    if (timing !== 'external catalog') {
+      vi.stubGlobal('Image', class { decode() { return Promise.resolve(); } });
+      try {
+        const file = new File(['<svg/>'], 'first.svg', { type: 'image/svg+xml' });
+        fireEvent.change(screen.getByLabelText('Upload image', { selector: 'input' }), { target: { files: [file] } });
+        await screen.findByText(file.name);
+      } finally { vi.unstubAllGlobals(); }
+    }
+    fireEvent.click(save());
+    await waitFor(() => {
+      expect(heldLists).toBeGreaterThan(0);
+      expect(description().matches(':disabled')).toBe(false);
+      expect(save().disabled).toBe(true);
+    });
+    fireEvent.change(description(), { target: { value: 'Second edit' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Skills' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Keep editing' }));
+    if (timing === 'external catalog') display = { revision: 'display-1', authored: { short_description: 'Original' } };
+    if (timing !== 'early Save') await act(async () => release());
+    expect(description().value).toBe('Second edit');
+    expect(save().disabled).toBe(false);
+    fireEvent.click(save());
+    await waitFor(() => expect(writes(subject)).toHaveLength(2));
+    expect(writes(subject)[1]).toMatchObject({ expected_revision: 'display-2', mutation: { authored: { short_description: 'Second edit' } } });
+    if (timing === 'external catalog') {
+      await screen.findByText(/Display revision conflict/);
+      expect(description().value).toBe('Second edit');
+      fireEvent.click(save());
+      await waitFor(() => expect(writes(subject)).toHaveLength(3));
+      expect(writes(subject)[2].expected_revision).toBe('display-2');
+      fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+      await waitFor(() => expect(description().value).toBe('Original'));
+    } else {
+      expect(writes(subject)[1].mutation).toMatchObject({ authored: { icon_small: iconPath }, upload: undefined });
+      await act(async () => release());
+      await waitFor(() => expect(screen.getByLabelText<HTMLInputElement>('Small icon path').value).toBe(iconPath));
+    }
+    expect(save().disabled).toBe(true);
+  },
+);
 const policy = () => screen.getByRole('combobox', { name: /Skill access$/ });
 async function settled() { await waitFor(() => expect((policy() as HTMLButtonElement).disabled).toBe(false)); }
 

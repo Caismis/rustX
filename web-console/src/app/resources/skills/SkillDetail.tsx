@@ -21,7 +21,15 @@ import { Textarea } from '@/components/ui/textarea';
  * never captured at bind time, so a second save fences the post-write
  * revision and an external advance surfaces as a CAS conflict instead of
  * being silently overwritten. */
-export type SkillDisplayWriter = (authored: SkillDisplayWrite, upload: SkillIconUpload | undefined, expected_revision: string) => Promise<void>;
+export type SkillDisplayWriter = (authored: SkillDisplayWrite, upload: SkillIconUpload | undefined,
+  transaction: { expected_revision: string; committed: (revision: string) => void }) => Promise<void>;
+
+function cleanDisplay(draft: SkillDisplayWrite): SkillDisplayWrite {
+  return Object.fromEntries(Object.entries(draft).flatMap(([key, value]) => {
+    const text = value?.trim();
+    return text ? [[key, text]] : [];
+  }));
+}
 
 const MAX_ICON_BYTES = 32 * 1024;
 const IMAGE_TYPES: Readonly<Record<string, SkillIconMediaType>> = {
@@ -68,50 +76,38 @@ export function SkillDetail({ client, target, name, display, owner, write, onDel
     return () => { alive = false; };
   }, [client, target, name]);
 
-  const authored = display?.authored;
-  const [draft, setDraft] = useState<SkillDisplayWrite>(authored ?? {});
+  // After acknowledgement the catalog can still show the pre-save revision.
+  // Keep subsequent field edits separate so the matching listing can supply
+  // all untouched fields, including the path generated for an uploaded icon.
+  const [base, setBase] = useState<SkillDisplay | null | undefined>(display);
+  const [pending, setPending] = useState<{ catalog: SkillDisplay; uploaded: boolean }>();
+  const [edits, setEdits] = useState<SkillDisplayWrite>({});
+  const authored = base?.authored;
+  const draft = { ...authored, ...edits };
   const [selectedImage, setSelectedImage] = useState<{ name: string; upload: SkillIconUpload }>();
   const [reading, setReading] = useState(false);
   const [failure, setFailure] = useState('');
   const fileInput = useRef<HTMLInputElement>(null);
-  // A committed save can echo server-normalized authored values (e.g. a
-  // generated asset icon path): re-seed the staged draft when the native
-  // display revision advances because of our own write, or while no user
-  // edit is staged. An external advance over a staged draft is a real
-  // divergence the CAS layer must reject, not something to silently absorb.
-  const lastRevision = useRef(display?.revision);
-  const userEdited = useRef(false);
-  const ownWrite = useRef(false);
-  // The authoritative revision this draft was seeded from — the CAS fence
-  // every save carries. It advances only with a re-seed (own write's echo or
-  // an untouched draft), never mid-flight.
-  const draftBase = useRef(display?.revision);
   const [saving, setSaving] = useState(false);
-  useEffect(() => {
-    if (lastRevision.current === display?.revision) return;
-    lastRevision.current = display?.revision;
-    if (ownWrite.current || !userEdited.current) {
-      setDraft(display?.authored ?? {});
-      setSelectedImage(undefined);
-      setFailure('');
-      userEdited.current = false;
-      draftBase.current = display?.revision;
-    }
-    ownWrite.current = false;
-  }, [display]);
   const iconSectionId = useId();
 
   const update = (key: keyof SkillDisplayWrite, value: string) => {
-    userEdited.current = true;
-    setDraft(current => ({ ...current, [key]: value }));
+    setEdits(current => ({ ...current, [key]: value }));
     if (key === 'icon_small' || key === 'icon_large') { setSelectedImage(undefined); setFailure(''); }
   };
-  const clean = Object.fromEntries(Object.entries(draft).flatMap(([key, value]) => {
-    const text = value?.trim();
-    return text ? [[key, text]] : [];
-  }));
-  const changed = !!selectedImage || (Object.keys({ ...authored, ...clean }) as (keyof SkillDisplayWrite)[])
-    .some(key => authored?.[key] !== clean[key]);
+  const clean = cleanDisplay(draft);
+  const changed = !!selectedImage || (Object.keys(edits) as (keyof SkillDisplayWrite)[])
+    .some(key => (authored?.[key] ?? undefined) !== clean[key]);
+  useEffect(() => {
+    if (saving || !display?.revision || base === display) return;
+    if (base?.revision !== display.revision) {
+      if (changed || display === pending?.catalog) return;
+      setEdits({});
+      setFailure('');
+    }
+    setBase(display);
+    setPending(undefined);
+  }, [display, base, pending, changed, saving]);
   const pathsChanged = clean.icon_small !== authored?.icon_small || clean.icon_large !== authored?.icon_large;
   const assetPath = clean.icon_small ?? clean.icon_large;
   const preview = selectedImage ? { kind: 'asset' as const, ...selectedImage.upload }
@@ -120,8 +116,7 @@ export function SkillDetail({ client, target, name, display, owner, write, onDel
   const iconLabel = selectedImage ? selectedImage.name
     : assetPath ? tx('resources:skills.asset-icon') : clean.icon ?? tx('resources:skills.default-icon');
   const setIcon = (iconName?: string) => {
-    userEdited.current = true;
-    setDraft(current => ({ ...current, icon: iconName, icon_small: undefined, icon_large: undefined }));
+    setEdits(current => ({ ...current, icon: iconName, icon_small: undefined, icon_large: undefined }));
     setSelectedImage(undefined); setFailure('');
   };
   const chooseImage = async (event: ChangeEvent<HTMLInputElement>) => {
@@ -142,37 +137,48 @@ export function SkillDetail({ client, target, name, display, owner, write, onDel
       const image = new Image();
       image.src = skillAssetUrl(upload);
       await image.decode();
-      userEdited.current = true;
       setSelectedImage({ name: file.name, upload });
     } catch { setFailure(tx('resources:skills.upload-invalid')); }
     finally { setReading(false); }
   };
 
-  // Display fields stage as a page-local draft: the footer commits them
-  // through the same save gesture as every other unit on the page. The save
-  // returns its write promise, so `page.saving` covers the whole submit +
-  // settle window — a second Save waits on it, the navigation guard stays
-  // armed through `changed`, and the fields stay locked below, so no edit
-  // can be lost under an in-flight read-back and the page never reports a
-  // batch done before this write answered.
   useEffect(() => {
-    const editable = !!write && !!display?.revision && !!draftBase.current;
+    const expected_revision = base?.revision;
+    const editable = !!write && !!display?.revision && !!expected_revision;
     return setLocal?.(editable && changed,
-      editable ? () => {
-        if (saving) return Promise.resolve();
+      editable ? async () => {
+        if (!changed || saving || reading) return;
         setSaving(true);
-        ownWrite.current = true;
-        return Promise.resolve(write(clean, selectedImage?.upload, draftBase.current!))
-          // A committed upload must release the preview intent — keeping it
-          // would hold `changed` true and the page would stay dirty forever.
-          .then(() => setSelectedImage(undefined))
-          .catch(error => { ownWrite.current = false; setFailure(String(error)); })
-          .finally(() => setSaving(false));
+        try {
+          let fields = display.revision === expected_revision ? display.authored : base.authored;
+          if (pending?.uploaded && display.revision !== expected_revision) {
+            // Save was pressed again before the catalog caught up. Read the
+            // descriptor for normalized fields; the write still uses our fence.
+            const generation = client.getSnapshot().generation;
+            const current = () => client.getSnapshot().generation === generation;
+            const { content } = await client.request({ method: 'skills/read', params: {
+              target, name, kind: 'metadata', offset: '0', max_bytes: 1,
+            } }, 'skill_content', undefined, current);
+            if (!current()) throw new Error(tx('resources:scope.unavailable'));
+            if (content.skill.display?.revision !== expected_revision) throw new Error(tx('settings:unsaved.save-conflict'));
+            fields = content.skill.display.authored;
+          }
+          const submitted = cleanDisplay({ ...fields, ...edits });
+          await write(submitted, selectedImage?.upload, { expected_revision, committed: revision => {
+            setBase({ revision, authored: submitted });
+            setPending({ catalog: display, uploaded: !!selectedImage });
+            setEdits({});
+            setSelectedImage(undefined);
+            setFailure('');
+          } });
+        } catch (error) { setFailure(String(error)); }
+        finally { setSaving(false); }
       } : undefined,
-      editable ? () => { setDraft(authored ?? {}); setSelectedImage(undefined); setFailure(''); userEdited.current = false; draftBase.current = display?.revision; } : undefined);
-    // `draft`/`selectedImage` must be deps: the save closure commits exactly
-    // what they captured — a boolean `changed` alone would keep a stale clean.
-  }, [setLocal, changed, draft, selectedImage, write, display?.revision, saving]);
+      editable ? () => {
+        if (display !== pending?.catalog) { setBase(display); setPending(undefined); }
+        setEdits({}); setSelectedImage(undefined); setFailure('');
+      } : undefined);
+  }, [setLocal, base, pending, edits, selectedImage, display, changed, write, saving, reading, client, target, name, tx]);
 
   const title = display?.authored.display_name ?? name;
   const editable = !!write && !!display?.revision;

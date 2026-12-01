@@ -163,20 +163,21 @@ function ResourcePage({ module, visible, client, host, authority, associations, 
     if (module === 'skills') setSkillCatalogRefresh(value => value + 1);
     if (showingWorkspace && module !== 'skills') globalActor.send({ type: 'REFRESH' });
   };
-  const bindSkillWrite = (skill: SkillDescriptor, expected_revision?: string) => {
-    if (!expected_revision || !editable) return;
+  const bindSkillWrite = (skill: SkillDescriptor) => {
     const { endpoint, authorityRevision } = client.getSnapshot();
     const hostAuthority = authority.capture();
-    return async (mutation: SourceMutation) => {
+    return async (mutation: SourceMutation, expected_revision: string, committed?: (revision: string) => void) => {
       const current = () => {
         const snapshot = client.getSnapshot();
         return snapshot.endpoint === endpoint && snapshot.authorityRevision === authorityRevision && snapshot.connection === 'connected';
       };
       const unavailable = () => new Error(tx('resources:scope.unavailable'));
       if (!current()) throw unavailable();
+      let revision: string;
       if (skill.provenance.source === 'user') {
-        await client.request({ method: 'configuration/sourceWrite', params: { target: { kind: 'user' }, expected_revision, mutation } },
+        const receipt = await client.request({ method: 'configuration/sourceWrite', params: { target: { kind: 'user' }, expected_revision, mutation } },
           'sources_written', undefined, current);
+        revision = receipt.revision;
       } else {
         if (!workspaceId || !endpoint || !directory || !hostAuthority?.current()
           || !sameEndpoint(hostAuthority.scope.endpoint, endpoint) || !host?.configureWorkspace) throw unavailable();
@@ -184,27 +185,24 @@ function ResourcePage({ module, visible, client, host, authority, associations, 
           kind: 'write', expected_directory: directory, expected_revision, mutation,
         });
         if (result.kind !== 'write') throw unavailable();
+        revision = result.commit.acknowledgement.revision;
       }
-      // A committed skill write re-reads the catalog immediately: display
-      // authored values (e.g. a generated asset icon path) are settled only by
-      // a fresh listing, never by the write acknowledgement alone.
+      // Record the acknowledged revision before requesting normalized fields.
+      committed?.(revision);
       refresh();
     };
   };
   const bindSkillDisplayWrite = (skill: SkillDescriptor): SkillDisplayWriter | undefined => {
     if (!skill.display?.revision || !editable) return;
-    // The CAS revision is supplied per call from the draft's own base — never
-    // captured at bind time — so a second save fences the post-write revision
-    // and an external advance surfaces as a conflict.
-    return (authored, upload, expected_revision) => {
-      const write = bindSkillWrite(skill, expected_revision);
-      if (!write) return Promise.reject(new Error(tx('resources:scope.unavailable')));
-      return write({ kind: 'skill_display', name: skill.catalog.name, authored, upload });
-    };
+    const write = bindSkillWrite(skill);
+    return (authored, upload, { expected_revision, committed }) =>
+      write({ kind: 'skill_display', name: skill.catalog.name, authored, upload }, expected_revision, committed);
   };
   const bindSkillDelete = (skill: SkillDescriptor) => {
-    const write = bindSkillWrite(skill, skill.operation_revision ?? undefined);
-    if (write) return () => write({ kind: 'skill_delete', name: skill.catalog.name });
+    const revision = skill.operation_revision;
+    if (!editable || !revision) return;
+    const write = bindSkillWrite(skill);
+    return () => write({ kind: 'skill_delete', name: skill.catalog.name }, revision);
   };
   const resourceNames = (shown: SourceSettings | undefined, owner: SourceScope) => module === 'subagents'
     ? shown?.agents.filter(agent => agent.scope === owner).map(agent => agent.name) ?? []
