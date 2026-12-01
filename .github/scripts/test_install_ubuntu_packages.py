@@ -27,11 +27,14 @@ class UbuntuPackages(unittest.TestCase):
         self.addCleanup(self.patch.stop)
 
     @mock.patch.object(installer.subprocess, "run")
-    def test_official_archive_is_selected_before_refresh_and_install(self, run):
+    def test_prioritized_mirrors_are_selected_before_refresh_and_install(self, run):
         observations = []
         run.side_effect = lambda *args, **kwargs: observations.append(self.mirrors.read_text())
         installer.install(["bubblewrap", "apparmor-profiles", "libreoffice-writer"])
-        self.assertEqual(observations, ["https://archive.ubuntu.com/ubuntu/\n"] * 2)
+        self.assertEqual(observations, [
+            "https://archive.ubuntu.com/ubuntu/\tpriority:1\n"
+            "http://azure.archive.ubuntu.com/ubuntu/\tpriority:2\n"
+        ] * 2)
         commands = [call.args[0] for call in run.call_args_list]
         self.assertEqual(commands[0][-1], "update")
         self.assertEqual(commands[1][-5:], ["install", "--yes", "bubblewrap", "apparmor-profiles", "libreoffice-writer"])
@@ -48,11 +51,17 @@ class UbuntuPackages(unittest.TestCase):
         microsoft = self.sources_dir / "microsoft-prod.sources"
         microsoft.write_text("URIs: https://packages.microsoft.com/ubuntu/26.04/prod\n")
         archive = self.sources_dir / "ubuntu.sources"
-        archive.write_text("URIs: https://archive.ubuntu.com/ubuntu/\n")
+        archive_source = (
+            "URIs: mirror+file:/etc/apt/apt-mirrors.txt\n"
+            "Suites: noble noble-updates noble-security\n"
+            "Components: main universe\n"
+            "Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg\n"
+        )
+        archive.write_text(archive_source)
         installer.install(["libclang-dev"])
         self.assertFalse(microsoft.exists())
         self.assertTrue((self.sources_dir / "microsoft-prod.sources.disabled").exists())
-        self.assertTrue(archive.exists())
+        self.assertEqual(archive.read_text(), archive_source)
         self.assertEqual(run.call_count, 2)
 
     @mock.patch.object(installer.subprocess, "run")
