@@ -918,7 +918,7 @@
           "treatment": "Toolbar markup adapted; Actual time stays a visible rustX switch."
         }
       ],
-      "local_sha256": "ed416c636a6bc035103b866b915c1b4902f404286abca13382d626cf6d164229"
+      "local_sha256": "23fe8692b815892bf654afa09f43502297f6fe0be2bafbc50918ff1632b4cedb"
     },
     {
       "upstream": "packages/client/ui-trajectory/src/client/TrajectoryTable.tsx",
@@ -3271,7 +3271,7 @@
         "clsx",
         "react"
       ],
-      "local_sha256": "7359388897ad82415403d3b3675f8606db42528bd1d6f1aa16382e007c5f9191",
+      "local_sha256": "34c0d1e6eb6f632fc074fd9ea837edae5ef0df4b3ddcc1460b0977a92b69232e",
       "classification": "B",
       "additional_sources": [
         {
@@ -3354,7 +3354,7 @@
         }
       ],
       "commit": "c291e7961a515f6d7af9304e7fd1d257929aef26",
-      "local_sha256": "d915c64c113d4cf1615d6dc945816ad3022fee463967496253d5487b72f41e35"
+      "local_sha256": "fc0fd8865aca074666798956c86156dbd20b60431afa02d7c9cb77e39be1b233"
     },
     {
       "upstream": "packages/client/ui-primitives/tests/markdown-incremental.client.spec.tsx",

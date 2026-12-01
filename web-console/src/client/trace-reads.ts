@@ -469,7 +469,7 @@ export class TraceReads {
   private readonly lineageLoads = new Map<string, { epoch: number; current: () => boolean; work: Promise<void> }>();
   loadLineageTrace(id: string): Promise<void> {
     const trace = this.port.state().views[id]?.trace;
-    if (!trace || trace.page.next_cursor != null || trace.lineageCursor === null) return Promise.resolve();
+    if (!trace || trace.loading || trace.page.next_cursor != null || trace.lineageCursor === null) return Promise.resolve();
     const existing = this.lineageLoads.get(id);
     if (existing?.epoch === trace.epoch && existing.current()) return existing.work;
     const observation = this.port.observe(id);
@@ -487,7 +487,7 @@ export class TraceReads {
   private async fetchLineagePage(id: string, trace: TraceCache, target: AttachmentTarget, current: () => boolean): Promise<void> {
     const node = this.port.state().views[id]?.nodeId ?? null;
     if (!current()) return;
-    this.port.setSession(id, { trace: { ...this.port.state().views[id]!.trace!, loading: true, error: undefined } });
+    this.port.setSession(id, { trace: { ...this.port.state().views[id]!.trace!, loading: true, lineageError: undefined } });
     let before: string | null = trace.lineageCursor ?? trace.page.records[0]?.position ?? null;
     const visited = new Set<string>();
     try {
@@ -518,7 +518,7 @@ export class TraceReads {
         return;
       }
     } catch (error) {
-      if (current()) this.port.setSession(id, { trace: { ...this.port.state().views[id]!.trace!, loading: false, error: String(error) } });
+      if (current()) this.port.setSession(id, { trace: { ...this.port.state().views[id]!.trace!, loading: false, lineageError: String(error) } });
     } finally {
       const live = this.port.state().views[id]?.trace;
       if (current() && live?.loading) this.port.setSession(id, { trace: { ...live, loading: false } });

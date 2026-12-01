@@ -28,8 +28,9 @@ function expressParts(source: string, streaming: boolean, cache: Map<string, Exp
         const oldest = cache.keys().next().value;
         if (oldest !== undefined) cache.delete(oldest);
       }
-      cache.set(body, tree);
-    }
+    } else cache.delete(body);
+    // Reinsert on use so eviction never drops a surface still on screen.
+    cache.set(body, tree);
     if (consumed < start) parts.push({ start: consumed, text: source.slice(consumed, start) });
     parts.push(!tree || needsPlayground(tree.root)
       ? { start, text: source.slice(start, end), source: body, tree: tree ?? undefined }

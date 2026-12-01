@@ -74,6 +74,8 @@ export interface TraceCache {
    * next source-owned prefix page boundary. Never sent to live reads. */
   lineageCursor?: string | null;
   lineageRecords?: readonly TraceRecord[];
+  /** A failed prefix read; kept apart from `error` so live reads continue. */
+  lineageError?: string;
   /** Unloaded history between retained records and a newer native interval. */
   gaps?: readonly TraceGap[];
   /** Issued for each represented row; renewed only by that row's native head. */

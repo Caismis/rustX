@@ -293,7 +293,7 @@ export function Trajectory({ cache, messageHistory, loadEarlier, onSelect, onLoa
         <input type="search" className={css.searchInput} aria-label={tx('trajectory:toolbar.search')} value={query} onChange={event => setQuery(event.target.value)} placeholder={tx('trajectory:toolbar.search-placeholder')} />
       </div>
     </div>
-    {(cache.error || context.error) && <p role="alert" className={css.error}>{cache.error || context.error}</p>}
+    {(cache.error || cache.lineageError || context.error) && <p role="alert" className={css.error}>{cache.error || cache.lineageError || context.error}</p>}
     {[...workflowNodes.values()].filter(value => value.error && !(unresolvedWorkflow && value.root.id === selection?.owner_record_id)).map(value => <p role="alert" className={css.error} key={value.root.id}>{value.error} <button type="button" className={css.action} onClick={() => retryWorkflowNodes(value.root.id)}>{tx('interactions:interactions.retry-details')}</button></p>)}
     {/* Epoch retires read-domain ownership; the Timeline separately fences
         coordinate interactions by its semantic projection revision. */}

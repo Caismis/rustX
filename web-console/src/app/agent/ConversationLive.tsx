@@ -206,7 +206,7 @@ export function ConversationLive({ client, sessionId, mode, disabled, historical
   );
   const needsPrefix = mode === 'trajectory' && !!view?.hasBranches && view.readable
     && !view.retrying && !view.readingPreview && !!view.trace && view.trace.page.next_cursor == null;
-  const prefixReady = !needsPrefix || view?.trace?.lineageCursor !== undefined || !!view?.trace?.error;
+  const prefixReady = !needsPrefix || view?.trace?.lineageCursor !== undefined || !!view?.trace?.error || !!view?.trace?.lineageError;
   useEffect(() => {
     if (needsPrefix && !prefixReady && !view?.trace?.loading && sessionId) void client.loadLineageTrace(sessionId);
   }, [client, sessionId, needsPrefix, prefixReady, view?.trace?.loading, view?.trace?.epoch, view?.conversation_id]);
