@@ -78,6 +78,15 @@ it('resolves references, images and footnotes across an inline view', () => {
   expect(view.container.textContent).toContain('Body.');
 });
 
+it.each(['\uFEFF', '$$\nx^2\n\n'])('keeps following prose after an inline view with leading %j', leading => {
+  const text = `${leading}Before the card.\n\n<a2ui>\nroot = Text("A card")\n</a2ui>\n\n[Guide][guide]\n\n[guide]: https://example.com/guide`;
+  const view = render(<AssistantMarkdown text={text}/>);
+  const card = view.getByText('A card');
+  const link = view.getByRole('link', { name: 'Guide' });
+  expect(link.getAttribute('href')).toBe('https://example.com/guide');
+  expect(card.compareDocumentPosition(link) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+});
+
 it('renders an unclosed inline view as an invalid card once settled', async () => {
   const text = 'Summary.\n\n<a2ui>\nroot = Text("unfinished")';
   const view = render(<AssistantMarkdown text={text} streaming/>);
