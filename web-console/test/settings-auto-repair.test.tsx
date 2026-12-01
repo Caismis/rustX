@@ -8,7 +8,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createActor } from 'xstate';
 import { useState } from 'react';
-import type { ConfigRepairReceipt, ConfigurationApplication, Request, SourceSettings, SourceTarget } from '../../protocol/app-server/v80';
+import type { ConfigRepairReceipt, ConfigurationApplication, Request, SourceSettings, SourceTarget } from '../../protocol/app-server/v82';
 import { RepairNotice, repairNoticeText } from '../src/app/RepairNotice';
 import { repairChangeLabel } from '../src/app/settings/advanced/AutoRepair';
 import { inspectionAcknowledger, RepairAcknowledgements } from '../src/app/repair-notices';
@@ -369,7 +369,7 @@ describe('View details acknowledges a receipt only once its exact details are pr
         expect(presented.textContent, label).toMatch(/3 changes in User configuration and 1 change in Workspace configuration/);
       } else {
         expect(presented.getAttribute('role'), label).toBe('alert');
-        expect(presented.textContent, label).toContain(`${subject.target.kind === 'user' ? 'User' : 'Workspace'} configuration ${wording[subject.status]}`);
+        expect(presented.textContent, label).toContain(`${subject.target.kind === 'user' ? 'User' : 'Workspace'} configuration ${wording[subject.status as keyof typeof wording]}`);
       }
       viewDetails();
       expect(viewDetailsOf, label).toHaveBeenCalledWith({ authorityId: s.authorityId, receiptId: subject.id, source: subject.target });

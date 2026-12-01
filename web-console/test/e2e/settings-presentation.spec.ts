@@ -168,15 +168,15 @@ test('Workspace inherited and overridden units, restore versus deletion, nested 
   await openSettingsPage(page, 'Advanced');
   const followAdvanced = settings.getByRole('switch', { name: 'Follow global settings', exact: true });
   await expect(followAdvanced).toBeChecked();
-  await expect(settings.getByRole('form', { name: 'Context' })).toHaveCount(0);
+  await expect(settings.getByRole('form', { name: 'Model timeout' })).toHaveCount(0);
   await followAdvanced.click();
   await expect(followAdvanced).not.toBeChecked();
-  const contextForm = settings.getByRole('form', { name: 'Context' });
+  const contextForm = settings.getByRole('form', { name: 'Model timeout' });
   await expect(contextForm).toHaveAttribute('data-authored', 'absent');
   await expect(contextForm).not.toHaveAttribute('data-draft', /./);
   await followAdvanced.click();
   await expect(followAdvanced).toBeChecked();
-  await expect(settings.getByRole('form', { name: 'Context' })).toHaveCount(0);
+  await expect(settings.getByRole('form', { name: 'Model timeout' })).toHaveCount(0);
 
   // Mixed module (Tools & Permissions): Workspace A overrides Built-in tools
   // while inheriting Approval mode without per-unit Override / Use global default buttons.

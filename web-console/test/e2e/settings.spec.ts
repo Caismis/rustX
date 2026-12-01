@@ -61,7 +61,6 @@ test('Workspace settings save permissions and features, and keep configuration r
     // the follow-global state and would drop a customization staged mid-flight.
     await expect(settings.locator('[data-lifecycle="ready"]')).toBeVisible();
     await enableWorkspaceCustomization(page);
-    await expect(settings.getByRole('form', { name: 'Context', exact: true })).toBeVisible();
     const timeout = settings.getByRole('form', { name: 'Model timeout', exact: true });
     await expect(timeout).toBeVisible();
     await expect(timeout.getByLabel('Response start timeout (ms)', { exact: true })).toBeEnabled();

@@ -73,7 +73,7 @@ test('publications and an acknowledgement during outstanding convergence reads c
     await leaveRetainedDetail(backToAdvanced, settings.getByLabel('Response start timeout (ms)', { exact: true }));
     await expect(settings.locator('[data-lifecycle=ready]')).toBeVisible();
     const field = settings.getByLabel('Response start timeout (ms)', { exact: true });
-    const unit = settings.getByRole('form', { name: 'Context', exact: true });
+    const unit = settings.getByRole('form', { name: 'Model timeout', exact: true });
     // Scalar units commit themselves; the staged-draft marker clears when the
     // write has settled. Settle a save whose acknowledgement already landed:
     // release held authoritative reads one at a time until the post-commit
@@ -159,7 +159,7 @@ test('a delayed write acknowledgement cannot regress a newer authoritative sourc
     // The delayed acknowledgement settles only the save outcome. The visible
     // whole projection stays the authoritative one and nothing is replayed.
     probe.releaseWrites();
-    await settledSetting(settings.getByRole('form', { name: 'Context', exact: true }));
+    await settledSetting(settings.getByRole('form', { name: 'Model timeout', exact: true }));
     await expect(timeout).toHaveValue('600001');
     expect(probe.writes()).toBe(1);
   } finally { await remote.shutdown(); await f.stop(false); }
