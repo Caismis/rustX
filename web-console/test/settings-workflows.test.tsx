@@ -1096,8 +1096,6 @@ it('S2-12 React Aria and TanStack Form stay bounded to their declared interactio
     'src/app/resources/subagents/AgentEditor.tsx',
     'src/app/settings/models/ProviderIcon.tsx',
     'src/app/settings/primitives/aria.tsx',
-    'src/app/settings/models/ProviderIcon.tsx',
-    'src/app/settings/primitives/aria.tsx',
   ]);
   expect(importers('@base-ui/react/dialog')).toEqual(['src/presentation/primitives/DialogSurface.tsx']);
   expect(importers('@base-ui/react/alert-dialog')).toEqual(['src/presentation/primitives/DialogSurface.tsx']);
