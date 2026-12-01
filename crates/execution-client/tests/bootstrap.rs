@@ -3374,7 +3374,7 @@ fn node_path_option_spellings_start_and_require_the_script() {
             std::os::unix::fs::symlink(&outside, rig.workspace_path.join("escape")).unwrap();
             let mut escaped = launch.clone();
             let escaped_path = rig.workspace_path.join("escape/absent.env");
-            escaped.args[if split { 1 } else { 0 }] = if split {
+            escaped.args[usize::from(split)] = if split {
                 escaped_path.display().to_string()
             } else {
                 format!("--env-file-if-exists={}", escaped_path.display())
@@ -3407,7 +3407,7 @@ fn node_path_option_spellings_start_and_require_the_script() {
             let dangling = rig.workspace_path.join("dangling.log");
             std::os::unix::fs::symlink("missing.log", &dangling).unwrap();
             let mut rejected = launch.clone();
-            rejected.args[if split { 1 } else { 0 }] = if split {
+            rejected.args[usize::from(split)] = if split {
                 dangling.display().to_string()
             } else {
                 format!("--redirect-warnings={}", dangling.display())
