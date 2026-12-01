@@ -14,7 +14,7 @@ const toolChoice = (name: string, description: string): WorkflowToolChoice =>
   ({ name, description, input_schema: {}, result: { type: 'text' } });
 const noop=()=>{};
 const mcpDetail=(source:SourceSettings,scope:SourceScope,name:string)=><>
- <McpEditor source={source} scope={scope} focus={{kind:'mcp',name}} onEditorDraftChange={noop} scopeControl={<span>{scope}</span>} close={noop}/>
+ <McpEditor source={source} scope={scope} focus={{kind:'mcp',name}} scopeControl={<span>{scope}</span>} close={noop}/>
  <AvailabilityDetail source={source} scope={scope} revision="cfg-1" family="mcp" name={name}/>
 </>;
 it('MCP authoring is independent of root permissions and keeps its pinned source revision',async()=>{

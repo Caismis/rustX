@@ -1,11 +1,11 @@
 /* Copyright (c) 2026 DeepSeek. MIT. Adapted resource controls; see PROVENANCE.md. */
-import type { ResourcePermissionSet, SourceScope, SourceSettings, WorkflowToolChoice } from '../../../../../protocol/app-server/v82';
+import type { McpWrite, ResourcePermissionSet, SourceScope, SourceSettings, WorkflowToolChoice } from '../../../../../protocol/app-server/v82';
 import { useTranslation } from '../../../locale/react';
 import { UnitForm } from '../../settings/forms/bridge';
 import { documentAuthoring } from '../../settings/projection';
 import { ConfigUnavailable } from '../../settings/forms/ConfigUnavailable';
-import { ResourcePermissionFields } from '../../settings/forms/ResourcePermissionFields';
-import css from '../mcp/McpPage.module.css';
+import { ResourcePermissionFields, blankResourcePermissions } from '../../settings/forms/ResourcePermissionFields';
+import { mcpCss } from '../mcp/mcpCss';
 import { AvailabilityDetail } from './AvailabilityDetail';
 
 function permissionsCleared(permissions: ResourcePermissionSet | null | undefined): boolean {
@@ -17,10 +17,9 @@ function permissionsCleared(permissions: ResourcePermissionSet | null | undefine
 
 /** Source availability plus three-mode MCP server permission overrides.
  *
- * Permissions ride the MCP identity mutation but keep a distinct transaction
- * draft key so this card never shares Save/Remove with the connection editor.
- * Remove is disabled: clearing overrides writes `permissions: undefined` while
- * preserving the server definition. */
+ * Server approval rules share the connection editor's MCP transaction (one
+ * draft, one document write per page save). Root-Agent tool availability is an
+ * independent config unit that autosaves on its own. */
 export function McpPermissionDetail({
   source,
   scope,
@@ -38,30 +37,30 @@ export function McpPermissionDetail({
   const mcp = documentAuthoring(scope === 'user' ? source.user_mcp : source.workspace_mcp);
   const authored = mcp.state === 'structured' && Object.hasOwn(mcp.document, name) ? mcp.document[name] : undefined;
   return (
-    <section className={css.permissionGroups} aria-label={tx('resources:mcp.permissions')}>
-      <section className={css.serverRules} aria-label={tx('resources:mcp.approval-rules')}>
+    <section className={mcpCss.permissionGroups} aria-label={tx('resources:mcp.permissions')}>
+      <section className={mcpCss.serverRules} aria-label={tx('resources:mcp.approval-rules')}>
         <h4>{tx('resources:mcp.approval-rules')}</h4>
-        <p className={css.hint}>{tx('resources:mcp.approval-rules-help')}</p>
-        {mcp.state === 'structured' && authored ? <UnitForm<{ rules: ResourcePermissionSet | null }>
+        <p className={mcpCss.hintCls}>{tx('resources:mcp.approval-rules-help')}</p>
+        {mcp.state === 'structured' && authored ? <UnitForm<McpWrite>
           title={tx('resources:mcp.permissions')}
-          authored={{ rules: authored.definition.permissions ?? null }}
-          blank={{ rules: null }}
+          authored={authored}
+          blank={{ definition: { type: 'stdio', command: '', args: [], permissions: blankResourcePermissions }, retained_env: [], retained_headers: [] }}
           revision={mcp.revision}
-          draftKey={JSON.stringify(['mcp-permissions', name])}
           removable={false}
           saveLabel={tx('resources:mcp.save-rules')}
-          mutation={value => ({ kind: 'mcp', id: name, authored: value === null ? null : {
-            ...authored, definition: { ...authored.definition, permissions: value.rules ?? undefined },
-          } })}
+          mutation={value => ({ kind: 'mcp', id: name, authored: value })}
         >
           {(value, change) => (
-            <div className={css.modeFields}><ResourcePermissionFields
-              value={value.rules}
-              change={permissions => change({ rules: permissionsCleared(permissions) ? null : permissions })}
+            <div className={mcpCss.modeFields}><ResourcePermissionFields
+              value={value.definition.permissions}
+              change={permissions => change({
+                ...value,
+                definition: { ...value.definition, permissions: permissionsCleared(permissions) ? undefined : permissions ?? undefined },
+              })}
             /></div>
           )}
         </UnitForm> : mcp.state === 'structured' && scope === 'workspace'
-          ? <p className={css.hint}>{tx('resources:mcp.approval-rules-inherited')}</p>
+          ? <p className={mcpCss.hintCls}>{tx('resources:mcp.approval-rules-inherited')}</p>
           : <ConfigUnavailable />}
       </section>
       {revision !== undefined && (

@@ -35,7 +35,7 @@ class Harness {
     delete: (_revision, admission) => this.rpc('delete', admission),
     recover: admission => this.rpc('recover', admission),
     inspectDeletion: async () => ({ status: 'preview', preview: { session_id: 'S', target_revision: this.selected, owned_node_count: 2, owned_conversation_count: 2, owned_child_count: 0 } }),
-    observeAttached: async () => {}, refresh: async () => {}, cold: () => {},
+    observeAttached: async () => {}, refresh: async () => {},
     classify: error => error instanceof Failure ? error.kind : 'local',
   };
   readonly system = new SessionLifecycles({
@@ -124,21 +124,22 @@ it('an explicitly addressed Node still resolves its own Conversation', async () 
   expect(h.facts).toMatchObject({ nodeId: 'A', nodeConversationId: 'conversation-A', attachment: 'attached' });
 });
 
-it('durable preview reads start under admitted identity before Attach validation', async () => {
+it('publishes the addressed conversation for durable reads before Attach validation', async () => {
   const h = new Harness(); h.validation = deferred<void>(); h.validationEntered = deferred<void>();
-  let cold = 0; h.port.cold = () => { cold++; };
   const open = h.command('open', 'A');
   await h.validationEntered.promise;
-  expect(cold).toBe(1);
+  expect(h.facts.nodeConversationId).toBe('conversation-A');
+  expect(h.calls).toEqual([]);
   h.validation.resolve(); h.ack(await h.next('attach')); await open;
   expect(h.facts.attachment).toBe('attached');
 });
 
-it('a refused attach admission never starts durable preview reads', async () => {
-  const h = new Harness(); let cold = 0; h.port.cold = () => { cold++; };
+it('a refused admission leaves the addressed conversation unresolved', async () => {
+  const h = new Harness();
   h.port.admit = async () => false;
   await h.command('open', 'A');
-  expect(cold).toBe(0); expect(h.calls).toEqual([]);
+  expect(h.facts.nodeConversationId).toBeUndefined();
+  expect(h.calls).toEqual([]);
   expect(h.facts).toMatchObject({ attachment: 'detached', attachmentIntent: 'wanted' });
 });
 

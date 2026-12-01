@@ -14,7 +14,7 @@ import {
   IconChevronDownOutline14, IconCompareSplitOutline16, IconInspectOutline12,
   IconNowrapFill16, IconWrapFill16,
 } from '../../presentation/primitives/icons';
-import css from './ChangesReview.module.css';
+import { changesReviewCss as css } from './changesReviewCss';
 
 const MAX_RENDERED_LINES = 5000;
 const GROUPED = new Intl.NumberFormat('en-US');
@@ -172,7 +172,7 @@ function FileDiffBody({ hunks, path, split, wrap, truncated }: {
   const hasAdditions = useMemo(() => patches.some(patch => patch.rows.some(row => row.kind === 'add')), [patches]);
   const hasDeletions = useMemo(() => patches.some(patch => patch.rows.some(row => row.kind === 'del')), [patches]);
   const effectiveSplit = split && hasAdditions && hasDeletions;
-  return <div className={css.body} data-review-view={effectiveSplit ? 'split' : 'unified'} data-review-wrap={wrap || undefined}>
+  return <div className={`${css.body} ${effectiveSplit ? '' : css.bodyUnified} ${wrap ? css.wrap : ''}`} data-review-view={effectiveSplit ? 'split' : 'unified'} data-review-wrap={wrap || undefined}>
     {!patches.length && !truncated && <p className={css.note}>{tx('artifacts:changes.unchanged')}</p>}
     {truncated && <p className={css.note}>{tx('artifacts:changes.truncated')}</p>}
     {truncatedByLimit && <p className={css.note}>{tx('artifacts:changes.truncated-lines', { count: String(MAX_RENDERED_LINES) })}</p>}

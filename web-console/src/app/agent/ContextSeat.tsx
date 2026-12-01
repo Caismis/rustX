@@ -5,7 +5,6 @@ import type { CompactionRequestEvidence } from '../../client/contracts';
 import { useClientSelector, sameValue } from '../../client/selectors';
 import { useTranslation } from '../../locale/react';
 import { CompactionMessage } from '../../presentation/agent/Message';
-import css from './ContextSeat.module.css';
 
 /** Request evidence never substitutes for an authoritative native lifecycle. */
 export function compactionPresentation(context?: RuntimeClientContextView, request?: CompactionRequestEvidence) {
@@ -95,7 +94,7 @@ function ManualSeat({ presentation, client, sessionId, current }: {
       {(diagnostic || uncertain) && <>
         {diagnostic && <p>{diagnostic}</p>}
         {uncertain && <p>{tx('agent:context.uncertain')} · {tx('agent:context.repair')}</p>}
-        {current && <button className={css.read} type="button" onClick={() => { void client.refresh(sessionId).catch(() => {}); }}>{tx('agent:context.refresh')}</button>}
+        {current && <button className="my-1 px-2 py-1 border border-current rounded-[var(--dsw-radius-sm)] bg-transparent text-inherit cursor-pointer focus-visible:outline-2" type="button" onClick={() => { void client.refresh(sessionId).catch(() => {}); }}>{tx('agent:context.refresh')}</button>}
       </>}
     </CompactionMessage>
   </div>;

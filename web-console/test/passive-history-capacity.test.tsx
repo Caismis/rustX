@@ -305,16 +305,15 @@ it('passive Trajectory UI loads initial trace, paginates, selects and opens deta
   await waitIdle(navigation.actor, snapshot => snapshot.matches('idle'));
   server.reply(await server.waitFor('session/traceHistory', 1));
   await vi.waitFor(() => expect(server.client.getSnapshot().views.B.preview?.history.page.entries?.map(entry => entry.cursor)).toEqual(['1', '2']));
-  expect(server.client.getSnapshot().views.B.tracePreview).toBeUndefined();
+  await vi.waitFor(() => expect(server.client.getSnapshot().views.B.tracePreview?.cache.page.records).toHaveLength(51));
 
   const ui = await act(async () => render(<ConversationLive client={server.client} sessionId="B" mode="chat" disabled={false} onHistorical={() => {}}/>));
   await waitFor(() => expect(ui.getByLabelText('Canonical conversation').textContent).toContain('Completed fork answer.'));
 
   await act(async () => ui.rerender(<ConversationLive client={server.client} sessionId="B" mode="trajectory" disabled={false} onHistorical={() => {}}/>));
-  const initialTrace = await server.waitFor('session/traceHistory', 2);
+  expect(server.requests.filter(row => row.request.method === 'session/traceHistory')).toHaveLength(1);
   expect(ui.queryByLabelText('Canonical conversation')).toBeNull();
   server.held.delete('session/traceHistory');
-  await act(async () => { server.reply(initialTrace); });
   await waitFor(() => expect(ui.getByRole('table', { name: 'Trace ledger' })).toBeTruthy());
   expect(ui.queryByLabelText('Canonical conversation')).toBeNull();
   expect(ui.queryByText(/Operation rejected/)).toBeNull();

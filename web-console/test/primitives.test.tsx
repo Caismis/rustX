@@ -23,6 +23,31 @@ it('a tooltip shows shortcut keycaps and withdraws when its action changes the l
   fireEvent.mouseEnter(button);
   expect(screen.getByRole('tooltip').textContent).toContain('Exit fullscreen');
 });
+it('a delayed tooltip reopens on hover after its trigger was clicked', async () => {
+  render(<Tooltip label="Wrap lines" delayMs={50}><button>Wrap</button></Tooltip>);
+  const trigger = screen.getByRole('button', { name: 'Wrap' });
+  fireEvent.mouseEnter(trigger);
+  await screen.findByRole('tooltip');
+  fireEvent.click(trigger);
+  expect(screen.queryByRole('tooltip')).toBeNull();
+  fireEvent.mouseLeave(trigger);
+  fireEvent.mouseEnter(trigger);
+  expect(screen.queryByRole('tooltip')).toBeNull();
+  expect((await screen.findByRole('tooltip')).textContent).toContain('Wrap lines');
+});
+it('a nested tooltip suppresses its ancestor bubble', () => {
+  render(<Tooltip label="Outer tip" side="bottom">
+    <span tabIndex={0}>Outer<Tooltip label="Inner tip" side="bottom"><button>Inner</button></Tooltip></span>
+  </Tooltip>);
+  const outer = screen.getByText('Outer');
+  const inner = screen.getByRole('button', { name: 'Inner' });
+  fireEvent.focus(outer);
+  expect(screen.getByRole('tooltip').textContent).toContain('Outer tip');
+  fireEvent.focus(inner);
+  expect(screen.queryByRole('tooltip', { name: /Outer tip/ })).toBeNull();
+  expect(screen.getByRole('tooltip').textContent).toContain('Inner tip');
+});
+
 it('Harness Menu never dispatches a disabled entry', () => {
   const select = vi.fn();
   const view = render(<Menu open anchor={<button>Actions</button>} items={[{ id: 'a', label: 'A', disabled: true }]} onClose={() => {}} onSelect={select} />);

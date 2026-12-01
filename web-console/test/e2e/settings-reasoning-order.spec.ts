@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { returnHome, connectRemote, openEmptySession, openSettingsPage, openWorkspaceSettings, settledSave } from './shell-actions';
+import { returnHome, connectRemote, leaveRetainedDetail, openEmptySession, openSettingsPage, openWorkspaceSettings, settledSave } from './shell-actions';
 import { startDogfood, stopDogfoodPage } from './dogfood-server';
 import { routeWorkspaceHost } from './workspace-host';
 
@@ -33,14 +33,17 @@ reasoning_profile_order = [${id === 'a' ? '"low", "high"' : second}]
     await expect(page.locator('[data-toast][data-foreground]')).toContainText('invalid Model reasoning Profile order at models.*.reasoning_profile_order');
     await expect(settings.getByRole('button', { name: 'Add Model', exact: true })).toHaveCount(0);
     await repair.getByLabel('Replacement TOML').fill(document('"low"'));
-    await repair.getByRole('button', { name: 'Save Repair invalid source', exact: true }).click();
+    await settings.getByRole('button', { name: 'Save', exact: true }).click();
     await expect(page.locator('[data-toast][data-foreground]')).toBeVisible();
     expect(readFileSync(source, 'utf8')).toBe(invalid);
     await repair.getByLabel('Replacement TOML').fill(document('"high", "low"'));
-    await repair.getByRole('button', { name: 'Save Repair invalid source', exact: true }).click();
+    await settings.getByRole('button', { name: 'Save', exact: true }).click();
     await expect(repair).toHaveCount(0);
     await settings.getByRole('button', { name: 'Reload configuration', exact: true }).click();
-    await settings.getByRole('row', { name: 'b', exact: true }).getByRole('button', { name: 'Edit Model', exact: true }).click();
+    const back = settings.getByRole('button', { name: 'Model Settings', exact: true });
+    await leaveRetainedDetail(back, settings.getByRole('button', { name: 'fixture →', exact: true }));
+    await settings.getByRole('button', { name: 'fixture →', exact: true }).click();
+    await settings.getByRole('listitem', { name: 'b', exact: true }).getByRole('button', { name: 'Edit Model', exact: true }).click();
     const modal = page.getByRole('dialog', { name: 'Model b', exact: true });
     await modal.getByRole('button', { name: 'Advanced configuration', exact: true }).click();
     const list = modal.getByRole('list', { name: 'Reasoning order (low to high)' });
@@ -54,6 +57,7 @@ reasoning_profile_order = [${id === 'a' ? '"low", "high"' : second}]
 });
 
 for (const width of [1440, 390]) test(`reasoning order ${width}: native save, reload, reset, cancel and clear`, async ({ page }) => {
+  test.setTimeout(180_000);
   await page.setViewportSize({ width, height: width === 390 ? 844 : 1000 });
   const fixture = await startDogfood();
   const errors: string[] = [];
@@ -82,13 +86,18 @@ profiles = { a-high = { request_params = '{"effort":"high"}' }, z-off = { max_ou
     await openWorkspaceSettings(page, 'Workspace A');
     const settings = page.getByRole('region', { name: 'Settings', exact: true });
     const open = async () => {
-      await settings.getByRole('row', { name: 'ordered', exact: true }).getByRole('button', { name: 'Edit Model', exact: true }).click();
+      const back = settings.getByRole('button', { name: 'Model Settings', exact: true });
+      await leaveRetainedDetail(back, settings.getByRole('button', { name: 'fixture →', exact: true }));
+      await settings.getByRole('button', { name: 'fixture →', exact: true }).click();
+      await settings.getByRole('listitem', { name: 'ordered', exact: true }).getByRole('button', { name: 'Edit Model', exact: true }).click();
       await page.getByRole('dialog', { name: 'Model ordered', exact: true }).getByRole('button', { name: 'Advanced configuration', exact: true }).click();
     };
     await open();
     const modal = page.getByRole('dialog', { name: 'Model ordered', exact: true });
     const list = modal.getByRole('list', { name: 'Reasoning order (low to high)' });
-    const ids = () => list.locator('li').evaluateAll(rows => rows.map(row => row.getAttribute('data-profile-order')));
+    const expectOrder = (expected: string[]) => expect.poll(() =>
+      list.locator('li').evaluateAll(rows => rows.map(row => row.getAttribute('data-profile-order')))
+    ).toEqual(expected);
     const save = async () => {
       await modal.getByRole('button', { name: 'Save Model ordered', exact: true }).click();
       await expect(settledSave(page, 'Model ordered')).toBeVisible();
@@ -97,11 +106,11 @@ profiles = { a-high = { request_params = '{"effort":"high"}' }, z-off = { max_ou
     await expect(modal.getByText('Not configured', { exact: true })).toBeVisible();
     expect(readFileSync(source, 'utf8')).not.toContain('reasoning_profile_order');
     await modal.getByRole('button', { name: 'Configure reasoning order', exact: true }).click();
-    expect(await ids()).toEqual(['a-high', 'z-off']);
+    await expectOrder(['a-high', 'z-off']);
     const up = modal.getByRole('button', { name: 'Move z-off up', exact: true });
     await up.focus(); await up.press('Enter');
     await expect(up).toBeFocused();
-    expect(await ids()).toEqual(['z-off', 'a-high']);
+    await expectOrder(['z-off', 'a-high']);
     // Reorder leaves the current invalid parameter buffer mounted and unsaved.
     const json = modal.getByRole('textbox', { name: 'API parameters (JSON)', exact: true });
     await json.fill('{"request_params":');
@@ -116,7 +125,7 @@ profiles = { a-high = { request_params = '{"effort":"high"}' }, z-off = { max_ou
     await modal.getByRole('button', { name: 'Add profile', exact: true }).click();
     await modal.getByLabel('New profile identity').fill(custom);
     await modal.getByLabel('New profile identity').press('Enter');
-    expect(await ids()).toEqual(['a-high', 'z-off', custom]);
+    await expectOrder(['a-high', 'z-off', custom]);
     await expect(page.locator('[data-toast][data-foreground]')).toHaveText(`Profile ${custom} was placed last in this draft. Adjust its position before Save.`);
     await list.scrollIntoViewIfNeeded();
     await page.screenshot({ path: test.info().outputPath(`reasoning-order-long-${width}.png`) });
@@ -128,11 +137,14 @@ profiles = { a-high = { request_params = '{"effort":"high"}' }, z-off = { max_ou
     expect(written).toContain('default_profile = "a-high"');
     await modal.getByRole('button', { name: 'Close', exact: true }).click();
     await settings.getByRole('button', { name: 'Reload configuration', exact: true }).click();
-    await open(); expect(await ids()).toEqual(['z-off', 'a-high']);
+    await open(); await expectOrder(['z-off', 'a-high']);
     await modal.getByRole('button', { name: 'Move a-high up', exact: true }).click();
     await modal.getByRole('button', { name: 'Delete profile z-off', exact: true }).click();
     await modal.getByRole('button', { name: 'Cancel', exact: true }).click();
-    await open(); expect(await ids()).toEqual(['z-off', 'a-high']);
+    // Cancelling a dirty draft asks first; Discard and leave restores the committed values.
+    const leave = page.getByRole('dialog', { name: 'Discard unsaved changes?' });
+    await leave.getByRole('button', { name: 'Discard and leave', exact: true }).click();
+    await open(); await expectOrder(['z-off', 'a-high']);
     await expect(modal.getByRole('button', { name: 'Profile z-off', exact: true })).toBeVisible();
     await list.scrollIntoViewIfNeeded();
     await page.screenshot({ path: test.info().outputPath(`reasoning-order-${width}.png`) });
@@ -145,7 +157,7 @@ profiles = { a-high = { request_params = '{"effort":"high"}' }, z-off = { max_ou
     // The final deletion removes the order and Profile collection together.
     await modal.getByRole('button', { name: 'Configure reasoning order', exact: true }).click();
     await modal.getByRole('button', { name: 'Delete profile a-high', exact: true }).click();
-    expect(await ids()).toEqual(['z-off']);
+    await expectOrder(['z-off']);
     await modal.getByRole('button', { name: 'Delete profile z-off', exact: true }).click();
     await expect(list).toHaveCount(0);
     await expect(modal.getByText('Add a profile to configure reasoning levels.')).toBeVisible();

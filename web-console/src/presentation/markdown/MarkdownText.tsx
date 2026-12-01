@@ -24,7 +24,7 @@ import {
 } from './render.tsx'
 import type { MarkdownLabels, MarkdownRenderContext, ReferenceTargets } from './render.tsx'
 import 'katex/dist/katex.min.css'
-import css from './MarkdownText.module.css'
+import { markdownTextCss } from './markdownTextCss';
 
 export type { MarkdownCodeLabels, MarkdownLabels } from './render.tsx'
 
@@ -67,7 +67,7 @@ export function useSettledMarkdownParts(parts: readonly (string | null)[] | unde
     const targets = createReferenceTargets()
     for (const root of roots) if (root) collectReferenceTargets(root.children, targets)
     const context: MarkdownRenderContext = { streaming: false, labels, fileMentions, targets, footnoteOrder: [], footnoteCounts: new Map() }
-    const wrap = (children: ReactNode) => <div className={css.markdown} data-markdown-variant="normal">{children}</div>
+    const wrap = (children: ReactNode) => <div className={markdownTextCss.markdown} data-markdown-variant="normal">{children}</div>
     const rendered = roots.map(root => root === null ? null : wrap(renderSettledBlocks(root, context)))
     const footnotes = renderFootnoteSection(context)
     return { parts: rendered, footnotes: footnotes && wrap(footnotes) }
@@ -201,5 +201,5 @@ export const MarkdownText = memo(function MarkdownText({ text, streaming = false
     }
     return streamRef.current.render(text)
   }, [text, streaming, labels, fileMentions])
-  return <div className={`${css.markdown} ${variant === 'compact' ? css.compact : ''}`} data-markdown-variant={variant}>{children}</div>
+  return <div className={`${markdownTextCss.markdown} ${variant === 'compact' ? markdownTextCss.compact : ''}`} data-markdown-variant={variant}>{children}</div>
 })

@@ -12,7 +12,7 @@ import {
 } from '../../conversation-preferences';
 import { Switch } from '../../../presentation/primitives/Switch';
 import { IconChevronUpOutline14, IconChevronDownOutline14 } from '../../../presentation/primitives/icons';
-import preferenceCss from './ConversationPreferences.module.css';
+import { conversationPreferencesCss } from './conversationPreferencesCss';
 import { useId, useRef, useState } from 'react';
 import { Menu } from '../../../presentation/primitives/Menu';
 import { useTranslation } from '../../../locale/react';
@@ -40,10 +40,10 @@ function PreferenceSelectRow<T extends string>({
   const descId = `${idPrefix}-desc-${uid}`;
   const selectedLabel = options.find(option => option.id === value)?.label ?? value;
   return (
-    <div className={preferenceCss.row}>
-      <div className={preferenceCss.rowText}>
-        <div id={labelId} className={preferenceCss.title}>{title}</div>
-        <div id={descId} className={preferenceCss.desc}>{description}</div>
+    <div className={conversationPreferencesCss.row}>
+      <div className={conversationPreferencesCss.rowText}>
+        <div id={labelId} className={conversationPreferencesCss.titleCls}>{title}</div>
+        <div id={descId} className={conversationPreferencesCss.desc}>{description}</div>
       </div>
       <Menu
         open={open}
@@ -61,7 +61,7 @@ function PreferenceSelectRow<T extends string>({
           <button
             ref={selector}
             type="button"
-            className={preferenceCss.selector}
+            className={conversationPreferencesCss.selector}
             aria-labelledby={`${labelId} ${valueId}`}
             aria-describedby={descId}
             aria-haspopup="menu"
@@ -81,15 +81,15 @@ export function ConversationPreferenceRows() {
   const tx = useTranslation();
   const [preferences, preferenceStore] = useConversationPreferences();
   return <div>
-    <div className={preferenceCss.row}>
-      <div className={preferenceCss.rowText}><div className={preferenceCss.title}>{tx('settings:general-page.font-size')}</div><div className={preferenceCss.desc}>{tx('settings:general-page.font-description')}</div></div>
-      <div className={preferenceCss.control}><div className={preferenceCss.stepper}>
-        <output className={preferenceCss.value} aria-label={tx('settings:general-page.font-size')}>{preferences.fontSize}</output>
-        <span className={preferenceCss.arrows}>
-          <button type="button" className={preferenceCss.arrow} aria-label={tx('settings:general-page.font-increase')} disabled={preferences.fontSize >= 22} onClick={() => preferenceStore.update({fontSize: preferences.fontSize + 1})}><IconChevronUpOutline14 size={9}/></button>
-          <button type="button" className={preferenceCss.arrow} aria-label={tx('settings:general-page.font-decrease')} disabled={preferences.fontSize <= 10} onClick={() => preferenceStore.update({fontSize: preferences.fontSize - 1})}><IconChevronDownOutline14 size={9}/></button>
+    <div className={conversationPreferencesCss.row}>
+      <div className={conversationPreferencesCss.rowText}><div className={conversationPreferencesCss.titleCls}>{tx('settings:general-page.font-size')}</div><div className={conversationPreferencesCss.desc}>{tx('settings:general-page.font-description')}</div></div>
+      <div className={conversationPreferencesCss.control}><div className={conversationPreferencesCss.stepper}>
+        <output className={conversationPreferencesCss.value} aria-label={tx('settings:general-page.font-size')}>{preferences.fontSize}</output>
+        <span className={conversationPreferencesCss.arrows}>
+          <button type="button" className={conversationPreferencesCss.arrow} aria-label={tx('settings:general-page.font-increase')} disabled={preferences.fontSize >= 22} onClick={() => preferenceStore.update({fontSize: preferences.fontSize + 1})}><IconChevronUpOutline14 size={9}/></button>
+          <button type="button" className={conversationPreferencesCss.arrow} aria-label={tx('settings:general-page.font-decrease')} disabled={preferences.fontSize <= 10} onClick={() => preferenceStore.update({fontSize: preferences.fontSize - 1})}><IconChevronDownOutline14 size={9}/></button>
         </span>
-      </div><span className={preferenceCss.unit}>{tx('settings:general-page.font-unit')}</span></div>
+      </div><span className={conversationPreferencesCss.unit}>{tx('settings:general-page.font-unit')}</span></div>
     </div>
     <PreferenceSelectRow
       idPrefix="work-details"
@@ -134,8 +134,8 @@ export function ConversationPreferenceRows() {
       }))}
       onSelect={(performanceUsage: PerformanceUsageMode) => preferenceStore.update({ performanceUsage })}
     />
-    <div className={preferenceCss.row}>
-      <div className={preferenceCss.rowText}><div className={preferenceCss.title}>{tx('settings:general-page.coding-view')}</div><div className={preferenceCss.desc}>{tx('settings:general-page.coding-description')}</div></div>
+    <div className={conversationPreferencesCss.row}>
+      <div className={conversationPreferencesCss.rowText}><div className={conversationPreferencesCss.titleCls}>{tx('settings:general-page.coding-view')}</div><div className={conversationPreferencesCss.desc}>{tx('settings:general-page.coding-description')}</div></div>
       <Switch label={tx('settings:general-page.coding-view')} checked={preferences.codingView} onChange={codingView => preferenceStore.update({codingView})}/>
     </div>
   </div>;

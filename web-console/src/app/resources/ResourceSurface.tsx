@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useSelector } from '@xstate/react';
 import clsx from 'clsx';
-import { Tabs, TabList, Tab, TabPanel } from 'react-aria-components';
 import type { SkillDescriptor, SourceMutation, SourceScope, SourceSettings } from '../../../../protocol/app-server/v82';
 import { bindResourceTransfer } from '../../workspaces/resource-transfer';
 import { mcpConnectionIdentity } from '../../bindings/mcp';
@@ -12,26 +11,28 @@ import { sameEndpoint } from '../../workspaces/endpoint';
 import type { WorkspaceAssociations } from '../../workspaces/associations';
 import { useTranslation } from '../../locale/react';
 import { CatalogSearch, CatalogViewSwitch, type CatalogView } from '../../presentation/catalog/CatalogControls';
-import catalogCss from '../../presentation/catalog/Catalog.module.css';
+import { catalogCss } from '../../presentation/catalog/catalogCss';
 import { Button } from '../../presentation/primitives/Button';
 import { Menu } from '../../presentation/primitives/Menu';
+import { CatalogListSkeleton, DetailFormSkeleton } from '../../presentation/primitives/Skeleton';
 import { IconChevronDownOutline14, IconFolderClose16, IconPlusOutline16, IconRefreshOutline16 } from '../../presentation/primitives/icons';
-import settings from '../../presentation/settings/SettingsContent.module.css';
+import { SettingsBackButton, SettingsPageShell } from '../../presentation/settings/SettingsPageShell';
+import { settingsPageShellCss } from '../../presentation/settings/settingsPageShellCss';
 import { SettingsActorContext, useSettingsTarget } from '../settings/machines/react';
 import { SourceContext } from '../settings/source-context';
 import { catalogIdentities, catalogProfiles, configAuthoring, settingsTargetKey, userSettingsTarget, workspaceSettingsTarget, type SettingsTarget } from '../settings/projection';
 import { SettingsFeedback, SettingsNotice } from '../settings/SettingsFeedback';
 import { createWorkflowPort, readToolCatalog, USER_SCOPE } from '../workflows/port';
 import { McpActions, McpDetail, McpPage } from './mcp/McpPage';
+import { PageTransactionProvider } from '../settings/forms/bridge';
 import { useMcpProbes } from './mcp/useMcpProbes';
 import { TransferDialog, type TransferIntent } from './shared/ResourceTransfer';
 import { ResourceAvailability } from './shared/ResourceAvailability';
 import { ResourceBrowser } from './shared/ResourceBrowser';
-import type { SkillDisplayWriter } from './skills/SkillDisplayDialog';
+import type { SkillDisplayWriter } from './skills/SkillDetail';
 import { AgentEditor, type AgentDraft } from './subagents/AgentEditor';
 import { SubagentList } from './subagents/SubagentList';
-import type { LoadMcpTools, McpEditorDraft, McpFocus, ResourceModule } from './types';
-import css from './ResourceSurface.module.css';
+import type { LoadMcpTools, McpFocus, ResourceModule } from './types';
 
 interface Props {
   module: ResourceModule; visible: boolean; client: AppServerClient; host: ProductHostWorkspaces;
@@ -80,9 +81,9 @@ function ResourcePage({ module, visible, client, host, authority, associations, 
   const [transferIntent, setTransferIntent] = useState<TransferIntent>();
   const [skillCatalogRefresh, setSkillCatalogRefresh] = useState(0);
   const [mcpFocus, setMcpFocus] = useState<McpFocus>();
-  const mcpDrafts = useRef(new Map<string, { draft: McpEditorDraft; hostOwner?: string }>());
   const [resourceFocus, setResourceFocus] = useState<string>();
   const [newAgent, setNewAgent] = useState<AgentDraft>();
+  const [skillFocused, setSkillFocused] = useState(false);
   const owner = `${transport.endpoint}|${transport.authorityRevision}`;
   const directory = observation?.target.kind === 'workspace' ? observation.target.directory : undefined;
   const lifetime = JSON.stringify([owner, settingsTargetKey(target), showingWorkspace ? hostOwner : undefined, showingWorkspace ? workspace?.location : undefined]);
@@ -103,18 +104,15 @@ function ResourcePage({ module, visible, client, host, authority, associations, 
     setTransferIntent(undefined);
     setResourceFocus(undefined);
     setNewAgent(undefined);
+    setSkillFocused(false);
     setQuery('');
   };
   if (owner !== presentedOwner) {
-    mcpDrafts.current.clear();
     setPresentedOwner(owner);
     resetScope();
   }
   if (hostOwner !== presentedHost) {
     setPresentedHost(hostOwner);
-    for (const [key, entry] of mcpDrafts.current) {
-      if (entry.hostOwner !== undefined) mcpDrafts.current.delete(key);
-    }
     if (showingWorkspace && presentedHost !== undefined) resetScope();
   }
   const changeCreationScope = (next: SettingsTarget, draft: AgentDraft) => {
@@ -136,11 +134,11 @@ function ResourcePage({ module, visible, client, host, authority, associations, 
   const listTitle = useRef<HTMLHeadingElement>(null);
   const returnFocus = useRef(false);
   useEffect(() => {
-    if (!agentEditor && !detail && returnFocus.current) {
+    if (!agentEditor && !detail && !skillFocused && returnFocus.current) {
       returnFocus.current = false;
       listTitle.current?.focus({ preventScroll: true });
     }
-  }, [agentEditor, detail]);
+  }, [agentEditor, detail, skillFocused]);
   const editingGlobal = showingWorkspace && detailScope === 'user';
   const editorSource = editingGlobal ? globalSource : source;
   const editorActor = editingGlobal ? globalActor : actor;
@@ -159,7 +157,6 @@ function ResourcePage({ module, visible, client, host, authority, associations, 
     setDetailScope(owner);
     setResourceFocus(name);
   };
-  const mcpDraftKey = mcpFocus ? JSON.stringify([owner, editorTarget.kind === 'workspace' ? lifetime : 'user', editorSource?.target, mcpFocus.name ?? null]) : undefined;
   const editorConfig = configAuthoring(editorSource, editorTarget.kind);
   const mcpSource = editorTarget.kind === 'user' ? editorSource?.user_mcp : editorSource?.workspace_mcp;
   const focusedMcp = mcpFocus?.name && mcpSource?.authored && Object.hasOwn(mcpSource.authored, mcpFocus.name)
@@ -169,37 +166,46 @@ function ResourcePage({ module, visible, client, host, authority, associations, 
     if (module === 'skills') setSkillCatalogRefresh(value => value + 1);
     if (showingWorkspace && module !== 'skills') globalActor.send({ type: 'REFRESH' });
   };
-  const bindSkillWrite = (skill: SkillDescriptor, expected_revision?: string) => {
-    if (!expected_revision || !editable) return;
+  const bindSkillWrite = (skill: SkillDescriptor) => {
     const { endpoint, authorityRevision } = client.getSnapshot();
     const hostAuthority = authority.capture();
-    return async (mutation: SourceMutation) => {
+    return async (mutation: SourceMutation, expected_revision: string, committed?: (revision: string) => void) => {
       const current = () => {
         const snapshot = client.getSnapshot();
         return snapshot.endpoint === endpoint && snapshot.authorityRevision === authorityRevision && snapshot.connection === 'connected';
       };
       const unavailable = () => new Error(tx('resources:scope.unavailable'));
       if (!current()) throw unavailable();
+      let revision: string;
       if (skill.provenance.source === 'user') {
-        await client.request({ method: 'configuration/sourceWrite', params: { target: { kind: 'user' }, expected_revision, mutation } },
+        const receipt = await client.request({ method: 'configuration/sourceWrite', params: { target: { kind: 'user' }, expected_revision, mutation } },
           'sources_written', undefined, current);
-        return;
+        revision = receipt.revision;
+      } else {
+        if (!workspaceId || !endpoint || !directory || !hostAuthority?.current()
+          || !sameEndpoint(hostAuthority.scope.endpoint, endpoint) || !host?.configureWorkspace) throw unavailable();
+        const result = await host.configureWorkspace(workspaceId, endpoint, {
+          kind: 'write', expected_directory: directory, expected_revision, mutation,
+        });
+        if (result.kind !== 'write') throw unavailable();
+        revision = result.commit.acknowledgement.revision;
       }
-      if (!workspaceId || !endpoint || !directory || !hostAuthority?.current()
-        || !sameEndpoint(hostAuthority.scope.endpoint, endpoint) || !host?.configureWorkspace) throw unavailable();
-      const result = await host.configureWorkspace(workspaceId, endpoint, {
-        kind: 'write', expected_directory: directory, expected_revision, mutation,
-      });
-      if (result.kind !== 'write') throw unavailable();
+      // Record the acknowledged revision before requesting normalized fields.
+      committed?.(revision);
+      refresh();
     };
   };
   const bindSkillDisplayWrite = (skill: SkillDescriptor): SkillDisplayWriter | undefined => {
-    const write = bindSkillWrite(skill, skill.display?.revision ?? undefined);
-    if (write) return (authored, upload) => write({ kind: 'skill_display', name: skill.catalog.name, authored, upload });
+    if (!skill.display?.revision || !editable) return;
+    const write = bindSkillWrite(skill);
+    return (authored, upload, { expected_revision, committed }) =>
+      write({ kind: 'skill_display', name: skill.catalog.name, authored, upload }, expected_revision, committed);
   };
   const bindSkillDelete = (skill: SkillDescriptor) => {
-    const write = bindSkillWrite(skill, skill.operation_revision ?? undefined);
-    if (write) return () => write({ kind: 'skill_delete', name: skill.catalog.name });
+    const revision = skill.operation_revision;
+    if (!editable || !revision) return;
+    const write = bindSkillWrite(skill);
+    return () => write({ kind: 'skill_delete', name: skill.catalog.name }, revision);
   };
   const resourceNames = (shown: SourceSettings | undefined, owner: SourceScope) => module === 'subagents'
     ? shown?.agents.filter(agent => agent.scope === owner).map(agent => agent.name) ?? []
@@ -244,82 +250,109 @@ function ResourcePage({ module, visible, client, host, authority, associations, 
         canOverride={canOverride} onTransfer={transfer} transferDisabled={transferDisabled} workspaceAvailability={workspaceAvailability} />;
   };
 
+  const detailErrors = [editorError, maintenanceError, convergenceError].filter(Boolean);
   return <section className={`primary-page ${catalogCss.surface}`} aria-label={title} data-resource-module={module}
     data-lifecycle={available && observation && !readError ? 'ready' : readError ? 'failed' : 'loading'} hidden={!visible} inert={!visible}>
-    {agentEditor ? <div className={clsx(catalogCss.library, css.detailEditor)} key={lifetime}><SettingsFeedback active={visible}>
-      {[editorError, maintenanceError, convergenceError].filter(Boolean).map((error, index) => <SettingsNotice text={error} key={index} />)}
+    {agentEditor ? <div className="flex-1 min-w-0 min-h-0 h-full flex flex-col overflow-hidden" key={lifetime}><SettingsFeedback active={visible}>
+      {!!detailErrors.length && <div className="flex-none px-[clamp(20px,4vw,40px)] pt-[10px] pb-0 [&>*]:max-w-[960px] [&>*]:mx-auto">{detailErrors.map((error, index) => <SettingsNotice text={error} key={index} />)}</div>}
       {editorAvailable && editorSource ? <SettingsActorContext value={editorActor}><SourceContext value={editorSource}>
+        <PageTransactionProvider>
         <AgentEditor source={editorSource} target={editorTarget} host={host} name={resourceFocus} initialDraft={newAgent} editable={editorEditable}
           client={client} discover={visible && editorEditable} onScopeChange={changeCreationScope} onClose={closeAgent} loadMcpTools={loadMcpTools}
           models={catalogIdentities(editorSource, editorTarget.kind, 'models')} profiles={catalogProfiles(editorSource, editorTarget.kind)} />
-      </SourceContext></SettingsActorContext> : <>
-        <Button size="sm" onClick={closeAgent}>{tx('resources:cancel')}</Button>
-        <p className={catalogCss.state} role="status">{tx(editorAvailable ? 'resources:loading' : 'resources:scope.unavailable')}</p>
-      </>}
-    </SettingsFeedback></div> : detail ? <div className={clsx(catalogCss.library, css.detailEditor)} key={lifetime}>
-      <div className={clsx(settings.settings, css.mcpDetail)}>
-        {[editorError, maintenanceError, convergenceError].filter(Boolean).map((error, index) => <p className={catalogCss.banner} role="alert" key={index}>{error}</p>)}
-        {editorSource && mcpFocus && <SettingsActorContext value={editorActor}><SourceContext value={editorSource}>
-          <fieldset className={css.editor} disabled={!editorEditable}>
-            <McpDetail source={editorSource} scope={editorTarget.kind} revision={editorConfig.state === 'structured' ? editorConfig.revision : undefined}
-              focus={mcpFocus} onClose={() => focusMcp(undefined)} scopeControl={<span>{editorScopeLabel}</span>}
-              loadMcpTools={loadMcpTools}
-              listingAuthority={JSON.stringify([lifetime, transport.generation, mcpConnectionIdentity(focusedMcp, mcpSource?.revision)])}
-              listingAvailable={visible && editorEditable && !!focusedMcp}
-              editorDraft={mcpDraftKey ? mcpDrafts.current.get(mcpDraftKey)?.draft : undefined}
-              onEditorDraftChange={draft => {
-                if (!mcpDraftKey) return;
-                if (draft) mcpDrafts.current.set(mcpDraftKey, { draft, hostOwner: editorTarget.kind === 'workspace' ? hostOwner : undefined });
-                else mcpDrafts.current.delete(mcpDraftKey);
-              }} />
-          </fieldset>
-        </SourceContext></SettingsActorContext>}
-      </div>
-    </div> : <div className={catalogCss.library}>
-      <header className={clsx(catalogCss.pageHead, css.heading)}>
+        </PageTransactionProvider>
+      </SourceContext></SettingsActorContext> : <SettingsPageShell
+        title={tx(newAgent !== undefined ? 'resources:subagents.new' : 'resources:subagents.edit')}
+        breadcrumb={<SettingsBackButton label={tx('resources:subagents.title')} onClick={closeAgent} />}
+        footer={null}
+      >
+        <div className="py-[8px] px-0">
+          {editorAvailable ? <DetailFormSkeleton label={tx('resources:loading')} />
+            : <p className={catalogCss.state} role="status">{tx('resources:scope.unavailable')}</p>}
+        </div>
+      </SettingsPageShell>}
+    </SettingsFeedback></div> : detail ? <div className="flex-1 min-w-0 min-h-0 h-full flex flex-col overflow-hidden" key={lifetime}>
+      {!!detailErrors.length && <div className="flex-none px-[clamp(20px,4vw,40px)] pt-[10px] pb-0 [&>*]:max-w-[960px] [&>*]:mx-auto">{detailErrors.map((error, index) => <p className={catalogCss.banner} role="alert" key={index}>{error}</p>)}</div>}
+      {editorSource && mcpFocus ? <SettingsActorContext value={editorActor}><SourceContext value={editorSource}>
+        <PageTransactionProvider>
+        <McpDetail source={editorSource} scope={editorTarget.kind} revision={editorConfig.state === 'structured' ? editorConfig.revision : undefined}
+          focus={mcpFocus} bodyDisabled={!editorEditable} onClose={() => focusMcp(undefined)} scopeControl={<span>{editorScopeLabel}</span>}
+          loadMcpTools={loadMcpTools} listingAuthority={JSON.stringify([lifetime, transport.generation, mcpConnectionIdentity(focusedMcp, mcpSource?.revision)])}
+          listingAvailable={visible && editorEditable && !!focusedMcp} />
+        </PageTransactionProvider>
+      </SourceContext></SettingsActorContext> : <SettingsPageShell
+        title={mcpFocus?.name ?? tx('settings:mcp.new')}
+        breadcrumb={<SettingsBackButton label={tx('settings:mcp.back')} onClick={() => focusMcp(undefined)} />}
+        footer={null}
+      >
+        <div className="py-[8px] px-0"><DetailFormSkeleton label={tx('resources:loading')} /></div>
+      </SettingsPageShell>}
+    </div> : <div className={skillFocused ? 'flex-1 min-w-0 min-h-0 h-full flex flex-col overflow-hidden' : catalogCss.library}>
+      {!skillFocused && <header className={clsx(catalogCss.pageHead, '[&>button]:whitespace-nowrap max-[600px]:flex-wrap max-[600px]:pb-[12px]')}>
         <div><h1 ref={listTitle} tabIndex={-1}>{title}</h1><p className={catalogCss.muted}>{tx(`resources:${module}.description`)}</p></div>
         {module === 'mcp' && <McpActions disabled={!editable || !(scope === 'user' ? source?.user_mcp : source?.workspace_mcp)?.authored} onFocus={focusMcp} />}
         {module === 'subagents' && <Button variant="primary" icon={<IconPlusOutline16 />} disabled={!editable} onClick={() => setNewAgent({})}>{tx('resources:subagents.new')}</Button>}
-      </header>
-      <Tabs selectedKey={tab} onSelectionChange={key => { resetScope(); setTab(key as typeof tab); }}>
-        <TabList className={catalogCss.tabs} aria-label={tx('resources:scope.label')}>
-          {(['workspace', 'global'] as const).map(value => <Tab key={value} id={value} className={clsx(catalogCss.tab, css.tab)}>{tx(`resources:scope.${value}`)}</Tab>)}
-        </TabList>
-        <TabPanel id={tab}>
-          <div className={clsx(catalogCss.controls, css.controls, !showingWorkspace && catalogCss.globalControls)}>
-            {showingWorkspace ? <div className={catalogCss.controlsLeft}>
-              <span className={catalogCss.subtle}>{tx('workflows:scope.choose-workspace')}</span>
-              <Menu open={workspaceMenu} autoFocus onClose={() => setWorkspaceMenu(false)} selectedId={workspaceId}
-                items={workspaces.map(row => ({ id: row.id, label: row.displayName, icon: <IconFolderClose16 /> }))}
-                onSelect={id => { chosen.current = true; resetScope(); setWorkspace(id); setWorkspaceMenu(false); }}
-                anchor={<button type="button" className={catalogCss.chooser} aria-label={tx('resources:scope.choose')}
-                  aria-haspopup="menu" aria-expanded={workspaceMenu} onClick={() => setWorkspaceMenu(value => !value)}>
-                  <span className={catalogCss.chooserValue}><IconFolderClose16 size={14} /><span className={css.workspaceName}>{workspace?.displayName ?? tx('resources:scope.choose')}</span></span><IconChevronDownOutline14 />
-                </button>} />
-            </div> : <p className={catalogCss.context}>{scopeLabel}</p>}
-            <div className={clsx(catalogCss.controlsRight, css.tools)}>
-              <CatalogSearch label={tx(module === 'mcp' ? 'settings:mcp.search' : 'resources:search')} value={query} onChange={setQuery} />
-              <CatalogViewSwitch view={view} onChange={setView} />
-              <Button size="sm" variant="outline" className={css.refresh} aria-label={tx('resources:refresh')} title={tx('resources:refresh')}
-                disabled={!available || busy || transport.connection !== 'connected'} onClick={refresh}><IconRefreshOutline16 /></Button>
+      </header>}
+      <div className={skillFocused ? 'flex-1 min-w-0 min-h-0 h-full flex flex-col overflow-hidden' : undefined}>
+        {!skillFocused && <div className={clsx(catalogCss.controls, 'max-[760px]:min-h-0 max-[760px]:py-[4px]')}>
+          <div className={catalogCss.controlsLeft}>
+            <div className={catalogCss.tabs} role="tablist" aria-label={tx('resources:scope.label')}>
+              {(['workspace', 'global'] as const).map(value => (
+                <button
+                  key={value}
+                  type="button"
+                  role="tab"
+                  aria-selected={tab === value}
+                  tabIndex={tab === value ? 0 : -1}
+                  className={clsx(catalogCss.tab, 'grid place-items-center', tab === value && catalogCss.tabActive)}
+                  onClick={() => { resetScope(); setTab(value); }}
+                  onKeyDown={event => {
+                    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight' && event.key !== 'Home' && event.key !== 'End') return;
+                    event.preventDefault();
+                    const next = event.key === 'Home' ? 'workspace' : event.key === 'End' ? 'global' : value === 'workspace' ? 'global' : 'workspace';
+                    resetScope();
+                    setTab(next);
+                    const tabs = event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>('[role="tab"]');
+                    tabs?.[next === 'workspace' ? 0 : 1]?.focus();
+                  }}
+                >
+                  {tx(`resources:scope.${value}`)}
+                </button>
+              ))}
             </div>
+            {showingWorkspace && <Menu open={workspaceMenu} autoFocus onClose={() => setWorkspaceMenu(false)} selectedId={workspaceId}
+              items={workspaces.map(row => ({ id: row.id, label: row.displayName, icon: <IconFolderClose16 /> }))}
+              onSelect={id => { chosen.current = true; resetScope(); setWorkspace(id); setWorkspaceMenu(false); }}
+              anchor={<button type="button" className={catalogCss.chooser} aria-label={tx('resources:scope.choose')}
+                aria-haspopup="menu" aria-expanded={workspaceMenu} onClick={() => setWorkspaceMenu(value => !value)}>
+                <span className={catalogCss.chooserValue}><IconFolderClose16 size={14} /><span className="max-w-[170px] max-[600px]:max-w-[110px] overflow-hidden text-ellipsis whitespace-nowrap">{workspace?.displayName ?? tx('resources:scope.choose')}</span></span><IconChevronDownOutline14 />
+              </button>} />}
           </div>
+          <div className={clsx(catalogCss.controlsRight, 'max-[760px]:basis-full max-[760px]:justify-end')}>
+            <CatalogSearch label={tx(module === 'mcp' ? 'settings:mcp.search' : 'resources:search')} value={query} onChange={setQuery} />
+            <CatalogViewSwitch view={view} onChange={setView} />
+            <button type="button" className={settingsPageShellCss.refreshButton} aria-label={tx('resources:refresh')} title={tx('resources:refresh')}
+              disabled={!available || busy || transport.connection !== 'connected'} onClick={refresh}><IconRefreshOutline16 /></button>
+          </div>
+        </div>}
+        <div role="tabpanel" aria-label={tx(`resources:scope.${tab}`)} className={skillFocused ? 'flex-1 min-w-0 min-h-0 h-full flex flex-col overflow-hidden' : undefined}>
+          {!skillFocused && !showingWorkspace && <p className={catalogCss.context}>{scopeLabel}</p>}
           {!available ? <p className={catalogCss.state} role="status">{tx(workspaceId ? 'resources:scope.unavailable' : 'resources:scope.empty')}</p> : <>
-            {[readError, maintenanceError, convergenceError].filter(Boolean).map((error, index) => <p className={catalogCss.banner} role="alert" key={index}>{error}</p>)}
-            {!source ? <p className={catalogCss.state} role="status">{tx('resources:loading')}</p> : <SettingsActorContext value={actor}><SourceContext value={source}>
-              <fieldset className={css.editor} disabled={!editable} key={lifetime}>
-                {module === 'skills' ? <ResourceBrowser client={client} source={source} scope={scope} revision={revision}
-                  query={query} view={view} refresh={skillCatalogRefresh} onRefresh={refresh} workspaceLabel={workspace?.displayName}
-                  bindDisplayWrite={bindSkillDisplayWrite} bindDelete={bindSkillDelete} onTransfer={transfer} transferDisabled={transferDisabled} /> : renderResources(source, scope)}
-              </fieldset>
+            {!skillFocused && [readError, maintenanceError, convergenceError].filter(Boolean).map((error, index) => <p className={catalogCss.banner} role="alert" key={index}>{error}</p>)}
+            {!source ? <CatalogListSkeleton label={tx('resources:loading')} /> : <SettingsActorContext value={actor}><SourceContext value={source}>
+              {module === 'skills' ? <ResourceBrowser client={client} source={source} scope={scope} revision={revision}
+                query={query} view={view} refresh={skillCatalogRefresh} onRefresh={refresh} workspaceLabel={workspace?.displayName}
+                bindDisplayWrite={bindSkillDisplayWrite} bindDelete={bindSkillDelete} onTransfer={transfer} transferDisabled={transferDisabled}
+                onFocusChange={setSkillFocused} bodyDisabled={!editable} />
+                : <fieldset className="border-0 p-0 m-0 min-w-0" disabled={!editable} key={lifetime}>{renderResources(source, scope)}</fieldset>}
             </SourceContext></SettingsActorContext>}
           </>}
           {showingWorkspace && module !== 'skills' && (globalError ? <p className={catalogCss.banner} role="alert">{globalError}</p>
             : globalSource ? <SettingsActorContext value={globalActor}><SourceContext value={globalSource}>
-              <fieldset className={clsx(css.editor, catalogCss.scopeGroup)} disabled={!globalEditable}>{renderResources(globalSource, 'user', true)}</fieldset>
-            </SourceContext></SettingsActorContext> : <p className={catalogCss.state} role="status">{tx('resources:loading')}</p>)}
-        </TabPanel>
-      </Tabs>
+              <fieldset className={clsx('border-0 p-0 m-0 min-w-0', catalogCss.scopeGroup)} disabled={!globalEditable}>{renderResources(globalSource, 'user', true)}</fieldset>
+            </SourceContext></SettingsActorContext> : <CatalogListSkeleton label={tx('resources:loading')} />)}
+        </div>
+      </div>
     </div>}
     {transferIntent && <TransferDialog intent={transferIntent} close={() => setTransferIntent(undefined)} refresh={refresh} />}
   </section>;

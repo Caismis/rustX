@@ -2,14 +2,14 @@
 import { useContext, useEffect, useState } from 'react';
 import type { SourceSettings, SourceScope, SourceToolSelection, WorkflowToolChoice } from '../../../../../protocol/app-server/v82';
 import { useTranslation } from '../../../locale/react';
-import settingsCss from '../../../presentation/settings/SettingsContent.module.css';
+import { settingsContentCss } from '../../../presentation/settings/settingsContentCss';
 import { toolSourceId } from '../../settings/capability';
 import { UnitForm, UnitReset } from '../../settings/forms/bridge';
 import { ConfigUnavailable } from '../../settings/forms/ConfigUnavailable';
 import { Selection } from '../../settings/forms/controls';
 import { Choice } from '../../settings/primitives/aria';
 import { ResourceChoices } from '../subagents/ScopedChoices';
-import subagentsCss from '../subagents/Subagents.module.css';
+import { subagentsCss } from '../subagents/subagentsCss';
 
 /** Root Agent tool availability. Server-level approvals live in McpPermissionDetail. */
 export function AvailabilityDetail({ source, scope, revision, family, name, tools, heading, saveLabel, help }: {
@@ -23,8 +23,8 @@ export function AvailabilityDetail({ source, scope, revision, family, name, tool
   const title = heading ?? tx('settings:extension-detail.availability-to-the-root-agent');
   return <section aria-label={title}>
     <h4>{title}</h4>
-    {help && <p className={settingsCss.hint}>{help}</p>}
-    <UnitForm<SourceToolSelection> title={tx('settings:extension-detail.source-value', { p0: id })}
+    {help && <p className={settingsContentCss.hintCls}>{help}</p>}
+    <UnitForm<SourceToolSelection> immediate title={tx('settings:extension-detail.source-value', { p0: id })}
       authored={document?.agent?.tools?.sources?.[id] ?? undefined} blank={[]} revision={revision} saveLabel={saveLabel}
       mutation={authored => ({ kind: 'config', mutation: { unit: 'source_tools', id, authored } })}>
       {(value, change) => tools?.length
@@ -66,6 +66,6 @@ function ToolChoices({ label, value, change, tools }: {
         options={[...options.values()]} selected={selected}
         change={next => { setChoosingExact(true); change(next); }} />
     </div>}
-    {mode === 'all' && <p className={settingsCss.hint}>{tx('resources:mcp.all-tools')}</p>}
+    {mode === 'all' && <p className={settingsContentCss.hintCls}>{tx('resources:mcp.all-tools')}</p>}
   </>;
 }

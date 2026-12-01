@@ -2,8 +2,7 @@
 import { createContext, useContext, type ReactNode } from 'react';
 import { LinkIconMedium, classifyLinkPath } from '../primitives/LinkIcon';
 import { parseFileLink } from './file-link';
-import css from './MarkdownText.module.css';
-
+import { markdownTextCss } from './markdownTextCss';
 export type FileReference = { path: string; line?: number };
 
 export interface MarkdownFileMentions {
@@ -46,5 +45,5 @@ export function FileLink({ url, streaming, children, fallback }: { url: string; 
   const open = useContext(FileLinks), file = streaming ? undefined : parseFileLink(url);
   if (!file) return fallback;
   if (!open) return children;
-  return <button type="button" className={`${css.fileMention} ${css.fileLink}`} title={file.path} onClick={() => open(file)}><LinkIconMedium kind={classifyLinkPath(file.path)} className={css.linkIcon}/>{children}</button>;
+  return <button type="button" className={`${markdownTextCss.fileMention} ${markdownTextCss.fileLink}`} title={file.path} onClick={() => open(file)}><LinkIconMedium kind={classifyLinkPath(file.path)} className={markdownTextCss.linkIcon}/>{children}</button>;
 }

@@ -109,7 +109,7 @@ async function execute(self: { getSnapshot(): { context: LifecycleContext }; sen
       const node = op.node ?? selected!.node;
       if (!current()) { self.send({ type: 'SETTLED', token: op.token, outcome: { ok: true } }); return; }
       if (selected) self.send({ type: 'SELECTION', token: op.token, ...selected });
-      self.send({ type: 'NODE', token: op.token, node });
+      self.send({ type: 'NODE', token: op.token, node, conversation: selected?.conversation });
       const f = context().facts;
       if (f.target) {
         if (f.attachmentNodeId !== node) throw new Error('The previous Node still owns an attachment. Release it before opening another node.');
@@ -129,9 +129,6 @@ async function execute(self: { getSnapshot(): { context: LifecycleContext }; sen
           if (admitted()) {
             self.send({ type: 'NODE', token: op.token, node, conversation });
             submit();
-            // Exact identity is admitted before dispatch validation; durable
-            // preview reads overlap the Attach wait instead of following it.
-            port.cold(admitted);
             const result = await port.attach(node, conversation, { current: admitted, sent: proof.sent, validate: async signal => await admission.validate(signal) && admitted() });
             if (settlement()) {
               self.send({ type: 'ATTACH_ACK', token: op.token, result });

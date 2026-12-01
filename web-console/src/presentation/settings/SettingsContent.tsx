@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
-import css from './SettingsContent.module.css';
+import { settingsContentCss } from './settingsContentCss';
 
 export function Badge({ children, tone }: { children: ReactNode; tone?: 'error' | 'success' }) {
-  return <span className={css.badge} data-tone={tone}>{children}</span>;
+  return <span className={settingsContentCss.badge} data-tone={tone}>{children}</span>;
 }

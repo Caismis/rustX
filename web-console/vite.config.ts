@@ -17,7 +17,10 @@ export default defineConfig({
   // broadcasts and queues complete form state, secret field values included.
   // It is replaced by an inert module in the bundle and in tests alike; see
   // src/app/settings/forms/inert-devtools-event-client.ts.
-  resolve: { alias: [{ find: /^@tanstack\/devtools-event-client$/, replacement: fileURLToPath(new URL('./src/app/settings/forms/inert-devtools-event-client.ts', import.meta.url)) }] },
+  resolve: { alias: [
+    { find: /^@tanstack\/devtools-event-client$/, replacement: fileURLToPath(new URL('./src/app/settings/forms/inert-devtools-event-client.ts', import.meta.url)) },
+    { find: /^@\//, replacement: `${fileURLToPath(new URL('./src', import.meta.url))}/` },
+  ] },
   // Prebundle lazy document engines before the first file opens; avoid a dev-server reload mid-session.
   optimizeDeps: { include: ['@fortune-sheet/react', '@fortune-sheet/core', 'exceljs', 'papaparse', 'fast-xml-parser', 'fflate', 'crc-32', 'saxes', 'yaml', 'three', 'three/addons/loaders/GLTFLoader.js', 'three/addons/loaders/STLLoader.js', 'three/addons/controls/OrbitControls.js', 'three/addons/utils/BufferGeometryUtils.js', 'meshoptimizer/simplifier', 'occt-import-js', 'robust-predicates'] },
   server: { host: '127.0.0.1', strictPort: true },

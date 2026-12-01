@@ -1,12 +1,12 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { autoUpdate, flip, offset, shift, size, useFloating } from '@floating-ui/react-dom';
+import { useMemo, useRef, useState, type ReactNode } from 'react';
 import clsx from 'clsx';
 import { Icon } from '@iconify/react/offline';
 import { hasBundledIcon, useBundledIcons } from './BundledIcon';
 import { Button } from './Button';
 import { useTranslation } from '../../locale/react';
 import { ICON_CATEGORIES, type IconCategory } from './iconCategories';
-import css from './IconPicker.module.css';
+import { Input as TextInput } from '@/presentation/primitives/Input';
+import { Popover, PopoverPopup, PopoverTrigger } from '@/components/ui/popover';
 
 /** The chosen icon as a tile; clicking it floats a searchable grid over the
  * bundled set beside it. Choosing, Escape or a press outside closes it. */
@@ -16,42 +16,32 @@ export function IconPicker({ value, onChange, disabled, className, label, childr
 }) {
   const tx = useTranslation();
   const [open, setOpen] = useState(false);
-  const expanded = open && !disabled;
-  useEffect(() => { if (disabled) setOpen(false); }, [disabled]);
+  const trigger = useRef<HTMLButtonElement>(null);
   const root = useRef<HTMLDivElement>(null);
-  const { refs, floatingStyles } = useFloating<HTMLButtonElement>({
-    open: expanded,
-    placement: 'bottom-start',
-    strategy: 'fixed',
-    whileElementsMounted: autoUpdate,
-    middleware: [offset(6), flip({ padding: 12, altBoundary: true }), shift({ padding: 12, altBoundary: true }),
-      size({ padding: 12, altBoundary: true, apply: ({ availableHeight, availableWidth, elements }) => {
-        elements.floating.style.maxHeight = `${Math.max(160, availableHeight)}px`;
-        elements.floating.style.maxWidth = `${Math.max(0, availableWidth)}px`;
-      } })],
-  });
-  useEffect(() => {
-    if (!expanded) return;
-    const outside = (event: PointerEvent) => { if (!root.current?.contains(event.target as Node)) setOpen(false); };
-    document.addEventListener('pointerdown', outside);
-    return () => document.removeEventListener('pointerdown', outside);
-  }, [expanded]);
-  function close() {
-    setOpen(false);
-    refs.reference.current?.focus({ preventScroll: true });
-  }
-  return <div ref={root} className={css.anchor}
-    // Escape closes the panel first; the enclosing dialog skips a handled key.
-    onKeyDown={event => { if (expanded && event.key === 'Escape') { event.preventDefault(); close(); } }}>
-    <button ref={refs.setReference} type="button"
-      className={clsx(children && css.tile, className)} aria-haspopup="listbox" aria-expanded={expanded}
-      aria-label={label ?? tx('workflows:icon.choose')} title={label ?? tx('workflows:icon.choose')} disabled={disabled} onClick={() => setOpen(value => !value)}>
-      {children ?? label}
-    </button>
-    {expanded && <div ref={refs.setFloating} style={floatingStyles} className={css.panel}>
-      <IconGrid value={value} onChange={icon => { onChange(icon); close(); }} />
-      {onReset && value && <Button size="sm" className={css.reset} onClick={() => { onReset(); close(); }}>{tx('workflows:icon.reset')}</Button>}
-    </div>}
+  return <div ref={root} className="flex-none">
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger ref={trigger} className={clsx(children && 'grid place-items-center w-[46px] h-[46px] p-0 border-[0.5px] [border-color:var(--dsw-alias-border-l3)] rounded-[var(--dsw-radius-md)] bg-[var(--dsw-alias-bg-layer-1)] [color:var(--dsw-alias-label-primary)] cursor-pointer aria-expanded:[border-color:var(--dsw-alias-label-tertiary)] hover:[border-color:var(--dsw-alias-label-tertiary)] focus-visible:outline-2 focus-visible:outline-[var(--dsw-alias-state-business-primary)] focus-visible:outline-offset-1', className)} aria-label={label ?? tx('workflows:icon.choose')}
+        title={label ?? tx('workflows:icon.choose')} disabled={disabled}>
+        {children ?? label}
+      </PopoverTrigger>
+      <PopoverPopup
+        className="z-10 flex flex-col gap-[8px] w-[400px] max-w-[calc(100vw-24px)] p-[10px] border-0 rounded-[var(--dsw-radius-md)] bg-[var(--dsw-alias-bg-layer-2)] shadow-[var(--dsw-elevation-prominent)] [&>[data-slot=popover-viewport]]:p-0 [&_input]:px-[10px] [&_input]:py-[6px] [&_input]:border-0 [&_input]:rounded-[var(--dsw-radius-sm)] [&_input]:bg-[var(--dsw-alias-bg-layer-1)] [&_input]:[color:var(--dsw-alias-label-primary)] [&_input]:[&_input]:text-[13px]"
+        role="group"
+        aria-label={tx('workflows:icon.label')}
+        positionMethod="fixed"
+        side="bottom"
+        align="start"
+        sideOffset={6}
+        collisionPadding={{ left: 68, right: 12, top: 12, bottom: 12 }}
+        finalFocus={() => trigger.current ?? false}
+        portalProps={{ container: root }}
+        aria-hidden={!open}
+        inert={!open}
+      >
+        <IconGrid value={value} onChange={icon => { onChange(icon); setOpen(false); }} />
+        {onReset && value && <Button size="sm" className="self-end" onClick={() => { onReset(); setOpen(false); }}>{tx('workflows:icon.reset')}</Button>}
+      </PopoverPopup>
+    </Popover>
   </div>;
 }
 
@@ -73,21 +63,21 @@ function IconGrid({ value, onChange }: { value: string; onChange: (icon: string)
   }, [set, search, category, value]);
   const chips: (IconCategory | 'all')[] = ['all', ...Object.keys(ICON_CATEGORIES) as IconCategory[]];
   return <>
-    <input type="search" value={query} autoFocus onChange={event => setQuery(event.target.value)}
+    <TextInput type="search" value={query} autoFocus onChange={event => setQuery(event.target.value)}
       onKeyDown={event => { if (event.key === 'Enter') event.preventDefault(); }}
       placeholder={tx('workflows:icon.search')} aria-label={tx('workflows:icon.search')} />
-    <div className={css.categories} role="group" aria-label={tx('workflows:icon.categories')}>
+    <div className="flex flex-wrap gap-[4px]" role="group" aria-label={tx('workflows:icon.categories')}>
       {chips.map(id => <button key={id} type="button" aria-pressed={!search && id === category}
-        className={clsx(css.category, !search && id === category && css.categoryActive)}
+        className={clsx('px-[9px] py-[3px] border-[0.5px] [border-color:var(--dsw-alias-border-l3)] rounded-full [corner-shape:round]! bg-transparent [color:var(--dsw-alias-label-secondary)] text-[12px] cursor-pointer hover:[color:var(--dsw-alias-label-primary)] focus-visible:outline-2 focus-visible:outline-[var(--dsw-alias-state-business-primary)] focus-visible:outline-offset-1', !search && id === category && '[border-color:var(--dsw-alias-label-primary)] bg-[var(--dsw-alias-label-primary)] [color:var(--dsw-alias-bg-layer-2)] hover:[color:var(--dsw-alias-bg-layer-2)]')}
         onClick={() => { setCategory(id); setQuery(''); }}>{tx(`workflows:icon.category.${id}`)}</button>)}
     </div>
-    {!set ? <p className={css.state} role="status">{tx('workflows:icon.loading')}</p>
-      : !names.length ? <p className={css.state}>{tx('workflows:icon.empty')}</p>
-        : <div className={css.grid} role="listbox" aria-label={tx('workflows:icon.label')}>
+    {!set ? <p className="m-0 py-[12px] px-0 text-center text-[12px] [color:var(--dsw-alias-label-tertiary)]" role="status">{tx('workflows:icon.loading')}</p>
+      : !names.length ? <p className="m-0 py-[12px] px-0 text-center text-[12px] [color:var(--dsw-alias-label-tertiary)]">{tx('workflows:icon.empty')}</p>
+        : <div className="grid grid-cols-[repeat(auto-fill,minmax(34px,1fr))] gap-[4px] min-h-0 max-h-[264px] overflow-y-auto" role="listbox" aria-label={tx('workflows:icon.label')}>
           {names.map(name => {
             const icon = `${set.prefix}:${name}`;
             return <button key={name} type="button" role="option" aria-selected={icon === value} title={name} aria-label={name}
-              className={clsx(css.option, icon === value && css.selected)} onClick={() => onChange(icon)}>
+              className={clsx('grid place-items-center h-[34px] p-0 border border-transparent rounded-[var(--dsw-radius-sm)] bg-transparent [color:var(--dsw-alias-label-secondary)] cursor-pointer hover:bg-[var(--dsw-alias-bg-layer-2,var(--dsw-alias-bg-skeleton))] hover:[color:var(--dsw-alias-label-primary)] focus-visible:outline-2 focus-visible:outline-[var(--dsw-alias-state-business-primary)] focus-visible:outline-offset-1', icon === value && '[border-color:var(--dsw-alias-label-primary)] [color:var(--dsw-alias-label-primary)]')} onClick={() => onChange(icon)}>
               <Icon icon={icon} width={18} height={18} aria-hidden="true" />
             </button>;
           })}

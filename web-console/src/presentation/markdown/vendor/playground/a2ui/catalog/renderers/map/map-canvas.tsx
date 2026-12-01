@@ -7,7 +7,6 @@
 import "maplibre-gl/dist/maplibre-gl.css";
 import "./map.css";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { getWorkerUrl, setWorkerUrl } from "maplibre-gl";
 import {
   AttributionControl,
   Layer,
@@ -48,17 +47,6 @@ export type MapCanvasProps = {
   basemap?: "dark" | "streets" | "liberty";
   className?: string;
 };
-
-// MapLibre 6 resolves its worker relative to its own module URL, which breaks
-// once bundled. Point it at the worker file emitted by the bundler instead.
-if (
-  typeof window !== "undefined" &&
-  !getWorkerUrl()?.includes("maplibre-gl-worker")
-) {
-  setWorkerUrl(
-    new URL("maplibre-gl/dist/maplibre-gl-worker.mjs", import.meta.url).href,
-  );
-}
 
 /** Route colours per basemap: pale strokes on a dark casing over dark matter, deeper ones on a white casing
  * over the light street maps. */

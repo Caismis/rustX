@@ -61,9 +61,14 @@ test('Session uploads compose with model Tool IO, fork, source deletion and relo
     for (const path of sourcePaths) expect(projected).toContain(path);
 
     await page.reload(); await connect();
+    await selectedCheckpoint(page, wire);
+    await expect(message).toBeEnabled();
     await expect(canonical.getByText('acceptance.txt', { exact: true })).toBeVisible();
     await expect(canonical.getByText('pixel.png', { exact: true })).toBeVisible();
-    await message.fill('/fork'); await message.press('Enter');
+    await expect(page.getByRole('button', { name: 'Regenerate', exact: true })).toBeEnabled();
+    await message.fill('/fork');
+    await expect(page.getByRole('listbox', { name: 'Commands' }).getByRole('option', { name: /fork/i })).toBeVisible();
+    await message.press('Enter');
     await page.getByRole('dialog', { name: '/fork', exact: true }).getByRole('option', { name: /Use my uploaded files/ }).click();
     await expect(message).toHaveValue('Use my uploaded files');
     const destination = await id(); expect(destination).not.toBe(source);

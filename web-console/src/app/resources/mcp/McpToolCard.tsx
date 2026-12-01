@@ -2,7 +2,7 @@ import type { McpWrite, ResourcePermissionSet, WorkflowToolChoice } from '../../
 import { useTranslation } from '../../../locale/react';
 import { UnitForm } from '../../settings/forms/bridge';
 import { ResourcePermissionFields, blankResourcePermissions } from '../../settings/forms/ResourcePermissionFields';
-import css from './McpPage.module.css';
+import { mcpCss } from './mcpCss';
 
 const presets = ['allow', 'ask', 'deny'] as const;
 const modes = ['plan', 'automatic', 'full_access'] as const;
@@ -22,7 +22,7 @@ export function McpToolCard({ tool, server, authored, revision }: {
   const tx = useTranslation();
   const overrides = authored.definition.tools;
   const rules = overrides && Object.hasOwn(overrides, tool.name) ? overrides[tool.name].permissions ?? null : null;
-  return <li className={css.toolCard}>
+  return <li className={mcpCss.toolCard}>
     <UnitForm<Approval> title={tx('resources:mcp.tool-rule-for', { name: tool.name })}
       authored={{ rules }} blank={{ rules: null }} revision={revision}
       draftKey={JSON.stringify(['mcp-tool-rule', server, tool.name])} removable={false}
@@ -43,14 +43,14 @@ export function McpToolCard({ tool, server, authored, revision }: {
           : presets.find(preset => modes.every(mode => selected[mode] === preset)) ?? 'custom';
         const effective = selected ?? authored.definition.permissions ?? blankResourcePermissions;
         return <>
-          <div className={css.toolCardHeading}>
+          <div className={mcpCss.toolCardHeading}>
             <strong>{tool.name}</strong>
-            <span className={css.ruleBadge} data-overridden={selected !== null || undefined}>
+            <span className={mcpCss.ruleBadge} data-overridden={selected !== null || undefined}>
               {tx(selected === null ? 'resources:mcp.rule-inherited' : 'resources:mcp.rule-overridden')}
             </span>
           </div>
           {tool.description && <p>{tool.description}</p>}
-          <label className={css.policyChoice}>
+          <label className={mcpCss.policyChoice}>
             {tx('resources:mcp.tool-approval')}
             <select value={policy} onChange={event => {
               const next = event.target.value;
@@ -63,16 +63,16 @@ export function McpToolCard({ tool, server, authored, revision }: {
               {policy === 'custom' && <option value="custom" disabled>{tx('resources:mcp.custom-rule')}</option>}
             </select>
           </label>
-          <dl className={css.modeSummary}>
+          <dl className={mcpCss.modeSummary}>
             {modes.map(mode => <div key={mode}>
               <dt>{tx(modeLabels[mode])}</dt>
               <dd>{tx(effective[mode] === 'default' ? 'resources:mcp.built-in-rule' : `settings:permission.${effective[mode]}`)}</dd>
             </div>)}
           </dl>
-          <details className={css.modeDetails}>
+          <details className={mcpCss.modeDetails}>
             <summary>{tx('resources:mcp.per-mode-rules')}</summary>
             <p>{tx('resources:mcp.custom-rule-help')}</p>
-            <div className={css.modeFields}>
+            <div className={mcpCss.modeFields}>
               <ResourcePermissionFields value={effective} change={rules => change({ rules })} />
             </div>
           </details>

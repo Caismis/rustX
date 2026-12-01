@@ -1,6 +1,6 @@
 /* Copyright (c) 2026 DeepSeek. MIT. Harness guide and DockLayout port; see PROVENANCE.md. */
 import { lazy, Suspense, useMemo, useEffect, useImperativeHandle, useLayoutEffect, type ReactNode, type Ref, useRef, useState, useSyncExternalStore } from 'react';
-import type { ProductHostWorkspaces, WorkspaceAuthorityScope } from '../../workspaces/host';
+import type { ProductHostWorkspaces, WorkspaceAuthorityScope, WorkspaceCatalog } from '../../workspaces/host';
 import type { WorkbenchRequest, WorkbenchTerminal, WorkbenchTarget } from '../../workspaces/workbench';
 import { useTranslation } from '../../locale/react';
 import { WorkspaceFiles, OpenFileApp, fileTabView } from './WorkbenchFiles';
@@ -11,16 +11,16 @@ import { IconPanelLeftOutline16, IconChevronDownOutline14, IconAgentPresetOutlin
 import { Menu } from '../../presentation/primitives/Menu';
 import { Tooltip } from '../../presentation/primitives/Tooltip';
 import { observeComposition } from '../../presentation/primitives/keyboard-composition';
-import panelCss from '../../presentation/right-panel/SidebarRight.module.css';
 import { CompassGlyph, GuideArtworkFiles, PluginArtworkTerminal, TerminalIcon, FullscreenGlyph, ExitFullscreenGlyph } from './WorkbenchIcons';
 import { readSidebarLayout, writeSidebarLayout } from './workbench-persistence';
 import { DockController } from '../../presentation/dockkit/engine/controller';
 import { DockLayout } from '../../presentation/dockkit/components/DockSurface';
-import dockCss from '../../presentation/dockkit/components/dockkit.module.css';
+import { dockkitCss } from '../../presentation/dockkit/components/dockkitCss';
 import { dockPaneIds, findTabPane, getPane } from '../../presentation/dockkit/engine/tree';
 import type { LayoutState, PaneId, TabId, TabRecord } from '../../presentation/dockkit/contract/types';
 import type { DockIntents } from '../../presentation/dockkit/contract/adapter';
-import css from '../../presentation/right-panel/Workbench.module.css';
+import { workbenchCss } from '../../presentation/right-panel/workbenchCss';
+import sidebarRightFlashCss from '../../presentation/right-panel/sidebarRightFlash.module.css';
 import { previewDemands } from '../../client/session-files';
 import type { WorkbenchCall } from './WorkbenchFiles';
 import { PREVIEW_POLICY } from '../../client/preview-policy';
@@ -31,7 +31,7 @@ const TerminalView = lazy(() => import('./WorkbenchTerminal'));
 const guideTab = (id: TabId): TabRecord => ({id,kind:'start',contentId:`start:${id}`,title:''});
 export interface WorkbenchHandle { openSideQuestion(): void; openFile(path: string, line?: number): Promise<boolean>; openAgent(id: string, title: string): void; openChanges(request:ChangesReviewRequest):void; openTask(id: string, title: string): void }
 export function Workbench({ renderSideQuestion, renderAgent, renderTask, renderTaskTitle, fileRef, host, previews, scope, target, active = true, visible, floatingVisible, fullscreen, toggleFullscreen, closePanel }: {
-  renderSideQuestion?: (visible: boolean) => ReactNode; renderAgent?: (id: string, visible: boolean) => ReactNode; renderTask?: (id: string) => ReactNode; renderTaskTitle?: (id: string, fallback: string) => ReactNode; fileRef?: Ref<WorkbenchHandle>; host: ProductHostWorkspaces; previews: WorkbenchPreviewRetention; scope?: WorkspaceAuthorityScope; target?: WorkbenchTarget; active?: boolean; visible: boolean; floatingVisible: boolean; fullscreen: boolean; toggleFullscreen: () => void; closePanel: (resetPresentation?: boolean) => void;
+  renderSideQuestion?: (visible: boolean) => ReactNode; renderAgent?: (id: string, visible: boolean) => ReactNode; renderTask?: (id: string) => ReactNode; renderTaskTitle?: (id: string, fallback: string) => ReactNode; fileRef?: Ref<WorkbenchHandle>; host: ProductHostWorkspaces; previews: WorkbenchPreviewRetention; scope?: WorkspaceAuthorityScope & Pick<WorkspaceCatalog, 'nativeStepPreview'>; target?: WorkbenchTarget; active?: boolean; visible: boolean; floatingVisible: boolean; fullscreen: boolean; toggleFullscreen: () => void; closePanel: (resetPresentation?: boolean) => void;
 }) {
   const tx = useTranslation();
   const session = target && 'session_id' in target ? target : undefined;
@@ -114,6 +114,7 @@ export function Workbench({ renderSideQuestion, renderAgent, renderTask, renderT
       if (request.kind === 'office') { const demand = previewDemands(host, scope); return demand.documents.run(active, () => demand.privateReads.run(active, work)); }
       return request.kind === 'preview' ? previewDemands(host, scope).privateReads.run(active, work) : work();
     };
+    call.nativeStepPreview = scope?.nativeStepPreview === true;
     if (host.openWorkspacePreview && scope && target) call.openPreview = async (path, signal) => {
       const demand = previewDemands(host, scope);
       const operation = await demand.privateReads.run(signal, () => host.openWorkspacePreview!(scope, { target, request: { kind: 'preview', path, read: { kind: 'bytes', range: { offset: 0, length: 1 } } } }, signal));
@@ -124,7 +125,7 @@ export function Workbench({ renderSideQuestion, renderAgent, renderTask, renderT
     };
     if (host.observeWorkspaceFile && scope && target) call.observe = (path, changed, signal) => previewDemands(host, scope).privateReads.run(signal, () => host.observeWorkspaceFile!(scope, { target, request: { kind: 'preview', path, read: { kind: 'bytes', range: { offset: 0, length: 1 } } } }, changed, signal));
     return call;
-  },[host,scope?.authorityId,scope?.endpoint,session?.session_id,session?.active_node,workspace]);
+  },[host,scope?.authorityId,scope?.endpoint,scope?.nativeStepPreview,session?.session_id,session?.active_node,workspace]);
   const available=!!host.workbench && !!scope && !!target;
   const open=(paneId:PaneId,tab:{kind:string;path?:string;id?:string;title?:string},replace = false)=>{
     const before=dock.getSnapshot().state;
@@ -315,50 +316,50 @@ export function Workbench({ renderSideQuestion, renderAgent, renderTask, renderT
     const right = index < 0 ? [] : pane.tabs.slice(index + 1).filter(id => canCloseTab(current, id));
     if (!canCloseTab(current, tab.id) && others.length === 0) return null;
     return <>
-      <button type="button" role="menuitem" className={dockCss.menuItem} disabled={others.length === 0} data-dockkit-menu-close-others
+      <button type="button" role="menuitem" className={dockkitCss.menuItem} disabled={others.length === 0} data-dockkit-menu-close-others
         onClick={() => { dismiss(); void closeMany(others); }}>
-        <span className={dockCss.menuItemIcon} aria-hidden="true" />
-        <span className={dockCss.menuItemLabel}>{tx('artifacts:workbench.close-others')}</span>
+        <span className={dockkitCss.menuItemIcon} aria-hidden="true" />
+        <span className={dockkitCss.menuItemLabel}>{tx('artifacts:workbench.close-others')}</span>
       </button>
-      {right.length > 0 && <button type="button" role="menuitem" className={dockCss.menuItem} data-dockkit-menu-close-right
+      {right.length > 0 && <button type="button" role="menuitem" className={dockkitCss.menuItem} data-dockkit-menu-close-right
         onClick={() => { dismiss(); void closeMany(right); }}>
-        <span className={dockCss.menuItemIcon} aria-hidden="true" />
-        <span className={dockCss.menuItemLabel}>{tx('artifacts:workbench.close-right')}</span>
+        <span className={dockkitCss.menuItemIcon} aria-hidden="true" />
+        <span className={dockkitCss.menuItemLabel}>{tx('artifacts:workbench.close-right')}</span>
       </button>}
     </>;
   };
   const body=(tab:TabRecord)=>{
     const pane=findTabPane(state,tab.id);
-    return <div className={css.body}>
-    {tab.kind==='btw' ? renderSideQuestion?.(active && pane.activeTabId === tab.id && state.activePaneId === pane.id && (pane.host === 'float' ? floatingVisible : visible && state.expanded)) : tab.kind==='schedule' ? renderTask?.(tab.contentId) : tab.kind==='changes' ? (reviews.current.has(tab.contentId) && <ChangesReview request={reviews.current.get(tab.contentId)!} visible={active && pane.activeTabId===tab.id && (pane.host==='float'?floatingVisible:visible)} onOpenFile={available ? path => { void openWorkspaceFile(path); } : undefined} fileActions={available ? path => <OpenFileApp call={call} path={path} directory={false}/> : undefined}/>) : tab.kind==='subagent'?renderAgent?.(tab.contentId, active && pane.activeTabId === tab.id && (pane.host === 'float' ? floatingVisible : visible)):tab.kind==='start'? <div className={css.guide}>
-        <span className={css.hero}><CompassGlyph size={56}/></span>
-        {renderSideQuestion && <button type="button" className={css.entry} onClick={() => openSideQuestion(pane.id)}><span className={css.entryIcon}><IconQuestionOutline14 size={26}/></span><span className={css.entryText}><span className={css.entryTitle}>{tx('agent:btw.title')}</span></span></button>}
-        <button type="button" className={css.entry} disabled={!available} aria-keyshortcuts={isMac ? 'Alt+Meta+P' : 'Alt+Control+P'} onClick={() => open(pane.id, { kind: 'files' })}><span className={css.entryIcon}><GuideArtworkFiles size={26}/></span><span className={css.entryText}><span className={css.entryTitle}>{tx('artifacts:workbench.files')}</span><span className={css.entryDescription}>{tx('artifacts:workbench.files-description')}</span></span><ShortcutKeys keys={isMac ? ['⌥', '⌘', 'P'] : ['Alt', 'Ctrl', 'P']}/></button>
-        <div className={`${css.entry} ${css.terminalEntry}`}><button type="button" className={css.launch} aria-label={tx('artifacts:workbench.new-terminal')} aria-keyshortcuts="Control+`" disabled={!available || busy || !shell} onClick={() => void create(pane.id)}/><span className={css.entryIcon}><PluginArtworkTerminal size={26}/></span><span className={css.entryText}><span className={css.titleRow}><span className={css.entryTitle}>{tx('artifacts:workbench.new-terminal')}</span><Menu open={menu === pane.id} autoFocus align="end" items={shells.map(s => ({ id: s, label: s.split('/').at(-1)! }))} selectedId={shell} onClose={() => setMenu(undefined)} onSelect={s => { setShell(s); setMenu(undefined); void create(pane.id, s); }} anchor={<button type="button" className={css.shellTrigger} disabled={busy || !shells.length} aria-label={tx('artifacts:workbench.shell')} aria-haspopup="menu" aria-expanded={menu === pane.id} onClick={() => setMenu(menu === pane.id ? undefined : pane.id)}><IconChevronDownOutline14/></button>}/></span><span className={css.entryDescription}>{tx('artifacts:workbench.terminal-description')}</span></span><ShortcutKeys keys={[isMac ? '⌃' : 'Ctrl', '`']}/></div>
+    return <div className={workbenchCss.body}>
+    {tab.kind==='btw' ? renderSideQuestion?.(active && pane.activeTabId === tab.id && state.activePaneId === pane.id && (pane.host === 'float' ? floatingVisible : visible && state.expanded)) : tab.kind==='schedule' ? renderTask?.(tab.contentId) : tab.kind==='changes' ? (reviews.current.has(tab.contentId) && <ChangesReview request={reviews.current.get(tab.contentId)!} visible={active && pane.activeTabId===tab.id && (pane.host==='float'?floatingVisible:visible)} onOpenFile={available ? path => { void openWorkspaceFile(path); } : undefined} fileActions={available ? path => <OpenFileApp call={call} path={path} directory={false}/> : undefined}/>) : tab.kind==='subagent'?renderAgent?.(tab.contentId, active && pane.activeTabId === tab.id && (pane.host === 'float' ? floatingVisible : visible)):tab.kind==='start'? <div className={workbenchCss.guide}>
+        <span className={workbenchCss.hero}><CompassGlyph size={56}/></span>
+        {renderSideQuestion && <button type="button" className={workbenchCss.entry} onClick={() => openSideQuestion(pane.id)}><span className={workbenchCss.entryIcon}><IconQuestionOutline14 size={26}/></span><span className={workbenchCss.entryText}><span className={workbenchCss.entryTitle}>{tx('agent:btw.title')}</span></span></button>}
+        <button type="button" className={workbenchCss.entry} disabled={!available} aria-keyshortcuts={isMac ? 'Alt+Meta+P' : 'Alt+Control+P'} onClick={() => open(pane.id, { kind: 'files' })}><span className={workbenchCss.entryIcon}><GuideArtworkFiles size={26}/></span><span className={workbenchCss.entryText}><span className={workbenchCss.entryTitle}>{tx('artifacts:workbench.files')}</span><span className={workbenchCss.entryDescription}>{tx('artifacts:workbench.files-description')}</span></span><ShortcutKeys keys={isMac ? ['⌥', '⌘', 'P'] : ['Alt', 'Ctrl', 'P']}/></button>
+        <div className={`${workbenchCss.entry} ${workbenchCss.terminalEntry}`}><button type="button" className={workbenchCss.launch} aria-label={tx('artifacts:workbench.new-terminal')} aria-keyshortcuts="Control+`" disabled={!available || busy || !shell} onClick={() => void create(pane.id)}/><span className={workbenchCss.entryIcon}><PluginArtworkTerminal size={26}/></span><span className={workbenchCss.entryText}><span className={workbenchCss.titleRow}><span className={workbenchCss.entryTitle}>{tx('artifacts:workbench.new-terminal')}</span><Menu open={menu === pane.id} autoFocus align="end" items={shells.map(s => ({ id: s, label: s.split('/').at(-1)! }))} selectedId={shell} onClose={() => setMenu(undefined)} onSelect={s => { setShell(s); setMenu(undefined); void create(pane.id, s); }} anchor={<button type="button" className={workbenchCss.shellTrigger} disabled={busy || !shells.length} aria-label={tx('artifacts:workbench.shell')} aria-haspopup="menu" aria-expanded={menu === pane.id} onClick={() => setMenu(menu === pane.id ? undefined : pane.id)}><IconChevronDownOutline14/></button>}/></span><span className={workbenchCss.entryDescription}>{tx('artifacts:workbench.terminal-description')}</span></span><ShortcutKeys keys={[isMac ? '⌃' : 'Ctrl', '`']}/></div>
       </div> :tab.kind==='files'?<WorkspaceFiles call={call} view={navigatorFor(pane.id).view} onOpen={path=>open(pane.id,{kind:'file',path})}/>:tab.kind==='file'?mountedFileIds.has(tab.id) ? <WorkbenchFileNavigator visible={visibleFileIds.has(tab.id)} navigator={navigatorFor(pane.id)} onNavigate={path=>open(pane.id,{kind:'file',path},true)} key={`${tab.id}:${viewFor(tab.id).focusRevision ?? 0}`} onOpen={path=>open(pane.id,{kind:'file',path})} path={tab.title} call={call} view={viewFor(tab.id)}/> : <p role="status">{tx('artifacts:document.capacity')}</p> :<Suspense fallback={<p>{tx('artifacts:workbench.loading')}</p>}><TerminalView id={tab.contentId} call={call}/></Suspense>}
     </div>;
   };
   const usesWorkspaceTools = Object.values(state.tabs).some(tab => !['btw','subagent','changes','schedule'].includes(tab.kind) && findTabPane(state, tab.id).activeTabId === tab.id);
-  return <div ref={root} className={css.root} hidden={!active || !visible && !floatingVisible} inert={!active} data-workbench>
-    {visible&&error&&<p role="alert" className={css.notice}>{error}</p>}
-    {visible&&!available&&usesWorkspaceTools&&<p className={css.notice}>{tx('artifacts:workbench.unavailable')}</p>}
+  return <div ref={root} className={`${workbenchCss.root} ${sidebarRightFlashCss.root}`} hidden={!active || !visible && !floatingVisible} inert={!active} data-workbench>
+    {visible&&error&&<p role="alert" className={workbenchCss.notice}>{error}</p>}
+    {visible&&!available&&usesWorkspaceTools&&<p className={workbenchCss.notice}>{tx('artifacts:workbench.unavailable')}</p>}
     <DockLayout state={state} active={active && (visible || floatingVisible)} canSplit={dockPaneIds(state).length<2} dropZones="horizontal" minPaneFraction={0.2} intents={intents}
       canAddTab={id=>!getPane(state,id).tabs.some(t=>state.tabs[t].kind==='start')}
       canCloseTab={id=>canCloseTab(state,id)} onRoom={fits=>{room.current=fits;}}
       labels={{emptyPane:tx('artifacts:workbench.empty-pane'),splitPane:tx('artifacts:workbench.split'),splitPaneDisabled:tx('artifacts:workbench.split-limit'),splitPaneNarrow:tx('artifacts:workbench.split-room'),splitPaneShortcut:isMac?'Meta+\\':'Control+\\',splitPaneKeys:isMac?['⌘','\\']:['Ctrl','+','\\'],closeTab:tx('artifacts:workbench.close-tab'),closeTabShortcut:isMac?'Alt+Meta+W':'Alt+Control+W',closeTabKeys:isMac?['⌥','⌘','W']:['Ctrl','+','Alt','+','W'],addTab:tx('artifacts:workbench.add-tab'),dockFloat:tx('artifacts:workbench.dock'),closeFloat:tx('artifacts:workbench.close-tab'),dropZone:{center:tx('artifacts:workbench.drop-center'),left:tx('artifacts:workbench.drop-left'),right:tx('artifacts:workbench.drop-right'),top:tx('artifacts:workbench.drop-top'),bottom:tx('artifacts:workbench.drop-bottom')}}}
-      keepMounted={tab=>tab.kind==='subagent'||tab.kind==='schedule'||mountedFileIds.has(tab.id)} renderTab={body} renderTabMenuItems={renderTabMenuItems} renderTabTitle={tab=><span className={css.tabTitle}>{tab.kind==='btw'?<IconQuestionOutline14/>:tab.kind==='schedule'?<IconClockOutline16/>:tab.kind==='subagent'?<IconAgentPresetOutline16/>:tab.kind==='start'?<CompassGlyph size={16}/>:tab.kind==='terminal'?<TerminalIcon/>:tab.kind==='files'?<FileTypeIcon kind="folder" size={16}/>:tab.kind==='changes'?null:<FileTypeIcon path={tab.title} size={16}/>}<span>{tab.kind==='schedule' && renderTaskTitle ? renderTaskTitle(tab.contentId,title(tab)??'') : title(tab)}</span></span>}
+      keepMounted={tab=>tab.kind==='subagent'||tab.kind==='schedule'||mountedFileIds.has(tab.id)} renderTab={body} renderTabMenuItems={renderTabMenuItems} renderTabTitle={tab=><span className={workbenchCss.tabTitle}>{tab.kind==='btw'?<IconQuestionOutline14/>:tab.kind==='schedule'?<IconClockOutline16/>:tab.kind==='subagent'?<IconAgentPresetOutline16/>:tab.kind==='start'?<CompassGlyph size={16}/>:tab.kind==='terminal'?<TerminalIcon/>:tab.kind==='files'?<FileTypeIcon kind="folder" size={16}/>:tab.kind==='changes'?null:<FileTypeIcon path={tab.title} size={16}/>}<span>{tab.kind==='schedule' && renderTaskTitle ? renderTaskTitle(tab.contentId,title(tab)??'') : title(tab)}</span></span>}
       chrome={<>
-        {renderSideQuestion && <Tooltip label={tx('agent:btw.title')} side="bottom"><button type="button" className={panelCss.iconButton} aria-label={tx('agent:btw.title')} onClick={() => openSideQuestion()}><IconQuestionOutline14/></button></Tooltip>}
+        {renderSideQuestion && <Tooltip label={tx('agent:btw.title')} side="bottom"><button type="button" className="inline-flex flex-none items-center justify-center w-[28px] h-[28px] p-[6px] [color:var(--dsw-alias-label-secondary)] leading-none bg-transparent border-none rounded-[var(--dsw-radius-sm)] cursor-pointer [&_svg]:w-[15px] [&_svg]:h-[15px] hover:bg-[var(--dsw-alias-interactive-bg-hover)]" aria-label={tx('agent:btw.title')} onClick={() => openSideQuestion()}><IconQuestionOutline14/></button></Tooltip>}
         <Tooltip label={tx(fullscreen?'artifacts:workbench.restore':'artifacts:workbench.fullscreen')} shortcutKeys={isMac?['⌥','⌘','↩']:['Ctrl','+','Alt','+','Enter']} side="bottom" delayMs={500}>
-          <button type="button" className={panelCss.iconButton} aria-label={tx(fullscreen?'artifacts:workbench.restore':'artifacts:workbench.fullscreen')} aria-keyshortcuts={isMac?'Alt+Meta+Enter':'Alt+Control+Enter'} data-sidebar-right-mode={fullscreen?'push':'fullscreen'} onClick={toggleFullscreen}>{fullscreen?<ExitFullscreenGlyph/>:<FullscreenGlyph/>}</button>
+          <button type="button" className="inline-flex flex-none items-center justify-center w-[28px] h-[28px] p-[6px] [color:var(--dsw-alias-label-secondary)] leading-none bg-transparent border-none rounded-[var(--dsw-radius-sm)] cursor-pointer [&_svg]:w-[15px] [&_svg]:h-[15px] hover:bg-[var(--dsw-alias-interactive-bg-hover)]" aria-label={tx(fullscreen?'artifacts:workbench.restore':'artifacts:workbench.fullscreen')} aria-keyshortcuts={isMac?'Alt+Meta+Enter':'Alt+Control+Enter'} data-sidebar-right-mode={fullscreen?'push':'fullscreen'} onClick={toggleFullscreen}>{fullscreen?<ExitFullscreenGlyph/>:<FullscreenGlyph/>}</button>
         </Tooltip>
         <Tooltip label={tx('artifacts:workbench.collapse')} side="bottom" delayMs={500}>
-          <button type="button" className={panelCss.iconButton} aria-label={tx('artifacts:workbench.collapse-label')} data-sidebar-right-toggle onClick={()=>closePanel()}><IconPanelLeftOutline16 className={panelCss.collapseGlyph}/></button>
+          <button type="button" className="inline-flex flex-none items-center justify-center w-[28px] h-[28px] p-[6px] [color:var(--dsw-alias-label-secondary)] leading-none bg-transparent border-none rounded-[var(--dsw-radius-sm)] cursor-pointer [&_svg]:w-[15px] [&_svg]:h-[15px] hover:bg-[var(--dsw-alias-interactive-bg-hover)]" aria-label={tx('artifacts:workbench.collapse-label')} data-sidebar-right-toggle onClick={()=>closePanel()}><IconPanelLeftOutline16 className="-scale-x-100"/></button>
         </Tooltip>
       </>}/>
   </div>;
 }
-function ShortcutKeys({ keys }: { keys: string[] }) { return <span className={css.shortcut}>{keys.map(key => <kbd key={key}>{key}</kbd>)}</span>; }
+function ShortcutKeys({ keys }: { keys: string[] }) { return <span className={workbenchCss.shortcut}>{keys.map(key => <kbd key={key}>{key}</kbd>)}</span>; }
 
 /** The lone docked guide stays available even while independent panels float. */
 function soleDockedTab(state: LayoutState, id: TabId): boolean {
