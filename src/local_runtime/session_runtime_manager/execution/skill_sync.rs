@@ -20,15 +20,16 @@ use rustx_execution_protocol::save::Sha256Hex;
 use rustx_execution_protocol::skills::{
     BatchEntry, CACHE_DIRECTORY, CACHE_LOCK, COLLECTION_PROOF_DIRECTORY, COLLECTION_PROOF_MARKER,
     COLLECTION_PROOF_MARKER_CONTENT, COLLECTION_PROOF_PUBLICATION, EntryIdentity, MAX_BATCH_BYTES,
-    MAX_BATCH_ENTRIES, MAX_BATCH_PATH_BYTES, MAX_DIGEST_BYTES, MAX_PACKAGE_ENTRIES,
-    MAX_SKILL_BYTES, MAX_SKILL_CHUNK_BYTES, MAX_SYNC_BYTES, PackageIdentity, Probe, Reply, Request,
-    valid_entry_batch, valid_identity_packages, valid_package_path, valid_standalone_names,
+    MAX_BATCH_ENTRIES, MAX_BATCH_PATH_BYTES, MAX_DIGEST_BYTES, MAX_PACKAGE_DEPTH,
+    MAX_PACKAGE_ENTRIES, MAX_PACKAGE_PATH_BYTES, MAX_SKILL_BYTES, MAX_SKILL_CHUNK_BYTES,
+    MAX_SYNC_BYTES, PackageIdentity, Probe, Reply, Request, valid_entry_batch,
+    valid_identity_packages, valid_package_path, valid_standalone_names,
 };
 use rustx_execution_server::LocalConnection;
 use sha2::{Digest, Sha256};
 
 use super::{LocalExecutionEndpoint, UserSkillLease};
-use crate::skills::package::SkillMarkerChanged;
+use crate::skills::package::{SkillColdCopyLimit, SkillMarkerChanged};
 
 struct ProbeFile<'a> {
     root: &'a PackageDirectory,
@@ -269,12 +270,14 @@ struct FlightError {
     message: String,
     outcome_unknown: bool,
     cancelled: bool,
+    cold_copy_limit: Option<SkillColdCopyLimit>,
 }
 
 impl FlightError {
     fn from_error(error: &io::Error, signal: &crate::runtime::CancellationSignal) -> Self {
         Self {
             kind: error.kind(),
+            cold_copy_limit: SkillColdCopyLimit::in_error(error).cloned(),
             cancelled: signal.is_cancelled() && error.kind() == io::ErrorKind::Interrupted,
             message: error.to_string(),
             outcome_unknown: error.get_ref().is_some_and(
@@ -288,6 +291,8 @@ impl FlightError {
     fn into_error(self) -> io::Error {
         if self.outcome_unknown {
             io::Error::other(rustx_execution_server::WriteOutcomeUnknown)
+        } else if let Some(limit) = self.cold_copy_limit {
+            io::Error::new(self.kind, limit)
         } else {
             io::Error::new(self.kind, self.message)
         }
@@ -1838,6 +1843,7 @@ fn sync_locked(
                 deadline,
                 flight,
                 marker,
+                collection: host_collection,
                 batch: EntryBatch::default(),
             };
             if package_dir {
@@ -2080,10 +2086,63 @@ struct CopyBudget<'a> {
     deadline: Instant,
     flight: &'a SyncFlight,
     marker: &'a CapturedMarker,
+    collection: &'a Path,
     batch: EntryBatch,
 }
 
 impl<'a> CopyBudget<'a> {
+    fn structural_error(&self, kind: io::ErrorKind, detail: impl std::fmt::Display) -> io::Error {
+        SkillColdCopyLimit::io_error(
+            kind,
+            self.marker.path.clone(),
+            format!(
+                "User Skill package {} {detail}. Exclude this package in the Host User Skills collection .ignore file {}",
+                self.marker.path.display(),
+                self.collection.join(".ignore").display()
+            ),
+        )
+    }
+
+    fn entry_limit_error(&self) -> io::Error {
+        self.structural_error(io::ErrorKind::FileTooLarge, format_args!(
+            "exceeds the active limit of {MAX_PACKAGE_ENTRIES} entries (including SKILL.md, files and directories)"))
+    }
+
+    fn entry_scan_error(&self, error: io::Error) -> io::Error {
+        // names() marks its bounded-list failure without an OS errno.
+        // Preserve real readdir/stat failures, including filesystem EFBIG.
+        if error.kind() == io::ErrorKind::FileTooLarge && error.raw_os_error().is_none() {
+            self.entry_limit_error()
+        } else {
+            error
+        }
+    }
+
+    fn path_depth_error(&self, path: &Path) -> io::Error {
+        self.structural_error(io::ErrorKind::InvalidInput, format_args!("package-relative path {} exceeds the active depth limit of {MAX_PACKAGE_DEPTH} components", path.display()))
+    }
+
+    fn path_bytes(&self, path: &Path) -> io::Result<usize> {
+        let text = path.to_str().ok_or(io::ErrorKind::InvalidInput)?;
+        if !path
+            .components()
+            .all(|part| matches!(part, std::path::Component::Normal(_)))
+        {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        if path.components().count() > MAX_PACKAGE_DEPTH {
+            return Err(self.path_depth_error(path));
+        }
+        if text.len() > MAX_PACKAGE_PATH_BYTES {
+            return Err(self.structural_error(io::ErrorKind::InvalidInput, format_args!(
+                "package-relative path {} exceeds the active UTF-8 byte limit of {MAX_PACKAGE_PATH_BYTES} bytes", path.display())));
+        }
+        if !valid_package_path(path) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        Ok(text.len())
+    }
+
     fn accepted(&self, connection: &mut LocalConnection, request: &Request) -> io::Result<()> {
         if connection.user_skill_transfer_until(request, self.deadline.min(wire_deadline()))?
             != Reply::Accepted
@@ -2128,14 +2187,7 @@ impl<'a> CopyBudget<'a> {
         source: QueuedSource,
         bytes: u64,
     ) -> io::Result<()> {
-        if !valid_package_path(entry.path()) {
-            return Err(io::ErrorKind::InvalidInput.into());
-        }
-        let path_bytes = entry
-            .path()
-            .to_str()
-            .ok_or(io::ErrorKind::InvalidInput)?
-            .len();
+        let path_bytes = self.path_bytes(entry.path())?;
         if !self.batch.fits(path_bytes, bytes) {
             self.flush(connection)?;
         }
@@ -2182,7 +2234,7 @@ impl<'a> CopyBudget<'a> {
         check_sync_budget(self.signal, self.deadline)?;
         self.entries += 1;
         if self.entries > MAX_PACKAGE_ENTRIES {
-            return Err(io::ErrorKind::FileTooLarge.into());
+            return Err(self.entry_limit_error());
         }
         Ok(())
     }
@@ -2203,12 +2255,12 @@ fn copy_directory(
         COLLECTION_PROOF_PUBLICATION,
         COLLECTION_PROOF_INTENT,
     ];
-    if relative.components().count() > rustx_execution_protocol::skills::MAX_PACKAGE_DEPTH {
-        return Err(io::ErrorKind::FileTooLarge.into());
-    }
     let limit = MAX_PACKAGE_ENTRIES.saturating_sub(budget.entries)
         + usize::from(collection_root) * COLLECTION_STATE.len();
-    for child in source.names(limit)? {
+    for child in source
+        .names(limit)
+        .map_err(|error| budget.entry_scan_error(error))?
+    {
         if collection_root
             && child
                 .to_str()
@@ -2218,6 +2270,7 @@ fn copy_directory(
         }
         budget.entry()?;
         let child_relative = relative.join(&child);
+        budget.path_bytes(&child_relative)?;
         if let Some(marker) = budget.marker_at(&child_relative) {
             marker.verify(source, child.as_os_str())?;
         }
@@ -2279,6 +2332,7 @@ fn copy_file(
     relative: &Path,
     budget: &mut CopyBudget<'_>,
 ) -> io::Result<()> {
+    budget.path_bytes(relative)?;
     let marker = budget.marker_at(relative);
     let stale = || {
         if marker.is_some() {
@@ -2415,6 +2469,140 @@ mod tests {
     use std::os::unix::fs::symlink;
 
     #[test]
+    fn entry_count_diagnostics_agree_and_preserve_unrelated_errors() {
+        let temporary = tempfile::tempdir().unwrap();
+        let package = temporary.path().join("guide");
+        std::fs::create_dir(&package).unwrap();
+        for name in ["SKILL.md", "one", "two"] {
+            std::fs::write(package.join(name), b"data").unwrap();
+        }
+        let directory = PackageDirectory::open(&package).unwrap();
+        let marker = CapturedMarker {
+            path: package.join("SKILL.md"),
+            revision: directory.entry_metadata(Path::new("SKILL.md")).unwrap(),
+        };
+        let signal = crate::runtime::CancellationSignal::new();
+        let flight = SyncFlight::new(signal.clone(), wire_deadline());
+        let mut total = 0;
+        let mut budget = CopyBudget {
+            bytes: 0,
+            entries: MAX_PACKAGE_ENTRIES - 2,
+            total: &mut total,
+            signal: &signal,
+            deadline: wire_deadline(),
+            flight: &flight,
+            marker: &marker,
+            collection: temporary.path(),
+            batch: EntryBatch::default(),
+        };
+        let scan = budget.entry_scan_error(directory.names(2).unwrap_err());
+        budget.entries = MAX_PACKAGE_ENTRIES;
+        let cumulative = budget.entry().unwrap_err();
+        assert_eq!(scan.kind(), io::ErrorKind::FileTooLarge);
+        assert_eq!(scan.to_string(), cumulative.to_string());
+        let shared = FlightError::from_error(&scan, &signal).clone().into_error();
+        assert_eq!(shared.kind(), scan.kind());
+        assert_eq!(shared.to_string(), scan.to_string());
+        assert_eq!(
+            SkillColdCopyLimit::in_error(&shared).unwrap().marker(),
+            marker.path
+        );
+        let message = scan.to_string();
+        assert!(message.contains(marker.path.to_str().unwrap()));
+        assert!(message.contains(&format!("{MAX_PACKAGE_ENTRIES} entries")));
+        assert!(message.contains("including SKILL.md, files and directories"));
+        assert!(message.contains("Host User Skills collection .ignore"));
+        assert!(message.contains(temporary.path().join(".ignore").to_str().unwrap()));
+        let filesystem = budget.entry_scan_error(io::Error::from_raw_os_error(libc::EFBIG));
+        assert_eq!(filesystem.raw_os_error(), Some(libc::EFBIG));
+        let denied = budget.entry_scan_error(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "source denied",
+        ));
+        assert_eq!(denied.kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(denied.to_string(), "source denied");
+        assert!(SkillMarkerChanged::matches(
+            &budget.entry_scan_error(SkillMarkerChanged::io_error())
+        ));
+        let unknown = budget.entry_scan_error(io::Error::other(
+            rustx_execution_server::WriteOutcomeUnknown,
+        ));
+        assert!(
+            unknown
+                .get_ref()
+                .unwrap()
+                .is::<rustx_execution_server::WriteOutcomeUnknown>()
+        );
+    }
+
+    #[test]
+    fn structural_path_diagnostics_measure_actual_depth_and_utf8_bytes() {
+        use std::os::unix::ffi::OsStringExt as _;
+        let temporary = tempfile::tempdir().unwrap();
+        let directory = PackageDirectory::open(temporary.path()).unwrap();
+        std::fs::write(temporary.path().join("SKILL.md"), b"marker").unwrap();
+        let marker = CapturedMarker {
+            path: temporary.path().join("SKILL.md"),
+            revision: directory.entry_metadata(Path::new("SKILL.md")).unwrap(),
+        };
+        let signal = crate::runtime::CancellationSignal::new();
+        let flight = SyncFlight::new(signal.clone(), wire_deadline());
+        let mut total = 0;
+        let budget = CopyBudget {
+            bytes: 0,
+            entries: 0,
+            total: &mut total,
+            signal: &signal,
+            deadline: wire_deadline(),
+            flight: &flight,
+            marker: &marker,
+            collection: temporary.path(),
+            batch: EntryBatch::default(),
+        };
+        let accepted = vec!["a"; MAX_PACKAGE_DEPTH].join("/");
+        budget.path_bytes(Path::new(&accepted)).unwrap();
+        let rejected = format!("{accepted}/leaf");
+        let depth = budget.path_bytes(Path::new(&rejected)).unwrap_err();
+        assert_eq!(depth.kind(), io::ErrorKind::InvalidInput);
+        assert!(
+            depth
+                .to_string()
+                .contains(&format!("{MAX_PACKAGE_DEPTH} components"))
+        );
+        assert!(depth.to_string().contains(&rejected));
+        let component = format!("{}a", "é".repeat(63));
+        let mut utf8 = vec![component; 32].join("/");
+        utf8.push('a');
+        assert_eq!(
+            budget.path_bytes(Path::new(&utf8)).unwrap(),
+            MAX_PACKAGE_PATH_BYTES
+        );
+        utf8.push('é');
+        let length = budget.path_bytes(Path::new(&utf8)).unwrap_err();
+        assert_eq!(length.kind(), io::ErrorKind::InvalidInput);
+        assert!(
+            length
+                .to_string()
+                .contains(&format!("{MAX_PACKAGE_PATH_BYTES} bytes"))
+        );
+        assert!(length.to_string().contains("UTF-8"));
+        for error in [depth, length] {
+            assert!(SkillColdCopyLimit::in_error(&error).is_some());
+            let message = error.to_string();
+            assert!(message.contains(marker.path.to_str().unwrap()));
+            assert!(message.contains("Host User Skills collection .ignore"));
+        }
+        for invalid in [
+            PathBuf::from("../outside"),
+            PathBuf::from(std::ffi::OsString::from_vec(vec![0xff])),
+        ] {
+            let error = budget.path_bytes(&invalid).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+            assert!(!error.to_string().contains(".ignore"));
+        }
+    }
+
+    #[test]
     fn inclusive_batch_snapshot_preserves_full_limit_growth_and_truncation_checks() {
         use std::io::Seek as _;
         for marker in [false, true] {
@@ -2522,6 +2710,7 @@ mod tests {
             deadline: wire_deadline(),
             flight: &flight,
             marker: &marker,
+            collection: temporary.path(),
             batch: EntryBatch {
                 bytes: 7,
                 ..EntryBatch::default()

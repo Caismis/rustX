@@ -138,11 +138,26 @@ package copy. The Host checks the marker revision captured with the metadata
 before reusing or publishing content. An intervening save during transfer
 restarts discovery. Final configuration verification compares the captured
 revision without transferring files.
-Copies stream regular files and directories with a 512 MiB per-package and
-1 GiB per-bind payload cap. The bind counts bytes sent before a retry.
-Executable files remain executable.
-When `SKILL.md` is at the collection root, the copy excludes rustX's reserved
-cache, cache lock, and identity probe directory.
+Cold eager synchronization admits regular files and directories under these
+limits:
+
+- **16,384 entries per package.** Every copied file and directory counts,
+  including `SKILL.md`. The package root itself sits outside this count.
+- **128 components and 4,096 UTF-8 bytes per package-relative path.** The file
+  or directory name at the end of the path counts as one component.
+- **512 MiB of payload per package and 1 GiB per bind.** The bind counts bytes
+  sent before a retry.
+
+Executable files remain executable. When `SKILL.md` is at the collection root,
+the copy excludes rustX's reserved cache, cache lock, and identity probe
+entries from its traversal.
+
+Exceeding a cold-copy structural limit fails the eager bind before catalog
+publication. The diagnostic identifies the affected Skill and the limit. To
+publish the remaining Skills, add the oversized package's collection-relative
+path to `~/rustx/.agents/skills/.ignore` on the Host and bind again. An excluded
+package is omitted from synchronization and from the catalog.
+
 The link layout contract distinguishes metadata discovery from cold copying:
 
 | Layout | Contract |
@@ -155,12 +170,9 @@ The link layout contract distinguishes metadata discovery from cold copying:
 
 A verified shared view retains the package's native attachment layout without
 walking it. A matching cached marker also skips attachment traversal, including
-if the Host has since added a link. A cold copy requires regular files and
-directories. Replace unsupported attachments or explicitly exclude the whole
-package. Copies stream file contents into the private cache. A User can exclude a
-legitimately oversized package by adding its path to the User collection's
-`.ignore` file; the same discovery ignore rules then omit it from both sync
-and the catalog. Standalone root Markdown Skills that require transfer are
+if the Host has since added a link. Cold copies stream file contents into the
+private cache. Replace unsupported attachments or exclude the whole package
+with `.ignore`. Standalone root Markdown Skills that require transfer are
 copied as individual files.
 
 File tools deny writes into the official User Skill tree, whether it is the

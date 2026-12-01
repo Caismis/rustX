@@ -965,11 +965,25 @@ impl UserConfigManager {
             })
             .with_cancellation(self.resource_io.clone());
         let skill_error = |error: std::io::Error| {
+            let limit = crate::skills::package::SkillColdCopyLimit::in_error(&error);
+            let reason = limit.map_or_else(
+                || "Workspace Skill discovery is unavailable from the Execution Client".to_owned(),
+                ToString::to_string,
+            );
+            let hint = if limit.is_some() {
+                "exclude the package in the Host User Skills collection .ignore"
+            } else {
+                "check the bound Workspace and Skill collection"
+            };
+            let source = limit.map_or_else(
+                || crate::skills::AutomaticSkillRoot::workspace(&locations.workspace).root,
+                |limit| limit.marker().to_owned(),
+            );
             LaunchFailure::at(
-                Some(crate::skills::AutomaticSkillRoot::workspace(&locations.workspace).root),
+                Some(source),
                 "agent.skills",
-                "Workspace Skill discovery is unavailable from the Execution Client",
-                "check the bound Workspace and Skill collection",
+                &reason,
+                hint,
                 error.to_string(),
             )
         };

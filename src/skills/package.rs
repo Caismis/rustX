@@ -359,6 +359,28 @@ impl SkillMarkerChanged {
 #[error("User Skill marker must be a regular file")]
 struct SkillMarkerNotRegular;
 
+/// An actionable Host cold-copy structural limit, safe to expose at bind.
+#[derive(Debug, Clone, thiserror::Error)]
+#[error("{message}")]
+pub(crate) struct SkillColdCopyLimit {
+    marker: PathBuf,
+    message: String,
+}
+
+impl SkillColdCopyLimit {
+    pub(crate) fn io_error(kind: io::ErrorKind, marker: PathBuf, message: String) -> io::Error {
+        io::Error::new(kind, Self { marker, message })
+    }
+
+    pub(crate) fn marker(&self) -> &Path {
+        &self.marker
+    }
+
+    pub(crate) fn in_error(error: &io::Error) -> Option<&Self> {
+        error.get_ref()?.downcast_ref::<Self>()
+    }
+}
+
 fn bound_user_frontmatter(
     offered: &Path,
     signal: &crate::runtime::CancellationSignal,

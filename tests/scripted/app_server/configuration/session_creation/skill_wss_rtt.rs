@@ -8,7 +8,7 @@ use std::net::SocketAddr;
 use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
@@ -17,7 +17,8 @@ use rustx_execution_protocol::process::{
     ProcessStdin, ProcessStream,
 };
 use rustx_execution_protocol::skills::{
-    BatchEntry, MAX_BATCH_BYTES, MAX_BATCH_ENTRIES, MAX_SKILL_CHUNK_BYTES, Request,
+    BatchEntry, MAX_BATCH_BYTES, MAX_BATCH_ENTRIES, MAX_PACKAGE_ENTRIES, MAX_SKILL_CHUNK_BYTES,
+    Request,
 };
 use rustx_execution_protocol::transport::{MAX_RECORD_BYTES, read_record, write_record};
 use rustx_execution_protocol::{Bootstrap, BootstrapEndpoint, MAX_ENCODED_FRAME_BYTES};
@@ -622,8 +623,11 @@ async fn cold_many_empty_attachments_wss(attachments: usize) -> serde_json::Valu
         GUIDE.len(),
         hex(&Sha256::digest(GUIDE))
     );
-    for index in 0..attachments {
-        let name = format!("empty-{index:04}.bin");
+    let mut names = (0..attachments)
+        .map(|index| format!("empty-{index:04}.bin"))
+        .collect::<Vec<_>>();
+    names.sort();
+    for name in names {
         std::fs::File::create(package.join(&name)).unwrap();
         writeln!(&mut expected_manifest, "{name}\0{}\0{empty_digest}", 0).unwrap();
     }
@@ -736,6 +740,153 @@ async fn cold_many_empty_attachments_wss(attachments: usize) -> serde_json::Valu
 async fn cold_wss_3100_empty_attachments_at_twenty_ms_added_rtt_are_complete() {
     Box::pin(bounded(async {
         cold_many_empty_attachments_wss(3_100).await;
+    }))
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn cold_wss_entry_count_limit_publishes_every_file() {
+    Box::pin(bounded(async {
+        // The regular marker consumes one entry in the active package cap.
+        let result = cold_many_empty_attachments_wss(MAX_PACKAGE_ENTRIES - 1).await;
+        assert_eq!(
+            result["bound_client_manifest"]["entries"],
+            MAX_PACKAGE_ENTRIES
+        );
+    }))
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[allow(clippy::too_many_lines)] // One real bind proves whole-catalog refusal and explicit .ignore recovery.
+async fn cold_wss_entry_count_overflow_names_skill_and_ignore_restores_other_skill() {
+    const VALID: &[u8] =
+        b"---\nname: a-valid\ndescription: Earlier valid Skill\n---\nValid instructions.\n";
+    Box::pin(bounded(async {
+        let fixture = Fixture::with_session_count(None, 1).await;
+        let host_home = fixture
+            .manager
+            .configuration
+            .source_bindings()
+            .home_directory
+            .clone();
+        let collection = host_home.join("rustx/.agents/skills");
+        let valid = collection.join("a-valid");
+        std::fs::create_dir_all(&valid).unwrap();
+        std::fs::write(valid.join("SKILL.md"), VALID).unwrap();
+        let rejected = collection.join("guide");
+        std::fs::create_dir_all(&rejected).unwrap();
+        std::fs::write(rejected.join("SKILL.md"), GUIDE).unwrap();
+        for index in 0..MAX_PACKAGE_ENTRIES {
+            std::fs::File::create(rejected.join(format!("empty-{index:05}.bin"))).unwrap();
+        }
+        let ColdClient {
+            home,
+            _bootstrap,
+            proxy,
+            mut client,
+            endpoint,
+            client_device,
+            ..
+        } = ColdClient::start(&fixture, &rejected).await;
+        let earlier_copied = Arc::new(AtomicBool::new(false));
+        let copied = earlier_copied.clone();
+        endpoint.on_user_skill_transfer_ack(move |request| {
+            if let Request::Entries { entries } = request {
+                for entry in entries {
+                    if let BatchEntry::File { data_base64, .. } = entry
+                        && base64::engine::general_purpose::STANDARD
+                            .decode(data_base64)
+                            .is_ok_and(|bytes| bytes == VALID)
+                    {
+                        copied.store(true, Ordering::SeqCst);
+                    }
+                }
+            }
+        });
+        let Err(failure) = fixture.load(0).await.unwrap() else {
+            panic!("over-limit cold package must fail the whole bind");
+        };
+        let message = failure.to_string();
+        assert!(message.contains("guide"), "{message}");
+        assert!(
+            message.contains(&rejected.join("SKILL.md").display().to_string()),
+            "{message}"
+        );
+        assert!(
+            message.contains(&MAX_PACKAGE_ENTRIES.to_string()),
+            "{message}"
+        );
+        assert!(message.contains(".ignore"), "{message}");
+        assert!(
+            message.contains(&collection.join(".ignore").display().to_string()),
+            "{message}"
+        );
+        assert!(
+            earlier_copied.load(Ordering::SeqCst),
+            "the alphabetically earlier package must have transferred before the later refusal"
+        );
+        assert!(
+            fixture
+                .manager
+                .configuration_runtime(&fixture.sessions[0].id)
+                .is_none(),
+            "a failed bind must not publish a partial Skill catalog"
+        );
+        assert!(client.try_wait().unwrap().is_none());
+
+        // Only the explicit author exclusion changes which packages are ready.
+        std::fs::write(collection.join(".ignore"), "guide/\n").unwrap();
+        fixture.load(0).await.unwrap().unwrap();
+        assert!(Arc::ptr_eq(
+            &endpoint,
+            &fixture
+                .manager
+                .execution_endpoint(&fixture.sessions[0].id)
+                .unwrap()
+        ));
+        assert!(client.try_wait().unwrap().is_none());
+        let runtime = fixture
+            .manager
+            .configuration_runtime(&fixture.sessions[0].id)
+            .unwrap();
+        let resources = runtime.runtime_resources();
+        let entries = resources.capability().skills().catalog_entries();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].name, "a-valid");
+        let marker = PathBuf::from(&entries[0].location);
+        assert!(marker.starts_with(home.path().join("rustx/.agents/skills/.rustx-sync")));
+        let readback = client_script(
+            endpoint,
+            vec![
+                "/usr/bin/python3".into(),
+                "-c".into(),
+                MANIFEST_SCRIPT.into(),
+                marker.parent().unwrap().display().to_string(),
+            ],
+        )
+        .await;
+        let manifest = format!(
+            "SKILL.md\0{}\0{}\n",
+            VALID.len(),
+            hex(&Sha256::digest(VALID))
+        );
+        assert_eq!(readback["entries"], 1);
+        assert_eq!(readback["bytes"], VALID.len());
+        assert_eq!(readback["devices"], serde_json::json!([client_device]));
+        assert_eq!(
+            readback["manifest_sha256"],
+            hex(&Sha256::digest(manifest.as_bytes()))
+        );
+        assert_eq!(
+            std::fs::read_dir(&rejected).unwrap().count(),
+            MAX_PACKAGE_ENTRIES + 1
+        );
+        assert_eq!(proxy.client_to_host.full_queue.load(Ordering::Relaxed), 0);
+        assert_eq!(proxy.host_to_client.full_queue.load(Ordering::Relaxed), 0);
+        fixture.close().await;
+        let _ = client.kill().await;
+        let _ = client.wait().await;
     }))
     .await;
 }
