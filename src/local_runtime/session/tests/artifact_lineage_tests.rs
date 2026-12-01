@@ -1,6 +1,5 @@
 //! Artifact copying preserves the same immutable native history as an ordinary copy.
 use super::*;
-use crate::durable::AuxiliaryStore;
 use crate::durable::reading::{ConversationWindowAt, InheritedTurnOutcome};
 use crate::durable::{
     CanonicalStore, InboxStore, JournalStore, ObservationStore, ProjectionStore, RequestStore,
@@ -243,6 +242,7 @@ pub(super) fn link_summary_generation(
             timestamp: Utc::now(),
             event: RuntimeEvent::CompactionStarted {
                 operation_id: operation_id.clone(),
+                mode: crate::context::operation::CompactionMode::Blocking,
             },
         })
         .unwrap();
@@ -253,6 +253,7 @@ pub(super) fn link_summary_generation(
                 purpose: crate::model::auxiliary::AuxiliaryAttribution::new("summary").unwrap(),
                 trigger: AuxiliaryAttribution::new("automatic").unwrap(),
                 business_source: AuxiliaryBusinessSource::Compaction {
+                    preceding_call: None,
                     operation_id: operation_id.clone(),
                 },
                 input: AuxiliaryInputEvidence::Historical {
@@ -274,6 +275,7 @@ pub(super) fn link_summary_generation(
     store
         .commit_auxiliary_request_start(
             &AuxiliaryRequestStart {
+                invocation: crate::model::auxiliary::fixture_invocation_identity(),
                 call_id: call_id.clone(),
                 ordinal: 0,
                 request_id: request_id.clone(),
@@ -329,6 +331,7 @@ pub(super) fn historical_summary_audit_fixture(
             timestamp: Utc::now(),
             event: RuntimeEvent::CompactionStarted {
                 operation_id: operation_id.clone(),
+                mode: crate::context::operation::CompactionMode::Blocking,
             },
         })
         .unwrap();
@@ -339,6 +342,7 @@ pub(super) fn historical_summary_audit_fixture(
                 purpose: crate::model::auxiliary::AuxiliaryAttribution::new("summary").unwrap(),
                 trigger: AuxiliaryAttribution::new("automatic").unwrap(),
                 business_source: AuxiliaryBusinessSource::Compaction {
+                    preceding_call: None,
                     operation_id: operation_id.clone(),
                 },
                 input: AuxiliaryInputEvidence::Historical {
@@ -360,6 +364,7 @@ pub(super) fn historical_summary_audit_fixture(
     store
         .commit_auxiliary_request_start(
             &AuxiliaryRequestStart {
+                invocation: crate::model::auxiliary::fixture_invocation_identity(),
                 call_id: call_id.clone(),
                 ordinal: 0,
                 request_id: request_id.clone(),

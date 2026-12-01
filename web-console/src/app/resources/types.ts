@@ -1,4 +1,4 @@
-import type { McpWrite, SourceScope, WorkflowToolSource } from '../../../../protocol/app-server/v80';
+import type { McpWrite, SourceScope, WorkflowToolSource } from '../../../../protocol/app-server/v82';
 
 export type ResourceModule = 'subagents' | 'mcp' | 'skills';
 export interface McpFocus { kind: 'mcp'; name?: string; mode?: 'json' | 'permissions' | 'connection' }

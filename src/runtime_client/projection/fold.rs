@@ -157,7 +157,13 @@ impl RuntimeClientProjection {
                 self.snapshot.context.manual_compaction =
                     Some(super::super::snapshot::RuntimeClientManualCompaction {
                         request_id,
-                        released: !matches!(event, RuntimeEvent::CompactionStarted { .. }),
+                        released: !matches!(
+                            event,
+                            RuntimeEvent::CompactionStarted { .. }
+                                | RuntimeEvent::CompactionChunkAccepted { .. }
+                        ),
+                        skipped: matches!(event, RuntimeEvent::CompactionSkipped { .. }),
+                        cancelled: matches!(event, RuntimeEvent::CompactionCancelled { .. }),
                         error: if let RuntimeEvent::CompactionFailed { error, .. } = &event {
                             Some(error.clone())
                         } else {
@@ -912,7 +918,7 @@ impl RuntimeClientProjection {
                 self.snapshot.shutting_down = true;
                 vec![RuntimeClientEvent::RuntimeShutdown]
             }
-            ConversationObservation::DurableFailure { .. } => {
+            ConversationObservation::DurableFailure => {
                 // A transient durable-authority failure is recorded and
                 // re-kicked; it does not yet change the externally visible
                 // runtime health.

@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
 import clsx from 'clsx';
-import type { SourceScope, SourceSettings, TransferOperation } from '../../../../../protocol/app-server/v80';
+import type { SourceScope, SourceSettings, TransferOperation } from '../../../../../protocol/app-server/v82';
 import { useTranslation } from '../../../locale/react';
 import type { CatalogView } from '../../../presentation/catalog/CatalogControls';
 import catalog from '../../../presentation/catalog/Catalog.module.css';

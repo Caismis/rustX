@@ -29,12 +29,18 @@ async fn cold_attach(id: &ConversationId, path: &std::path::Path) -> ColdAttach 
         runtime
             .install_client_observation_bridge(Arc::new(PendingObservations::new()))
             .unwrap();
+        // Activation starts idle admission passes. With no asynchronous work,
+        // neither the explicit pass nor the admission worker may hydrate history.
+        runtime.activate();
+        runtime.inner.install_ready_async_when_idle().await;
+        tokio::task::yield_now().await;
+        assert!(runtime.inner.lifecycle.is_running());
         let statements = store.finish_query_work();
         // Attach left the active working set in the durable store; its
         // first consumer hydrates exactly the durable Surface head.
         assert!(matches!(
-            runtime.inner.state.lock().unwrap().conversation,
-            super::conversation_slot::ConversationSlot::Durable
+            runtime.inner.state.lock().unwrap().foreground.slot,
+            super::foreground::ForegroundSlot::Idle(super::foreground::IdleConversation::Durable)
         ));
         assert_eq!(
             runtime.coordinator_active_ids().unwrap(),

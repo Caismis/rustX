@@ -1,5 +1,5 @@
 /* Copyright (c) 2026 DeepSeek. MIT. Adapted resource controls; see PROVENANCE.md. */
-import type { ResourcePermissionSet, SourceScope, SourceSettings, WorkflowToolChoice } from '../../../../../protocol/app-server/v80';
+import type { ResourcePermissionSet, SourceScope, SourceSettings, WorkflowToolChoice } from '../../../../../protocol/app-server/v82';
 import { useTranslation } from '../../../locale/react';
 import { UnitForm } from '../../settings/forms/bridge';
 import { documentAuthoring } from '../../settings/projection';

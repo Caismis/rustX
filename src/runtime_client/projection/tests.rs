@@ -8,13 +8,13 @@ use crate::context::{
     PostToolBatchOpportunity,
 };
 use crate::conversation::ConversationState;
-use crate::durable::AuxiliaryStore;
 use crate::durable::CanonicalStore;
 use crate::durable::InboxStore;
 use crate::durable::JournalStore;
 use crate::durable::ObservationStore;
 use crate::durable::PublicationStore;
 use crate::durable::RequestStore;
+use crate::durable::observation::EnvelopeNativeObservation;
 use crate::events::interaction::{InteractionSettlement, InteractionSubject};
 use crate::events::types::{EVENT_SCHEMA_VERSION, RuntimeEvent, RuntimeEventEnvelope};
 use crate::message::content::TextBlock;
@@ -233,7 +233,7 @@ fn checkpoint_keeps_goal_control_state_when_history_exhausts_inline_budget() {
         "history pressure must not erase the current Goal or its CAS controls"
     );
     assert!(
-        crate::observation::bounded::bounded_bytes(
+        rustx_types::observation::bounded::bounded_bytes(
             &checkpoint,
             crate::observation::bounded::CHECKPOINT_TARGET_BYTES
         )
@@ -640,7 +640,7 @@ fn r1_primary_request_usage_survives_reduced_native_witness_and_auxiliary_interl
             ))
             .unwrap();
         publish_source_fact(&mut projection, |projection| {
-            projection.apply_native_batch(attempt_started.observation.as_deref().unwrap());
+            projection.apply_native_batch(attempt_started.observation.native_batch().unwrap());
         });
 
         let snapshot = raw_publication_snapshot(crate::context::resources::LedgerFrontier(
@@ -649,7 +649,7 @@ fn r1_primary_request_usage_survives_reduced_native_witness_and_auxiliary_interl
         let started = store
             .commit_model_turn_start(&[], &snapshot, chrono::Utc::now())
             .unwrap();
-        let started_native = started.started.observation.as_deref().unwrap();
+        let started_native = started.started.observation.native_batch().unwrap();
         let NativeObservationTransition::RequestStart {
             started: started_witness,
             ..
@@ -697,7 +697,7 @@ fn r1_primary_request_usage_survives_reduced_native_witness_and_auxiliary_interl
                 },
             ))
             .unwrap();
-        let terminal_native = terminal.observation.as_deref().unwrap();
+        let terminal_native = terminal.observation.native_batch().unwrap();
         let NativeObservationTransition::Single(terminal_witness) = &terminal_native.transition
         else {
             panic!("primary request terminal has one native witness");
@@ -775,11 +775,12 @@ fn r1_primary_request_usage_survives_reduced_native_witness_and_auxiliary_interl
             )
             .unwrap();
         publish_source_fact(&mut projection, |projection| {
-            projection.apply_native_batch(call_started.event.observation.as_deref().unwrap());
+            projection.apply_native_batch(call_started.event.observation.native_batch().unwrap());
         });
         let request_started = store
             .commit_auxiliary_request_start(
                 &AuxiliaryRequestStart {
+                    invocation: crate::model::auxiliary::fixture_invocation_identity(),
                     call_id: call_id.clone(),
                     ordinal: 0,
                     request_id: auxiliary_request_id.clone(),
@@ -789,7 +790,8 @@ fn r1_primary_request_usage_survives_reduced_native_witness_and_auxiliary_interl
             )
             .unwrap();
         publish_source_fact(&mut projection, |projection| {
-            projection.apply_native_batch(request_started.event.observation.as_deref().unwrap());
+            projection
+                .apply_native_batch(request_started.event.observation.native_batch().unwrap());
         });
         let auxiliary_terminal = crate::durable::auxiliary::auxiliary_settlement_envelope(
             store.conversation_id().clone(),
@@ -834,7 +836,7 @@ fn r1_primary_request_usage_survives_reduced_native_witness_and_auxiliary_interl
             .as_ref()
             .unwrap()
             .observation
-            .as_deref()
+            .native_batch()
             .unwrap();
         let NativeObservationTransition::Single(auxiliary_witness) = &auxiliary_native.transition
         else {
@@ -847,7 +849,8 @@ fn r1_primary_request_usage_survives_reduced_native_witness_and_auxiliary_interl
         let before_auxiliary = projection.cursor;
         publish_source_fact(&mut projection, |projection| {
             projection.apply_native_batch(auxiliary_native);
-            projection.apply_native_batch(auxiliary.call_settled.observation.as_deref().unwrap());
+            projection
+                .apply_native_batch(auxiliary.call_settled.observation.native_batch().unwrap());
         });
         let auxiliary_events = collect(&mut projection, before_auxiliary);
         assert!(auxiliary_events.iter().flat_map(|event| event.event.facts()).any(|fact|
@@ -923,7 +926,7 @@ fn post_tool_batch_status(
         turn,
         ContributionOpportunities {
             fresh_inbound: None,
-            post_tool_batch: Some(PostToolBatchOpportunity),
+            post_tool_batch: Some(PostToolBatchOpportunity {}),
         },
         Some(crate::durable::TranscriptCursor::new(batch_cursor)),
     )
@@ -1800,7 +1803,7 @@ fn agent_status_opportunity_view_publishes_one_combined_observation() {
             fresh_inbound: Some(FreshInboundOpportunity {
                 target_message_id: MessageId::new("fresh-inbound"),
             }),
-            post_tool_batch: Some(PostToolBatchOpportunity),
+            post_tool_batch: Some(PostToolBatchOpportunity {}),
         },
         post_tool_batch_anchor: Some(crate::durable::TranscriptCursor::new(6)),
         status: AgentStatus {
@@ -2595,7 +2598,7 @@ fn t14_t19_worker_read_fence_keeps_one_native_cut_before_publication() {
         ))
         .unwrap();
     publish_source_fact(&mut projection, |projection| {
-        projection.apply_native_batch(first.observation.as_deref().unwrap());
+        projection.apply_native_batch(first.observation.native_batch().unwrap());
     });
     store
         .mark_observation_direct(first.sequence, first.sequence)
@@ -2636,7 +2639,7 @@ fn t14_t19_worker_read_fence_keeps_one_native_cut_before_publication() {
     second_event.turn_id = Some(TurnId::new("2"));
     let second = store.append_event(second_event).unwrap();
     publish_source_fact(&mut projection, |projection| {
-        projection.apply_native_batch(second.observation.as_deref().unwrap());
+        projection.apply_native_batch(second.observation.native_batch().unwrap());
     });
     store
         .mark_observation_direct(second.sequence, second.sequence)
@@ -3141,6 +3144,7 @@ fn request_payloads_stay_internal_and_trace_is_owned_by_journal_batch() {
             operation_id: crate::runtime::identity::CompactionOperationId::new(
                 "fixture-compaction",
             ),
+            mode: crate::context::operation::CompactionMode::Blocking,
         },
         RuntimeEvent::CompactionCompleted {
             operation_id: crate::runtime::identity::CompactionOperationId::new(
@@ -3190,6 +3194,139 @@ fn request_payloads_stay_internal_and_trace_is_owned_by_journal_batch() {
 }
 
 #[test]
+fn accepted_compaction_fragments_advance_only_matching_live_progress() {
+    use crate::model::auxiliary::{AuxiliarySourceRange, AuxiliarySourceRole};
+    use crate::runtime::identity::CompactionOperationId;
+    let mut projection = projection();
+    let operation = CompactionOperationId::new("progress");
+    let range = AuxiliarySourceRange {
+        projection_index: 0,
+        role: AuxiliarySourceRole::User,
+        byte_start: 0,
+        byte_end: 5,
+    };
+    let chunk = |operation_id, accepted_fragments| RuntimeEvent::CompactionChunkAccepted {
+        operation_id,
+        accepted_fragments,
+        source_ranges: vec![range.clone()],
+        generation: None,
+    };
+    apply_event(
+        &mut projection,
+        RuntimeEvent::CompactionStarted {
+            operation_id: operation.clone(),
+            mode: crate::context::operation::CompactionMode::Blocking,
+        },
+    );
+    apply_event(
+        &mut projection,
+        chunk(CompactionOperationId::new("other"), 1),
+    );
+    apply_event(&mut projection, chunk(operation.clone(), 2));
+    assert_eq!(
+        projection
+            .snapshot()
+            .unwrap()
+            .0
+            .context
+            .compaction_progress
+            .unwrap()
+            .accepted_fragments,
+        0
+    );
+    apply_event(&mut projection, chunk(operation.clone(), 1));
+    apply_event(
+        &mut projection,
+        RuntimeEvent::CompactionFailed {
+            operation_id: CompactionOperationId::new("other"),
+            error: "stale".into(),
+        },
+    );
+    apply_event(&mut projection, chunk(operation.clone(), 1));
+    apply_event(
+        &mut projection,
+        RuntimeEvent::CompactionStarted {
+            operation_id: operation.clone(),
+            mode: crate::context::operation::CompactionMode::Blocking,
+        },
+    );
+    let (snapshot, _) = projection.snapshot().unwrap();
+    assert_eq!(
+        snapshot
+            .context
+            .compaction_progress
+            .unwrap()
+            .accepted_fragments,
+        1
+    );
+    assert_eq!(snapshot.context.compaction_count, 0);
+    assert!(snapshot.context.occupancy.is_none());
+    let events = collect(&mut projection, RuntimeClientCursor::new(0));
+    assert_eq!(
+        events
+            .iter()
+            .flat_map(|event| event.event.facts())
+            .filter(|fact| matches!(fact, RuntimeClientEvent::ContextCompactionProgressed { .. }))
+            .count(),
+        1
+    );
+    apply_event(
+        &mut projection,
+        RuntimeEvent::CompactionSkipped {
+            operation_id: operation,
+        },
+    );
+    let context = projection.snapshot().unwrap().0.context;
+    assert!(!context.compaction_in_progress);
+    assert!(context.compaction_progress.is_none());
+    assert_eq!(context.compaction_count, 0);
+}
+
+#[test]
+fn manual_compaction_cancellation_is_not_a_failure_or_completion() {
+    let mut projection = projection();
+    let operation_id = crate::runtime::identity::CompactionOperationId::new("cancelled-compaction");
+    for event in [
+        RuntimeEvent::CompactionStarted {
+            operation_id: operation_id.clone(),
+            mode: crate::context::operation::CompactionMode::Blocking,
+        },
+        RuntimeEvent::CompactionCancelled { operation_id },
+    ] {
+        projection.apply(ConversationObservation::ManualCompactionEvent {
+            request_id: None,
+            event,
+        });
+    }
+    let context = projection.snapshot().unwrap().0.context;
+    let manual = context.manual_compaction.unwrap();
+    assert!(manual.released && manual.cancelled);
+    assert!(!manual.skipped);
+    assert!(manual.error.is_none());
+    assert!(!context.compaction_in_progress);
+    assert!(context.compaction_progress.is_none());
+    assert!(context.compaction_error.is_none());
+    assert_eq!(context.compaction_count, 0);
+    let events = collect(&mut projection, RuntimeClientCursor::new(0));
+    assert!(
+        events
+            .iter()
+            .flat_map(|event| event.event.facts())
+            .any(|fact| matches!(fact, RuntimeClientEvent::ContextCompactionCancelled { .. }))
+    );
+    assert!(
+        !events
+            .iter()
+            .flat_map(|event| event.event.facts())
+            .any(|fact| matches!(
+                fact,
+                RuntimeClientEvent::ContextCompacted { .. }
+                    | RuntimeClientEvent::ContextCompactionFailed { .. }
+            ))
+    );
+}
+
+#[test]
 fn manual_compaction_projects_without_fabricating_an_attempt_identity() {
     let mut projection = projection();
     projection.apply(ConversationObservation::ManualCompactionEvent {
@@ -3198,6 +3335,7 @@ fn manual_compaction_projects_without_fabricating_an_attempt_identity() {
             operation_id: crate::runtime::identity::CompactionOperationId::new(
                 "fixture-compaction",
             ),
+            mode: crate::context::operation::CompactionMode::Blocking,
         },
     });
     let admitted = projection
@@ -3846,7 +3984,7 @@ fn issue136_before_start_commit_preserves_execution_distinction() {
             attempt_id: attempt(),
         }))
         .unwrap();
-    projection.apply_native_batch(started.observation.as_ref().unwrap());
+    projection.apply_native_batch(started.observation.native_batch().unwrap());
     let call = ToolCall {
         id: ToolCallId::new("call_before_start"),
         tool_id: ToolId::new("tool-before-start"),
@@ -3866,7 +4004,7 @@ fn issue136_before_start_commit_preserves_execution_distinction() {
         )
         .unwrap();
     projection.bootstrap_durable_message(&attempt(), &assistant);
-    projection.apply_native_batch(assistant_event.observation.as_ref().unwrap());
+    projection.apply_native_batch(assistant_event.observation.native_batch().unwrap());
     let result = cancelled_result(
         CancellationReason::RuntimeShutdown,
         ToolCancellationPhase::BeforeStart,
@@ -3891,7 +4029,7 @@ fn issue136_before_start_commit_preserves_execution_distinction() {
             })],
         )
         .unwrap();
-    projection.apply_native_batch(events[0].observation.as_ref().unwrap());
+    projection.apply_native_batch(events[0].observation.native_batch().unwrap());
     let events = collect(&mut projection, before_commit);
     let facts: Vec<_> = events
         .iter()
@@ -5112,7 +5250,7 @@ fn t20_replay_byte_budget_covers_every_event_and_evicts_in_cursor_order() {
     );
     assert!(projection.replay_bytes <= RUNTIME_CLIENT_REPLAY_BYTES);
     assert!(projection.replay.iter().all(|(_, event)| {
-        crate::observation::bounded::bounded_bytes(
+        rustx_types::observation::bounded::bounded_bytes(
             event,
             crate::observation::bounded::CHECKPOINT_TARGET_BYTES,
         )
@@ -5225,7 +5363,7 @@ fn t06_t14_oversized_transition_is_one_foldable_checkpoint_and_converges() {
         "complete replacement preserves all cut, domain, identity, frontier, and settlement fields"
     );
     assert!(
-        crate::observation::bounded::bounded_bytes(
+        rustx_types::observation::bounded::bounded_bytes(
             event,
             crate::observation::bounded::CHECKPOINT_TARGET_BYTES
         )
@@ -5509,7 +5647,7 @@ fn native_running_tool_fixture() -> (
     let (mut projection, store) = initialized_source_projection();
     let started = append_source_attempt_start(&store, "progress-attempt-start");
     publish_source_fact(&mut projection, |projection| {
-        projection.apply_native_batch(started.observation.as_deref().unwrap());
+        projection.apply_native_batch(started.observation.native_batch().unwrap());
     });
     store
         .mark_observation_direct(started.sequence, started.sequence)
@@ -5537,7 +5675,7 @@ fn native_running_tool_fixture() -> (
         )
         .unwrap();
     publish_source_fact(&mut projection, |projection| {
-        projection.apply_native_batch(committed.observation.as_deref().unwrap());
+        projection.apply_native_batch(committed.observation.native_batch().unwrap());
     });
     store
         .mark_observation_direct(committed.sequence, committed.sequence)
@@ -5567,7 +5705,7 @@ fn native_running_tool_fixture() -> (
     assert!(!prepared.native_direct);
     assert!(prepared.tool_occurrence.is_some());
     publish_source_fact(&mut projection, |projection| {
-        projection.apply_native_batch(started.observation.as_deref().unwrap());
+        projection.apply_native_batch(started.observation.native_batch().unwrap());
     });
     store
         .mark_observation_direct(started.sequence, started.sequence)
@@ -5641,7 +5779,7 @@ fn t14_t19_prepared_started_witness_preserves_exact_live_progress_and_terminal_f
         ))
         .unwrap();
     publish_source_fact(&mut projection, |projection| {
-        projection.apply_native_batch(terminal.observation.as_deref().unwrap());
+        projection.apply_native_batch(terminal.observation.native_batch().unwrap());
     });
     let settled = projection.checkpoint_candidate().unwrap();
     assert!(settled.cursor > before.cursor);
@@ -5752,7 +5890,7 @@ fn t14_t20_native_direct_receipts_wait_for_the_exact_earlier_source_prefix() {
         "native goal 72"
     );
     publish_source_fact(&mut projection, |projection| {
-        projection.apply_native_batch(earlier.observation.as_ref().unwrap());
+        projection.apply_native_batch(earlier.observation.native_batch().unwrap());
     });
     assert_eq!(
         projection.source_cut.as_ref().unwrap(),
@@ -5893,7 +6031,7 @@ fn t14_t20_no_j_canonical_and_pending_cuts_do_not_authorize_a_held_journal_owner
     assert_eq!(projection.checkpoint_read_cut(), published);
     assert!(projection.working_read_cut().source_cut.is_none());
     publish_source_fact(&mut projection, |projection| {
-        projection.apply_native_batch(earlier.observation.as_ref().unwrap());
+        projection.apply_native_batch(earlier.observation.native_batch().unwrap());
     });
     assert_eq!(projection.source_cut.as_ref().unwrap(), &latest);
     assert_eq!(
@@ -6419,7 +6557,7 @@ fn t19_unobserved_transcript_position_fences_a_later_transition_until_its_owner_
     let (mut projection, store) = initialized_source_projection();
     let started = append_source_attempt_start(&store, "t-prefix-start");
     publish_source_fact(&mut projection, |projection| {
-        projection.apply_native_batch(started.observation.as_deref().unwrap());
+        projection.apply_native_batch(started.observation.native_batch().unwrap());
     });
     store
         .mark_observation_direct(started.sequence, started.sequence)
@@ -6469,7 +6607,7 @@ fn t19_unobserved_transcript_position_fences_a_later_transition_until_its_owner_
         Err(crate::runtime_client::RuntimeClientError::ReadCutExpired)
     ));
     publish_source_fact(&mut projection, |projection| {
-        projection.apply_native_batch(earlier.observation.as_deref().unwrap());
+        projection.apply_native_batch(earlier.observation.native_batch().unwrap());
     });
     store
         .mark_observation_direct(earlier.sequence, earlier.sequence)
@@ -6564,7 +6702,7 @@ fn t16_pending_adoption_receipt_releases_only_its_matching_mutation_fence() {
         .as_ref()
         .unwrap()
         .observation
-        .as_deref()
+        .native_batch()
         .unwrap();
     publish_source_fact(&mut projection, |projection| {
         projection.apply_native_batch(native);
@@ -6595,7 +6733,7 @@ fn t15_many_small_message_pages_advance_under_both_native_budgets() {
     let checkpoint = projection.checkpoint_candidate().unwrap();
     assert!(checkpoint.snapshot.messages.len() <= 32);
     assert!(
-        crate::observation::bounded::bounded_bytes(
+        rustx_types::observation::bounded::bounded_bytes(
             &checkpoint,
             crate::observation::bounded::CHECKPOINT_TARGET_BYTES
         )
@@ -6609,7 +6747,7 @@ fn t15_many_small_message_pages_advance_under_both_native_budgets() {
             .unwrap();
         assert!(page.items.len() <= 32);
         assert!(
-            crate::observation::bounded::bounded_bytes(
+            rustx_types::observation::bounded::bounded_bytes(
                 &page,
                 crate::observation::bounded::CHECKPOINT_TARGET_BYTES
             )
@@ -6873,6 +7011,111 @@ fn t14_t20_status_background_never_clones_or_serializes_hidden_job_body() {
         crate::tools::background::BackgroundLifecycle::PublishingTerminal
     );
     assert!(view.rendered.contains("publishing_terminal"));
+}
+
+#[test]
+fn asynchronous_status_is_bounded_and_terminal_cannot_reopen() {
+    use crate::context::operation::{CompactionOperationPhase as Phase, CompactionOperationStatus};
+    use crate::runtime::identity::CompactionOperationId;
+    let mut projection = projection();
+    let status = |id: &str, generation, phase| CompactionOperationStatus {
+        operation_id: CompactionOperationId::new(id),
+        admission_generation: generation,
+        triggering_attempt_id: None,
+        waiting_attempt_id: None,
+        phase,
+        accepted_fragments: 0,
+        diagnostic: None,
+    };
+    let publish = |projection: &mut RuntimeClientProjection, value| {
+        projection.fold_compaction_event(
+            None,
+            &RuntimeEvent::CompactionOperationUpdated { status: value },
+        );
+    };
+    publish(&mut projection, status("a", 1, Phase::Generating));
+    publish(&mut projection, status("a", 1, Phase::Ready));
+    publish(&mut projection, status("a", 1, Phase::Superseded));
+    publish(&mut projection, status("a", 1, Phase::Generating));
+    publish(&mut projection, status("b", 2, Phase::Generating));
+    assert_eq!(
+        projection.snapshot.context.compaction_operations[0]
+            .status
+            .phase,
+        Phase::Superseded
+    );
+    publish(&mut projection, status("c", 3, Phase::Generating));
+    publish(&mut projection, status("old", 1, Phase::Ready));
+    let operations = &projection.snapshot.context.compaction_operations;
+    assert_eq!(operations.len(), 2);
+    assert_eq!(operations[0].status.operation_id.as_str(), "b");
+    assert_eq!(operations[1].status.operation_id.as_str(), "c");
+    assert!(!projection.snapshot.context.compaction_in_progress);
+}
+
+#[test]
+fn background_completion_preserves_unrelated_foreground_progress() {
+    use crate::context::operation::CompactionMode;
+    use crate::runtime::identity::CompactionOperationId;
+    let mut projection = projection();
+    let foreground = CompactionOperationId::new("foreground");
+    let background = CompactionOperationId::new("background");
+    projection.fold_compaction_event(
+        None,
+        &RuntimeEvent::CompactionStarted {
+            operation_id: foreground.clone(),
+            mode: CompactionMode::Overflow,
+        },
+    );
+    projection.fold_compaction_event(
+        None,
+        &RuntimeEvent::CompactionChunkAccepted {
+            operation_id: foreground.clone(),
+            accepted_fragments: 1,
+            source_ranges: vec![crate::model::auxiliary::AuxiliarySourceRange {
+                projection_index: 0,
+                role: crate::model::auxiliary::AuxiliarySourceRole::User,
+                byte_start: 0,
+                byte_end: 1,
+            }],
+            generation: None,
+        },
+    );
+    projection.fold_compaction_event(
+        None,
+        &RuntimeEvent::CompactionCompleted {
+            operation_id: background,
+            generation: 1,
+            checkpoint_id: crate::runtime::identity::CheckpointId::new("checkpoint"),
+            activation_id: crate::context::checkpoint::ProjectionActivationId(1),
+            tokens_before: TokenMeasurement {
+                input_tokens: 1,
+                source: TokenMeasurementSource::Estimated,
+            },
+            estimated_tokens_after: 1,
+            occupancy: None,
+        },
+    );
+    assert!(projection.snapshot.context.compaction_in_progress);
+    assert_eq!(
+        projection
+            .snapshot
+            .context
+            .compaction_progress
+            .as_ref()
+            .unwrap()
+            .operation_id,
+        foreground
+    );
+    let progress = projection
+        .snapshot
+        .context
+        .compaction_progress
+        .as_ref()
+        .unwrap();
+    assert_eq!(progress.mode, CompactionMode::Overflow);
+    assert_eq!(progress.accepted_fragments, 1);
+    assert_eq!(projection.snapshot.context.compaction_count, 1);
 }
 
 mod metadata_ownership_tests {

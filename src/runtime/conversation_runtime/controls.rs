@@ -206,7 +206,7 @@ impl ConversationRuntime {
             .map_err(|error| error.to_string())?
             .map_err(|rejection| {
                 let refusal=serde_json::json!({"reason":rejection.reason,"current":crate::observation::goal::RuntimeClientGoalView::from_native(rejection.current.as_ref()).current});
-                crate::observation::bounded::bounded_bytes(&refusal,16_384).and_then(|bytes|String::from_utf8(bytes).ok()).unwrap_or_else(||"Goal control refused; read the current Goal state".into())
+                rustx_types::observation::bounded::bounded_bytes(&refusal,16_384).and_then(|bytes|String::from_utf8(bytes).ok()).unwrap_or_else(||"Goal control refused; read the current Goal state".into())
             })?;
         let phase = committed.phase;
         let view = crate::goal::GoalView {
@@ -225,33 +225,6 @@ impl ConversationRuntime {
             self.inner.wake.notify.notify_one();
         }
         Ok(view)
-    }
-
-    /// Inspects one subagent child through the authoritative registry
-    /// (Issue #60).
-    #[must_use]
-    pub fn subagent_status(
-        &self,
-        subagent_id: &crate::runtime::identity::SubagentId,
-    ) -> Option<crate::runtime::subagent::SubagentSnapshot> {
-        self.inner
-            .subagents
-            .as_ref()
-            .and_then(|subagents| subagents.snapshot(subagent_id))
-    }
-
-    /// Requests cancellation of one subagent child through the
-    /// authoritative registry. Acceptance and eventual settlement remain
-    /// distinct; the snapshot is the state after the intent commit.
-    #[must_use]
-    pub fn subagent_cancel(
-        &self,
-        subagent_id: &crate::runtime::identity::SubagentId,
-    ) -> Option<crate::runtime::subagent::SubagentSnapshot> {
-        self.inner
-            .subagents
-            .as_ref()
-            .and_then(|subagents| subagents.cancel(subagent_id, CancellationReason::UserRequested))
     }
 
     /// Inspects one background execution through the authoritative

@@ -1,23 +1,22 @@
 import { canonicalLocatorKey } from '../../../protocol/app-server/content-identity';
-import type { CanonicalContentLocator } from '../../../protocol/app-server/v80';
+import type { CanonicalContentLocator } from '../../../protocol/app-server/v82';
 import { sameSessionFile } from '../../shared/session-file-identity.ts';
 import { validateRaster } from './raster';
 import type { AppServerClient } from './app-server';
 import { sameTarget } from '../../../protocol/app-server/attachment-identity';
 import { ArtifactResources, safeArtifactMime } from './artifacts';
-import type { SessionFileReference } from '../../../protocol/app-server/v80';
+import type { SessionFileReference } from '../../../protocol/app-server/v82';
 import type { ProductHostWorkspaces, WorkspaceAuthorityScope } from '../workspaces/host';
 import { settlementFailureKind } from '../workspaces/host';
 import type { WorkspaceAuthority } from '../workspaces/authority';
 import { PREVIEW_POLICY } from './preview-policy';
-import { FILE_PREVIEW_LIMITS, isFileData, type FileReadOptions } from '../../shared/file-preview.ts';
+import { FILE_PREVIEW_LIMITS, isFileData, type FileReadOptions, type FilePreviewOperation } from '../../shared/file-preview.ts';
 import type { DeliveryBytes } from '../workspaces/host';
 import { PreviewContentCache, PreviewContentOwner, type PreviewTextPage, type PreviewBytes } from './preview-content';
 import { readGeometrySource } from './geometry-source';
 
 export const SESSION_FILE_MAX_BYTES = FILE_PREVIEW_LIMITS.fileBytes;
 export const SESSION_FILE_MAX_TRANSFERS = 2;
-export const SESSION_FILE_MAX_URLS = PREVIEW_POLICY.urls;
 type PreviewOwnership = { owned?: () => boolean; subscribeOwned?: (listener: () => void) => () => void };
 export type PreviewSource = PreviewOwnership & ({ kind: 'artifact'; id: string; agentId?: string } | { kind: 'session_file'; conversationId:string; locator: CanonicalContentLocator; index: number; file: SessionFileReference; agentId?: string });
 export type LoadedFile = { url: string; bytes?: Uint8Array<ArrayBuffer>; text?: string; error?: string };
@@ -141,7 +140,9 @@ export class FilePreviewCoordinator {
     return new PreviewContentOwner({ current: () => this.sourceCurrent(source), immutable: source.kind === 'artifact',
       page: (offset, signal) => this.readPage(source, offset, signal),
       bytes: (signal, mode) => mode === 'geometry' && source.kind === 'session_file'
-        ? readGeometrySource((options, signal) => this.readSession(source, options, signal), signal) : this.read(source, signal),
+        ? readGeometrySource(signal => this.openSessionPreview(source, signal), signal) : this.read(source, signal),
+      geometry: source.kind === 'session_file' && source.file.name.toLowerCase().endsWith('.stl')
+        ? (signal, consumer) => readGeometrySource(signal => this.openSessionPreview(source, signal), signal, consumer) : undefined,
       document: (extension, signal) => this.derive(source, extension, signal), probe,
       observe: source.kind === 'session_file' && this.host.observeDelivery ? (signal, changed) => this.demand.privateReads.run(signal, async () => {
         const observation = this.authority.capture();
@@ -202,6 +203,28 @@ export class FilePreviewCoordinator {
     const text = new TextDecoder('utf-8', { fatal: true }).decode(result.data);
     if (text.includes('\0')) throw new Error('File is not text');
     return { text, version: result.version, offset, lines: result.lines!, eof: result.eof };
+  }
+  private async openSessionPreview(source: Extract<PreviewSource, { kind: 'session_file' }>, signal: AbortSignal): Promise<FilePreviewOperation> {
+    const lifetime = new AbortController(), reading = AbortSignal.any([signal, lifetime.signal]);
+    if (!this.host.openDeliveryPreview) throw new Error('Product Host preview operation unavailable');
+    const authority = this.authority.capture();
+    if (!authority || !this.sourceCurrent(source)) throw new Error('Obsolete file view');
+    const check = () => { signal.throwIfAborted(); if (!this.sourceCurrent(source) || !authority.current()) throw new Error('Obsolete file response'); };
+    const operation = await this.demand.privateReads.run(signal, () => this.host.openDeliveryPreview!(authority.scope,
+      { target: this.target, locator: source.locator, delivery_index: source.index, agent_id: source.agentId }, reading));
+    try { check(); if (!sameSessionFile(operation.file, source.file)) throw new Error('Delivery identity changed'); }
+    catch (error) { lifetime.abort(error); await operation.close(); throw error; }
+    return { ...operation,
+      read: (range, active = signal) => this.demand.privateReads.run(active, async () => {
+        check(); const result = await operation.read(range, active); check();
+        if (result.version !== operation.version || result.bytes !== operation.bytes || !isFileData(result.data)) throw new Error('Delivery identity changed');
+        return result;
+      }),
+      close: async () => {
+        if (reading.aborted) return operation.close();
+        await this.demand.privateReads.run(signal, () => operation.close()); check();
+      },
+    };
   }
   private async readSession(source: Extract<PreviewSource, { kind: 'session_file' }>, read: FileReadOptions, signal: AbortSignal): Promise<DeliveryBytes> {
     return this.demand.privateReads.run(signal, async () => {

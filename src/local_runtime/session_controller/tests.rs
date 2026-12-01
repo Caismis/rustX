@@ -12,7 +12,7 @@ use super::*;
 async fn session_create_publishes_while_another_session_provider_is_blocked() {
     use crate::model::{ModelEvent, ModelFinishReason};
     use crate::runtime::conversation_runtime::{
-        ConversationContextConfig, ConversationRuntime, RuntimeConversationConfig,
+        ConversationContextConfig, ConversationRole, ConversationRuntime, RuntimeConversationConfig,
     };
     use crate::scripted_suites::support::fake::{FakeModel, FakeStep, model_release};
 
@@ -47,11 +47,7 @@ async fn session_create_publishes_while_another_session_provider_is_blocked() {
         tool_deadline_policy: crate::tools::deadline::ToolExecutionDeadlinePolicy::default(),
         context: ConversationContextConfig {
             status_clock: Arc::new(crate::context::SystemClock),
-            policy: crate::context::SessionContextPolicy {
-                reserve_tokens: 0,
-                keep_recent_tokens: 0,
-                summary_output_cap: None,
-            },
+
             estimator: Arc::new(crate::context::DefaultTokenEstimator),
             status_engine: None,
         },
@@ -67,7 +63,7 @@ async fn session_create_publishes_while_another_session_provider_is_blocked() {
         clock: None,
         initial_messages: Vec::new(),
         subagents: None,
-        workflow_output: None,
+        role: ConversationRole::Root,
     })
     .expect("runtime");
     let controller = crate::local_runtime::session_controller::SessionController::new(catalog);

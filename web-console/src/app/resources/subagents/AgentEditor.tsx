@@ -1,7 +1,7 @@
 /* Copyright (c) 2026 DeepSeek. MIT. Adapted resource controls; see PROVENANCE.md. */
 import { useEffect, useId, useRef, useState } from 'react';
 import { Tab, TabList, TabPanel, Tabs } from 'react-aria-components';
-import type { NamedAgentProfileDocument, SourceSettings } from '../../../../../protocol/app-server/v80';
+import type { NamedAgentProfileDocument, SourceSettings } from '../../../../../protocol/app-server/v82';
 import type { AppServerClient } from '../../../client/app-server';
 import { useTranslation } from '../../../locale/react';
 import catalog from '../../../presentation/catalog/Catalog.module.css';

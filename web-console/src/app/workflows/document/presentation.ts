@@ -1,4 +1,4 @@
-import type { WorkflowDisplay, WorkflowEditorMetadata, WorkflowFieldOrder, WorkflowNodeAddress, WorkflowOrderTarget, WorkflowPosition } from '../../../../../protocol/app-server/v80';
+import type { WorkflowDisplay, WorkflowEditorMetadata, WorkflowFieldOrder, WorkflowNodeAddress, WorkflowOrderTarget, WorkflowPosition } from '../../../../../protocol/app-server/v82';
 import { sameBlockPath, sameDocument, type BlockPath, type WorkflowDocument } from './model';
 import { CommandRejected } from './commands';
 
@@ -27,10 +27,6 @@ export function setPositions(document: WorkflowDocument, block: BlockPath, posit
     if (index < 0) nodes.push(next); else nodes[index] = next;
   }
   return { ...document, editor: { ...editor, nodes } };
-}
-
-export function positionsIn(document: WorkflowDocument, block: BlockPath): Record<string, WorkflowPosition> {
-  return Object.fromEntries((document.editor?.nodes ?? []).filter(node => sameBlockPath(node.address.block, block) && node.position).map(node => [node.address.node, node.position!]));
 }
 
 /** Authored display order has no execution meaning. Newly declared fields use

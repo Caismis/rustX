@@ -18,7 +18,7 @@ import type {
   WorkflowRunId,
   WorkflowRunView,
   WorkflowTraceNode,
-} from '../../protocol/app-server/v80';
+} from '../../protocol/app-server/v82';
 import { METHOD_POLICY } from '../../protocol/app-server/method-policy';
 import type { WorkflowSource } from '../../protocol/app-server/workflow-documents';
 import type { Observation } from '../src/client/session-lifecycle/port';
@@ -2825,6 +2825,7 @@ describe('WorkflowRunCanvas UI and integration', () => {
       expect(exactLookupCalls[0]).toEqual({ cut: cut2, visitKey: lateVisitKey });
 
       // Old cut1 unsettled/omitted header was not retagged at cut2; selected visit stays #69 with completed cut2 header.
+      // The lookup spy fires before its async header is committed to React.
       await waitFor(() => {
         const selectedOption = dialog.querySelector(`[data-run-visit-key="${CSS.escape(lateVisitKey)}"]`);
         expect(selectedOption?.getAttribute('aria-selected')).toBe('true');

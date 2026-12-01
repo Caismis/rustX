@@ -10,9 +10,101 @@ modules. Session Controller operations and Workflow compilation/catalog modules
 retain their original native authorities and public paths. See the
 [engineering report](evidence/issue-560-final-report.md) and its disposition maps.
 
+## Workspace crate boundary (#560)
+
+`rustx` is a Cargo workspace whose `crates/rustx-*` members own shared
+contracts that lower layers need without pulling in the monolith. The
+dependency graph points strictly inward — leaves first:
+
+```text
+rustx-identity          canonical identity types                 (leaf)
+rustx-bounded-file      bounded file reader                      (leaf)
+rustx-bounded-json      bounded JSON reader                      (leaf)
+rustx-types             the shared contract plane                → identity
+rustx-workflow          the Workflow DSL contract                → types, identity, bounded-file, bounded-json
+rustx-conversation      mutable conversation hot state           → types
+rustx-publication       durable user-facing publication plane    → types
+rustx-durable           the native durable conversation authority → types, workflow, identity, conversation, publication, bounded-file, bounded-json
+rustx (monolith)        everything else                          → all members
+```
+
+`rustx-conversation` owns the
+mutable conversation hot state: `ConversationState` is the single mutable
+authority, holding the canonical `MessageLedger` (identity-deduped,
+allocation-owning history), the `ConversationSurface` (the mutable active
+working set), `CanonicalSelection` and `CanonicalBodies` (the bounded weak-lease
+registry of canonical `ModelInputMessage` allocations shared by the Ledger, the
+Surface and selected-input manifests). Its prepare→install primitives
+(`bind_bodies`, `append_after_validation`, `append_shared_after_validation`,
+`shared`, `CanonicalBodies::admit`, Surface append) are `pub(crate)`-narrowed:
+cross-crate callers go through `ConversationState` entry points
+(`commit`, `prepare_owned_commit`/`prepare_owned_batch`, `install_prepared`,
+`from_shared_durable_head`, `bind_bodies`) and read accessors; the only
+`pub` primitives that remain are `CanonicalBodies::share` (durable projection
+leases bodies into `SelectedInputManifest`s) and `CanonicalSelection::append`
+(the status surface rebuilds one exact selection). `rustx-publication` holds
+the durable user-facing publication plane: carryover accounting, the
+coalescer and frame records. `rustx-durable` is the native durable
+conversation authority (Issue #11): the backend-independent semantic store
+for the durable domains — the pending-inbound inbox and canonical-adoption
+transaction, observation capture and projection, read layouts, recovery and
+the SQLite backend — plus the frozen request-time model records
+`model::snapshot` and `model::occurrence`. `rustx-workflow` owns only the
+Workflow DSL contract: serialized definitions, the workflow-file document
+model, compile diagnostics, list/nav/review selections and tool-result
+typing shared by the runtime engine and the durable journal; execution and
+the compile driver stay in the monolith. The
+monolith re-exports each moved item at its original `crate::` path, so
+consumer paths do not change; extracted crates never depend back on `rustx`
+and keep dependencies pointing inward toward rustX-owned contracts. Lint
+configuration is workspace-wide (`[workspace.lints]`): `unsafe_code` is
+denied and clippy `all`/`pedantic` warnings apply to every member through
+`[lints] workspace = true`, so extracted crates keep the monolith's bar.
+
+Beyond `model`, `rustx-types` is the shared leaf for cross-layer plumbing:
+`skills` (file discovery, frontmatter, package/identity/source),
+`package_io` (confined descriptor-relative package I/O),
+`toml_authoring` (source TOML parsing, writing and structured diagnostics),
+`app_server::transport::auth` (instance JWT authentication at WebSocket
+admission), plus `context`, `runtime`, `runtime_client`, `tools`,
+`capabilities`, `events`, `message`, `observation`, `agent`, `scheduler`,
+`goal`/`goal_lifecycle`, `local_runtime`, `durable::canonical` and
+`workspace_changes`.
+
+Under `rustx-types`, `model` holds the model contract plane:
+`input` (`ModelInputMessage`, canonical/request-only context, carryover
+rendering), `projected` (model-visible views, canonical body identity),
+`images` (frozen image payloads and PNG measurement), `transformations`
+(provider payload rewrites), `uploads` (attachment upload accounting),
+`selected_input` (manifest assembly via `assemble_selected_model_input` and
+`SelectedModelInput`, plus the shared `InputPreparation` cell whose
+incremental continuation-candidate index and semantic-prefix digest are
+reused by request preparation in the runtime, durable reads and the provider
+adapter; engine-owned request state rides in its `engine` slot),
+`structured`, `auxiliary`, `snapshot` (request-identity vocabulary; the
+frozen records live in `rustx-durable`), `adapter` (provider transport,
+correlation, stream, retry, profile and the `anthropic`/`openai` wire
+configurations), `types` (the semantic-fingerprint cluster) and the rest of
+the request/response vocabulary. `model::media` stays in the monolith; the
+monolith re-exports `model::occurrence`/`model::snapshot` from
+`rustx-durable` and `model::selected_input`/`model::types`/`model::structured`
+from `rustx-types` at their original `crate::model` paths. Test-only
+instrumentation (`model::hash_work`, image decode
+counting, `agent::execution::attribution`) is compiled under
+`cfg(any(test, feature = "test-fixtures"))`, which the monolith enables only
+through its dev-dependency edge, so production builds never carry it.
+
+`rustx-types` also owns the continuation contract under `runtime`:
+`runtime::continuation` holds `ProviderContinuationState` (the provider
+boundary), `OpenAiResponsesContinuation`, `AnthropicContinuation` and
+`AcceptedOutputContinuationSource`. `from_accepted_output` takes the covered
+input's semantic fingerprint as a `String` rather than `&SelectedModelInput`,
+so the contract does not pull request selection back into the types crate;
+callers in the monolith pass `input.semantic_fingerprint()` explicitly.
+
 ## App Server environment services (#533)
 
-The v77 App Server routes independent argv/PTY execution to the existing native Bash supervision kernel, filesystem operations to instance-granted descriptor-relative native roots, and management to the existing source/catalog/Skills/MCP owners. Connection-owned processes and watches are separate from server-owned Agent work. No Agent Attempt, canonical journal, configuration database or second supervisor is introduced. See [the environment and management contract](app-server/environment-services.md) and [whole-plan delivery evidence](issue-533/README.md).
+The v80 App Server routes independent argv/PTY execution to the existing native Bash supervision kernel, filesystem operations to instance-granted descriptor-relative native roots, and management to the existing source/catalog/Skills/MCP owners. Connection-owned processes and watches are separate from server-owned Agent work. No Agent Attempt, canonical journal, configuration database or second supervisor is introduced. See [the environment and management contract](app-server/environment-services.md) and [whole-plan delivery evidence](issue-533/README.md).
 
 The current Web conversation/composer lifecycle and subscription boundaries are
 specified in [WEB-16 resident conversation ownership](issue-406/conversation-surface.md).
@@ -69,7 +161,15 @@ uses one transient lease. Native file authority and document security remain wit
 their existing owners. The private native file-read carrier acknowledges clean
 close only after joining its exact canceled read; browser/Host admission cannot
 reuse that permit on an unproven transport outcome. No public protocol schema or
-server-side layout registry is introduced. See [preview workspaces](preview-workspace.md)
+server-side layout registry is introduced. Geometry source reads use a bounded
+private preview operation that binds source identity, version and size. The
+Session-file operation reuses one authenticated native connection; Workbench
+reuses one securely opened read-only descriptor with positional reads. Idle
+operations hold no physical read permit. Open, page reads and final validation
+share the existing two-read admission domain with Download. Final secure source
+validation precedes publication of the complete copy or a streamed STL model.
+STL decoding consumes acknowledged bounded chunks in a disposable Worker;
+provisional decoded data never becomes a displayed model. See [preview workspaces](preview-workspace.md)
 for identity, lifetime, finite budgets, focus and responsive restoration.
 
 ## Native conversation reading (#430)
@@ -259,9 +359,9 @@ native row splits its range within the same transaction. Reopen or epoch
 replacement establishes the committed baseline and retires process-local
 direct evidence.
 
-The current SQLite development schema is 114, defined by `SQLITE_SCHEMA_VERSION`. Version 114 adds admission-bound Workflow run snapshots (`workflow_definition_snapshots`, `workflow_snapshot_chunks`, and `workflow_run_snapshots`) and the generated workflow-agent node index. It requires independently durable typed checkpoints, historical activations/head, idempotent compaction receipts, exact request manifests, an explicit owner on every model-request start, and atomic run-start immutable definition snapshots. Authenticated Source pages use the versioned bounded binary codec; small fact spools have byte/count bounds and spill to disk. Source child indexes retain bounded paths to the existing field Fact instead of duplicating its payload; original bytes and capture witnesses remain unchanged. Version 83 added original Workflow node input/output Journal facts and their data-node kinds; version 84 requires exact Workflow run/instance indexes so terminal and missing-I/O reads do not scan unrelated history. Schema 99 scopes the Agent request kind index to Agent-owned facts. Schema 100 adds shared-control inbox semantics to that layout. Schema 101 uses 8 KiB physical segments for live suffixes and their copy-through audit and raw argument representations. The public 64 KiB range bound remains in place. Schema 102 narrows auxiliary event indexes and removes the unused broad Trace-kind index. Schema 105 keeps the independent native and observation global kind indexes but stores compact typed keys for common lifecycle kinds; public kinds and all scoped query indexes remain unchanged. Schema 112 uses 512-byte pages, places the Surface head and recovery and identity frontiers in the store root, orders Content frontier keys by source coordinate and uses a partial index for Goal cleanup. Schema 113 shares typed native event keys across sparse indexes and gives canonical Tool lookup an independent native Ledger position. Older schemas are refused without migration.
+The current SQLite development schema is 116, defined by `SQLITE_SCHEMA_VERSION`. Version 116 indexes foreground compaction events for bounded reads after restart. Version 115 combines independent Compaction operations and authenticated prefix coverage with main's bounded storage layout. Version 114 adds admission-bound Workflow run snapshots (`workflow_definition_snapshots`, `workflow_snapshot_chunks`, and `workflow_run_snapshots`) and the generated workflow-agent node index. It requires independently durable typed checkpoints, historical activations/head, idempotent compaction receipts, exact request manifests, an explicit owner on every model-request start, and atomic run-start immutable definition snapshots. Authenticated Source pages use the versioned bounded binary codec; small fact spools have byte/count bounds and spill to disk. Source child indexes retain bounded paths to the existing field Fact instead of duplicating its payload; original bytes and capture witnesses remain unchanged. Version 83 added original Workflow node input/output Journal facts and their data-node kinds; version 84 requires exact Workflow run/instance indexes so terminal and missing-I/O reads do not scan unrelated history. Schema 99 scopes the Agent request kind index to Agent-owned facts. Schema 100 adds shared-control inbox semantics to that layout. Schema 101 uses 8 KiB physical segments for live suffixes and their copy-through audit and raw argument representations. The public 64 KiB range bound remains in place. Schema 102 narrows auxiliary event indexes and removes the unused broad Trace-kind index. Schema 105 keeps the independent native and observation global kind indexes but stores compact typed keys for common lifecycle kinds; public kinds and all scoped query indexes remain unchanged. Schema 112 uses 512-byte pages, places the Surface head and recovery and identity frontiers in the store root, orders Content frontier keys by source coordinate and uses a partial index for Goal cleanup. Schema 113 shares typed native event keys across sparse indexes and gives canonical Tool lookup an independent native Ledger position. Older schemas are refused without migration.
 
-Version 78 adds the `WorkflowNodeWaiting` Journal vocabulary: native node identity,
+Version 79 adds the `WorkflowNodeWaiting` Journal vocabulary: native node identity,
 wait reason and an optional reserved Auxiliary Call identity. A confirmed append
 releases its Workflow read-model cut without claiming provider dispatch or
 settlement. Schema 77 and earlier stores are rejected before Journal decoding;
@@ -513,8 +613,8 @@ Adapters translate only Native requests and reject collisions at their exact
 output-format subfield before network entry. Their sibling native parameters
 remain intact. The shared executor returns typed JSON only after physical
 settlement and local schema validation; domain rejection cannot initiate a
-retry or publish business state. Title remains single-line text and Summary
-remains Markdown. See [Structured Auxiliary output](auxiliary-execution.md#structured-auxiliary-output).
+retry or publish business state. Title remains single-line text; Summary validates
+rolling JSON and renders the final value deterministically as Markdown. See [Structured Auxiliary output](auxiliary-execution.md#structured-auxiliary-output).
 
 `local_runtime::session_title` owns one root-local automatic Title operation.
 Its captured invocation preserves the selected model's complete generation
@@ -565,8 +665,8 @@ envelopes without retaining their bytes. The auxiliary fold retains
 request-local timing and cumulative usage snapshots, accepts success only
 after Completed and EOF, and keeps the absolute deadline active after
 Completed. Provider observation, remote uncertainty and local outcome stay
-separate. Context can reject refused/empty Summary text after confirmed
-execution without causing another provider entry.
+separate. Context validates the settled Summary JSON against its contract before accepting
+a chunk; domain rejection does not itself authorize another provider entry.
 
 Manual compaction transfers its whole business tail to ConversationRuntime
 before releasing the manager OperationLease. The resident worker or drain
@@ -2068,15 +2168,17 @@ deliberate pre-1.0 canonical correction, not a compatibility shim.
 
 `ContextManifest` gained `context_window_tokens` in M4, and Issue #42 moved
 its *ownership*: the context window belongs to the selected catalog model,
-not to the process. The current runtime/project configuration supplies the
-current `SessionContextPolicy` (reserve tokens, keep-recent target, summary
-output cap) for each composition; durable Session state does not persist it.
-Each attempt derives its `ContextConfig` from that current policy plus **its
-own** immutable model snapshot.
-The soft input limit is still
-`context_window_tokens - reserve_tokens - max_output_tokens` (checked,
-impossible configurations rejected), but an attempt on a 32k model never
-plans compaction with a previously selected 128k window.
+not to the process. Each attempt derives deterministic compaction limits from its own frozen primary
+and Summary model snapshots; durable Session state persists no authored context
+policy. The primary hard input limit is its context window less its effective
+output and derived safety margin. Summary requests are independently priced in
+their own model window, within the frozen resolved Auxiliary output limit
+(selected Profile plus shared Auxiliary overrides, bounded by the Model hard
+limit). The Summary per-request allowance is derived inside that ceiling.
+Summary, Title, Classification and BTW share one Auxiliary policy; Follow Session
+selects the primary Model without inheriting its Profile or Session overrides.
+See [Context Engine](context-engine.md#default-summary)
+for formulas and examples.
 
 Issue #42 also retired the universal `ReasoningEffort` enum, and Issue #456
 generalized its replacement: a Model may declare named *Model Profiles*,
@@ -2457,9 +2559,17 @@ encoders disambiguate repeated historical correlation labels without editing
 semantic input or opaque native reasoning. Continuation refers to actual accepted
 previous output. Default Summary changes always clear active continuation.
 
-The default policy retains threshold/keep-recent behavior, structured Markdown
-and trusted cumulative file metadata extracted from actual canonical tool facts.
-Manual, proactive and overflow compaction share one transaction/install pipeline.
+The default policy derives its threshold and recent target from frozen model
+capacities. Sequential, validated rolling JSON summaries render to deterministic
+Markdown with trusted cumulative file metadata from canonical tool facts.
+Manual, proactive and overflow compaction share one capture/generate/install pipeline.
+ConversationRuntime supervises one Session-owned proactive operation independently
+of triggering and waiting Attempts. Generation cannot install; the Agent's
+pre-staging consumption cut or serialized idle maintenance obtains current
+authority. Compatible prefix coverage orders competitors, and the Store verifies
+complete source proof, exact retained tail, full current fit and atomic Head CAS.
+See [asynchronous compaction](asynchronous-compaction.md) for the distinct
+Auxiliary/blocking deadline policies and bounded recovery.
 A stable OperationId precedes lifecycle facts; identical candidate replay returns
 the same historical receipt. Head CAS, existing execution fencing and immutable
 dependencies are checked atomically. Cancellation grants and actual-request start
@@ -3090,7 +3200,7 @@ byte on (the absolute path is runtime-owned typed continuation metadata —
 `ToolExecutionResult::managed_output` — which the canonical model-facing
 projection presents exactly once; the result's `artifacts` stay empty — text
 overflow is not an artifact),
-`TERM -> BASH_TERM_GRACE -> KILL` cancellation driven by the supervisor,
+`TERM -> 2-second grace -> KILL` cancellation driven by the supervisor,
 typed result semantics (zero exit success, non-zero exit failed with the
 code preserved, an explicit executor kill timeout as `TimedOut`, cancellation as `Cancelled`),
 explicit spill-capture failures (a spill that cannot be allocated or
@@ -4921,7 +5031,7 @@ canonical runtime state / internal RuntimeEvent
  RuntimeClientEvent / RuntimeClientSnapshot
                 |
                 v
-       App Server protocol v74
+       App Server protocol v82
 ```
 
 The governing invariant is that all authoritative execution and
@@ -4937,19 +5047,19 @@ JSONL and WebSocket in #36 bind App Server, including its standalone process ent
 point. Neither binding owns domain semantics. The existing `src/protocol` boundary remains the compiled
 `RuntimeManifest` protocol; it is not a frontend protocol.
 
-The current internal envelope is Runtime Client v87. Full Model catalog views
+The current internal envelope is Runtime Client v89. Full Model catalog views
 carry optional Model-owned reasoning Profile order; selection ordinals and frozen
 invocation snapshots are unchanged. It also distinguishes incomplete historical
 Workflow nodes from proven current activity. It retains Workflow
 data-node observation kinds and the removal of speculative cached-Connecting
-source state; App Server v74 records first-submission intent
+source state; App Server v82 records first-submission intent
 before MCP-dependent loading and attachment. Successful adopted-source runtime
 readiness publishes under native admission ownership, independently of authored
 configuration adoption.
 
 The following version history describes the Runtime Client envelope contract.
 Since #428 no process exposes it as a client protocol: `rustx-tui` and the Web
-console speak App Server v80, the only external product control protocol, and
+console speak App Server v82, the only external product control protocol, and
 `src/runtime_client` is the internal projection foundation App Server reuses.
 The envelopes remain the typed request surface of one native host and the wire
 of a running child's read-only live inspection socket. App Server clients never
@@ -5696,6 +5806,24 @@ transcript or execution-history authority.
   attempt task and holds no lock when it observes. Every client lock
   acquisition drains the pending queue first, so queued observations fold
   in the coordinator's commit order.
+- **Foreground execution ownership (Issue #606).** Every fact about which
+  operation owns the conversation's single mutable `ConversationState` lives
+  in `CoordinatorState.foreground`: the typed `ForegroundSlot`
+  (`Idle`/`Attempt`/`ManualCompaction`/`Scheduled`/`Poisoned`) plus the
+  `ManualTailState` physical-reclamation state. The slot is the only source
+  of truth for the lent conversation state; `Poisoned` is the absorbing
+  terminal a poison guard installs when a lending task dies without
+  returning it. Regrouping narrowed the ownership surface — it did not add a
+  second linearization domain, so all of it stays under the one coordinator
+  lock and the lock graph above is unchanged. Business logic that does not
+  own foreground execution moved out of `ConversationRuntime`/`RuntimeInner`:
+  classification/BTW/title auxiliary execution lives in `ExternalAuxiliary`
+  (one atomic `admit_auxiliary_work` bundle), scheduled workflow execution
+  in `ScheduledExecutor` (one atomic `claim_scheduled_start` bundle), and
+  session-title publication in `SessionTitle` at the local-runtime layer.
+  `ConversationRole` makes Root vs SubagentChild explicit at construction,
+  and child physical settlement is reachable only through
+  `runtime.child_control()` on child-role runtimes.
 - **Checkpoint/cursor invariant.** `checkpoint_get` returns a bounded checkpoint
   at cursor C with one native read cut, finite display heads, collection
   frontiers and deferred content evidence. A subscription after C observes
@@ -6782,7 +6910,7 @@ durable facts
   clear it. The pointer is cleared only when the obligation is consumed.
   Recovery also checks the named canonical message provenance. A pointer
   outside the authenticated fold, or a named row that is not the expected fact,
-  fails closed. This is not a second history. Schema 114 remains the only
+  fails closed. This is not a second history. Schema 116 remains the only
   accepted store; there is no reader for an older frontier.
   Permission recovery reads the latest primary request's authenticated frozen
   metadata and the current projection checkpoint. It does not materialize the
@@ -7539,7 +7667,7 @@ See [Model contracts and examples](workflow-programs.md#direct-model-nodes-issue
 
 ## Scheduler product projection
 
-App Server v74 provides a bounded, read-only task catalog over the existing
+App Server v82 provides a bounded, read-only task catalog over the existing
 Session catalog and exact-node schedule readers. Keyset traversal, instruction
 search and unavailable-source reporting stay native; the browser does not walk
 Session trees or load runtimes to discover tasks. A coalesced native watch hint
@@ -7629,7 +7757,7 @@ a smaller 512 KiB byte ceiling. Graph, value, presentation and run protections
 remain separate. Counting/bounded serialization stops before oversized encoded
 buffers grow; an expanded-JSON-footprint preflight protects typed YAML allocation.
 
-App Server v74 carries Workflow document references, not inline documents.
+App Server v82 carries Workflow document references, not inline documents.
 Connection-owned anonymous scratch receives/serves 64 KiB chunks and verifies
 length, SHA-256 and the native document before use. Content uses the same
 lossless numeric/unique-field codec; a 32 MiB encoded allowance preserves the
@@ -7720,7 +7848,7 @@ metadata and journals gain no execution flags. Status watches retain scalars and
 weak owners; addressed reads capture bounded native facts outside the residency
 registry lock, then validate the exact resident allocation before publication.
 A per-process revision orders snapshots and lightweight notifications without
-transcript attachment. See [status derivation and publication](app-server/shared-control.md#thread-runtime-status-v74-amendment).
+transcript attachment. See [status derivation and publication](app-server/shared-control.md#thread-runtime-status-v82-amendment).
 
 ## Admission-bound Workflow run definition snapshots (Issue #552)
 

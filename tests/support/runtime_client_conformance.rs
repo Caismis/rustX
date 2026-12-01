@@ -387,7 +387,7 @@ pub async fn stdio_subscription_change_retires_buffered_notifications(detach: bo
         let mut driver = StdioJsonlDriver::new(&fixture.host);
         let (_, cursor) = initialize(&mut driver, 1).await;
         submit(&mut driver, 2, "complete before replay").await;
-        fixture.runtime.child_attempt_settlement(0).await;
+        fixture.runtime.attempt_settlement(0).await;
         fixture.host.projection_settled().await;
         let (_, settled) = snapshot(&mut driver, 3).await;
 
@@ -881,12 +881,13 @@ pub async fn unsupported_protocol_version_is_typed(factory: &dyn DriverFactory) 
         .await;
     let mut driver = connect(&fixture, factory);
 
-    // v76 cannot decode the new closed ModelCapabilities view. Reject it
-    // before any checkpoint or model catalog can cross this connection.
+    // Earlier vocabularies are rejected before any checkpoint or model
+    // catalog can cross this connection.
+    let previous = rustx::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION - 1;
     let old = driver
         .request(RuntimeClientRequest::Initialize {
             id: RequestId::new(6),
-            protocol_version: 73,
+            protocol_version: previous,
         })
         .await;
     assert_eq!(old.id, RequestId::new(6));
@@ -894,7 +895,7 @@ pub async fn unsupported_protocol_version_is_typed(factory: &dyn DriverFactory) 
         error(old),
         RuntimeClientError::UnsupportedProtocolVersion {
             supported: rustx::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION,
-            requested: 73,
+            requested: previous,
         }
     );
 

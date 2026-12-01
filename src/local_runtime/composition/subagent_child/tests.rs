@@ -180,8 +180,10 @@ fn spec_with_extensions(
                 ..Default::default()
             },
             agent: SubagentName::parse("explore").expect("canonical name"),
-            definition_digest: serde_json::from_value(serde_json::json!("sha256:frozen"))
-                .expect("digest"),
+            definition_digest: serde_json::from_value::<
+                crate::runtime::subagent::NamedAgentDefinitionDigest,
+            >(serde_json::json!("sha256:frozen"))
+            .expect("digest"),
             execution_deadline: None,
             instructions: "frozen child instructions".to_owned(),
             model: crate::model::frozen::test_frozen_model_spec(
@@ -199,11 +201,6 @@ fn spec_with_extensions(
         approval_mode: crate::runtime::ApprovalMode::FullAccess,
         model_timeout_policy: crate::model::ModelTimeoutPolicy::default(),
         tool_deadline_policy: crate::tools::deadline::ToolExecutionDeadlinePolicy::default(),
-        context: crate::context::SessionContextPolicy {
-            reserve_tokens: 0,
-            keep_recent_tokens: 0,
-            summary_output_cap: None,
-        },
         workspace: root.join("workspace"),
         incarnation: "incarnation-test".to_owned(),
         terminal: crate::runtime::subagent::ipc::ChildTerminalMode::Normal,
@@ -539,12 +536,8 @@ async fn ext256_a_child_projects_only_its_frozen_extension_composition() {
     // enables the extension and configures it differently.
     std::fs::write(
         dir.path().join("workspace/rustx.toml"),
-        r#"schema_version = 12
+        r#"schema_version = 13
 agent_id = "agent-host"
-
-[context]
-reserve_tokens = 0
-keep_recent_tokens = 0
 
 
 [agent]
@@ -705,12 +698,8 @@ async fn ext256_child_materialization_never_rereads_configuration_for_its_extens
     let dir = lab();
     std::fs::write(
         dir.path().join("workspace/rustx.toml"),
-        r#"schema_version = 12
+        r#"schema_version = 13
 agent_id = "agent-host"
-
-[context]
-reserve_tokens = 0
-keep_recent_tokens = 0
 
 
 [agent]
@@ -940,6 +929,21 @@ async fn the_final_report_rule_is_runtime_owned_and_terminal_mode_aware() {
             Some(crate::runtime::workflow::WorkflowChildTerminal::Text)
         ),
         "without a schema no workflow_output terminal is installed"
+    );
+    let refusal = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        text.runtime()
+            .child_control()
+            .expect("child runtime")
+            .submit_parent_guidance(
+                crate::message::types::UserSource::Agent {
+                    agent_id: crate::runtime::identity::AgentId::new("agent-parent"),
+                },
+                Vec::new(),
+            )
+    }));
+    assert!(
+        refusal.is_err(),
+        "a schema-free Workflow AgentRun is WorkflowAgentRun, never SubagentChild"
     );
 }
 

@@ -115,7 +115,7 @@ use crate::model::invocation::{ModelBindingRegistry, ModelInvocationError};
 use crate::model::session::SessionModelState;
 use crate::runtime::RuntimeResourceRevision;
 use crate::runtime::conversation_runtime::{
-    ConversationContextConfig, ConversationRuntime, ConversationRuntimeError,
+    ConversationContextConfig, ConversationRole, ConversationRuntime, ConversationRuntimeError,
     RuntimeConversationConfig,
 };
 use crate::runtime::identity::ConversationId;
@@ -561,6 +561,7 @@ impl LocalConversationCore {
         Self::compose_with_access(
             paths,
             dependencies,
+            Arc::new(crate::runtime::types::SystemClock),
             registry,
             runtime_config,
             session_state,
@@ -581,6 +582,7 @@ impl LocalConversationCore {
     pub(crate) async fn compose_with_access(
         paths: &AdmittedSessionConfig,
         dependencies: &LocalRuntimeDependencies,
+        clock: Arc<dyn crate::runtime::types::RuntimeClock>,
         registry: ModelBindingRegistry,
         runtime_config: CurrentRuntimeConfig,
         session_state: SessionPersistentState,
@@ -646,6 +648,7 @@ impl LocalConversationCore {
             .with_extensions(extensions.clone());
             tool_runtime_config.lifecycle = Some(conversation_access.clone());
             tool_runtime_config.environment = Some(base_environment.clone());
+            tool_runtime_config.clock = Some(clock.clone());
             if lineage_request.is_some() {
                 let store = crate::durable::SqliteConversationStore::open(
                     conversation_id.clone(),
@@ -934,8 +937,8 @@ impl LocalConversationCore {
                     tool_deadline_policy,
                     context: ConversationContextConfig {
                         status_clock: Arc::clone(&dependencies.status_clock),
-                        policy: runtime_config.context_policy(),
-                        estimator: Arc::clone(&dependencies.estimator), // The root Agent's frozen native Agent Extension composition
+                        estimator: Arc::clone(&dependencies.estimator),
+                        // The root Agent's frozen native Agent Extension composition
                         // is materialized here, once, and never again (Issue #256).
                         // Its Todo half was materialized alongside the conversation's
                         // other owned resources in the tool runtime above.
@@ -945,10 +948,10 @@ impl LocalConversationCore {
                     tool_runtime: tool_runtime.clone(),
                     capability: capability.clone(),
                     resources,
-                    clock: None,
+                    clock: Some(clock),
                     initial_messages,
                     subagents: Some(subagents),
-                    workflow_output: None,
+                    role: ConversationRole::Root,
                 })?;
                 runtime.install_initialization_cancellation(cancellation.clone());
                 let catalog_loader = resource_loader.clone();

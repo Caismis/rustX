@@ -1,6 +1,5 @@
 //! Real durable fixtures; gates are completion/queue boundaries, never sleeps.
 use super::*;
-use crate::durable::AuxiliaryStore;
 use crate::durable::{AuxiliarySettlementCommit, ConversationStore};
 use crate::durable::{
     CanonicalStore, JournalStore, ObservationStore, ProjectionStore, RequestStore,
@@ -99,6 +98,7 @@ pub(super) fn start_auxiliary(
     store
         .commit_auxiliary_request_start(
             &AuxiliaryRequestStart {
+                invocation: crate::model::auxiliary::fixture_invocation_identity(),
                 call_id: call_id.clone(),
                 ordinal: 0,
                 request_id: request_id.clone(),
@@ -1109,6 +1109,8 @@ async fn archive_request_projection_excludes_infrastructure_and_preserves_author
         .freeze_input(
             &conversation,
             &crate::model::ModelRequest {
+                prompt_fallback_authorization:
+                    crate::model::types::PromptFallbackAuthorization::default(),
                 response_schema: None,
                 response_byte_limit: None,
                 images: crate::model::images::ResolvedImages::new(),
@@ -1140,7 +1142,8 @@ async fn archive_request_projection_excludes_infrastructure_and_preserves_author
         crate::runtime::continuation::AcceptedOutputContinuationSource::from_accepted_output(
             prior.request_id,
             &conversation,
-            &crate::model::input::canonical_input(&history).into(),
+            crate::model::SelectedModelInput::from(crate::model::input::canonical_input(&history))
+                .semantic_fingerprint(),
             &output,
         )
         .unwrap();
@@ -1154,6 +1157,8 @@ async fn archive_request_projection_excludes_infrastructure_and_preserves_author
         .freeze_input(
             &conversation,
             &crate::model::ModelRequest {
+                prompt_fallback_authorization:
+                    crate::model::types::PromptFallbackAuthorization::default(),
                 response_schema: None,
                 response_byte_limit: None,
                 continuation_source: Some(source),
@@ -1329,9 +1334,12 @@ fn claim_child(parent: &SqliteConversationStore, child: &ConversationId) {
                 tool_call_id: ToolCallId::new("duplicate-call"),
             },
             &crate::runtime::subagent::SubagentName::parse("explore").unwrap(),
-            &serde_json::from_value(serde_json::json!("sha256:definition")).unwrap(),
-            &serde_json::from_value(serde_json::json!(format!("sha256:{}", "a".repeat(64))))
-                .unwrap(),
+            serde_json::from_value::<String>(serde_json::json!("sha256:definition")).unwrap(),
+            serde_json::from_value::<String>(serde_json::json!(format!(
+                "sha256:{}",
+                "a".repeat(64)
+            )))
+            .unwrap(),
             crate::events::types::SubagentOwnershipKind::Normal,
             &std::path::PathBuf::from("/authored/workspace"),
             Utc::now(),
@@ -1655,11 +1663,9 @@ async fn private_agent_authority_never_enters_archive_or_lineage_copy() {
         [],
     ).unwrap();
     assert_eq!(
-        parent
-            .load_agent_authority(&agent)
-            .unwrap()
-            .resolved
-            .instructions,
+        parent.load_agent_authority(&agent).unwrap().authority["resolved"]["instructions"]
+            .as_str()
+            .unwrap(),
         "ARCHIVE_PRIVATE_AUTHORITY_CANARY"
     );
     drop(private);
