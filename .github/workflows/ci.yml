@@ -433,7 +433,7 @@ jobs:
     timeout-minutes: 60
     env:
       VERIFICATION_PROFILE: full
-      CARGO_BUILD_JOBS: "4"
+      CARGO_BUILD_JOBS: "2"
     steps:
       - uses: actions/checkout@v7
       - name: Install Rust toolchain
