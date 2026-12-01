@@ -42,6 +42,7 @@ export function McpPermissionDetail({
         <h4>{tx('resources:mcp.approval-rules')}</h4>
         <p className={mcpCss.hintCls}>{tx('resources:mcp.approval-rules-help')}</p>
         {mcp.state === 'structured' && authored ? <UnitForm<McpWrite>
+          embedded
           title={tx('resources:mcp.permissions')}
           authored={authored}
           blank={{ definition: { type: 'stdio', command: '', args: [], permissions: blankResourcePermissions }, retained_env: [], retained_headers: [] }}

@@ -181,6 +181,7 @@ it.each([
  fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'docs' } });
  fireEvent.change(screen.getByLabelText('Command'), { target: { value: 'initial' } });
  fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+ await screen.findByRole('listitem', { name: 'docs' });
  await openResourceRow('docs');
  fireEvent.click(screen.getByRole('button', { name: 'JSON' }));
  const json = () => screen.getByLabelText('Complete configuration');
