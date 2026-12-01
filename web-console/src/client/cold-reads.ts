@@ -119,12 +119,12 @@ export class ColdReads {
         publish(cache);
       }
       if (current()) publish({ ...cache, loading: false, initialLoading: false });
-    } catch {
+    } catch (error) {
       // Attachment recovery owns native startup errors. Keep any partial durable
       // rows visible, but never leave their opportunistic preview marked loading.
       const latest = this.port.state().views[id]?.preview;
-      if (current() && latest?.conversationId === conversation && latest.history.loading) {
-        this.port.setSession(id, { preview: { conversationId: conversation, history: { ...latest.history, loading: false, initialLoading: false } } });
+      if (current() && latest?.conversationId === conversation) {
+        this.port.setSession(id, { preview: { conversationId: conversation, history: { ...latest.history, loading: false, initialLoading: false, error: String(error) } } });
       }
     }
   }
