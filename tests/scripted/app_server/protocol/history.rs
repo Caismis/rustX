@@ -792,6 +792,258 @@ async fn completed_response_cut_is_shared_by_branch_and_fork_and_distinct_from_r
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn ancestor_lineage_cut_survives_later_turns_on_the_source_version() {
+    Box::pin(bounded(async {
+        use crate::durable::SqliteConversationStore;
+        use crate::events::types::{RuntimeEvent, RuntimeEventEnvelope};
+        use crate::local_runtime::session::LineageSide;
+        use crate::message::TextBlock;
+        use crate::message::types::{
+            AssistantContentBlock, AssistantMessageBlock, InboundKind, MessageBlock,
+            UserContentBlock, UserSource,
+        };
+        use crate::model::finish::ModelFinishReason;
+        use crate::runtime::identity::{AttemptId, ConversationId, EventId, MessageId};
+        let f = Fixture::with_session_count(None, 1).await;
+        let source = &f.sessions[0];
+        let controller = f.manager.session_controller();
+        let access = controller.acquire_session(&source.id, None).await.unwrap();
+        let store = SqliteConversationStore::open(
+            source.active_conversation_id.clone(),
+            &access.database_path,
+        )
+        .unwrap();
+        let event = |attempt: &str, kind| RuntimeEventEnvelope {
+            tool_occurrence: None,
+            observation: None,
+            schema_version: 1,
+            event_id: EventId::new(format!(
+                "ancestor-cut-event-{}",
+                store.presentation_frontier().unwrap() + 1
+            )),
+            sequence: 0,
+            conversation_id: source.active_conversation_id.clone(),
+            attempt_id: Some(AttemptId::new(attempt)),
+            turn_id: None,
+            timestamp: chrono::DateTime::from_timestamp(1_700_000_000, 0).unwrap(),
+            event: kind,
+        };
+        let turn = |input: &str, output: &str, attempt: &str| {
+            let accepted = store
+                .accept_inbound(crate::durable::InboundDraft {
+                    message_id: Some(MessageId::new(input)),
+                    source: UserSource::Human,
+                    kind: InboundKind::Message,
+                    content: vec![UserContentBlock::Text(TextBlock { text: input.into() })],
+                    timestamp: chrono::DateTime::from_timestamp(1_700_000_000, 0).unwrap(),
+                    correlation: None,
+                })
+                .unwrap();
+            store
+                .append_event(event(
+                    attempt,
+                    RuntimeEvent::AttemptStarted {
+                        attempt_id: AttemptId::new(attempt),
+                    },
+                ))
+                .unwrap();
+            store
+                .adopt_pending_batch(accepted.sequence, Some(AttemptId::new(attempt)))
+                .unwrap();
+            crate::runtime_client::response::tests::request(&store, attempt, 0, None);
+            store
+                .append_canonical_with_event(
+                    &MessageBlock::Assistant(AssistantMessageBlock {
+                        id: MessageId::new(output),
+                        content: vec![AssistantContentBlock::Text(TextBlock {
+                            text: output.into(),
+                        })],
+                    }),
+                    event(
+                        attempt,
+                        RuntimeEvent::AssistantMessageCommitted {
+                            message_id: MessageId::new(output),
+                        },
+                    ),
+                )
+                .unwrap();
+            store
+                .append_event(event(
+                    attempt,
+                    RuntimeEvent::AttemptCompleted {
+                        attempt_id: AttemptId::new(attempt),
+                        finish_reason: ModelFinishReason::Stop,
+                    },
+                ))
+                .unwrap();
+        };
+        turn("user-a", "assistant-a", "a");
+        turn("user-b", "assistant-b", "b");
+        let revision = store
+            .message_append_revision(&MessageId::new("assistant-b"))
+            .unwrap()
+            .unwrap();
+        drop(access);
+        let connection = AppServerConnection::new(f.host.clone());
+        initialize(&connection).await;
+        // An in-Session version whose only parent-owned content is turn a.
+        let MethodResult::SessionTransition { session, .. } = call(
+            &connection,
+            4010,
+            Method::SessionBranch {
+                session_id: source.id.clone(),
+                node_id: source.active_node.clone(),
+                surface_revision: revision,
+                boundary: CanonicalContentLocator::ByMessageId {
+                    message_id: MessageId::new("user-b"),
+                },
+                side: LineageSide::Before,
+            },
+        )
+        .await
+        else {
+            panic!("edit branch")
+        };
+        let history = || Method::SessionTraceHistory {
+            session_id: session.id.clone(),
+            node_id: Some(session.active_node.clone()),
+            before: None,
+            limit: 32,
+        };
+        let MethodResult::SessionTraceHistory { page: first, .. } =
+            call(&connection, 5001, history()).await
+        else {
+            panic!("lineage page")
+        };
+        let ancestor = first
+            .records
+            .iter()
+            .find(|record| record.kind == crate::observation::trace::TraceKind::User)
+            .expect("inherited user-a row")
+            .clone();
+        let held_cut = first
+            .record_cuts
+            .get(&ancestor.id)
+            .expect("ancestor-owned cut")
+            .clone();
+        assert_eq!(held_cut.conversation_id, session.active_conversation_id);
+        assert_eq!(
+            held_cut.source_cut.as_ref().unwrap().read.conversation_id,
+            source.active_conversation_id
+        );
+        let held_bound = held_cut.source_cut.as_ref().unwrap().ledger_through;
+        let MethodResult::SessionTraceHistoryDetail { page: detail, .. } = call(
+            &connection,
+            5002,
+            Method::SessionTraceHistoryDetail {
+                session_id: session.id.clone(),
+                node_id: Some(session.active_node.clone()),
+                record_id: ancestor.id.clone(),
+            },
+        )
+        .await
+        else {
+            panic!("ancestor detail")
+        };
+        let held_detail_cut = detail.read_cut.clone();
+        let detail_domain = detail.domain.clone();
+        let page_read =
+            |cut: crate::observation::cut::CheckpointReadCut| Method::SessionTracePage {
+                session_id: session.id.clone(),
+                node_id: Some(session.active_node.clone()),
+                cut,
+                domain: detail_domain.clone(),
+                offset: 0,
+                limit: 32,
+            };
+        let MethodResult::CheckpointPage { page: before_turn } =
+            call(&connection, 5003, page_read(held_detail_cut.clone())).await
+        else {
+            panic!("held ancestor page")
+        };
+        // The user returns to the original version and keeps chatting there.
+        turn("user-c", "assistant-c", "c");
+        let MethodResult::SessionTraceHistory { page: second, .. } =
+            call(&connection, 5004, history()).await
+        else {
+            panic!("lineage page after source turn")
+        };
+        let renewed = second
+            .record_cuts
+            .get(&ancestor.id)
+            .expect("renewed ancestor cut")
+            .clone();
+        assert_eq!(
+            held_cut, renewed,
+            "a later source turn must not move an ancestor cut a client already holds"
+        );
+        assert_eq!(
+            renewed.source_cut.as_ref().unwrap().ledger_through,
+            held_bound,
+            "the ancestor keeps its own finite bound"
+        );
+        let MethodResult::SessionTraceHistoryDetail {
+            page: after_turn, ..
+        } = call(
+            &connection,
+            5005,
+            Method::SessionTraceHistoryDetail {
+                session_id: session.id.clone(),
+                node_id: Some(session.active_node.clone()),
+                record_id: ancestor.id.clone(),
+            },
+        )
+        .await
+        else {
+            panic!("renewed ancestor detail")
+        };
+        assert_eq!(
+            after_turn.read_cut, held_detail_cut,
+            "renewal keeps the exact cut a client already holds"
+        );
+        let MethodResult::CheckpointPage { page: after_held } =
+            call(&connection, 5006, page_read(held_detail_cut.clone())).await
+        else {
+            panic!("held ancestor page after source turn")
+        };
+        assert_eq!(
+            (after_turn.domain, after_turn.total, after_turn.items),
+            (detail_domain.clone(), detail.total, detail.items)
+        );
+        assert_eq!(
+            (after_held.domain, after_held.total, after_held.items),
+            (before_turn.domain, before_turn.total, before_turn.items)
+        );
+        let mut foreign_owner = held_detail_cut.clone();
+        foreign_owner.conversation_id = source.active_conversation_id.clone();
+        assert_eq!(
+            rejected(&connection, page_read(foreign_owner)).await,
+            ErrorData::ReadCutExpired
+        );
+        let mut foreign_source = held_detail_cut.clone();
+        foreign_source
+            .source_cut
+            .as_mut()
+            .unwrap()
+            .read
+            .conversation_id = ConversationId::generate();
+        assert_eq!(
+            rejected(&connection, page_read(foreign_source)).await,
+            ErrorData::ReadCutExpired
+        );
+        let mut moved_bound = held_detail_cut;
+        moved_bound.source_cut.as_mut().unwrap().read.journal += 1;
+        assert_eq!(
+            rejected(&connection, page_read(moved_bound)).await,
+            ErrorData::ReadCutExpired
+        );
+        drop(store);
+        f.close().await;
+    }))
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn durable_history_is_readable_before_and_during_runtime_preparation() {
     bounded(async {
         let f = Fixture::with_session_count(None, 1).await;

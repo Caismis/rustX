@@ -675,4 +675,27 @@ fn lineage_prefix_cut_retains_the_last_turn_settlement_and_never_moves() {
     let after = store.observation_prefix_cut(retained).unwrap();
     assert_eq!(after.read.journal, cut.read.journal);
     assert_eq!(after.read.ledger_through, retained);
+    assert_eq!(
+        (
+            after.read.transcript,
+            after.read.transcript_total,
+            after.read.surface_revision,
+            after.read.pending_through,
+            after.read.pending_total,
+            after.transcript_total,
+            after.surface_revision,
+            after.inherited_through,
+        ),
+        (
+            cut.read.transcript,
+            cut.read.transcript_total,
+            cut.read.surface_revision,
+            cut.read.pending_through,
+            cut.read.pending_total,
+            cut.transcript_total,
+            cut.surface_revision,
+            cut.inherited_through,
+        ),
+        "every retained data frontier belongs to the prefix, not the native head"
+    );
 }
