@@ -52,7 +52,7 @@ export function Tooltip({ label, shortcutKeys, side = 'right', delayMs = 0, disa
   return (
     <TooltipSuppression.Provider value={setSuppressed}>
     <CossTooltip disabled={disabled} open={open} onOpenChange={(next, details) => {
-      if (next && delayMs > 0 && details.reason === 'trigger-hover' && details.event.type === 'mouseenter') {
+      if (next && delayMs > 0 && typeof details.reason === 'string' && details.reason.includes('hover')) {
         cancelOpenTimer()
         openTimer.current = setTimeout(() => {
           openTimer.current = null
