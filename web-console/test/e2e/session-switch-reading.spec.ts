@@ -152,7 +152,7 @@ test('warm A-B-A session switching preserves detached reading position', async (
     delete (window as any).__coldFrames;
     return frames;
   });
-  report.coldHandoff = frames;
+  await test.info().attach('cold-history-handoff', { body: JSON.stringify(frames, null, 2), contentType: 'application/json' });
   expect(frames.length).toBeGreaterThan(0);
   expect(Math.max(...frames.map(f => Math.abs(f.gap))), 'cold transcript stays at the tail on every frame').toBeLessThan(3);
   const positions = frames.map(f => f.y);
