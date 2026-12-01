@@ -526,19 +526,31 @@ export class TraceReads {
   }
   /** Expired prefix cuts are rebuilt once from the source-owned pages before
    * the detail read is repeated. */
-  private async reloadLineageTrace(id: string) {
+  private async reloadLineageTrace(id: string): Promise<boolean> {
+    const observation = this.port.observe(id);
     const trace = this.port.state().views[id]?.trace;
-    if (!trace) return;
+    if (!observation || !trace) return false;
+    const epoch = trace.epoch, authority = this.traceAuthorities.get(id);
+    const current = () => observation.current()
+      && this.traceAuthorities.get(id) === authority
+      && this.port.state().views[id]?.trace?.epoch === epoch;
     const pending = this.lineageLoads.get(id);
     if (pending?.current()) await pending.work;
-    this.lineageLoads.delete(id);
-    const records = trace.page.records.filter(record => !isComposedTraceId(record.id));
-    const details = Object.fromEntries(Object.entries(trace.details).filter(([key]) => !isComposedTraceId(key)));
+    if (!current()) return false;
+    if (pending && this.lineageLoads.get(id) === pending) this.lineageLoads.delete(id);
+    // Re-read the live cache after waiting: concurrent live repairs and
+    // details published meanwhile stay resident, while only prefix evidence
+    // is discarded and rebuilt from the source-owned pages.
+    const live = this.port.state().views[id]?.trace;
+    if (!live) return false;
+    const records = live.page.records.filter(record => !isComposedTraceId(record.id));
+    const details = Object.fromEntries(Object.entries(live.details).filter(([key]) => !isComposedTraceId(key)));
     this.port.setSession(id, { trace: {
-      ...trace, page: { ...trace.page, records }, details,
+      ...live, page: { ...live.page, records }, details,
       lineageCursor: undefined, lineageRecords: undefined, lineageError: undefined,
     } });
     await this.loadLineageTrace(id);
+    return current();
   }
   /** Heavy detail of one source-owned prefix record through its owning
    * node's immutable cut; never attaches or switches to that node. */
@@ -580,8 +592,8 @@ export class TraceReads {
       }, page, reader) });
     } catch (error) {
       if (!retried && current() && /read_cut_expired|read cut expired/i.test(String(error))) {
-        await this.reloadLineageTrace(id);
-        return await this.loadLineageDetail(id, record, true);
+        if (await this.reloadLineageTrace(id)) return await this.loadLineageDetail(id, record, true);
+        return;
       }
       if (current()) this.port.setSession(id, { trace: completeTraceDetail(this.port.state().views[id].trace!, record, epoch, undefined, String(error)) });
     } finally {
