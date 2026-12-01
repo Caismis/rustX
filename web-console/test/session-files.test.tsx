@@ -338,10 +338,12 @@ it('UTF-8/image decode failures retain bounded original bytes; failed reads allo
   await expect(failed).rejects.toThrow('deleted'); expect(create).toHaveBeenCalledTimes(1);
   const retry = f.lease.load(); f.reply(3); await retry; f.resources.dispose(); expect(revoke).toHaveBeenCalledTimes(2);
 });
-it('Markdown HTML, executable URLs and embedded images remain inert', async () => {
+it('Markdown raw HTML and executable links stay inert while image URLs load', async () => {
   const f = await fixture(), ui = render(<ArtifactPreview artifact={{ source, name: file.name, image: false, mimeType: file.mime_type }} resources={f.lease} {...viewState}/>);
   await act(async () => f.reply(0, btoa('<script>globalThis.PWNED=1</script>\n\n<img src="/private" onerror="alert(1)">\n\n[x](javascript:alert(1))\n\n![local](file:///etc/passwd) ![remote](https://example.org/track)')));
-  expect(ui.container.querySelector('[data-preview-scroll="body"]')!.querySelector('script,img,iframe,object,svg')).toBeNull();
+  const body = ui.container.querySelector('[data-preview-scroll="body"]')!;
+  expect(body.querySelector('script,iframe,object,svg')).toBeNull();
+  expect([...body.querySelectorAll('img')].map(image => image.getAttribute('src'))).toEqual(['file:///etc/passwd', 'https://example.org/track']);
   expect([...ui.container.querySelectorAll('a')].some(a => a.href.startsWith('javascript:'))).toBe(false);
   expect((globalThis as { PWNED?: number }).PWNED).toBeUndefined();
 });

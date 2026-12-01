@@ -16,11 +16,12 @@ for (const step of [1, 3, 11]) it(`settles awkward chunks into identical rich ou
   const once = render(<MarkdownText text={document} />);
   expect(live.container.innerHTML).toBe(once.container.innerHTML);
 });
-it('never executes HTML, unsafe URLs, local images or trusted TeX commands', () => {
+it('never executes HTML or unsafe links while image URLs load directly', () => {
   const { container } = render(<MarkdownText text={'<script>alert(1)</script>\n\n[x](javascript:alert%281%29) ![local](/etc/passwd)\n\n$\\href{javascript:alert(1)}{bad}$'} />);
-  expect(container.querySelector('script,img,iframe')).toBeNull();
+  expect(container.querySelector('script,iframe')).toBeNull();
+  expect(container.querySelector('img')?.getAttribute('src')).toBe('/etc/passwd');
   expect(container.querySelector('[href^="javascript:"]')).toBeNull();
-  expect(container.textContent).toContain('local');
+  expect(container.querySelector('img')?.getAttribute('alt')).toBe('local');
 });
 
 it('retains one current open-code node, with no historical AST chain per chunk', async () => {
@@ -57,10 +58,13 @@ it('shows a pending inline view while reading Express and interleaves the result
   expect(view.container.textContent).toMatch(/Market summary.*Sales42.*Settled state.*Closing note/s);
 });
 
-it('renders case-insensitive Express fences as inline views', () => {
-  const view = render(<AssistantMarkdown text={'```A2UI\nroot = Text("Inline view")\n```'}/>);
-  expect(view.getByText('Inline view')).toBeTruthy();
-  expect(view.container.querySelector('pre')).toBeNull();
+it('renders a fenced sample only when it explicitly wraps the A2UI surface', () => {
+  const sample = render(<AssistantMarkdown text={'```A2UI\nroot = Text("Sample")\n```'}/>);
+  expect(sample.container.querySelector('pre')?.textContent).toContain('root = Text("Sample")');
+  expect(sample.queryByText('Sample')).toBeNull();
+  const live = render(<AssistantMarkdown text={'```xml\n<a2ui>\nroot = Text("Inline view")\n</a2ui>\n```'}/>);
+  expect(live.getByText('Inline view')).toBeTruthy();
+  expect(live.container.querySelector('pre')).toBeNull();
 });
 
 it('explains an Express block that fails to compile instead of leaking it into prose', async () => {

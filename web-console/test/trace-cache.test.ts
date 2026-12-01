@@ -1,6 +1,7 @@
 import {traceRefreshed} from './fixture';
 import{traceReceipt}from'./fixture';
 import { afterEach, expect, it } from 'vitest';
+import { RpcFailure } from '../src/client/errors';
 import { Server, snapshot,checkpoint } from './fixture';
 import { beginTraceDetail, completeTraceDetail, fillTraceGap, prependTrace, refreshTrace, replaceTrace, selectTrace,traceInterestBatches, traceInterests, TRACE_DETAIL_LIMIT, TRACE_DETAIL_MAX_BYTES } from '../src/client/trace';
 import { requestDetail as detail, traceRecord as entry } from './trace-fixture';
@@ -722,4 +723,32 @@ it('loadLineageDetail releases its pending loading marker when admission decline
   await server.client.loadTraceDetail('A', composedId);
   expect(server.client.getSnapshot().views.A.trace?.details[composedId]?.detail).toEqual(detail(4));
   expect(server.requests.filter(row => row.request.method === 'session/traceHistoryDetail')).toHaveLength(1);
+});
+
+it('retries a lineage detail once when its source cut expired', async () => {
+  server = new Server();
+  const composedId = `trace:${(1n << 48n) + 4n}`;
+  server.snapshots.set('A', { ...snapshot(), trace: { records: [], next_cursor: null } });
+  server.handlers.set('session/traceHistory', () => ({
+    type: 'session_trace_history', conversation_id: 'conversation-A',
+    page: { read_cut: { ...rootCut(), revision: '0' }, records: [], next_cursor: null },
+  }));
+  let attempts = 0;
+  server.handlers.set('session/traceHistoryDetail', () => {
+    if (++attempts === 1) throw new RpcFailure({ code: -32000, message: 'Read cut expired', data: { kind: 'read_cut_expired' } });
+    return {
+      type: 'session_trace_history_detail', conversation_id: 'conversation-A',
+      page: {
+        read_cut: { ...rootCut(), revision: '0' }, cursor: '0', domain: 'trace.records.4.detail',
+        total: '1', next_offset: null, collections: [],
+        items: [{ offset: '0', identity: 'trace:4', key: null, value: detail(4), deferred: false, body_complete: true, content: [] }],
+      },
+    };
+  });
+  await server.attached('A');
+  const before = server.requests.filter(row => row.request.method === 'session/traceHistory').length;
+  await server.client.loadTraceDetail('A', composedId);
+  expect(attempts).toBe(2);
+  expect(server.requests.filter(row => row.request.method === 'session/traceHistory').length - before).toBe(1);
+  expect(server.client.getSnapshot().views.A.trace?.details[composedId]?.detail).toEqual(detail(4));
 });

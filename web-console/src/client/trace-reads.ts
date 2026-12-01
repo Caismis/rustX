@@ -384,7 +384,7 @@ export class TraceReads {
       } while (next.page.next_cursor != null && !traceWindowReady(initial ? next.page.records : added));
       if (current()) {
         const live = this.port.state().views[id].trace!;
-        this.port.setSession(id, { trace: { ...prependTrace(live, next.page), readCuts: { ...next.readCuts, ...live.readCuts }, loading: false } });
+        this.port.setSession(id, { trace: { ...prependTrace(live, next.page), loading: false } });
         // Include newly loaded identities in a repair even if their terminal
         // notification raced this pending historical read.
         await this.refreshDomain(id);
@@ -524,9 +524,25 @@ export class TraceReads {
       if (current() && live?.loading) this.port.setSession(id, { trace: { ...live, loading: false } });
     }
   }
+  /** Expired prefix cuts are rebuilt once from the source-owned pages before
+   * the detail read is repeated. */
+  private async reloadLineageTrace(id: string) {
+    const trace = this.port.state().views[id]?.trace;
+    if (!trace) return;
+    const pending = this.lineageLoads.get(id);
+    if (pending?.current()) await pending.work;
+    this.lineageLoads.delete(id);
+    const records = trace.page.records.filter(record => !isComposedTraceId(record.id));
+    const details = Object.fromEntries(Object.entries(trace.details).filter(([key]) => !isComposedTraceId(key)));
+    this.port.setSession(id, { trace: {
+      ...trace, page: { ...trace.page, records }, details,
+      lineageCursor: undefined, lineageRecords: undefined, lineageError: undefined,
+    } });
+    await this.loadLineageTrace(id);
+  }
   /** Heavy detail of one source-owned prefix record through its owning
    * node's immutable cut; never attaches or switches to that node. */
-  private async loadLineageDetail(id: string, record: string) {
+  private async loadLineageDetail(id: string, record: string, retried = false): Promise<void> {
     const observation = this.port.observe(id);
     const view = this.port.state().views[id];
     const cache = view?.trace;
@@ -563,6 +579,10 @@ export class TraceReads {
         return (await this.port.request({ method: 'session/traceContentRead', params: { session_id: id, node_id: node, cut: result.page.read_cut, content_ref: ref, offset, max_bytes: 65536 } }, 'content_chunk', undefined, valid)).chunk;
       }, page, reader) });
     } catch (error) {
+      if (!retried && current() && /read_cut_expired|read cut expired/i.test(String(error))) {
+        await this.reloadLineageTrace(id);
+        return await this.loadLineageDetail(id, record, true);
+      }
       if (current()) this.port.setSession(id, { trace: completeTraceDetail(this.port.state().views[id].trace!, record, epoch, undefined, String(error)) });
     } finally {
       const live = this.port.state().views[id]?.trace;

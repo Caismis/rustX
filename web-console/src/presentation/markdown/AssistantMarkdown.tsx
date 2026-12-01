@@ -51,7 +51,9 @@ function expressParts(source: string, streaming: boolean, cache: Map<string, Exp
     if (fence) {
       if (marker && marker[1][0] === fence.marker[0] && marker[1].length >= fence.marker.length && !marker[2].trim()) {
         const body = source.slice(fence.body, line.index).trim();
-        if (fence.language.toLowerCase() === 'a2ui' || (body.startsWith('<a2ui>') && body.endsWith('</a2ui>'))) append(fence.start, end, body);
+        // Only an explicit wrapper makes a fence a live surface; a fenced
+        // sample in any language, including `a2ui`, stays code.
+        if (body.startsWith('<a2ui>') && body.endsWith('</a2ui>')) append(fence.start, end, body);
         fence = undefined;
       }
     } else if (marker && (marker[1][0] === '~' || !marker[2].includes('`'))) {
@@ -60,7 +62,7 @@ function expressParts(source: string, streaming: boolean, cache: Map<string, Exp
       tag = { start: line.index, body: end };
     }
   }
-  const openFence = fence && (fence.language.toLowerCase() === 'a2ui' || source.slice(fence.body).trimStart().startsWith('<a2ui>'));
+  const openFence = fence && source.slice(fence.body).trimStart().startsWith('<a2ui>');
   const pending = tag?.start ?? (openFence ? fence?.start : undefined);
   if (streaming && pending !== undefined) {
     if (consumed < pending) parts.push({ start: consumed, text: source.slice(consumed, pending) });

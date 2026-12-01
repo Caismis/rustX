@@ -236,16 +236,25 @@ export function ChangeComparison({ request, index, visible = true, preview = fal
   const identity = JSON.stringify([request.target, request.attemptId, index]);
   const [read, setRead] = useState<{ identity: string; comparison?: FileComparison | null; error?: boolean }>();
   const [retry, setRetry] = useState(0);
+  const fetched = useRef<{ key: string; owned: () => boolean } | undefined>(undefined);
   const state: { comparison?: FileComparison | null; error?: boolean } = read?.identity === identity ? read : {};
+  const fetchKey = `${identity}:${retry}`;
   useEffect(() => {
-    if (!current || !visible) return;
+    // A tab switch must not repeat a comparison already read for this row,
+    // while a replaced owner restarts the read.
+    if (!current || !visible || fetched.current?.key === fetchKey && fetched.current.owned === request.owned) return;
+    fetched.current = { key: fetchKey, owned: request.owned };
     let live = true;
     const owned = () => live && request.owned();
     setRead({ identity });
     void request.client.request({ method: 'conversation/changeDiff', params: { target: request.target, attempt_id: request.attemptId, index } }, 'workspace_change_diff', undefined, owned)
       .then(value => { if (owned()) setRead({ identity, comparison: value.comparison }); }, () => { if (owned()) setRead({ identity, error: true }); });
-    return () => { live = false; };
-  }, [request.client, request.owned, identity, current, visible, retry]);
+    return () => {
+      live = false;
+      // A retired owner must not leave its abandoned read marked as fetched.
+      if (!request.owned() && fetched.current?.key === fetchKey && fetched.current.owned === request.owned) fetched.current = undefined;
+    };
+  }, [request.client, request.owned, identity, current, visible, retry, fetchKey]);
   const comparison = state.comparison;
   const file = request.summary.files[index];
   const diffs = useMemo(() => comparison && !comparison.binary && !comparison.oversized && file

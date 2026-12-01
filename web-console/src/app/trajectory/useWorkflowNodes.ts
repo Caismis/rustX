@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { validateCanonicalInspectionPage } from '../../../../protocol/app-server/trace-inspection';
-import { isComposedTraceId, type TraceCache } from '../../client/trace';
+import { isComposedTraceId, traceReaderScope, type TraceCache } from '../../client/trace';
 import type { TraceRecord } from '../../../../protocol/app-server/v82';
 import { workflowCollection, type WorkflowNodes, type WorkflowTraceNode } from './workflow';
 
@@ -10,7 +10,11 @@ export function useWorkflowNodes(cache: TraceCache, roots: readonly TraceRecord[
   const selected = roots.filter(root => opened.has(root.id));
   const cutOf = (root: TraceRecord) => isComposedTraceId(root.id) ? cache.details[root.id]?.page?.read_cut : cache.readCuts?.[root.id];
   const readerOf = (root: TraceRecord) => isComposedTraceId(root.id) ? cache.details[root.id]?.reader : cache.fields;
-  const keys = selected.map(root => [root.id, JSON.stringify([cache.epoch, root.id, cutOf(root), workflowCollection(root), retries[root.id] ?? 0])] as const);
+  const keys = selected.map(root => {
+    const rootReader = readerOf(root);
+    return [root.id, JSON.stringify([cache.epoch, root.id, cutOf(root), workflowCollection(root), retries[root.id] ?? 0,
+      rootReader ? traceReaderScope(rootReader) : null])] as const;
+  });
   const signature = JSON.stringify(keys), reader = cache.fields;
   const readers = new Map(selected.map(root => [root.id, readerOf(root)] as const));
   const latest = useRef({ signature, reader, readers }); latest.current = { signature, reader, readers };
@@ -59,11 +63,11 @@ export function useWorkflowNodes(cache: TraceCache, roots: readonly TraceRecord[
       })().catch(error => retain(false, String(error).slice(0, 512)));
     }
     return () => { mounted = false; };
-  }, [signature, reader, cache.details]);
+  }, [signature, reader]);
   const nodes = useMemo(() => new Map(selected.flatMap(root => {
     const value = state[root.id]?.epoch === cache.epoch ? state[root.id]?.value : undefined;
     return value && value.reader === readers.get(root.id) ? [[root.id, value] as const] : [];
-  })), [state, signature, reader, cache.details]);
+  })), [state, signature, reader]);
   return { nodes, retry: (id: string) => {
     // A retired error control cannot request work from a replacement reader.
     if (latest.current.signature !== signature || latest.current.reader !== reader || !nodes.get(id)?.error) return;

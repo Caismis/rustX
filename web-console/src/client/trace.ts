@@ -92,7 +92,9 @@ export interface TraceGap { after: string; before: string; cursor: string }
 
 function pageCuts(page:TracePage,outerCut?:CheckpointReadCut):Record<string,CheckpointReadCut> {
  const cut=page.read_cut??outerCut;
- return cut?Object.fromEntries(page.records.map(record=>[record.id,cut])):{};
+ const cuts:Record<string,CheckpointReadCut>=cut?Object.fromEntries(page.records.map(record=>[record.id,cut])):{};
+ for(const [id,recordCut] of Object.entries(page.record_cuts??{}))if(cuts[id])cuts[id]=recordCut;
+ return cuts;
 }
 function retainedCuts(cuts:Readonly<Record<string,CheckpointReadCut>>,records:readonly TraceRecord[],selection?:TraceRecord) {
  return Object.fromEntries([...records,...(selection?[selection]:[])].flatMap(record=>cuts[record.id]?[[record.id,cuts[record.id]]]:[]));
@@ -403,7 +405,9 @@ export function fillTraceGap(previous: TraceCache, gap: TraceGap, page: TracePag
 
 export function prependTrace(previous: TraceCache, page: TracePage): TraceCache {
   const records = merge(page.records, previous.page.records);
-  return { ...previous, loading: false, error: undefined,readCuts:retainedCuts({...pageCuts(page),...previous.readCuts},records,previous.selection),page: { read_cut:null,records, next_cursor: page.next_cursor } };
+  // A freshly read page renews the cut of every record it carries, including
+  // ancestor rows that own their store's cut.
+  return { ...previous, loading: false, error: undefined,readCuts:retainedCuts({...previous.readCuts,...pageCuts(page)},records,previous.selection),page: { read_cut:null,records, next_cursor: page.next_cursor } };
 }
 
 function retainRecord(previous: TraceRecord | undefined, current: TraceRecord): TraceRecord {

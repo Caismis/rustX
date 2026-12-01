@@ -134,7 +134,7 @@ export class AgentTraceReader {
       if (current()) {
         const live = this.cache;
         this.paging = undefined;
-        this.publish({ ...prependTrace(live, next.page), readCuts: { ...next.readCuts, ...live.readCuts } });
+        this.publish(prependTrace(live, next.page));
         await this.refresh();
       }
     } catch (cause) { if (current()) this.publish({ ...this.cache, loading: false, error: String(cause) }); }

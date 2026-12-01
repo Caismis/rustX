@@ -2051,7 +2051,7 @@
       ],
       "license": "MIT; Copyright (c) 2026 DeepSeek",
       "commit": "c291e7961a515f6d7af9304e7fd1d257929aef26",
-      "local_sha256": "ebc5278cf87464f09379698947036116961e130b30739a57750eb505b13c22c1"
+      "local_sha256": "d8fad7bfe6975882aa17e64eae9a6bee2b02ae6d32c586b7415989c8cb6c7d3d"
     },
     {
       "upstream": "packages/client/ui-primitives/src/markdown/cjkFriendlyStrong.ts",
@@ -2197,7 +2197,7 @@
       ],
       "license": "MIT; Copyright (c) 2026 DeepSeek",
       "commit": "c291e7961a515f6d7af9304e7fd1d257929aef26",
-      "local_sha256": "8e05c2a000c2446c5f06928c9940a2a4fead9eb4244f01159120a8547c5b5053"
+      "local_sha256": "bb84ece75c2c1b7e52b03b40e2b911a21ca30e620812f6acf5b2a397cbfbf5f7"
     },
     {
       "upstream": "packages/client/ui-primitives/src/markdown/useViewportHighlighting.ts",
@@ -6021,7 +6021,7 @@
         "./resources",
         "react"
       ],
-      "local_sha256": "a354c78e096671524eca789d7fbc2eae0115339616a707454ac1627a84cd64bc"
+      "local_sha256": "035a873478c9df1b78bd08873adb6495fcdde6eb033bb7ae7eec1949ddae09e7"
     },
     {
       "upstream": "packages/client/ui-sidebar-documentpreview/src/client/excel/locales.ts",

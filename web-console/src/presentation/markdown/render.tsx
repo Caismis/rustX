@@ -1,6 +1,6 @@
 /* Copyright (c) 2026 DeepSeek. MIT. Source-derived; see PROVENANCE.md. */
 /** Direct mdast-to-React presentation with cached streaming blocks.
- * Raw HTML stays literal; URLs are allowlisted; images stay inert alt text.
+ * Raw HTML stays literal; link URLs are allowlisted; images load directly.
  * KaTeX runs with trust disabled. Unknown AST node kinds render nothing.
  */
 

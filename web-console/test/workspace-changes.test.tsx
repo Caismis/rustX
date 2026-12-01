@@ -55,6 +55,22 @@ it('replaced ownership restarts a pending comparison even for the same file iden
   } finally {server.client.disconnect();}
 });
 
+it('a hidden row keeps its loaded comparison when it is shown again',async()=>{
+  const {server,source}=await sourceFixture();
+  try {
+    server.held.add('conversation/changeDiff');
+    const request={client:server.client,target:source.target,attemptId:'attempt-1',summary,index:0,owned:()=>true};
+    const ui=render(<ChangeComparison request={request} index={0}/>);
+    const first=await server.waitFor('conversation/changeDiff',1);
+    await act(async()=>server.socket.success(first,{type:'workspace_change_diff' as const,comparison:{hunks:[{old_start:1,new_start:1,old_text:'old\n',new_text:'kept\n'}],binary:false,oversized:false,truncated:false}}));
+    expect(ui.container.textContent).toContain('kept');
+    ui.rerender(<ChangeComparison request={request} index={0} visible={false}/>);
+    ui.rerender(<ChangeComparison request={request} index={0}/>);
+    expect(server.requests.filter(row=>row.request.method==='conversation/changeDiff')).toHaveLength(1);
+    expect(ui.container.textContent).toContain('kept');
+  } finally {server.client.disconnect();}
+});
+
 it('replacing the chat owner restarts an unresolved summary under the same attachment',async()=>{
   const {server,source}=await sourceFixture();
   let firstCurrent=true;

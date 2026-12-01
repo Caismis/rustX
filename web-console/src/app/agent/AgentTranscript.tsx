@@ -237,13 +237,17 @@ export function AgentTranscript({ snapshot, history, accepted = [], publicationH
       for (const item of batch.head?.items ?? []) recordMention(key, item.file?.path);
     }
   }
-  const turnMentions = new Map<string, MarkdownFileMentions>();
-  if (openFile) {
+  // The map is rebuilt only when the mentioned paths change, so streaming
+  // deltas do not re-parse every settled Markdown body through new context.
+  const mentionKey = JSON.stringify([...turnMentionMap].filter(([, paths]) => paths.size > 0)
+    .map(([key, paths]) => [key, [...paths].sort()]));
+  const turnMentions = useMemo(() => {
+    const mentions = new Map<string, MarkdownFileMentions>();
+    if (!openFile) return mentions;
     const openLabel = (path: string) => tx('artifacts:changes.open-file-aria', { name: path.split(/[/\\]/).pop() || path });
-    for (const [key, paths] of turnMentionMap) {
-      if (paths.size > 0) turnMentions.set(key, producedFileMentions([...paths], openFile, openLabel));
-    }
-  }
+    for (const [key, paths] of JSON.parse(mentionKey) as [string, string[]][]) mentions.set(key, producedFileMentions(paths, openFile, openLabel));
+    return mentions;
+  }, [mentionKey, openFile, tx]);
   const withTurnMentions = (turnKey: string | undefined, content: ReactNode) => {
     const mentions = turnKey ? turnMentions.get(turnKey) : undefined;
     return mentions ? <FileMentionsContext.Provider value={mentions}>{content}</FileMentionsContext.Provider> : content;
