@@ -40,9 +40,9 @@ class UbuntuPackages(unittest.TestCase):
         self.assertEqual(commands[1][-5:], ["install", "--yes", "bubblewrap", "apparmor-profiles", "libreoffice-writer"])
         for command, call in zip(commands, run.call_args_list):
             self.assertEqual(command[0], "apt-get")
-            self.assertIn("Acquire::http::Timeout=30", command)
-            self.assertIn("Acquire::https::Timeout=30", command)
-            self.assertIn("Acquire::Retries=2", command)
+            self.assertIn("Acquire::http::Timeout=10", command)
+            self.assertIn("Acquire::https::Timeout=10", command)
+            self.assertIn("Acquire::Retries=0", command)
             self.assertIn("APT::Update::Error-Mode=any", command)
             self.assertEqual(call.kwargs, {"check": True})
 

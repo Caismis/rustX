@@ -760,14 +760,16 @@ cancelled run is diagnostic evidence, not a timing baseline.
 
 ## Prerequisites
 
-Linux CI installs its existing native and Office prerequisites through
-`.github/scripts/install_ubuntu_packages.py`. GitHub's Ubuntu image already
-uses `/etc/apt/apt-mirrors.txt`; the installer prioritizes the official HTTPS
+Linux CI first looks for a loadable versioned libclang runtime and verifies a
+small C translation unit; if none is usable, it installs `libclang-dev`. The
+selected library is passed to bindgen via `LIBCLANG_PATH`. Other native and
+Office prerequisites use `.github/scripts/install_ubuntu_packages.py`.
+GitHub's Ubuntu image already uses `/etc/apt/apt-mirrors.txt`; the installer prioritizes the official HTTPS
 Ubuntu archive and falls back to the runner's Azure Ubuntu mirror, retaining the
 image's suites, components and signing keyrings. Each APT connection/read has a
-30-second idle timeout and each file has at most two retries. An index or
-package failure fails the job; stale indexes never stand in for a failed refresh. Package requirements, sandbox admission, test selection,
-assertions and job/test deadlines are unchanged. The installer is covered by
+10-second idle timeout and no extra per-file retries before mirror failover. An
+index or package failure fails the job; stale indexes never stand in for a
+failed refresh. Package requirements, sandbox admission, test selection, assertions and job/test deadlines are unchanged. The installer is covered by
 the existing `.github/scripts/test_*.py` checks that execute on every CI run.
 
 Mandatory prerequisites fail closed; only explicitly opt-in tooling may
