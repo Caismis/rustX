@@ -636,8 +636,11 @@ it('K: a dimension change fails, for strict and noise-policy references alike', 
 });
 
 // Composer references without measured rasterizer evidence remain strict.
+// `context` left this list when its measured evidence was registered: the
+// context cards' vertical position rides fractional text measurement above
+// them, which is inherent run-to-run rasterizer phase, not product drift.
 it.each([
-  ...['idle-empty', 'idle-draft', 'running-empty', 'running-draft', 'attachment', 'context']
+  ...['idle-empty', 'idle-draft', 'running-empty', 'running-draft', 'attachment']
     .flatMap(state => ['light', 'dark'].map(theme => `composer-${state}-${theme}-390-linux.png`)),
   'mobile-expanded-dark-linux.png',
 ])('%s is strict', name => {
