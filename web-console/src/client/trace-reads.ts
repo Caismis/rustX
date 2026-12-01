@@ -466,29 +466,28 @@ export class TraceReads {
   }
   /** Source-owned prefix records of this node's committed lineage, fetched
    * through the composed durable read and merged ahead of the live suffix. */
-  private readonly lineageLoads = new Map<string, { epoch: number; current: () => boolean; work: Promise<void> }>();
-  loadLineageTrace(id: string): Promise<void> {
+  private readonly lineageLoads = new Map<string, { epoch: number; current: () => boolean; work: Promise<boolean> }>();
+  async loadLineageTrace(id: string): Promise<void> {
     const trace = this.port.state().views[id]?.trace;
-    if (!trace || trace.loading || trace.page.next_cursor != null || trace.lineageCursor === null) return Promise.resolve();
+    if (!trace || trace.loading || trace.page.next_cursor != null || trace.lineageCursor === null) return;
     const existing = this.lineageLoads.get(id);
-    if (existing?.epoch === trace.epoch && existing.current()) return existing.work;
+    if (existing?.epoch === trace.epoch && existing.current()) { await existing.work; return; }
     const observation = this.port.observe(id);
-    if (!observation) return Promise.resolve();
+    if (!observation) return;
     const authority = this.traceAuthorities.get(id);
     const current = () => observation.current()
       && this.traceAuthorities.get(id) === authority
       && this.port.state().views[id]?.trace?.epoch === trace.epoch;
     const entry = { epoch: trace.epoch, current, work: this.fetchLineagePage(id, trace, observation.target, current) };
     this.lineageLoads.set(id, entry);
-    return entry.work.finally(() => {
-      if (this.lineageLoads.get(id) === entry) this.lineageLoads.delete(id);
-    });
+    try { await entry.work; }
+    finally { if (this.lineageLoads.get(id) === entry) this.lineageLoads.delete(id); }
   }
-  private async fetchLineagePage(id: string, trace: TraceCache, target: AttachmentTarget, current: () => boolean): Promise<void> {
+  private async fetchLineagePage(id: string, trace: TraceCache, target: AttachmentTarget, current: () => boolean, refresh = false): Promise<boolean> {
     const node = this.port.state().views[id]?.nodeId ?? null;
-    if (!current()) return;
-    this.port.setSession(id, { trace: { ...this.port.state().views[id]!.trace!, loading: true, lineageError: undefined } });
-    let before: string | null = trace.lineageCursor ?? trace.page.records[0]?.position ?? null;
+    if (!current()) return false;
+    if (!refresh) this.port.setSession(id, { trace: { ...trace, loading: true, lineageError: undefined } });
+    let before: string | null = (refresh ? undefined : trace.lineageCursor) ?? trace.page.records[0]?.position ?? null;
     const visited = new Set<string>();
     try {
       while (current()) {
@@ -499,30 +498,41 @@ export class TraceReads {
         const result: Extract<MethodResult, { type: 'session_trace_history' }> = await this.port.request(
           { method: 'session/traceHistory', params: { session_id: id, node_id: node, before, limit: TRACE_PAGE_SIZE } },
           'session_trace_history', undefined, current);
-        if (!current()) return;
+        if (!current()) return false;
         if (result.conversation_id !== target.conversation_id) throw new Error('Trace conversation changed.');
         standaloneTraceCut(result.page, target.conversation_id);
         const live = this.port.state().views[id]!.trace!;
+        const inherited = result.page.records.filter(record => isComposedTraceId(record.id));
         const known = new Set(live.lineageRecords?.map(record => record.id));
-        const added = result.page.records.filter(record => isComposedTraceId(record.id) && !known.has(record.id));
+        const added = inherited.filter(record => !known.has(record.id));
         const nextCursor = result.page.next_cursor ?? null;
         if (nextCursor != null && nextCursor === before) throw new Error('Historical Trace history did not advance.');
         // When the local live head was empty (`before == null`), the first
         // composed page can contain only node-local records. Step past that
         // suffix so the inherited ancestor prefix still loads immediately.
-        if (added.length === 0 && nextCursor != null) {
+        if ((refresh ? inherited : added).length === 0 && nextCursor != null) {
           before = nextCursor;
           continue;
         }
-        this.port.setSession(id, { trace: { ...live, loading: false, lineageRecords: [...added, ...(live.lineageRecords ?? [])], lineageCursor: nextCursor } });
-        return;
+        if (refresh) {
+          const renewed = new Map(inherited.map(record => [record.id, record]));
+          this.port.setSession(id, { trace: {
+            ...live, lineageError: undefined,
+            lineageRecords: [...(live.lineageRecords ?? []).map(record => renewed.get(record.id) ?? record), ...added],
+            lineageCursor: live.lineageCursor === undefined ? nextCursor : live.lineageCursor,
+          } });
+        } else {
+          this.port.setSession(id, { trace: { ...live, loading: false, lineageRecords: [...added, ...(live.lineageRecords ?? [])], lineageCursor: nextCursor } });
+        }
+        return true;
       }
     } catch (error) {
-      if (current()) this.port.setSession(id, { trace: { ...this.port.state().views[id]!.trace!, loading: false, lineageError: String(error) } });
-    } finally {
-      const live = this.port.state().views[id]?.trace;
-      if (current() && live?.loading) this.port.setSession(id, { trace: { ...live, loading: false } });
+      if (current()) {
+        const live = this.port.state().views[id]!.trace!;
+        this.port.setSession(id, { trace: { ...live, loading: refresh ? live.loading : false, lineageError: String(error) } });
+      }
     }
+    return false;
   }
   /** Expired prefix cuts are rebuilt once from the source-owned pages before
    * the detail read is repeated. */
@@ -537,20 +547,9 @@ export class TraceReads {
     const pending = this.lineageLoads.get(id);
     if (pending?.current()) await pending.work;
     if (!current()) return false;
-    if (pending && this.lineageLoads.get(id) === pending) this.lineageLoads.delete(id);
-    // Re-read the live cache after waiting: concurrent live repairs and
-    // details published meanwhile stay resident, while only prefix evidence
-    // is discarded and rebuilt from the source-owned pages.
     const live = this.port.state().views[id]?.trace;
     if (!live) return false;
-    const records = live.page.records.filter(record => !isComposedTraceId(record.id));
-    const details = Object.fromEntries(Object.entries(live.details).filter(([key]) => !isComposedTraceId(key)));
-    this.port.setSession(id, { trace: {
-      ...live, page: { ...live.page, records }, details,
-      lineageCursor: undefined, lineageRecords: undefined, lineageError: undefined,
-    } });
-    await this.loadLineageTrace(id);
-    return current();
+    return await this.fetchLineagePage(id, live, observation.target, current, true) && current();
   }
   /** Heavy detail of one source-owned prefix record through its owning
    * node's immutable cut; never attaches or switches to that node. */
@@ -592,8 +591,13 @@ export class TraceReads {
       }, page, reader) });
     } catch (error) {
       if (!retried && current() && /read_cut_expired|read cut expired/i.test(String(error))) {
-        if (await this.reloadLineageTrace(id)) return await this.loadLineageDetail(id, record, true);
-        return;
+        if (await this.reloadLineageTrace(id) && current()) {
+          const live = this.port.state().views[id].trace!;
+          const details = { ...live.details };
+          delete details[record];
+          this.port.setSession(id, { trace: { ...live, details } });
+          return await this.loadLineageDetail(id, record, true);
+        }
       }
       if (current()) this.port.setSession(id, { trace: completeTraceDetail(this.port.state().views[id].trace!, record, epoch, undefined, String(error)) });
     } finally {
