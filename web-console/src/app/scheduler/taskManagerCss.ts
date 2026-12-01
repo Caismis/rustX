@@ -31,7 +31,7 @@ export const taskManagerCss = {
   emptyGlyph: 'mb-[12px] [color:var(--dsw-alias-label-caption)]',
   emptyIllustration: 'flex-none w-[110px] max-w-full h-auto mb-[12px]',
   emptyAction: 'mt-[16px]',
-  detail: 'tm-detail [--detail-gutter:24px] max-[1100px]:[--detail-gutter:20px] max-[400px]:[--detail-gutter:16px] relative flex flex-[0_0_47%] max-[760px]:flex-basis-full max-[760px]:border-l-0 flex-col min-w-0 min-h-0 [border-left:0.5px_solid_var(--dsw-alias-border-l4)] bg-[var(--dsw-alias-bg-base)] focus-visible:outline-none',
+  detail: 'tm-detail [--detail-gutter:24px] max-[1100px]:[--detail-gutter:20px] max-[400px]:[--detail-gutter:16px] relative flex flex-[0_0_47%] max-[760px]:basis-full max-[760px]:border-l-0 flex-col min-w-0 min-h-0 [border-left:0.5px_solid_var(--dsw-alias-border-l4)] bg-[var(--dsw-alias-bg-base)] focus-visible:outline-none',
   tabBody: 'tm-tabbody flex flex-1 flex-col h-full min-w-0 min-h-0 [&>.tm-detail]:flex-1 [&>.tm-detail]:border-l-0 [&>.tm-empty]:flex-1 [&>.tm-empty]:justify-center [&>.tm-detail_.tm-detailtabsbar]:h-[37px] [&>.tm-detail_.tm-detailtabsbar]:min-h-[37px] [&>.tm-detail_.tm-detailtab]:pb-[9px] [&>.tm-detail_.tm-detailactions]:mr-[calc(6px-var(--detail-gutter))]',
   detailHeader: 'flex flex-shrink-0 items-start gap-[10px] mb-[4px]',
   editName: 'tm-editname flex-1 w-full min-w-0 min-h-[32px] p-0 border-0 outline-0 bg-transparent [color:var(--dsw-alias-label-primary)] text-[20px] leading-[28px] font-medium [@media(hover:hover)]:hover:shadow-[0_1px_var(--dsw-alias-border-l3)] focus:shadow-[0_1px_var(--dsw-alias-state-business-primary)]',
