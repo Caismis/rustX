@@ -1730,14 +1730,21 @@ impl SqliteConversationStore {
         // frontier is zero, which is distinct from a missing transcript row.
         let retained = journal_at(ledger_through)?
             .ok_or_else(|| storage("lineage prefix journal provenance unavailable"))?;
-        // Include the previous turn's settlement, which can follow its last
-        // Ledger message. For a shared adoption, the Ledger cut filters its
-        // members while the Journal cut retains the adoption itself.
-        let journal = journal_at(ledger_through + 1)?
-            .filter(|sequence| *sequence >= retained)
-            .map_or(retained, |excluded| {
+        // The owning turn's settlement follows its last Ledger message, so the
+        // bound comes from that turn's own facts and never from the native head.
+        // A later turn then cannot move a cut a client already holds.
+        let settled = message_turn_end(&connection, &self.conversation_id, ledger_through)?;
+        let next = journal_at(ledger_through + 1)?.filter(|sequence| *sequence > retained);
+        // For a shared adoption, the Ledger cut filters its members while the
+        // Journal cut retains the adoption itself.
+        let journal = match settled {
+            Some(settled) => next.map_or(settled.max(retained), |excluded| {
+                settled.max(retained).min(excluded.saturating_sub(1))
+            }),
+            None => next.map_or(retained, |excluded| {
                 retained.max(excluded.saturating_sub(1))
-            });
+            }),
+        };
         let read = actual.read.clone();
         Ok(crate::observation::ObservationReadCut {
             read: crate::reading::ConversationReadCut {
@@ -1766,6 +1773,43 @@ impl SqliteConversationStore {
             && actual.opening_preview == expected.opening_preview
             && actual.todos == expected.todos)
     }
+}
+
+/// The terminal Journal fact of the turn that owns `ledger_position`, when this
+/// store recorded one. A turn still running has no settleable end, so the
+/// caller keeps the message's own frontier and the cut stays fixed.
+fn message_turn_end(
+    connection: &Connection,
+    conversation: &ConversationId,
+    ledger_position: u64,
+) -> Result<Option<u64>, ConversationStoreError> {
+    let message: Option<String> = connection
+        .query_row_cached(
+            "SELECT message_id FROM message_ledger WHERE position=?1",
+            [ledger_position],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|error| super::sqlite_error(&error, format!("lineage turn identity: {error}")))?;
+    let Some(message) = message else {
+        return Ok(None);
+    };
+    let settled: Option<u64> = connection
+        .query_row_cached(
+            concat!(
+                "SELECT MAX(sequence) FROM events WHERE conversation_id=?2 AND attempt_id=",
+                "(SELECT attempt_id FROM events WHERE conversation_id=?2 AND attempt_id IS NOT NULL",
+                " AND (event_message_id=?1 OR (event_kind='inbound_turn_adopted'",
+                " AND EXISTS(SELECT 1 FROM json_each(event_json,'$.event.message_ids') WHERE value=?1)))",
+                " ORDER BY sequence ASC LIMIT 1)",
+                " AND event_kind IN ('attempt_completed','attempt_cancelled','attempt_timed_out',",
+                "'attempt_limit_exceeded','attempt_failed')"
+            ),
+            params![message, conversation.as_str()],
+            |row| row.get(0),
+        )
+        .map_err(|error| super::sqlite_error(&error, format!("lineage turn settlement: {error}")))?;
+    Ok(settled)
 }
 
 fn select_ordinary_human_boundary(

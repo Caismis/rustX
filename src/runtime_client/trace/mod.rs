@@ -339,6 +339,7 @@ impl<'a> TraceProjection<'a> {
         let page = TracePage {
             read_cut: Some(self.history_cut()?),
             updates: Vec::new(),
+            record_cuts: std::collections::BTreeMap::default(),
             records,
             next_cursor,
         };

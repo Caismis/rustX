@@ -754,8 +754,30 @@ async fn completed_response_cut_is_shared_by_branch_and_fork_and_distinct_from_r
         let input=read_editor(&connection,input).await;
         assert_eq!(input, vec![UserInputBlock::Text(TextBlock { text: "user-b".into() })]);
         let destination = controller.acquire_session(&session.id, Some(&session.active_node)).await.unwrap();
+        let retry_conversation = session.active_conversation_id.clone();
         let retry = SqliteConversationStore::open_existing(session.active_conversation_id, &destination.database_path).unwrap();
         assert_eq!(retry.load_canonical().unwrap().len(), 2);
+        // Ancestor rows keep the owning source conversation inside their cut,
+        // so their fields and content never resolve in the selected store.
+        let MethodResult::SessionTraceHistory { page: lineage_page, .. } = call(&connection, 41_981, Method::SessionTraceHistory {
+            session_id: session.id.clone(), node_id: Some(session.active_node.clone()), before: None, limit: 32,
+        }).await else { panic!("composed lineage trace") };
+        assert_ne!(lineage_page.records.len(), 0);
+        assert!(lineage_page.records.iter().all(|record| record.id.strip_prefix("trace:")
+            .and_then(|value| value.parse::<u64>().ok()).is_some_and(|value| value >= 1 << 48)));
+        let selected_cut = lineage_page.read_cut.clone().unwrap();
+        assert_eq!(selected_cut.conversation_id, retry_conversation);
+        assert_eq!(
+            selected_cut.source_cut.unwrap().read.conversation_id,
+            retry_conversation
+        );
+        let ancestor_record = lineage_page.records.first().unwrap();
+        let ancestor_cut = lineage_page.record_cuts.get(&ancestor_record.id).unwrap();
+        assert_eq!(ancestor_cut.conversation_id, retry_conversation);
+        assert_eq!(
+            ancestor_cut.source_cut.as_ref().unwrap().read.conversation_id,
+            source.active_conversation_id
+        );
         // Regenerate keeps only the prefix before the retried input: one turn.
         let mut retried = crate::observation::transcript::transcript_page_view(retry.load_transcript_page(None, 64).unwrap()).unwrap();
         crate::runtime_client::response::native_oracle_decorate(&retry, &mut retried).unwrap();

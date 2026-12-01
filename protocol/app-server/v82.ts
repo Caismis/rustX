@@ -11743,6 +11743,13 @@ export interface TracePage {
    */
   updates?: TraceLifecycle[];
   records: TraceRecord[];
+  /**
+   * Cuts owned by records that belong to an ancestor segment. A record not
+   * named here resolves through `read_cut`.
+   */
+  record_cuts?: {
+    [k: string]: CheckpointReadCut;
+  };
   next_cursor?: TraceCursor | null;
 }
 /**
@@ -14639,6 +14646,13 @@ export interface TracePage1 {
    */
   updates?: TraceLifecycle[];
   records: TraceRecord[];
+  /**
+   * Cuts owned by records that belong to an ancestor segment. A record not
+   * named here resolves through `read_cut`.
+   */
+  record_cuts?: {
+    [k: string]: CheckpointReadCut;
+  };
   next_cursor?: TraceCursor | null;
 }
 /**

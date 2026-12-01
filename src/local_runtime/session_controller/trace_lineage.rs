@@ -288,6 +288,7 @@ impl SessionController {
     /// store through the explicit `(node, cut)` readers.
     /// # Errors
     /// Unknown identities, invalid cursors and storage failures are explicit.
+    #[allow(clippy::too_many_lines)] // One bounded page across every owning segment.
     pub(crate) async fn read_lineage_trace(
         &self,
         id: &SessionId,
@@ -324,6 +325,7 @@ impl SessionController {
                 let selected_cut = selected_projection
                     .history_cut()
                     .map_err(SessionError::Store)?;
+                let selected_conversation = selected_cut.conversation_id.clone();
                 for slot in (1..=start_slot).rev() {
                     let segment = &segments[slot - 1];
                     let local = (slot == start_slot)
@@ -332,19 +334,24 @@ impl SessionController {
                         .map(TraceCursor::at);
                     let ancestor;
                     let ancestor_projection;
-                    let projection = if slot == count {
-                        &selected_projection
+                    let (projection, segment_cut) = if slot == count {
+                        (&selected_projection, selected_cut.clone())
                     } else {
                         ancestor = open_store(&segment.access)?
                             .with_lineage_request(preceding_request(&segments[..slot - 1])?);
-                        ancestor_projection = TraceProjection::at_cut(
-                            &ancestor,
-                            &ancestor
-                                .observation_prefix_cut(segment.bound)
-                                .map_err(SessionError::Store)?,
-                        )
-                        .map_err(SessionError::Store)?;
-                        &ancestor_projection
+                        let native = ancestor
+                            .observation_prefix_cut(segment.bound)
+                            .map_err(SessionError::Store)?;
+                        ancestor_projection = TraceProjection::at_cut(&ancestor, &native)
+                            .map_err(SessionError::Store)?;
+                        // Records from an ancestor slot resolve their fields and
+                        // content inside that slot's own store, so the page cut
+                        // must name it. The selected conversation stays the
+                        // outer owner and the physical source travels in
+                        // `source_cut`.
+                        let mut cut = history_cut(&native);
+                        cut.conversation_id = selected_conversation.clone();
+                        (&ancestor_projection, cut)
                     };
                     let mut page = projection
                         .page(local.as_ref(), limit)
@@ -352,6 +359,7 @@ impl SessionController {
                     if page.records.is_empty() {
                         continue;
                     }
+                    let mut record_cuts = std::collections::BTreeMap::new();
                     let composed = |cursor: &TraceCursor| -> Result<u64, SessionError> {
                         let local = cursor.sequence().map_err(|_| invalid_cursor())?;
                         if local >= SLOT_BASE {
@@ -368,10 +376,12 @@ impl SessionController {
                         let sequence = composed(&record.position)?;
                         if slot < count {
                             record.id = format!("trace:{sequence}");
+                            record_cuts.insert(record.id.clone(), segment_cut.clone());
                         }
                         record.position = TraceCursor::at(sequence);
                     }
-                    page.read_cut = Some(selected_cut);
+                    page.record_cuts = record_cuts;
+                    page.read_cut = Some(selected_cut.clone());
                     page.next_cursor = next.map(TraceCursor::at);
                     crate::runtime_client::trace::ensure_page_bound(&page)
                         .map_err(SessionError::Store)?;
@@ -383,6 +393,7 @@ impl SessionController {
                         read_cut: Some(selected_cut),
                         records: Vec::new(),
                         updates: Vec::new(),
+                        record_cuts: std::collections::BTreeMap::new(),
                         next_cursor: None,
                     },
                 ))

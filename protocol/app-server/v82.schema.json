@@ -14681,6 +14681,13 @@
             "$ref": "#/$defs/TraceRecord"
           }
         },
+        "record_cuts": {
+          "description": "Cuts owned by records that belong to an ancestor segment. A record not\nnamed here resolves through `read_cut`.",
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/CheckpointReadCut"
+          }
+        },
         "next_cursor": {
           "anyOf": [
             {

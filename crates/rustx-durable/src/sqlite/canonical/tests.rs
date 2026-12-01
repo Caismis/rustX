@@ -3,7 +3,7 @@
 use crate::sqlite::canonical::transcript::*;
 use crate::sqlite::test_support::*;
 use crate::sqlite::*;
-use crate::{CanonicalStore, InboxStore, JournalStore, ProjectionStore};
+use crate::{CanonicalStore, InboxStore, JournalStore, ObservationStore, ProjectionStore};
 use crate::{ConversationStoreError, InboundDraft};
 use rusqlite::Connection;
 use rustx_conversation::ConversationState;
@@ -645,4 +645,34 @@ fn t14_t20_atomic_canonical_batch_owns_one_finite_shared_observation_proof() {
         batch.read_cut.ledger_through, 73,
         "immutable batch does not jump to the new source head"
     );
+}
+
+#[test]
+fn lineage_prefix_cut_retains_the_last_turn_settlement_and_never_moves() {
+    let store = store();
+    store.initialize(&[]).unwrap();
+    append_completed_turns(&store, 0, 2, false);
+    let retained = store.observation_read_cut().unwrap().ledger_through;
+    let cut = store.observation_prefix_cut(retained).unwrap();
+    let settled: u64 = store
+        .lock()
+        .unwrap()
+        .query_row(
+            "SELECT MAX(sequence) FROM events WHERE attempt_id='response-frontier-1'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(
+        cut.read.journal >= settled,
+        "prefix through {retained} ends at {} before turn settlement {settled}",
+        cut.read.journal
+    );
+
+    // A later turn appends its own messages and facts; the retained cut is a
+    // property of the prefix, not of the native head.
+    append_completed_turns(&store, 2, 1, false);
+    let after = store.observation_prefix_cut(retained).unwrap();
+    assert_eq!(after.read.journal, cut.read.journal);
+    assert_eq!(after.read.ledger_through, retained);
 }
