@@ -1017,7 +1017,7 @@
         "Harness slot registry",
         "Harness terminal Host and Session store"
       ],
-      "local_sha256": "9fc6e78b6524030b22c2f80e7113c68e9412a2ab328fca9b92cbf36ef4876afe",
+      "local_sha256": "28d168b273207de53a657784abab2fa3452bde200fa1e875e977148f30643220",
       "additional_sources": [
         {
           "upstream": "packages/client/ui-sidebar-terminal/src/client/TerminalGuide.tsx",
@@ -1122,7 +1122,7 @@
           "treatment": "Files tree, document toolbar and source viewer presentation adapted to the existing native Host and React tab lifetime."
         }
       ],
-      "local_sha256": "b0bba0f5237f5fa187f4dd68c3c01f03bf83f43eadb9054016f93bc43af52e36"
+      "local_sha256": "105b010514bc13d7ad8f8fffef2896496570c74593d67fde9e32fd05a3514437"
     },
     {
       "upstream": "packages/client/ui-sidebar-right/src/client/tabs/guide/GuideTitle.tsx",
@@ -1347,7 +1347,7 @@
         "./resources",
         "react"
       ],
-      "local_sha256": "a354c78e096671524eca789d7fbc2eae0115339616a707454ac1627a84cd64bc"
+      "local_sha256": "f91e6f88148bc7764c3e9bfca9aca1caebf156b7ec1afbdd69752e4859e9ac31"
     },
     {
       "upstream": "packages/client/ui-sidebar-documentpreview/src/client/html/basic-document.ts",
@@ -3292,7 +3292,7 @@
           "treatment": "Right-sidebar parity: source chrome, fading tab titles, localized affordances, shortcut keycaps, focus continuity and selected-body retention; native workspace authority remains rustX-owned."
         }
       ],
-      "local_sha256": "f1104d0cef17716a28eee101d2204300911e2f11d789f8023ffab218782f0991"
+      "local_sha256": "dc0399afa2f10b1879d45516537bbf79314ce67032dbd227ea1ef4e30b169846"
     },
     {
       "upstream": "packages/client/ui-conversation/src/client/locales.ts",
