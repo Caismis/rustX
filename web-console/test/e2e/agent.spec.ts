@@ -18,7 +18,7 @@ for (const mode of ['settled', 'streaming', 'tools', 'error', 'approval', 'quest
    }
    if (mode === 'error') {
      await page.locator('[data-tool-call-id="bash-1"]').getByRole('button').click();
-     await page.locator('[data-tool-call-id="edit-1"]').getByRole('button').click();
+     await page.locator('[data-tool-call-id="edit-1"] [data-disclosure-row]').click();
    }
    if (mode === 'questionnaire') {
      // A single-choice answer advances to the next question.
