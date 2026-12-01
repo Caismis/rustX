@@ -1,4 +1,7 @@
+import ctypes
 import pathlib
+import sys
+from types import SimpleNamespace
 import subprocess
 import tempfile
 import unittest
@@ -45,6 +48,47 @@ class LibclangSetup(unittest.TestCase):
     def test_broken_candidate_is_skipped(self, glob, usable):
         self.assertEqual(finder.find_libclang(), "/lib/libclang.so.1")
         self.assertEqual(usable.call_count, 2)
+
+    def test_translation_unit_errors_are_rejected_and_disposed(self):
+        library = SimpleNamespace()
+        names = (
+            "clang_getClangVersion", "clang_getCString", "clang_disposeString",
+            "clang_createIndex", "clang_disposeIndex", "clang_parseTranslationUnit2",
+            "clang_disposeTranslationUnit", "clang_getNumDiagnostics",
+            "clang_getDiagnostic", "clang_getDiagnosticSeverity", "clang_disposeDiagnostic",
+        )
+        for name in names:
+            setattr(library, name, mock.Mock())
+        library.clang_getCString.return_value = b"clang version 19.0.0"
+        library.clang_createIndex.return_value = 1
+        library.clang_getNumDiagnostics.return_value = 1
+        library.clang_getDiagnostic.return_value = 2
+
+        def parse(index, filename, args, count, unsaved, unsaved_count, options, unit):
+            content = ctypes.cast(unsaved, ctypes.POINTER(finder.CXUnsavedFile)).contents.contents
+            self.assertIn(b"#include <stdarg.h>", content)
+            ctypes.cast(unit, ctypes.POINTER(ctypes.c_void_p))[0] = 3
+            return 0  # libclang can return success while reporting a fatal diagnostic.
+
+        library.clang_parseTranslationUnit2.side_effect = parse
+        with mock.patch.object(finder.ctypes, "CDLL", return_value=library):
+            for severity, expected in [(2, True), (3, False), (4, False)]:
+                with self.subTest(severity=severity):
+                    library.clang_getDiagnosticSeverity.return_value = severity
+                    self.assertEqual(finder.usable("/lib/libclang.so.1"), expected)
+        self.assertEqual(library.clang_disposeTranslationUnit.call_count, 3)
+        self.assertEqual(library.clang_disposeDiagnostic.call_count, 3)
+        self.assertEqual(library.clang_disposeIndex.call_count, 3)
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "requires Linux libclang")
+    def test_real_library_requires_standard_headers(self):
+        path = finder.find_libclang()
+        if path is None:
+            self.skipTest("no usable system libclang with resource headers")
+        self.assertTrue(finder.usable(path))
+        # The same loadable library produces a translation unit, but its
+        # stdarg.h diagnostic is fatal when all include directories are disabled.
+        self.assertFalse(finder.usable(path, [b"-nostdinc"]))
 
     def test_non_library_is_rejected(self):
         path = pathlib.Path(self.temporary.name) / "libclang.so.1"

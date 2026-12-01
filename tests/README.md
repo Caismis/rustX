@@ -760,8 +760,9 @@ cancelled run is diagnostic evidence, not a timing baseline.
 
 ## Prerequisites
 
-Linux CI first looks for a loadable versioned libclang runtime and verifies a
-small C translation unit; if none is usable, it installs `libclang-dev`. The
+Linux CI first looks for a loadable versioned libclang runtime and parses a
+C translation unit using `stdarg.h` without error diagnostics. If none is usable,
+it installs `libclang-dev` and checks again. The
 selected library is passed to bindgen via `LIBCLANG_PATH`. Other native and
 Office prerequisites use `.github/scripts/install_ubuntu_packages.py`.
 GitHub's Ubuntu image already uses `/etc/apt/apt-mirrors.txt`; the installer prioritizes the official HTTPS

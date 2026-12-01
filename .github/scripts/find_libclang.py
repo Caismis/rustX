@@ -20,7 +20,7 @@ class CXUnsavedFile(ctypes.Structure):
     ]
 
 
-def usable(path):
+def usable(path, arguments=()):
     try:
         library = ctypes.CDLL(path)
         library.clang_getClangVersion.restype = CXString
@@ -46,20 +46,42 @@ def usable(path):
         ]
         library.clang_parseTranslationUnit2.restype = ctypes.c_int
         library.clang_disposeTranslationUnit.argtypes = [ctypes.c_void_p]
+        library.clang_getNumDiagnostics.argtypes = [ctypes.c_void_p]
+        library.clang_getNumDiagnostics.restype = ctypes.c_uint
+        library.clang_getDiagnostic.argtypes = [ctypes.c_void_p, ctypes.c_uint]
+        library.clang_getDiagnostic.restype = ctypes.c_void_p
+        library.clang_getDiagnosticSeverity.argtypes = [ctypes.c_void_p]
+        library.clang_getDiagnosticSeverity.restype = ctypes.c_int
+        library.clang_disposeDiagnostic.argtypes = [ctypes.c_void_p]
         index = library.clang_createIndex(0, 0)
         if not index:
             return False
         try:
-            contents = b"int rustx_libclang_probe;\n"
+            # sqlite3.h requires the Clang resource header defining va_list.
+            contents = b"#include <stdarg.h>\ntypedef va_list rustx_probe;\n"
             unsaved = CXUnsavedFile(b"rustx_probe.c", contents, len(contents))
             unit = ctypes.c_void_p()
+            args = (ctypes.c_char_p * len(arguments))(*arguments)
             result = library.clang_parseTranslationUnit2(
-                index, unsaved.filename, None, 0, ctypes.byref(unsaved), 1, 0,
+                index, unsaved.filename, args, len(arguments), ctypes.byref(unsaved), 1, 0,
                 ctypes.byref(unit),
             )
-            if unit.value:
+            if not unit.value:
+                return False
+            try:
+                if result != 0:
+                    return False
+                for position in range(library.clang_getNumDiagnostics(unit)):
+                    diagnostic = library.clang_getDiagnostic(unit, position)
+                    try:
+                        # CXDiagnostic_Error and CXDiagnostic_Fatal are 3 and 4.
+                        if library.clang_getDiagnosticSeverity(diagnostic) >= 3:
+                            return False
+                    finally:
+                        library.clang_disposeDiagnostic(diagnostic)
+                return True
+            finally:
                 library.clang_disposeTranslationUnit(unit)
-            return result == 0 and bool(unit.value)
         finally:
             library.clang_disposeIndex(index)
     except (OSError, AttributeError, ValueError):
