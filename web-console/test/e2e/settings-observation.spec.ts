@@ -133,10 +133,13 @@ test('a delayed write acknowledgement cannot regress a newer authoritative sourc
     await expect(settings.locator('[data-lifecycle=ready]')).toBeVisible();
 
     // The write commits natively, but its acknowledgement is held on the wire.
-    await expect(settings.getByLabel('Response start timeout (ms)', { exact: true })).toBeEnabled();
+    // It lands in a unit other than the one the external edit later touches:
+    // the observation must track authority precisely because this client never
+    // authored anything in it.
+    await expect(settings.getByLabel('Maximum concurrent subagents', { exact: true })).toBeEnabled();
     probe.armWrites();
     probe.armReads();
-    await settings.getByLabel('Response start timeout (ms)', { exact: true }).fill('19');
+    await settings.getByLabel('Maximum concurrent subagents', { exact: true }).fill('19');
     await expect.poll(() => probe.heldWrites.length).toBe(1);
     await expect.poll(() => probe.heldReads.length).toBeGreaterThan(0);
 
@@ -159,7 +162,7 @@ test('a delayed write acknowledgement cannot regress a newer authoritative sourc
     // The delayed acknowledgement settles only the save outcome. The visible
     // whole projection stays the authoritative one and nothing is replayed.
     probe.releaseWrites();
-    await settledSetting(settings.getByRole('form', { name: 'Model timeout', exact: true }));
+    await settledSetting(settings.getByRole('form', { name: 'Subagent limits', exact: true }));
     await expect(timeout).toHaveValue('600001');
     expect(probe.writes()).toBe(1);
   } finally { await remote.shutdown(); await f.stop(false); }
