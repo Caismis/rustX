@@ -9,3 +9,4 @@ minimumReleaseAgeExclude:
 allowBuilds:
   node-pty: true
   koffi: true
+  '@scarf/scarf': false
