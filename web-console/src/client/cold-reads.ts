@@ -91,10 +91,42 @@ export class ColdReads {
   async readHistoryPreview(id: string, admitted: () => boolean) {
     const scope = this.scope(id, admitted); if (!scope) return;
     const { node, conversation, current } = scope;
+    const publish = (history: NonNullable<SessionView['preview']>['history']) => {
+      if (current()) this.port.setSession(id, { preview: { conversationId: conversation, history } });
+    };
     try {
-      const result = await this.port.request({ method: 'session/history', params: { session_id: id, node_id: node, at: { type: 'latest' }, limit: HISTORY_PAGE_SIZE } }, 'session_history', undefined, current);
-      if (current() && result.conversation_id === conversation && result.window.cut.conversation_id === conversation) this.port.setSession(id, { preview: { conversationId: conversation, history: replaceTranscript(result.window.page) } });
-    } catch { /* Attachment recovery owns errors; a late read cannot replace the live view. */ }
+      let cache: TranscriptCache | undefined = this.port.state().views[id]?.preview?.conversationId === conversation ? this.port.state().views[id]!.preview!.history : undefined;
+      if (!cache) {
+        const result = await this.port.request({ method: 'session/history', params: { session_id: id, node_id: node, at: { type: 'latest' }, limit: HISTORY_PAGE_SIZE } }, 'session_history', undefined, current);
+        if (!current() || result.conversation_id !== conversation || result.window.cut.conversation_id !== conversation) return;
+        cache = { ...replaceTranscript(result.window.page), loading: true, initialLoading: true };
+        publish(cache);
+      } else {
+        if (cache.loading || cache.error || cache.page.next_cursor == null || transcriptWindowReady(cache.page.entries ?? [])) return;
+        cache = { ...cache, loading: true, initialLoading: true, error: undefined };
+        publish(cache);
+      }
+      // Match the live initial hydration window while runtime startup is still
+      // cold. Publishing each page keeps the newest rows visible immediately;
+      // completing the same DeepSeek Harness window here prevents a second,
+      // larger history shape from appearing when Attach finishes.
+      while (current() && cache.page.next_cursor != null && !transcriptWindowReady(cache.page.entries ?? [])) {
+        const before: string = cache.page.next_cursor;
+        const result = await this.port.request({ method: 'session/history', params: { session_id: id, node_id: node, at: { type: 'older', before }, limit: HISTORY_PAGE_SIZE } }, 'session_history', undefined, current);
+        if (!current()) return;
+        if (result.conversation_id !== conversation || result.window.cut.conversation_id !== conversation || result.window.page.next_cursor != null && BigInt(result.window.page.next_cursor) >= BigInt(before)) throw new Error('Invalid history page.');
+        cache = { ...prependTranscript(cache, result.window.page), loading: true, initialLoading: true };
+        publish(cache);
+      }
+      if (current()) publish({ ...cache, loading: false, initialLoading: false });
+    } catch (error) {
+      // Attachment recovery owns native startup errors. Keep any partial durable
+      // rows visible, but never leave their opportunistic preview marked loading.
+      const latest = this.port.state().views[id]?.preview;
+      if (current() && latest?.conversationId === conversation) {
+        this.port.setSession(id, { preview: { conversationId: conversation, history: { ...latest.history, loading: false, initialLoading: false, error: String(error) } } });
+      }
+    }
   }
   async readMetadata(id: string, admitted: () => boolean) {
     const scope = this.scope(id, admitted); if (!scope) return;

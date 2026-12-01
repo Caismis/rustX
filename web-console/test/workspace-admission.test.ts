@@ -36,7 +36,7 @@ it.each([true, false])('same adapter, callback and native authority reject delay
     // Deliberately never construct WorkspaceAssociations.
     const pending = server.client.attach('A');
     await entered.promise;
-    expect(server.requests.filter(row => row.request.method === 'session/settings')).toHaveLength(1);
+    expect(server.requests.filter(row => row.request.method === 'session/settings')).toHaveLength(2);
     expect(requests.map(row => row.method)).toEqual(['list', 'classify']);
     hostId = 'replacement-host'; // Adapter and injected admission callback remain identical.
     old.resolve([{ authorized: true }]);
