@@ -1702,7 +1702,8 @@ impl SqliteConversationStore {
     /// Immutable observation cut bounded to the canonical Ledger prefix through
     /// `ledger_through`. The Journal ends before adoption of the first omitted
     /// message, retaining settlement facts for the last included turn.
-    /// Other frontiers stay at the native head so the cut remains reconstructible.
+    /// Every other frontier is derived from that retained prefix, so later
+    /// turns on the source version never move a cut a client already holds.
     /// This is the source-owned fence for composed lineage trace reads; it is
     /// never execution or recovery authority.
     pub fn observation_prefix_cut(
@@ -1745,16 +1746,50 @@ impl SqliteConversationStore {
                 retained.max(excluded.saturating_sub(1))
             }),
         };
-        let read = actual.read.clone();
-        Ok(crate::observation::ObservationReadCut {
-            read: crate::reading::ConversationReadCut {
-                journal,
-                ledger_through,
-                ..read
-            },
+        // The transcript frontier is the last retained entry at or below the
+        // Ledger bound, and the retained count is that entry's prefix count.
+        // A committed prefix owns no Pending input, so it carries the empty
+        // Pending frontier; presentation pins the mutable-body epoch.
+        let transcript: Option<i64> = connection
+            .query_row_cached(
+                "SELECT MAX(native_transcript) FROM message_ledger WHERE position<=?1",
+                [seq_to_i64(ledger_through)?],
+                |row| row.get(0),
+            )
+            .map_err(|error| {
+                super::sqlite_error(&error, format!("lineage prefix transcript: {error}"))
+            })?;
+        let transcript = transcript
+            .map(|value| nonnegative(value, "lineage prefix transcript"))
+            .transpose()?
+            .unwrap_or(0);
+        let transcript_total: i64 = connection
+            .query_row_cached(
+                "SELECT COUNT(*) FROM transcript_entries WHERE position>0 AND position<=?1",
+                [seq_to_i64(transcript)?],
+                |row| row.get(0),
+            )
+            .map_err(|error| {
+                super::sqlite_error(&error, format!("lineage prefix transcript count: {error}"))
+            })?;
+        let transcript_total = nonnegative(transcript_total, "lineage prefix transcript count")?;
+        let surface_revision = SurfaceRevision::new(ledger_through);
+        let read = crate::reading::ConversationReadCut {
+            conversation_id: actual.read.conversation_id.clone(),
+            journal,
+            transcript,
+            mutation_revision: actual.read.mutation_revision,
             ledger_through,
-            transcript_total: actual.transcript_total,
-            surface_revision: actual.surface_revision,
+            surface_revision,
+            transcript_total,
+            pending_through: 0,
+            pending_total: 0,
+        };
+        Ok(crate::observation::ObservationReadCut {
+            read,
+            ledger_through,
+            transcript_total,
+            surface_revision,
             inherited_through: actual.inherited_through,
         })
     }

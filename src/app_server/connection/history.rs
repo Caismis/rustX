@@ -556,8 +556,9 @@ impl AppServerConnection {
         let source = cut
             .source_cut
             .as_ref()
+            .filter(|source| cut.through == source.read.journal)
             .ok_or_else(|| domain(ErrorData::ReadCutExpired))?;
-        let Some((source_session, source_node)) = self
+        let Some((source_session, source_node, source_cut)) = self
             .sessions
             .lineage_trace_source(session, Some(&selected), source)
             .await
@@ -565,15 +566,17 @@ impl AppServerConnection {
         else {
             return Err(domain(ErrorData::ReadCutExpired));
         };
+        // Read through the freshly derived owning prefix, not the client copy:
+        // ownership, data frontiers and bounds are revalidated at this head.
         let store_cut = crate::observation::cut::CheckpointReadCut {
             canonical_foreground: None,
             live_publication: None,
             collection_cuts: crate::observation::metadata::MetadataFragment::default(),
-            conversation_id: source.read.conversation_id.clone(),
+            conversation_id: source_cut.read.conversation_id.clone(),
             activation_id: None,
             revision: 0,
-            through: cut.through,
-            source_cut: cut.source_cut.clone(),
+            through: source_cut.read.journal,
+            source_cut: Some(source_cut),
             domain_revisions: crate::observation::metadata::MetadataFragment::default(),
         };
         Ok((source_session, source_node, store_cut))

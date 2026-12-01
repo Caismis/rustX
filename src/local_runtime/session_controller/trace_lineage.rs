@@ -117,6 +117,21 @@ fn history_cut(native: &ObservationReadCut) -> CheckpointReadCut {
     }
 }
 
+/// Present a committed prefix cut to a client. The retained data frontiers
+/// are historical; only the mutable-body epoch belongs to the native head and
+/// is refreshed whenever the cut is validated for a read.
+fn presented_prefix(native: &ObservationReadCut) -> ObservationReadCut {
+    let mut cut = native.clone();
+    cut.read.mutation_revision = 0;
+    cut
+}
+
+fn presented_prefix_cut(native: &ObservationReadCut) -> CheckpointReadCut {
+    let mut cut = history_cut(native);
+    cut.source_cut = Some(presented_prefix(native));
+    cut
+}
+
 fn invalid_cursor() -> SessionError {
     SessionError::Catalog {
         detail: "invalid lineage Trace cursor".into(),
@@ -349,7 +364,7 @@ impl SessionController {
                         // must name it. The selected conversation stays the
                         // outer owner and the physical source travels in
                         // `source_cut`.
-                        let mut cut = history_cut(&native);
+                        let mut cut = presented_prefix_cut(&native);
                         cut.conversation_id = selected_conversation.clone();
                         (&ancestor_projection, cut)
                     };
@@ -475,8 +490,10 @@ impl SessionController {
             Ok(mut page) => {
                 // Present the selected node's conversation as the read owner;
                 // the nested `source_cut` keeps the physical owning
-                // conversation and immutable bounded cut.
+                // conversation and immutable bounded data, while the mutable
+                // epoch stays presentation-only.
                 page.read_cut.conversation_id = self_conversation.clone();
+                page.read_cut.source_cut = page.read_cut.source_cut.as_ref().map(presented_prefix);
                 Ok(page)
             }
             Err(error) => Err(error),
@@ -486,8 +503,8 @@ impl SessionController {
 
     /// Resolve a historical read cut whose `source_cut` names a different
     /// conversation inside this Session's lineage to its owning segment.
-    /// Returns the segment's `(session, node, access)`; `None` means the
-    /// conversation is not a committed ancestor of the selected node.
+    /// Returns the segment's `(session, node, physical prefix cut)`; `None`
+    /// means the cut is not the exact committed prefix of a selected ancestor.
     /// # Errors
     /// Unknown identities and storage failures are explicit.
     pub(crate) async fn lineage_trace_source(
@@ -495,7 +512,7 @@ impl SessionController {
         id: &SessionId,
         node: Option<&SessionNodeId>,
         source: &ObservationReadCut,
-    ) -> Result<Option<(SessionId, SessionNodeId)>, SessionError> {
+    ) -> Result<Option<(SessionId, SessionNodeId, ObservationReadCut)>, SessionError> {
         let node_id = {
             let catalog = self.catalog.lock().await;
             catalog.lineage(id, node)?.0.id
@@ -513,11 +530,10 @@ impl SessionController {
             let upper = store
                 .observation_prefix_cut(segment.bound)
                 .map_err(SessionError::Store)?;
-            Ok((requested.ledger_through == upper.ledger_through
-                && requested.read.journal == upper.read.journal
-                && requested.read.reconstructible_from(&upper.read)
-                && requested.inherited_through == upper.inherited_through)
-                .then_some((segment.session, segment.node)))
+            // The mutable epoch is refreshed per read and is never part of the
+            // stable prefix identity; every data frontier must match exactly.
+            let matched = presented_prefix(&requested) == presented_prefix(&upper);
+            Ok(matched.then_some((segment.session, segment.node, upper)))
         })
         .await
         .map_err(|error| SessionError::Catalog {
