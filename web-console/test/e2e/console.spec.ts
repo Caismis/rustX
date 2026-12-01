@@ -111,6 +111,8 @@ test('two real rustX Sessions, browser loss, native interactions, raw wire, and 
     // All clients have detached before the provider finishes A.
     await fixture.release('finish-a');
     await fixture.control('observations/await?kind=response_completed&count=2&timeoutMs=30000');
+    await openSession(idB);
+    expect((await wire.attachedTarget(idB)).session_id).toBe(idB);
     await openSession(idA);
     await expect(page.getByText('A is running. A finished.', { exact: true })).toBeVisible();
     // Cached transcript text can paint before the native attachment completes.

@@ -95,7 +95,9 @@ profiles = { a-high = { request_params = '{"effort":"high"}' }, z-off = { max_ou
     await open();
     const modal = page.getByRole('dialog', { name: 'Model ordered', exact: true });
     const list = modal.getByRole('list', { name: 'Reasoning order (low to high)' });
-    const ids = () => list.locator('li').evaluateAll(rows => rows.map(row => row.getAttribute('data-profile-order')));
+    const expectOrder = (expected: string[]) => expect.poll(() =>
+      list.locator('li').evaluateAll(rows => rows.map(row => row.getAttribute('data-profile-order')))
+    ).toEqual(expected);
     const save = async () => {
       await modal.getByRole('button', { name: 'Save Model ordered', exact: true }).click();
       await expect(settledSave(page, 'Model ordered')).toBeVisible();
@@ -104,11 +106,11 @@ profiles = { a-high = { request_params = '{"effort":"high"}' }, z-off = { max_ou
     await expect(modal.getByText('Not configured', { exact: true })).toBeVisible();
     expect(readFileSync(source, 'utf8')).not.toContain('reasoning_profile_order');
     await modal.getByRole('button', { name: 'Configure reasoning order', exact: true }).click();
-    expect(await ids()).toEqual(['a-high', 'z-off']);
+    await expectOrder(['a-high', 'z-off']);
     const up = modal.getByRole('button', { name: 'Move z-off up', exact: true });
     await up.focus(); await up.press('Enter');
     await expect(up).toBeFocused();
-    expect(await ids()).toEqual(['z-off', 'a-high']);
+    await expectOrder(['z-off', 'a-high']);
     // Reorder leaves the current invalid parameter buffer mounted and unsaved.
     const json = modal.getByRole('textbox', { name: 'API parameters (JSON)', exact: true });
     await json.fill('{"request_params":');
@@ -123,7 +125,7 @@ profiles = { a-high = { request_params = '{"effort":"high"}' }, z-off = { max_ou
     await modal.getByRole('button', { name: 'Add profile', exact: true }).click();
     await modal.getByLabel('New profile identity').fill(custom);
     await modal.getByLabel('New profile identity').press('Enter');
-    expect(await ids()).toEqual(['a-high', 'z-off', custom]);
+    await expectOrder(['a-high', 'z-off', custom]);
     await expect(page.locator('[data-toast][data-foreground]')).toHaveText(`Profile ${custom} was placed last in this draft. Adjust its position before Save.`);
     await list.scrollIntoViewIfNeeded();
     await page.screenshot({ path: test.info().outputPath(`reasoning-order-long-${width}.png`) });
@@ -135,14 +137,14 @@ profiles = { a-high = { request_params = '{"effort":"high"}' }, z-off = { max_ou
     expect(written).toContain('default_profile = "a-high"');
     await modal.getByRole('button', { name: 'Close', exact: true }).click();
     await settings.getByRole('button', { name: 'Reload configuration', exact: true }).click();
-    await open(); expect(await ids()).toEqual(['z-off', 'a-high']);
+    await open(); await expectOrder(['z-off', 'a-high']);
     await modal.getByRole('button', { name: 'Move a-high up', exact: true }).click();
     await modal.getByRole('button', { name: 'Delete profile z-off', exact: true }).click();
     await modal.getByRole('button', { name: 'Cancel', exact: true }).click();
     // Cancelling a dirty draft asks first; Discard and leave restores the committed values.
     const leave = page.getByRole('dialog', { name: 'Discard unsaved changes?' });
     await leave.getByRole('button', { name: 'Discard and leave', exact: true }).click();
-    await open(); expect(await ids()).toEqual(['z-off', 'a-high']);
+    await open(); await expectOrder(['z-off', 'a-high']);
     await expect(modal.getByRole('button', { name: 'Profile z-off', exact: true })).toBeVisible();
     await list.scrollIntoViewIfNeeded();
     await page.screenshot({ path: test.info().outputPath(`reasoning-order-${width}.png`) });
@@ -155,7 +157,7 @@ profiles = { a-high = { request_params = '{"effort":"high"}' }, z-off = { max_ou
     // The final deletion removes the order and Profile collection together.
     await modal.getByRole('button', { name: 'Configure reasoning order', exact: true }).click();
     await modal.getByRole('button', { name: 'Delete profile a-high', exact: true }).click();
-    expect(await ids()).toEqual(['z-off']);
+    await expectOrder(['z-off']);
     await modal.getByRole('button', { name: 'Delete profile z-off', exact: true }).click();
     await expect(list).toHaveCount(0);
     await expect(modal.getByText('Add a profile to configure reasoning levels.')).toBeVisible();
