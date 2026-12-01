@@ -1011,9 +1011,31 @@ async fn ancestor_lineage_cut_survives_later_turns_on_the_source_version() {
             (detail_domain.clone(), detail.total, detail.items)
         );
         assert_eq!(
-            (after_held.domain, after_held.total, after_held.items),
-            (before_turn.domain, before_turn.total, before_turn.items)
+            (&after_held.domain, after_held.total, &after_held.items),
+            (&before_turn.domain, before_turn.total, &before_turn.items)
         );
+        let gate = std::sync::Arc::new(crate::runtime::conversation_runtime::Gate::default());
+        controller.install_trace_observation_read_gate(gate.clone());
+        let release = gate.arm_scoped();
+        let method = page_read(held_detail_cut.clone());
+        let response = async {
+            let worker = call(&connection, 5007, method);
+            tokio::pin!(worker);
+            tokio::select! {
+                () = gate.wait_entered_async() => {},
+                _ = &mut worker => panic!("historical read skipped the native gate"),
+            }
+            turn("user-d", "assistant-d", "d");
+            drop(release);
+            worker.await
+        }
+        .await;
+        let MethodResult::CheckpointPage { page: concurrent } = response else {
+            panic!("held ancestor page during a source turn")
+        };
+        assert_eq!(concurrent.read_cut, held_detail_cut);
+        assert_eq!(concurrent.items, after_held.items);
+
         let mut foreign_owner = held_detail_cut.clone();
         foreign_owner.conversation_id = source.active_conversation_id.clone();
         assert_eq!(
