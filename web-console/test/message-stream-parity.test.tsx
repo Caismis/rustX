@@ -165,4 +165,3 @@ it('ChatViewport triggers onReachTop once per top-edge anchor when scrolling upw
   fireEvent.scroll(scroller);
   expect(onReachTop).toHaveBeenCalledTimes(1);
 });
-

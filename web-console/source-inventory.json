@@ -4526,7 +4526,7 @@
         "react"
       ],
       "excluded_dependencies": [],
-      "local_sha256": "dabf0123e16bb97c24f9dbf64ab1cc21008320aa7c824bdd375522cd8cee6206"
+      "local_sha256": "e59c5f2db994c76f8d9f035bdc1b94deba4cb2fd53f163c52386c7b689e37f20"
     },
     {
       "upstream": "packages/client/ui-chat/src/client/chat/ChatGroupSeat.module.css",

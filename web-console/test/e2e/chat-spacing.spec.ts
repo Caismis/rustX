@@ -82,6 +82,14 @@ for (const width of [1440, 390]) test(`steer preserves workflow and background j
   expect(errors).toEqual([]);
 });
 
+test('folded Turns show intermediate replies by default', async ({ page }) => {
+  await page.goto(`${origin}/test/fixtures/agent.html?mode=chat-spacing&case=workflow-turns-hidden`);
+  const headers = page.locator('[data-turn-process]');
+  await expect(headers).toHaveCount(2);
+  for (const header of await headers.all()) await expect(header).toHaveAttribute('aria-expanded', 'false');
+  await expect(page.locator('[data-chat-anchor-key="message:workflow-turn-intermediate"]')).toBeVisible();
+});
+
 for (const width of [1440, 390]) for (const theme of ['light', 'dark'] as const) test.describe(`${width}px ${theme}`, () => {
   test.use({ hasTouch: width === 390, isMobile: width === 390 });
   for (const kind of ['workflow', 'workflow-turns', 'workflow-turns-hidden', 'workflow-turns-status', 'descriptor', 'descriptor-tools', 'status']) test(`${kind} keeps spacing at native seat boundaries`, async ({ page }) => {
