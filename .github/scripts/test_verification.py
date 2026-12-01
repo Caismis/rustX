@@ -451,7 +451,10 @@ class Workflow(unittest.TestCase):
         self.assertIn("VERIFICATION_PROFILE: fast\n", jobs["rust-platform-core"])
         for job in ("rust-contracts", "rust-boundaries", "rust-platform-boundaries"):
             self.assertIn("VERIFICATION_PROFILE: full", jobs[job])
-        self.assertIn('CARGO_BUILD_JOBS: "4"', jobs["rust-contracts"])
+        # rust-contracts and its parallel tail are memory-bounded for the same
+        # fresh-compile runner crash signature documented for rust-boundaries in ci.yml.
+        for job in ("rust-contracts", "rust-contracts-post"):
+            self.assertIn('CARGO_BUILD_JOBS: "2"', jobs[job])
         # rust-boundaries is back to -j2: -j4 crashed its runner mid-compile
         # on three of four fresh first attempts (see ci.yml).
         self.assertIn('CARGO_BUILD_JOBS: "2"', jobs["rust-boundaries"])

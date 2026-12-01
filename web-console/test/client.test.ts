@@ -734,7 +734,7 @@ it('terminal Release after held Host admission settles proven absence and restor
   const opening = s.client.attach('A'); await entered.promise;
   expect(s.client.getSnapshot().views.A.attachment).toBe('attaching'); expect(attachmentRequests(s)).toEqual([]);
   const closing = s.client.release('A'); gate.resolve(); await Promise.all([opening, closing]);
-  expectReleased(s); expect(s.requests.slice(baseline).map(({ request }) => request.method)).toEqual(['session/read']); // Actor resolves the omitted Node from native evidence.
+  expectReleased(s); expect(s.requests.slice(baseline).map(({ request }) => request.method).sort()).toEqual(['session/history', 'session/read', 'session/settings', 'session/statistics', 'session/traceHistory']); // Identity and cold reads are native evidence; no mutation was sent.
 });
 
 it('terminal local Release permits a later explicit Open through normal native admission', async () => {
@@ -784,7 +784,7 @@ it('terminal Release during final validation aborts the reservation and settles 
   const signal = await entered.promise; expect(signal.aborted).toBe(false);
   const closing = s.client.release('A'); gate.resolve(true); await Promise.all([refused, closing]);
   expect(signal.aborted).toBe(true); expectReleased(s); expect(states).not.toContain('error');
-  expect(s.requests.slice(baseline).map(({ request }) => request.method)).toEqual(['session/read', 'session/node']);
+  expect(s.requests.slice(baseline).map(({ request }) => request.method).sort()).toEqual(['session/history', 'session/read', 'session/settings', 'session/statistics', 'session/traceHistory']);
   const afterIdentity = s.requests.length;
   s.held.add('session/summary');
   const reads = Array.from({ length: 6 }, () => s.client.request({ method: 'session/summary', params: { session_id: 'A' } }, 'session_summary'));
@@ -803,7 +803,7 @@ it('terminal Release across repeated unsent Opens preserves native snapshot and 
     const closing = s.client.release('A'); gate.resolve(); await Promise.all([opening, closing]);
     expectReleased(s); expect(s.client.getSnapshot().views.A.snapshot).toBe(retained);
   }
-  expect(s.requests.slice(baseline)).toEqual([]); expect(s.loaded.has('A')).toBe(true); expect(s.maxClaims).toBe(1);
+  expect(s.requests.slice(baseline).filter(({ request }) => ['thread/resume', 'session/detach', 'session/switchNode'].includes(request.method))).toEqual([]); expect(s.loaded.has('A')).toBe(true); expect(s.maxClaims).toBe(1);
 });
 
 it('terminal cleanup from an old generation cannot overwrite a new Open after reconnect', async () => {

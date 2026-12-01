@@ -21,6 +21,7 @@ mod bash;
 mod mcp;
 mod mcp_managed;
 mod mcp_runtime;
+mod skill_discovery_edges;
 mod skills;
 mod tool_packages;
 mod tool_plane;
