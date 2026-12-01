@@ -2092,15 +2092,7 @@ struct CopyBudget<'a> {
 
 impl<'a> CopyBudget<'a> {
     fn structural_error(&self, kind: io::ErrorKind, detail: impl std::fmt::Display) -> io::Error {
-        SkillColdCopyLimit::io_error(
-            kind,
-            self.marker.path.clone(),
-            format!(
-                "User Skill package {} {detail}. Exclude this package in the Host User Skills collection .ignore file {}",
-                self.marker.path.display(),
-                self.collection.join(".ignore").display()
-            ),
-        )
+        SkillColdCopyLimit::io_error(kind, self.marker.path.clone(), self.collection, detail)
     }
 
     fn entry_limit_error(&self) -> io::Error {
@@ -2532,6 +2524,35 @@ mod tests {
                 .get_ref()
                 .unwrap()
                 .is::<rustx_execution_server::WriteOutcomeUnknown>()
+        );
+    }
+
+    #[test]
+    fn root_package_correction_survives_shared_flight_error_cloning() {
+        let collection = Path::new("/host/rustx/.agents/skills");
+        let marker = collection.join("SKILL.md");
+        let error = SkillColdCopyLimit::io_error(
+            io::ErrorKind::FileTooLarge,
+            marker.clone(),
+            collection,
+            "exceeds the active limit of 16384 entries",
+        );
+        let signal = crate::runtime::CancellationSignal::new();
+        let restored = FlightError::from_error(&error, &signal)
+            .clone()
+            .into_error();
+        assert_eq!(restored.to_string(), error.to_string());
+        let limit = SkillColdCopyLimit::in_error(&restored).unwrap();
+        assert_eq!(limit.marker(), marker);
+        assert!(
+            limit
+                .correction()
+                .starts_with("Move SKILL.md and its attachments")
+        );
+        assert!(
+            limit
+                .correction()
+                .contains("or remove the oversized package from the collection")
         );
     }
 

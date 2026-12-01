@@ -365,11 +365,45 @@ struct SkillMarkerNotRegular;
 pub(crate) struct SkillColdCopyLimit {
     marker: PathBuf,
     message: String,
+    correction: String,
 }
 
 impl SkillColdCopyLimit {
-    pub(crate) fn io_error(kind: io::ErrorKind, marker: PathBuf, message: String) -> io::Error {
-        io::Error::new(kind, Self { marker, message })
+    pub(crate) fn io_error(
+        kind: io::ErrorKind,
+        marker: PathBuf,
+        collection: &Path,
+        detail: impl std::fmt::Display,
+    ) -> io::Error {
+        let ignore = collection.join(".ignore");
+        let (remedy, correction) = if marker == collection.join("SKILL.md") {
+            let remedy = format!(
+                "Move SKILL.md and its attachments into a named package directory, then exclude that directory in the Host User Skills collection .ignore file {}, or remove the oversized package from the collection",
+                ignore.display()
+            );
+            (remedy.clone(), remedy)
+        } else {
+            (
+                format!(
+                    "Exclude this package in the Host User Skills collection .ignore file {}",
+                    ignore.display()
+                ),
+                "exclude the package in the Host User Skills collection .ignore".to_owned(),
+            )
+        };
+        let message = format!("User Skill package {} {detail}. {remedy}", marker.display());
+        io::Error::new(
+            kind,
+            Self {
+                marker,
+                message,
+                correction,
+            },
+        )
+    }
+
+    pub(crate) fn correction(&self) -> &str {
+        &self.correction
     }
 
     pub(crate) fn marker(&self) -> &Path {
@@ -1101,6 +1135,56 @@ mod frontmatter_tests {
     use crate::skills::source::automatic_skill_roots;
     use crate::skills::{SkillDiagnosticSeverity, SkillSnapshot};
     use crate::tools::Workspace;
+
+    #[test]
+    fn collection_root_limit_remedy_is_distinct_from_named_and_standalone_skills() {
+        let collection = Path::new("/host/rustx/.agents/skills");
+        for (marker, root) in [
+            (collection.join("SKILL.md"), true),
+            (collection.join("guide/SKILL.md"), false),
+            (collection.join("NAME.md"), false),
+            (collection.join("guide/NAME.md"), false),
+            (PathBuf::from("/other/collection/SKILL.md"), false),
+        ] {
+            let error = super::SkillColdCopyLimit::io_error(
+                io::ErrorKind::FileTooLarge,
+                marker.clone(),
+                collection,
+                "exceeds the active limit of 16384 entries",
+            );
+            let limit = super::SkillColdCopyLimit::in_error(&error).unwrap();
+            assert_eq!(limit.marker(), marker);
+            let message = error.to_string();
+            assert!(message.contains("16384 entries"));
+            assert!(message.contains(marker.to_str().unwrap()));
+            assert!(message.contains(collection.join(".ignore").to_str().unwrap()));
+            if root {
+                assert!(
+                    message.contains(
+                        "Move SKILL.md and its attachments into a named package directory"
+                    )
+                );
+                assert!(message.contains("then exclude that directory"));
+                assert!(message.contains("or remove the oversized package from the collection"));
+                assert!(
+                    limit
+                        .correction()
+                        .starts_with("Move SKILL.md and its attachments")
+                );
+                assert!(message.ends_with(limit.correction()));
+                assert!(!message.contains("Exclude this package"));
+            } else {
+                assert!(message.contains(
+                    "Exclude this package in the Host User Skills collection .ignore file"
+                ));
+                assert!(!message.contains("Move SKILL.md"));
+                assert_eq!(
+                    limit.correction(),
+                    "exclude the package in the Host User Skills collection .ignore"
+                );
+            }
+        }
+    }
 
     #[test]
     fn bound_user_catalog_uses_client_path_without_injecting_the_body() {

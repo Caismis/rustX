@@ -153,10 +153,17 @@ the copy excludes rustX's reserved cache, cache lock, and identity probe
 entries from its traversal.
 
 Exceeding a cold-copy structural limit fails the eager bind before catalog
-publication. The diagnostic identifies the affected Skill and the limit. To
-publish the remaining Skills, add the oversized package's collection-relative
-path to `~/rustx/.agents/skills/.ignore` on the Host and bind again. An excluded
-package is omitted from synchronization and from the catalog.
+publication. The diagnostic identifies the affected Skill and the limit. For a
+named package, add its collection-relative path to
+`~/rustx/.agents/skills/.ignore` on the Host and bind again. An excluded package
+is omitted from synchronization and from the catalog.
+
+For an oversized collection-root `SKILL.md` package, move the marker and its
+attachments into a named package directory, then exclude that directory in
+the Host collection's `.ignore` file. You can also remove the oversized package
+from the collection. The bounded discovery scan counts root entries before
+applying ignore patterns. Moving the attachments out of the collection root
+lets discovery reach the named sibling Skills on the next bind.
 
 The link layout contract distinguishes metadata discovery from cold copying:
 

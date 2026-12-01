@@ -757,6 +757,48 @@ async fn cold_wss_entry_count_limit_publishes_every_file() {
     .await;
 }
 
+async fn assert_only_bound_skill(
+    fixture: &Fixture,
+    endpoint: &Endpoint,
+    client_home: &Path,
+    client_device: u64,
+    expected_name: &str,
+    contents: &[u8],
+) {
+    let runtime = fixture
+        .manager
+        .configuration_runtime(&fixture.sessions[0].id)
+        .unwrap();
+    let resources = runtime.runtime_resources();
+    let entries = resources.capability().skills().catalog_entries();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].name, expected_name);
+    let marker = PathBuf::from(&entries[0].location);
+    assert!(marker.starts_with(client_home.join("rustx/.agents/skills/.rustx-sync")));
+    let readback = client_script(
+        endpoint.clone(),
+        vec![
+            "/usr/bin/python3".into(),
+            "-c".into(),
+            MANIFEST_SCRIPT.into(),
+            marker.parent().unwrap().display().to_string(),
+        ],
+    )
+    .await;
+    let manifest = format!(
+        "SKILL.md\0{}\0{}\n",
+        contents.len(),
+        hex(&Sha256::digest(contents))
+    );
+    assert_eq!(readback["entries"], 1);
+    assert_eq!(readback["bytes"], contents.len());
+    assert_eq!(readback["devices"], serde_json::json!([client_device]));
+    assert_eq!(
+        readback["manifest_sha256"],
+        hex(&Sha256::digest(manifest.as_bytes()))
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[allow(clippy::too_many_lines)] // One real bind proves whole-catalog refusal and explicit .ignore recovery.
 async fn cold_wss_entry_count_overflow_names_skill_and_ignore_restores_other_skill() {
@@ -846,42 +888,128 @@ async fn cold_wss_entry_count_overflow_names_skill_and_ignore_restores_other_ski
                 .unwrap()
         ));
         assert!(client.try_wait().unwrap().is_none());
-        let runtime = fixture
-            .manager
-            .configuration_runtime(&fixture.sessions[0].id)
-            .unwrap();
-        let resources = runtime.runtime_resources();
-        let entries = resources.capability().skills().catalog_entries();
-        assert_eq!(entries.len(), 1);
-        assert_eq!(entries[0].name, "a-valid");
-        let marker = PathBuf::from(&entries[0].location);
-        assert!(marker.starts_with(home.path().join("rustx/.agents/skills/.rustx-sync")));
-        let readback = client_script(
-            endpoint,
-            vec![
-                "/usr/bin/python3".into(),
-                "-c".into(),
-                MANIFEST_SCRIPT.into(),
-                marker.parent().unwrap().display().to_string(),
-            ],
+        assert_only_bound_skill(
+            &fixture,
+            &endpoint,
+            home.path(),
+            client_device,
+            "a-valid",
+            VALID,
         )
         .await;
-        let manifest = format!(
-            "SKILL.md\0{}\0{}\n",
-            VALID.len(),
-            hex(&Sha256::digest(VALID))
-        );
-        assert_eq!(readback["entries"], 1);
-        assert_eq!(readback["bytes"], VALID.len());
-        assert_eq!(readback["devices"], serde_json::json!([client_device]));
-        assert_eq!(
-            readback["manifest_sha256"],
-            hex(&Sha256::digest(manifest.as_bytes()))
-        );
         assert_eq!(
             std::fs::read_dir(&rejected).unwrap().count(),
             MAX_PACKAGE_ENTRIES + 1
         );
+        assert_eq!(proxy.client_to_host.full_queue.load(Ordering::Relaxed), 0);
+        assert_eq!(proxy.host_to_client.full_queue.load(Ordering::Relaxed), 0);
+        fixture.close().await;
+        let _ = client.kill().await;
+        let _ = client.wait().await;
+    }))
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[allow(clippy::too_many_lines)] // One actual root-package refusal proves the advertised author repair on the original Client.
+async fn cold_wss_root_entry_overflow_requires_named_move_and_ignore_recovers_sibling() {
+    const VALID: &[u8] =
+        b"---\nname: a-valid\ndescription: Preserved sibling\n---\nSibling instructions.\n";
+    Box::pin(bounded(async {
+        let fixture = Fixture::with_session_count(None, 1).await;
+        let host_home = fixture
+            .manager
+            .configuration
+            .source_bindings()
+            .home_directory
+            .clone();
+        let collection = host_home.join("rustx/.agents/skills");
+        std::fs::create_dir_all(&collection).unwrap();
+        let root_marker = collection.join("SKILL.md");
+        std::fs::write(&root_marker, GUIDE).unwrap();
+        for index in 0..MAX_PACKAGE_ENTRIES {
+            std::fs::File::create(collection.join(format!("empty-{index:05}.bin"))).unwrap();
+        }
+        let sibling = collection.join("a-valid");
+        std::fs::create_dir(&sibling).unwrap();
+        std::fs::write(sibling.join("SKILL.md"), VALID).unwrap();
+        let ColdClient {
+            home,
+            _bootstrap,
+            proxy,
+            mut client,
+            endpoint,
+            client_device,
+            ..
+        } = ColdClient::start(&fixture, &collection).await;
+        let Err(failure) = fixture.load(0).await.unwrap() else {
+            panic!("the oversized collection-root package must reject the whole bind");
+        };
+        let message = failure.to_string();
+        assert!(
+            message.contains(&root_marker.display().to_string()),
+            "{message}"
+        );
+        assert!(
+            message.contains(&MAX_PACKAGE_ENTRIES.to_string()),
+            "{message}"
+        );
+        assert!(
+            message.contains("Move SKILL.md and its attachments into a named package directory"),
+            "{message}"
+        );
+        assert!(message.contains("then exclude that directory"), "{message}");
+        assert!(
+            message.contains(&collection.join(".ignore").display().to_string()),
+            "{message}"
+        );
+        assert!(
+            message.contains("or remove the oversized package"),
+            "{message}"
+        );
+        assert!(
+            fixture
+                .manager
+                .configuration_runtime(&fixture.sessions[0].id)
+                .is_none(),
+            "the failed root-package bind must not publish a partial catalog"
+        );
+        assert!(client.try_wait().unwrap().is_none());
+
+        // Perform exactly the advertised move. The independent sibling stays
+        // at its original authored path and is never placed under the ignore.
+        let moved = collection.join("guide");
+        std::fs::create_dir(&moved).unwrap();
+        std::fs::rename(&root_marker, moved.join("SKILL.md")).unwrap();
+        for index in 0..MAX_PACKAGE_ENTRIES {
+            let name = format!("empty-{index:05}.bin");
+            std::fs::rename(collection.join(&name), moved.join(name)).unwrap();
+        }
+        std::fs::write(collection.join(".ignore"), "guide/\n").unwrap();
+        assert!(!root_marker.exists());
+        assert_eq!(
+            std::fs::read_dir(&moved).unwrap().count(),
+            MAX_PACKAGE_ENTRIES + 1
+        );
+        assert_eq!(std::fs::read(sibling.join("SKILL.md")).unwrap(), VALID);
+        fixture.load(0).await.unwrap().unwrap();
+        assert!(Arc::ptr_eq(
+            &endpoint,
+            &fixture
+                .manager
+                .execution_endpoint(&fixture.sessions[0].id)
+                .unwrap()
+        ));
+        assert!(client.try_wait().unwrap().is_none());
+        assert_only_bound_skill(
+            &fixture,
+            &endpoint,
+            home.path(),
+            client_device,
+            "a-valid",
+            VALID,
+        )
+        .await;
         assert_eq!(proxy.client_to_host.full_queue.load(Ordering::Relaxed), 0);
         assert_eq!(proxy.host_to_client.full_queue.load(Ordering::Relaxed), 0);
         fixture.close().await;
