@@ -664,7 +664,21 @@ export const en = {
   "auto-repair.toast-uncertain-user": "User configuration repair was not durably confirmed",
   "auto-repair.toast-uncertain-workspace": "Workspace configuration repair was not durably confirmed",
   "auto-repair.view-details": "View details",
-  "auto-repair.dismiss": "Dismiss"
+  "auto-repair.dismiss": "Dismiss",
+  "copy.authored-source-is-invalid": "Authored source is invalid",
+  "copy.authored-source-unavailable": "Authored source unavailable",
+  "copy.inherited-no-workspace-override": "Inherited — no Workspace override",
+  "copy.no-user-authored-value": "No User authored value",
+  "copy.user-authored-value": "User authored value",
+  "copy.user-authored-value-value-never-projected": "User authored value — value never projected",
+  "copy.workspace-override-empty-selections-remain-explicit": "Workspace override — empty selections remain explicit",
+  "copy.workspace-override-value-never-projected": "Workspace override — value never projected",
+  "fields.name": "Name",
+  "forms.reset-default": "Reset to default",
+  "forms.reset-help": "Remove this customization and use the default setting.",
+  "mcp.cancel": "Cancel",
+  "models.retry-provider-save": "Retry",
+  "settings-content.not-specified": "Not specified",
 } as const;
 export type SettingsKey = keyof typeof en;
 export const zh = {
@@ -1332,5 +1346,19 @@ export const zh = {
   "auto-repair.toast-uncertain-user": "用户配置修复未能确认已持久写入",
   "auto-repair.toast-uncertain-workspace": "工作区配置修复未能确认已持久写入",
   "auto-repair.view-details": "查看详情",
-  "auto-repair.dismiss": "关闭"
+  "auto-repair.dismiss": "关闭",
+  "copy.authored-source-is-invalid": "编写的来源无效",
+  "copy.authored-source-unavailable": "编写的来源不可用",
+  "copy.inherited-no-workspace-override": "已继承 — 无工作区覆盖",
+  "copy.no-user-authored-value": "无用户编写的值",
+  "copy.user-authored-value": "用户编写的值",
+  "copy.user-authored-value-value-never-projected": "用户编写的值 — 不投影原始值",
+  "copy.workspace-override-empty-selections-remain-explicit": "工作区覆盖 — 空选项仍为显式设置",
+  "copy.workspace-override-value-never-projected": "工作区覆盖 — 不投影原始值",
+  "fields.name": "名称",
+  "forms.reset-default": "恢复默认",
+  "forms.reset-help": "移除此项自定义设置，恢复默认值。",
+  "mcp.cancel": "取消",
+  "models.retry-provider-save": "重试",
+  "settings-content.not-specified": "未指定",
 } satisfies Record<SettingsKey, string>;

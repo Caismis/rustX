@@ -205,7 +205,8 @@ function SettingsPageContent({ client, host, theme = 'system', setTheme, connect
         inspection={inspection}
         repairPresented={observed && targetValid ? receiptId => navigation.send({ type: 'INSPECTED', receiptId, source: scope === 'user' ? { kind: 'user' } : observed.target }) : undefined}
         closed={<MalformedNotice config={config} />}
-        busy={busy} targetValid={targetValid} />
+        openConnection={connectionReachable ? () => onFocus(connectionFocus) : undefined}
+        busy={busy} targetValid={targetValid} bodyDisabled={bodyDisabled} />
       : config.state === 'malformed'
         ? <AdvancedPage source={source} scope={scope}
           config={undefined}
@@ -213,7 +214,7 @@ function SettingsPageContent({ client, host, theme = 'system', setTheme, connect
           inspection={inspection}
           repairPresented={undefined}
           closed={<><MalformedNotice config={config} /><RepairSourceForm revision={config.revision} /></>}
-          busy={busy} targetValid={targetValid} />
+          busy={busy} targetValid={targetValid} bodyDisabled={bodyDisabled} />
         : <MalformedPage title={tx('settings:page.advanced')} config={config} bodyDisabled={bodyDisabled} />)}
   </>;
 
