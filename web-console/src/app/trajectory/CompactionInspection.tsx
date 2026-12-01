@@ -6,7 +6,6 @@ import { traceReaderScope, type TraceFieldReader } from '../../client/trace';
 import { useTranslation } from '../../locale/react';
 import { Button } from '../../presentation/primitives/Button';
 import { MarkdownText } from '../../presentation/markdown/MarkdownText';
-import css from './CompactionInspection.module.css';
 
 interface CallView { identity: string; items: TraceInspectionCompactionCall[]; next?: string | null; busy?: boolean; error?: string }
 
@@ -63,20 +62,20 @@ export function CompactionInspection({ initial, checkpoint, cut, reader, accepte
   };
 
   const option = call ?? (selection?.owner === owner ? selection.call : undefined);
-  return <section className={css.root} data-compaction-inspection="">
-    {checkpoint && <details open className={css.checkpoint} data-inspected-checkpoint={checkpoint.checkpoint_id}>
+  return <section className="flex flex-col gap-2 min-h-0 overflow-auto text-xs py-2" data-compaction-inspection="">
+    {checkpoint && <details open className="py-1 [overflow-wrap:anywhere] [&_summary]:cursor-pointer" data-inspected-checkpoint={checkpoint.checkpoint_id}>
       <summary>{tx('trajectory:compaction.checkpoint')} · <code>{checkpoint.checkpoint_id}</code></summary>
       {checkpoint.summary_preview ? <>
         <MarkdownText text={checkpoint.summary_preview.text}/>
         {checkpoint.summary_preview.truncated && <p>{tx('agent:context.summary-truncated')}</p>}
       </> : <p>{tx('agent:context.summary-unavailable')}</p>}
     </details>}
-    <dl className={css.facts}>
+    <dl className="m-0 grid gap-1.5 [&>div]:grid [&>div]:grid-cols-[minmax(92px,1fr)_minmax(0,2fr)] [&>div]:gap-2 [&_dt]:text-[color:var(--dsw-alias-label-secondary)] [&_dd]:m-0 [&_dd]:min-w-0 [&_dd]:[overflow-wrap:anywhere]">
       <div><dt>{tx('trajectory:compaction.calls')}</dt><dd>{BigInt(initial.total).toLocaleString()}</dd></div>
       {accepted != null && <div><dt>{tx('trajectory:compaction.accepted')}</dt><dd>{accepted}</dd></div>}
       <div><dt>{tx('trajectory:compaction.read-cut')}</dt><dd>{cut.through}</dd></div>
     </dl>
-    {collection.items.length ? <label className={css.select}>
+    {collection.items.length ? <label className="flex flex-col gap-1 [&_select]:w-full [&_select]:min-w-0 [&_select]:text-inherit [&_select]:bg-[var(--dsw-alias-bg-layer-2)] [&_select]:border [&_select]:border-[var(--dsw-alias-border-l2)] [&_select]:rounded-md [&_select]:p-1.5 [&_select]:font-[inherit] [&_select:focus-visible]:outline-2 [&_select:focus-visible]:[outline-color:var(--dsw-alias-button-info-fill)] [&_select:focus-visible]:outline-offset-2">
       <span>{tx('trajectory:compaction.call')}</span>
       <select aria-label={tx('trajectory:compaction.call')} value={selectedId} onChange={event => {
         const selected = collection.items.find(item => item.call_id === event.target.value);
@@ -133,17 +132,17 @@ function PhysicalRequests({ call, cut, reader, owner }: { call: TraceInspectionC
     : call.strategy === 'prompt' ? 'trajectory:compaction.prompt'
       : call.strategy ? 'trajectory:compaction.fallback' : undefined;
   const tokens = (value?: string) => value == null ? tx('trajectory:usage.not-reported') : BigInt(value).toLocaleString();
-  return <div className={css.requests}>
-    <dl className={css.facts}>
+  return <div className="flex flex-col gap-3">
+    <dl className="m-0 grid gap-1.5 [&>div]:grid [&>div]:grid-cols-[minmax(92px,1fr)_minmax(0,2fr)] [&>div]:gap-2 [&_dt]:text-[color:var(--dsw-alias-label-secondary)] [&_dd]:m-0 [&_dd]:min-w-0 [&_dd]:[overflow-wrap:anywhere]">
       <div><dt>{tx('trajectory:compaction.strategy')}</dt><dd>{strategy ? tx(strategy) : '—'}</dd></div>
       <div><dt>{tx('trajectory:compaction.preceding')}</dt><dd>{call.preceding_call?.call_id ?? '—'}</dd></div>
       <div><dt>{tx('trajectory:compaction.previous-summary')}</dt><dd>{call.previous_summary?.call_id ?? '—'}</dd></div>
     </dl>
     {busy && <p role="status">{tx(shown?.items ? 'trajectory:compaction.refreshing' : 'trajectory:compaction.loading')}</p>}
     {failure && <p role="alert">{failure.message} <Button onClick={() => { void load(failure.offset, failure.append, current); }}>{tx('trajectory:compaction.retry')}</Button></p>}
-    {shown?.items?.map(request => <div className={css.request} key={request.id} data-compaction-request={request.id}>
+    {shown?.items?.map(request => <div className="border-t border-[var(--dsw-alias-border-l2)] py-2 [&_h4]:font-semibold [&_h4]:m-0 [&_h4]:mb-2 [&_h4]:[font:inherit]" key={request.id} data-compaction-request={request.id}>
       <h4>{tx('trajectory:compaction.physical-request')} {request.ordinal + 1}</h4>
-      <dl className={css.facts}>
+      <dl className="m-0 grid gap-1.5 [&>div]:grid [&>div]:grid-cols-[minmax(92px,1fr)_minmax(0,2fr)] [&>div]:gap-2 [&_dt]:text-[color:var(--dsw-alias-label-secondary)] [&_dd]:m-0 [&_dd]:min-w-0 [&_dd]:[overflow-wrap:anywhere]">
         <div><dt>{tx('trajectory:compaction.request-id')}</dt><dd><code>{request.id}</code></dd></div>
         <div><dt>{tx('trajectory:compaction.provider')}</dt><dd>{request.provider}</dd></div>
         <div><dt>{tx('trajectory:compaction.model')}</dt><dd>{request.model}</dd></div>

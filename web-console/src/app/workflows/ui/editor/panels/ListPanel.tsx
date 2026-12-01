@@ -10,8 +10,9 @@ import { ReferencePicker } from '../forms/ReferencePicker';
 import { NumberField } from '../forms/fields';
 import { BooleanInput, DataOutputs, DataSection, ScalarInput } from './DataFields';
 import { useNode, type PanelProps } from './shared';
-import css from '../Editor.module.css';
-import styles from './DataPanels.module.css';
+import { editorCss } from '../editorCss';
+import { dataPanelsCss } from './dataPanelsCss';
+import { EnumSelect } from '../../../../../presentation/primitives/EnumSelect';
 
 export function ListPanel(props: PanelProps) {
   const tx = useTranslation(),
@@ -28,10 +29,10 @@ export function ListPanel(props: PanelProps) {
   const changeFilter = (next: WorkflowListFilter) => update((current) => ({ ...current, filter: next }), at('filter'));
   const changeSort = (next: WorkflowListSort) => update((current) => ({ ...current, sort: next }), at('sort'));
   return (
-    <div className={styles.panel}>
+    <div className={dataPanelsCss.panel}>
       <DataSection title={tx('workflows:data.inputs')} required>
-        <div className={styles.inputRow}>
-          <div className={styles.input} data-empty={!path.length || undefined}>
+        <div className={dataPanelsCss.inputRow}>
+          <div className={dataPanelsCss.input} data-empty={!path.length || undefined}>
             <ReferencePicker
               token
               address={at('input')}
@@ -68,7 +69,7 @@ export function ListPanel(props: PanelProps) {
           {!!path.length && (
             <button
               type="button"
-              className={css.iconButton}
+              className={editorCss.iconButton}
               aria-label={tx('workflows:classifier.clear-input')}
               onClick={() => update((current) => ({ ...current, input: { type: 'reference', path: [] } }), at('input'))}
             >
@@ -105,45 +106,38 @@ export function ListPanel(props: PanelProps) {
         {filter && (
           <>
             {hasFields && (
-              <select
-                className={css.input}
-                aria-label={tx('workflows:list.field')}
+              <EnumSelect
+                className={editorCss.input}
+                label={tx('workflows:list.field')}
                 value={JSON.stringify(filter.path)}
-                onChange={(event) => {
-                  const path = JSON.parse(event.target.value) as string[],
-                    field = fields.find((field) => JSON.stringify(field.path) === event.target.value);
+                onChange={(next) => {
+                  const path = JSON.parse(next) as string[],
+                    field = fields.find((field) => JSON.stringify(field.path) === next);
                   changeFilter({
                     path,
                     operator: listOperators(field?.kind ?? 'unknown')[0],
                     value: scalarValue(field?.kind ?? 'unknown'),
                   });
                 }}
-              >
-                {fields.map((field) => (
-                  <option key={JSON.stringify(field.path)} value={JSON.stringify(field.path)}>
-                    {field.path.join(' / ')}
-                  </option>
-                ))}
-              </select>
+                options={fields.map((field) => ({ value: JSON.stringify(field.path), label: field.path.join(' / ') }))}
+              />
             )}
-            <div className={styles.condition}>
-              <select
-                aria-label={tx('workflows:data.operator')}
+            <div className={dataPanelsCss.condition}>
+              <EnumSelect
+                label={tx('workflows:data.operator')}
                 value={filter.operator}
-                onChange={(event) =>
-                  changeFilter({ ...filter, operator: event.target.value as WorkflowListFilter['operator'] })
+                onChange={(operator) =>
+                  changeFilter({ ...filter, operator })
                 }
-              >
-                {operators.map((operator) => (
-                  <option key={operator} value={operator}>
-                    {kind === 'number'
-                      ? comparisonSymbols[operator]
-                      : kind === 'boolean'
-                        ? tx(operator === 'equal' ? 'workflows:list.is' : 'workflows:list.is-not')
-                        : tx(`workflows:data.op-${operator}`)}
-                  </option>
-                ))}
-              </select>
+                options={operators.map((operator) => ({
+                  value: operator,
+                  label: kind === 'number'
+                    ? comparisonSymbols[operator]
+                    : kind === 'boolean'
+                      ? tx(operator === 'equal' ? 'workflows:list.is' : 'workflows:list.is-not')
+                      : tx(`workflows:data.op-${operator}`),
+                }))}
+              />
               {!['empty', 'not_empty'].includes(filter.operator) &&
                 (kind === 'boolean' ? (
                   <BooleanInput value={filter.value} address={at('filter', 'value')} edit={props.edit}
@@ -202,7 +196,7 @@ export function ListPanel(props: PanelProps) {
                 )
               }
             />
-            <p className={styles.help}>{tx('workflows:list.serial-help')}</p>
+            <p className={dataPanelsCss.help}>{tx('workflows:list.serial-help')}</p>
           </>
         )}
       </DataSection>
@@ -219,9 +213,9 @@ export function ListPanel(props: PanelProps) {
         }
       >
         {node.limit != null && (
-          <div className={styles.limit}>
+          <div className={dataPanelsCss.limit}>
             <input
-              className={styles.slider}
+              className={dataPanelsCss.slider}
               type="range"
               min={1}
               max={20}
@@ -255,20 +249,15 @@ export function ListPanel(props: PanelProps) {
         {sort && (
           <>
             {hasFields && (
-              <select
-                className={css.input}
-                aria-label={tx('workflows:list.sort-field')}
+              <EnumSelect
+                className={editorCss.input}
+                label={tx('workflows:list.sort-field')}
                 value={JSON.stringify(sort.path)}
-                onChange={(event) => changeSort({ ...sort, path: JSON.parse(event.target.value) })}
-              >
-                {fields.map((field) => (
-                  <option key={JSON.stringify(field.path)} value={JSON.stringify(field.path)}>
-                    {field.path.join(' / ')}
-                  </option>
-                ))}
-              </select>
+                onChange={(next) => changeSort({ ...sort, path: JSON.parse(next) })}
+                options={fields.map((field) => ({ value: JSON.stringify(field.path), label: field.path.join(' / ') }))}
+              />
             )}
-            <div className={styles.options} role="radiogroup" aria-label={tx('workflows:data.order')}>
+            <div className={dataPanelsCss.options} role="radiogroup" aria-label={tx('workflows:data.order')}>
               {(['asc', 'desc'] as const).map((order) => (
                 <button
                   type="button"
