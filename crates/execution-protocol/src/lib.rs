@@ -39,7 +39,8 @@ pub const EXECUTION_PATH: &str = "/execution/v10";
 /// allocation; raw payload size never relaxes this bound.
 pub const MAX_ENCODED_FRAME_BYTES: usize = 1024 * 1024;
 
-/// Maximum size of one raw content chunk before encoding (64 KiB). Encoding
+/// Maximum size of one ordinary tool raw chunk before encoding (64 KiB).
+/// User Skill transfer uses [`skills::MAX_SKILL_CHUNK_BYTES`] instead. Encoding
 /// expansion still counts against [`MAX_ENCODED_FRAME_BYTES`].
 pub const MAX_RAW_CHUNK_BYTES: usize = 64 * 1024;
 

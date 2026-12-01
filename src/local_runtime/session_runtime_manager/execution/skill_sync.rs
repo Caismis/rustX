@@ -15,14 +15,14 @@ use std::time::Instant;
 use base64::Engine as _;
 use rustix::fs::{AtFlags, FlockOperation, Mode, OFlags};
 use rustx_confined_fs::{FileMetadata, NestedMounts, PackageDirectory};
+use rustx_execution_protocol::DecimalU64;
 use rustx_execution_protocol::save::Sha256Hex;
 use rustx_execution_protocol::skills::{
     CACHE_DIRECTORY, CACHE_LOCK, COLLECTION_PROOF_DIRECTORY, COLLECTION_PROOF_MARKER,
     COLLECTION_PROOF_MARKER_CONTENT, COLLECTION_PROOF_PUBLICATION, EntryIdentity, MAX_DIGEST_BYTES,
-    MAX_PACKAGE_ENTRIES, MAX_SKILL_BYTES, MAX_SYNC_BYTES, PackageIdentity, Probe, Reply, Request,
-    valid_identity_packages, valid_standalone_names,
+    MAX_PACKAGE_ENTRIES, MAX_SKILL_BYTES, MAX_SKILL_CHUNK_BYTES, MAX_SYNC_BYTES, PackageIdentity,
+    Probe, Reply, Request, valid_identity_packages, valid_standalone_names,
 };
-use rustx_execution_protocol::{DecimalU64, MAX_RAW_CHUNK_BYTES};
 use rustx_execution_server::LocalConnection;
 use sha2::{Digest, Sha256};
 
@@ -2130,10 +2130,13 @@ fn copy_file(
         budget.deadline.min(wire_deadline()),
     )?;
     let mut offset = 0;
-    let mut buffer = vec![0u8; MAX_RAW_CHUNK_BYTES];
+    let window = before
+        .len()
+        .saturating_add(1)
+        .min(MAX_SKILL_CHUNK_BYTES as u64);
+    let mut buffer = vec![0u8; usize::try_from(window).expect("Skill chunk fits usize")];
     loop {
-        check_sync_budget(budget.signal, budget.deadline)?;
-        let count = file.read(&mut buffer)?;
+        let count = read_skill_chunk(&mut file, &mut buffer, budget.signal, budget.deadline)?;
         if count == 0 {
             break;
         }
@@ -2164,6 +2167,26 @@ fn copy_file(
     )
 }
 
+fn read_skill_chunk(
+    reader: &mut impl Read,
+    buffer: &mut [u8],
+    signal: &crate::runtime::CancellationSignal,
+    deadline: Instant,
+) -> io::Result<usize> {
+    let mut filled = 0;
+    while filled < buffer.len() {
+        check_sync_budget(signal, deadline)?;
+        match reader.read(&mut buffer[filled..]) {
+            Ok(0) => break,
+            Ok(count) => filled += count,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
+    check_sync_budget(signal, deadline)?;
+    Ok(filled)
+}
+
 fn expect_accepted(
     connection: &mut LocalConnection,
     request: &Request,
@@ -2180,6 +2203,61 @@ fn expect_accepted(
 mod tests {
     use super::*;
     use std::os::unix::fs::symlink;
+
+    #[test]
+    fn skill_chunk_fills_short_reads_and_preserves_the_eof_tail() {
+        struct ShortReads {
+            content: io::Cursor<Vec<u8>>,
+            calls: usize,
+        }
+        impl Read for ShortReads {
+            fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+                self.calls += 1;
+                if self.calls == 2 {
+                    return Err(io::ErrorKind::Interrupted.into());
+                }
+                let count = buffer.len().min(8191);
+                self.content.read(&mut buffer[..count])
+            }
+        }
+        let mut source = ShortReads {
+            content: io::Cursor::new(vec![b'x'; MAX_SKILL_CHUNK_BYTES + 37]),
+            calls: 0,
+        };
+        let mut buffer = vec![0u8; MAX_SKILL_CHUNK_BYTES];
+        let signal = crate::runtime::CancellationSignal::new();
+        assert_eq!(
+            read_skill_chunk(&mut source, &mut buffer, &signal, wire_deadline()).unwrap(),
+            MAX_SKILL_CHUNK_BYTES
+        );
+        assert!(buffer.iter().all(|&byte| byte == b'x'));
+        // The next bounded read retains any extra bytes beyond an initially
+        // advertised whole window so copy_file can still detect growth.
+        assert_eq!(
+            read_skill_chunk(&mut source, &mut buffer, &signal, wire_deadline()).unwrap(),
+            37
+        );
+        assert_eq!(
+            read_skill_chunk(&mut source, &mut buffer, &signal, wire_deadline()).unwrap(),
+            0
+        );
+        assert!(source.calls > 2);
+        let calls = source.calls;
+        assert_eq!(
+            read_skill_chunk(&mut source, &mut buffer, &signal, Instant::now())
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::TimedOut
+        );
+        signal.cancel();
+        assert_eq!(
+            read_skill_chunk(&mut source, &mut buffer, &signal, wire_deadline())
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::Interrupted
+        );
+        assert_eq!(source.calls, calls);
+    }
 
     #[test]
     fn held_capture_obeys_absolute_deadline_and_keeps_one_physical_owner() {

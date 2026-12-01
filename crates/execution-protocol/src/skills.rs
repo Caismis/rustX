@@ -11,6 +11,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::save::Sha256Hex;
 
+/// Maximum decoded bytes in one ordered User Skill `Chunk` record (512 KiB).
+/// Its base64 payload and unchanged request envelope fit the existing 1 MiB
+/// frame cap. Ordinary file/tool chunk limits remain independent.
+pub const MAX_SKILL_CHUNK_BYTES: usize = 512 * 1024;
 /// Maximum package bytes transferred in one synchronization.
 pub const MAX_SKILL_BYTES: u64 = 512 * 1024 * 1024;
 /// Maximum instruction bytes inspected for the deduplication inquiry.
@@ -177,7 +181,8 @@ pub enum Request {
         length: crate::DecimalU64,
         executable: bool,
     },
-    /// Append one bounded chunk to the currently open file at the exact offset.
+    /// Append at most [`MAX_SKILL_CHUNK_BYTES`] decoded bytes to the open file
+    /// at the exact offset. Each record is acknowledged before the next one.
     Chunk {
         offset: crate::DecimalU64,
         data_base64: String,
@@ -276,6 +281,22 @@ pub enum Reply {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn full_skill_chunk_keeps_the_existing_request_shape_and_frame_cap() {
+        use base64::Engine as _;
+        let request = crate::ClientRequest::UserSkills(Request::Chunk {
+            offset: crate::DecimalU64::new(u64::MAX),
+            data_base64: base64::engine::general_purpose::STANDARD
+                .encode(vec![b'x'; MAX_SKILL_CHUNK_BYTES]),
+        });
+        let mut framed = Vec::new();
+        crate::transport::write_record(&mut framed, &request).unwrap();
+        assert!(framed.len() <= crate::MAX_ENCODED_FRAME_BYTES);
+        let decoded: crate::ClientRequest =
+            crate::transport::read_record(&mut std::io::Cursor::new(framed)).unwrap();
+        assert_eq!(decoded, request);
+    }
 
     #[test]
     fn package_inquiry_cannot_escape_its_collection() {

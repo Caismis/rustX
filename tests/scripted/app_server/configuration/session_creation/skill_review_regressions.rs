@@ -544,7 +544,6 @@ async fn linked_attachments_are_native_when_shared_and_explicitly_rejected_on_co
 }
 
 async fn start_wss_client(fixture: &Fixture, bootstrap: &Path) -> tokio::process::Child {
-    use crate::local_runtime::session_runtime_manager::{EndpointAdmission, ExecutionListener};
     let endpoint = fixture
         .manager
         .reserve_websocket_execution(
@@ -572,6 +571,14 @@ async fn start_wss_client(fixture: &Fixture, bootstrap: &Path) -> tokio::process
         .kill_on_drop(true)
         .spawn()
         .unwrap();
+    admit_wss_pair(endpoint).await;
+    child
+}
+
+pub(super) async fn admit_wss_pair(
+    endpoint: std::sync::Arc<crate::local_runtime::session_runtime_manager::LocalExecutionEndpoint>,
+) {
+    use crate::local_runtime::session_runtime_manager::{EndpointAdmission, ExecutionListener};
     let ExecutionListener::WebSocket(listener) = endpoint.listener() else {
         panic!("WSS endpoint expected")
     };
@@ -589,7 +596,7 @@ async fn start_wss_client(fixture: &Fixture, bootstrap: &Path) -> tokio::process
         .unwrap()
         .unwrap();
         match admission {
-            EndpointAdmission::Live => return child,
+            EndpointAdmission::Live => return,
             EndpointAdmission::Pending => {}
             other @ EndpointAdmission::Rejected(_) => panic!("WSS admission refused: {other:?}"),
         }

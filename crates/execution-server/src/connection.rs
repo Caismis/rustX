@@ -551,7 +551,7 @@ impl LocalConnection {
         deadline: Instant,
     ) -> io::Result<rustx_execution_protocol::skills::Reply> {
         use rustx_execution_protocol::skills::{
-            Reply, Request, valid_cache_id, valid_package_path,
+            MAX_SKILL_CHUNK_BYTES, Reply, Request, valid_cache_id, valid_package_path,
         };
         if self.owner.is_none() || !self.supports(Capability::UserSkills) {
             return Err(io::ErrorKind::Unsupported.into());
@@ -565,7 +565,7 @@ impl LocalConnection {
                 valid_package_path(path)
             }
             Request::Chunk { data_base64, .. } => {
-                data_base64.len() <= MAX_RAW_CHUNK_BYTES.div_ceil(3) * 4
+                data_base64.len() <= MAX_SKILL_CHUNK_BYTES.div_ceil(3) * 4
             }
             Request::EndFile
             | Request::Publish

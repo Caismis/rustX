@@ -1070,7 +1070,8 @@ no second set may exist.
 | Bound | Value |
 | --- | --- |
 | Encoded transport frame (envelope included) | `MAX_ENCODED_FRAME_BYTES` = 1 MiB |
-| Raw content chunk before encoding | `MAX_RAW_CHUNK_BYTES` = 64 KiB |
+| Generic raw content chunk before encoding | `MAX_RAW_CHUNK_BYTES` = 64 KiB |
+| User Skill transfer raw chunk before encoding | `skills::MAX_SKILL_CHUNK_BYTES` = 512 KiB (User Skill transfer only) |
 | Data records per connection | `MAX_DATA_RECORDS_PER_CONNECTION` = 8 |
 | Control records per connection | `MAX_CONTROL_RECORDS_PER_CONNECTION` = 4 |
 | Optional Server → Client save absolute deadline | `OPTIONAL_SAVE_DEADLINE` = 5 s |

@@ -16,10 +16,9 @@ use std::sync::{Arc, Weak};
 use base64::Engine as _;
 use rustix::fs::{AtFlags, FlockOperation, Mode, OFlags};
 use rustx_confined_fs::PackageDirectory;
-use rustx_execution_protocol::MAX_RAW_CHUNK_BYTES;
 use rustx_execution_protocol::skills::{
     CACHE_DIRECTORY as CACHE, CACHE_LOCK, LeaseId, MAX_PACKAGE_ENTRIES, MAX_SKILL_BYTES,
-    MAX_SYNC_BYTES, Reply, Request, valid_cache_id, valid_package_path,
+    MAX_SKILL_CHUNK_BYTES, MAX_SYNC_BYTES, Reply, Request, valid_cache_id, valid_package_path,
 };
 
 use super::mutation::Arbitration;
@@ -342,7 +341,7 @@ impl Transfer {
     }
 
     fn chunk(&mut self, offset: u64, encoded: &str) -> io::Result<Reply> {
-        if encoded.len() > MAX_RAW_CHUNK_BYTES.div_ceil(3) * 4 {
+        if encoded.len() > MAX_SKILL_CHUNK_BYTES.div_ceil(3) * 4 {
             return Err(io::ErrorKind::InvalidInput.into());
         }
         let pending = self
@@ -357,7 +356,7 @@ impl Transfer {
             .decode(encoded)
             .map_err(|_| io::ErrorKind::InvalidInput)?;
         if bytes.is_empty()
-            || bytes.len() > MAX_RAW_CHUNK_BYTES
+            || bytes.len() > MAX_SKILL_CHUNK_BYTES
             || u64::try_from(bytes.len()).unwrap_or(u64::MAX)
                 > pending.length.saturating_sub(pending.received)
         {
@@ -1318,6 +1317,109 @@ mod tests {
     ) -> io::Result<Reply> {
         let collection = super::super::skills::UserSkills::collection_path(root)?;
         transfer.dispatch(root, &collection, &request, arbitration)
+    }
+
+    #[test]
+    fn full_skill_chunk_frame_writes_exactly_and_plus_one_is_rejected_before_write() {
+        use rustx_execution_protocol::transport::{read_record, write_record};
+        use rustx_execution_protocol::{ClientRequest, MAX_ENCODED_FRAME_BYTES};
+        let framed_chunk = |bytes: &[u8], offset| {
+            let request = ClientRequest::UserSkills(Request::Chunk {
+                offset: DecimalU64::new(offset),
+                data_base64: base64::engine::general_purpose::STANDARD.encode(bytes),
+            });
+            let mut frame = Vec::new();
+            write_record(&mut frame, &request).unwrap();
+            assert!(frame.len() <= MAX_ENCODED_FRAME_BYTES);
+            let ClientRequest::UserSkills(request) =
+                read_record(&mut io::Cursor::new(frame)).unwrap()
+            else {
+                panic!("the unchanged Chunk request must round trip");
+            };
+            request
+        };
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().join("rustx");
+        let arbitration = Arbitration::new();
+        let mut transfer = Transfer::default();
+        assert_eq!(
+            call(
+                &mut transfer,
+                &root,
+                &arbitration,
+                Request::BeginSync {
+                    authority: authority()
+                }
+            )
+            .unwrap(),
+            Reply::SyncStarted
+        );
+        for request in [
+            Request::BeginPackage {
+                version: version('b'),
+            },
+            Request::BeginFile {
+                path: "SKILL.md".into(),
+                length: DecimalU64::new((MAX_SKILL_CHUNK_BYTES + 1) as u64),
+                executable: false,
+            },
+        ] {
+            assert_eq!(
+                call(&mut transfer, &root, &arbitration, request).unwrap(),
+                Reply::Accepted
+            );
+        }
+        let full = vec![b'x'; MAX_SKILL_CHUNK_BYTES];
+        let oversized = vec![b'x'; MAX_SKILL_CHUNK_BYTES + 1];
+        assert_eq!(
+            base64::engine::general_purpose::STANDARD
+                .encode(&full)
+                .len(),
+            base64::engine::general_purpose::STANDARD
+                .encode(&oversized)
+                .len()
+        );
+        assert_eq!(
+            call(
+                &mut transfer,
+                &root,
+                &arbitration,
+                framed_chunk(&oversized, 0)
+            )
+            .unwrap_err()
+            .kind(),
+            io::ErrorKind::InvalidInput
+        );
+        let pending = transfer.stage().unwrap().file.as_ref().unwrap();
+        assert_eq!(pending.received, 0);
+        assert_eq!(pending.file.metadata().unwrap().len(), 0);
+        assert_eq!(
+            call(&mut transfer, &root, &arbitration, framed_chunk(&full, 0)).unwrap(),
+            Reply::Accepted
+        );
+        assert_eq!(
+            call(
+                &mut transfer,
+                &root,
+                &arbitration,
+                framed_chunk(b"y", MAX_SKILL_CHUNK_BYTES as u64)
+            )
+            .unwrap(),
+            Reply::Accepted
+        );
+        call(&mut transfer, &root, &arbitration, Request::EndFile).unwrap();
+        let Reply::Published { package } =
+            call(&mut transfer, &root, &arbitration, Request::Publish).unwrap()
+        else {
+            panic!("the full bounded chunk plus its separate tail must publish");
+        };
+        let mut expected = full;
+        expected.push(b'y');
+        assert_eq!(
+            fs::read(root.join(".agents/skills").join(package).join("SKILL.md")).unwrap(),
+            expected
+        );
+        transfer.end_sync(None).unwrap();
     }
 
     #[test]

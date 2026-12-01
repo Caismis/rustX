@@ -13,6 +13,9 @@ mod paired_release;
 #[cfg(target_os = "linux")]
 mod skill_review_regressions;
 
+#[cfg(target_os = "linux")]
+mod skill_wss_rtt;
+
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod shared_skill_readonly;
 

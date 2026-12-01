@@ -167,8 +167,10 @@ File tools deny writes into the official User Skill tree, whether it is the
 shared standing root or the synced cache. Bash can still modify a shared
 standing root; this residual risk is accepted. The Client cache is not a
 second authoring authority. Unknown transfer outcomes are not retried as
-ordinary failures. Synchronization uses bounded data records while health,
-cancel and revoke use the independent control lane. Each exchange has at most
+ordinary failures. User Skill transfer uses at most 512 KiB of raw bytes per
+ordered, acknowledged chunk. This Skill-only limit leaves the generic raw chunk
+limit at 64 KiB and the encoded frame cap at 1 MiB. Health, cancel and revoke use
+the independent control lane. Each exchange has at most
 its 30-second wire deadline, clipped to the same absolute eager cutoff. One 120-second budget
 covers waiting for the single flight, Host marker capture and hashing, cache
 hit revalidation, authoritative transfer/retain/publication and User catalog

@@ -1,0 +1,551 @@
+//! Cold Skill readiness over real TLS/WSS with controlled propagation delay.
+
+use super::{Fixture, bounded, skill_review_regressions::admit_wss_pair};
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+use std::io::Write as _;
+use std::net::SocketAddr;
+use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
+
+use base64::Engine as _;
+use rustx_execution_protocol::process::{
+    OperationId, OperationState, ProcessProgram, ProcessReply, ProcessRequest, ProcessSpec,
+    ProcessStdin, ProcessStream,
+};
+use rustx_execution_protocol::skills::{MAX_SKILL_CHUNK_BYTES, Request};
+use rustx_execution_protocol::transport::{MAX_RECORD_BYTES, read_record, write_record};
+use rustx_execution_protocol::{Bootstrap, BootstrapEndpoint, MAX_ENCODED_FRAME_BYTES};
+use sha2::{Digest as _, Sha256};
+use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::mpsc;
+use tokio::task::{JoinHandle, JoinSet};
+
+const MIB: u64 = 1024 * 1024;
+const ONE_WAY: Duration = Duration::from_millis(10);
+const READ_BYTES: usize = 64 * 1024;
+const QUEUE_SLOTS: usize = 128;
+const GUIDE: &[u8] = b"---\nname: guide\ndescription: Cold WSS guide\n---\nRemote instructions.\n";
+
+const READBACK_SCRIPT: &str = r"import hashlib,json,os,sys
+result=[]
+for path in sys.argv[1:]:
+ with open(path,'rb') as file:
+  stat=os.fstat(file.fileno())
+  head=file.read(96)
+  file.seek(-96,2)
+  tail=file.read(96)
+  file.seek(0)
+  digest=hashlib.sha256()
+  for chunk in iter(lambda:file.read(1024*1024),b''):
+   digest.update(chunk)
+  result.append(dict(size=stat.st_size,device=stat.st_dev,inode=stat.st_ino,sha256=digest.hexdigest(),head_hex=head.hex(),tail_hex=tail.hex()))
+print(json.dumps(result))
+";
+
+#[derive(Default)]
+struct Direction {
+    bytes: AtomicU64,
+    queued: AtomicU64,
+    high_water: AtomicU64,
+    full_queue: AtomicU64,
+}
+
+impl Direction {
+    fn sample(&self) -> serde_json::Value {
+        serde_json::json!({
+            "wire_bytes": self.bytes.load(Ordering::Relaxed),
+            "queued_high_water_bytes": self.high_water.load(Ordering::Relaxed),
+            "full_queue_events": self.full_queue.load(Ordering::Relaxed),
+        })
+    }
+}
+
+/// Reader and writer run independently: bytes wait until their arrival timestamp
+/// plus propagation delay. Consecutive reads do not each add a serialized sleep.
+async fn delay_direction(
+    mut reader: impl AsyncRead + Unpin,
+    mut writer: impl AsyncWrite + Unpin,
+    stats: Arc<Direction>,
+) -> std::io::Result<()> {
+    let (send, mut receive) = mpsc::channel::<(tokio::time::Instant, Vec<u8>)>(QUEUE_SLOTS);
+    let reading_stats = stats.clone();
+    let reading = async move {
+        loop {
+            let mut bytes = vec![0; READ_BYTES];
+            let length = reader.read(&mut bytes).await?;
+            if length == 0 {
+                return Ok::<_, std::io::Error>(());
+            }
+            bytes.truncate(length);
+            let arrival = tokio::time::Instant::now();
+            if send.capacity() == 0 {
+                reading_stats.full_queue.fetch_add(1, Ordering::Relaxed);
+            }
+            let queued = reading_stats
+                .queued
+                .fetch_add(length as u64, Ordering::Relaxed)
+                + length as u64;
+            reading_stats
+                .high_water
+                .fetch_max(queued, Ordering::Relaxed);
+            send.send((arrival, bytes))
+                .await
+                .map_err(std::io::Error::other)?;
+        }
+    };
+    let writing = async move {
+        while let Some((arrival, bytes)) = receive.recv().await {
+            tokio::time::sleep_until(arrival + ONE_WAY).await;
+            writer.write_all(&bytes).await?;
+            stats.bytes.fetch_add(bytes.len() as u64, Ordering::Relaxed);
+            stats
+                .queued
+                .fetch_sub(bytes.len() as u64, Ordering::Relaxed);
+        }
+        writer.shutdown().await
+    };
+    tokio::try_join!(reading, writing).map(|_| ())
+}
+
+struct DelayedProxy {
+    address: SocketAddr,
+    client_to_host: Arc<Direction>,
+    host_to_client: Arc<Direction>,
+    connections: Arc<AtomicU64>,
+    task: JoinHandle<()>,
+}
+
+impl DelayedProxy {
+    async fn start(upstream: SocketAddr) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let client_to_host = Arc::new(Direction::default());
+        let host_to_client = Arc::new(Direction::default());
+        let connections = Arc::new(AtomicU64::new(0));
+        let inbound = client_to_host.clone();
+        let outbound = host_to_client.clone();
+        let counted = connections.clone();
+        let task = tokio::spawn(async move {
+            let mut active = JoinSet::new();
+            loop {
+                tokio::select! {
+                    accepted = listener.accept() => {
+                        let (client, _) = accepted.unwrap();
+                        client.set_nodelay(true).unwrap();
+                        let server = TcpStream::connect(upstream).await.unwrap();
+                        server.set_nodelay(true).unwrap();
+                        counted.fetch_add(1, Ordering::Relaxed);
+                        let inbound = inbound.clone();
+                        let outbound = outbound.clone();
+                        active.spawn(async move {
+                            let (client_read, client_write) = client.into_split();
+                            let (server_read, server_write) = server.into_split();
+                            let _ = tokio::try_join!(
+                                delay_direction(client_read, server_write, inbound),
+                                delay_direction(server_read, client_write, outbound),
+                            );
+                        });
+                    }
+                    Some(result) = active.join_next(), if !active.is_empty() => {
+                        result.unwrap();
+                    }
+                }
+            }
+        });
+        Self {
+            address,
+            client_to_host,
+            host_to_client,
+            connections,
+            task,
+        }
+    }
+
+    fn sample(&self) -> serde_json::Value {
+        serde_json::json!({
+            "added_rtt_ms": 20,
+            "one_way_delay_ms": ONE_WAY.as_millis(),
+            "read_buffer_bytes": READ_BYTES,
+            "queue_slots_per_direction_per_connection": QUEUE_SLOTS,
+            "connections": self.connections.load(Ordering::Relaxed),
+            "client_to_host": self.client_to_host.sample(),
+            "host_to_client": self.host_to_client.sample(),
+        })
+    }
+}
+
+impl Drop for DelayedProxy {
+    fn drop(&mut self) {
+        // Dropping the accept owner's JoinSet aborts every connection direction.
+        self.task.abort();
+    }
+}
+
+struct ExpectedFile {
+    length: u64,
+    sha256: String,
+    head_hex: String,
+    tail_hex: String,
+}
+
+fn hex(bytes: &[u8]) -> String {
+    let mut encoded = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        write!(&mut encoded, "{byte:02x}").unwrap();
+    }
+    encoded
+}
+
+fn write_payload(
+    path: &Path,
+    length: u64,
+    prefix: &[u8],
+    tail: &[u8],
+    padding: u8,
+) -> ExpectedFile {
+    let mut file = std::fs::File::create(path).unwrap();
+    let mut hash = Sha256::new();
+    file.write_all(prefix).unwrap();
+    hash.update(prefix);
+    let mut remaining = length - prefix.len() as u64 - tail.len() as u64;
+    let block = vec![padding; READ_BYTES];
+    while remaining > 0 {
+        let length = usize::try_from(remaining.min(READ_BYTES as u64)).unwrap();
+        file.write_all(&block[..length]).unwrap();
+        hash.update(&block[..length]);
+        remaining -= length as u64;
+    }
+    file.write_all(tail).unwrap();
+    hash.update(tail);
+    file.sync_all().unwrap();
+    let mut head = prefix.to_vec();
+    head.resize(96, padding);
+    let mut last = vec![padding; 96 - tail.len()];
+    last.extend_from_slice(tail);
+    ExpectedFile {
+        length,
+        sha256: hex(&hash.finalize()),
+        head_hex: hex(&head),
+        tail_hex: hex(&last),
+    }
+}
+
+async fn client_readback(
+    endpoint: Arc<crate::local_runtime::session_runtime_manager::LocalExecutionEndpoint>,
+    marker: PathBuf,
+) -> serde_json::Value {
+    tokio::task::spawn_blocking(move || {
+        let key = endpoint.process_key(OperationId::new()).unwrap();
+        let spec = ProcessSpec {
+            cwd: PathBuf::new(),
+            program: ProcessProgram::Argv(vec![
+                "/usr/bin/python3".into(),
+                "-c".into(),
+                READBACK_SCRIPT.into(),
+                marker.display().to_string(),
+                marker
+                    .parent()
+                    .unwrap()
+                    .join("attachment.bin")
+                    .display()
+                    .to_string(),
+            ]),
+            env: BTreeMap::new(),
+            timeout_ms: 30_000,
+            pty: None,
+            stdin: ProcessStdin::Closed,
+            capture: true,
+            output_cap: 64 * 1024,
+        };
+        let cutoff = Instant::now() + Duration::from_secs(30);
+        let exchange = |request| endpoint.process_until(&request, cutoff).unwrap();
+        assert!(matches!(
+            exchange(ProcessRequest::Register {
+                key: key.clone(),
+                fingerprint: spec.fingerprint(),
+                spec,
+            }),
+            ProcessReply::Registered { .. }
+        ));
+        let mut request = ProcessRequest::Start { key: key.clone() };
+        let snapshot = loop {
+            match exchange(request) {
+                ProcessReply::State {
+                    state: OperationState::Settled(snapshot),
+                    ..
+                } => break snapshot,
+                ProcessReply::State { .. } => {
+                    std::thread::sleep(Duration::from_millis(5));
+                    request = ProcessRequest::Query { key: key.clone() };
+                }
+                other => panic!("reader did not run: {other:?}"),
+            }
+        };
+        assert!(snapshot.physical_settlement_proven);
+        assert_eq!(snapshot.exit_code, Some(0));
+        assert_eq!(snapshot.stderr_total.get(), 0);
+        assert!(!snapshot.stdout_truncated);
+        let mut cursor = 0.into();
+        let mut stdout = Vec::new();
+        while cursor < snapshot.final_sequence {
+            let ProcessReply::Output {
+                stream,
+                sequence,
+                delta_base64,
+                capped,
+                ..
+            } = exchange(ProcessRequest::OutputPage {
+                key: key.clone(),
+                cursor,
+                max_bytes: 64 * 1024,
+            })
+            else {
+                panic!("reader output is missing");
+            };
+            assert_eq!(stream, ProcessStream::Stdout);
+            assert!(!capped);
+            stdout.extend(
+                base64::engine::general_purpose::STANDARD
+                    .decode(delta_base64)
+                    .unwrap(),
+            );
+            cursor = sequence;
+        }
+        assert!(matches!(
+            exchange(ProcessRequest::ReleaseOutput {
+                key,
+                final_sequence: snapshot.final_sequence,
+            }),
+            ProcessReply::OutputReleased { .. }
+        ));
+        serde_json::from_slice(&stdout).unwrap()
+    })
+    .await
+    .unwrap()
+}
+
+#[allow(clippy::too_many_lines)] // One authoritative cold bind includes network and physical-read evidence.
+async fn cold_distinct_filesystem_wss(attachment_mib: u64, full: bool) -> serde_json::Value {
+    let fixture = Fixture::with_session_count(None, 1).await;
+    let host_home = fixture
+        .manager
+        .configuration
+        .source_bindings()
+        .home_directory
+        .clone();
+    let package = host_home.join("rustx/.agents/skills/guide");
+    std::fs::create_dir_all(&package).unwrap();
+    let marker_length = if full { MIB } else { 64 * 1024 };
+    let attachment_length = attachment_mib * MIB;
+    let marker = write_payload(
+        &package.join("SKILL.md"),
+        marker_length,
+        GUIDE,
+        b"\nWSS MARKER TAIL\n",
+        b'x',
+    );
+    let attachment = write_payload(
+        &package.join("attachment.bin"),
+        attachment_length,
+        b"ATTACHMENT HEAD\n",
+        b"\nWSS ATTACHMENT TAIL\n",
+        b'a',
+    );
+    let client_home = tempfile::tempdir_in("/dev/shm").expect("private tmpfs Client HOME");
+    std::fs::set_permissions(client_home.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    let host_device = std::fs::metadata(&package).unwrap().dev();
+    let client_device = std::fs::metadata(client_home.path()).unwrap().dev();
+    assert_ne!(
+        host_device, client_device,
+        "source and Client cache must be on distinct filesystems"
+    );
+    assert!(!client_home.path().join("rustx").exists());
+    let bootstrap = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(bootstrap.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    let published = fixture
+        .manager
+        .reserve_websocket_execution(
+            &fixture.sessions[0].id,
+            "127.0.0.1:0".parse().unwrap(),
+            bootstrap.path().join("original"),
+            None,
+        )
+        .await
+        .unwrap();
+    let crate::local_runtime::session_runtime_manager::ExecutionListener::WebSocket(listener) =
+        published.listener()
+    else {
+        panic!("expected WSS listener");
+    };
+    let proxy = DelayedProxy::start(listener.local_addr().unwrap()).await;
+    let mut bundle: Bootstrap =
+        read_record(&mut std::fs::File::open(published.bootstrap_path()).unwrap()).unwrap();
+    let BootstrapEndpoint::WebSocket { url, .. } = &mut bundle.endpoint else {
+        panic!("expected pinned TLS bootstrap");
+    };
+    let mut address = url::Url::parse(url).unwrap();
+    address.set_port(Some(proxy.address.port())).unwrap();
+    *url = address.to_string();
+    let binding = bootstrap.path().join("proxied");
+    let mut output = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&binding)
+        .unwrap();
+    write_record(&mut output, &bundle).unwrap();
+    drop(output);
+    let mut client = tokio::process::Command::new(
+        std::env::current_exe()
+            .unwrap()
+            .with_file_name("rustx-execution-client"),
+    )
+    .arg("--binding-file")
+    .arg(binding)
+    .arg("--workspace")
+    .arg(published.workspace())
+    .current_dir("/")
+    .env_clear()
+    .env("HOME", client_home.path())
+    .stdin(std::process::Stdio::null())
+    .stdout(std::process::Stdio::null())
+    .stderr(std::process::Stdio::null())
+    .kill_on_drop(true)
+    .spawn()
+    .unwrap();
+    admit_wss_pair(published.clone()).await;
+    let endpoint = fixture
+        .manager
+        .execution_endpoint(&fixture.sessions[0].id)
+        .unwrap();
+    let payload_bytes = Arc::new(AtomicU64::new(0));
+    let acknowledgments = Arc::new(AtomicU64::new(0));
+    let largest = Arc::new(AtomicU64::new(0));
+    let counted = payload_bytes.clone();
+    let acknowledged = acknowledgments.clone();
+    let maximum = largest.clone();
+    endpoint.on_user_skill_chunk(move |bytes| {
+        counted.fetch_add(bytes, Ordering::Relaxed);
+        acknowledged.fetch_add(1, Ordering::Relaxed);
+        maximum.fetch_max(bytes, Ordering::Relaxed);
+    });
+    let mut rtt_ms = Vec::new();
+    for _ in 0..5 {
+        let measured = endpoint.clone();
+        let start = Instant::now();
+        tokio::task::spawn_blocking(move || {
+            measured.user_skills_inquiry(
+                &Request::RootIdentity,
+                Instant::now() + Duration::from_secs(5),
+            )
+        })
+        .await
+        .unwrap()
+        .unwrap();
+        rtt_ms.push(start.elapsed().as_secs_f64() * 1000.0);
+    }
+    assert!(
+        rtt_ms.iter().all(|elapsed| *elapsed >= 19.0),
+        "the proxy must actually add its propagation delay: {rtt_ms:?}"
+    );
+    let copying = endpoint.clone();
+    let start = Instant::now();
+    let catalog = tokio::task::spawn_blocking(move || {
+        crate::skills::SkillDiscovery::user(&host_home).discover_bound(&copying)
+    })
+    .await
+    .unwrap()
+    .unwrap();
+    let eager_ms = start.elapsed().as_secs_f64() * 1000.0;
+    assert!(eager_ms < 120_000.0);
+    assert_eq!(catalog.packages.len(), 1);
+    let location = PathBuf::from(catalog.packages[0].location());
+    assert!(location.starts_with(client_home.path().join("rustx/.agents/skills/.rustx-sync")));
+    let sent = payload_bytes.load(Ordering::Relaxed);
+    let chunks = acknowledgments.load(Ordering::Relaxed);
+    let raw_cap = u64::try_from(MAX_SKILL_CHUNK_BYTES).unwrap();
+    assert_eq!(sent, attachment_length + marker_length);
+    assert_eq!(
+        chunks,
+        marker_length.div_ceil(raw_cap) + attachment_length.div_ceil(raw_cap)
+    );
+    assert_eq!(largest.load(Ordering::Relaxed), raw_cap);
+    assert_eq!(proxy.client_to_host.full_queue.load(Ordering::Relaxed), 0);
+    assert_eq!(
+        proxy.host_to_client.full_queue.load(Ordering::Relaxed),
+        0,
+        "delay queues must not become a throughput limiter"
+    );
+    let read_start = Instant::now();
+    let readback = client_readback(endpoint, location).await;
+    assert_eq!(readback.as_array().unwrap().len(), 2);
+    for (actual, expected) in readback
+        .as_array()
+        .unwrap()
+        .iter()
+        .zip([&marker, &attachment])
+    {
+        assert_eq!(actual["size"], expected.length);
+        assert_eq!(actual["device"], client_device);
+        assert_ne!(actual["device"], host_device);
+        assert_eq!(actual["sha256"], expected.sha256);
+        assert_eq!(actual["head_hex"], expected.head_hex);
+        assert_eq!(actual["tail_hex"], expected.tail_hex);
+    }
+    let result = serde_json::json!({
+        "scenario": "cold User Skill, distinct Host filesystem and private tmpfs Client HOME, real pinned TLS/WSS, controlled loopback propagation delay",
+        "profile": "debug; debug info disabled",
+        "scope": "eager User capture/hash, authoritative ordered transfer and Client-visible catalog return; excludes fixture creation, process/TLS admission, RTT calibration and readback",
+        "absolute_budget_ms": 120_000,
+        "payload_bytes": sent,
+        "attachment_bytes": attachment_length,
+        "marker_bytes": marker_length,
+        "outer_fixture_timeout_seconds": if full { 300 } else { 180 },
+        "skill_chunk_acknowledgments": chunks,
+        "maximum_skill_raw_record_bytes": raw_cap,
+        "wire_frame_cap_bytes": MAX_ENCODED_FRAME_BYTES,
+        "wire_record_body_cap_bytes": MAX_RECORD_BYTES,
+        "eager_bind_elapsed_ms": eager_ms,
+        "calibration_round_trip_ms": rtt_ms,
+        "host_source_device": host_device,
+        "client_cache_device": client_device,
+        "proxy": proxy.sample(),
+        "bound_client_readback_elapsed_ms": read_start.elapsed().as_secs_f64() * 1000.0,
+        "bound_client_readback": readback,
+        "content": "materialized regular files, deterministic ASCII bodies with distinct headers/tails; entire files SHA-256 checked through the bound Client; warm source page cache; no transport compression or bandwidth shaping",
+    });
+    println!("SKILL_WSS_RTT_MEASUREMENT={result}");
+    if let Some(path) = std::env::var_os("RUSTX_SKILL_WSS_MEASUREMENT_OUT") {
+        std::fs::write(path, serde_json::to_vec_pretty(&result).unwrap()).unwrap();
+    }
+    fixture.close().await;
+    let _ = client.kill().await;
+    let _ = client.wait().await;
+    result
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn cold_wss_distinct_filesystem_with_twenty_ms_added_rtt_is_complete() {
+    Box::pin(bounded(async {
+        cold_distinct_filesystem_wss(4, false).await;
+    }))
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "opt-in 400 MiB attachment plus marker cold WSS transfer; set RUSTX_SKILL_WSS_MEASUREMENT_OUT to retain JSON"]
+async fn measure_400_mib_cold_wss_distinct_filesystem_at_twenty_ms_added_rtt() {
+    // This outer hang guard includes fixture materialization and readback;
+    // the production eager bind still has its unchanged 120-second deadline.
+    tokio::time::timeout(
+        Duration::from_secs(300),
+        Box::pin(cold_distinct_filesystem_wss(400, true)),
+    )
+    .await
+    .expect("full WSS fixture must finish setup, bind and verification");
+}
