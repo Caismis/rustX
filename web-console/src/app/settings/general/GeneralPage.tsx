@@ -35,7 +35,7 @@ export function GeneralPage({ theme, setTheme }: { theme: Theme; setTheme?: (the
       <SettingsRow
         label={tx('settings:general-page.appearance')}
         control={<div className={settingsPageShellCss.scopeSegment} role="group" aria-label={tx('settings:general-page.appearance')}>
-          {(['light', 'dark', 'system'] as const).map(id => <button key={id} type="button" aria-pressed={theme === id}
+          {(['light', 'dark', 'system'] as const).map(id => <button key={id} type="button" className={settingsPageShellCss.scopeSegmentButton} aria-pressed={theme === id}
             onClick={() => setTheme?.(id)}>
             {tx(id === 'light' ? 'settings:copy.light' : id === 'dark' ? 'settings:copy.dark' : 'settings:appearance.system')}
           </button>)}

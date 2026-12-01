@@ -68,11 +68,11 @@ export function ScopeToolbar({ target, host, onSelect, userLabel, disabled = fal
   };
   return <div className={settingsPageShellCss.scopeBar}>
     <div className={settingsPageShellCss.scopeSegment} role="group" aria-label={tx('settings:catalog.scope')}>
-      <button type="button" aria-pressed={workspaceActive} disabled={disabled || !workspaceActive && workspaces.length === 0}
+      <button type="button" className={settingsPageShellCss.scopeSegmentButton} aria-pressed={workspaceActive} disabled={disabled || !workspaceActive && workspaces.length === 0}
         onClick={() => { const next = activeWorkspace ?? workspaces[0]; if (!workspaceActive && next) onSelect(workspaceSettingsTarget(next.id, next.displayName)); }}>
         {tx('settings:catalog.workspaces')}
       </button>
-      <button type="button" aria-pressed={!workspaceActive} disabled={disabled}
+      <button type="button" className={settingsPageShellCss.scopeSegmentButton} aria-pressed={!workspaceActive} disabled={disabled}
         onClick={() => { if (workspaceActive) onSelect(userSettingsTarget); }}>
         {userLabel ?? tx('settings:catalog.user')}
       </button>
