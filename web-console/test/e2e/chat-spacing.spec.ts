@@ -90,7 +90,13 @@ for (const width of [1440, 390]) for (const theme of ['light', 'dark'] as const)
     page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
     await page.setViewportSize({ width, height: width === 390 ? 844 : 1000 });
     await page.emulateMedia({ colorScheme: theme, reducedMotion: 'reduce' });
-    await page.addInitScript(theme => { localStorage.setItem('rustx-appearance-v1', theme); localStorage.setItem('rustx-locale-v1', 'en'); }, theme);
+    // Intermediate replies stay visible under the default foldedReplies='all';
+    // this case explicitly opts into the final-only preference it exercises.
+    await page.addInitScript(({ theme, foldedReplies }) => {
+      localStorage.setItem('rustx-appearance-v1', theme);
+      localStorage.setItem('rustx-locale-v1', 'en');
+      if (foldedReplies) localStorage.setItem('rustx-conversation-preferences-v1', JSON.stringify({ foldedReplies }));
+    }, { theme, foldedReplies: kind === 'workflow-turns-hidden' ? 'final' : undefined });
     await page.goto(`${origin}/test/fixtures/agent.html?mode=chat-spacing&case=${kind}`);
     await expect(page).toHaveTitle('Session A — rustX');
     if (kind.startsWith('workflow-turns')) {
