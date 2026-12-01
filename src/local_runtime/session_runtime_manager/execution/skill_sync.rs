@@ -119,6 +119,8 @@ struct FlightState {
     after_transfer: Option<Box<dyn FnOnce() + Send>>,
     #[cfg(test)]
     on_chunk: Option<super::SkillChunkHook>,
+    #[cfg(test)]
+    on_transfer_ack: Option<super::SkillTransferAckHook>,
 }
 
 impl SyncFlight {
@@ -135,6 +137,8 @@ impl SyncFlight {
                 after_transfer: None,
                 #[cfg(test)]
                 on_chunk: None,
+                #[cfg(test)]
+                on_transfer_ack: None,
             }),
             ready: std::sync::Condvar::new(),
             #[cfg(test)]
@@ -226,6 +230,19 @@ impl SyncFlight {
             .lock()
             .expect("User Skill flight state")
             .transfer_remaining
+    }
+
+    #[cfg(test)]
+    fn transfer_acknowledged(&self, request: &Request) {
+        let hook = self
+            .state
+            .lock()
+            .expect("User Skill flight state")
+            .on_transfer_ack
+            .clone();
+        if let Some(hook) = hook {
+            hook.lock().unwrap()(request);
+        }
     }
 
     fn transferred(&self, bytes: u64) {
@@ -933,6 +950,18 @@ impl LocalExecutionEndpoint {
         assert!(was_empty);
     }
 
+    #[cfg(all(test, target_os = "linux"))]
+    pub(crate) fn on_user_skill_transfer_ack(&self, hook: impl FnMut(&Request) + Send + 'static) {
+        let was_empty = self
+            .test_hooks
+            .lock()
+            .unwrap()
+            .on_user_skill_transfer_ack
+            .replace(std::sync::Arc::new(std::sync::Mutex::new(Box::new(hook))))
+            .is_none();
+        assert!(was_empty);
+    }
+
     #[cfg(test)]
     pub(crate) fn after_user_skill_capture(&self, hook: impl FnOnce() + Send + 'static) {
         let was_empty = self
@@ -1250,12 +1279,10 @@ impl LocalExecutionEndpoint {
             .run(host_home, signal, deadline, move |flight| {
                 #[cfg(test)]
                 {
-                    flight.state.lock().unwrap().on_chunk = endpoint
-                        .test_hooks
-                        .lock()
-                        .unwrap()
-                        .on_user_skill_chunk
-                        .clone();
+                    let hooks = endpoint.test_hooks.lock().unwrap();
+                    let mut state = flight.state.lock().unwrap();
+                    state.on_chunk = hooks.on_user_skill_chunk.clone();
+                    state.on_transfer_ack = hooks.on_user_skill_transfer_ack.clone();
                 }
                 #[cfg(test)]
                 if let Some((limit, hook)) = endpoint
@@ -1997,6 +2024,23 @@ impl QueuedSource {
         }
     }
 
+    fn read_small_file(
+        &self,
+        file: &mut File,
+        signal: &crate::runtime::CancellationSignal,
+        deadline: Instant,
+    ) -> io::Result<Vec<u8>> {
+        let length = self.revision.size;
+        let mut bytes = vec![0u8; usize::try_from(length + 1).expect("small file bound")];
+        let count = read_skill_chunk(file, &mut bytes, signal, deadline)?;
+        if count as u64 != length || FileMetadata::of(file)? != self.revision {
+            return Err(self.changed());
+        }
+        self.verify()?;
+        bytes.truncate(count);
+        Ok(bytes)
+    }
+
     fn verify(&self) -> io::Result<()> {
         let actual = self.parent.entry_metadata(&self.name).map_err(|error| {
             if self.marker {
@@ -2040,6 +2084,17 @@ struct CopyBudget<'a> {
 }
 
 impl<'a> CopyBudget<'a> {
+    fn accepted(&self, connection: &mut LocalConnection, request: &Request) -> io::Result<()> {
+        if connection.user_skill_transfer_until(request, self.deadline.min(wire_deadline()))?
+            != Reply::Accepted
+        {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        #[cfg(test)]
+        self.flight.transfer_acknowledged(request);
+        Ok(())
+    }
+
     fn flush(&mut self, connection: &mut LocalConnection) -> io::Result<()> {
         if self.batch.entries.is_empty() {
             return Ok(());
@@ -2052,12 +2107,11 @@ impl<'a> CopyBudget<'a> {
         if !valid_entry_batch(&batch.entries) {
             return Err(io::ErrorKind::InvalidInput.into());
         }
-        expect_accepted(
+        self.accepted(
             connection,
             &Request::Entries {
                 entries: batch.entries,
             },
-            self.deadline.min(wire_deadline()),
         )?;
         // One callback per acknowledged record, including metadata-only batches.
         self.flight.transferred(batch.bytes);
@@ -2252,7 +2306,7 @@ fn copy_file(
     if !before.is_file() || before.len() != entry.size {
         return Err(stale());
     }
-    let small = before.len() < MAX_BATCH_BYTES as u64;
+    let small = before.len() <= MAX_BATCH_BYTES as u64;
     if !small {
         budget.flush(connection)?;
     }
@@ -2272,14 +2326,13 @@ fn copy_file(
             budget,
         );
     }
-    expect_accepted(
+    budget.accepted(
         connection,
         &Request::BeginFile {
             path: relative.to_owned(),
             length: DecimalU64::new(before.len()),
             executable: before.mode() & 0o111 != 0,
         },
-        budget.deadline.min(wire_deadline()),
     )?;
     let mut offset = 0;
     let window = before
@@ -2295,13 +2348,12 @@ fn copy_file(
         if count as u64 > before.len().saturating_sub(offset) {
             return Err(stale());
         }
-        expect_accepted(
+        budget.accepted(
             connection,
             &Request::Chunk {
                 offset: DecimalU64::new(offset),
                 data_base64: base64::engine::general_purpose::STANDARD.encode(&buffer[..count]),
             },
-            budget.deadline.min(wire_deadline()),
         )?;
         budget.flight.transferred(count as u64);
         offset += count as u64;
@@ -2312,11 +2364,7 @@ fn copy_file(
     {
         return Err(stale());
     }
-    expect_accepted(
-        connection,
-        &Request::EndFile,
-        budget.deadline.min(wire_deadline()),
-    )
+    budget.accepted(connection, &Request::EndFile)
 }
 
 fn queue_small_file(
@@ -2328,13 +2376,7 @@ fn queue_small_file(
     budget: &mut CopyBudget<'_>,
 ) -> io::Result<()> {
     let length = source.revision.size;
-    let mut bytes = vec![0u8; usize::try_from(length + 1).expect("small file bound")];
-    let count = read_skill_chunk(file, &mut bytes, budget.signal, budget.deadline)?;
-    if count as u64 != length || FileMetadata::of(file)? != source.revision {
-        return Err(source.changed());
-    }
-    source.verify()?;
-    bytes.truncate(count);
+    let bytes = source.read_small_file(file, budget.signal, budget.deadline)?;
     budget.queue(
         connection,
         BatchEntry::File {
@@ -2367,22 +2409,57 @@ fn read_skill_chunk(
     Ok(filled)
 }
 
-fn expect_accepted(
-    connection: &mut LocalConnection,
-    request: &Request,
-    deadline: Instant,
-) -> io::Result<()> {
-    if connection.user_skill_transfer_until(request, deadline)? == Reply::Accepted {
-        Ok(())
-    } else {
-        Err(io::ErrorKind::InvalidData.into())
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::os::unix::fs::symlink;
+
+    #[test]
+    fn inclusive_batch_snapshot_preserves_full_limit_growth_and_truncation_checks() {
+        use std::io::Seek as _;
+        for marker in [false, true] {
+            let temporary = tempfile::tempdir().unwrap();
+            let name = PathBuf::from(if marker { "SKILL.md" } else { "asset" });
+            let path = temporary.path().join(&name);
+            let content = vec![b'x'; MAX_BATCH_BYTES];
+            std::fs::write(&path, &content).unwrap();
+            let parent = std::sync::Arc::new(PackageDirectory::open(temporary.path()).unwrap());
+            let source = QueuedSource {
+                revision: parent.entry_metadata(&name).unwrap(),
+                parent,
+                name,
+                marker,
+            };
+            let mut file = File::open(&path).unwrap();
+            let signal = crate::runtime::CancellationSignal::new();
+            assert_eq!(
+                source
+                    .read_small_file(&mut file, &signal, wire_deadline())
+                    .unwrap(),
+                content
+            );
+            // The inclusive limit still allocates/reads its sentinel byte.
+            std::fs::OpenOptions::new()
+                .append(true)
+                .open(&path)
+                .unwrap()
+                .write_all(b"y")
+                .unwrap();
+            file.rewind().unwrap();
+            let grown = source
+                .read_small_file(&mut file, &signal, wire_deadline())
+                .unwrap_err();
+            assert_eq!(grown.kind(), io::ErrorKind::InvalidData);
+            assert_eq!(SkillMarkerChanged::matches(&grown), marker);
+            std::fs::write(&path, &content[..MAX_BATCH_BYTES - 1]).unwrap();
+            file.rewind().unwrap();
+            let truncated = source
+                .read_small_file(&mut file, &signal, wire_deadline())
+                .unwrap_err();
+            assert_eq!(truncated.kind(), io::ErrorKind::InvalidData);
+            assert_eq!(SkillMarkerChanged::matches(&truncated), marker);
+        }
+    }
 
     #[test]
     fn queued_source_revision_checks_preserve_marker_and_attachment_drift_outcomes() {

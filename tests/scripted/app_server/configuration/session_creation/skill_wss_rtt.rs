@@ -16,7 +16,9 @@ use rustx_execution_protocol::process::{
     OperationId, OperationState, ProcessProgram, ProcessReply, ProcessRequest, ProcessSpec,
     ProcessStdin, ProcessStream,
 };
-use rustx_execution_protocol::skills::{MAX_BATCH_ENTRIES, MAX_SKILL_CHUNK_BYTES, Request};
+use rustx_execution_protocol::skills::{
+    BatchEntry, MAX_BATCH_BYTES, MAX_BATCH_ENTRIES, MAX_SKILL_CHUNK_BYTES, Request,
+};
 use rustx_execution_protocol::transport::{MAX_RECORD_BYTES, read_record, write_record};
 use rustx_execution_protocol::{Bootstrap, BootstrapEndpoint, MAX_ENCODED_FRAME_BYTES};
 use sha2::{Digest as _, Sha256};
@@ -734,6 +736,128 @@ async fn cold_many_empty_attachments_wss(attachments: usize) -> serde_json::Valu
 async fn cold_wss_3100_empty_attachments_at_twenty_ms_added_rtt_are_complete() {
     Box::pin(bounded(async {
         cold_many_empty_attachments_wss(3_100).await;
+    }))
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[allow(clippy::too_many_lines)] // One real WSS proof attributes routing and complete integrity to all three boundary files.
+async fn cold_wss_entry_batch_byte_boundary_is_inclusive_and_complete() {
+    Box::pin(bounded(async {
+        let fixture = Fixture::with_session_count(None, 1).await;
+        let host_home = fixture
+            .manager
+            .configuration
+            .source_bindings()
+            .home_directory
+            .clone();
+        let package = host_home.join("rustx/.agents/skills/guide");
+        std::fs::create_dir_all(&package).unwrap();
+        std::fs::write(package.join("SKILL.md"), GUIDE).unwrap();
+        let limit = u64::try_from(MAX_BATCH_BYTES).unwrap();
+        let mut expected_manifest = format!(
+            "SKILL.md\0{}\0{}\n",
+            GUIDE.len(),
+            hex(&Sha256::digest(GUIDE))
+        );
+        let mut total = u64::try_from(GUIDE.len()).unwrap();
+        for (name, length, padding) in [
+            ("a-below.bin", limit - 1, b'a'),
+            ("b-at.bin", limit, b'b'),
+            ("c-above.bin", limit + 1, b'c'),
+        ] {
+            let expected = write_payload(
+                &package.join(name),
+                length,
+                b"BOUNDARY HEAD\n",
+                b"\nBOUNDARY TAIL\n",
+                padding,
+            );
+            writeln!(
+                &mut expected_manifest,
+                "{name}\0{length}\0{}",
+                expected.sha256
+            )
+            .unwrap();
+            total += length;
+        }
+        let expected_digest = hex(&Sha256::digest(expected_manifest.as_bytes()));
+        let ColdClient {
+            home,
+            _bootstrap,
+            proxy,
+            mut client,
+            endpoint,
+            client_device,
+            ..
+        } = ColdClient::start(&fixture, &package).await;
+        let roles = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let observed = roles.clone();
+        endpoint.on_user_skill_transfer_ack(move |request| {
+            let role = match request {
+                Request::Entries { entries } => {
+                    let paths = entries
+                        .iter()
+                        .map(|entry| {
+                            let BatchEntry::File { path, .. } = entry else {
+                                panic!("the flat boundary fixture has only regular files");
+                            };
+                            path.display().to_string()
+                        })
+                        .collect::<Vec<_>>();
+                    format!("entries:{}", paths.join(","))
+                }
+                Request::BeginFile { path, length, .. } => {
+                    format!("begin:{}:{}", path.display(), length.get())
+                }
+                Request::Chunk { offset, .. } => format!("chunk:{}", offset.get()),
+                Request::EndFile => "end".into(),
+                _ => panic!("only acknowledged entry and streamed-file requests are observed"),
+            };
+            observed.lock().unwrap().push(role);
+        });
+        let _ = calibrated_rtt(&endpoint).await;
+        let copying = endpoint.clone();
+        let catalog = tokio::task::spawn_blocking(move || {
+            crate::skills::SkillDiscovery::user(&host_home).discover_bound(&copying)
+        })
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(catalog.packages.len(), 1);
+        let marker = PathBuf::from(catalog.packages[0].location());
+        assert!(marker.starts_with(home.path().join("rustx/.agents/skills/.rustx-sync")));
+        assert_eq!(
+            *roles.lock().unwrap(),
+            vec![
+                "entries:SKILL.md".to_owned(),
+                "entries:a-below.bin".to_owned(),
+                "entries:b-at.bin".to_owned(),
+                format!("begin:c-above.bin:{}", limit + 1),
+                "chunk:0".to_owned(),
+                format!("chunk:{MAX_SKILL_CHUNK_BYTES}"),
+                "end".to_owned(),
+            ]
+        );
+        let readback = client_script(
+            endpoint,
+            vec![
+                "/usr/bin/python3".into(),
+                "-c".into(),
+                MANIFEST_SCRIPT.into(),
+                marker.parent().unwrap().display().to_string(),
+            ],
+        )
+        .await;
+        assert_eq!(readback["entries"], 4);
+        assert_eq!(readback["bytes"], total);
+        assert_eq!(readback["devices"], serde_json::json!([client_device]));
+        assert_eq!(readback["manifest_sha256"], expected_digest);
+        assert_eq!(proxy.client_to_host.full_queue.load(Ordering::Relaxed), 0);
+        assert_eq!(proxy.host_to_client.full_queue.load(Ordering::Relaxed), 0);
+        fixture.close().await;
+        let _ = client.kill().await;
+        let _ = client.wait().await;
     }))
     .await;
 }

@@ -222,12 +222,17 @@ impl Drop for ClientStartupOwner<'_> {
 type SkillChunkHook = Arc<Mutex<Box<dyn FnMut(u64) + Send>>>;
 
 #[cfg(test)]
+type SkillTransferAckHook =
+    Arc<Mutex<Box<dyn FnMut(&rustx_execution_protocol::skills::Request) + Send>>>;
+
+#[cfg(test)]
 #[derive(Default)]
 struct ExecutionTestHooks {
     expire_bash_capture_query: bool,
     after_user_skill_capture: Option<Box<dyn FnOnce() + Send>>,
     after_user_skill_transfer: Option<(u64, Box<dyn FnOnce() + Send>)>,
     on_user_skill_chunk: Option<SkillChunkHook>,
+    on_user_skill_transfer_ack: Option<SkillTransferAckHook>,
     #[cfg(target_os = "linux")]
     verify_remote_skill_collection: bool,
     local_startup: Option<super::super::configuration::ConfigurationHooks>,

@@ -172,6 +172,16 @@ two marker chunks and 800 attachment chunks; those files exceed the small-file
 batch limit. The routine 4 MiB case keeps its nine-record and full-byte/hash
 checks even when its 64 KiB marker is sent as one entry batch.
 
+The byte limit is inclusive: files of **512 KiB or less** can use an entry
+batch; larger files use `BeginFile` / `Chunk` / `EndFile` streaming.
+`cold_wss_entry_batch_byte_boundary_is_inclusive_and_complete` checks regular
+attachments at limit minus one, exactly the limit, and limit plus one through
+the same real WSS/distinct-device fixture. Its observer inspects the actual
+acknowledged requests and attributes batch paths or streamed-file path/length
+and chunk offsets to each attachment. The bound Client verifies the complete
+four-file path/size/hash manifest, including the short normal marker. This is a
+routing/integrity regression, not an additional timing observation.
+
 Run the many-entry case with the same freshly prepared native harness:
 
 ```sh
