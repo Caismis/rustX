@@ -360,6 +360,33 @@ args = ["--config=production", "--input", "production", "--input", "./data.json"
     }
 
     #[test]
+    fn node_optional_env_paths_resolve_with_the_required_script() {
+        let workspace = Path::new("/work/project");
+        for (args, expected) in [
+            (
+                vec!["--env-file-if-exists", "./missing/file", "./server.js"],
+                vec![
+                    "--env-file-if-exists",
+                    "/work/project/missing/file",
+                    "/work/project/server.js",
+                ],
+            ),
+            (
+                vec!["--env-file-if-exists=./missing/file", "./server.js"],
+                vec![
+                    "--env-file-if-exists=/work/project/missing/file",
+                    "/work/project/server.js",
+                ],
+            ),
+        ] {
+            let mut definition: McpAuthoring = toml::from_str("command = 'node'").unwrap();
+            definition.args = args.into_iter().map(str::to_owned).collect();
+            resolve_stdio_paths(&mut definition, workspace, Some(workspace)).unwrap();
+            assert_eq!(definition.args, expected);
+        }
+    }
+
+    #[test]
     fn unqualified_interpreter_scripts_are_refused_before_resolution() {
         let workspace = Path::new("/work/project");
         for args in [

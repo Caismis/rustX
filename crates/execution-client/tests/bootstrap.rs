@@ -3279,7 +3279,7 @@ fn stdio_combined_shell_flags_allow_a_new_output_but_reject_missing_inputs() {
 
 #[test]
 #[allow(clippy::too_many_lines)] // One real startup/cleanup proof for both documented Node spellings.
-fn node_warning_redirect_spellings_start_with_new_logs_and_require_the_script() {
+fn node_path_option_spellings_start_and_require_the_script() {
     use rustx_execution_protocol::mcp::{Failure, Launch, Reply, Request};
     use rustx_execution_protocol::process::{OperationId, ProcessOperationKey};
 
@@ -3289,9 +3289,15 @@ fn node_warning_redirect_spellings_start_with_new_logs_and_require_the_script() 
         .expect("Node.js is required for the real Node MCP startup regression")
         .canonicalize()
         .unwrap();
-    for split in [false, true] {
+    for (split, option, path) in [
+        (false, "--env-file-if-exists", "optional.env"),
+        (true, "--env-file-if-exists", "optional.env"),
+        (false, "--env-file-if-exists", "missing-dir/optional.env"),
+        (true, "--env-file-if-exists", "missing-dir/optional.env"),
+        (false, "--redirect-warnings", "warnings.log"),
+        (true, "--redirect-warnings", "warnings.log"),
+    ] {
         let rig = rig_with([Capability::Connection, Capability::StdioMcp].into());
-        fs::create_dir(rig.workspace_path.join("logs")).unwrap();
         fs::write(rig.workspace_path.join("server.js"), r"
             process.emitWarning('node-startup-warning-fixture');
             require('node:readline').createInterface({input: process.stdin}).on('line', line => {
@@ -3314,19 +3320,13 @@ fn node_warning_redirect_spellings_start_with_new_logs_and_require_the_script() 
         };
         let args = if split {
             vec![
-                "--redirect-warnings".into(),
-                rig.workspace_path
-                    .join("logs/warnings.log")
-                    .display()
-                    .to_string(),
+                option.into(),
+                rig.workspace_path.join(path).display().to_string(),
                 rig.workspace_path.join("server.js").display().to_string(),
             ]
         } else {
             vec![
-                format!(
-                    "--redirect-warnings={}",
-                    rig.workspace_path.join("logs/warnings.log").display()
-                ),
+                format!("{option}={}", rig.workspace_path.join(path).display()),
                 rig.workspace_path.join("server.js").display().to_string(),
             ]
         };
@@ -3364,15 +3364,71 @@ fn node_warning_redirect_spellings_start_with_new_logs_and_require_the_script() 
                     assert!(Instant::now() < deadline);
                     std::thread::sleep(Duration::from_millis(10));
                 }
-                reply => panic!("Node MCP did not become ready: {reply:?}"),
+                reply => panic!(
+                    "Node MCP did not become ready for {option}, split={split}, path={path}: {reply:?}"
+                ),
             }
         }
-        let output = rig.workspace_path.join("logs/warnings.log");
-        while !fs::read_to_string(&output)
-            .is_ok_and(|text| text.contains("node-startup-warning-fixture"))
-        {
-            assert!(Instant::now() < deadline);
-            std::thread::sleep(Duration::from_millis(10));
+        if option == "--env-file-if-exists" {
+            let (_outside_owner, outside) = private_dir();
+            std::os::unix::fs::symlink(&outside, rig.workspace_path.join("escape")).unwrap();
+            let mut escaped = launch.clone();
+            let escaped_path = rig.workspace_path.join("escape/absent.env");
+            escaped.args[if split { 1 } else { 0 }] = if split {
+                escaped_path.display().to_string()
+            } else {
+                format!("--env-file-if-exists={}", escaped_path.display())
+            };
+            assert!(matches!(
+                connection
+                    .mcp_by(
+                        Request::Open {
+                            key: ProcessOperationKey {
+                                operation: OperationId::new(),
+                                ..key.clone()
+                            },
+                            source_id: "escaping-optional-input".into(),
+                            launch: escaped,
+                        },
+                        deadline,
+                        || Ok(())
+                    )
+                    .unwrap(),
+                Reply::Failed(Failure::Invalid)
+            ));
+        } else {
+            let output = rig.workspace_path.join(path);
+            while !fs::read_to_string(&output)
+                .is_ok_and(|text| text.contains("node-startup-warning-fixture"))
+            {
+                assert!(Instant::now() < deadline);
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let dangling = rig.workspace_path.join("dangling.log");
+            std::os::unix::fs::symlink("missing.log", &dangling).unwrap();
+            let mut rejected = launch.clone();
+            rejected.args[if split { 1 } else { 0 }] = if split {
+                dangling.display().to_string()
+            } else {
+                format!("--redirect-warnings={}", dangling.display())
+            };
+            assert!(matches!(
+                connection
+                    .mcp_by(
+                        Request::Open {
+                            key: ProcessOperationKey {
+                                operation: OperationId::new(),
+                                ..key.clone()
+                            },
+                            source_id: "dangling-output".into(),
+                            launch: rejected,
+                        },
+                        deadline,
+                        || Ok(())
+                    )
+                    .unwrap(),
+                Reply::Failed(Failure::Invalid)
+            ));
         }
         let mut missing = launch;
         *missing.args.last_mut().unwrap() = rig

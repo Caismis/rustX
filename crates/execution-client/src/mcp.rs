@@ -542,8 +542,7 @@ fn client_program(
         .then(|| workspace.join(resolved.relative_path))
 }
 
-/// Required input operands must exist; other path operands may name a new leaf
-/// beneath a writable, existing Client directory.
+/// Check each path according to its input or output role.
 fn client_arguments(
     root: &rustx_confined_fs::PackageDirectory,
     workspace: &std::path::Path,
@@ -560,6 +559,9 @@ fn client_arguments(
             StdioPathKind::Input => kind.is_some(),
             StdioPathKind::Directory => kind == Some(EntryKind::Directory),
             StdioPathKind::CommonJs => commonjs_input_exists(root, workspace, path, kind)?,
+            StdioPathKind::OptionalInput => {
+                kind.is_some() || optional_argument_is_absent(root, workspace, path)
+            }
             StdioPathKind::WritableLeaf => kind.is_some() || writable_parent(root, workspace, path),
         };
         if !admitted {
@@ -614,6 +616,25 @@ fn existing_argument(
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error),
     }
+}
+
+fn optional_argument_is_absent(
+    root: &rustx_confined_fs::PackageDirectory,
+    workspace: &Path,
+    path: &Path,
+) -> bool {
+    let Ok(relative) = path.strip_prefix(workspace) else {
+        return true;
+    };
+    // Only a component actually reached by confined resolution may be absent.
+    // External or cyclic links have no confined unresolved component.
+    root.resolve_resource(workspace, relative)
+        .ok()
+        .and_then(|resolution| resolution.unresolved_path)
+        .is_some_and(|unresolved| {
+            root.entry_metadata(&unresolved)
+                .is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+        })
 }
 
 fn commonjs_input_exists(

@@ -41,6 +41,8 @@ pub enum StdioPathKind {
     Directory,
     /// A path-qualified Node preload that may use `CommonJS` extension lookup.
     CommonJs,
+    /// An input that may be absent, including its parent directories.
+    OptionalInput,
     /// An explicit path that may name a new leaf in a writable directory.
     WritableLeaf,
 }
@@ -49,6 +51,7 @@ pub enum StdioPathKind {
 enum Operand {
     Value,
     Input,
+    OptionalInput,
     ExplicitInput,
     Directory,
     Loader,
@@ -142,6 +145,7 @@ fn interpreter_operand(name: &str, option: &str) -> Option<Operand> {
             "--import" | "--loader" | "--experimental-loader" => Some(Operand::Loader),
             // Node consumes a writable output operand in either argv spelling.
             "--redirect-warnings" => Some(Operand::Value),
+            "--env-file-if-exists" => Some(Operand::OptionalInput),
             _ => None,
         }
     } else {
@@ -203,6 +207,7 @@ fn argument_path<'a>(
     }
     let kind = match role {
         Operand::Input => StdioPathKind::Input,
+        Operand::OptionalInput => StdioPathKind::OptionalInput,
         Operand::ExplicitInput | Operand::Loader if explicit_stdio_path(value) => {
             StdioPathKind::Input
         }
@@ -429,7 +434,7 @@ pub fn stdio_argument_paths<'a>(
 #[cfg(test)]
 mod stdio_path_tests {
     use super::*;
-    use StdioPathKind::{CommonJs, Directory, Input, WritableLeaf};
+    use StdioPathKind::{CommonJs, Directory, Input, OptionalInput, WritableLeaf};
 
     const NO_PATHS: [(usize, StdioPathKind); 0] = [];
 
@@ -727,6 +732,26 @@ mod stdio_path_tests {
                         .any(|arg| arg == Err(UnqualifiedStdioScript))
                 );
             }
+        }
+    }
+
+    #[test]
+    fn node_optional_env_inputs_preserve_the_following_script_position() {
+        for program in ["node", "nodejs"] {
+            assert_eq!(
+                path_values(
+                    program,
+                    &["--env-file-if-exists", "./missing/file", "./server.js"]
+                ),
+                [(1, OptionalInput), (2, Input)]
+            );
+            assert_eq!(
+                path_values(
+                    program,
+                    &["--env-file-if-exists=./missing/file", "./server.js"]
+                ),
+                [(0, OptionalInput), (1, Input)]
+            );
         }
     }
 
