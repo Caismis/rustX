@@ -2092,7 +2092,7 @@
         }
       ],
       "commit": "c291e7961a515f6d7af9304e7fd1d257929aef26",
-      "local_sha256": "5dc87c6d478b181d3a1049072a5eab5926ad1edbd6bdd042fabc7cfce0d2b0db"
+      "local_sha256": "42964a84b7b89e56081fd9cf84a023d9613bc60df1e18cb4763e7b7bf08bacd4"
     },
     {
       "upstream": "packages/client/ui-settings-plugin-inventory/src/client/PluginInventorySettingsTab.tsx",
