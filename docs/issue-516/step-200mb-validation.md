@@ -36,7 +36,7 @@ pinned Playwright 1.63.0 Chromium 153 / SwiftShader image, 1440×1000, DPR 1,
 without an explicit CPU or memory quota. Runs are sequential with no concurrent
 builds/tests. Browser contexts are fresh; OS filesystem/code caches are not
 explicitly flushed. Test-machine/image details and 86 matching tested source hashes
-are in [the environment record](step-200mb-environment.json).
+are in [the environment record](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-516/step-200mb-environment.json).
 
 The native lane opens an actual committed delivery in the production application
 through App Server, Product Host authorization and native filesystem/range
@@ -58,8 +58,8 @@ retains its original cumulative gestures. Both check the maximum, not P95.
 Every settled run draws all 216 imported triangles and returns Worker, context,
 buffer, texture and URL counts to zero on close. The fixture's source exists in
 memory before demand, so it cannot substitute for the native transport result.
-Raw arrays: [native](step-200mb-native-samples.json),
-[fixture](step-200mb-samples.json).
+Raw arrays: [native](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-516/step-200mb-native-samples.json),
+[fixture](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-516/step-200mb-samples.json).
 
 ## Implementation and display quality
 
@@ -135,9 +135,9 @@ The 96-part assembly lifecycle demonstration grows from 444 triangles to
 envelope. Its message delivery/final result is deliberately held to inspect
 each stage; it is not a cold-performance result. Raw native availability and
 trusted partial input samples are in
-[the progressive capture](step-progressive-samples.json): 69 trusted partial
+[the progressive capture](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-516/step-progressive-samples.json): 69 trusted partial
 input samples have a 33.5-ms maximum and one created context. The
-[ordinary CAD capture](step-progressive-natural.json) separately records an
+[ordinary CAD capture](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-516/step-progressive-natural.json) separately records an
 unheld 113.4-ms window from first mesh availability to terminal import and one
 actual partial draw submission in that window. Later partial submissions are
 also retained; these submission observations are not physical presentation.
@@ -148,9 +148,9 @@ these runs; its rapid source envelope remains until the full mesh. This mechanis
 does not invent progress during atomic parser/tessellator work or replace the
 need to certify a complex approximately 200-MB assembly.
 
-![First completed part](cad-partial-first.png)
+![First completed part](https://raw.githubusercontent.com/Caismis/rustX/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-516/cad-partial-first.png)
 
-![More computed geometry](cad-partial-more.png)
+![More computed geometry](https://raw.githubusercontent.com/Caismis/rustX/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-516/cad-partial-more.png)
 
 ## Fidelity and resource evidence
 
@@ -202,9 +202,9 @@ streams per body during full adoption) for earlier calculated detail.
   handoff, CAD buffer ownership, face-color batching and pending-outline
   serialization have deterministic regressions.
 
-[Before-runtime samples](step-200mb-before-samples.json) retain three
+[Before-runtime samples](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-516/step-200mb-before-samples.json) retain three
 15-second failures with the stock SDK and the new typed adapter; that variant
-is not an immutable 3be97a1f4 baseline. [Before-quiet samples](step-200mb-before-quiet-samples.json)
+is not an immutable 3be97a1f4 baseline. [Before-quiet samples](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-516/step-200mb-before-quiet-samples.json)
 retain the intermediate strict input failures (59.2–67.1 ms): first picture was
 fast, but engine setup overlapped rough input. They are not accepted results.
 Earlier [large-STL/surface measurements](surface-preview-optimization.md) keep
@@ -215,6 +215,6 @@ screenshot reference or CAD precision was weakened to mark this reference green.
 Reproduction, including native Host setup and the source-path opt-in, is in
 [the benchmark instructions](production-fixture-benchmark.md).
 
-![Native rough source envelope](step-200mb-native-rough.png)
+![Native rough source envelope](https://raw.githubusercontent.com/Caismis/rustX/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-516/step-200mb-native-rough.png)
 
-![Complete imported geometry after reset](step-200mb-native-complete.png)
+![Complete imported geometry after reset](https://raw.githubusercontent.com/Caismis/rustX/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-516/step-200mb-native-complete.png)

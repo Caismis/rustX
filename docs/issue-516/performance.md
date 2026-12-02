@@ -3,7 +3,7 @@
 Measured on 2026-11-03 for implementation
 `575785d0c7ed29ea933ea8c07722870ba2317e26`. The [validation report](README.md) records current functional checks;
 [geometry contracts](../geometry-previews.md) define the unchanged admission limits.
-[Environment and digests](performance-environment.json) identify the source,
+[Environment and digests](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-516/performance-environment.json) identify the source,
 fixture bytes, browser and compiled artifacts used for these measurements.
 
 ## Environment and method
@@ -50,8 +50,8 @@ materials and bounds of 120 × 72 × 80 mm, with GLB coordinates in meters.
 | delivery | mounting-bracket.glb | first-open | 487.6 |
 | workbench | mounting-bracket.step | first-open | 2138.8 |
 
-Raw samples: [native delivery](native-display-timings.json),
-[native Workbench](native-workbench-display.json). Both use the real App Server,
+Raw samples: [native delivery](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-516/native-display-timings.json),
+[native Workbench](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-516/native-workbench-display.json). Both use the real App Server,
 Product Host, source authorization and existing document sidebar.
 
 ## Format and import matrix
@@ -69,7 +69,7 @@ All values are milliseconds. Import columns show delivery / later Workbench.
 | cube.brep | 902.6 | 900.9 | 584.1 / 578.3 |
 | cube-textured.glb | 186.1 | 192.4 | 58.5 / 2.6 |
 
-Raw samples: [format-display-timings.json](format-display-timings.json). The
+Raw samples: [format-display-timings.json](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-516/format-display-timings.json). The
 analytic cube corpus also covers ASCII/binary STL, embedded GLB texture, STEP
 inch conversion and unknown-unit BREP/STL. No geometry runtime loads during
 ordinary production startup; GLB/STL do not request the CAD Worker/WASM.
@@ -91,8 +91,8 @@ existing importer tolerances. Controls cause no additional complete source reads
 | CAD, 96 parts | pan | 683.7 / 733.0 | 33.3 / 100.1 | 30 | 40 / 60 |
 | CAD, 96 parts | picking | 63.3 / 165.1 | 16.7 / 99.9 | 2 | 5 / 8 |
 
-Raw samples and full long-task lists: [STL](stl-735000-vertices.json),
-[96-part CAD](cad-96-parts.json). Each test additionally opens a GLB cube and
+Raw samples and full long-task lists: [STL](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-516/stl-735000-vertices.json),
+[96-part CAD](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-516/cad-96-parts.json). Each test additionally opens a GLB cube and
 splits into two live models. Time from opening that second document through
 both painted panes was 2378.1 ms for STL + GLB and
 2197.2 ms for CAD + GLB. Split panes share the same viewport;
@@ -114,9 +114,9 @@ The same 2-CPU/2-GiB STL display probe produced these single-run observations:
 | Fixed studio lights before buffer/scan changes | 2427.4 | 783.3 |
 | Shipped studio lights and buffer/scan changes | 2746.2 | 1000.0 |
 
-Sources: [environment experiment](room-lighting-envelope.json),
-[studio comparison](studio-before-copy-envelope.json),
-[shipped envelope](stl-envelope.json). The viewport uses a hemisphere light and
+Sources: [environment experiment](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-516/room-lighting-envelope.json),
+[studio comparison](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-516/studio-before-copy-envelope.json),
+[shipped envelope](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-516/stl-envelope.json). The viewport uses a hemisphere light and
 an off-axis key/fill pair, with neutral tone mapping. Environment prefiltering
 caused a multi-second startup stall and is absent from the shipped path. These
 single samples do **not** establish a wall-time speedup from the later copy/scan

@@ -81,7 +81,7 @@ all remaining overhead is inherently required by rustX contracts is claimed.
 
 ## Startup, complete lifecycle and storage
 
-The [plain lifecycle details](evidence/final-lifecycle-details.json) retain three
+The [plain lifecycle details](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-481/evidence/final-lifecycle-details.json) retain three
 samples per case/side, phase deltas, controller/provider startup and teardown,
 CPU from process start through cleanup, and logical/allocated DB/WAL/SHM sizes.
 Each delta is computed inside one process before aggregation. Self CPU includes

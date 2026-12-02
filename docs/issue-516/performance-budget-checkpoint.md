@@ -56,9 +56,9 @@ not establish fidelity for every curved, thin, closed or non-manifold model.
 
 Milliseconds; orbit/pan columns are P50 / P95. These are exploratory captures,
 not cross-machine guarantees or final-commit acceptance. Source and fixture
-details are in the [environment record](performance-budget-checkpoint-environment.json);
+details are in the [environment record](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-516/performance-budget-checkpoint-environment.json);
 all samples, frame distributions, long tasks and retirement counts are in the
-[raw record](performance-budget-checkpoint-samples.json).
+[raw record](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-516/performance-budget-checkpoint-samples.json).
 
 | Configuration | Workload | First display | Orbit P50 / P95 | Pan P50 / P95 |
 | --- | --- | ---: | ---: | ---: |

@@ -71,13 +71,13 @@ unrelated auto-install attempt. No screenshot references or comparator settings
 are changed. These runs preserve the existing browser test bodies and assertions.
 
 Browser results and source/capture hashes are recorded in
-[takeover-evidence.json](takeover-evidence.json). The fixture build's explicit
+[takeover-evidence.json](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-516/takeover-evidence.json). The fixture build's explicit
 `esnext` target remains distinct from the ordinary application build, as described
 in [production-fixture reproduction](production-fixture-benchmark.md).
 
-[Orthographic menu](takeover-orthographic-menu.png) ·
-[English Parts search](takeover-parts-search-en.png) ·
-[Chinese dark Parts search](takeover-parts-search-zh.png).
+[Orthographic menu](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-516/takeover-orthographic-menu.png) ·
+[English Parts search](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-516/takeover-parts-search-en.png) ·
+[Chinese dark Parts search](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-516/takeover-parts-search-zh.png).
 
 To reproduce using the repository's pinned browser container and installed
 lockfile dependencies, from `web-console`:

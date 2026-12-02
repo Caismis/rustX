@@ -46,7 +46,7 @@ The pinned environment used Playwright 1.63.0 and Chrome for Testing
 manifest SHA was verified. It ran from a Bubblewrap read-only root filesystem,
 without host fonts; Helvetica resolved to Liberation Sans. The 17 changed PNGs,
 bounds, pixel counts, hashes and image/artifact provenance are recorded in the
-[reference diff manifest](ci-screenshot-reference-diffs-20261110.json), reviewed
+[reference diff manifest](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-516/ci-screenshot-reference-diffs-20261110.json), reviewed
 alongside the full Scheduler Workbench screenshot and all diff crops.
 
 ## Changes and validation

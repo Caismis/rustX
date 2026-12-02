@@ -22,4 +22,4 @@ Private pointer/inline/JSON census, allocator class-charged live allocations, Po
 
 No previous archive is recopied. Mutable workspaces/live databases, dependencies, authentication, duplicate provider stdout and binary/library artifacts are excluded. Read-only main-conflict assessment is included; no main merge, full integration CI or browser E2E was performed. PR #485 remains draft.
 
-[Report](../../2026-11-04-observation-ownership.md) · [Every value](../../2026-11-04-observation-ownership-tables.md) · [Manifest](manifest.json) · [Successful replay](replay-result.json).
+[Report](../../2026-11-04-observation-ownership.md) · [Every value](../../2026-11-04-observation-ownership-tables.md) · [Manifest](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/pi-durable-cost-model/evidence/observation-ownership-20261104/manifest.json) · [Successful replay](replay-result.json).

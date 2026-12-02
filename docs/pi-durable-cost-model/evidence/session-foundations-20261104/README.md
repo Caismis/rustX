@@ -22,4 +22,4 @@ Raw heap headers/sums are complete and independently Poisson-corrected. Class-ch
 
 Mutable workspaces/live databases, dependency trees, authentication, duplicate provider stdout and executable/compiler/library payloads are excluded. The archived consistent backups remain complete. No historical archive was recopied. Full CI/browser E2E/main merge were not performed; PR485 remains draft with existing conflicts.
 
-[Report](../../2026-11-04-session-foundations.md) · [All values](../../2026-11-04-session-foundations-tables.md) · [Manifest](manifest.json) · [Successful replay](replay-result.json).
+[Report](../../2026-11-04-session-foundations.md) · [All values](../../2026-11-04-session-foundations-tables.md) · [Manifest](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/pi-durable-cost-model/evidence/session-foundations-20261104/manifest.json) · [Successful replay](replay-result.json).
