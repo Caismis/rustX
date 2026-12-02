@@ -381,35 +381,16 @@ impl LocalExecutionEndpoint {
         };
         let (binding, listener, bundle) =
             Binding::reserve_local(reservation, &root.join("s"), &root.join("b"))?;
-        Ok(Self {
-            authority: EndpointAuthority::Reserved(Box::new(ReservedExecutionEndpoint {
+        Ok(Self::from_reservation(
+            workspace,
+            ReservedExecutionEndpoint {
                 binding,
                 listener: ExecutionListener::Unix(listener),
                 bootstrap: root.join("b"),
                 bundle,
                 _private: Some(private),
-            })),
-            connection: Mutex::new(None),
-            connection_released: tokio::sync::Notify::new(),
-            accept_stop: tokio_util::sync::CancellationToken::new(),
-            settlement: Mutex::default(),
-            settlement_changed: std::sync::Condvar::new(),
-            #[cfg(test)]
-            settlement_joined: tokio::sync::Notify::new(),
-            #[cfg(test)]
-            test_hooks: Mutex::default(),
-            #[cfg(feature = "test-support")]
-            save_abort_gate: Mutex::default(),
-            data_slots: Arc::new(Semaphore::new(MAX_DATA_RECORDS_PER_CONNECTION)),
-            agent_writer: Arc::new(Semaphore::new(1)),
-            admission: std::sync::OnceLock::new(),
-            user_root: std::sync::OnceLock::new(),
-            managed_output: std::sync::OnceLock::new(),
-            stdio_mcp: std::sync::OnceLock::new(),
-            user_skill_flights: skill_sync::SyncFlights::default(),
-            recovery_fence: None,
-            workspace,
-        })
+            },
+        ))
     }
 
     /// Reserves a WebSocket binding: the loopback TCP listener plus the
@@ -444,14 +425,21 @@ impl LocalExecutionEndpoint {
         };
         let (binding, listener, bundle) =
             Binding::reserve_websocket(reservation, listen, &bootstrap, public_url)?;
-        Ok(Self {
-            authority: EndpointAuthority::Reserved(Box::new(ReservedExecutionEndpoint {
+        Ok(Self::from_reservation(
+            workspace,
+            ReservedExecutionEndpoint {
                 binding,
                 listener: ExecutionListener::WebSocket(listener),
                 bootstrap,
                 bundle,
                 _private: None,
-            })),
+            },
+        ))
+    }
+
+    fn from_reservation(workspace: PathBuf, reservation: ReservedExecutionEndpoint) -> Self {
+        Self {
+            authority: EndpointAuthority::Reserved(Box::new(reservation)),
             connection: Mutex::new(None),
             connection_released: tokio::sync::Notify::new(),
             accept_stop: tokio_util::sync::CancellationToken::new(),
@@ -472,7 +460,7 @@ impl LocalExecutionEndpoint {
             user_skill_flights: skill_sync::SyncFlights::default(),
             recovery_fence: None,
             workspace,
-        })
+        }
     }
 
     fn reservation(&self) -> &ReservedExecutionEndpoint {
