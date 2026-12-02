@@ -2403,6 +2403,7 @@ pub async fn capability_projection_covers_mcp_origins(
                 })
                 .await,
         ));
+    assert!(capabilities.revision.get() >= 1);
     let mcp: Vec<_> = capabilities
         .tools
         .iter()
