@@ -144,6 +144,9 @@ test('a configured full runtime pool still serves the selected conversation hist
     await expect(transcript.getByText('Fork source', { exact: true })).toBeVisible();
     await expect(transcript.getByText('Completed fork answer.', { exact: true })).toBeVisible();
     await expect(page.getByText(/Operation rejected.*capacity/)).toHaveCount(0);
+    // Cold durable history paints before attachment admission, so transcript
+    // visibility no longer implies the runtime resume has reached the wire.
+    await expect.poll(() => wire.requests.filter(row => row.method === 'thread/resume').length).toBe(1);
     const resumesBeforeTrajectory = wire.requests.filter(row => row.method === 'thread/resume').length;
     expect(resumesBeforeTrajectory).toBe(1);
     await page.getByRole('tab', { name: 'Trajectory', exact: true }).click();
