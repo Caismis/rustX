@@ -119,8 +119,6 @@ impl PublicationDraft {
             ProjectionMetadata, RuntimeClientCheckpoint, certified_checkpoint_fit,
         };
         use prepared_capture::CapturedCheckpoint;
-        #[cfg(test)]
-        let started = std::time::Instant::now();
         let next = self
             .seed
             .cursor
@@ -263,7 +261,6 @@ impl PublicationDraft {
             let mut profile = profile.lock().unwrap();
             profile.records += 1;
             profile.bytes += encoded;
-            profile.encode_us += started.elapsed().as_micros();
         }
         Ok(EncodedPublication {
             seed: Arc::new(self.seed),
@@ -759,20 +756,7 @@ impl RuntimeClientProjection {
         if events.is_empty() && !replacement {
             return None;
         }
-        #[cfg(test)]
-        let seed_started = self
-            .encoding_profile
-            .as_ref()
-            .map(|_| std::time::Instant::now());
         let seed = self.capture_working_seed();
-        #[cfg(test)]
-        if let Some(started) = seed_started {
-            let mut profile = self.encoding_profile.as_ref().unwrap().lock().unwrap();
-            profile.seed_us += started.elapsed().as_micros();
-            profile.content_metadata_max = profile
-                .content_metadata_max
-                .max(self.content_metadata.len());
-        }
         Some(PublicationDraft {
             previous: Some(self.checkpoint_seed()),
             #[cfg(test)]
