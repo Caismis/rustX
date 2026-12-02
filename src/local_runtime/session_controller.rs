@@ -317,23 +317,9 @@ impl SessionController {
         &self,
         settings: SessionPersistentState,
     ) -> Result<SessionTransitionResult, SessionError> {
-        self.create_session_with_binding(settings, Vec::new(), None, |_| {})
+        self.create_session_for(settings, Vec::new(), None, None, || Ok(()), |_| {})
             .await
     }
-
-    /// Install the captured process authority before publishing listable identity.
-    /// No await separates installation, publication and pre-visibility rollback.
-    pub(crate) async fn create_session_with_binding(
-        &self,
-        settings: SessionPersistentState,
-        dynamic_tools: Vec<crate::tools::host::HostToolDefinition>,
-        binding: Option<super::configuration::AdmittedSessionConfig>,
-        published: impl FnOnce(&SessionTransitionResult),
-    ) -> Result<SessionTransitionResult, SessionError> {
-        self.create_session_for(settings, dynamic_tools, binding, None, || Ok(()), published)
-            .await
-    }
-
     pub(crate) async fn create_session_for(
         &self,
         settings: SessionPersistentState,
