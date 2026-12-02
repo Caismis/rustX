@@ -9,7 +9,7 @@ import type { Translate } from '../../locale/translation';
  * relationship. Missing bridge evidence leaves a request as a marker, with separate numeric metrics.
  */
 import { trajectoryItems, isInspectable, type TrajectoryProjection } from './layout';
-import type { TraceKind, TraceRecord } from '../../../../protocol/app-server/v81';
+import type { TraceKind, TraceRecord } from '../../../../protocol/app-server/v83';
 
 /** Horizontal projection of the overview's domain: equal-width operations, or
  * recorded durations with idle time compressed, the two Harness exposes. */
@@ -77,9 +77,6 @@ function laneOf(kind: TraceKind): number {
   return 0;
 }
 
-/** Lane titles, top to bottom. */
-export const TRAJECTORY_LANES = ['Input', 'Model', 'Tools'] as const;
-
 /** Kinds whose failure state should read as an error in the overview. */
 function isError(record: TraceRecord): boolean {
   return record.state === 'failed' || record.state === 'timed_out' || record.state === 'denied';
@@ -91,7 +88,7 @@ function isError(record: TraceRecord): boolean {
  */
 function label(tx: Translate, record: TraceRecord): string {
   if (record.kind === 'request') return tx('trajectory:kind.assistant');
-  if (record.kind === 'compaction') return tx('trajectory:kind.compacted');
+  if (record.kind === 'compaction') return tx('trajectory:copy.compaction');
   return tx(`trajectory:kind.${record.kind}`);
 }
 

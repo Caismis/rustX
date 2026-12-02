@@ -1,6 +1,7 @@
 import { expect, it, vi } from 'vitest';
 import { FirstSubmissions, type FirstDraft } from '../src/app/new-conversation/first-submit';
 import { firstSubmitPort } from '../src/app/new-conversation/port';
+import { AppServerClient } from '../src/client/app-server';
 
 // Regression: a send that lands inside the just-forked Session's attach/resync
 // churn must not be silently dropped. The wire evidence (no session/submissionIntent
@@ -35,6 +36,9 @@ function churning(overrides?: { connection?: string }) {
       state.connection = 'connected';
       return { current: () => true, validate: async () => true };
     }),
+    recordSubmissionIntent(...args: Parameters<AppServerClient['recordSubmissionIntent']>) {
+      return AppServerClient.prototype.recordSubmissionIntent.apply(this, args);
+    },
     waitForAttachment: vi.fn(async (_id: string, fence: () => boolean) => {
       ops.push('waitForAttachment');
       if (!fence()) throw new Error('Conversation connection changed. Your input was not sent.');

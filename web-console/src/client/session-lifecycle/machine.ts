@@ -1,5 +1,5 @@
 import { assign, raise, setup, type ActorRefFrom } from 'xstate';
-import type { AttachmentTarget, RuntimeClientSessionDeletionResult } from '../../../../protocol/app-server/v81';
+import type { AttachmentTarget, RuntimeClientSessionDeletionResult } from '../../../../protocol/app-server/v83';
 import { emptyFacts, sameClaim, type Admission, type Attached, type LifecycleFacts, type Observation, type SessionLifecyclePort } from './port';
 
 type Kind = 'open' | 'release' | 'switch' | 'delete' | 'recover' | 'inspect';
@@ -109,7 +109,7 @@ async function execute(self: { getSnapshot(): { context: LifecycleContext }; sen
       const node = op.node ?? selected!.node;
       if (!current()) { self.send({ type: 'SETTLED', token: op.token, outcome: { ok: true } }); return; }
       if (selected) self.send({ type: 'SELECTION', token: op.token, ...selected });
-      self.send({ type: 'NODE', token: op.token, node });
+      self.send({ type: 'NODE', token: op.token, node, conversation: selected?.conversation });
       const f = context().facts;
       if (f.target) {
         if (f.attachmentNodeId !== node) throw new Error('The previous Node still owns an attachment. Release it before opening another node.');
@@ -123,15 +123,13 @@ async function execute(self: { getSnapshot(): { context: LifecycleContext }; sen
         const admission = await port.admit(current);
         const admitted = () => !!admission && admission.current() && current();
         if (admission && admitted()) {
-          const conversation = context().facts.nodeConversationId ?? await port.conversation(node, admitted);
+          // session/read already carries the active Node's immutable
+          // Conversation; only an addressed Node still needs its own read.
+          const conversation = context().facts.nodeConversationId ?? selected?.conversation ?? await port.conversation(node, admitted);
           if (admitted()) {
             self.send({ type: 'NODE', token: op.token, node, conversation });
             submit();
-            const result = await port.attach(node, conversation, { current: admitted, sent: proof.sent, validate: async signal => {
-              const valid = await admission.validate(signal);
-              if (valid && admitted()) port.cold(admitted);
-              return valid && admitted();
-            } });
+            const result = await port.attach(node, conversation, { current: admitted, sent: proof.sent, validate: async signal => await admission.validate(signal) && admitted() });
             if (settlement()) {
               self.send({ type: 'ATTACH_ACK', token: op.token, result });
               if (result.target.session_id !== context().id || result.target.conversation_id !== conversation) throw new Error('Mismatched attachment identity.');

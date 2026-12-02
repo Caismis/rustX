@@ -1,6 +1,6 @@
 import { useToolInspection } from './tool-inspection';
 import { useTranslation } from '../../locale/react';
-import type { ForegroundToolExecution } from '../../../../protocol/app-server/v81';
+import type { ForegroundToolExecution } from '../../../../protocol/app-server/v83';
 import { useToolInput } from './tool-source';
 import { readImageName, toolCard } from '../../bindings/tools';
 import { askUserRecord, askUserRow } from '../../bindings/ask-user';
@@ -47,7 +47,10 @@ export function Tool({ tool: original, messageId }: { tool: ForegroundToolExecut
   const readImage = view.variant === 'image';
   const imageName = readImageName(view.path);
   const title = readImage ? tx('tools:tool-card.read-image') : tool.tool_id === 'tool-todo' ? tx('tools:todo.title') : view.title;
-  const openPath = readImage && openFile && view.path && !['failure', 'cancelled', 'uncertain'].includes(view.state) ? () => openFile({ path: view.path! }) : undefined;
+  const fileTool = view.variant === 'image' || view.variant === 'read' || view.variant === 'write' || view.variant === 'edit';
+  const openPath = fileTool && openFile && view.path && !['failure', 'cancelled', 'uncertain'].includes(view.state)
+    ? () => openFile(view.filePathLine !== undefined ? { path: view.path!, line: view.filePathLine } : { path: view.path! })
+    : undefined;
   const summary = readImage && view.path === view.summary ? imageName ?? view.summary : view.summary;
   return <ToolCard disclosure={disclosure ? { open, toggle: () => { if (!open) input.expand(); disclosure.toggle(key); } } : undefined}
     onExpand={input.expand} onOpenPath={openPath}

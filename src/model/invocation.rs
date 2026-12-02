@@ -56,7 +56,6 @@
 //! to own fields such as `thinking`, `reasoning`, `temperature`, or
 //! `output_config`.
 
-use rustx_types::model::request_params::append_content_modalities;
 pub use rustx_types::model::session::ModelSelection;
 use std::collections::BTreeMap;
 use std::fmt;
@@ -439,6 +438,17 @@ impl ResolvedModelInvocation {
         self.effective_output_tokens
     }
 
+    /// Explicit provider-native reasoning allocation frozen in this Profile.
+    /// The caller must reserve additional output for the visible response.
+    /// `None` does not imply reasoning is disabled.
+    ///
+    /// # Errors
+    /// Rejects an enabled Anthropic thinking budget that is missing, below 1024,
+    /// nonintegral, or outside the supported output token domain.
+    pub fn reasoning_output_minimum(&self) -> Result<Option<u32>, String> {
+        reasoning_output_minimum(self.protocol, &self.request_params)
+    }
+
     /// The resolved runtime generation-safety policy of this invocation.
     ///
     /// This is the **policy-resolution seam**: it decides what the runtime's
@@ -575,6 +585,81 @@ impl ResolvedModelInvocation {
             capabilities: &self.capabilities,
             declared_capabilities: &self.declared_capabilities,
         }
+    }
+}
+
+pub(crate) fn reasoning_output_minimum(
+    protocol: ModelProtocol,
+    params: &RequestParams,
+) -> Result<Option<u32>, String> {
+    if protocol != ModelProtocol::AnthropicMessages {
+        return Ok(None);
+    }
+    let Some(thinking) = params.get("thinking") else {
+        return Ok(None);
+    };
+    if thinking.get("type").and_then(serde_json::Value::as_str) != Some("enabled") {
+        return Ok(None);
+    }
+    thinking
+        .get("budget_tokens")
+        .and_then(serde_json::Value::as_u64)
+        .and_then(|value| u32::try_from(value).ok())
+        .filter(|value| *value >= 1024)
+        .map(Some)
+        .ok_or_else(|| {
+            "enabled Anthropic thinking requires budget_tokens between 1024 and u32::MAX".into()
+        })
+}
+
+#[cfg(test)]
+mod reasoning_minimum_tests {
+    use super::{ModelProtocol, RequestParams, reasoning_output_minimum};
+    use serde_json::json;
+
+    #[test]
+    fn only_explicit_valid_anthropic_enabled_budget_is_a_minimum() {
+        let mut params = RequestParams::new();
+        params.insert(
+            "thinking".into(),
+            json!({"type":"enabled","budget_tokens":8192}),
+        );
+        assert_eq!(
+            reasoning_output_minimum(ModelProtocol::AnthropicMessages, &params).unwrap(),
+            Some(8192)
+        );
+        assert_eq!(
+            reasoning_output_minimum(ModelProtocol::OpenAiResponses, &params).unwrap(),
+            None
+        );
+        for bad in [
+            json!(null),
+            json!(0),
+            json!(500),
+            json!(1023),
+            json!(-1),
+            json!(1.5),
+            json!(u64::MAX),
+        ] {
+            params.insert(
+                "thinking".into(),
+                json!({"type":"enabled","budget_tokens":bad}),
+            );
+            assert!(reasoning_output_minimum(ModelProtocol::AnthropicMessages, &params).is_err());
+        }
+        params.insert(
+            "thinking".into(),
+            json!({"type":"enabled","budget_tokens":1024}),
+        );
+        assert_eq!(
+            reasoning_output_minimum(ModelProtocol::AnthropicMessages, &params).unwrap(),
+            Some(1024)
+        );
+        params.insert("thinking".into(), json!({"type":"adaptive"}));
+        assert_eq!(
+            reasoning_output_minimum(ModelProtocol::AnthropicMessages, &params).unwrap(),
+            None
+        );
     }
 }
 
@@ -1275,25 +1360,6 @@ fn protocol_name(protocol: ModelProtocol) -> String {
         .ok()
         .and_then(|value| value.as_str().map(ToOwned::to_owned))
         .unwrap_or_else(|| format!("{protocol:?}"))
-}
-
-/// Whether every canonical modality present in a message list is supported.
-///
-/// This is the early rejection boundary: the runtime refuses content its
-/// effective capabilities cannot represent *before* a provider request is
-/// opened, so the provider is never the first validator of a known rustX
-/// capability mismatch.
-///
-/// # Errors
-///
-/// Returns [`ModelErrorKind::Unsupported`] naming the unsupported modality.
-pub fn validate_content_modalities<'a>(
-    messages: impl IntoIterator<Item = &'a crate::model::input::ModelInputMessage>,
-    capabilities: &ModelCapabilities,
-) -> Result<(), ModelError> {
-    let mut required = Vec::new();
-    append_content_modalities(messages, &mut required);
-    validate_required_modalities(&required, capabilities)
 }
 
 pub(crate) fn validate_required_modalities(

@@ -12,6 +12,7 @@ import { AgentTranscript } from './AgentTranscript';
 import { ContextSeat } from './ContextSeat';
 import { CompactionCheckpoint } from './CompactionCheckpoint';
 import { useCompactionHistory } from './useCompactionHistory';
+import { Button } from '../../presentation/primitives/Button';
 import { sameWorkflowView, useWorkflowContent } from './useWorkflowContent';
 import { ConversationStats } from './UsageStats';
 import { TodoDock } from '../composer/TodoDock';
@@ -23,26 +24,27 @@ import { ChatViewport } from '../../presentation/layout/ChatViewport';
 import { Trajectory } from '../trajectory/Trajectory';
 import { SessionPanel } from './SessionPanel';
 import type { ResponseAction } from '../commands/native';
-import type { CanonicalContentLocator, CompletedResponseView, SessionMessageVersion } from '../../../../protocol/app-server/v81';
+import type { CanonicalContentLocator, CompletedResponseView, SessionMessageVersion } from '../../../../protocol/app-server/v83';
 import { sameTarget } from '../../../../protocol/app-server/attachment-identity';
 import { useMessageVersions } from './message-version-reading';
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { responseRetryReady, type ResponseRetry } from './response-retry';
 import { UserMessage, AssistantMessage, MessageFile } from '../../presentation/agent/Message';
-import pendingCss from './PendingMessage.module.css';
 import { AttachmentCard } from '../../presentation/attachments/AttachmentCard';
 import { useTranslation } from '../../locale/react';
 import { TurnNavigator } from './TurnNavigator';
 import { transcriptContent, transcriptPresentation, turnAnchor } from '../../client/transcript';
 import { firstSubmissions } from '../new-conversation/first-submit';
 import { ConversationRunCanvasHost } from '../workflows/run-canvas/ConversationRunCanvasHost';
+import { ExpressEventContext } from '../../presentation/markdown/ExpressCard';
 
-export function ConversationLive({ client, sessionId, mode, disabled, historicalPending, retry, forking, onHistorical, previewCurrent, onMode, messageVersionFocus, onRetryMessage, onSwitchMessageVersion }: {
+export function ConversationLive({ client, sessionId, mode, disabled, historicalPending, retry, forking, onHistorical, previewCurrent, onMode, versionDestination, messageVersionFocus, onRetryMessage, onSwitchMessageVersion }: {
   client: AppServerClient; sessionId?: string; mode: 'chat' | 'trajectory'; disabled: boolean; historicalPending?: boolean; forking?: CompletedResponseView;
   onMode?: (mode: 'chat' | 'trajectory') => void;
   retry?: ResponseRetry;
   onHistorical: (id: ResponseAction, response: CompletedResponseView) => void;
   previewCurrent?: () => boolean;
+  versionDestination?: string;
   messageVersionFocus?: { conversationId: string; messageId?: string };
   onRetryMessage?: (locator: CanonicalContentLocator, replacementText?: string) => void;
   onSwitchMessageVersion?: (version: SessionMessageVersion) => void;
@@ -117,6 +119,10 @@ export function ConversationLive({ client, sessionId, mode, disabled, historical
   }, [client, sessionId, messageVersionFocus, messageControls, view?.target, view?.readable, view?.history]);
   const waiting = !!submission && (['attaching', 'uploading', 'admitting'].includes(submission.phase) || !!view?.submissions?.some(value => value.messageId === submission.acceptedMessageId));
   const readingScope = useMemo(() => ({ endpoint: readingOwner.endpoint, authority: readingOwner.authority, authorityRevision: readingOwner.authorityRevision, conversation: view?.conversation_id, replay: retry?.view }), [readingOwner.endpoint, readingOwner.authority, readingOwner.authorityRevision, view?.conversation_id, retry?.view]);
+  // Detached-reading memory shares the logical reading identity: a remount
+  // caused by attachment churn inside the same Conversation restores, while a
+  // different Conversation, authority or Session never inherits the offset.
+  const scrollMemoryKey = useMemo(() => JSON.stringify([view?.id, readingOwner.endpoint, readingOwner.authority, readingOwner.authorityRevision, view?.conversation_id]), [view?.id, readingOwner.endpoint, readingOwner.authority, readingOwner.authorityRevision, view?.conversation_id]);
   const presentationOwner = useMemo(() => Symbol('released conversation text'), [client, sessionId, readingOwner.endpoint, readingOwner.authority, readingOwner.authorityRevision, view?.nodeId, view?.conversation_id, retry?.view]);
   const workflowView = useClientSelector(client, state => sessionId ? state.views[sessionId] : undefined, sameWorkflowView);
   const standaloneWorkflows = useWorkflowContent(client, workflowView, !scope && !readingPending && !view?.retrying && !view?.readingPreview && !view?.history?.window);
@@ -124,6 +130,29 @@ export function ConversationLive({ client, sessionId, mode, disabled, historical
   const contentView = useMemo(() => Symbol('root content view'), [view?.observation, sessionId, mode, scope?.selected]);
   const currentContentView = useRef(contentView); currentContentView.current = contentView;
   const ownsContent = useMemo(() => () => currentContentView.current === contentView && mode === 'chat' && !scope?.selected && !!view?.observation && !!sessionId && client.isAttachmentObservationCurrent(sessionId, view.observation), [contentView, mode, scope?.selected, client, sessionId, view?.observation]);
+  const [eventError, setEventError] = useState<{ owner: symbol; message: string }>();
+  const eventInFlight = useRef<symbol>(undefined);
+  const eventReady = !!view?.readable && !view.disabled && !view.readingPreview && !historicalPending
+    && !readingPending && mode === 'chat' && !scope?.selected;
+  const sendExpressEvent = useMemo(() => {
+    if (!eventReady || !sessionId || !view?.target || !view.observation) return undefined;
+    const { target, observation } = view;
+    const current = () => {
+      const live = client.getSnapshot().views[sessionId];
+      return ownsContent() && sameTarget(live?.target, target) && client.isAttachmentControlCurrent(sessionId, observation)
+        && !live?.snapshot?.shutting_down && !live?.snapshot?.durability_failure;
+    };
+    return (message: string) => {
+      if (!current() || eventInFlight.current === contentView) return;
+      eventInFlight.current = contentView;
+      setEventError(undefined);
+      void client.send(sessionId, message, [], 'send', undefined, current).catch(cause => {
+        if (current()) setEventError({ owner: contentView, message: cause instanceof Error ? cause.message : String(cause) });
+      }).finally(() => {
+        if (eventInFlight.current === contentView) eventInFlight.current = undefined;
+      });
+    };
+  }, [client, contentView, eventReady, ownsContent, sessionId, view?.observation, view?.target]);
   const ownsHistory=()=>{
     if(!view?.readingPreview||!view.history?.page.source_cut||currentContentView.current!==contentView||mode!=='chat'||scope?.selected)return false;
     const state=client.getSnapshot(),current=state.views[view.id];
@@ -174,18 +203,58 @@ export function ConversationLive({ client, sessionId, mode, disabled, historical
       {contentNode}
     </ConversationRunCanvasHost>
   );
+  const needsPrefix = mode === 'trajectory' && !!view?.hasBranches && view.readable
+    && !view.retrying && !view.readingPreview && !!view.trace && view.trace.page.next_cursor == null;
+  const prefixReady = !needsPrefix || view?.trace?.lineageCursor !== undefined || !!view?.trace?.error || !!view?.trace?.lineageError;
+  useEffect(() => {
+    if (needsPrefix && !prefixReady && !view?.trace?.loading && sessionId) void client.loadLineageTrace(sessionId);
+  }, [client, sessionId, needsPrefix, prefixReady, view?.trace?.loading, view?.trace?.epoch, view?.conversation_id]);
+  const currentLedger = mode === 'trajectory' && view?.trace ? <Trajectory key={view.conversation_id} cache={view.trace} onLatest={() => void client.returnToLatestTrace(view.id).then(() => client.loadInitialTrace(view.id))} onSelect={id => client.selectTrace(view.id, id)} onLoadDetail={id => { void client.loadTraceDetail(view.id, id); }} loadEarlier={before => void client.loadEarlierTrace(view.id, before).catch(() => {})}
+        messageHistory={switchVersion && !view.readingPreview && !view.retrying ? { versions, switchVersion, disabled: view.disabled || !view.safe || historicalPending } : undefined}/> : undefined;
+  const owner = JSON.stringify([sessionId, mode, readingOwner.endpoint, readingOwner.authority, readingOwner.authorityRevision, client.getSnapshot().generation]);
+  type VersionFrame = { conversation: string; body: ReactNode };
+  const released = useRef<(VersionFrame & { client: AppServerClient; owner: string; alternate?: VersionFrame; destination?: string })>(undefined);
+  const last = released.current;
+  const sameReader = last?.client === client && last.owner === owner && readingOwner.connected;
+  if (!sameReader) released.current = undefined;
+  const destination = versionDestination ?? (sameReader && messageVersionFocus?.conversationId === last.destination ? last.destination : undefined);
+  const liveBody = view?.readable && !view.retrying && !view.readingPreview
+    && (mode === 'chat' || !!view.trace && prefixReady);
+  const cachedDestination = sameReader && last.alternate?.conversation === destination ? last.alternate : undefined;
+  // A selected version has durable text even while its runtime is starting.
+  // Keep that exact frame through the gap between resume and checkpoint.
+  const destinationPreview = mode === 'chat' && !!destination && !cachedDestination && view?.conversation_id === destination
+    && view.readingPreview && !readingPending && !view.history?.error && readingEntries.some(entry => entry.item.type === 'message');
+  if (destination && sameReader && sessionId && !client.getSnapshot().views[sessionId]?.error && !view?.trace?.error
+    && !destinationPreview && (!liveBody || view.conversation_id !== destination)) {
+    // Keep the last committed version readable until its successor has rows.
+    // The inert subtree has no input or focus authority during the handoff.
+    last.destination = destination;
+    const frame = cachedDestination ?? last;
+    return wrapCanvas(<div inert style={{ display: 'contents' }}>{frame.body}</div>);
+  }
+  const present = (body: ReactNode) => {
+    // Switching tabs mid-handoff may reveal the old version after its claim
+    // was released. Its rows can still bridge the rest of this transition.
+    const provisional = !sameReader && view && destination && view.conversation_id !== destination;
+    if (view && (liveBody || provisional || destinationPreview)) {
+      const alternate = sameReader && last.conversation !== view.conversation_id
+        ? { conversation: last.conversation, body: last.body } : released.current?.alternate;
+      released.current = { client, owner, conversation: view.conversation_id, body, alternate,
+        destination: provisional || destinationPreview ? destination : undefined };
+    }
+    return wrapCanvas(<div inert={!!provisional} style={{ display: 'contents' }}>{body}</div>);
+  };
+  if (currentLedger) return present(currentLedger);
   if (sessionId && tracePreview) return wrapCanvas(<Trajectory key={sessionId} cache={tracePreview.cache} onSelect={id => client.selectTrace(sessionId, id)} onLoadDetail={id => { if (readingOwner.connected) void client.loadTraceDetail(sessionId, id); }} loadEarlier={() => void client.loadEarlierTrace(sessionId).catch(() => {})}/>);
   if (sessionId && mode === 'trajectory' && readingOwner.coldReadable && !view?.trace) return <ChatViewport latestLabel={tx('agent:agent-transcript.return-to-latest')}>
-    {readingOwner.loading && !waiting && <div className={pendingCss.root}><ConversationSkeleton label={tx('common:activity.loading')}/></div>}
+    {readingOwner.loading && !waiting && <div className="h-[2px] w-full bg-[var(--dsw-alias-bg-skeleton)] animate-pending-reveal motion-reduce:animate-none" role="status" aria-label={tx('common:activity.loading')}/>}
   </ChatViewport>;
   if (!view) return sessionId ? <ChatViewport latestLabel={tx('agent:agent-transcript.return-to-latest')}>
-    {readingOwner.loading && !waiting && <div className={pendingCss.root}><ConversationSkeleton label={tx('common:activity.loading')}/></div>}
+    {readingOwner.loading && !waiting && <div className="h-[2px] w-full bg-[var(--dsw-alias-bg-skeleton)] animate-pending-reveal motion-reduce:animate-none" role="status" aria-label={tx('common:activity.loading')}/>}
     <PendingMessage client={client} sessionId={sessionId}/>
   </ChatViewport> : null;
-  return wrapCanvas(mode === 'trajectory' && view.trace
-    ? <Trajectory key={`${view.id}:${view.target?.attachment_id}`} cache={view.trace} onLatest={() => void client.returnToLatestTrace(view.id).then(() => client.loadInitialTrace(view.id))} onSelect={id => client.selectTrace(view.id, id)} onLoadDetail={id => { void client.loadTraceDetail(view.id, id); }} loadEarlier={before => void client.loadEarlierTrace(view.id, before).catch(() => {})}
-        messageHistory={switchVersion && !view.readingPreview && !view.retrying ? { versions, switchVersion, disabled: view.disabled || !view.safe || historicalPending } : undefined}/>
-    : <JournalSourceProvider presentationOwner={presentationOwner} historical={view.readingPreview || !!view.history?.window} content={content} messages={view.messages} transcript={view.transcript} history={view.history?.page} source={readingPending ? undefined : view.readingPreview&&view.history?.page.source_cut?{client,sessionId:view.id,nodeId:view.nodeId,historyCut:view.history.page.source_cut,cut:()=>undefined,owned:ownsHistory}:view.target ? {client,target:view.target,cut:()=>client.getSnapshot().views[view.id]?.checkpoint?.read_cut,owned:ownsContent} : undefined}><ToolInspectionContext value={inspect}><ChatViewport chromeVisible={!scope?.selected} ref={viewport} key={view.id} resetKey={readingScope} latestLabel={tx('agent:agent-transcript.return-to-latest')}
+  return present(<JournalSourceProvider presentationOwner={presentationOwner} historical={view.readingPreview || !!view.history?.window} content={content} messages={view.messages} transcript={view.transcript} history={view.history?.page} source={readingPending ? undefined : view.readingPreview&&view.history?.page.source_cut?{client,sessionId:view.id,nodeId:view.nodeId,historyCut:view.history.page.source_cut,cut:()=>undefined,owned:ownsHistory}:view.target ? {client,target:view.target,cut:()=>client.getSnapshot().views[view.id]?.checkpoint?.read_cut,owned:ownsContent} : undefined}><ToolInspectionContext value={inspect}><ChatViewport chromeVisible={!scope?.selected} ref={viewport} key={view.id} resetKey={readingScope} memoryKey={scrollMemoryKey} latestLabel={tx('agent:agent-transcript.return-to-latest')}
       overlay={<>{!readingPending && <TurnNavigator key={`rail:${view.id}:${view.target?.attachment_id}`} previewCurrent={previewCurrent} client={client} sessionId={view.id} active={active} onNavigate={turn=>{
         let clientIntent: number | undefined;
         const clientCurrent = () => {
@@ -200,13 +269,23 @@ export function ConversationLive({ client, sessionId, mode, disabled, historical
         }
       }}/>}<SessionPanel key={view.id} client={client} sessionId={view.id}/></>}
       latestTurn={view.attempt && ['admitted','running'].includes(view.attempt.phase.type) ? turnAnchor({conversation_id:view.conversation_id,attempt_id:view.attempt.attempt_id,attempt_id_source:view.attempt.attempt_id_source}) : undefined}
-      initialHistoryLoading={readingPending || view.readingPreview || view.history?.initialLoading} historical={!!view.history?.window && !view.readingPreview} onLatest={() => { client.returnToLatest(view.id); void client.loadInitialHistory(view.id); }} onActiveTurn={setActive}>
-      {(view.messages.length > 0 || !!view.transcript.entries?.length || !waiting) && <AgentTranscript accepted={[...(view.submissions ?? []), ...(view.sendingSubmissions ?? [])].filter(value => value.messageId !== submission?.acceptedMessageId && value.placement !== 'queued')} publicationHeads={view.publicationHeads} retrying={view.retrying} compactions={checkpoints.map(({ head, command }) => ({ head, content: <CompactionCheckpoint head={head} client={client} sessionId={view.id} readable={!readingPending && view.readable && !view.readingPreview} title={command ? tx('agent:context.command-title') : undefined}/> }))} contextActivity={!readingPending && !view.retrying && !view.readingPreview && <ContextSeat key={`${view.id}:${view.target?.attachment_id}`} client={client} sessionId={view.id}/>} requestFeedback={requestFeedback} snapshot={view} workflows={!readingPending && !view.retrying && !view.readingPreview && !view.history?.window ? workflows.snapshot : undefined} history={view.history} loadLater={readingPending ? undefined : () => client.loadLater(view.id)} loadEarlier={readingPending ? undefined : () => { viewport.current?.beginNavigation(); void (view.readingPreview ? client.loadEarlierPreview(view.id) : client.loadEarlier(view.id)).catch(() => {}); }} lineageSwitchSafe={view.safe} forking={forking} historicalDisabled={view.disabled || historicalPending} onHistorical={onHistorical}
+      initialHistoryLoading={readingPending || view.readingPreview || view.history?.initialLoading} historical={!!view.history?.window && !view.readingPreview} onLatest={() => { client.returnToLatest(view.id); void client.loadInitialHistory(view.id); }} onActiveTurn={setActive}
+      onReachTop={!readingPending && !view.retrying && !view.history?.initialLoading && !view.history?.loading && view.history?.page.next_cursor != null ? () => { viewport.current?.beginNavigation(); void (view.readingPreview ? client.loadEarlierPreview(view.id) : client.loadEarlier(view.id)).catch(() => {}); } : undefined}>
+      <ExpressEventContext value={sendExpressEvent}>
+      {(view.messages.length > 0 || !!view.transcript.entries?.length || !waiting) && <AgentTranscript accepted={[...(view.submissions ?? []), ...(view.sendingSubmissions ?? [])].filter(value => value.messageId !== submission?.acceptedMessageId && value.placement !== 'queued')} publicationHeads={view.publicationHeads} retrying={view.retrying} compactions={checkpoints.markers.map(({ head, command }) => ({ head, content: <CompactionCheckpoint head={head} client={client} sessionId={view.id} readable={!readingPending && view.readable && !view.readingPreview} title={command ? tx('agent:context.command-title') : undefined}/> }))} contextActivity={!readingPending && !view.retrying && !view.readingPreview && <ContextSeat key={`${view.id}:${view.target?.attachment_id}`} client={client} sessionId={view.id}/>} requestFeedback={requestFeedback} snapshot={view} workflows={!readingPending && !view.retrying && !view.readingPreview && !view.history?.window ? workflows.snapshot : undefined} history={view.history} loadLater={readingPending ? undefined : () => client.loadLater(view.id)} loadEarlier={readingPending ? undefined : () => { viewport.current?.beginNavigation(); void (view.readingPreview ? client.loadEarlierPreview(view.id) : client.loadEarlier(view.id)).catch(() => {}); }} lineageSwitchSafe={view.safe} forking={forking} historicalDisabled={view.disabled || historicalPending} onHistorical={onHistorical}
         editedMessage={view.retrying ? retry?.edited : undefined}
         userMessageHistory={messageControls && !view.readingPreview && !view.retrying ? {
           versions, retry: onRetryMessage, switchVersion,
         } : undefined}/>}
-      {view.configurationObservation?.error && <div className={pendingCss.root}><p role="alert">{view.configurationObservation.error}</p></div>}
+      </ExpressEventContext>
+      {eventError?.owner === contentView && <p role="alert">{eventError.message}</p>}
+      {(checkpoints.earlier || checkpoints.later || checkpoints.error) && <div data-compaction-history-navigation="">
+        {checkpoints.earlier && <Button onClick={checkpoints.earlier}>{tx('agent:context.earlier-summaries')}</Button>}
+        {checkpoints.later && <Button onClick={checkpoints.later}>{tx('agent:context.later-summaries')}</Button>}
+        {checkpoints.error && <p role="alert">{checkpoints.error} <Button onClick={checkpoints.retry}>{tx('agent:context.retry-summary')}</Button></p>}
+      </div>}
+      {view.configurationObservation?.error && <div className="flex flex-col gap-[20px] pb-[16px] w-full max-w-[var(--dsh-chat-content-width)] mx-auto"><p role="alert">{view.configurationObservation.error}</p></div>}
+
       {workflows.error && <p role="alert">{workflows.error}</p>}
       <PendingMessage client={client} sessionId={view.id}/>
       </ChatViewport></ToolInspectionContext></JournalSourceProvider>);
@@ -243,8 +322,12 @@ export function ConversationTotals({ client, sessionId }: { client: AppServerCli
     const attaching = view?.attachment === 'attaching';
     const waitingForCheckpoint = current && !view.snapshot && (view.observationState === 'attached' || view.observationState === 'checkpointLoading');
     const preview = attaching || waitingForCheckpoint ? view.statisticsPreview : undefined;
+    const pendingConversation = view?.target?.conversation_id ?? view?.nodeConversationId;
+    const lastReading = (attaching || waitingForCheckpoint) ? view?.checkpoint?.snapshot : undefined;
+    const retained = lastReading && lastReading.conversation_id === pendingConversation ? lastReading : undefined;
     return { preview: attaching ? preview : undefined, nodeId: view?.nodeId, generation: state.generation,
       target: current && view.snapshot ? view.target : undefined, observation: current && view.snapshot ? view.attachmentObservation : undefined,
+      reserveDock: !!(retained?.transcript.statistics || retained?.context?.occupancy),
       statistics: preview?.statistics ?? view?.snapshot?.transcript.statistics,
       occupancy: preview?.occupancy ?? (current || attaching ? view?.snapshot?.context?.occupancy : undefined) };
   }, shallowEqual);
@@ -256,11 +339,11 @@ export function ConversationTotals({ client, sessionId }: { client: AppServerCli
     owned:()=>client.getSnapshot().generation===facts.generation && client.getSnapshot().views[sessionId]?.attachment==='attaching'
       && client.getSnapshot().views[sessionId]?.statisticsPreview===facts.preview
       && client.getSnapshot().views[sessionId]?.nodeId===facts.nodeId,
-  }:undefined}><ConversationStats statistics={facts.statistics} occupancy={facts.occupancy}/></JournalSourceProvider>;
+  }:undefined}><ConversationStats statistics={facts.statistics} occupancy={facts.occupancy} reserveDock={facts.reserveDock}/></JournalSourceProvider>;
 }
 
 function ConversationSkeleton({ label, phase }: { label: string; phase?: string }) {
-  return <div className={pendingCss.skeleton} role="status" aria-label={label} data-first-submission={phase}>
+  return <div className="grid gap-[0.7em] w-[min(100%,32rem)] py-[0.5em] animate-pending-reveal motion-reduce:[animation-timing-function:step-end] [&_span]:h-[0.75em] [&_span]:rounded-[0.25em] [&_span]:bg-[linear-gradient(100deg,transparent_30%,var(--dsw-alias-bg-skeleton)_50%,transparent_70%)_100%_0/240%_100%_var(--dsw-alias-bg-skeleton)] [&_span]:animate-pending-sweep motion-reduce:[&_span]:animate-none [&_span:nth-child(2)]:w-[86%] [&_span:last-child]:w-[57%]" role="status" aria-label={label} data-first-submission={phase}>
     <span aria-hidden="true"/><span aria-hidden="true"/><span aria-hidden="true"/>
   </div>;
 }
@@ -272,10 +355,10 @@ export function PendingMessage({ client, sessionId }: { client: AppServerClient;
   const accepted = submissions?.find(value => value.messageId === flow?.acceptedMessageId);
   if (!flow || !['attaching', 'uploading', 'admitting'].includes(flow.phase) && !accepted) return null;
   const text = accepted?.content ? accepted.content.flatMap(value => value.type === 'text' ? [value.text] : []).join('\n') : flow.draft.text;
-  return <div className={pendingCss.root} data-pending-message="" data-provisional-message-id={accepted?.messageId} data-chat-anchor-key={accepted ? 'message:' + accepted.messageId : undefined}>
+  return <div className="flex flex-col gap-[20px] pb-[16px] w-full max-w-[var(--dsh-chat-content-width)] mx-auto" data-pending-message="" data-provisional-message-id={accepted?.messageId} data-chat-anchor-key={accepted ? 'message:' + accepted.messageId : undefined}>
     <UserMessage label={tx('agent:message.your-message')} attachments={flow.attachments.length > 0 ? flow.attachments.map(file => file.type.startsWith('image/')
       ? <AttachmentCard key={file.id} name={file.name} image/>
-      : <MessageFile key={file.id} name={file.name} bytes={file.size}/>) : undefined}>{text !== '' ? <div className={pendingCss.text}>{text}</div> : undefined}</UserMessage>
+      : <MessageFile key={file.id} name={file.name} bytes={file.size}/>) : undefined}>{text !== '' ? <div className="whitespace-pre-wrap wrap-anywhere">{text}</div> : undefined}</UserMessage>
     <AssistantMessage label={tx('agent:message.assistant-response')}><ConversationSkeleton label={tx('agent:submission.sending')} phase={flow.phase}/></AssistantMessage>
   </div>;
 }

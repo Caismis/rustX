@@ -731,8 +731,27 @@ async fn completed_response_cut_is_shared_by_branch_and_fork_and_distinct_from_r
             for again_fork in [false, true] {
                 let method = if again_fork { Method::SessionFork { session_id: child_id.clone(), node_id: Some(child_node.clone()), surface_revision: tail.surface_revision, boundary: Some(tail.closing_locator.clone()), side: LineageSide::After } }
                     else { Method::SessionBranch { session_id: child_id.clone(), node_id: child_node.clone(), surface_revision: tail.surface_revision, boundary: tail.closing_locator.clone(), side: LineageSide::After } };
-                let MethodResult::SessionTransition { editor, .. } = call(&connection, 4200, method).await else { panic!("inherited continuation") };
+                let MethodResult::SessionTransition { session: grandchild, editor, .. } = call(&connection, 4200, method).await else { panic!("inherited continuation") };
                 assert!(editor.is_none());
+                if !fork && !again_fork {
+                    let mut before = None;
+                    let mut seen = std::collections::BTreeSet::new();
+                    loop {
+                        let MethodResult::SessionTraceHistory { page, .. } = call(&connection, 4202, Method::SessionTraceHistory {
+                            session_id: grandchild.id.clone(), node_id: Some(grandchild.active_node.clone()), before, limit: 1,
+                        }).await else { panic!("grandchild trace page") };
+                        assert!(page.records.len() <= 1);
+                        for record in &page.records {
+                            assert!(seen.insert(record.id.clone()), "older pages must advance");
+                            let cut = &page.record_cuts[&record.id];
+                            assert_eq!(cut.conversation_id, grandchild.active_conversation_id);
+                            assert_eq!(cut.source_cut.as_ref().unwrap().read.conversation_id, source.active_conversation_id);
+                        }
+                        before = page.next_cursor;
+                        if before.is_none() { break; }
+                    }
+                    assert!(seen.len() >= 4, "the grandchild retains both original turns");
+                }
             }
             let MethodResult::SessionTransition { session: retry, editor: Some(input), .. } = call(&connection, 4201, Method::SessionBranch { session_id: child_id.clone(), node_id: child_node.clone(), surface_revision: tail.surface_revision, boundary: tail.retry_locator.clone().unwrap(), side: LineageSide::Before }).await else { panic!("inherited retry") };
             let input=read_editor(&connection,input).await;
@@ -755,8 +774,30 @@ async fn completed_response_cut_is_shared_by_branch_and_fork_and_distinct_from_r
         let input=read_editor(&connection,input).await;
         assert_eq!(input, vec![UserInputBlock::Text(TextBlock { text: "user-b".into() })]);
         let destination = controller.acquire_session(&session.id, Some(&session.active_node)).await.unwrap();
+        let retry_conversation = session.active_conversation_id.clone();
         let retry = SqliteConversationStore::open_existing(session.active_conversation_id, &destination.database_path).unwrap();
         assert_eq!(retry.load_canonical().unwrap().len(), 2);
+        // Ancestor rows keep the owning source conversation inside their cut,
+        // so their fields and content never resolve in the selected store.
+        let MethodResult::SessionTraceHistory { page: lineage_page, .. } = call(&connection, 41_981, Method::SessionTraceHistory {
+            session_id: session.id.clone(), node_id: Some(session.active_node.clone()), before: None, limit: 32,
+        }).await else { panic!("composed lineage trace") };
+        assert_ne!(lineage_page.records.len(), 0);
+        assert!(lineage_page.records.iter().all(|record| record.id.strip_prefix("trace:")
+            .and_then(|value| value.parse::<u64>().ok()).is_some_and(|value| value >= 1 << 48)));
+        let selected_cut = lineage_page.read_cut.clone().unwrap();
+        assert_eq!(selected_cut.conversation_id, retry_conversation);
+        assert_eq!(
+            selected_cut.source_cut.unwrap().read.conversation_id,
+            retry_conversation
+        );
+        let ancestor_record = lineage_page.records.first().unwrap();
+        let ancestor_cut = lineage_page.record_cuts.get(&ancestor_record.id).unwrap();
+        assert_eq!(ancestor_cut.conversation_id, retry_conversation);
+        assert_eq!(
+            ancestor_cut.source_cut.as_ref().unwrap().read.conversation_id,
+            source.active_conversation_id
+        );
         // Regenerate keeps only the prefix before the retried input: one turn.
         let mut retried = crate::observation::transcript::transcript_page_view(retry.load_transcript_page(None, 64).unwrap()).unwrap();
         crate::runtime_client::response::native_oracle_decorate(&retry, &mut retried).unwrap();
@@ -768,6 +809,286 @@ async fn completed_response_cut_is_shared_by_branch_and_fork_and_distinct_from_r
         assert_eq!(store.load_canonical().unwrap(), original);
         drop(destination); drop(retry); drop(store); f.close().await;
     })).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn ancestor_lineage_cut_survives_later_turns_on_the_source_version() {
+    Box::pin(bounded(async {
+        use crate::durable::SqliteConversationStore;
+        use crate::events::types::{RuntimeEvent, RuntimeEventEnvelope};
+        use crate::local_runtime::session::LineageSide;
+        use crate::message::TextBlock;
+        use crate::message::types::{
+            AssistantContentBlock, AssistantMessageBlock, InboundKind, MessageBlock,
+            UserContentBlock, UserSource,
+        };
+        use crate::model::finish::ModelFinishReason;
+        use crate::runtime::identity::{AttemptId, ConversationId, EventId, MessageId};
+        let f = Fixture::with_session_count(None, 1).await;
+        let source = &f.sessions[0];
+        let controller = f.manager.session_controller();
+        let access = controller.acquire_session(&source.id, None).await.unwrap();
+        let store = SqliteConversationStore::open(
+            source.active_conversation_id.clone(),
+            &access.database_path,
+        )
+        .unwrap();
+        let event = |attempt: &str, kind| RuntimeEventEnvelope {
+            tool_occurrence: None,
+            observation: None,
+            schema_version: 1,
+            event_id: EventId::new(format!(
+                "ancestor-cut-event-{}",
+                store.presentation_frontier().unwrap() + 1
+            )),
+            sequence: 0,
+            conversation_id: source.active_conversation_id.clone(),
+            attempt_id: Some(AttemptId::new(attempt)),
+            turn_id: None,
+            timestamp: chrono::DateTime::from_timestamp(1_700_000_000, 0).unwrap(),
+            event: kind,
+        };
+        let turn = |input: &str, output: &str, attempt: &str| {
+            let accepted = store
+                .accept_inbound(crate::durable::InboundDraft {
+                    message_id: Some(MessageId::new(input)),
+                    source: UserSource::Human,
+                    kind: InboundKind::Message,
+                    content: vec![UserContentBlock::Text(TextBlock { text: input.into() })],
+                    timestamp: chrono::DateTime::from_timestamp(1_700_000_000, 0).unwrap(),
+                    correlation: None,
+                })
+                .unwrap();
+            store
+                .append_event(event(
+                    attempt,
+                    RuntimeEvent::AttemptStarted {
+                        attempt_id: AttemptId::new(attempt),
+                    },
+                ))
+                .unwrap();
+            store
+                .adopt_pending_batch(accepted.sequence, Some(AttemptId::new(attempt)))
+                .unwrap();
+            crate::runtime_client::response::tests::request(&store, attempt, 0, None);
+            store
+                .append_canonical_with_event(
+                    &MessageBlock::Assistant(AssistantMessageBlock {
+                        id: MessageId::new(output),
+                        content: vec![AssistantContentBlock::Text(TextBlock {
+                            text: output.into(),
+                        })],
+                    }),
+                    event(
+                        attempt,
+                        RuntimeEvent::AssistantMessageCommitted {
+                            message_id: MessageId::new(output),
+                        },
+                    ),
+                )
+                .unwrap();
+            store
+                .append_event(event(
+                    attempt,
+                    RuntimeEvent::AttemptCompleted {
+                        attempt_id: AttemptId::new(attempt),
+                        finish_reason: ModelFinishReason::Stop,
+                    },
+                ))
+                .unwrap();
+        };
+        turn("user-a", "assistant-a", "a");
+        turn("user-b", "assistant-b", "b");
+        let revision = store
+            .message_append_revision(&MessageId::new("assistant-b"))
+            .unwrap()
+            .unwrap();
+        drop(access);
+        let connection = AppServerConnection::new(f.host.clone());
+        initialize(&connection).await;
+        // An in-Session version whose only parent-owned content is turn a.
+        let MethodResult::SessionTransition { session, .. } = call(
+            &connection,
+            4010,
+            Method::SessionBranch {
+                session_id: source.id.clone(),
+                node_id: source.active_node.clone(),
+                surface_revision: revision,
+                boundary: CanonicalContentLocator::ByMessageId {
+                    message_id: MessageId::new("user-b"),
+                },
+                side: LineageSide::Before,
+            },
+        )
+        .await
+        else {
+            panic!("edit branch")
+        };
+        let history = || Method::SessionTraceHistory {
+            session_id: session.id.clone(),
+            node_id: Some(session.active_node.clone()),
+            before: None,
+            limit: 32,
+        };
+        let MethodResult::SessionTraceHistory { page: first, .. } =
+            call(&connection, 5001, history()).await
+        else {
+            panic!("lineage page")
+        };
+        let ancestor = first
+            .records
+            .iter()
+            .find(|record| record.kind == crate::observation::trace::TraceKind::User)
+            .expect("inherited user-a row")
+            .clone();
+        let held_cut = first
+            .record_cuts
+            .get(&ancestor.id)
+            .expect("ancestor-owned cut")
+            .clone();
+        assert_eq!(held_cut.conversation_id, session.active_conversation_id);
+        assert_eq!(
+            held_cut.source_cut.as_ref().unwrap().read.conversation_id,
+            source.active_conversation_id
+        );
+        let held_bound = held_cut.source_cut.as_ref().unwrap().ledger_through;
+        let MethodResult::SessionTraceHistoryDetail { page: detail, .. } = call(
+            &connection,
+            5002,
+            Method::SessionTraceHistoryDetail {
+                session_id: session.id.clone(),
+                node_id: Some(session.active_node.clone()),
+                record_id: ancestor.id.clone(),
+            },
+        )
+        .await
+        else {
+            panic!("ancestor detail")
+        };
+        let held_detail_cut = detail.read_cut.clone();
+        let detail_domain = detail.domain.clone();
+        let page_read =
+            |cut: crate::observation::cut::CheckpointReadCut| Method::SessionTracePage {
+                session_id: session.id.clone(),
+                node_id: Some(session.active_node.clone()),
+                cut,
+                domain: detail_domain.clone(),
+                offset: 0,
+                limit: 32,
+            };
+        let MethodResult::CheckpointPage { page: before_turn } =
+            call(&connection, 5003, page_read(held_detail_cut.clone())).await
+        else {
+            panic!("held ancestor page")
+        };
+        // The user returns to the original version and keeps chatting there.
+        turn("user-c", "assistant-c", "c");
+        let MethodResult::SessionTraceHistory { page: second, .. } =
+            call(&connection, 5004, history()).await
+        else {
+            panic!("lineage page after source turn")
+        };
+        let renewed = second
+            .record_cuts
+            .get(&ancestor.id)
+            .expect("renewed ancestor cut")
+            .clone();
+        assert_eq!(
+            held_cut, renewed,
+            "a later source turn must not move an ancestor cut a client already holds"
+        );
+        assert_eq!(
+            renewed.source_cut.as_ref().unwrap().ledger_through,
+            held_bound,
+            "the ancestor keeps its own finite bound"
+        );
+        let MethodResult::SessionTraceHistoryDetail {
+            page: after_turn, ..
+        } = call(
+            &connection,
+            5005,
+            Method::SessionTraceHistoryDetail {
+                session_id: session.id.clone(),
+                node_id: Some(session.active_node.clone()),
+                record_id: ancestor.id.clone(),
+            },
+        )
+        .await
+        else {
+            panic!("renewed ancestor detail")
+        };
+        assert_eq!(
+            after_turn.read_cut, held_detail_cut,
+            "renewal keeps the exact cut a client already holds"
+        );
+        let MethodResult::CheckpointPage { page: after_held } =
+            call(&connection, 5006, page_read(held_detail_cut.clone())).await
+        else {
+            panic!("held ancestor page after source turn")
+        };
+        assert_eq!(
+            (after_turn.domain, after_turn.total, after_turn.items),
+            (detail_domain.clone(), detail.total, detail.items)
+        );
+        assert_eq!(
+            (&after_held.domain, after_held.total, &after_held.items),
+            (&before_turn.domain, before_turn.total, &before_turn.items)
+        );
+        let gate = std::sync::Arc::new(crate::runtime::conversation_runtime::Gate::default());
+        controller.install_trace_observation_read_gate(gate.clone());
+        let release = gate.arm_scoped();
+        let method = page_read(held_detail_cut.clone());
+        let response = async {
+            let worker = call(&connection, 5007, method);
+            tokio::pin!(worker);
+            tokio::select! {
+                () = gate.wait_entered_async() => {},
+                _ = &mut worker => panic!("historical read skipped the native gate"),
+            }
+            turn("user-d", "assistant-d", "d");
+            drop(release);
+            worker.await
+        }
+        .await;
+        let MethodResult::CheckpointPage { page: concurrent } = response else {
+            panic!("held ancestor page during a source turn")
+        };
+        assert_eq!(concurrent.read_cut, held_detail_cut);
+        assert_eq!(concurrent.items, after_held.items);
+
+        let mut foreign_owner = held_detail_cut.clone();
+        foreign_owner.conversation_id = source.active_conversation_id.clone();
+        assert_eq!(
+            rejected(&connection, page_read(foreign_owner)).await,
+            ErrorData::ReadCutExpired
+        );
+        let mut foreign_source = held_detail_cut.clone();
+        foreign_source
+            .source_cut
+            .as_mut()
+            .unwrap()
+            .read
+            .conversation_id = ConversationId::generate();
+        assert_eq!(
+            rejected(&connection, page_read(foreign_source)).await,
+            ErrorData::ReadCutExpired
+        );
+        let mut moved_outer_bound = held_detail_cut.clone();
+        moved_outer_bound.through += 1;
+        assert_eq!(
+            rejected(&connection, page_read(moved_outer_bound)).await,
+            ErrorData::ReadCutExpired
+        );
+        let mut moved_bound = held_detail_cut;
+        moved_bound.source_cut.as_mut().unwrap().read.journal += 1;
+        assert_eq!(
+            rejected(&connection, page_read(moved_bound)).await,
+            ErrorData::ReadCutExpired
+        );
+        drop(store);
+        f.close().await;
+    }))
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

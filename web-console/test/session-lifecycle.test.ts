@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import type { AttachmentTarget, RuntimeClientSessionDeletionResult } from '../../protocol/app-server/v81';
+import type { AttachmentTarget, RuntimeClientSessionDeletionResult } from '../../protocol/app-server/v83';
 import { SessionLifecycles } from '../src/client/session-lifecycle/system';
 import { controlCurrent, type LifecycleContext } from '../src/client/session-lifecycle/machine';
 import type { Admission, Attached, FailureKind, SessionLifecyclePort } from '../src/client/session-lifecycle/port';
@@ -35,7 +35,7 @@ class Harness {
     delete: (_revision, admission) => this.rpc('delete', admission),
     recover: admission => this.rpc('recover', admission),
     inspectDeletion: async () => ({ status: 'preview', preview: { session_id: 'S', target_revision: this.selected, owned_node_count: 2, owned_conversation_count: 2, owned_child_count: 0 } }),
-    observeAttached: async () => {}, refresh: async () => {}, cold: () => {},
+    observeAttached: async () => {}, refresh: async () => {},
     classify: error => error instanceof Failure ? error.kind : 'local',
   };
   readonly system = new SessionLifecycles({
@@ -104,6 +104,43 @@ it('transmitted obsolete Attach retains one cleanup claim until exact Detach ack
   expect(detach.target).toBe(h.facts.target);
   h.ack(detach); await release;
   expect(h.calls.map(c => c.kind)).toEqual(['attach', 'detach']); expect(h.claims.size).toBe(0);
+});
+
+it('authoritative Session read supplies the Conversation without a duplicate Node read', async () => {
+  const h = new Harness(); let nodeReads = 0;
+  h.port.conversation = async node => { nodeReads++; return `conversation-${node}`; };
+  const open = h.command('open'); h.ack(await h.next('attach')); await open;
+  expect(nodeReads).toBe(0);
+  expect(h.calls.map(call => call.kind)).toEqual(['attach']);
+  expect(h.facts).toMatchObject({ nodeId: 'A', nodeConversationId: 'conversation-A', attachment: 'attached' });
+  expect(h.claims.size).toBe(1);
+});
+
+it('an explicitly addressed Node still resolves its own Conversation', async () => {
+  const h = new Harness(); let nodeReads = 0;
+  h.port.conversation = async node => { nodeReads++; return `conversation-${node}`; };
+  const open = h.command('open', 'A'); h.ack(await h.next('attach')); await open;
+  expect(nodeReads).toBe(1);
+  expect(h.facts).toMatchObject({ nodeId: 'A', nodeConversationId: 'conversation-A', attachment: 'attached' });
+});
+
+it('publishes the addressed conversation for durable reads before Attach validation', async () => {
+  const h = new Harness(); h.validation = deferred<void>(); h.validationEntered = deferred<void>();
+  const open = h.command('open', 'A');
+  await h.validationEntered.promise;
+  expect(h.facts.nodeConversationId).toBe('conversation-A');
+  expect(h.calls).toEqual([]);
+  h.validation.resolve(); h.ack(await h.next('attach')); await open;
+  expect(h.facts.attachment).toBe('attached');
+});
+
+it('a refused admission leaves the addressed conversation unresolved', async () => {
+  const h = new Harness();
+  h.port.admit = async () => false;
+  await h.command('open', 'A');
+  expect(h.facts.nodeConversationId).toBeUndefined();
+  expect(h.calls).toEqual([]);
+  expect(h.facts).toMatchObject({ attachment: 'detached', attachmentIntent: 'wanted' });
 });
 
 it('equivalent Opens share one native claim; conflicting Open cannot change admitted identity', async () => {

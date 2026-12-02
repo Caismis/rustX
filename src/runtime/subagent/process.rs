@@ -203,7 +203,6 @@ impl SubagentSpawnPlan {
             approval_mode,
             model_timeout_policy: execution_policy.model_timeout,
             tool_deadline_policy: execution_policy.tool_deadline,
-            context: execution_policy.context,
             execution: None,
             workspace: workspace.to_path_buf(),
             incarnation: runtime_root
@@ -3405,11 +3404,6 @@ mod tests {
             approval_mode: crate::runtime::ApprovalMode::FullAccess,
             model_timeout_policy: crate::model::ModelTimeoutPolicy::default(),
             tool_deadline_policy: crate::tools::deadline::ToolExecutionDeadlinePolicy::default(),
-            context: crate::context::SessionContextPolicy {
-                reserve_tokens: 0,
-                keep_recent_tokens: 0,
-                summary_output_cap: None,
-            },
             execution: None,
             workspace: dir.path().join("workspace"),
             incarnation: "incarnation-test".to_owned(),

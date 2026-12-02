@@ -1,4 +1,4 @@
-import type { WorkflowOrderTarget, WorkflowSchemaStep } from '../../../../../protocol/app-server/v81';
+import type { WorkflowOrderTarget, WorkflowSchemaStep } from '../../../../../protocol/app-server/v83';
 import { CommandRejected } from './commands';
 import { fieldValue, nodeField, setField, type FieldAddress, type FieldStep } from './fields';
 import { blockAt, nodeAt, sameBlockPath, sameDocument, updateBlock, type BlockPath, type Value, type WorkflowDocument } from './model';
@@ -46,12 +46,6 @@ export function schemaTarget(address: FieldAddress, document?: WorkflowDocument)
  * address the declaration inside output.schema. */
 function declaredSchemaPath(document: WorkflowDocument, address: FieldAddress, target: NonNullable<ReturnType<typeof schemaTarget>>): WorkflowSchemaStep[] {
   return target.path.slice(address.node && address.path[0] === 'output' && address.path[1] === 'schema' && blockAt(document, address.block)?.nodes[address.node]?.type === 'model' ? 1 : 0);
-}
-
-export function patchSchema(document: WorkflowDocument, address: FieldAddress, patch: Schema): WorkflowDocument {
-  const value = schemaObject(fieldValue(document, address)?.value);
-  if (!value) throw new CommandRejected('missing_field');
-  return setField(document, address, { ...value, ...patch });
 }
 
 function mappingKey(value: Value, path: readonly string[], from: string, to: string): Value {

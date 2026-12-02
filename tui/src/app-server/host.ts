@@ -1,5 +1,5 @@
 import {threadStatusText,ThreadStatusNotifications} from '../../../protocol/app-server/thread-status.ts';
-import type {ThreadStatusEntry} from '../../../protocol/app-server/v81.ts';
+import type {ThreadStatusEntry} from '../../../protocol/app-server/v83.ts';
 import { readSourceRepairFields, type SourceRepairRead } from '../../../protocol/app-server/source-observation.ts';
 import { materializeSettings } from '../../../protocol/app-server/settings-observation.ts';
 import { readEditor } from '../../../protocol/app-server/editor.ts';
@@ -544,7 +544,12 @@ export class AppServerHost {
   ): Promise<AppServerSession> {
     const existing = this.#sessions.get(sessionId);
     if (existing !== undefined && !existing.released && !existing.serverClosed) {
-      if (nodeId === undefined || nodeId === existing.nodeId) return existing;
+      if (nodeId === undefined || nodeId === existing.nodeId) {
+        if (knownThreadId !== undefined && existing.target.conversation_id !== knownThreadId) {
+          throw new Error("The selected Thread does not match the resident attachment.");
+        }
+        return existing;
+      }
       throw new Error("use branch switching to open a different Session node");
     }
     let session: AppServerSession;
@@ -740,7 +745,7 @@ export class AppServerHost {
   async forkSession(
     sessionId: SessionId,
     surfaceRevision: SurfaceRevision,
-    boundary?: import("../../../protocol/app-server/v81.ts").CanonicalContentLocator,
+    boundary?: import("../../../protocol/app-server/v83.ts").CanonicalContentLocator,
     nodeId?: SessionNodeId,
   ): Promise<SessionTransition> {
     return transitionOf(this.client,
@@ -763,7 +768,7 @@ export class AppServerHost {
     sessionId: SessionId,
     nodeId: SessionNodeId,
     surfaceRevision: SurfaceRevision,
-    boundary: import("../../../protocol/app-server/v81.ts").CanonicalContentLocator,
+    boundary: import("../../../protocol/app-server/v83.ts").CanonicalContentLocator,
   ): Promise<SessionTransition> {
     return transitionOf(this.client,
       await this.client.call(
@@ -871,7 +876,7 @@ export class AppServerHost {
 
 async function transitionOf(client: AppServerClient, result: {
   session: SessionSnapshot;
-  editor?: import('../../../protocol/app-server/v81.ts').EditorLocator | null;
+  editor?: import('../../../protocol/app-server/v83.ts').EditorLocator | null;
   durability_diagnostic?: string | null;
 }): Promise<SessionTransition> {
   return {

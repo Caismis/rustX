@@ -370,7 +370,10 @@ pub trait OwnershipLock: std::fmt::Debug + Send + Sync {
 /// canonical Tool lookup an independent native Ledger position.
 /// Version 114 adds admission-bound Workflow run snapshots and the generated
 /// workflow-agent node index. Earlier stores are refused; there is no migration.
-pub const SQLITE_SCHEMA_VERSION: i64 = 114;
+/// Version 115 adds authenticated Compaction prefix coverage, invocation evidence,
+/// and independent asynchronous operation facts to the bounded native layout.
+/// Version 116 indexes foreground compaction independently of proactive work.
+pub const SQLITE_SCHEMA_VERSION: i64 = 116;
 
 /// One operation in a deterministic admission fault script.
 #[cfg(any(test, feature = "test-hooks"))]
@@ -440,6 +443,7 @@ pub struct SqliteConversationStore {
     pub conversation_id: ConversationId,
     pub conn: Arc<ConnectionOwner>,
     read_cancel: Option<Arc<AtomicBool>>,
+    lineage_request: Option<Arc<super::store::LineageRequest>>,
     write_cancel: Option<Arc<WriteCancellation>>,
     #[cfg(any(test, feature = "test-hooks"))]
     read_progress_entered: Mutex<Option<std::sync::mpsc::Sender<()>>>,
@@ -462,6 +466,8 @@ pub struct SqliteConversationStore {
     pub checkpoint_read_counts: Arc<[AtomicUsize; 3]>,
     #[cfg(any(test, feature = "test-hooks"))]
     fail_projection_history_remaining: AtomicUsize,
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fail_projected_history_when: Mutex<Option<Box<dyn Fn() -> bool + Send>>>,
     #[cfg(any(test, feature = "test-hooks"))]
     projection_commit_return_probe: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     #[cfg(any(test, feature = "test-hooks"))]
@@ -788,6 +794,7 @@ impl SqliteConversationStore {
             conversation_id,
             conn,
             read_cancel: None,
+            lineage_request: None,
             write_cancel: None,
             #[cfg(any(test, feature = "test-hooks"))]
             read_progress_entered: Mutex::new(None),
@@ -809,6 +816,8 @@ impl SqliteConversationStore {
             checkpoint_read_counts: Arc::new(std::array::from_fn(|_| AtomicUsize::new(0))),
             #[cfg(any(test, feature = "test-hooks"))]
             fail_projection_history_remaining: AtomicUsize::new(0),
+            #[cfg(any(test, feature = "test-hooks"))]
+            fail_projected_history_when: Mutex::default(),
             #[cfg(any(test, feature = "test-hooks"))]
             projection_commit_return_probe: Mutex::new(None),
             #[cfg(any(test, feature = "test-hooks"))]
@@ -838,6 +847,14 @@ impl SqliteConversationStore {
             #[cfg(any(test, feature = "test-hooks"))]
             fail_workflow_snapshot_remaining: Arc::new(AtomicUsize::new(0)),
         }
+    }
+    #[must_use]
+    pub fn with_lineage_request(
+        mut self,
+        request: Option<Arc<super::store::LineageRequest>>,
+    ) -> Self {
+        self.lineage_request = request;
+        self
     }
     fn auxiliary_writer_scope(&self) -> Self {
         let mut writer =
@@ -1149,11 +1166,16 @@ impl SqliteConversationStore {
 }
 
 impl ConversationStore for SqliteConversationStore {
+    fn lineage_request(&self) -> Option<&super::store::LineageRequest> {
+        self.lineage_request.as_deref()
+    }
+
     fn presentation_reader(&self) -> Arc<dyn ConversationStore> {
         let mut reader =
             Self::from_connection_owner(self.conversation_id.clone(), self.conn.clone());
         reader.read_cancel = Some(Arc::new(AtomicBool::new(false)));
         reader.lifecycle.clone_from(&self.lifecycle);
+        reader.lineage_request.clone_from(&self.lineage_request);
         Arc::new(reader)
     }
     #[cfg(any(test, feature = "test-hooks"))]

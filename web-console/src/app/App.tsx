@@ -40,7 +40,7 @@ import { navigationPreferencesKey, readNavigationPreferences, restoreRoute, resu
 import { RecentInactiveViews, recentViewSnapshot } from './navigation/recent-views';
 import { SessionPins } from '../workspaces/session-pins';
 import type { AppServerClient } from '../client/app-server';
-import type { CompletedResponseView, SourceTarget } from '../../../protocol/app-server/v81';
+import type { CompletedResponseView, SourceTarget } from '../../../protocol/app-server/v83';
 import { CommandPanel, type CommandRequest } from './commands/CommandPanel';
 import { type ResponseAction } from './commands/native';
 import { available, commands } from './commands/registry';
@@ -55,11 +55,12 @@ import { ArtifactResources } from '../client/artifacts';
 import { ArtifactContext } from './components/Artifact';
 import { AppFrame, type SidebarGeometry } from '../presentation/layout/AppFrame';
 import { HomeSidebar } from '../presentation/sidebar/HomeSidebar';
-import { PrimaryNavigationRail } from '../presentation/sidebar/PrimaryNavigationRail';
+import { PrimaryNavigationRail, type PrimaryNavigationItem } from '../presentation/sidebar/PrimaryNavigationRail';
+import { NavigationGuardProvider, useNavigationGuard } from './settings/forms/guard';
 import { ConnectionController } from '../connection/controller';
 import { ConnectionFeedback } from './ConnectionFeedback';
 import { RightPanel } from '../presentation/right-panel/RightPanel';
-import agentCss from '../presentation/agent/Conversation.module.css';
+import { conversationCss } from '../presentation/agent/conversationCss';
 import { Button } from '../presentation/primitives/Button';
 import { IconPanelLeftOutline16, IconQuestionOutline14 } from '../presentation/primitives/icons';
 import { sessionDisplayTitle } from '../bindings/session-title';
@@ -78,18 +79,27 @@ import { createWorkflowPort } from './workflows/port';
 import { WorkflowsSurface } from './workflows/ui/WorkflowsSurface';
 import { ResourceSurface } from './resources/ResourceSurface';
 import {McpIcon} from './resources/mcp/McpIcon';
-import {IconAgentPresetOutline16,IconCodeOutline16} from '../presentation/primitives/icons';
-import { IconWorkflow } from './workflows/ui/icons';
+import { SidebarIcon } from '../presentation/sidebar/SidebarIcon';
 import { TaskManagerPage } from './scheduler/TaskManagerPage';
 import { TaskDetail, TaskTabTitle } from './scheduler/TaskDetail';
 import { TaskNavigationProvider, SchedulerNotices } from './scheduler/SessionTasks';
 import { taskKey, parseTaskKey, type TaskRef } from './scheduler/model';
-import { IconClockOutline16, IconHomeOutline16, IconSettingsOutline16 } from '../presentation/primitives/icons';
-import schedulerCss from './scheduler/scheduler.module.css';
+import { schedCss } from './scheduler/schedCss';
 import { readShellLayout, saveShellLayout } from './shell-preferences';
 
 const defaultWorkspaceHost = new HttpWorkspaceHost();
 type AppProps = { client: AppServerClient; workspaceHost?: ProductHostWorkspaces; connection?: ConnectionController };
+
+/** The primary rail under the unsaved-changes guard: switching module while
+ * a settings or resource page holds staged edits asks first. */
+function GuardedRail({ items, settings, ...rest }: {
+  label: string; activeId: string; items: readonly PrimaryNavigationItem[];
+  settings: PrimaryNavigationItem; feedback?: React.ReactNode;
+}) {
+  const guard = useNavigationGuard();
+  const wrap = (item: PrimaryNavigationItem) => ({ ...item, select: () => guard.guard(item.select) });
+  return <PrimaryNavigationRail {...rest} items={items.map(wrap)} settings={wrap(settings)} />;
+}
 /** Browser-session owners outlive the disposable rendered projection. */
 export function App({ client, workspaceHost = defaultWorkspaceHost, connection: providedConnection }: AppProps) {
   const workspaceAuthority = useMemo(() => new WorkspaceAuthority(workspaceHost), [workspaceHost]);
@@ -290,9 +300,10 @@ export function AppSurface({ client, workspaceHost, workspaceAuthority, connecti
   const messageVersionFocus = publishedVersion?.kind === 'node' && publishedVersion.sessionId === activeSessionId
     ? publishedVersion : undefined;
   const destination = routeState.context.pending?.destination;
-  const sessionTransition = routeState.context.retry ? { sessionId: routeState.context.retry.view.id, action: 'retry' as const }
+  const sessionTransition = routeState.context.retry
+    ? { sessionId: routeState.context.retry.view.id, action: routeState.context.retry.edited ? 'edit' as const : 'retry' as const }
     : destination?.kind === 'fork-session' ? { sessionId: destination.sessionId, action: 'fork' as const }
-    : destination?.kind === 'retry-message' ? { sessionId: destination.sessionId, action: 'retry' as const }
+    : destination?.kind === 'retry-message' ? { sessionId: destination.sessionId, action: destination.replacementText !== undefined ? 'edit' as const : 'retry' as const }
     : destination?.kind === 'transition' && (destination.action === 'fork' || destination.action === 'retry') ? { sessionId: destination.sessionId, action: destination.action } : undefined;
   const forkingResponse = destination?.kind === 'transition' && destination.action === 'fork' ? destination.response : undefined;
   const runGlobal = (action: () => Promise<unknown>, current: () => boolean = () => true) => {
@@ -390,17 +401,17 @@ export function AppSurface({ client, workspaceHost, workspaceAuthority, connecti
     else shell.send({ type: 'SETTINGS', destination: { type: 'OPEN.OWNER', directory: owner.directory } });
   };
   const openTaskSession = (task: TaskRef) => open(task.session_id, undefined, undefined, { nodeId: task.node_id, conversationId: task.id.conversation_id });
-  return <TaskNavigationProvider value={{ openTask: (task, title) => { previewOwner.showWorkbench(); fileWorkbench.current?.openTask(taskKey(task), title); }, openTasks: () => shell.send({ type: 'SCHEDULES' }) }}><SubagentScope onMode={setConversationMode} client={client} sessionId={activeSessionId} openAside={(id, title) => { previewOwner.showWorkbench(); fileWorkbench.current?.openAgent(id, title); }}><PreviewContext value={{ openPreview: artifact => { previewOpener.current = document.activeElement as HTMLElement; previewOwner.openPreview(artifact); setPreviewFocus(value => value + 1); }, download: artifact => { void previewOwner.download(artifact); } }}><ChangesReviewContext value={request => { previewOpener.current=document.activeElement as HTMLElement; previewOwner.showWorkbench(); fileWorkbench.current?.openChanges(request); }}><AppFrame home={home} initialSidebarPreference={initialSidebarPreference} onSidebarPreferenceChange={saveShellLayout} sidebarPublication={routeState.context.publication} dismissSidebarLabel={tx('sidebar:toggle.dismiss')} onSidebarDismiss={retirePendingSidebarNavigation}
-    primary={geometry => <PrimaryNavigationRail label={tx('sidebar:navigation.label')} activeId={home ? 'home' : primaryRoute.kind}
+  return <TaskNavigationProvider value={{ openTask: (task, title) => { previewOwner.showWorkbench(); fileWorkbench.current?.openTask(taskKey(task), title); }, openTasks: () => shell.send({ type: 'SCHEDULES' }) }}><SubagentScope onMode={setConversationMode} client={client} sessionId={activeSessionId} openAside={(id, title) => { previewOwner.showWorkbench(); fileWorkbench.current?.openAgent(id, title); }}><PreviewContext value={{ openPreview: artifact => { previewOpener.current = document.activeElement as HTMLElement; previewOwner.openPreview(artifact); setPreviewFocus(value => value + 1); }, download: artifact => { void previewOwner.download(artifact); } }}><ChangesReviewContext value={request => { previewOpener.current=document.activeElement as HTMLElement; previewOwner.showWorkbench(); fileWorkbench.current?.openChanges(request); }}><NavigationGuardProvider><AppFrame home={home} initialSidebarPreference={initialSidebarPreference} onSidebarPreferenceChange={saveShellLayout} sidebarPublication={routeState.context.publication} dismissSidebarLabel={tx('sidebar:toggle.dismiss')} onSidebarDismiss={retirePendingSidebarNavigation}
+    primary={geometry => <GuardedRail label={tx('sidebar:navigation.label')} activeId={home ? 'home' : primaryRoute.kind}
       items={[
-        { id: 'home', label: tx('sidebar:navigation.home'), icon: <IconHomeOutline16 size={18}/>, controls: 'home-sidebar', expanded: geometry.sidebarExpanded, select: () => { if (home) geometry.expandSidebar(); else shell.send({ type: 'HOME' }); } },
-        { id: 'workflows', label: tx('workflows:nav.label'), icon: <IconWorkflow size={18}/>, select: () => shell.send({ type: 'WORKFLOWS' }) },
-        { id: 'subagents', label: tx('resources:subagents.nav'), icon: <IconAgentPresetOutline16/>, select: () => shell.send({type:'RESOURCES',module:'subagents'}) },
-        { id: 'mcp', label: tx('resources:mcp.title'), icon: <McpIcon/>, select: () => shell.send({type:'RESOURCES',module:'mcp'}) },
-        { id: 'skills', label: tx('resources:skills.title'), icon: <IconCodeOutline16/>, select: () => shell.send({type:'RESOURCES',module:'skills'}) },
-        { id: 'schedules', label: tx('sidebar:navigation.schedules'), icon: <IconClockOutline16 size={18}/>, select: () => shell.send({ type: 'SCHEDULES' }) },
+        { id: 'home', label: tx('sidebar:navigation.home'), icon: <SidebarIcon name="house"/>, controls: 'home-sidebar', expanded: geometry.sidebarExpanded, select: () => { if (home) geometry.expandSidebar(); else shell.send({ type: 'HOME' }); } },
+        { id: 'workflows', label: tx('workflows:nav.label'), icon: <SidebarIcon name="workflow"/>, select: () => shell.send({ type: 'WORKFLOWS' }) },
+        { id: 'subagents', label: tx('resources:subagents.nav'), icon: <SidebarIcon name="bot"/>, select: () => shell.send({type:'RESOURCES',module:'subagents'}) },
+        { id: 'mcp', label: tx('resources:mcp.title'), icon: <McpIcon size={18}/>, select: () => shell.send({type:'RESOURCES',module:'mcp'}) },
+        { id: 'skills', label: tx('resources:skills.title'), icon: <SidebarIcon name="braces"/>, select: () => shell.send({type:'RESOURCES',module:'skills'}) },
+        { id: 'schedules', label: tx('sidebar:navigation.schedules'), icon: <SidebarIcon name="clock"/>, select: () => shell.send({ type: 'SCHEDULES' }) },
       ]}
-      settings={{ id: 'settings', label: tx('settings:settings.settings'), icon: <IconSettingsOutline16 size={18}/>, select: () => shell.send({ type: 'SETTINGS' }) }}
+      settings={{ id: 'settings', label: tx('settings:settings.settings'), icon: <SidebarIcon name="settings"/>, select: () => shell.send({ type: 'SETTINGS' }) }}
       feedback={<ConnectionFeedback client={client} connection={connection} wide={false} settings={openConnectionSettings}/>}/>}
     sidebar={geometry => <HomeSidebar width={geometry.width} toggleSidebar={geometry.toggleSidebar} startSession={() => { createInWorkspace(workspace); geometry.dismissSidebar(); }}
       browser={<WorkspaceNavigation pins={pins} transition={sessionTransition} associations={associations} key={state.authorityRevision ?? 0} host={workspaceHost} client={client} state={state} endpoint={endpoint}
@@ -410,7 +421,7 @@ export function AppSurface({ client, workspaceHost, workspaceAuthority, connecti
         openSession={id => open(id, undefined, geometry)} openViews={openViews} closeView={closeView} closeAllViews={closeAllViews} createSession={id => { createInWorkspace(id, true); geometry.dismissSidebar(); }} deleteSession={setDeletingSession}
         forkSession={id => shell.send({ type: 'OPEN', destination: { kind: 'fork-session', sessionId: id, sidebar: !!geometry.overlay } })} />}/>}
     rightOpen={home && previews.mode !== 'collapsed'} rightPanel={geometry => <RightPanel docked={previews.mode !== 'preview'} {...geometry} fullscreen={previews.mode === 'workbench' ? workbenchFullscreen : previews.mode === 'preview' && previews.workspace?.fullscreen} open={home && previews.mode !== 'collapsed'} title={previews.mode === 'preview' ? tx('artifacts:workspace.title') : tx('artifacts:workbench.start')}>
-      <Workbench renderSideQuestion={sideQuestionAvailable ? visible => <BtwPanel client={client} sessionId={view!.id} visible={visible} close={collapsePanel}/> : undefined} renderTaskTitle={(id, fallback) => <TaskTabTitle client={client} identity={id} fallback={fallback}/>} renderTask={id => { const task = parseTaskKey(id); return task && <div className={schedulerCss.taskTab}><TaskDetail client={client} task={task} openSession={openTaskSession}/></div>; }} renderAgent={(id, visible) => <SubagentAside id={id} visible={visible}/>} fileRef={fileWorkbench} key={JSON.stringify([state.generation, state.authorityRevision, selected, view?.target, workbenchTarget, fileAuthority])} closePanel={resetPresentation=>{if(resetPresentation)setWorkbenchFullscreen(false);collapsePanel();}} host={workspaceHost} previews={workbenchPreviews} scope={workspaceAuthority.getCatalog()} target={workbenchTarget} active={home} visible={previews.mode === 'workbench'} floatingVisible={previews.mode === 'workbench' || previews.mode === 'collapsed'} fullscreen={workbenchFullscreen || !geometry.canShow} toggleFullscreen={() => { if (!geometry.canShow) {setWorkbenchFullscreen(false);collapsePanel();} else setWorkbenchFullscreen(value => !value); }}/>
+      <Workbench renderSideQuestion={sideQuestionAvailable ? visible => <BtwPanel client={client} sessionId={view!.id} visible={visible} close={collapsePanel}/> : undefined} renderTaskTitle={(id, fallback) => <TaskTabTitle client={client} identity={id} fallback={fallback}/>} renderTask={id => { const task = parseTaskKey(id); return task && <div className={schedCss.taskTab}><TaskDetail client={client} task={task} openSession={openTaskSession}/></div>; }} renderAgent={(id, visible) => <SubagentAside id={id} visible={visible}/>} fileRef={fileWorkbench} key={JSON.stringify([state.generation, state.authorityRevision, selected, view?.target, workbenchTarget, fileAuthority])} closePanel={resetPresentation=>{if(resetPresentation)setWorkbenchFullscreen(false);collapsePanel();}} host={workspaceHost} previews={workbenchPreviews} scope={workspaceAuthority.getCatalog()} target={workbenchTarget} active={home} visible={previews.mode === 'workbench'} floatingVisible={previews.mode === 'workbench' || previews.mode === 'collapsed'} fullscreen={workbenchFullscreen || !geometry.canShow} toggleFullscreen={() => { if (!geometry.canShow) {setWorkbenchFullscreen(false);collapsePanel();} else setWorkbenchFullscreen(value => !value); }}/>
       <PreviewWorkspace active={home} openSideQuestion={sideQuestionAvailable ? openSideQuestion : undefined} openWorkbench={() => previewOwner.showWorkbench()} owner={previewOwner} snapshot={previews} focusRequest={previewFocus} returnFocus={returnPreviewFocus}/>
     </RightPanel>}
     overlay={<><SchedulerNotices client={client}/><SettingsNavigationFeedback navigation={navigationActor}/></>}>
@@ -445,10 +456,10 @@ export function AppSurface({ client, workspaceHost, workspaceAuthority, connecti
     {primaryRoute.kind === 'schedules' && <TaskManagerPage client={client} host={workspaceHost} authority={workspaceAuthority} openSession={openTaskSession}/>}
     {primaryRoute.kind === 'workflows' && <WorkflowsSurface surface={workflows} authority={workspaceAuthority} />}
     {(['subagents','mcp','skills'] as const).map(module=><OverlayScope key={`${module}:${state.authorityRevision}`} className="primary-page" active={primaryRoute.kind===module}><ResourceSurface module={module} visible={primaryRoute.kind===module} client={client} host={workspaceHost} authority={workspaceAuthority} associations={associations} initialWorkspace={workspace} executionSession={activeSummary}/></OverlayScope>)}
-    <div className="primary-page" hidden={!home} inert={!home}><FileLinks.Provider value={file => { previewOwner.showWorkbench(); void fileWorkbench.current?.openFile(file.path, file.line); }}><SessionPanelProvider><section className={`session-panel ${agentCss.root}`} data-phase={activeSessionId ? 'active' : 'hero'} data-shell-route={center.kind} id="session-view" role="region" aria-labelledby={activeSessionId ? 'session-title' : undefined} aria-label={activeSessionId ? undefined : tx('agent:conversation-header.product-title')}>
+    <div className="primary-page" hidden={!home} inert={!home}><FileLinks.Provider value={file => { previewOwner.showWorkbench(); void fileWorkbench.current?.openFile(file.path, file.line); }}><SessionPanelProvider><section className={`session-panel ${conversationCss.root}`} data-phase={activeSessionId ? 'active' : 'hero'} data-shell-route={center.kind} id="session-view" role="region" aria-labelledby={activeSessionId ? 'session-title' : undefined} aria-label={activeSessionId ? undefined : tx('agent:conversation-header.product-title')}>
       <ConversationHeader host={workspaceHost} authority={workspaceAuthority} client={client} sessionId={activeSessionId} summary={activeSummary} view={view} authorityRevision={state.authorityRevision}
         connected={connected} attached={attached} commandOpen={commandOpen}
-        previewToggle={previews.mode === 'collapsed' && <>{sideQuestionAvailable && <Button size="sm" className={agentCss.iconButton} data-side-question-toggle aria-label={tx('agent:btw.title')} title={tx('agent:btw.title')} onClick={openSideQuestion}><IconQuestionOutline14/></Button>}<Button size="sm" className={agentCss.iconButton} data-preview-toggle aria-label={tx(previews.workspace ? 'artifacts:workspace.reopen' : 'artifacts:workbench.toggle')} title={tx('artifacts:workbench.toggle')} aria-expanded={false} onClick={event => { previewOpener.current = event.currentTarget; if (previews.workspace) previewOwner.reveal(); else previewOwner.showWorkbench(); setPreviewFocus(value => value + 1); }}><IconPanelLeftOutline16 className={agentCss.mirrored} /></Button></>} invokeCommand={invokeCommand}
+        previewToggle={previews.mode === 'collapsed' && <>{sideQuestionAvailable && <Button size="sm" className={conversationCss.iconButton} data-side-question-toggle aria-label={tx('agent:btw.title')} title={tx('agent:btw.title')} onClick={openSideQuestion}><IconQuestionOutline14/></Button>}<Button size="sm" className={conversationCss.iconButton} data-preview-toggle aria-label={tx(previews.workspace ? 'artifacts:workspace.reopen' : 'artifacts:workbench.toggle')} title={tx('artifacts:workbench.toggle')} aria-expanded={false} onClick={event => { previewOpener.current = event.currentTarget; if (previews.workspace) previewOwner.reveal(); else previewOwner.showWorkbench(); setPreviewFocus(value => value + 1); }}><IconPanelLeftOutline16 className={conversationCss.mirrored} /></Button></>} invokeCommand={invokeCommand}
         openOwningSettings={openOwningSettings} conversationMode={conversationMode} setConversationMode={setConversationMode}/>
 
       {view && <ConversationStatus client={client} sessionId={view.id} transition={sessionTransition?.sessionId === view.id ? sessionTransition.action : undefined} recover={action => {
@@ -464,11 +475,13 @@ export function AppSurface({ client, workspaceHost, workspaceAuthority, connecti
         }
       }} />}
 
-      <section className={`conversation-panel ${agentCss.body}`} id="conversation-view" role={activeSessionId && displayPreferences.codingView ? 'tabpanel' : undefined} aria-labelledby={activeSessionId && displayPreferences.codingView ? `view-tab-${conversationMode}` : undefined} tabIndex={0}>
+      <section className={`conversation-panel ${conversationCss.body}`} id="conversation-view" role={activeSessionId && displayPreferences.codingView ? 'tabpanel' : undefined} aria-labelledby={activeSessionId && displayPreferences.codingView ? `view-tab-${conversationMode}` : undefined} tabIndex={0}>
       <ConversationWidthControls active={!!view && conversationMode === 'chat'}/>
       <ConversationQuestionPanels client={client} sessionId={view?.id}>
-      <ArtifactContext.Provider value={artifacts}><SubagentSurface mode={conversationMode}><div className={agentCss.scrollBody} data-conversation-scroll>
+      <ArtifactContext.Provider value={artifacts}><SubagentSurface mode={conversationMode}><div className={conversationCss.scrollBody} data-conversation-scroll>
       <ConversationLive previewCurrent={previewCurrent} onMode={setConversationMode} client={client} sessionId={activeSessionId} mode={conversationMode} retry={routeState.context.retry} forking={forkingResponse} historicalPending={routeState.matches('preparing')} disabled={commandOpen} onHistorical={transitionResponse}
+        versionDestination={destination?.kind === 'node' && destination.sessionId === activeSessionId
+          ? destination.conversationId : undefined}
         messageVersionFocus={messageVersionFocus}
         onRetryMessage={(locator, replacementText) => {
           const view = commandable();
@@ -502,5 +515,5 @@ export function AppSurface({ client, workspaceHost, workspaceAuthority, connecti
         navigate={choice => { if (!commandCurrent() || command.route.kind !== 'session') return; shell.send({ type: 'OPEN', destination: choice.kind === 'node' ? { ...choice, sessionId: command.route.sessionId } : { kind: 'transition', sessionId: command.route.sessionId, action: choice.action, selection: choice.selection } }); }} />}
 
     </section></SessionPanelProvider></FileLinks.Provider></div>
-  </AppFrame></ChangesReviewContext></PreviewContext></SubagentScope></TaskNavigationProvider>;
+  </AppFrame></NavigationGuardProvider></ChangesReviewContext></PreviewContext></SubagentScope></TaskNavigationProvider>;
 }

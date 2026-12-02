@@ -259,6 +259,20 @@ class Planning(unittest.TestCase):
 
 
 class AffectedSteps(unittest.TestCase):
+    def test_native_step_coverage_is_required_on_changes_to_its_boundaries(self):
+        for labels in ([], [v.PROMOTION_LABEL]):
+            with self.subTest(labels=labels):
+                for path in ("web-console/host/step-native/main.cpp", "web-console/host/workspace-preview.ts",
+                             "web-console/host/workbench.ts", "web-console/host/workspace-fs/binding.gyp",
+                             "web-console/host/workspace-fs/workspace_fs.c",
+                             "web-console/src/app/components/documents/geometry/viewport.ts",
+                             "web-console/test/e2e/native-step.spec.ts", ".github/workflows/ci.yml",
+                             "web-console/package.json", "web-console/pnpm-lock.yaml", "tui/pnpm-lock.yaml",
+                             "web-console/scripts/browser-artifact.ts", "web-console/test/workbench.vite.config.ts"):
+                    run = v.plan("pull_request", labels, modified(path))["run"]
+                    self.assertTrue(run["native-step"] and run["browser-prepare"], path)
+                self.assertFalse(v.plan("pull_request", labels, modified("web-console/src/presentation/a.tsx"))["run"]["native-step"])
+
     def test_fast_runs_a_heavy_contract_group_only_when_its_component_changed(self):
         steps = v.plan("pull_request", [], modified("src/durable/sqlite.rs", "README.md"))["steps"]
         self.assertEqual(steps, {"rust-fast:app-server": False,
@@ -462,7 +476,10 @@ class Workflow(unittest.TestCase):
         self.assertIn("VERIFICATION_PROFILE: fast\n", jobs["rust-platform-core"])
         for job in ("rust-contracts", "rust-boundaries", "rust-platform-boundaries"):
             self.assertIn("VERIFICATION_PROFILE: full", jobs[job])
-        self.assertIn('CARGO_BUILD_JOBS: "2"', jobs["rust-contracts"])
+        # rust-contracts and its parallel tail are memory-bounded for the same
+        # fresh-compile runner crash signature documented for rust-boundaries in ci.yml.
+        for job in ("rust-contracts", "rust-contracts-post"):
+            self.assertIn('CARGO_BUILD_JOBS: "2"', jobs[job])
         # rust-boundaries is back to -j2: -j4 crashed its runner mid-compile
         # on three of four fresh first attempts (see ci.yml).
         self.assertIn('CARGO_BUILD_JOBS: "2"', jobs["rust-boundaries"])

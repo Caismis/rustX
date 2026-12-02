@@ -27,12 +27,15 @@ import { sameSessionFile } from '../shared/session-file-identity.ts';
 import { readWorkspacePreview, openWorkspaceBytePreview } from './workspace-preview.ts';
 import { observeNativeDelivery } from './native-file-observation.ts';
 import { browseNativeWorkspace } from './workspace-picker.ts';
+import { NativeStepPreview, type StepPreviewConverterConfig } from './step-preview.ts';
 
 export interface LocalHostConfig {
   /** Operator attests native runtime and Host share the same filesystem namespace. */
   nativeFilesystem?: 'shared';
   /** Explicit launcher-owned native process supervisor, never browser input. */
   terminalSupervisor?: string;
+  /** Linux Workbench opt-in, configured by the Host operator. */
+  stepPreviewConverter?: StepPreviewConverterConfig;
   transportToken?: string;
   /** Launcher-provisioned secret for native file reads. Never sent to browser. */
   productHostToken?: string;
@@ -54,6 +57,7 @@ export class LocalWorkspaceHost implements ProductHostWorkspaces {
   private closing?: Promise<void>;
   private documentReads = new Set<AbortController>();
   private readonly documents = new OfficeDocuments();
+  private readonly stepPreview?: NativeStepPreview;
   private fileReads = new Set<AbortController>();
   private previewOwners = new Set<AbortController>();
   private previewRetirements = new Set<Promise<void>>();
@@ -77,6 +81,7 @@ export class LocalWorkspaceHost implements ProductHostWorkspaces {
     this.terminals = new WorkspaceTerminals(config.terminalSupervisor);
     this.desktop = desktop; this.readSession = readSession;
     this.config = config;
+    if (config.stepPreviewConverter) this.stepPreview = new NativeStepPreview(config.stepPreviewConverter);
     if (!isAbsolute(config.metadataFile)) throw new Error('Host metadataFile must be absolute');
     this.roots = config.roots.map(root => {
       if (!isAbsolute(root.cwd) || !statSync(root.cwd).isDirectory()) throw new Error('Host roots must be absolute existing directories');
@@ -132,6 +137,7 @@ export class LocalWorkspaceHost implements ProductHostWorkspaces {
     return { authorityId: this.authorityId, endpoint: this.config.endpoint,
       workspaces: this.registrations.map(({ id, location, displayName, folder }) => ({ id, location, displayName, displayPath: folder?.path ?? this.roots.find(root => root.id === location)!.cwd })),
       ...(preferredWorkspace ? { preferredWorkspace } : {}),
+      ...(this.stepPreview ? { nativeStepPreview: true as const } : {}),
       picker: this.config.picker ? { kind: this.canBrowse() ? 'browser' : 'configured', locations: this.roots.map(root => ({ id: root.id, displayName: root.displayName })) }
         : { kind: 'unavailable', reason: 'This Host has no directory picker. Ask its operator to configure authorized roots.' } };
   }
@@ -186,7 +192,14 @@ export class LocalWorkspaceHost implements ProductHostWorkspaces {
       const check = async () => {
         const current = await this.resolveWorkbenchRoot(scope, call.target, active);
         if (current.cwd !== root.cwd) throw new WorkspaceHostError('source_changed', 'source_changed');
+        if ('session_id' in call.target && 'ownershipGeneration' in root
+          && (!('ownershipGeneration' in current) || current.ownershipGeneration !== root.ownershipGeneration))
+          throw new WorkspaceHostError('authorization_revoked', 'authorization_revoked');
       };
+      if (this.stepPreview && /\.(?:step|stp)$/i.test(path)) {
+        const converter = this.stepPreview;
+        return acquire(() => converter.open(root.cwd, path, check, active));
+      }
       return acquire(() => {
         const operation = openWorkspaceBytePreview(root.cwd, path, active);
         return { ...operation,
@@ -266,7 +279,7 @@ export class LocalWorkspaceHost implements ProductHostWorkspaces {
         return opened;
       }));
       owner.signal.throwIfAborted();
-      return { version: source.version, bytes: source.bytes, file: source.file,
+      return { version: source.version, bytes: source.bytes, file: source.file, nativeStep: source.nativeStep,
         read: (range, active = owner.signal) => {
           validateFileRead({ kind: 'bytes', range });
           if (closing || pending.size >= 2) return Promise.reject(new Error('Obsolete or full preview operation'));
@@ -288,7 +301,7 @@ export class LocalWorkspaceHost implements ProductHostWorkspaces {
       throw error;
     }
   }
-  async observeDelivery(scope: WorkspaceAuthorityScope, read: import('../src/workspaces/host.ts').DeliveryRead, file: import('../../protocol/app-server/v81.ts').SessionFileReference, changed: () => void, signal: AbortSignal) {
+  async observeDelivery(scope: WorkspaceAuthorityScope, read: import('../src/workspaces/host.ts').DeliveryRead, file: import('../../protocol/app-server/v83.ts').SessionFileReference, changed: () => void, signal: AbortSignal) {
     this.mutationScope(scope); validateDeliveryObservation(read, file);
     if (this.config.nativeFilesystem !== 'shared') throw new Error('Native filesystem observation unavailable on this Product Host');
     const probe = async (signal: AbortSignal) => {
@@ -810,7 +823,7 @@ export class LocalWorkspaceHost implements ProductHostWorkspaces {
         case 'write': {
           // The native write is the linearization point; its reread is a
           // separate fact that can fail without undoing the commit.
-          const commit = (edit: import('../../protocol/app-server/v81.ts').WorkflowEdit) => client.call('configuration/sourceWrite', { target, expected_revision: operation.expected_revision, mutation: { kind: 'workflow', id: operation.id, edit } }, 'sources_written');
+          const commit = (edit: import('../../protocol/app-server/v83.ts').WorkflowEdit) => client.call('configuration/sourceWrite', { target, expected_revision: operation.expected_revision, mutation: { kind: 'workflow', id: operation.id, edit } }, 'sources_written');
           const acknowledgement = operation.edit.operation === 'replace' ? await withWorkflowDocument(client, request, target, operation.edit.document, reference => commit({ operation: 'replace', document: reference })) : await commit(operation.edit);
           let reread: WorkflowReread;
           try {

@@ -9,7 +9,7 @@ const act = async (fn: () => void | Promise<void>) => { await fn(); flushSync(()
 import { Profiler } from 'react';
 import { Server, snapshot } from '../fixture';
 import { ConversationLive } from '../../src/app/agent/ConversationLive';
-import type { MessageBlock, RuntimeClientEvent, RuntimeClientSnapshot } from '../../../protocol/app-server/v81';
+import type { MessageBlock, RuntimeClientEvent, RuntimeClientSnapshot } from '../../../protocol/app-server/v83';
 
 (window as any).run420 = async () => {
   const browserFrame = window.requestAnimationFrame.bind(window);
@@ -111,6 +111,7 @@ import type { MessageBlock, RuntimeClientEvent, RuntimeClientSnapshot } from '..
   return measurement;
 };
 
+import '../../src/components/ui/coss.css';
 import '../../src/presentation/theme/base.css';
 import '../../src/presentation/theme/reset.css';
 import '../../src/app/console.css';

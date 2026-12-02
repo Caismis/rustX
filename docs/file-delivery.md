@@ -458,10 +458,10 @@ HTML. UTF-8 or raster decode failure keeps original Download available.
 An unsupported format explicitly reports no inline viewer and remains downloadable
 inside the same bound. No partial oversized download is offered.
 
-Markdown uses rustX's existing mdast-to-React renderer: raw HTML stays literal,
-URL schemes allow only HTTP/HTTPS/mailto links, embedded images remain inert alt
-text, and KaTeX trust is disabled. No independent renderer, local resource loading,
-remote embedded resource loading, HTML execution, or SVG inline execution is added.
+Delivered Markdown uses rustX's mdast-to-React renderer. Raw HTML stays literal,
+links allow HTTP, HTTPS and mailto, and KaTeX trust is disabled. An embedded image
+loads only from an explicit HTTPS URL and sends no referrer. Other image sources,
+including relative paths, display their alt text.
 Raster headers are inspected through image-size's Uint8Array API before browser
 image decoding; active formats are rejected. No filesystem library API enters Web.
 

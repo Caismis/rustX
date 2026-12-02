@@ -74,7 +74,7 @@ that operator-owned integration. Use the launcher for complete local composition
 
 Native authentication admits trusted clients of one user's App Server. WebUI,
 TUI and external clients may share writable attachments to one Conversation.
-The browser sends subprotocols `rustx.app-server.v81` and `rustx-token.<base64url-no-pad(token bytes)>` in its
+The browser sends subprotocols `rustx.app-server.v83` and `rustx-token.<base64url-no-pad(token bytes)>` in its
 WebSocket handshake. No arbitrary authorization header, native URL credential,
 OAuth, tenancy, BFF or production hosting layer is introduced. Use the matching
 App Server transport token, never a provider key. Provider/MCP credentials are
@@ -135,7 +135,7 @@ and never rewrites an unsaved draft's base outside the explicit review workflow.
   come from `snapshot.messages`; current activity comes from `snapshot.attempt`.
   An in-flight message with an already committed ID is suppressed. No Harness
   event model, fake V3 Session log, optimistic conversation or event reducer exists.
-- `src/client/`: one WebSocket, generated `protocol/app-server/v81.ts` unions,
+- `src/client/`: one WebSocket, generated `protocol/app-server/v83.ts` unions,
   correlation IDs, initialize/capabilities, bounded requests, native routing,
   replaceable snapshots, connection/attachment fences and wire observer. Rust DTOs
   remain authoritative. The shared generator normalizes schema `$ref` siblings
@@ -501,8 +501,10 @@ constant-time parser. Append detection compares the current source prefix.
 
 Streaming TeX intentionally stays literal; settled TeX uses untrusted KaTeX.
 Reference links/footnotes crossing a frozen boundary may stay literal until
-settlement, matching the pinned architecture. Raw HTML is text, links allow only
-HTTP(S)/mailto, and images are inert alt text. No workspace/file actions are exposed.
+settlement, matching the pinned architecture. Raw HTML stays literal. Links allow
+HTTP, HTTPS and mailto. Chat and delivered Markdown load images from explicit
+HTTPS URLs and display alt text for other sources. The Workbench document viewer
+can also resolve relative images through the workspace that owns the document.
 Unknown code languages remain plain. Clipboard denial does not report success.
 
 The normal real-server acceptance test still runs against the production build.
@@ -715,7 +717,7 @@ checked write; a conflict keeps local changes for explicit reconciliation.
 See [the authoring contract](../docs/workflow-authoring.md) and [design, evidence
 and test traceability](../docs/workflow-visual-editor.md).
 
-Existing Workspace row status uses Native v81 Thread status independently of full
+Existing Workspace row status uses Native v83 Thread status independently of full
 transcript attachments. Exact Thread identity and process-local revision order
 snapshots and notifications; reconnect/overflow repairs use pure reads. Runtime
 status, connection availability and native Turn outcomes remain separate.

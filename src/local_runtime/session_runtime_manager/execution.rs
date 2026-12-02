@@ -348,6 +348,11 @@ impl LocalExecutionEndpoint {
         Self::new_local(session, workspace, Generation::new(NonZeroU64::MIN))
     }
 
+    #[cfg(test)]
+    pub(crate) fn reserved_for_test(session: &SessionId, workspace: PathBuf) -> io::Result<Self> {
+        Self::new(session, workspace)
+    }
+
     fn new_local(
         session: &SessionId,
         workspace: PathBuf,

@@ -18,6 +18,7 @@ pub mod events {
     pub mod review;
     pub mod types;
 }
+pub mod display_icon;
 pub mod package_io;
 pub mod toml_authoring;
 
@@ -162,9 +163,11 @@ pub mod context {
     pub mod checkpoint;
     pub mod compaction_metadata;
     pub mod contribution;
+    pub mod coverage;
     pub mod engine;
     pub mod error;
     pub mod occupancy;
+    pub mod operation;
     pub mod resources;
     pub mod status;
     pub mod system_prompt;

@@ -8,7 +8,8 @@ import { App } from '../../src/app/App';
 import { Server, endpoint } from '../fixture';
 import { cfg3Application, cfg3Effective, cfg3Source } from '../cfg3-data';
 import { RpcFailure } from '../../src/client/errors';
-import type { ConfigurationApplication, RuntimeClientEvent, SourceMutation } from '../../../protocol/app-server/v81';
+import type { ConfigurationApplication, RuntimeClientEvent, SourceMutation } from '../../../protocol/app-server/v83';
+import '../../src/components/ui/coss.css';
 import '../../src/presentation/theme/base.css';
 import '../../src/presentation/theme/gradient-shadow-text.css';
 import '../../src/presentation/theme/design-platform.css';
@@ -58,6 +59,14 @@ server.handlers.set('configuration/sourcesRead', () => {
   return { type: 'source_settings', projection:boundedSettings({ ...source, target: { kind: 'user' } }) };
 });
 if (variant.get('scenario') === 'loading') server.held.add('configuration/sourcesRead');
+// Scalar Settings units auto-commit: any User write advances the revision.
+// Scenario variants that shape the acknowledgement override this handler.
+let userRevision = 0;
+server.handlers.set('configuration/sourceWrite', request => {
+  if (request.method !== 'configuration/sourceWrite') throw new Error('Unexpected fixture method');
+  source.user.revision = `user-${++userRevision}`;
+  return { type: 'sources_written', revision: source.user.revision, configuration_revision: null };
+});
 // A User save meets an external edit of the same document: native refuses it
 // on the exact revision, and the draft and its base survive for review.
 if (variant.get('scenario') === 'conflict') server.handlers.set('configuration/sourceWrite', request => {
@@ -97,9 +106,13 @@ if (variant.get('conversation') === 'ready') {
     credentialSource: { type: 'environment', variable: 'KEY' },
   }] } };
 }
+// Workspace writes cross the Product Host boundary, not the User RPC socket;
+// the counter lets tests observe them.
+let workspaceWrites = 0;
+(window as unknown as { rustxWorkspaceWrites: () => number }).rustxWorkspaceWrites = () => workspaceWrites;
 server.workspaceHost.configureWorkspace = async (_id, _endpoint, operation) => {
   const projection = { ...source, target: { kind: 'workspace' as const, directory: '/workspace' } };
-  if (operation.kind === 'write') return { kind: 'write', commit: { acknowledgement: sourceReceipt(projection), reread: { status: 'observed', projection } } };
+  if (operation.kind === 'write') { workspaceWrites++; return { kind: 'write', commit: { acknowledgement: sourceReceipt(projection), reread: { status: 'observed', projection } } }; }
   if (operation.kind === 'model_probe') return { kind: 'model_probe', outcome: 'connected' };
   if (operation.kind === 'mcp_probe') return {kind:'mcp_probe',result:{id:operation.id,revision:operation.expected_revision,outcome:variant.get('scenario') === 'mcp-probe' && operation.id === 'broken' ? 'connection_failed' : 'reachable'}};
   return { kind: operation.kind, projection };
@@ -121,6 +134,65 @@ if (variant.get('scenario') === 'mcp') {
 if (variant.get('scenario') === 'mcp-scope') {
   source.user_mcp.authored={exa:{definition:{type:'http',url:'https://mcp.exa.ai/mcp'},retained_env:[],retained_headers:[]}};
   source.prospective_resources={...effective.resources,definitions:[{family:'mcp',name:'exa',valid:true,location:{scope:'user',path:source.user_mcp.path}}]};
+}
+if (variant.get('scenario') === 'mcp-details') {
+  source.user_mcp.authored = {
+    notes: { definition: { command: 'notes-fixture' }, retained_env: [], retained_headers: [] },
+    empty: { definition: { command: 'empty-fixture' }, retained_env: [], retained_headers: [] },
+    retry: { definition: { command: 'retry-fixture' }, retained_env: [], retained_headers: [] },
+  };
+  if (variant.has('tool-rules')) {
+    const notes = source.user_mcp.authored.notes!;
+    notes.definition.permissions = { plan: 'deny', automatic: 'ask', full_access: 'allow' };
+    notes.definition.tools = { previous_tool: { permissions: { plan: 'deny', automatic: 'deny', full_access: 'deny' } } };
+    notes.retained_env = ['NOTES_TOKEN'];
+    let externalRevision = 0;
+    (window as unknown as { rustxEditMcpElsewhere: () => void }).rustxEditMcpElsewhere = () => {
+      source.user_mcp.revision = `mcp-external-${++externalRevision}`;
+    };
+  }
+  source.user.authored!.agent = { tools: { sources: { notes: ['previous_tool'] } } };
+  const tools = [
+    { name: 'read_note', description: 'Read the selected note.' },
+    { name: 'search_notes_with_a_deliberately_long_tool_identity_to_check_narrow_cards', description: 'Find notes that match a text query.' },
+  ].map(tool => ({ ...tool, input_schema: { type: 'object' }, result: { type: 'text' as const } }));
+  let retryRequests = 0;
+  server.handlers.set('workflow/toolCatalog', request => {
+    if (request.method !== 'workflow/toolCatalog' || !request.params.source || request.params.expected_scope !== 'user') throw new Error('Expected the selected Global server');
+    const id = request.params.source;
+    const failed = id === 'retry' && retryRequests++ === 0;
+    return { type: 'workflow_tool_catalog', catalog: { sources: [{
+      source_id: id, kind: 'mcp', scope: 'user', state: failed ? 'list_failed' : 'listed', tools: failed || id === 'empty' ? [] : tools,
+    }] } };
+  });
+  if (variant.has('hold-tools')) server.held.add('workflow/toolCatalog');
+  (window as unknown as { rustxReleaseTools: () => void }).rustxReleaseTools = () => {
+    server.held.delete('workflow/toolCatalog');
+    for (const { request, socket } of server.requests) {
+      if (request.method === 'workflow/toolCatalog') server.reply(request, socket);
+    }
+  };
+  server.handlers.set('configuration/sourceWrite', request => {
+    if (request.method !== 'configuration/sourceWrite') throw new Error('Expected a source write');
+    const mutation = request.params.mutation;
+    if (mutation.kind === 'config' && mutation.mutation.unit === 'source_tools') {
+      const { id, authored } = mutation.mutation;
+      const selections = source.user.authored!.agent!.tools!.sources!;
+      if (authored == null) delete selections[id];
+      else selections[id] = authored;
+      source.user.revision += '+';
+    } else if (mutation.kind === 'mcp' && mutation.authored) {
+      if (variant.has('tool-rules') && request.params.expected_revision !== source.user_mcp.revision) {
+        throw new RpcFailure({ code: -32000, message: 'Conflict', data: {
+          kind: 'source_conflict', scope: 'user', expected: request.params.expected_revision, actual: source.user_mcp.revision,
+        } });
+      }
+      const { definition, retained_env = [], retained_headers = [] } = mutation.authored;
+      source.user_mcp.authored![mutation.id] = { definition, retained_env, retained_headers };
+      source.user_mcp.revision += '+';
+    } else throw new Error('Unexpected source write');
+    return { type: 'sources_written', revision: sourceReceipt(source, mutation).revision, configuration_revision: null };
+  });
 }
 // A held write stays in flight — the User request unanswered, the Workspace
 // host call unresolved — until the test releases it. Only then does native

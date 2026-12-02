@@ -6,7 +6,13 @@ import { IconChevronDownOutline14 } from '../primitives/icons/index.tsx';
 interface Anchor { key: string; top: number }
 interface ReadingPosition { anchors: Anchor[]; top: number }
 const FOLLOW_THRESHOLD = 25;
+const TOP_LOAD_THRESHOLD = 160;
 const SCROLL_SAMPLE_MS = 500;
+const SCROLL_MEMORY_LIMIT = 200;
+/** Detached reading survives the selected-only mount lifecycle, like Harness's
+ * per-session ChatScrollPosition map and ZCode's scroll memory. Following views
+ * store no entry; a saved position is presentation state only. */
+const scrollMemory = new Map<string, ReadingPosition>();
 /** A Turn reads from its prompt. The native anchor is the Turn's first owned
  * row (process or response), so a jump lands on the user prompt rows that
  * immediately open it. Otherwise the first Turn hides the conversation start. */
@@ -19,6 +25,8 @@ function turnStart(row: HTMLElement) {
 interface ViewportProps {
   /** Stable logical reading identity; attachment admission is a separate owner. */
   resetKey?: unknown;
+  /** Session-scoped identity for detached-reading memory across remounts. */
+  memoryKey?: string;
   children: ReactNode;
   overlay?: ReactNode;
   latestLabel?: string;
@@ -28,6 +36,8 @@ interface ViewportProps {
   /** Loading the initial reading window is passive; it does not detach a following reader. */
   initialHistoryLoading?: boolean;
   onLatest?: () => void;
+  /** Called once per top-edge anchor when a reader scrolls near the top edge. */
+  onReachTop?: () => void;
   latestTurn?: string;
   /** null means observed detached reading with no native owner; undefined is
    * unobserved/follow mode, where the rail may use current native state. */
@@ -45,7 +55,9 @@ export class ChatViewport extends Component<ViewportProps, { detached: boolean; 
   private scrollSample?: ReturnType<typeof setTimeout>;
   private deferredScrollSample = false;
   private pendingReading?: ReadingPosition;
+  private pendingFollowing?: boolean;
   private reading?: ReadingPosition;
+  private pendingRestore?: ReadingPosition;
   private following = true;
   private writtenTop = 0;
   private mounted = false;
@@ -60,6 +72,21 @@ export class ChatViewport extends Component<ViewportProps, { detached: boolean; 
   private landed?: { anchor: string; current: () => boolean };
   private active?: string | null;
   private explicitLatest = false;
+  private topLoadAnchor?: string;
+  private checkTopLoad = () => {
+    const el = this.scroller();
+    if (!el || el.closest('[hidden]') || this.props.initialHistoryLoading) return;
+    const floor = Math.max(0, el.scrollHeight - el.clientHeight);
+    if (el.scrollTop > TOP_LOAD_THRESHOLD) {
+      this.topLoadAnchor = undefined;
+      return;
+    }
+    if (!this.props.onReachTop || floor <= 0) return;
+    const first = this.rows()[0]?.dataset.chatAnchorKey;
+    if (!first || this.topLoadAnchor === first) return;
+    this.topLoadAnchor = first;
+    this.props.onReachTop();
+  };
   private rows() { return [...(this.content.current?.querySelectorAll<HTMLElement>('[data-chat-anchor-key]') ?? [])].filter(row => !row.closest('[hidden]')); }
   private position(): ReadingPosition | undefined {
     const el = this.scroller();
@@ -117,13 +144,26 @@ export class ChatViewport extends Component<ViewportProps, { detached: boolean; 
       const rows = this.rows();
       const anchor = this.reading.anchors.find(anchor => rows.some(row => row.dataset.chatAnchorKey === anchor.key));
       const row = anchor && rows.find(row => row.dataset.chatAnchorKey === anchor.key);
-      desired = row && anchor ? el.scrollTop + row.getBoundingClientRect().top - el.getBoundingClientRect().top - anchor.top : this.reading.top;
+      if (row && anchor) {
+        desired = el.scrollTop + row.getBoundingClientRect().top - el.getBoundingClientRect().top - anchor.top;
+        this.pendingRestore = undefined;
+      } else if (this.pendingRestore && this.props.initialHistoryLoading) {
+        // A saved position outside the still-loading window is not yet
+        // representable. Park at the tail instead of clamping into a false one;
+        // the restore releases when its anchor rows materialize.
+        desired = floor;
+      } else {
+        desired = this.reading.top;
+        this.pendingRestore = undefined;
+      }
     }
     desired = Math.max(0, Math.min(floor, desired));
     // The sole automatic scroll-position assignment in Chat.
     if (Math.abs(el.scrollTop - desired) > 0.5) el.scrollTop = desired;
     this.writtenTop = el.scrollTop;
-    this.reading = this.following ? undefined : this.position();
+    // A pending restore keeps its saved anchors; the parked tail position is
+    // not the reader's position and must not replace them.
+    this.reading = this.following ? undefined : this.pendingRestore ? this.reading : this.position();
     this.publishActive();
   };
   private publishActive = () => {
@@ -164,13 +204,17 @@ export class ChatViewport extends Component<ViewportProps, { detached: boolean; 
     const previous = Math.min(this.writtenTop, floor);
     if (top < previous || Math.abs(top - previous) > 0.5) {
       this.retireNavigation();
+      this.pendingRestore = undefined;
       this.pendingReading = position ?? this.position();
+      this.pendingFollowing = Math.abs(floor - top) <= FOLLOW_THRESHOLD;
       if (top > previous && Math.abs(floor - top) < 1) {
         this.cancelScrollSample();
         this.following = true; this.reading = undefined;
         if (this.state.detached) this.setState({ detached: false });
         this.publishActive();
       } else this.scrollSample ??= setTimeout(this.sampleScroll, SCROLL_SAMPLE_MS);
+      if (top < previous) this.checkTopLoad();
+      else if (top > TOP_LOAD_THRESHOLD) this.topLoadAnchor = undefined;
     }
     this.writtenTop = top;
   }
@@ -179,6 +223,7 @@ export class ChatViewport extends Component<ViewportProps, { detached: boolean; 
     this.scrollSample = undefined;
     this.deferredScrollSample = false;
     this.pendingReading = undefined;
+    this.pendingFollowing = undefined;
   };
   private sampleScroll = () => {
     if (this.scrollSample === undefined) return;
@@ -196,11 +241,13 @@ export class ChatViewport extends Component<ViewportProps, { detached: boolean; 
     // Queue its owner before the state update can snapshot that clamped offset.
     if (!this.following) this.markLayoutDirty();
     if (this.state.detached === this.following) this.setState({ detached: !this.following });
+    if (!this.following) this.checkTopLoad();
     this.publishActive();
   };
   /** Explicit action changes intent; positioning still belongs to the frame. */
   returnToBottom = () => {
     this.cancelScrollSample();
+    this.pendingRestore = undefined;
     this.writtenTop = this.scroller()?.scrollTop ?? this.writtenTop;
     this.retireNavigation();
     this.explicitLatest = true;
@@ -211,6 +258,7 @@ export class ChatViewport extends Component<ViewportProps, { detached: boolean; 
   beginNavigation = (retired?: () => void) => {
     this.cancelScrollSample();
     this.retireNavigation();
+    this.pendingRestore = undefined;
     this.retireGesture = retired;
     this.writtenTop = this.scroller()?.scrollTop ?? this.writtenTop;
     const intent = this.intent;
@@ -223,18 +271,44 @@ export class ChatViewport extends Component<ViewportProps, { detached: boolean; 
         this.navigation = { intent, anchor, current }; this.markLayoutDirty(); return true;
       } };
   };
+  private saveMemory(key?: string) {
+    if (!key) return;
+    // Refs may already be detached during unmount; the maintained reading
+    // position and pending gesture capture the freshest semantic state.
+    const following = this.scrollSample !== undefined && this.pendingFollowing !== undefined
+      ? this.pendingFollowing : this.following;
+    const reading = following ? undefined : this.pendingReading ?? this.reading;
+    scrollMemory.delete(key);
+    if (!reading) return;
+    if (scrollMemory.size >= SCROLL_MEMORY_LIMIT) scrollMemory.delete(scrollMemory.keys().next().value!);
+    scrollMemory.set(key, reading);
+  }
+  private restoreMemory(key?: string): boolean {
+    const saved = key === undefined ? undefined : scrollMemory.get(key);
+    if (!saved) return false;
+    scrollMemory.delete(key!);
+    scrollMemory.set(key!, saved);
+    this.following = false;
+    this.reading = saved;
+    this.pendingRestore = saved;
+    return true;
+  }
   componentDidMount() {
     this.mounted = true;
     const scroller = this.scroller()!;
     // A resident session scroller can retain the previous view's position.
     // Its initial offset is layout state, not a new reader gesture.
     this.writtenTop = scroller.scrollTop;
+    if (this.restoreMemory(this.props.memoryKey) && !this.state.detached) {
+      this.setState({ detached: true });
+    }
     scroller.addEventListener('scroll', this.onScroll);
     scroller.addEventListener('scrollend', this.sampleScroll);
     scroller.addEventListener('beforeinput', this.onComposerBeforeInput, true);
     scroller.addEventListener('input', this.onComposerInput);
     if (scroller !== this.viewport.current) this.setState({ chromeHost: scroller.parentElement! });
-    this.markLayoutDirty();
+    if (scroller.clientHeight) this.commitLayout();
+    else this.markLayoutDirty();
     if (typeof ResizeObserver !== 'undefined') {
       // Resize delivery is already after layout and before paint. Queuing a
       // frame here would first paint a newly selected chat at the old offset.
@@ -253,18 +327,23 @@ export class ChatViewport extends Component<ViewportProps, { detached: boolean; 
     if (floor < this.writtenTop && el.scrollTop === floor) this.writtenTop = floor;
     // Preserve the original anchor across multiple commits before the frame.
     const position = this.position();
-    if (!this.following && this.frame === undefined) this.reading = position;
+    if (!this.following && !this.pendingRestore && this.frame === undefined) this.reading = position;
     return { first: this.rows()[0]?.dataset.chatAnchorKey, position, top: el.scrollTop, floor: Math.max(0, el.scrollHeight - el.clientHeight) };
   }
   componentDidUpdate(_previous: Readonly<ViewportProps>, _state: unknown, before: { first?: string; position?: ReadingPosition; top?: number; floor?: number }) {
     if (this.scroller()?.closest('[hidden]')) return;
     if (_previous.resetKey !== this.props.resetKey) {
+      const sameMemory = _previous.memoryKey === this.props.memoryKey;
+      if (!sameMemory) this.saveMemory(_previous.memoryKey);
       this.cancelScrollSample();
       this.retireNavigation();
+      this.pendingRestore = undefined;
+      this.topLoadAnchor = undefined;
       this.following = true; this.reading = undefined;
       this.writtenTop = this.scroller()?.scrollTop ?? 0;
-      if (this.state.detached) this.setState({ detached: false });
-      this.markLayoutDirty(); return;
+      const restored = !sameMemory && this.restoreMemory(this.props.memoryKey);
+      if (this.state.detached !== restored) this.setState({ detached: restored });
+      this.commitLayout(); return;
     }
     // Preserve movement that occurred before React touched the DOM, even if
     // its scroll event has not arrived. DOM replacement can then clamp the
@@ -277,9 +356,15 @@ export class ChatViewport extends Component<ViewportProps, { detached: boolean; 
       this.following = false;
       if (!this.state.detached) this.setState({ detached: true });
     }
-    if (_previous !== this.props) this.markLayoutDirty();
+    if (_previous !== this.props) {
+      // A cold preview and its live history can have very different heights.
+      // Position the newly committed rows before this frame can be painted.
+      if (_previous.initialHistoryLoading || this.props.initialHistoryLoading || !before.first && rows.length) this.commitLayout();
+      else this.markLayoutDirty();
+    }
   }
   componentWillUnmount() {
+    this.saveMemory(this.props.memoryKey);
     this.scroller()?.querySelector('[data-composer-seat]')?.removeAttribute('data-sticky-overflow');
     this.scroller()?.removeEventListener('scroll', this.onScroll);
     this.scroller()?.removeEventListener('scrollend', this.sampleScroll);

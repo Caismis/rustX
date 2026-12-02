@@ -2,10 +2,10 @@ import { useToastNotice } from '../locale/use-toast-notice';
 import type { Translate } from '../locale/translation';
 import { useTranslation } from '../locale/react';
 /* Copyright (c) 2026 DeepSeek. MIT. Adapted from ui-workspace browser/rows/picker; see PROVENANCE.md. */
-import { useEffect, useState, useRef, useSyncExternalStore, type ReactNode } from 'react';
+import { useEffect, useMemo, useState, useRef, useSyncExternalStore, type ReactNode } from 'react';
 import type { AppServerClient } from '../client/app-server';
-import type { ClientView } from '../client/contracts';
-import { useClientSelector, sameValue, type ShellView } from '../client/selectors';
+import type { ClientView, SessionSummary } from '../client/contracts';
+import { clientSelectorStore, useClientSelector, sameValue, type ShellView } from '../client/selectors';
 import { sessionDisplayTitle } from '../bindings/session-title';
 import { deriveSessionProductState, type SessionTransition } from '../bindings/session-product';
 import { actionError } from '../bindings/action-error';
@@ -27,7 +27,7 @@ import { useTaskCatalog } from '../app/scheduler/model';
 import { useTaskCopy } from '../app/scheduler/copy';
 import { frequency, displayInstant } from '../app/scheduler/timing';
 import { useLocale } from '../locale/react';
-import taskCss from '../app/scheduler/scheduler.module.css';
+import { schedCss } from '../app/scheduler/schedCss';
 import type { WorkspaceAssociations, WorkspaceMutation } from './associations';
 
 
@@ -40,6 +40,18 @@ export function sessionObservation(tx: Translate, state: ClientView, id: string,
   if (!transition && state.connection === 'connected' && (!view || view.attachmentIntent === 'released')) return '';
   return product.label ?? '';
 }
+
+function sidebarThreadStatus(view?: ClientView['views'][string], row = view?.summary) {
+  const target = view?.target?.conversation_id ?? view?.nodeConversationId ?? row?.thread_id;
+  return (view?.threadStatus && view.threadStatus.threadId === target ? view.threadStatus : undefined)
+    ?? (row?.thread_status && (!target || row.thread_status.threadId === target) ? row.thread_status : undefined);
+}
+
+function selectRunningSessions(state: ClientView) {
+  if (state.connection !== 'connected') return [];
+  return state.sessions.filter(row => sidebarThreadStatus(state.views[row.id], row)?.status.type === 'active').map(row => row.id);
+}
+
 export function WorkspaceNavigation({ pins, associations, host, client, state, transition, endpoint, workspace, selected, draft, selectWorkspace, openSession, openViews, closeView, closeAllViews, createSession, forkSession, deleteSession, metadataChanged, workspaceSettings }: {
   pins: SessionPins; associations: WorkspaceAssociations; transition?: { sessionId: string; action: SessionTransition };
   workspaceSettings?: (id: string, label: string) => void;
@@ -57,9 +69,10 @@ export function WorkspaceNavigation({ pins, associations, host, client, state, t
   const [notice, setError] = useToastNotice();
   const error = notice?.text ?? '';
   const [busy, setBusy] = useState(false);
-  const [renaming, setRenaming] = useState<{ id: string; title: string }>();
+  const [renaming, setRenaming] = useState<{ id: string; title: string; returnFocus?: HTMLElement | null }>();
   const [toast, setToast] = useState<{ sequence: number; copied: boolean }>();
   const pinned = useSyncExternalStore(pins.subscribe, pins.getSnapshot);
+  const runningSessions = useMemo(() => clientSelectorStore(client, selectRunningSessions, sameValue), [client]);
   useEffect(() => client.subscribeSessionDeletion(id => pins.remove(id)), [client, pins]);
   const [dialog, setDialog] = useState<{ kind: 'workspace' | 'remove' | 'add'; id: string; name: string; mutation: WorkspaceMutation; catalog: WorkspaceCatalog }>();
   const [name, setName] = useState('');
@@ -77,9 +90,9 @@ export function WorkspaceNavigation({ pins, associations, host, client, state, t
     setQuery(text); setOffset(page); setError('');
     void client.listSessions(page, text, current).catch(cause => { if (current()) setError(actionError(cause)); });
   };
-  const edit = (kind: 'workspace' | 'session' | 'remove' | 'add', id: string, title: string) => {
+  const edit = (kind: 'workspace' | 'session' | 'remove' | 'add', id: string, title: string, returnFocus?: HTMLElement | null) => {
     setError(''); setName(title);
-    if (kind === 'session') { setRenaming({ id, title }); return; }
+    if (kind === 'session') { setRenaming({ id, title, returnFocus }); return; }
     const mutation = catalog ? associations.captureMutation(catalog) : undefined;
     if (!mutation || !catalog) { setError(String(new WorkspaceHostError('Workspace Host authority replaced', 'authority_replaced'))); return; }
     setDialog({ kind, id, name: title, mutation, catalog });
@@ -105,7 +118,7 @@ export function WorkspaceNavigation({ pins, associations, host, client, state, t
   });
   const status = associationState.status;
 
-  const toNode = (session: typeof state.sessions[number]): SessionNode => {
+  const toNode = (session: SessionSummary): SessionNode => {
     return { id: session.id, title: sessionDisplayTitle(tx, session), viewOpen: openViews.includes(session.id), pinned: pinned.includes(session.id),
       running: false, runningSubagentCount: 0, forking: transition?.sessionId === session.id && transition.action === 'fork', updatedAt: Date.parse(session.updated_at) || 0 };
 
@@ -115,8 +128,8 @@ export function WorkspaceNavigation({ pins, associations, host, client, state, t
     containsCurrent: row.id === workspace,
     sessionCount: rows.filter(item => item.group === row.id).length, sessions: rows.filter(item => item.group === row.id).map(item => toNode(item.session)) }));
   return <>
-    <WorkspaceBrowser draft={bound && !selected && catalog?.workspaces.some(row => row.id === draft?.workspaceId) ? draft : undefined} renderSession={(node, render) => <LiveSessionNode key={node.id} client={client} node={node} transition={transition?.sessionId === node.id ? transition.action : undefined}>{render}</LiveSessionNode>} groups={groupNodes} sessions={sessions.map(toNode)} selected={selected} closeView={closeView} closeAllViews={openViews.length ? closeAllViews : undefined}
-      unclassified={state.sessions.filter(session => { const entry = associationState.entries.get(session.id); return !entry || entry.cwd !== session.cwd || (!entry.confirmed && entry.status !== 'revoked'); }).map(session => session.id)} query={query} search={text => connected && search(text)} open={id => connected && openSession(id)} rename={id => edit('session', id, state.sessions.find(session => session.id === id)?.name ?? state.sessions.find(session => session.id === id)?.generated_title?.text ?? state.sessions.find(session => session.id === id)?.preview ?? '')} pin={id => pins.toggle(id)} copyId={id => { const generation = client.getSnapshot().generation; void writeClipboard(id).then(copied => { if (generation === client.getSnapshot().generation) setToast(previous => ({ sequence: (previous?.sequence ?? 0) + 1, copied })); }); }} fork={forkSession} remove={deleteSession}
+    <WorkspaceBrowser draft={bound && !selected && catalog?.workspaces.some(row => row.id === draft?.workspaceId) ? draft : undefined} runningSessions={runningSessions} renderSession={(node, render) => <LiveSessionNode key={node.id} client={client} node={node} transition={transition?.sessionId === node.id ? transition.action : undefined}>{render}</LiveSessionNode>} groups={groupNodes} sessions={sessions.map(toNode)} selected={selected} closeView={closeView} closeAllViews={openViews.length ? closeAllViews : undefined}
+      unclassified={state.sessions.filter(session => { const entry = associationState.entries.get(session.id); return !entry || entry.cwd !== session.cwd || (!entry.confirmed && entry.status !== 'revoked'); }).map(session => session.id)} query={query} search={text => connected && search(text)} open={id => connected && openSession(id)} rename={(id, returnFocus) => edit('session', id, state.sessions.find(session => session.id === id)?.name ?? state.sessions.find(session => session.id === id)?.generated_title?.text ?? state.sessions.find(session => session.id === id)?.preview ?? '', returnFocus)} pin={id => pins.toggle(id)} copyId={id => { const generation = client.getSnapshot().generation; void writeClipboard(id).then(copied => { if (generation === client.getSnapshot().generation) setToast(previous => ({ sequence: (previous?.sequence ?? 0) + 1, copied })); }); }} fork={forkSession} remove={deleteSession}
       workspaceSettings={workspaceSettings} selectWorkspace={selectWorkspace} create={id => connected && createSession(id)} renameWorkspace={(id, title) => edit('workspace', id, title)} removeWorkspace={(id, title) => edit('remove', id, title)}
       addWorkspace={bound && (catalog?.picker.kind === 'configured' || catalog?.picker.kind === 'browser' && host.browseWorkspace && host.registerWorkspaceFolder)
         ? () => edit('add', '', '') : undefined}
@@ -124,7 +137,7 @@ export function WorkspaceNavigation({ pins, associations, host, client, state, t
       next={connected && state.nextOffset != null ? () => search(query, state.nextOffset!) : undefined}
       notices={<>{status === 'unavailable' && <p role="status">{tx('workspace:association.unavailable')}</p>}{catalog && !bound && <p role="status">{tx('workspace:workspace-navigation.this-workspace-host-belongs-to')}{' '}{catalog.endpoint}.</p>}</>} />
     {!dialog && error && <Toast key={notice?.sequence} text={error} holdMs={6000} icon={<IconWarningOutline16/>} onDone={() => setError('')}/>}
-    {renaming && <RenameSession key={renaming.id} client={client} id={renaming.id} title={renaming.title} close={() => setRenaming(undefined)}/>}
+    {renaming && <RenameSession key={renaming.id} client={client} id={renaming.id} title={renaming.title} finalFocus={() => renaming.returnFocus ?? false} close={() => setRenaming(undefined)}/>}
     {toast && <Toast key={toast.sequence} anchor={null} tone={toast.copied ? 'success' : undefined} text={tx(toast.copied ? 'workspace:toast.sessionIdCopied' : 'workspace:toast.sessionIdCopyFailed')} icon={toast.copied ? <IconCheckOutline16/> : <IconWarningOutline16/>} onDone={() => setToast(undefined)}/>}
     {dialog?.kind === 'add' && dialog.catalog.picker.kind === 'browser' ? <WorkspaceFolderDialog host={host} scope={dialog.mutation.scope}
       locations={dialog.catalog.picker.locations} busy={busy} error={error} close={() => setDialog(undefined)}
@@ -153,10 +166,7 @@ function LiveSessionNode({ client, node, children, transition }: { client: AppSe
   const tasks = records.filter(row => row.binding.session_id === node.id && row.state === 'enabled').sort((a, b) => (a.next_due_utc ?? '').localeCompare(b.next_due_utc ?? ''));
   const activity = useClientSelector(client, state => {
     const view = state.views[node.id];
-    const row = state.sessions.find(row => row.id === node.id) ?? view?.summary;
-    const target = view?.target?.conversation_id ?? view?.nodeConversationId ?? row?.thread_id;
-    const entry = (view?.threadStatus && view.threadStatus.threadId === target ? view.threadStatus : undefined)
-      ?? (row?.thread_status && (!target || row.thread_status.threadId === target) ? row.thread_status : undefined);
+    const entry = sidebarThreadStatus(view, state.sessions.find(row => row.id === node.id));
     const connected = state.connection === 'connected';
     let runtimeStatus: SessionNode['runtimeStatus'];
     if (connected && entry != null) switch (entry.status.type) {
@@ -195,7 +205,7 @@ function LiveSessionNode({ client, node, children, transition }: { client: AppSe
   const running = activity.runtimeStatus ? activity.running : lastKnown?.running ?? false;
   const statusUnavailable = !activity.connected || (activity.synchronized && !runtimeStatus);
   return children({ ...node, running, runtimeStatus, statusUnavailable, pendingInteraction: undefined, observation: activity.observation,
-    taskMark: tasks.length ? <span className={taskCss.clockMark} role="img" aria-label={taskCopy('header.count', { count: tasks.length })}><IconClockOutline16 size={14}/></span> : undefined,
-    taskHover: tasks.length ? <section className={taskCss.hoverTasks}><strong>{taskCopy('title')}</strong>{tasks.slice(0, 2).map(task => <p key={task.id.conversation_id + ':' + task.id.ordinal}>{task.title}<small>{frequency(task.spec, taskCopy, locale)}</small>{task.next_due_utc && <small>{displayInstant(task.next_due_utc, locale).absolute}</small>}</p>)}{tasks.length > 2 && <p>{taskCopy('sidebar.more', { count: tasks.length - 2 })}</p>}</section> : undefined,
+    taskMark: tasks.length ? <span className={schedCss.clockMark} role="img" aria-label={taskCopy('header.count', { count: tasks.length })}><IconClockOutline16 size={14}/></span> : undefined,
+    taskHover: tasks.length ? <section className={schedCss.hoverTasks}><strong>{taskCopy('title')}</strong>{tasks.slice(0, 2).map(task => <p key={task.id.conversation_id + ':' + task.id.ordinal}>{task.title}<small>{frequency(task.spec, taskCopy, locale)}</small>{task.next_due_utc && <small>{displayInstant(task.next_due_utc, locale).absolute}</small>}</p>)}{tasks.length > 2 && <p>{taskCopy('sidebar.more', { count: tasks.length - 2 })}</p>}</section> : undefined,
   });
 }

@@ -1,5 +1,14 @@
 # Native Trace and Web Trajectory
 
+Compaction lifecycle ownership is keyed by exact OperationId. A concurrent
+operation cannot inherit another operation's terminal or status fact. Native
+mode, status and outcome are read at the captured Journal cut; Ready is separate
+from the actual atomic checkpoint completion. Inspection pages that operation's
+Calls and physical requests through bounded native indexes, retaining frozen
+Provider/model/Profile identity, format strategy, usage and uncertainty. A newer
+cut refreshes an open Compaction inspection even when its visible row is unchanged.
+See [asynchronous compaction](asynchronous-compaction.md).
+
 Request detail carries `contributions`: producer-bound typed metadata from the
 exact committed RequestSnapshot subset. Context additions also carry their
 stable producer identity. Agent Status presentation is historical; live Todo,
@@ -303,11 +312,24 @@ Credentials and opaque provider continuation internals remain excluded.
 `session/trace { target, before?, limit }` returns a `TracePage`. Limits are
 1–32. Entries are ordered oldest to newest by server-owned durable anchor order.
 `next_cursor` is an exclusive boundary for the next older page; null means the
-end. The opaque string `TraceCursor` belongs to this conversation's Trace only,
-remains valid across reopen while that conversation exists, and is not a live
-cursor, transcript cursor, Request ID or artifact ID. Clients must not parse it.
+end. The `TraceCursor` string belongs to the selected conversation's Trace and remains
+valid across reopen while that conversation exists. Clients pass `next_cursor`
+back unchanged, including when it leads into an ancestor segment.
 Pages can begin/end inside an Attempt or Step; every row carries its resolved
 native grouping. Pagination ends even when encoded-byte bounds reduce page size.
+
+A fork or retry can include the immutable prefix of each ancestor. The server
+numbers segments from the oldest ancestor (slot 1) to the selected node. A
+composed position is `trace:N`, where `N = slot * 2^48 + local journal sequence`.
+Records from the selected segment keep their local IDs. Ancestor record IDs use
+the composed position so identical sequences from two stores remain distinct.
+
+The page's `read_cut` names the selected conversation. For ancestor rows,
+`record_cuts[record.id]` supplies the exact cut for the detail request. Its outer
+conversation is the selected conversation and `source_cut` identifies the
+ancestor's retained prefix. The Web Console validates returned detail identities
+against the low 48 bits of an ancestor record ID. Older pages and detail views
+therefore keep the history that existed at the fork even if the source advances.
 
 The SQLite seam performs bounded indexed seeks on existing Journal rows, then
 exact immutable snapshot/Ledger joins. Each historical page captures its own fixed durable frontier;

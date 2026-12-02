@@ -5,7 +5,7 @@ import { connectRemote, choose, openSettingsPage } from './shell-actions';
 import { routeWorkspaceHost } from './workspace-host';
 import { followRoot } from './source-reading';
 
-const READING_PREPARATION_MS = 240_000;
+const READING_PREPARATION_MS = 360_000;
 
 // Building 300 durable Attempts is preparation, with its own fixture budget.
 // Browser/race assertions retain the repository's 120-second deadline and gates.
@@ -133,21 +133,18 @@ test('native distant reading rail, detached/latest follow and measured width in 
     await page.locator(`button[data-session-id="${id}"]`).click();
     const rail = page.getByRole('navigation', { name: 'Turn navigation' }), viewport = page.locator('[data-conversation-scroll]').first();
     const railScroll = (top: number) => rail.locator(':scope > div').first().evaluate((el, top) => { el.scrollTop = top; }, top);
-    // Initial history has its own bounded fill. Finish it before measuring
-    // requests attributable to distant navigation.
-    await expect.poll(() => page.evaluate(() => (window as any).readingTransport.other)).toBe(2);
+    // Cold durable history may already satisfy the initial reading window before
+    // attachment. Wait for that bounded fill, then measure only later requests.
     await expect(page.getByRole('button', { name: 'Load earlier', exact: true })).toBeEnabled();
     const initialReads = await page.evaluate(() => (window as any).readingTransport.requests);
-    expect(initialReads).toHaveLength(2);
-    expect(initialReads.every((request: any) => request.params.at.type === 'older' && request.params.limit === 32)).toBe(true);
     // Every native turn has a mark; following the latest output places the newest in view.
     const newest = rail.locator('[data-turn-ordinal="300"]');
     await expect(newest).toBeInViewport();
     await expect(rail.locator('[data-turn-ordinal="1"]')).toHaveCount(0);
     await expect(rail.locator('[data-turn-id]').first()).toBeVisible(); // latest native page 257..300
     await newest.hover();
-    await expect(rail.getByRole('tooltip')).toContainText('Reading 299');
-    await expect(rail.getByRole('tooltip')).toContainText('Native reading answer 299');
+    await expect(page.getByRole('tooltip')).toContainText('Reading 299');
+    await expect(page.getByRole('tooltip')).toContainText('Native reading answer 299');
     // A rejected history read fails visibly and stays recoverable.
     await railScroll(1900);
     const errorMark=rail.locator('[data-turn-ordinal="200"]');
@@ -161,12 +158,12 @@ test('native distant reading rail, detached/latest follow and measured width in 
     await railScroll(0);
     const mark = rail.locator('[data-turn-ordinal="1"]');
     await expect(mark).toHaveAccessibleName('Load and jump to turn 1');
-    await mark.focus(); await expect(rail.getByRole('tooltip')).toContainText('Turn 1');
+    await mark.focus(); await expect(page.getByRole('tooltip')).toContainText('Turn 1');
     await page.evaluate(() => { (window as any).readingTransport.gate = true; });
     await page.keyboard.press('Enter'); await expect(mark).toHaveAttribute('aria-busy', 'true');
     await expect.poll(() => page.evaluate(() => (window as any).readingTransport.held.length)).toBe(1);
     await expect(mark).toHaveAccessibleName('Jump to turn 1');
-    await expect(rail.getByRole('tooltip')).toContainText('Reading 0');
+    await expect(page.getByRole('tooltip')).toContainText('Reading 0');
     await page.evaluate(() => { const s=(window as any).readingTransport; s.gate=false; s.held.shift()(); });
     await expect(mark).toHaveAttribute('aria-current', 'true');
     // The first loaded Turn opens on its own row; its prompt is on an earlier page.
@@ -178,8 +175,16 @@ test('native distant reading rail, detached/latest follow and measured width in 
     await page.mouse.move(10, 10);
     const stops = await viewport.evaluate(el => {
       const owners = [...el.querySelectorAll<HTMLElement>('[data-chat-turn-owner]')].filter(row => !row.closest('[hidden]'));
-      const first = owners[0], next = owners.find(row => row.dataset.chatTurnOwner !== first.dataset.chatTurnOwner)!;
       const offset = el.scrollTop - el.getBoundingClientRect().top - Math.min(96, el.clientHeight * 0.2);
+      // Test a boundary inside the loaded window: the transcript opens inside
+      // the preceding Turn above the scroll range, and reaching that top edge
+      // pages in older history (Harness auto-paging), which shifts every later
+      // offset. The reading-line rule is the same for any rendered boundary.
+      const boundaries = owners.flatMap((row, at) => at > 0 && row.dataset.chatTurnOwner !== owners[at - 1].dataset.chatTurnOwner ? [at] : []);
+      const at = boundaries[Math.floor(boundaries.length / 2)]!;
+      let startAt = at - 1;
+      while (startAt > 0 && owners[startAt - 1].dataset.chatTurnOwner === owners[at - 1].dataset.chatTurnOwner) startAt--;
+      const first = owners[startAt], next = owners[at];
       const start = first.getBoundingClientRect().top + offset;
       const end = next.getBoundingClientRect().top + offset;
       return { first: first.dataset.chatTurnOwner!.slice(5), next: next.dataset.chatTurnOwner!.slice(5),

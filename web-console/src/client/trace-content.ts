@@ -1,5 +1,5 @@
 import { modelToolCall } from '../../../protocol/app-server/model-tool-call';
-import type { CheckpointPage, CheckpointPageItem, CheckpointReadCut, CollectionFrontier, CanonicalContentLocator, ContentBinding, TraceContentBlock, TraceFieldSource, TraceInspectionMessage, TraceInspectionMessages, TraceToolSource, RuntimeClientToolOccurrence } from '../../../protocol/app-server/v81';
+import type { CheckpointPage, CheckpointPageItem, CheckpointReadCut, CollectionFrontier, CanonicalContentLocator, ContentBinding, TraceContentBlock, TraceFieldSource, TraceInspectionMessage, TraceInspectionMessages, TraceToolSource, RuntimeClientToolOccurrence } from '../../../protocol/app-server/v83';
 import { checkpointReadCutKey, messageSource } from '../../../protocol/app-server/content-identity';
 import { ContentCache } from '../../../protocol/app-server/content-cache';
 import { readTraceFieldWindow, readTraceSelectedWindow, type TraceValueField, type TraceValueSelector } from '../../../protocol/app-server/trace-field';
@@ -130,8 +130,10 @@ export async function readRequestField(reader: TraceFieldReader, cut: Checkpoint
     if (page.next_offset == null) break;
     offset = Number(page.next_offset);
   } while (current());
-  const field = domain.split('.detail.request.')[1];
-  if (!field) throw Error('Original request field is unavailable.');
+  const requestedField = domain.split('.detail.request.')[1];
+  if (!requestedField) throw Error('Original request field is unavailable.');
+  const field = requestedField === 'previous_tools' ? 'tools'
+    : requestedField === 'previous_system_prompt' ? 'effective_system_prompt' : requestedField;
   const array = ['options', 'tools', 'contributions', 'messages'].includes(field);
   const entries: [string, unknown][] = [];
   for (const row of rows) {

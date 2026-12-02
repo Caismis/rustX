@@ -4,7 +4,7 @@ import { AppServerClient } from '../../src/client/app-server';
 import { ComposerDraft } from '../../src/app/composer/draft';
 import { AttachmentIntake } from '../../src/client/uploads';
 import { CommandSession } from '../../src/app/commands/native';
-import type { Request } from '../../../protocol/app-server/v81';
+import type { Request } from '../../../protocol/app-server/v83';
 
 function barrier<T>() { let resolve!: (value: T) => void; const promise = new Promise<T>(done => { resolve = done; }); return { promise, resolve }; }
 for (const replacement of ['reattach', 'switch'] as const) test(`real native ${replacement} settles old input by canonical Conversation, not attachment`, async () => {
@@ -75,7 +75,10 @@ for (const replacement of ['reattach', 'switch'] as const) test(`real native ${r
     expect(owner.snapshot()?.text).toBe(replacement === 'switch' ? 'Composer identity 1' : '');
     expect(owner.snapshot()?.incarnation).toBe(editor.incarnation);
     if (replacement === 'switch') expect(owner.snapshot()?.revision).toBe(revision);
-    expect(requests.slice(before)).toEqual([]);
+    // Native summary invalidation can race the held acknowledgement. Only
+    // exact metadata repair for this Session may appear in the same interval.
+    expect(requests.slice(before).filter(request =>
+      request.method !== 'session/summary' || request.params.session_id !== sessionId)).toEqual([]);
     expect(requests.filter(request => request.method === 'inbound/queue')).toHaveLength(2);
     expect(requests.filter(request => request.method === 'thread/resume')).toHaveLength(2);
     expect(requests.filter(request => request.method === 'session/switchNode')).toHaveLength(replacement === 'switch' ? 1 : 0);

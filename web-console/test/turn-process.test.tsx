@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
-import type { TurnProcessView, RuntimeClientTranscriptEntry } from '../../protocol/app-server/v81';
+import type { TurnProcessView, RuntimeClientTranscriptEntry } from '../../protocol/app-server/v83';
 import { AgentTranscript } from '../src/app/agent/AgentTranscript';
 import { isFinalTurnMessage, turnProcesses } from '../src/bindings/turn-process';
 import { snapshot } from './fixture';
@@ -14,10 +14,10 @@ it('folds only native completed membership across steering and interleaved Attem
   const ui = render(<AgentTranscript snapshot={{ ...snapshot(), transcript: { entries } }}/>);
   const folded = screen.getByRole('button', { name: 'Worked' });
   expect(folded.getAttribute('aria-expanded')).toBe('false');
-  expect(screen.getByText('Answer first').closest('[hidden]')).not.toBeNull();
-  for (const text of ['Answer final', 'Answer live', 'steering']) expect(screen.getByText(text).closest('[hidden]')).toBeNull();
+  expect(screen.getAllByRole('button', { name: 'Analysis completed', hidden: true })[0].closest('[hidden]')).not.toBeNull();
+  for (const text of ['Answer first', 'Answer final', 'Answer live', 'steering']) expect(screen.getByText(text).closest('[hidden]')).toBeNull();
   fireEvent.click(folded);
-  expect(screen.getByText('Answer first').closest('[hidden]')).toBeNull();
+  expect(screen.getAllByRole('button', { name: 'Analysis completed' })[0].closest('[hidden]')).toBeNull();
   // A settled Attempt's reasoning sits in its Harness step group until opened.
   const steps = screen.getAllByRole('button', { name: 'Analysis completed' });
   expect(steps).toHaveLength(3);
@@ -187,7 +187,7 @@ it('a settled Turn first shown from its canonical head folds behind its disclosu
   const owner = { ...process('image', 'final'), tool_call_count: 1 };
   const call = { role: 'assistant' as const, id: 'call', content: [{ type: 'reasoning' as const, text: 'Thought call' }, { type: 'text' as const, text: 'Answer call' }] };
   const final = { role: 'assistant' as const, id: 'final', content: [{ type: 'text' as const, text: 'Answer final' }] };
-  const descriptor = (message: typeof call): import('../../protocol/app-server/v81').RuntimeClientMessageDescriptor => ({
+  const descriptor = (message: typeof call): import('../../protocol/app-server/v83').RuntimeClientMessageDescriptor => ({
     identity: message.id, locator: { type: 'by_message_id', message_id: message.id }, role: 'assistant', kind: 'message', block_count: String(message.content.length),
     tool_call_count: '0', tool_calls: [], turn_process: owner, completed_response: null, content: [], collections: [] });
   const state = { ...snapshot(), conversation_id: 'c', messages: [call, final] };
@@ -199,7 +199,7 @@ it('a settled Turn first shown from its canonical head folds behind its disclosu
   ui.rerender(<AgentTranscript snapshot={{ ...state, transcript: { entries: [row('call', owner, true), row('final', owner)] } }}/>);
   const durable = screen.getByRole('button', { name: 'Worked' });
   expect(durable.getAttribute('aria-expanded')).toBe('false');
-  expect(screen.getByText('Answer call').closest('[hidden]')).not.toBeNull();
+  expect(screen.getByRole('button', { name: 'Analysis completed', hidden: true }).closest('[hidden]')).not.toBeNull();
   fireEvent.click(durable);
   const step = screen.getByRole('button', { name: 'Analysis completed' });
   expect(step.getAttribute('aria-expanded')).toBe('false');

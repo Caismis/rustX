@@ -1,5 +1,5 @@
 import { useId, useRef, useState } from 'react';
-import type { ResourceTransfer, SourceScope, TransferOperation } from '../../../../../protocol/app-server/v81';
+import type { ResourceTransfer, SourceScope, TransferOperation } from '../../../../../protocol/app-server/v83';
 import { useTranslation } from '../../../locale/react';
 import { Button } from '../../../presentation/primitives/Button';
 import { Modal } from '../../../presentation/primitives/Modal';
@@ -7,7 +7,8 @@ import { IconCopyOutline16, IconFolderClose16 } from '../../../presentation/prim
 import type { CardMenuItems } from '../../../presentation/catalog/CardMenu';
 import { WorkspaceHostError } from '../../../workspaces/host';
 import type { TransferResource } from '../../../workspaces/resource-transfer';
-import css from '../../../presentation/settings/SettingsContent.module.css';
+import { settingsContentCss } from '../../../presentation/settings/settingsContentCss';
+import { Input as TextInput } from '@/presentation/primitives/Input';
 
 export interface TransferIntent {
   operation: TransferOperation;
@@ -104,9 +105,9 @@ export function TransferDialog({ intent, close, refresh, onReopen }: {
       <Button variant="primary" onClick={() => void submit()} disabled={busy || reopen || invalid || taken}>
         {tx(moving ? 'resources:transfer.move' : 'resources:transfer.copy')}
       </Button></>}>
-    <form className={css.settings} onSubmit={event => { event.preventDefault(); void submit(); }}>
+    <form className={settingsContentCss.settings} onSubmit={event => { event.preventDefault(); void submit(); }}>
       <label htmlFor={input}>{tx('resources:transfer.destination-name')}</label>
-      <input id={input} value={name} autoFocus spellCheck={false} disabled={busy || reopen}
+      <TextInput id={input} value={name} data-modal-autofocus spellCheck={false} disabled={busy || reopen}
         aria-invalid={invalid || taken} aria-describedby={intent.family === 'skill' ? `${input}-hint` : undefined}
         onChange={event => { setName(event.target.value); setFailure(undefined); }} />
       {intent.family === 'skill' && <small id={`${input}-hint`}>{tx('resources:skills.transfer-name-hint')}</small>}

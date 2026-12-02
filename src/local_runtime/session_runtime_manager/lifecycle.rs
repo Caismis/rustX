@@ -718,6 +718,13 @@ impl SessionRuntimeManager {
         let registry = super::super::composition::load_model_registry(&paths, &self.dependencies)
             .map_err(error)?;
         flight.with_admission(self, || Ok(()))?;
+        let lineage_request = if access.node.parent.is_some() {
+            self.sessions
+                .lineage_request(&access.session.id, &access.node.id)
+                .await
+        } else {
+            None
+        };
         let core = LocalConversationCore::compose_with_access(
             &paths,
             &self.dependencies,
@@ -737,6 +744,7 @@ impl SessionRuntimeManager {
             &initialization.cancellation,
             &access.node.dynamic_tools,
             Some(self.execution_scope(&access.session.id)),
+            lineage_request,
         )
         .await
         .map_err(|failure| match failure {

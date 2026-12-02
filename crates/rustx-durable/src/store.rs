@@ -88,6 +88,8 @@ pub enum ConversationStoreError {
     IncompatibleSchema(String),
     /// A durable reference points at a fact that is not present.
     InvalidReference(String),
+    /// A valid competing activation replaced the expected Projection Head.
+    ProjectionHeadChanged,
     /// A byte range exceeds the protocol limit or retained readable prefix.
     InvalidContentRange,
     /// A finite source or snapshot exceeds an explicit logical materialization budget.
@@ -107,6 +109,19 @@ pub enum ConversationStoreError {
     TransactionInvalid(String),
     /// The underlying storage rejected the operation.
     Storage(String),
+}
+
+impl From<rustx_types::context::checkpoint::CheckpointError> for ConversationStoreError {
+    fn from(error: rustx_types::context::checkpoint::CheckpointError) -> Self {
+        match error {
+            rustx_types::context::checkpoint::CheckpointError::Capacity(message) => {
+                Self::ResourceBoundExceeded(message.into())
+            }
+            rustx_types::context::checkpoint::CheckpointError::Invalid(message) => {
+                Self::InvalidReference(message)
+            }
+        }
+    }
 }
 
 impl core::fmt::Display for ConversationStoreError {
@@ -144,6 +159,7 @@ impl core::fmt::Display for ConversationStoreError {
                 write!(f, "incompatible durable schema shape: {detail}")
             }
             Self::InvalidReference(message) => write!(f, "invalid durable reference: {message}"),
+            Self::ProjectionHeadChanged => write!(f, "the expected projection head was replaced"),
             Self::InvalidContentRange => write!(f, "invalid content byte range"),
             Self::ResourceBoundExceeded(message) => {
                 write!(f, "resource materialization bound: {message}")
@@ -188,6 +204,10 @@ pub trait ConversationStore:
 {
     /// The conversation this store is the durable authority of.
     fn conversation_id(&self) -> &ConversationId;
+    /// Read-only context of the first request on an in-session version.
+    fn lineage_request(&self) -> Option<&LineageRequest> {
+        None
+    }
     /// Isolated cancellation scope for presentation reads. It shares storage,
     /// never execution ownership, and must be closed before joining its tasks.
     fn presentation_reader(&self) -> std::sync::Arc<dyn ConversationStore>;
@@ -203,4 +223,13 @@ pub trait ConversationStore:
 
     #[cfg(any(test, feature = "test-hooks"))]
     fn park_presentation_read_until_cancelled(&self, entered: tokio::sync::oneshot::Sender<()>);
+}
+
+/// A single source-owned request before an in-session version boundary.
+/// This evidence never confers execution or task authorization.
+pub struct LineageRequest {
+    pub store: std::sync::Arc<dyn ConversationStore>,
+    pub header: crate::observation::TraceRequestPredecessorHeader,
+    pub through: u64,
+    pub permission_mode: Option<rustx_types::runtime::types::ApprovalMode>,
 }

@@ -7,8 +7,8 @@ import { sourceReceipt } from './fixture';
 import { boundedSettings } from "./fixture";
 // @vitest-environment jsdom
 import { afterEach, expect, it } from 'vitest';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import type { ConfigurationApplication, Request, SourceSettings, SourceTarget } from '../../protocol/app-server/v81';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import type { ConfigurationApplication, Request, SourceSettings, SourceTarget } from '../../protocol/app-server/v83';
 import { waitForSettingsRevision, openSettingsPage, observedRevision, settingsReady, SettingsSurface } from './settings-harness';
 import { RpcFailure } from '../src/client/errors';
 import { userSettingsTarget, workspaceSettingsTarget } from '../src/app/settings/projection';
@@ -87,8 +87,9 @@ async function saveHeldWrite(s: Server, native: Native) {
   // The App Server process policy is a User-only advanced unit.
   fireEvent.click(screen.getByRole('tab', { name: 'Advanced' }));
   s.held.add('configuration/sourceWrite'); s.held.add('configuration/sourcesRead');
-  fireEvent.change(screen.getByLabelText('Reserved tokens'), { target: { value: '19' } });
-  fireEvent.click(screen.getByRole('button', { name: 'Save Context' }));
+  fireEvent.change(screen.getByLabelText('Response start timeout (ms)'), { target: { value: '19' } });
+  // Scalar settings auto-save on edit; the debounced commit lands next.
+  await waitFor(() => expect(sent(s, 'configuration/sourceWrite')).toHaveLength(1));
   const [write] = sent(s, 'configuration/sourceWrite');
   native.revision = 'user-2'; native.application = native.applied('1', 'preparing');
   s.commit(write);
@@ -161,13 +162,17 @@ it('S5 automatic convergence never replays the write or rewrites an unsaved draf
   const native = new Native(); const s = await open(native);
   const guidance = () => agentPage().getByRole('switch', { name: 'Automatically load project guidance' });
   fireEvent.click(guidance());
+  // The unsaved guidance draft blocks leaving the page; discarding it keeps
+  // the draft out of the held write below.
+  fireEvent.click(screen.getByRole('tab', { name: 'Advanced' }));
+  fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Discard and leave' }));
   const write = await saveHeldWrite(s, native);
   await publish(s, native.applied('2', 'applied'));
   await deliver(s, write);
   await waitFor(() => expect(sent(s, 'configuration/sourcesRead').length).toBeGreaterThan(2));
   await settleReads(s);
   await expectApplied();
-  expect(guidance().getAttribute('aria-checked')).toBe('false');
+  expect(guidance().getAttribute('aria-checked')).toBe('true');
   expect(sent(s, 'configuration/sourceWrite')).toHaveLength(1);
   // Convergence is bounded by the versions actually published, never a poll.
   expect(sent(s, 'configuration/sourcesRead').length).toBeLessThanOrEqual(3);
@@ -178,8 +183,9 @@ it('S6 a publication arriving during an outstanding convergence read still drive
   const native = new Native(); native.application = native.applied('1', 'applied');
   const s = await open(native); // settles at application 1
   s.held.add('configuration/sourceWrite'); s.held.add('configuration/sourcesRead');
-  fireEvent.change(screen.getByLabelText('Reserved tokens'), { target: { value: '19' } });
-  fireEvent.click(screen.getByRole('button', { name: 'Save Context' }));
+  fireEvent.change(screen.getByLabelText('Response start timeout (ms)'), { target: { value: '19' } });
+  // Scalar settings auto-save on edit; the debounced commit lands next.
+  await waitFor(() => expect(sent(s, 'configuration/sourceWrite')).toHaveLength(1));
   const [write] = sent(s, 'configuration/sourceWrite');
   // Native commits the write and republishes application 2, still preparing.
   native.revision = 'user-2'; native.application = native.applied('2', 'preparing');
@@ -212,12 +218,13 @@ it('S7 an equal-version acknowledgement cannot regress a newer authoritative aut
   const native = new Native(); native.application = native.applied('7', 'applied');
   const s = await open(native);
   s.held.add('configuration/sourceWrite'); s.held.add('configuration/sourcesRead');
-  fireEvent.change(screen.getByLabelText('Reserved tokens'), { target: { value: '19' } });
+  fireEvent.change(screen.getByLabelText('Response start timeout (ms)'), { target: { value: '19' } });
   // An explicit authoritative read is outstanding before the save starts.
   fireEvent.click(screen.getByRole('button', { name: 'Reload configuration' }));
   await waitFor(() => expect(sent(s, 'configuration/sourcesRead').length).toBe(2));
   const read = sent(s, 'configuration/sourcesRead')[1];
-  fireEvent.click(screen.getByRole('button', { name: 'Save Context' }));
+  // Scalar settings auto-save on edit; the debounced commit lands next.
+  await waitFor(() => expect(sent(s, 'configuration/sourceWrite')).toHaveLength(1));
   const [write] = sent(s, 'configuration/sourceWrite');
   // The acknowledgement captured revision B at application version 7.
   native.revision = 'user-2'; native.inheritGuidance = true;
@@ -249,14 +256,15 @@ it('S8 a write acknowledgement cannot cancel an outstanding newer-authority read
   const native = new Native(); native.application = native.applied('1', 'applied');
   const s = await open(native);
   s.held.add('configuration/sourceWrite'); s.held.add('configuration/sourcesRead');
-  fireEvent.change(screen.getByLabelText('Reserved tokens'), { target: { value: '19' } });
+  fireEvent.change(screen.getByLabelText('Response start timeout (ms)'), { target: { value: '19' } });
   // Native publishes application 2; the convergence read starts and is frozen.
   native.application = native.applied('2', 'preparing');
   await publish(s, native.applied('2', 'preparing'));
   await waitFor(() => expect(sent(s, 'configuration/sourcesRead').length).toBe(2));
   const read = sent(s, 'configuration/sourcesRead')[1];
   // The older acknowledgement lands while that read is outstanding.
-  fireEvent.click(screen.getByRole('button', { name: 'Save Context' }));
+  // Scalar settings auto-save on edit; the debounced commit lands next.
+  await waitFor(() => expect(sent(s, 'configuration/sourceWrite')).toHaveLength(1));
   const [write] = sent(s, 'configuration/sourceWrite');
   native.revision = 'user-2'; s.commit(write); // captured before application 3
   // Native settles at application 3 while the read is outstanding; the
@@ -339,8 +347,9 @@ it('S10 target replacement fences stale reads, acknowledgements and the stale wo
   await openSettingsPage('Advanced');
   await waitForSettingsRevision('user-1');
   s.held.add('configuration/sourceWrite'); s.held.add('configuration/sourcesRead');
-  fireEvent.change(screen.getByLabelText('Reserved tokens'), { target: { value: '19' } });
-  fireEvent.click(screen.getByRole('button', { name: 'Save Context' }));
+  fireEvent.change(screen.getByLabelText('Response start timeout (ms)'), { target: { value: '19' } });
+  // Scalar settings auto-save on edit; the debounced commit lands next.
+  await waitFor(() => expect(sent(s, 'configuration/sourceWrite')).toHaveLength(1));
   const [write] = sent(s, 'configuration/sourceWrite');
   native.revision = 'user-2'; native.application = native.applied('2', 'preparing');
   s.commit(write);
@@ -383,8 +392,9 @@ it('S11 a superseded convergence worker transfers a publication that arrived beh
   const r1 = sent(s, 'configuration/sourcesRead')[1];
   s.commit(r1);
   // Step 3: deliver the successful sourceWrite acknowledgement.
-  fireEvent.change(screen.getByLabelText('Reserved tokens'), { target: { value: '19' } });
-  fireEvent.click(screen.getByRole('button', { name: 'Save Context' }));
+  fireEvent.change(screen.getByLabelText('Response start timeout (ms)'), { target: { value: '19' } });
+  // Scalar settings auto-save on edit; the debounced commit lands next.
+  await waitFor(() => expect(sent(s, 'configuration/sourceWrite')).toHaveLength(1));
   const [write] = sent(s, 'configuration/sourceWrite');
   native.revision = 'user-2';
   s.commit(write);
@@ -473,7 +483,7 @@ it('S12 a held Workspace post-write reread cannot regress a newer authoritative 
   application = { ...cfg3SourceApplication(target), version: '2' };
   fireEvent.click(screen.getByRole('tab', { name: 'Tools & Permissions' }));
   fireEvent.click(screen.getByLabelText('read'));
-  fireEvent.click(screen.getByRole('button', { name: 'Save Built-in tools' }));
+  // Scalar settings auto-save on edit; no footer Save exists.
   await capturedB;
   // Step: external authority advances to C while the write response is held.
   revision = 'ws-C';
@@ -555,7 +565,7 @@ it('S13 a write-owned reread cannot commit over a newer read that was only initi
   // Step 2: a Workspace save whose write-owned reread captured revision B.
   fireEvent.click(screen.getByRole('tab', { name: 'Tools & Permissions' }));
   fireEvent.click(screen.getByLabelText('read'));
-  fireEvent.click(screen.getByRole('button', { name: 'Save Built-in tools' }));
+  // Scalar settings auto-save on edit; no footer Save exists.
   // Step 3: hold the write response carrying that reread.
   await captured.reached;
   // Step 4/5: a newer authoritative read N+1 is initiated and stays pending. It
@@ -626,7 +636,7 @@ it('S14 a superseded write-owned reread failure publishes no read error and leav
   await waitForSettingsRevision('ws-A');
   fireEvent.click(screen.getByRole('tab', { name: 'Tools & Permissions' }));
   fireEvent.click(screen.getByLabelText('read'));
-  fireEvent.click(screen.getByRole('button', { name: 'Save Built-in tools' }));
+  // Scalar settings auto-save on edit; no footer Save exists.
   await captured.reached;
   // A newer authoritative read is initiated and held pending.
   s.held.add('configuration/sourcesRead');

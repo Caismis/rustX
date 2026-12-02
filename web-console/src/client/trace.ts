@@ -2,7 +2,7 @@ import { checkpointReadCutKey } from '../../../protocol/app-server/content-ident
 export {traceInspectionHead} from '../../../protocol/app-server/trace-inspection';
 import {traceInspectionHead} from '../../../protocol/app-server/trace-inspection';
 import type {TraceValueSelector} from '../../../protocol/app-server/trace-field';
-import type { TraceDetail, TracePage, TraceRecord, TraceLifecycle,CheckpointReadCut,CheckpointPage,CheckpointValueChunk,ContentRef,ContentChunk, Request1, WorkflowNodeInstance, WorkflowTraceNode } from '../../../protocol/app-server/v81';
+import type { TraceDetail, TracePage, TraceRecord, TraceLifecycle,CheckpointReadCut,CheckpointPage,CheckpointValueChunk,ContentRef,ContentChunk, Request1, WorkflowNodeInstance, WorkflowTraceNode } from '../../../protocol/app-server/v83';
 
 /** Records requested per older page. */
 export const TRACE_PAGE_SIZE = 32;
@@ -31,8 +31,8 @@ export interface TraceDetailEntry {
   /** One in-flight read; lifecycle refreshes may mark its result stale without cancelling it. */
   readonly read?: object;
   readonly stale?: boolean;
-  readonly content?:import('../../../protocol/app-server/v81').ContentBinding[];
-  readonly readContent?:(ref:import('../../../protocol/app-server/v81').ContentRef,offset:number,current:()=>boolean)=>Promise<import('../../../protocol/app-server/v81').ContentChunk>;
+  readonly content?:import('../../../protocol/app-server/v83').ContentBinding[];
+  readonly readContent?:(ref:import('../../../protocol/app-server/v83').ContentRef,offset:number,current:()=>boolean)=>Promise<import('../../../protocol/app-server/v83').ContentChunk>;
   /** A positive finite descriptor is not a complete TraceDetail. */
   readonly page?: CheckpointPage;
   readonly reader?: TraceFieldReader;
@@ -51,15 +51,31 @@ export interface TraceDetailEntry {
  * the interval it described no longer applies.
  */
 export interface TraceFieldReader {
+ readonly scope?:string;
  value(cut:CheckpointReadCut,field:TraceValueSelector,offset:number,current:()=>boolean):Promise<CheckpointValueChunk>;
  content(cut:CheckpointReadCut,reference:ContentRef,offset:number,current:()=>boolean):Promise<ContentChunk>;
  page(cut:CheckpointReadCut,domain:string,offset:number,current:()=>boolean):Promise<CheckpointPage>;
  workflowNode?(cut:CheckpointReadCut,instance:WorkflowNodeInstance,current:()=>boolean):Promise<WorkflowTraceNode|null>;
 }
+const readerScopes = new WeakMap<TraceFieldReader, string>();
+let nextReaderScope = 0n;
+/** Cache ownership only; native read authorization remains with the reader. */
+export function traceReaderScope(reader: TraceFieldReader): string {
+ if (reader.scope) return reader.scope;
+ let scope = readerScopes.get(reader);
+ if (!scope) { scope = `reader:${++nextReaderScope}`; readerScopes.set(reader, scope); }
+ return scope;
+}
 export interface TraceCache {
   /** Navigation marker only; locating history never pauses live appends. */
   located?: true;
   page: TracePage;
+  /** Composed lineage cursor: `undefined` unprobed, `null` exhausted, else the
+   * next source-owned prefix page boundary. Never sent to live reads. */
+  lineageCursor?: string | null;
+  lineageRecords?: readonly TraceRecord[];
+  /** A failed prefix read; kept apart from `error` so live reads continue. */
+  lineageError?: string;
   /** Unloaded history between retained records and a newer native interval. */
   gaps?: readonly TraceGap[];
   /** Issued for each represented row; renewed only by that row's native head. */
@@ -76,7 +92,9 @@ export interface TraceGap { after: string; before: string; cursor: string }
 
 function pageCuts(page:TracePage,outerCut?:CheckpointReadCut):Record<string,CheckpointReadCut> {
  const cut=page.read_cut??outerCut;
- return cut?Object.fromEntries(page.records.map(record=>[record.id,cut])):{};
+ const cuts:Record<string,CheckpointReadCut>=cut?Object.fromEntries(page.records.map(record=>[record.id,cut])):{};
+ for(const [id,recordCut] of Object.entries(page.record_cuts??{}))if(cuts[id])cuts[id]=recordCut;
+ return cuts;
 }
 function retainedCuts(cuts:Readonly<Record<string,CheckpointReadCut>>,records:readonly TraceRecord[],selection?:TraceRecord) {
  return Object.fromEntries([...records,...(selection?[selection]:[])].flatMap(record=>cuts[record.id]?[[record.id,cuts[record.id]]]:[]));
@@ -112,7 +130,12 @@ export function standaloneTraceCut(page:TracePage,conversationId:string,activati
 }
 
 /** A detail header may itself be deferred; that never authorizes whole-item hydration. */
+export function originalTraceId(recordId: string): string {
+  return isComposedTraceId(recordId) ? `trace:${BigInt(recordId.slice(6)) % (1n << 48n)}` : recordId;
+}
+
 export function inlineTraceDetail(page:CheckpointPage,recordId:string):TraceDetail|undefined {
+  recordId = originalTraceId(recordId);
   const item=page.items[0];
   if(!item||item.deferred)return;
   const value=item.value;
@@ -123,6 +146,7 @@ export function inlineTraceDetail(page:CheckpointPage,recordId:string):TraceDeta
 
 /** A deferred header remains read evidence, never an incomplete typed detail. */
 export function retainedTraceDetailPage(page:CheckpointPage,id:string):CheckpointPage|undefined {
+ id=originalTraceId(id);
  const item=page.items[0];
  if(!item?.deferred)return;
  const sequence=/^trace:(0|[1-9][0-9]*)$/.exec(id)?.[1];
@@ -137,6 +161,7 @@ export function bindTraceDetailReader(reader:TraceFieldReader,page:CheckpointPag
   if(!current()||!owned()||checkpointReadCutKey(cut)!==checkpointReadCutKey(page.read_cut))throw new Error('Original Trace detail view was replaced.');
  };
  return {
+  scope:traceReaderScope(reader),
   value:async(cut,field,offset,owned)=>{valid(cut,owned);const chunk=await reader.value(cut,field,offset,()=>current()&&owned());valid(cut,owned);return chunk;},
   page:async(cut,domain,offset,owned)=>{valid(cut,owned);const result=await reader.page(cut,domain,offset,()=>current()&&owned());valid(cut,owned);return result;},
   content:async(cut,ref,offset,owned)=>{valid(cut,owned);const chunk=await reader.content(cut,ref,offset,()=>current()&&owned());valid(cut,owned);return chunk;},
@@ -158,9 +183,16 @@ function interestBatch(values: readonly string[]): TraceInterests {
   return values.reduce<TraceInterests>(appendInterest, []);
 }
 
+/** Composed lineage records own immutable source cuts; live refreshes never
+ * address them, so they stay out of checkpoint interest batches. */
+export function isComposedTraceId(id: string): boolean {
+  const match = /^trace:(\d+)$/.exec(id);
+  return match != null && BigInt(match[1]) >= (1n << 48n);
+}
+
 /** Loaded identities the server should refresh at the next snapshot cut. */
 export function traceInterestBatches(cache?: TraceCache) {
-  const records = cache ? [...(cache.selection ? [cache.selection] : []), ...cache.page.records] : [];
+  const records = cache ? [...(cache.selection ? [cache.selection] : []), ...cache.page.records].filter(record => !isComposedTraceId(record.id)) : [];
   const interests=[...new Map(records.map(record => [record.id, record.position])).values()];
   return Array.from({length:Math.max(1,Math.ceil(interests.length/8))},(_,index)=>interestBatch(interests.slice(index*8,index*8+8)));
 }
@@ -200,6 +232,7 @@ function boundDetails(
 
 export function selectTrace(cache: TraceCache, id?: string): TraceCache {
   const selection = cache.page.records.find(record => record.id === id)
+    ?? cache.lineageRecords?.find(record => record.id === id)
     ?? (cache.selection?.id === id ? cache.selection : undefined);
   const details = { ...cache.details };
   // An explicit selection is a fresh read opportunity after a failed inspection.
@@ -288,17 +321,21 @@ export function refreshTrace(previous: TraceCache | undefined, page: TracePage, 
   const repair = (record: TraceRecord): TraceRecord => {
     const update = repairs.get(record.id);
     if (!update) return record;
+    // Adoption lifecycle facts can attach an answering attempt. The original
+    // summary still owns the input's immutable message and content coordinates.
+    const adopted = record.kind === 'user' || record.kind === 'context';
     return retainRecord(record, {
       ...record,
+      ...(!adopted && {
+        fields: update.fields, collections: update.collections,
+        message_id: update.message_id, attachments: update.attachments, truncated: update.truncated,
+      }),
       location: update.location,
-      fields:update.fields,collections:update.collections,
       state: update.state,
       timing: update.timing,
-      message_id: update.message_id,
-      attachments: update.attachments,
-      truncated: update.truncated,
       request: record.request && update.request ? { ...record.request, ...update.request } : record.request,
       tool: record.tool && update.tool ? { ...record.tool, ...update.tool } : record.tool,
+      compaction: update.compaction,
     });
   };
   if (retainPage) page = { ...previous.page, records: previous.page.records.map(repair) };
@@ -326,12 +363,20 @@ export function refreshTrace(previous: TraceCache | undefined, page: TracePage, 
   // Keep the original reader while the same native content remains represented.
   // A changed body is refreshed in the background; it never blanks the inspector.
   const unchanged = (id: string) => old.get(id) === latest.get(id) || contentIdentity(old.get(id)) === contentIdentity(latest.get(id));
+  // Compaction inspection owns a growing Call/request collection even when
+  // its visible record and phase are unchanged. Renew only at a later J cut.
+  const newerCompactionCut = (id: string) => {
+    const before = previous.readCuts?.[id] ?? previous.details[id]?.page?.read_cut;
+    const after = readCuts[id];
+    return latest.get(id)?.kind === 'compaction' && before != null && after != null
+      && before.conversation_id === after.conversation_id && BigInt(after.through) > BigInt(before.through);
+  };
   // Workflow collections are opened lazily through the live reader, rather
   // than an independently retained detail page. A freshly advertised native
   // head renews that row's cut even when its node extent is unchanged.
-  for (const id of Object.keys(readCuts)) if (previous.readCuts?.[id] && unchanged(id) && latest.get(id)?.kind !== 'workflow') readCuts[id] = previous.readCuts[id];
+  for (const id of Object.keys(readCuts)) if (previous.readCuts?.[id] && unchanged(id) && latest.get(id)?.kind !== 'workflow' && !newerCompactionCut(id)) readCuts[id] = previous.readCuts[id];
   const details = Object.fromEntries(Object.entries(previous.details).map(([id, entry]) =>
-    [id, unchanged(id) && !(entry.error && old.get(id)?.state !== latest.get(id)?.state)
+    [id, unchanged(id) && !newerCompactionCut(id) && !(entry.error && old.get(id)?.state !== latest.get(id)?.state)
       ? entry : { ...entry, stale: true, error: undefined }],
   ));
   // A fuller native head may reveal an older prefix before the retained tail.
@@ -360,7 +405,9 @@ export function fillTraceGap(previous: TraceCache, gap: TraceGap, page: TracePag
 
 export function prependTrace(previous: TraceCache, page: TracePage): TraceCache {
   const records = merge(page.records, previous.page.records);
-  return { ...previous, loading: false, error: undefined,readCuts:retainedCuts({...pageCuts(page),...previous.readCuts},records,previous.selection),page: { read_cut:null,records, next_cursor: page.next_cursor } };
+  // A freshly read page renews the cut of every record it carries, including
+  // ancestor rows that own their store's cut.
+  return { ...previous, loading: false, error: undefined,readCuts:retainedCuts({...previous.readCuts,...pageCuts(page)},records,previous.selection),page: { read_cut:null,records, next_cursor: page.next_cursor } };
 }
 
 function retainRecord(previous: TraceRecord | undefined, current: TraceRecord): TraceRecord {

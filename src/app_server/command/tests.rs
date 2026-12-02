@@ -1,5 +1,63 @@
 use super::*;
 
+#[test]
+fn admitted_command_does_not_wait_for_revision_writer() {
+    let commands = Arc::new(Commands::default());
+    let session =
+        crate::local_runtime::session::SessionId::new("ses_00000000-0000-7000-8000-000000000420");
+    let endpoint = Arc::new(
+        crate::local_runtime::session_runtime_manager::LocalExecutionEndpoint::reserved_for_test(
+            &session,
+            "/workspace".into(),
+        )
+        .unwrap(),
+    );
+    commands.state.lock().unwrap().active.insert(
+        "admitted".into(),
+        Arc::new(Entry {
+            key: ProcessOperationKey {
+                incarnation: rustx_execution_protocol::process::ServerIncarnation::generate(),
+                session: rustx_execution_protocol::SessionId::new(session.as_str()),
+                instance: rustx_execution_protocol::ClientInstanceId::new("client"),
+                generation: rustx_execution_protocol::Generation::new(std::num::NonZeroU64::MIN),
+                operation: OperationId::new(),
+            },
+            process_id: "admitted".into(),
+            endpoint,
+            cancellation: crate::runtime::CancellationSignal::new(),
+            reconciled: std::sync::atomic::AtomicBool::new(false),
+            next_input: tokio::sync::Mutex::new(1),
+        }),
+    );
+    let (entered, writing) = std::sync::mpsc::channel();
+    let (release, released) = std::sync::mpsc::channel();
+    let writer = commands.clone();
+    let writer = std::thread::spawn(move || {
+        writer.revisions.send_modify(|revision| {
+            entered.send(()).unwrap();
+            released.recv().unwrap();
+            *revision += 1;
+        });
+    });
+    writing.recv().unwrap();
+    let (done, completed) = std::sync::mpsc::channel();
+    let waiter = std::thread::spawn(move || {
+        tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap()
+            .block_on(commands.admitted_for_test("admitted"));
+        done.send(()).unwrap();
+    });
+    let observed = completed.recv_timeout(std::time::Duration::from_secs(2));
+    release.send(()).unwrap();
+    writer.join().unwrap();
+    waiter.join().unwrap();
+    assert!(
+        observed.is_ok(),
+        "native admission is observable while its revision publication is blocked"
+    );
+}
+
 struct InputHold {
     process_id: String,
     entered: oneshot::Sender<()>,

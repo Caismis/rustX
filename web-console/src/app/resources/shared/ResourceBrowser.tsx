@@ -1,20 +1,21 @@
-import { useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useSelector } from '@xstate/react';
-import type { SkillDescriptor, SourceScope, SourceSettings, SourceTarget, TransferOperation, WorkspaceCatalogAuthority } from '../../../../../protocol/app-server/v81';
+import type { SkillDescriptor, SourceScope, SourceSettings, SourceTarget, TransferOperation, WorkspaceCatalogAuthority } from '../../../../../protocol/app-server/v83';
 import type { AppServerClient } from '../../../client/app-server';
 import { useTranslation } from '../../../locale/react';
-import type { CatalogView } from '../../../presentation/catalog/CatalogControls';
 import { CardMenu, type CardMenuItems } from '../../../presentation/catalog/CardMenu';
+import { CatalogListSkeleton } from '../../../presentation/primitives/Skeleton';
 import { IconEditOutline16, IconTrashOutline16 } from '../../../presentation/primitives/icons';
 import { SkillIcon } from '../skills/SkillIcon';
 import { SkillDeleteDialog } from '../skills/SkillDeleteDialog';
-import { SkillDisplayDialog, type SkillDisplayWriter } from '../skills/SkillDisplayDialog';
-import { SkillDetail } from '../skills/SkillDetail';
+import { SkillDetail, type SkillDisplayWriter } from '../skills/SkillDetail';
 import { useSkillCatalog } from '../skills/useSkillCatalog';
 import { useSettingsActor } from '../../settings/machines/react';
+import { PageTransactionProvider } from '../../settings/forms/bridge';
 import { extensionEntries } from './inventory';
 import { ResourceAvailability, SkillSelectionPolicy } from './ResourceAvailability';
 import { ResourceCard, ResourceGroup } from './ResourceCards';
+import type { CatalogView } from '../../../presentation/catalog/CatalogControls';
 import { transferActions } from './ResourceTransfer';
 
 const userTarget = { kind: 'user' } as const;
@@ -29,7 +30,7 @@ export function defaultEnabledSkillNames(catalog: { pending?: boolean; error?: s
 }
 
 export function ResourceBrowser({ active, client, source: observedSource, target, scope, revision, query, view, refresh, onRefresh, workspaceLabel, executionSession,
-  bindDisplayWrite, bindDelete, onTransfer, transferDisabled, onCatalogState }: {
+  bindDisplayWrite, bindDelete, onTransfer, transferDisabled, onCatalogState, onFocusChange, bodyDisabled = false }: {
   active: boolean; client: AppServerClient; source?: SourceSettings; target: SourceTarget; scope: SourceScope; revision?: string;
   bindDisplayWrite: (skill: SkillDescriptor) => SkillDisplayWriter | undefined;
   bindDelete: (skill: SkillDescriptor) => (() => Promise<void>) | undefined;
@@ -37,11 +38,18 @@ export function ResourceBrowser({ active, client, source: observedSource, target
   transferDisabled: boolean; workspaceLabel?: string; executionSession?: string;
   query: string; view: CatalogView; refresh: number; onRefresh: () => void;
   onCatalogState?: (state: { status: 'loading' | 'ready' | 'failed'; authority?: WorkspaceCatalogAuthority; clientAuthority?: boolean }) => void;
+  onFocusChange?: (focused: boolean) => void; bodyDisabled?: boolean;
 }) {
   const tx = useTranslation();
   const [localRefresh, setLocalRefresh] = useState(0);
+  // The writer is rebound from the live descriptor on every render — never
+  // stored — so each save fences the revision the draft was actually seeded
+  // from and binds under the current endpoint and authority.
   const [focus, setFocus] = useState<{ name: string; owner: SourceScope }>();
-  const [editing, setEditing] = useState<{ skill: SkillDescriptor; write: SkillDisplayWriter }>();
+  useEffect(() => {
+    onFocusChange?.(!!focus);
+  }, [focus, onFocusChange]);
+  useEffect(() => () => onFocusChange?.(false), [onFocusChange]);
   const [deleting, setDeleting] = useState<{ title: string; owner: SourceScope; path: string; remove: () => Promise<void> }>();
   const settings = useSettingsActor();
   const sourceReading = useSelector(settings, state => state.matches({ authority: { attached: 'reading' } }));
@@ -59,10 +67,7 @@ export function ResourceBrowser({ active, client, source: observedSource, target
   const canAuthorPolicy = scope === 'user' || canEditCatalog
     || (!executionSession && catalogAuthority !== 'client' && !clientAuthority);
   const source = canAuthorPolicy ? observedSource : undefined;
-  if (scope === 'workspace' && !canEditCatalog) {
-    if (editing) setEditing(undefined);
-    if (deleting) setDeleting(undefined);
-  }
+  if (scope === 'workspace' && !canEditCatalog && deleting) setDeleting(undefined);
   const reportCatalogState = useRef(onCatalogState);
   reportCatalogState.current = onCatalogState;
   useLayoutEffect(() => {
@@ -115,12 +120,11 @@ export function ResourceBrowser({ active, client, source: observedSource, target
     return <ResourceCard key={key} name={name} subtitle={name === row.name ? undefined : row.name}
       icon={<SkillIcon icon={display?.icon} />}
       description={display?.authored.short_description ?? skill?.catalog.description ?? ''}
-      diagnostic={row.diagnostics[0]} onOpen={() => setFocus(row)}
+      diagnostic={row.diagnostics[0]} onOpen={() => setFocus({ name: row.name, owner: row.owner })}
       menu={skill && !!items.length && <CardMenu label={tx('resources:card.actions', { p0: name })} items={items}
         onSelect={id => {
           if (id === 'edit') {
-            const write = bindDisplayWrite(skill);
-            if (write) setEditing({ skill, write });
+            setFocus({ name: row.name, owner: row.owner });
           } else if (id === 'delete') {
             const remove = bindDelete(skill);
             if (remove) setDeleting({ title: name, owner: row.owner, path: skill.catalog.location.replace(/\/SKILL\.md$/, ''), remove });
@@ -134,35 +138,54 @@ export function ResourceBrowser({ active, client, source: observedSource, target
           skillNames={skillNames} skillEnabledByDefault={skill.enabled_by_default} />} />;
   };
 
-  return <>
+  const deleteDialog = canEditCatalog && deleting && <SkillDeleteDialog name={deleting.title}
+    scope={deleting.owner === 'user' ? tx('resources:scope.global') : workspaceLabel ?? tx('resources:scope.workspace')}
+    path={deleting.path} close={() => setDeleting(undefined)} remove={async () => {
+      try {
+        await deleting.remove();
+        setFocus(undefined);
+      } finally {
+        onRefresh();
+      }
+    }} />;
+
+  if (active && focus) {
+    const skill = descriptors.get(rowKey(focus.owner, focus.name));
+    const writer = canEditCatalog && skill ? bindDisplayWrite(skill) : undefined;
+    return <>
+      <PageTransactionProvider>
+        <SkillDetail key={JSON.stringify([focus.owner, focus.name, executionSession])} client={client}
+          target={focus.owner === 'user' ? userTarget : target} executionSession={focus.owner === 'workspace' ? executionSession : undefined}
+          name={focus.name} display={skill?.display} owner={focus.owner}
+          bodyDisabled={bodyDisabled}
+          write={writer ? async (authored, upload, expected_revision) => {
+            try { await writer(authored, upload, expected_revision); }
+            finally { setLocalRefresh(value => value + 1); }
+          } : undefined}
+          onDelete={canEditCatalog && skill && bindDelete(skill) ? () => setDeleting({ title: focus.name, owner: focus.owner,
+            path: skill.catalog.location.replace(/\/SKILL\.md$/, ''), remove: bindDelete(skill)! }) : undefined}
+          close={() => setFocus(undefined)} />
+      </PageTransactionProvider>
+      {deleteDialog}
+    </>;
+  }
+
+  return <fieldset disabled={bodyDisabled} style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
     {source && revision !== undefined && <SkillSelectionPolicy source={source} scope={scope} revision={revision} skillNames={skillNames} />}
     {catalogError && <p role="alert">{catalogError}</p>}
-    <ResourceGroup label={tx('resources:scope.owned')} count={owned.length} view={view}
-      empty={<p role="status">{tx(needle ? 'resources:no-results' : !effective ? 'resources:loading' : 'resources:empty')}</p>}>
-      {owned.map(renderCard)}
-    </ResourceGroup>
-    {!!inherited.length && <ResourceGroup label={tx('resources:scope.inherited')} count={inherited.length} view={view} empty={null}>
-      {inherited.map(renderCard)}
-    </ResourceGroup>}
-    {active && focus && <SkillDetail key={JSON.stringify([focus.owner, focus.name, executionSession])} client={client}
-      target={focus.owner === 'user' ? userTarget : target} executionSession={focus.owner === 'workspace' ? executionSession : undefined}
-      name={focus.name} display={descriptors.get(rowKey(focus.owner, focus.name))?.display} close={() => setFocus(undefined)} />}
-    {canEditCatalog && editing?.skill.display && <SkillDisplayDialog name={editing.skill.catalog.name} display={editing.skill.display}
-      close={() => setEditing(undefined)} save={async (authored, upload) => {
-        try {
-          await editing.write(authored, upload);
-        } finally {
-          setLocalRefresh(value => value + 1);
-        }
-      }} />}
-    {canEditCatalog && deleting && <SkillDeleteDialog name={deleting.title}
-      scope={deleting.owner === 'user' ? tx('resources:scope.global') : workspaceLabel ?? tx('resources:scope.workspace')}
-      path={deleting.path} close={() => setDeleting(undefined)} remove={async () => {
-        try {
-          await deleting.remove();
-        } finally {
-          onRefresh();
-        }
-      }} />}
-  </>;
+    {!effective && !catalogError && !matches.length ? (
+      <CatalogListSkeleton label={tx('resources:loading')} />
+    ) : (
+      <>
+        <ResourceGroup label={tx('resources:scope.owned')} count={owned.length} view={view}
+          empty={<p role="status">{tx(needle ? 'resources:no-results' : 'resources:empty')}</p>}>
+          {owned.map(renderCard)}
+        </ResourceGroup>
+        {!!inherited.length && <ResourceGroup label={tx('resources:scope.inherited')} count={inherited.length} view={view} empty={null}>
+          {inherited.map(renderCard)}
+        </ResourceGroup>}
+      </>
+    )}
+    {deleteDialog}
+  </fieldset>;
 }

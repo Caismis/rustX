@@ -13,8 +13,9 @@ import { useTranslation } from '../../locale/react';
  * full parse self-heals it.
  */
 
-import { memo, useMemo, useRef } from 'react'
+import { memo, useContext, useMemo, useRef } from 'react'
 import type { ReactNode } from 'react'
+import { FileMentionsContext, type MarkdownFileMentions } from './FileLinks.tsx'
 import { IncrementalMarkdownParser } from './incremental.ts'
 import { parseGfm, parseGfmWithMath } from './parse.ts'
 import {
@@ -23,36 +24,54 @@ import {
 } from './render.tsx'
 import type { MarkdownLabels, MarkdownRenderContext, ReferenceTargets } from './render.tsx'
 import 'katex/dist/katex.min.css'
-import css from './MarkdownText.module.css'
+import { markdownTextCss } from './markdownTextCss';
 
 export type { MarkdownCodeLabels, MarkdownLabels } from './render.tsx'
 
 
-/** One settled full render: parse with math, resolve references, append the footnote section. */
-function renderSettled(
-  text: string,
-  labels: MarkdownLabels,
-): ReactNode[] {
-  const root = parseGfmWithMath(text)
-  const targets = createReferenceTargets()
-  collectReferenceTargets(root.children, targets)
-  const context: MarkdownRenderContext = {
-    streaming: false,
-    labels,
-    targets,
-    footnoteOrder: [],
-    footnoteCounts: new Map(),
-  }
-  const blocks = wrapBlockChildren(
-    renderBlocks(root.children.map((node, index) => ({
-      node,
-      /* v8 ignore next -- parseFull uses parseGfm, which stamps every top-level node. */
-      key: node.position?.start.offset ?? -(index + 1),
-    })), context),
-    false,
-  )
-  const section = renderFootnoteSection(context)
-  return section === null ? blocks : [...blocks, '\n', section]
+function renderSettledBlocks(root: ReturnType<typeof parseGfmWithMath>, context: MarkdownRenderContext) {
+  return wrapBlockChildren(renderBlocks(root.children.map((node, index) => ({
+    node,
+    key: node.position?.start.offset ?? -(index + 1),
+  })), context), false)
+}
+
+function useMarkdownLabels() {
+  const tx = useTranslation()
+  return useMemo<MarkdownLabels>(() => ({ code: { copyLabel: tx('common:markdown.copy-code'), copiedLabel: tx('common:markdown.copied') }, footnotes: tx('common:markdown.footnotes') }), [tx])
+}
+
+export function useSettledMarkdownParts(parts: readonly (string | null)[] | undefined, suppliedFileMentions?: MarkdownFileMentions) {
+  const contextFileMentions = useContext(FileMentionsContext)
+  const fileMentions = suppliedFileMentions ?? contextFileMentions
+  const labels = useMarkdownLabels()
+  return useMemo(() => {
+    if (!parts) return undefined
+    let roots = parts.map(part => part === null ? null : parseGfmWithMath(part))
+    const definitions = createReferenceTargets()
+    for (const root of roots) if (root) collectReferenceTargets(root.children, definitions)
+    // CommonMark recognizes reference syntax only when its label is in scope.
+    // Parse each part with those labels and discard the synthetic definitions.
+    const labelsInScope = [
+      ...Array.from(definitions.definitions.values(), node => `[${node.identifier}]: <>`),
+      ...Array.from(definitions.footnotes.values(), node => `[^${node.identifier}]: .`),
+    ].join('\n')
+    if (labelsInScope) {
+      const prefix = `${labelsInScope}\n\n`
+      roots = parts.map(part => {
+        if (part === null) return null
+        const root = parseGfmWithMath(prefix + part.replace(/^\uFEFF/, ''))
+        return { ...root, children: root.children.filter(node => (node.position?.start.offset ?? 0) >= prefix.length) }
+      })
+    }
+    const targets = createReferenceTargets()
+    for (const root of roots) if (root) collectReferenceTargets(root.children, targets)
+    const context: MarkdownRenderContext = { streaming: false, labels, fileMentions, targets, footnoteOrder: [], footnoteCounts: new Map() }
+    const wrap = (children: ReactNode) => <div className={markdownTextCss.markdown} data-markdown-variant="normal">{children}</div>
+    const rendered = roots.map(root => root === null ? null : wrap(renderSettledBlocks(root, context)))
+    const footnotes = renderFootnoteSection(context)
+    return { parts: rendered, footnotes: footnotes && wrap(footnotes) }
+  }, [parts, labels, fileMentions])
 }
 
 /**
@@ -149,29 +168,38 @@ class StreamingRenderer {
  * `labels` forwards localized fence and footnote chrome — pass a
  * reference-stable object (memoized per locale revision), because a new
  * identity discards the streaming render cache mid-message.
- * Raw HTML stays literal, links are protocol-allowlisted, and images render alt text.
+ * Raw HTML stays literal, links are protocol-allowlisted, and only explicit
+ * remote HTTPS image URLs load directly.
  */
-export const MarkdownText = memo(function MarkdownText({ text, streaming = false, labels: suppliedLabels, variant = 'normal' }: {
+export const MarkdownText = memo(function MarkdownText({ text, streaming = false, labels: suppliedLabels, fileMentions: suppliedFileMentions, variant = 'normal' }: {
   text: string
   variant?: 'normal' | 'compact'
   streaming?: boolean
   labels?: MarkdownLabels
+  fileMentions?: MarkdownFileMentions
 }) {
-  const tx = useTranslation();
-  const defaults = useMemo<MarkdownLabels>(() => ({ code: { copyLabel: tx('common:markdown.copy-code'), copiedLabel: tx('common:markdown.copied') }, footnotes: tx('common:markdown.footnotes') }), [tx]);
+  const contextFileMentions = useContext(FileMentionsContext);
+  const fileMentions = suppliedFileMentions ?? contextFileMentions;
+  const defaults = useMarkdownLabels();
   const labels = suppliedLabels ?? defaults;
   const streamRef = useRef<StreamingRenderer | null>(null)
   const streamLabelsRef = useRef<MarkdownLabels>(labels)
   const children = useMemo(() => {
     if (!streaming) {
       streamRef.current = null
-      return renderSettled(text, labels)
+      const root = parseGfmWithMath(text)
+      const targets = createReferenceTargets()
+      collectReferenceTargets(root.children, targets)
+      const context: MarkdownRenderContext = { streaming: false, labels, fileMentions, targets, footnoteOrder: [], footnoteCounts: new Map() }
+      const blocks = renderSettledBlocks(root, context)
+      const footnotes = renderFootnoteSection(context)
+      return footnotes === null ? blocks : [...blocks, '\n', footnotes]
     }
     if (streamRef.current === null || streamLabelsRef.current !== labels) {
       streamRef.current = new StreamingRenderer(labels)
       streamLabelsRef.current = labels
     }
     return streamRef.current.render(text)
-  }, [text, streaming, labels])
-  return <div className={`${css.markdown} ${variant === 'compact' ? css.compact : ''}`} data-markdown-variant={variant}>{children}</div>
+  }, [text, streaming, labels, fileMentions])
+  return <div className={`${markdownTextCss.markdown} ${variant === 'compact' ? markdownTextCss.compact : ''}`} data-markdown-variant={variant}>{children}</div>
 })

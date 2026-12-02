@@ -59,7 +59,8 @@ mod lifecycle;
 #[cfg(test)]
 mod oracle_summary;
 pub use inspection::{
-    TraceInspectionContent, TraceInspectionHead, TraceInspectionMessage, TraceInspectionMessages,
+    TraceInspectionCompactionCall, TraceInspectionCompactionCalls, TraceInspectionContent,
+    TraceInspectionHead, TraceInspectionMessage, TraceInspectionMessages,
     TraceToolDefinitionSelection,
 };
 mod live;
@@ -338,6 +339,7 @@ impl<'a> TraceProjection<'a> {
         let page = TracePage {
             read_cut: Some(self.history_cut()?),
             updates: Vec::new(),
+            record_cuts: std::collections::BTreeMap::default(),
             records,
             next_cursor,
         };

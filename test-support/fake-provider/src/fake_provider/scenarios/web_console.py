@@ -3,9 +3,11 @@
 No rustX operation, interaction lifetime, or Tool behavior is simulated here.
 """
 import json
+from pathlib import Path
 from fake_provider.scenario import (
     OPENAI_CHAT_COMPLETIONS, Expect, Finish, Gate, HttpError, Raw, Scenario, Step, Stream, Text, ToolCall, Usage,
 )
+from fake_provider.scenarios.conformance import summary_json
 
 
 def web_console_dogfood() -> Scenario:
@@ -72,12 +74,18 @@ def web_commands() -> Scenario:
 SCENARIOS["web_commands"] = web_commands
 
 
-def web_response_retry() -> Scenario:
+def web_response_retry(scenario: str = "web_response_retry", *, trace_tool: bool = False) -> Scenario:
     """Keep an earlier turn while a native sibling replay replaces this response."""
     def expected(prompt: str, **kwargs) -> Expect:
         return Expect(protocol=OPENAI_CHAT_COMPLETIONS, model="console-model", body_contains=(prompt,), **kwargs)
-    return Scenario("web_response_retry",
-                    Step(expected("Earlier question"), Stream(Text("Earlier answer stays."), Finish())),
+    first = [Step(expected("Earlier question"), Stream(Text("Earlier answer stays."), Finish()))]
+    if trace_tool:
+        first = [
+            Step(expected("Earlier question"), Stream(
+                ToolCall("version-prefix-read", "read", '{"path":"version-prefix.txt"}'), Finish("tool_calls"))),
+            Step(expected("Original tool result for the shared turn."), Stream(Text("Earlier answer stays."), Finish())),
+        ]
+    return Scenario(scenario, *first,
                     Step(expected("Retry this question"), Stream(Text("## Original response\n\nOld reply to replace."), Finish())),
                     Step(expected("Retry this question", body_excludes=("Original response", "Old reply to replace.")),
                          Stream(Gate("replay-request"), Text("## New response\n\nGenerating the replacement."),
@@ -85,6 +93,22 @@ def web_response_retry() -> Scenario:
 
 
 SCENARIOS["web_response_retry"] = web_response_retry
+SCENARIOS["web_trace_response_retry"] = lambda: web_response_retry("web_trace_response_retry", trace_tool=True)
+
+
+def web_inherited_message_versions() -> Scenario:
+    def reply(prompt: str, answer: str) -> Step:
+        return Step(Expect(protocol=OPENAI_CHAT_COMPLETIONS, model="console-model", body_contains=(prompt,)),
+                    Stream(Text(answer), Finish()))
+
+    return Scenario("web_inherited_message_versions",
+                    reply("Original opening", "Original answer."),
+                    reply("Revised opening", "Revised answer."),
+                    reply("Original follow-up", "Follow-up answer."),
+                    reply("Revised follow-up", "Revised follow-up answer."))
+
+
+SCENARIOS["web_inherited_message_versions"] = web_inherited_message_versions
 
 
 def web_user_message_versions() -> Scenario:
@@ -99,7 +123,7 @@ def web_user_message_versions() -> Scenario:
         Step(expected("Draft a harbor summary."),
              Stream(Text("The harbor version is complete."), Finish())),
         Step(expected("Draft an orchard summary.", "Draft a harbor summary.", "The harbor version is complete."),
-             Stream(Text("The orchard version is complete."), Finish())),
+             Stream(Text("The orchard "), Gate("edited-stream"), Text("version is complete."), Finish())),
         Step(expected("Draft an orchard summary.", "Draft a harbor summary.", "The harbor version is complete.",
                       "The orchard version is complete."),
              Stream(Text("The regenerated orchard version is complete."), Finish())),
@@ -380,7 +404,7 @@ SCENARIOS["web_reading_scale_1000"] = web_reading_scale_1000
 
 def web_file_delivery() -> Scenario:
     """Ordinary Write/Bash/present Tool settlement; the browser owns no file facts."""
-    markdown = '# Delivered report\r\n\r\n**Original** Unicode bytes.\r\n\r\n<script>globalThis.PWNED=1</script>\r\n\r\n![blocked](https://example.org/tracker)\r\n'
+    markdown = '# Delivered report\r\n\r\n**Original** Unicode bytes.\r\n\r\n<script>globalThis.PWNED=1</script>\r\n\r\n![Remote illustration](https://example.org/tracker)\r\n\r\n![Local illustration](./relative-delivery-image.png)\r\n'
     # File delivery exercises Workspace Bash while Python readiness is independent.
     script = r"""set -eu
 printf 'plain\r\noriginal\r\n' > 'plain 空格.txt'
@@ -431,14 +455,14 @@ def web_compaction() -> Scenario:
                       body_contains=("compaction-evidence-435",))
     return Scenario("web_compaction",
                     Step(expected, Stream(Text("Original context ready."), Finish(), Usage(32000, 20))),
-                    Step(expected, Stream(Gate("manual-summary"), Text("The user supplied compaction-evidence-435. Preserve that fact."), Finish())),
+                    Step(expected, Stream(Gate("manual-summary"), Text(summary_json("The user supplied compaction-evidence-435. Preserve that fact.")), Finish())),
                     Step(expected, Stream(ToolCall("after-compact-question", "ask_user", json.dumps({"questions": [{
                         "header": "Continuation", "question": "Continue after compaction?",
                         "options": [{"label": "Continue", "description": "Keep the compacted history."},
                                     {"label": "Inspect", "description": "Inspect the history first."}],
                     }]})), Finish("tool_calls"))),
                     Step(expected, HttpError(400, {"error": {"message": "context window exceeded", "type": "invalid_request_error", "code": "context_length_exceeded"}})),
-                    Step(expected, Stream(Gate("automatic-summary"), Text("Preserve compaction-evidence-435 and the user's instruction to continue."), Finish())),
+                    Step(expected, Stream(Gate("automatic-summary"), Text(summary_json("Preserve compaction-evidence-435 and the user's instruction to continue.")), Finish())),
                     Step(expected, Stream(Text("Question answered after compaction."), Finish())),
                     Step(Expect(protocol=OPENAI_CHAT_COMPLETIONS, model="console-model", body_contains=("Stop a partial reply",)),
                          Stream(Text("## Partial answer\n\nThis text was already released."), Gate("stop-partial"), Text("This must not appear after stopping."), Finish()), allow_disconnect=True),
@@ -777,13 +801,304 @@ def web_bash_promotion() -> Scenario:
     )
     return Scenario("web_bash_promotion",
         Step(expected("Run the foreground promotion probe"), Stream(ToolCall("promotion-bash", "bash", json.dumps({
+            "description": "Record the running Bash process",
             "command": command,
             "execution_mode": "foreground",
             "elevation_reason": "Record the shell PID in the test workspace",
         })), Finish("tool_calls"))),
-        Step(expected("job_id"), Stream(Text("The shell is continuing in the background."), Finish())),
+        Step(Expect(protocol=OPENAI_CHAT_COMPLETIONS, model="console-model", body_contains=(
+            "still running after 120000ms; moved to background job", "Output so far:", "before pid=",
+        )), Stream(Text("The shell is continuing in the background."), Finish())),
         Step(expected("Continue while the shell runs"), Stream(Text("Chat continued while the shell ran."), Finish())),
         Step(expected("settled: cancelled"), Stream(Text("The shell has stopped."), Finish())))
 
 
 SCENARIOS["web_bash_promotion"] = web_bash_promotion
+
+
+def web_a2ui_express() -> Scenario:
+    sample = '''评分如下。
+
+```
+<a2ui>
+$/title = "模型嘉豪指数"
+$/subtitle = "模型与评价"
+$/models = [
+  {name: "Claude Mythos 5.2", verdict: "赛级嘉豪"},
+  {name: "Gemini 4 Neon", verdict: "Carbon 换皮"}
+]
+root = Card(Column([
+  Text($/title, "h3"),
+  Text($/subtitle, "caption"),
+  List([
+    Row([Text($/models/0/name), Text($/models/0/verdict, "caption")]),
+    Row([Text($/models/1/name), Text($/models/1/verdict, "caption")])
+  ]),
+  Button(Text("打开 HN"), action=openUrl("https://news.ycombinator.com")),
+  Button(Text("HTTP 链接"), action=openUrl("http://example.com")),
+  Button(Text("相对链接"), action=openUrl("//example.com")),
+  Button(Text("脚本链接"), action=openUrl("javascript:")),
+  Button(Text("无效链接"), action=openUrl("https://")),
+  Button(Text("加载 11–15 名"), action=Event("load_more"))
+]))
+</a2ui>
+```
+
+以上为示例。'''
+    return Scenario("web_a2ui_express", Step(
+        Expect(protocol=OPENAI_CHAT_COMPLETIONS, model="console-model", body_contains=("Render ratings",)),
+        Stream(Text(sample), Finish()),
+    ))
+
+
+SCENARIOS["web_a2ui_express"] = web_a2ui_express
+
+
+def web_a2ui_official() -> Scenario:
+    # A2UI Express technical specification: notification card and @index template.
+    # github.com/a2ui-project/a2ui/blob/main/specification/proposals/express/a2ui_express.md
+    sample = """<a2ui>
+$/icon = "check"
+$/title = "Enable notification"
+$/description = "Choose whether to receive notifications."
+root = Card(main_column)
+main_column = Column([icon, title, description, actions], _, "center")
+icon = Icon($/icon)
+title = Text($/title, "h3")
+description = Text($/description, "body")
+actions = Row([yes_btn, no_btn], "center")
+yes_btn_text = Text("Yes")
+yes_btn = Button(yes_btn_text, _, Event("accept"))
+no_btn_text = Text("No")
+no_btn = Button(no_btn_text, _, Event("decline"))
+</a2ui>
+
+<a2ui>
+$/items = [
+  {label: "Alpha", quantity: 3, amount: 1299.5},
+  {label: "Beta", quantity: 7, amount: 1499.25}
+]
+$/date = "2026-11-20"
+root = Card(Column([Text(formatDate($/date, "yyyy-MM-dd")), itemList]))
+itemList = List(_template($/items, itemRow))
+itemRow = Row([
+  Text(@index(offset=1)), Text($label),
+  Slider(label="Quantity", min=0, max=10, value=$quantity),
+  Text(formatString("Quantity: ${formatNumber(value: quantity, decimals: 1)}")),
+  Text(formatCurrency($amount, currency="USD")),
+  Button(child=Text("Reply"), action=Event("reply", userMessage=formatString("Replying to ${label}: ${quantity}")))
+])
+</a2ui>
+
+<a2ui>
+root = List(marker="number", items=["Connect your repository", "Pick a framework preset", "Deploy the main branch"])
+</a2ui>"""
+
+    def expected(message: str) -> Expect:
+        return Expect(protocol=OPENAI_CHAT_COMPLETIONS, model="console-model", body_contains=(message,))
+
+    return Scenario("web_a2ui_official",
+        Step(expected("Render official Express"), Stream(Text(sample), Finish())),
+        Step(expected("Replying to Beta: 10"), Stream(Text("Reply accepted."), Finish())),
+        Step(expected("accept"), Stream(Text("Notifications accepted."), Finish())))
+
+
+SCENARIOS["web_a2ui_official"] = web_a2ui_official
+
+
+def web_a2ui_controls() -> Scenario:
+    card = """<a2ui>
+$/score = 3
+$/enabled = false
+$/name = "原名"
+$/date = "2026-11-19"
+$/selection = ["A"]
+root = Card(Column([
+  Slider("评分", 0, 10, $/score), Text(formatString("${/score} 分")),
+  CheckBox("显示详情", $/enabled), Text($/enabled),
+  TextField("名称", $/name), Text($/name),
+  DateTimeInput($/date, true, false, _, _, "日期"), Text($/date),
+  ChoicePicker("分组", "multipleSelection", [{label:"乙组",value:"B"}], $/selection, "chips", true),
+  Button(Text("提交到会话"), "primary", Event("submit"))
+]))
+</a2ui>"""
+    return Scenario("web_a2ui_controls", Step(
+        Expect(protocol=OPENAI_CHAT_COMPLETIONS, model="console-model", body_contains=("Show controls",)),
+        Stream(Text(card + "\n\n" + card), Finish()),
+    ))
+
+
+SCENARIOS["web_a2ui_controls"] = web_a2ui_controls
+
+
+def web_a2ui_catalog_gallery(batch: int) -> Scenario:
+    source = Path(__file__).resolve().parents[5] / "web-console/test/fixtures/playground-express.json"
+    fixture = json.loads(source.read_text(encoding="utf-8"))
+    entries = {**fixture["official"], **fixture["additional"]}
+    names = sorted(entries)[(batch - 1) * 16:batch * 16]
+    samples = "\n\n".join(f"### {name} preview\n\n<a2ui>\n{entries[name]}\n</a2ui>" for name in names)
+    reply = f"Catalog preview starts here.\n\n{samples}\n\nCatalog preview ends here."
+    return Scenario(f"web_a2ui_catalog_gallery_{batch}", Step(
+        Expect(protocol=OPENAI_CHAT_COMPLETIONS, model="console-model", body_contains=("Show Playground gallery",)),
+        Stream(Text(reply), Finish()),
+    ))
+
+
+for catalog_batch in range(1, 9):
+    SCENARIOS[f"web_a2ui_catalog_gallery_{catalog_batch}"] = lambda batch=catalog_batch: web_a2ui_catalog_gallery(batch)
+
+
+def web_a2ui_catalog_interactions() -> Scenario:
+    source = Path(__file__).resolve().parents[5] / "web-console/test/fixtures/playground-express.json"
+    samples = json.loads(source.read_text(encoding="utf-8"))["official"]
+    chart_examples = [samples[name] for name in ("WeatherCard", "Svg", "DataTable", "Tabs", "Switch")]
+    event = 'surface("inline")\nroot = Pressable(children=[Text("Select forecast")], onClick=Event("select", userMessage="Forecast selected"))'
+    chart_examples.append('surface("inline")\nroot = HtmlView(r"""<svg viewBox="0 0 300 80" role="img" aria-label="Inline vector arrows"><path d="M20 60 H240 M20 60 V12" stroke="teal" stroke-width="3" fill="none"/><text x="244" y="65">v</text><text x="30" y="20">F</text></svg>""", "Inline SVG markup", 180)')
+    reply = "Here are the Playground examples.\n\n" + "\n\n".join(
+        f"<a2ui>\n{sample}\n</a2ui>" for sample in [*chart_examples, event]
+    )
+    return Scenario("web_a2ui_catalog_interactions",
+        Step(Expect(protocol=OPENAI_CHAT_COMPLETIONS, model="console-model", body_contains=("Show Playground controls",)),
+             Stream(Text(reply), Finish())),
+        Step(Expect(protocol=OPENAI_CHAT_COMPLETIONS, model="console-model", body_contains=("Forecast selected",)),
+             Stream(Text("Forecast action confirmed."), Finish())))
+
+
+SCENARIOS["web_a2ui_catalog_interactions"] = web_a2ui_catalog_interactions
+
+
+def web_a2ui_market() -> Scenario:
+    card = """<a2ui>
+$/candles = [
+  {date: "10-09", open: 233.84, high: 233.92, low: 229.11, close: 229.28},
+  {date: "10-12", open: 228.73, high: 228.86, low: 224.90, close: 226.32},
+  {date: "10-13", open: 224.34, high: 228.64, low: 223.06, close: 228.52},
+  {date: "10-14", open: 225.53, high: 226.00, low: 219.64, close: 221.30},
+  {date: "10-15", open: 215.30, high: 218.47, low: 212.85, close: 217.23},
+  {date: "10-16", open: 216.56, high: 218.68, low: 213.32, close: 214.13},
+  {date: "10-19", open: 218.10, high: 219.62, low: 214.70, close: 217.09},
+  {date: "10-20", open: 215.98, high: 218.46, low: 212.77, close: 216.47},
+  {date: "10-21", open: 220.96, high: 222.19, low: 217.66, close: 221.97},
+  {date: "10-22", open: 217.13, high: 218.88, low: 211.26, close: 212.21},
+  {date: "10-23", open: 210.99, high: 213.85, low: 210.18, close: 210.96},
+  {date: "10-26", open: 213.11, high: 217.75, low: 212.61, close: 216.00},
+  {date: "10-27", open: 218.31, high: 219.19, low: 215.53, close: 217.94},
+  {date: "10-28", open: 219.92, high: 219.99, low: 214.47, close: 215.38},
+  {date: "10-29", open: 214.36, high: 215.33, low: 212.08, close: 213.66},
+  {date: "10-30", open: 208.94, high: 209.06, low: 200.92, close: 204.64},
+  {date: "11-02", open: 207.53, high: 209.98, low: 201.66, close: 202.06},
+  {date: "11-03", open: 207.96, high: 209.14, low: 205.93, close: 206.69},
+  {date: "11-04", open: 203.50, high: 206.79, low: 199.68, close: 200.13},
+  {date: "11-05", open: 196.07, high: 196.25, low: 181.46, close: 181.60},
+  {date: "11-06", open: 191.10, high: 194.90, low: 185.22, close: 186.64},
+  {date: "11-09", open: 173.07, high: 179.92, low: 170.24, close: 178.67},
+  {date: "11-10", open: 173.97, high: 174.69, low: 165.89, close: 168.89},
+  {date: "11-11", open: 172.80, high: 177.54, low: 170.77, close: 173.73},
+  {date: "11-12", open: 151.01, high: 167.14, low: 148.80, close: 166.19},
+  {date: "11-13", open: 169.91, high: 170.00, low: 158.39, close: 162.85},
+  {date: "11-16", open: 159.02, high: 163.20, low: 155.01, close: 156.14},
+  {date: "11-17", open: 156.90, high: 158.19, low: 150.33, close: 155.46},
+  {date: "11-18", open: 159.19, high: 159.70, low: 150.40, close: 150.96},
+  {date: "11-19", open: 152.92, high: 158.13, low: 145.71, close: 145.98}
+]
+$/change = -4.98
+$/changePct = -3.30
+$/kv = [{label: "30d high", value: "$233.92"}, {label: "30d low", value: "$145.71"}, {label: "Avg volume (20d)", value: "259.9M"}, {label: "1mo change", value: "-32.8%"}]
+$/name = "NVIDIA Corporation"
+$/price = 145.98
+$/series = [229.28, 226.32, 228.52, 221.30, 217.23, 214.13, 217.09, 216.47, 221.97, 212.21, 210.96, 216.00, 217.94, 215.38, 213.66, 204.64, 202.06, 206.69, 200.13, 181.60, 186.64, 178.67, 168.89, 173.73, 166.19, 162.85, 156.14, 155.46, 150.96, 145.98]
+$/stats = [{label: "Open", value: "$152.92"}, {label: "Day range", value: "$145.71 to $158.13"}, {label: "Prev close", value: "$150.96"}, {label: "Volume", value: "320.6M"}]
+$/symbol = "NVDA"
+
+root = Column([ticker, candles, kv, note], _, _, _, _, 2)
+ticker = StockTicker($/symbol, $/name, $/price, $/change, $/changePct, _, $/series, $/stats, true)
+candles = CandlestickChart("Daily candles", "Last 30 sessions", _, "currency", _, $/candles)
+kv = KeyValueList("Key stats", $/kv, 2)
+note = Alert("Data source", "Real daily bars from Yahoo Finance (NVDA), unadjusted, as of 2026-11-19 close. Market cap and P/E omitted — not in the fetched dataset.")
+</a2ui>"""
+    return Scenario("web_a2ui_market", Step(
+        Expect(protocol=OPENAI_CHAT_COMPLETIONS, model="console-model", body_contains=("Show the NVDA dashboard",)),
+        Stream(Text(card), Finish()),
+    ))
+
+
+SCENARIOS["web_a2ui_market"] = web_a2ui_market
+
+
+def web_a2ui_generation() -> Scenario:
+    return Scenario("web_a2ui_generation", Step(
+        Expect(protocol=OPENAI_CHAT_COMPLETIONS, model="console-model", body_contains=("Draw the market panel",)),
+        Stream(
+            Text("The prices are ready.\n\n<a2ui>\n"),
+            Gate("express-open"),
+            Text('surface("market")\nroot = Column([summary, candles])\n'
+                 'summary = StockTicker("NVDA", "NVIDIA Corporation", 145.98, -4.98, -3.30, _, [229.28, 220.96, 178.67, 145.98])\n'),
+            Gate("express-structure"),
+            Text('$/candles = [{date: "11-17", open: 156.90, high: 158.19, low: 150.33, close: 155.46},'
+                 ' {date: "11-18", open: 159.19, high: 159.70, low: 150.40, close: 150.96},'
+                 ' {date: "11-19", open: 152.92, high: 158.13, low: 145.71, close: 145.98}]\n'
+                 'candles = CandlestickChart("Daily candles", "Recent closes", _, "currency", _, $/candles)\n'
+                 '</a2ui>\n\nThe series is complete.'),
+            Gate("express-complete"),
+            Finish(),
+        ),
+    ))
+
+
+SCENARIOS["web_a2ui_generation"] = web_a2ui_generation
+
+
+def web_a2ui_dashboard() -> Scenario:
+    reply = """Regional revenue was higher in February.
+
+<a2ui>
+-- The charts share the Playground's long-form series rows.
+$/sales = [
+  {x: "January", y: 1200, series: "North"},
+  {x: "February", y: 1800, series: "North"},
+  {x: "January", y: 900, series: "South"},
+  {x: "February", y: 1100, series: "South"}
+]
+root = Section("Revenue", "Regional sales", "January–February", panel)
+panel = [
+  StatGroup([{label: "Total", value: "$5,000"}, {label: "Regions", value: 2}]),
+  LineChart("Monthly trend", _, 220, "currency", _, $/sales),
+  AreaChart(title="Revenue by region", format="currency", data=$/sales),
+  BarChart(title="Revenue comparison", format="currency", data=$/sales),
+  Markdown("**North** led in February."),
+  Timeline(items=[
+    {title: "January close", time: "Jan 31", status: "done"},
+    {title: "February close", time: "Feb 28", status: "done"},
+    {title: "Sales review", time: "Mar 5", status: "current"}
+  ])
+]
+</a2ui>
+
+Both regions contributed to the increase."""
+    return Scenario("web_a2ui_dashboard", Step(
+        Expect(protocol=OPENAI_CHAT_COMPLETIONS, model="console-model", body_contains=("Show the sales dashboard",)),
+        Stream(Text(reply), Finish()),
+    ))
+
+
+SCENARIOS["web_a2ui_dashboard"] = web_a2ui_dashboard
+
+
+def web_a2ui_charts() -> Scenario:
+    card = """<a2ui>
+$/sales = [{month: "一月", units: -2}, {month: "二月", units: 3}, {month: "三月", units: 10}]
+root = Card(Column([
+  Slider("二月销量", 0, 10, $/sales/1/units),
+  Table($/sales, ["month", "units"], "销量明细"),
+  LineChart($/sales, "month", "units", "销量趋势"),
+  BarChart($/sales, "month", "units", "月度销量"),
+  LineChart([], "month", "units")
+]))
+</a2ui>"""
+    return Scenario("web_a2ui_charts", Step(
+        Expect(protocol=OPENAI_CHAT_COMPLETIONS, model="console-model", body_contains=("Show charts",)),
+        Stream(Text(card), Finish()),
+    ))
+
+
+SCENARIOS["web_a2ui_charts"] = web_a2ui_charts

@@ -11,7 +11,7 @@ import { sessionDeletionNotice } from '../src/bindings/session-deletion';
 import { deriveSessionProductState } from '../src/bindings/session-product';
 import { Server, endpoint, interaction, snapshot } from './fixture';
 import { cfg3Effective, cfg3Source } from './cfg3-data';
-import type { RuntimeClientSnapshot, RuntimeClientSessionDeletionResult } from '../../protocol/app-server/v81';
+import type { RuntimeClientSnapshot, RuntimeClientSessionDeletionResult } from '../../protocol/app-server/v83';
 
 let server: Server;
 beforeEach(() => {
@@ -507,7 +507,7 @@ it.each([true, false])('focused deletion fences controls and selects an existing
   fireEvent.click(screen.getByRole('button', { name: 'Session actions for Session A' }));
   await act(async () => fireEvent.click(screen.getByRole('menuitem', { name: 'Delete Session' })));
   await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Delete' })));
-  expect((screen.getByRole('textbox', { name: 'Message' }) as HTMLTextAreaElement).disabled).toBe(true);
+  expect(document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message"]')?.disabled).toBe(true);
   const request = await server.waitFor('session/delete', 1);
   await act(async () => server.reply(request));
   if (another) expect(screen.getByLabelText('Session title').textContent).toBe('Session B');
@@ -689,7 +689,7 @@ const reads = (id?: string) => server.requests.filter(({ request }) => request.m
   && (!id || ('session_id' in request.params && request.params.session_id === id))).length;
 /** Freeze a held response against native state now, so releasing it later
  * cannot recompute a newer one. */
-function freeze(request: import('../../protocol/app-server/v81').Request) { server.commit(request); return request; }
+function freeze(request: import('../../protocol/app-server/v83').Request) { server.commit(request); return request; }
 /** Let every automatic follow-up the client decided to issue run to completion. */
 async function settle() { for (let i = 0; i < 4; i++) await act(async () => { await Promise.resolve(); }); }
 

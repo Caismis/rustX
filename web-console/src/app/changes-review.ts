@@ -1,5 +1,5 @@
 import { createContext } from 'react';
-import type { AttachmentTarget, ChangesSummary } from '../../../protocol/app-server/v81';
+import type { AttachmentTarget, ChangesSummary } from '../../../protocol/app-server/v83';
 import type { AppServerClient } from '../client/app-server';
 import { sameTarget } from '../../../protocol/app-server/attachment-identity';
 
@@ -9,6 +9,7 @@ export interface ChangesReviewRequest {
   attemptId:string;
   summary:ChangesSummary;
   index:number;
+  turn?:number;
   owned:()=>boolean;
 }
 /** A sidebar review belongs to its native attachment, independently of which

@@ -1,17 +1,17 @@
-import { settledSave } from './shell-actions';
+import { settledSetting } from './shell-actions';
 import{domainOriginalValue}from '../../../protocol/app-server/domain-observation';
 import { followRoot, readApplication, readEffective, readSource } from './source-reading';
 import { expect, test } from '@playwright/test';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { AppServerHost } from '../../../tui/src/app-server/host';
-import { startDogfood } from './dogfood-server';
+import { startDogfood, stopDogfoodPage } from './dogfood-server';
 import { routeWorkspaceHost } from './workspace-host';
 import { returnHome, connectRemote, openSettingsPage } from './shell-actions';
 import { wireProbe } from './wire-probe';
 import { diagnosticCut } from './wire-diagnostics';
 import { captureEvidence } from './screenshot';
-import type { AttachmentTarget, TraceRequestDetail } from '../../../protocol/app-server/v81';
+import type { AttachmentTarget, TraceRequestDetail } from '../../../protocol/app-server/v83';
 
 function immutable(request: TraceRequestDetail) {
   const { usage: _usage, failure: _failure, generation: _generation, ...input } = request;
@@ -39,7 +39,7 @@ test('T1-17 X03 X04 X05 X06 X09 Settings save/reread, busy boundary, automatic c
     const trace = async () => (await remote.client.call('session/trace', { target: attachedA.target, limit: 32 }, 'trace')).page;
     const detail = async (record_id: string) => {
       const {page}=await remote.client.call('session/traceDetail',{target:attachedA.target,record_id},'domain_page');
-      const value=await domainOriginalValue<import('../../../protocol/app-server/v81').TraceDetail>(page,{
+      const value=await domainOriginalValue<import('../../../protocol/app-server/v83').TraceDetail>(page,{
         current:()=>!remote.client.closed,
         page:async(previous,offset)=>(await remote.client.call('conversation/checkpointPage',{target:attachedA.target,agent_id:null,cut:previous.read_cut,domain:previous.domain,offset,limit:32},'checkpoint_page')).page,
         value:async(previous,item,offset)=>(await remote.client.call('conversation/checkpointValueRead',{target:attachedA.target,agent_id:null,cut:previous.read_cut,domain:previous.domain,item_offset:Number(item.offset),path:[],offset,max_bytes:65536},'checkpoint_value_chunk')).chunk});
@@ -59,12 +59,11 @@ test('T1-17 X03 X04 X05 X06 X09 Settings save/reread, busy boundary, automatic c
     const settings = page.getByRole('region', { name: 'Settings', exact: true });
     await openSettingsPage(page, 'Agent');
     await settings.getByRole('textbox', { name: 'Global instructions', exact: true }).fill('TRACE_NEW_INSTRUCTIONS');
-    await settings.getByRole('button', { name: 'Save instructions', exact: true }).click();
-    await expect(settledSave(settings, 'instructions')).toBeVisible();
+    // Scalar units commit on change; the form settles when the write lands.
+    await settledSetting(settings.getByRole('form', { name: 'Global instructions', exact: true }));
     await openSettingsPage(page, 'Tools & Permissions');
-    await settings.getByLabel('read', { exact: true }).uncheck();
-    await settings.getByRole('button', { name: 'Save Built-in tools', exact: true }).click();
-    await expect(settledSave(settings, 'Built-in tools')).toBeVisible();
+    await settings.getByRole('switch', { name: 'read', exact: true }).uncheck();
+    await settledSetting(settings.getByRole('form', { name: 'Built-in tools', exact: true }));
     const source = await readSource(remote,{kind:'user'});
     expect(source.global_guidance?.authored).toBe('TRACE_NEW_INSTRUCTIONS');
     expect(readFileSync(source.global_guidance!.path, 'utf8')).toBe('TRACE_NEW_INSTRUCTIONS');
@@ -164,5 +163,5 @@ test('T1-17 X03 X04 X05 X06 X09 Settings save/reread, busy boundary, automatic c
     const failure = error as { method?: string; kind?: string };
     console.error('Native configuration commit Trace diagnostic', JSON.stringify({ method: failure.method, kind: failure.kind, issued_cut_after_failure: cut, native_stderr: f.diagnostics().appErrors.slice(-4096) }));
     throw error;
-  } finally { following?.stop(); await remote.shutdown(); await page.close(); await f.stop(passed); }
+  } finally { following?.stop(); await remote.shutdown(); await stopDogfoodPage(page, f, passed); }
 });

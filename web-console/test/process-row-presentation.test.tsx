@@ -9,6 +9,7 @@ import { translator } from '../src/locale/translation';
 import { AgentTranscript } from '../src/app/agent/AgentTranscript';
 import { Server, snapshot } from './fixture';
 import { chatFlowFixture } from './fixtures/chat-flow';
+import { chatSpacingFixture } from './fixtures/chat-spacing';
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
@@ -24,6 +25,24 @@ it('a native running process keeps its Tool work and gains a settled duration wi
     view.rerender(<AgentTranscript snapshot={server.snapshots.get('A')!}/>);
     expect(view.getByRole('heading', { name: '对话流已整理' })).toBeTruthy();
     expect(view.container.querySelector('[data-turn-process]')?.textContent).toContain('1m 5s');
+  } finally { await server.client.disconnect(); }
+});
+
+it('folds a focused running status into its completed turn header instead of opening the turn', async () => {
+  const server = new Server(), state = snapshot();
+  chatSpacingFixture(server, state, 'status'); server.snapshots.set('A', state);
+  try {
+    await server.attached('A');
+    const view = render(<AgentTranscript snapshot={state}/>);
+    const statuses = view.container.querySelectorAll('[data-agent-status]');
+    const toggle = statuses[statuses.length - 1]!.closest('[data-chat-anchor-key]')!.querySelector<HTMLElement>('[data-disclosure-row]')!;
+    act(() => { toggle.focus(); fireEvent.click(toggle); });
+    act(() => { fireEvent.click(toggle); });
+    await act(() => window.chatFlowFixture.settle());
+    view.rerender(<AgentTranscript snapshot={server.snapshots.get('A')!}/>);
+    const process = view.container.querySelector<HTMLElement>('[data-turn-process]')!;
+    expect(process.getAttribute('aria-expanded')).toBe('false');
+    expect(document.activeElement).toBe(process);
   } finally { await server.client.disconnect(); }
 });
 

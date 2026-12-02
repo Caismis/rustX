@@ -17,6 +17,9 @@ for (const width of [1440, 390]) {
       if (theme === 'dark') await page.evaluate(() => document.body.setAttribute('data-ds-dark-theme', ''));
       const ledger = page.getByRole('table', { name: 'Trace ledger' });
       await expect(page).toHaveTitle('Trajectory presentation contracts');
+      const toolbar = page.getByRole('toolbar', { name: 'Trajectory toolbar' });
+      await expect(toolbar.getByRole('button')).toHaveCount(4);
+      await expect(toolbar.getByRole('button', { name: 'Expand sub-calls' })).toHaveAttribute('aria-pressed', 'true');
       await ledger.evaluate(el => { el.scrollTop = 0; el.dispatchEvent(new Event('scroll')); });
       await expect(ledger.getByText('Initial System Prompt', { exact: false })).toBeVisible();
       await expect(ledger.getByText('System Prompt Updated', { exact: false }).first()).toBeVisible();
@@ -203,6 +206,17 @@ for (const width of [1440, 390]) {
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   });
 }
+
+test('restoring the ledger at the top preserves its page until the reader scrolls upward', async ({ page }) => {
+  await page.goto(`${fixtureOrigin}/test/fixtures/trajectory.html?threshold`);
+  const ledger = page.getByRole('table', { name: 'Trace ledger' });
+  await ledger.evaluate(el => { el.scrollTop = 0; });
+  await expect(page.locator('[data-history-reads]')).toHaveAttribute('data-history-reads', '0');
+  await ledger.hover();
+  await page.mouse.wheel(0, -120);
+  await expect(page.locator('[data-history-reads]')).toHaveAttribute('data-history-reads', '1');
+  await expect(page.locator('[data-native-count]')).toHaveAttribute('data-native-count', '122');
+});
 
 test('421: virtual semantic ledger and drag focus retain native ownership through prepend', async ({ page }) => {
   await page.goto(`${fixtureOrigin}/test/fixtures/trajectory.html?long&renumber`);
@@ -609,7 +623,8 @@ for (const width of [1440, 390]) test(`overview tooltip names the block and zoom
   const track = timelineTrack(page);
   // As in Harness, a block names its role, recorded range and total after a delay.
   await page.locator('[data-record-id="trace:104"]').hover();
-  const tooltip = page.getByRole('region', { name: 'Trajectory timeline' }).getByRole('tooltip');
+  // coss tooltips portal to the document rather than rendering inside the region.
+  const tooltip = page.getByRole('tooltip');
   await expect(tooltip).toBeVisible();
   await expect(tooltip).toContainText('TOOL');
   await expect(tooltip).toContainText('→');
@@ -624,7 +639,7 @@ for (const width of [1440, 390]) test(`overview tooltip names the block and zoom
   await page.mouse.move(box.x + box.width * .9, box.y + 25); await page.mouse.down({ button: 'right' });
   await page.mouse.move(box.x + box.width * .1, box.y + 25, { steps: 6 }); await page.mouse.up({ button: 'right' });
   const covered = await page.evaluate(() => {
-    const labels = [...document.querySelectorAll<HTMLElement>('[class*="labels"] span')];
+    const labels = [...document.querySelectorAll<HTMLElement>('[data-timeline-labels] span')];
     return labels.map(label => { const r = label.getBoundingClientRect(); return document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2) === label; });
   });
   expect(covered).toEqual([true, true, true]);

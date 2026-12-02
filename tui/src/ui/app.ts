@@ -61,7 +61,6 @@ import { SlashCommandAutocompleteProvider } from "../commands/autocomplete.ts";
 import { CommandDispatcher } from "../commands/dispatcher.ts";
 import type { ExpandTarget, PreferenceChange } from "../commands/outcome.ts";
 import type { DebugDiagnostics } from "../commands/presentation.ts";
-import { sessionLabel } from "../presentation/selectors.ts";
 import { correlateTools } from "../presentation/tools.ts";
 import type { PresentationState } from "../presentation/state.ts";
 import type { AppServerHost } from "../app-server/host.ts";
@@ -71,7 +70,6 @@ import type {
   SessionDeleteResult,
   SessionView,
   ToolCallId,
-  InteractionRef,
   UserInputBlock,
 } from "../protocol/app-server.ts";
 import { launchOpener, systemOpener, type Opener } from "../app-server/delivery-files.ts";
@@ -93,6 +91,7 @@ import { TransientFeedbackSurface } from "./components/transient-feedback.ts";
 import { SourceRepairStatus } from "./components/source-repair-status.ts";
 import { FooterView } from "./components/status.ts";
 import type { ConversationContext } from "./components/status.ts";
+import type { RuntimeClientProjectionHeadView } from '../protocol/app-server.ts';
 import { renderResourceBanner } from "./components/resources.ts";
 import {
   type PresentationPreferences,
@@ -101,6 +100,9 @@ import {
   withExpandedBackgroundExecutions,
   withExpandedInteractions,
   withExpandedToolCalls,
+  compactionKey,
+  withExpandedCompactions,
+  withToggledCompaction,
   withReasoningVisible,
   withToggledBackgroundExecution,
   withToggledInteraction,
@@ -158,6 +160,9 @@ export class RustxTuiApp {
 
   readonly #tui: TUI;
   readonly #view: ConversationView;
+  #compactionOwner?: AppServerSession;
+  #compactionConversation?: string;
+  #compactionHeads = new Map<string, RuntimeClientProjectionHeadView>();
   readonly #transient = new TransientFeedbackSurface();
   /** Newly observed configuration repairs of the current App Server
    * authority; presentation only (Issue #464). */
@@ -516,9 +521,7 @@ export class RustxTuiApp {
    * Moves the terminal's focus to a different Session.
    *
    * Attach is idempotent per Session on one connection, so returning to a
-   * Session reuses the attachment it already has — and its projection is
-   * repaired from authoritative state rather than from whatever this client
-   * last believed.
+   * Session reuses the attachment and its continuously followed projection.
    */
   async #focusSession(
     sessionId: string,
@@ -533,7 +536,7 @@ export class RustxTuiApp {
     if (!this.#isCurrentPresentationLease(lease) || this.#switching) return;
     if (this.#session !== undefined && sessionId === this.#session.sessionId && editorContent === undefined &&
         (nodeId === undefined || nodeId === this.#session.nodeId) && !this.#session.serverClosed) {
-      await this.#session.resync();
+      if (!this.#session.controlReady) await this.#session.resync();
       if (notice !== undefined) this.#showTransient("info", notice);
       return;
     }
@@ -573,19 +576,23 @@ export class RustxTuiApp {
     if (targetConversation === undefined) this.#drafts.set(pendingKey, targetDraft);
     const connection: PendingSessionConnection = { sessionId };
     this.#connecting = connection;
-    const beginConnecting = (nodeId: string) => {
+    const beginConnecting = (nodeId: string, conversationId?: string) => {
       if (!this.#isCurrentPresentationLease(lease) || this.#host !== host) return;
       connection.nodeId = nodeId;
       this.#editor.disableSubmit = false;
       this.#renderConnecting();
       void host.client.call("session/history", { session_id: sessionId, node_id: nodeId, at: { type: "latest" }, limit: 32 }, "session_history").then(result => {
-        if (this.#connecting !== connection || this.#host !== host || this.#finished) return;
+        if (this.#connecting !== connection || this.#host !== host || this.#finished
+          || result.window.cut.conversation_id !== result.conversation_id
+          || conversationId !== undefined && conversationId !== result.conversation_id) return;
         connection.history = historyPresentation(result.conversation_id, result.window.page);
         this.#renderConnecting();
       }).catch(() => {});
     };
     this.#editor.disableSubmit = true;
-    this.#renderConnecting();
+    // A resident focus can keep the current frame until durable selection
+    // confirms which node to show. Its editor has already lost send authority.
+    if (!existing?.controlReady || changingNode) this.#renderConnecting();
     let installed: AppServerSession | undefined;
     try {
       // Resolve cold navigation through durable metadata before any native
@@ -598,10 +605,13 @@ export class RustxTuiApp {
         await host.retryInitialization(sessionId, selectedNode);
         if (!this.#isCurrentPresentationLease(lease) || this.#host !== host) return;
       }
-      if (!changingNode) beginConnecting(selectedNode);
-      const next = changingNode
+      const resident = previous === undefined && host.attachment(sessionId) === existing
+        && existing?.controlReady && existing.nodeId === selectedNode
+        && (selectedThread === undefined || selectedThread === existing.target.conversation_id) ? existing : undefined;
+      if (!resident && !changingNode) beginConnecting(selectedNode, selectedThread);
+      const next = resident ?? (changingNode
         ? await host.openNode(sessionId, selectedNode, () => beginConnecting(selectedNode))
-        : await host.attach(sessionId, selectedNode, previous, selectedThread);
+        : await host.attach(sessionId, selectedNode, previous, selectedThread));
       if (!this.#isCurrentPresentationLease(lease) || this.#host !== host) return;
       if (targetConversation !== undefined && next.target.conversation_id !== targetConversation) {
         throw new Error('The attached Conversation changed. Original input remains in its previous Conversation draft; select the current target explicitly.');
@@ -610,7 +620,7 @@ export class RustxTuiApp {
       // Keep cached P separate from the selected draft's queued Q / newer R
       // until every asynchronous repair and intent fence has settled. A refusal
       // or withdrawal therefore restores Q onto R before the one final join.
-      await next.resync();
+      if (!resident || !next.controlReady) await next.resync();
       // The first Send can arm native preparation while attach is pending.
       // Its acknowledgement also fences forwarding the captured input blocks.
       while (connection.intent) {
@@ -1401,6 +1411,17 @@ export class RustxTuiApp {
           change.interaction,
         );
         break;
+      case "expand_compaction": {
+        const head = change.checkpointId
+          ? [...this.#compactionHeads.values()].find(head => head.checkpoint_id === change.checkpointId)
+          : this.#session?.state.context.projection_head;
+        if (head && (!change.checkpointId || head.checkpoint_id === change.checkpointId)) {
+          this.#preferences = withToggledCompaction(this.#preferences, compactionKey(head));
+        } else {
+          this.#showTransient('info', 'No matching committed summary is loaded.');
+        }
+        break;
+      }
       case "expand":
         this.#preferences = this.#expandTarget(change.target);
         break;
@@ -1438,13 +1459,13 @@ export class RustxTuiApp {
       const interactions = state.pendingInteractions.map(
         (interaction) => interaction.interaction,
       );
-      return withExpandedInteractions(
+      return withExpandedCompactions(withExpandedInteractions(
         withExpandedBackgroundExecutions(
           withExpandedToolCalls(this.#preferences, calls),
           executions,
         ),
         interactions,
-      );
+      ), this.#compactionHeads.keys());
     }
     // "latest" is the most recently correlated *tool call*, which is the one a
     // user pressing ctrl+o is looking at. Correlation order follows the
@@ -1562,6 +1583,13 @@ export class RustxTuiApp {
   #renderState(state: PresentationState): void {
     if (this.#connecting) { this.#renderConnecting(); return; }
     state = this.#humanInput.project(state);
+    if (this.#compactionOwner !== this.#session || this.#compactionConversation !== state.conversationId) {
+      this.#compactionOwner = this.#session; this.#compactionConversation = state.conversationId; this.#compactionHeads.clear();
+    }
+    for (const head of this.#session?.projectionHistory ?? []) this.#compactionHeads.set(compactionKey(head), head);
+    const activeHead = state.context.projection_head;
+    if (activeHead) { this.#compactionHeads.delete(compactionKey(activeHead)); this.#compactionHeads.set(compactionKey(activeHead), activeHead); }
+    while (this.#compactionHeads.size > 32) this.#compactionHeads.delete(this.#compactionHeads.keys().next().value!);
     if (!hasSubagentSelection(state.agents, this.#selectedAgentId)) {
       this.#selectedAgentId = undefined;
       this.#subagentListFocused = false;
@@ -1569,6 +1597,7 @@ export class RustxTuiApp {
     this.#view.render(state, {
       preferences: this.#preferences,
       threadStatus:this.#session?this.#host.threadStatus(this.#session.target.conversation_id):undefined,
+      compactions: [...this.#compactionHeads.values()],
       sessionInfo: this.#sessionInfo,
       workspace: this.#workspace,
       selectedAgentId: this.#subagentListFocused ? this.#selectedAgentId : undefined,
@@ -1641,12 +1670,6 @@ export class RustxTuiApp {
     }
     resolve(code);
   }
-}
-
-function sameSessionLineage(expected: SessionView, actual: SessionView): boolean {
-  return expected.id === actual.id &&
-    expected.active_node === actual.active_node &&
-    expected.active_conversation_id === actual.active_conversation_id;
 }
 
 function nextTick(): Promise<void> {

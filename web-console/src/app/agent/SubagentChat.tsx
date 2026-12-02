@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
-import type { RuntimeClientAgent, RuntimeClientSnapshot } from '../../../../protocol/app-server/v81';
+import type { RuntimeClientAgent, RuntimeClientSnapshot } from '../../../../protocol/app-server/v83';
 import type { AppServerClient } from '../../client/app-server';
 import type { Observation } from '../../client/session-lifecycle/port';
 import { AgentReading, type AgentReadingState } from '../../client/agent-reading';
@@ -8,7 +8,7 @@ import { useTranslation } from '../../locale/react';
 import { ChatViewport } from '../../presentation/layout/ChatViewport';
 import { AgentTranscript } from './AgentTranscript';
 import { JournalSourceProvider, useObservationSource } from './ObservationSource';
-import chatCss from '../../presentation/agent/Chat.module.css';
+import { chatCss } from '../../presentation/agent/chatCss';
 import { currentTurnLocation } from './turn-rail-items';
 import { TurnNavigation } from './TurnNavigator';
 
@@ -45,6 +45,7 @@ export function SubagentChat({ client, sessionId, admission, agent, snapshot, wo
   const source = useObservationSource();
   return <ChatViewport chromeVisible={visible} ref={viewport} latestLabel={tx('agent:agent-transcript.return-to-latest')}
     initialHistoryLoading={reading.history?.initialLoading} historical={!!reading.history?.window} onLatest={() => { reader?.returnToLatest(); void reader?.loadInitial(); }} onActiveTurn={setActive}
+    onReachTop={reader && !reading.history?.initialLoading && !reading.history?.loading && reading.history?.page.next_cursor != null ? () => { viewport.current?.beginNavigation(); void reader.loadEarlier(); } : undefined}
     latestTurn={currentId && turnAnchor(currentId)}
     overlay={reader && <TurnNavigation page={reading.outline} currentId={currentId} location={currentTurnLocation(snapshot)}
       loading={reading.outlineLoading} pending={reading.pending} error={reading.navigationError ?? reading.outlineError}

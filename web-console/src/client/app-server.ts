@@ -1,5 +1,5 @@
 import {newerThreadStatus, ThreadStatusNotifications} from '../../../protocol/app-server/thread-status';
-import type {ThreadStatusEntry} from '../../../protocol/app-server/v81';
+import type {ThreadStatusEntry} from '../../../protocol/app-server/v83';
 import {credentialSubprotocol} from '../../../protocol/app-server/auth';
 import { ServerCallbacks, type HostToolHandler } from '../../../protocol/app-server/callbacks';
 import { AuxiliaryQuestions } from './auxiliary';
@@ -16,9 +16,10 @@ import { SourceRepairObserver } from './source-repairs';
 import { SessionCatalog } from './session-catalog';
 import { SessionReads } from './session-reads';
 import { ReadingNavigation } from './reading';
-import { ColdReads } from './cold-reads';
+import { ColdReads, isDurableColdRead } from './cold-reads';
 import { TraceReads } from './trace-reads';
 import { SessionControls } from './session-controls';
+import { observeCompactionNotices } from './compaction-notices';
 import { ModelSelection } from './model-selection';
 import { Interactions } from './interactions';
 import { SessionUploads, uploadFileRefKey, uploadReceiptKey, type UploadAttachmentKey } from './session-uploads';
@@ -30,7 +31,7 @@ import type {
   TraceToolLocator, PendingInboundRef, AttachmentTarget, GoalMutation, GoalRef, InteractionRef, InteractionResponse, MethodResult, Notification,
   Request1, Response, RuntimeClientSnapshot, RuntimeClientEvent,
   UserInputBlock, UploadReceipt, UploadedFile, SessionModelConfig, RuntimeClientInteractionHeader,
-} from '../../../protocol/app-server/v81';
+} from '../../../protocol/app-server/v83';
 import { transferUpload } from '../../../protocol/app-server/upload';
 import { refreshTranscript, replaceTranscript, type TurnSelection } from './transcript';
 import { RequestPipeline } from './request-pipeline';
@@ -102,7 +103,7 @@ export class AppServerClient {
     admissionAvailable: revision => this.agentMeters.admissionAvailable(revision),
   });
   /** Correlation only. No call is ever retried. Every payload is a generated union. */
-  request<T extends MethodResult['type']>(operation: Request1, expected: T, acknowledged?: (result: Extract<MethodResult, { type: T }>) => void, dispatchCurrent?: (() => boolean) | OperationAdmission, observationSignal?: AbortSignal): Promise<Extract<MethodResult, { type: T }>> {
+  request<T extends MethodResult['type']>(operation: Request1, expected: T | readonly T[], acknowledged?: (result: Extract<MethodResult, { type: T }>) => void, dispatchCurrent?: (() => boolean) | OperationAdmission, observationSignal?: AbortSignal): Promise<Extract<MethodResult, { type: T }>> {
     return this.pipeline.request(operation, expected, acknowledged, dispatchCurrent, observationSignal);
   }
   private refreshes = new Map<string, Promise<void>>();
@@ -110,16 +111,28 @@ export class AppServerClient {
   private acquiring = new Set<string>();
   private resubscribe = new Set<string>();
   private observationChains = new Map<string, ObservationChain<RuntimeClientEvent>>();
-  private resumeSeeds = new Map<string,{target:AttachmentTarget;snapshot:RuntimeClientSnapshot;checkpoint:import('../../../protocol/app-server/v81').RuntimeClientCheckpoint;cursor:string;bytes:number}>();
+  private resumeSeeds = new Map<string,{target:AttachmentTarget;snapshot:RuntimeClientSnapshot;checkpoint:import('../../../protocol/app-server/v83').RuntimeClientCheckpoint;bytes:number}>();
+  /** A disconnect or a retired claim can leave the native runtime resident.
+   * Keep each view's last contiguous applied observation so a later attach
+   * can resume it instead of paying a fresh cold checkpoint read; the
+   * Conversation/incarnation fence in observeAttached decides whether the
+   * retained copy is still the exact live one. */
+  private retainAppliedObservation(id: string, view: SessionView | undefined) {
+    const chain=this.observationChains.get(id);
+    if(!chain)return;
+    const {target,snapshot,checkpoint}=view??{};
+    const applied=chain.applied;
+    if(!target||!snapshot||!checkpoint||!applied||view?.cursor!==applied||checkpoint.read_cut.revision!==applied){if(target)this.resumeSeeds.delete(id);return;}
+    const bytes=new TextEncoder().encode(JSON.stringify(snapshot)).length;
+    if(bytes>1_048_576){this.resumeSeeds.delete(id);return;}
+    this.resumeSeeds.delete(id);
+    this.resumeSeeds.set(id,{target,snapshot,checkpoint,bytes});
+    this.evictResumeSeeds();
+  }
   private retainAppliedObservations() {
-    for(const [id,chain] of this.observationChains) {
-      const view=this.state.views[id];
-      if(!view?.target||!view.snapshot||!view.checkpoint||!chain.applied||view.cursor!==chain.applied) {this.resumeSeeds.delete(id);continue;}
-      const bytes=new TextEncoder().encode(JSON.stringify(view.snapshot)).length;
-      if(bytes>1_048_576){this.resumeSeeds.delete(id);continue;}
-      this.resumeSeeds.delete(id);
-      this.resumeSeeds.set(id,{target:view.target,snapshot:view.snapshot,checkpoint:view.checkpoint,cursor:chain.applied,bytes});
-    }
+    for(const id of this.observationChains.keys())this.retainAppliedObservation(id,this.state.views[id]);
+  }
+  private evictResumeSeeds() {
     let bytes=Array.from(this.resumeSeeds.values()).reduce((sum,value)=>sum+value.bytes,0);
     while(this.resumeSeeds.size>32||bytes>16*1024*1024){const key=this.resumeSeeds.keys().next().value!;bytes-=this.resumeSeeds.get(key)!.bytes;this.resumeSeeds.delete(key);}
   }
@@ -196,7 +209,10 @@ export class AppServerClient {
   }
   private setSession(id: string, patch: Partial<Omit<SessionView, keyof LifecycleFacts | 'lifecycle'>> & { error?: string }) {
     const view = this.state.views[id] ?? { id, summary: this.state.sessions.find(row => row.id === id), ...emptyFacts };
-    this.publish({ views: { ...this.state.views, [id]: { ...view, ...patch } } });
+    const snapshot = patch.snapshot;
+    const compactionNotices = snapshot && (snapshot.conversation_id !== view.snapshot?.conversation_id || snapshot.context !== view.snapshot?.context)
+      ? observeCompactionNotices(view.compactionNotices, snapshot.conversation_id, snapshot.context ?? undefined) : view.compactionNotices;
+    this.publish({ views: { ...this.state.views, [id]: { ...view, ...patch, compactionNotices } } });
   }
   /** One-way actor projection. Ordinary presentation writes cannot assign these facts. */
   private projectLifecycle(id: string, context: LifecycleContext, previous?: LifecycleContext) {
@@ -205,7 +221,10 @@ export class AppServerClient {
     const changedNode=previous&&facts.nodeId!==undefined&&previous.facts.nodeId!==undefined&&facts.nodeId!==previous.facts.nodeId;
     const opening = facts.attachment === 'attaching' && previous?.epoch !== context.epoch;
     const revoked = !!previous?.facts.attachmentObservation && facts.attachmentObservation !== previous.facts.attachmentObservation;
-    if (revoked) this.retireObservationWork(id);
+    if (revoked) {
+      if (facts.attachmentIntent === 'released' && !facts.deleting && view.target && this.observationChains.get(id)?.phase === 'following' && !this.refreshes.has(id)) this.retainAppliedObservation(id, view);
+      this.retireObservationWork(id);
+    }
     const retiredClaim = !!previous?.facts.target && !facts.target;
     const attached = context.attachmentResult && context.attachmentResult !== previous?.attachmentResult && facts.attachmentObservation;
     const result = context.attachmentResult;
@@ -229,6 +248,7 @@ export class AppServerClient {
         turnOutline: undefined, turnNavigation: undefined } : {}),
     };
     if (context.deleted) {
+      this.resumeSeeds.delete(id);
       this.retireAttachmentWork(id);
       const views = { ...this.state.views }; delete views[id];
       this.publish({ views, sessions: this.state.sessions.filter(row => row.id !== id) });
@@ -236,11 +256,21 @@ export class AppServerClient {
       return;
     }
     this.publish({ views: { ...this.state.views, [id]: projection } });
+    const coldIdentityEstablished = !!facts.nodeId && !!facts.nodeConversationId
+      && (opening || facts.nodeId !== previous?.facts.nodeId || facts.nodeConversationId !== previous?.facts.nodeConversationId);
+    if (coldIdentityEstablished && isDurableColdRead(projection)) {
+      // Durable reads are pure observation. Start them when native identity is
+      // known; never behind attachment admission or a slow MCP/runtime resume.
+      void this.cold.readHistoryPreview(id, () => true);
+      void this.cold.readMetadata(id, () => true);
+      void this.traces.readPreview(id, () => true);
+    }
     if (facts.passiveHistory && !previous?.facts.passiveHistory) void this.cold.readPassiveHistory(id);
     if (attached && result) void this.readThreadStatus(result.target.conversation_id).catch(() => {});
     if (previous?.epoch !== context.epoch) this.catalog.epochChanged(id);
     if (retiredClaim || facts.deletionCommitted && facts.deletionCommitted !== previous?.facts.deletionCommitted) this.retireAttachmentWork(id);
     if (facts.deletionCommitted && facts.deletionCommitted !== previous?.facts.deletionCommitted) {
+      this.resumeSeeds.delete(id);
       this.publish({ sessions: this.state.sessions.filter(row => row.id !== id) });
       this.deletionListeners.forEach(listener => listener(id));
       this.setSession(id, { snapshot: undefined });
@@ -289,9 +319,9 @@ export class AppServerClient {
         this.resumeSeeds.delete(id);
         const resumable=previous&&previous.target.conversation_id===result.target.conversation_id
           &&previous.target.runtime_incarnation===result.target.runtime_incarnation;
-        let checkpoint:import('../../../protocol/app-server/v81').RuntimeClientCheckpoint;
+        let checkpoint:import('../../../protocol/app-server/v83').RuntimeClientCheckpoint;
         let observed:RuntimeClientSnapshot;
-        if(resumable){checkpoint={...previous.checkpoint,cursor:previous.cursor};observed=previous.snapshot;}
+        if(resumable){checkpoint=previous.checkpoint;observed=previous.snapshot;}
         else {
           this.setSession(id,{observationState:'checkpointLoading'});
           checkpoint=(await this.request({method:'session/checkpoint',params:{target:result.target,trace_records:[]}},'checkpoint',undefined,current)).checkpoint;
@@ -345,7 +375,6 @@ export class AppServerClient {
         void this.catalog.refreshDisplaySummary(id).catch(() => {});
       },
       refresh: () => this.refresh(id),
-      cold: current => { void this.cold.readHistoryPreview(id, current); void this.cold.readMetadata(id, current); void this.traces.readPreview(id, current); },
       classify: error => error instanceof RequestNotDispatched ? 'unsent' : isOutcomeUncertain(error) ? 'uncertain'
         : error instanceof RpcFailure && (error.error.data?.kind === 'residency_capacity' || error.error.data?.kind === 'attachment_capacity') ? 'capacity'
         : error instanceof RpcFailure ? error.error.data?.kind === 'stale_attachment' ? 'stale-route' : 'refused' : 'local',
@@ -376,6 +405,13 @@ export class AppServerClient {
     const allowed = await owner.admit(id, valid);
     return allowed && valid() && { current: () => allowed.current() && valid(), validate: allowed.validate };
   }
+  async recordSubmissionIntent(id: string, node: string, current: () => boolean): Promise<void> {
+    // The receipt can start native loading, so authorize the fixed workspace
+    // before arming the MCP budget for an actual Send.
+    const admitted = await this.admitSessionOperation(id, current);
+    if (!admitted) throw new RequestNotDispatched('Workspace admission changed before submission intent. No operation was sent.');
+    await this.request({ method: 'session/submissionIntent', params: { session_id: id, node_id: node } }, 'submission_intent_accepted', undefined, admitted);
+  }
   restoreViews(ids: readonly string[]) {
     for (const id of ids) if (!this.state.views[id]) this.lifecycles.restore(id);
   }
@@ -391,7 +427,7 @@ export class AppServerClient {
     // model/cancellation continuations only update already-reserved Session rows.
     const detached = [...(this.state.detached ?? [])];
     if (this.state.uncertain.length || sessions.length) detached.push({ authority: this.state.endpoint!, authorityId: this.state.authorityId, operations: this.state.uncertain, sessions });
-    this.lifecycles.replaceAuthority(); this.reading.retireAuthority(); this.catalog.retireAuthority();
+    this.lifecycles.replaceAuthority(); this.reading.retireAuthority(); this.catalog.retireAuthority(); this.traces.disconnect();
     this.inputAcknowledgements.clear();
     this.statusNotifications.clear();
     this.publish({ threadStatusSynchronized:false, authorityId: undefined, views: {}, sessions: [], nextOffset: undefined, uncertain: [], interactionOperations: {}, detached,
@@ -423,7 +459,7 @@ export class AppServerClient {
     // Ownership commits after close/retirement, before attempting the new transport.
     committed?.();
     try {
-      const socket = this.socketFactory(url.href, ['rustx.app-server.v81', credentialSubprotocol(token)]);
+      const socket = this.socketFactory(url.href, ['rustx.app-server.v83', credentialSubprotocol(token)]);
       this.socket = socket;
       await new Promise<void>((resolve, reject) => {
         const fail = (message: string) => {
@@ -441,12 +477,12 @@ export class AppServerClient {
         socket.onerror = () => { clearTimeout(timer); fail('WebSocket failed. Check endpoint and transport token.'); };
       });
       const hello = await this.request({ method: 'initialize', params: {
-        protocol_version: 81, client: { name: 'rustx-web-console', version: '0.1.0' },
+        protocol_version: 83, client: { name: 'rustx-web-console', version: '0.1.0' },
         presentation: { images: true, questionnaires: true, reviews: true },
       } }, 'initialized');
       if (!this.current(generation)) return;
-      if (!hello.authority_id || hello.protocol_version !== 81 || !hello.capabilities.multi_session || !hello.capabilities.headless_interactions || !hello.capabilities.shared_writable_clients) {
-        throw new Error('Incompatible App Server protocol or capabilities. Protocol v81 with native multi-Session, headless interactions, and shared writable admission is required.');
+      if (!hello.authority_id || hello.protocol_version !== 83 || !hello.capabilities.multi_session || !hello.capabilities.headless_interactions || !hello.capabilities.shared_writable_clients) {
+        throw new Error('Incompatible App Server protocol or capabilities. Protocol v83 with native multi-Session, headless interactions, and shared writable admission is required.');
       }
       if (this.state.authorityId && this.state.authorityId !== hello.authority_id) {
         try { this.admitAuthorityReplacement(); }
@@ -717,13 +753,14 @@ export class AppServerClient {
   });
   loadEarlierTrace(id: string, gapBefore?: string) { return this.traces.loadEarlierTrace(id, false, gapBefore); }
   loadInitialTrace(id: string) { return this.traces.loadInitialTrace(id); }
+  loadLineageTrace(id: string) { return this.traces.loadLineageTrace(id); }
   locateToolTrace(id: string, locator: TraceToolLocator) { return this.traces.locateToolTrace(id, locator); }
   returnToLatestTrace(id: string) { return this.traces.returnToLatestTrace(id); }
   selectTrace(id: string, record?: string) { this.traces.selectTrace(id, record); }
   loadTraceDetail(id: string, record: string) { return this.traces.loadTraceDetail(id, record); }
   projections(id: string, after?: string) { return this.traces.projections(id, after); }
   projectionDetail(id: string, checkpointId: string, offset?: number) { return this.traces.projectionDetail(id, checkpointId, offset); }
-  projectionDetailReader(detail: import('../../../protocol/app-server/v81').ProjectionDetail) { return this.traces.projectionDetailReader(detail); }
+  projectionDetailReader(detail: import('../../../protocol/app-server/v83').ProjectionDetail) { return this.traces.projectionDetailReader(detail); }
   private readonly controls = new SessionControls({
     request: (...args) => this.request(...args),
     state: () => this.state,

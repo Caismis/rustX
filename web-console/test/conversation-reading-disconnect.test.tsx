@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { ConversationLive } from '../src/app/agent/ConversationLive';
 import { Server, snapshot, checkpoint, projectionHead, readingWindow } from './fixture';
-import type { ContentRef } from '../../protocol/app-server/v81';
+import type { ContentRef } from '../../protocol/app-server/v83';
 let frames: Map<number, FrameRequestCallback>, serial = 0;
 beforeEach(() => {
   frames = new Map(); vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => { frames.set(++serial, callback); return serial; });
@@ -61,8 +61,8 @@ it.each(['node', 'authority'] as const)('retains compaction-separated process DO
   const server = new Server(), process = { conversation_id: 'conversation-A', attempt_id: 'a', outcome: 'running' as const, control_cursor: '1', final_message_id_deferred: false, message_count: 2, tool_call_count: 1 };
   const entry = (cursor: string, id: string, text: string) => ({ cursor, turn_process: process, item: { type: 'message' as const, message: { role: 'assistant' as const, id, content: [{ type: 'reasoning' as const, text }] } } });
   const result = { cursor: '2', turn_process: process, item: { type: 'message' as const, message: { role: 'tool' as const, id: 'result', occurrence: { assistant_message_id: 'first', block_index: 0 }, tool_call_id: 'call', tool_id: 'read', result: { status: { type: 'success' as const }, duration_ms: '1', content: [] } } } };
-  const head = { ...projectionHead(), conversation_id: 'conversation-A', transcript_anchor: '2' };
-  const older = { ...head, checkpoint_id: 'checkpoint-older', activation_id: '0', transcript_anchor: '1' };
+  const head = { ...projectionHead(), conversation_id: 'conversation-A', activation_id: '2', transcript_anchor: '2' };
+  const older = { ...head, checkpoint_id: 'checkpoint-older', activation_id: '1', transcript_anchor: '1' };
   const value = { ...snapshot(), context: { compaction_count: 1, compaction_in_progress: false, projection_head: head }, transcript: { entries: [entry('1', 'first', 'Before compaction'), result, entry('3', 'second', 'After compaction')] } };
   server.snapshots.set('A', value); await server.attached('A');
   const read = vi.spyOn(server.client, 'projections').mockResolvedValue({ records: [older, head], next_activation: null });
@@ -105,7 +105,7 @@ it.each(['node', 'authority'] as const)('retains compaction-separated process DO
     expect(control.isConnected).toBe(false);
   } finally { server.client.dispose(); }
 });
-it('continues paging a cold preview while the first attachment is held', async () => {
+it('hydrates a cold preview while the first attachment is held', async () => {
   const server = new Server(); await server.connect(); server.held.add('thread/resume');
   const entry = (cursor: string) => ({ cursor, item: { type: 'message' as const, message: { id: `message-${cursor}`, role: 'user' as const, source: 'human' as const, content: [{ type: 'text' as const, text: `History ${cursor}` }] } } });
   server.handlers.set('session/history', request => ({ type: 'session_history', conversation_id: 'conversation-A', window: { cut: { conversation_id: 'conversation-A', journal: '1000', transcript: '1000', mutation_revision: '0', ledger_through: '0', surface_revision: '0', transcript_total: '0', pending_through: '0', pending_total: '0' }, page: request.method === 'session/history' && request.params.at.type === 'latest' ? { entries: [entry('2')], next_cursor: '2' } : { entries: [entry('1')], next_cursor: null } } }));
@@ -115,13 +115,8 @@ it('continues paging a cold preview while the first attachment is held', async (
     await act(async () => { attaching = server.client.attach('A'); void attaching.catch(() => {}); });
     await waitFor(() => expect(ui.getByText('History 2')).toBeTruthy());
     ui.rerender(<div data-conversation-scroll><ConversationLive client={server.client} sessionId="A" mode="chat" disabled={false} onHistorical={() => {}}/></div>);
-    expect((ui.getByRole('button', { name: 'Load earlier' }) as HTMLButtonElement).disabled).toBe(false);
-    server.held.add('session/history');
-    fireEvent.click(ui.getByRole('button', { name: 'Load earlier' }));
-    const earlier = await server.waitFor('session/history', 2);
-    expect(ui.getByText('History 2')).toBeTruthy();
-    server.held.delete('session/history'); await act(async () => server.reply(earlier));
     await waitFor(() => expect(ui.getByText('History 1')).toBeTruthy());
+    expect(server.requests.filter(row => row.request.method === 'session/history')).toHaveLength(2);
     expect(server.client.getSnapshot().views.A.attachment).toBe('attaching');
     await act(async () => server.reply(await server.waitFor('thread/resume', 1)));
     await act(async () => attaching);

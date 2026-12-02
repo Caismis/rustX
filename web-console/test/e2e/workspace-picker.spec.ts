@@ -7,7 +7,7 @@ import { captureEvidence } from './screenshot';
 import { routeWorkspaceHost, startWorkspaceHost } from './workspace-host';
 
 test('Add Workspace registers a Client-verified folder from both entry points', async ({page}) => {
-  const fixture = await startDogfood('web_console_dogfood', undefined, true);
+  const fixture = await startDogfood('web_console_dogfood', undefined, { localWorkspacePicker: true });
   const path = join(fixture.workspaceA, 'Added project');
   mkdirSync(path);
   const secondPath = join(fixture.workspaceA, 'Composer project');

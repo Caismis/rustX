@@ -1,9 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
-import type { CheckpointPage, TraceArtifact, TraceContentBlock, TraceInspectionHead, TraceInspectionMessage, TraceToolDefinition, TraceToolResult, TraceToolSource, TraceText, UserSource } from '../../../../protocol/app-server/v81';
+import type { CheckpointPage, TraceArtifact, TraceContentBlock, TraceInspectionHead, TraceInspectionMessage, TraceToolDefinition, TraceToolResult, TraceToolSource, TraceText, UserSource } from '../../../../protocol/app-server/v83';
 import { traceFields } from '../../../../protocol/app-server/trace-identity';
 import { readRequestField, readTraceBlocks, readTraceMessages, readTraceSource, traceProgram } from '../../client/trace-content';
-import type { TraceFieldReader } from '../../client/trace';
-import { readRequestPredecessor, requestDomain } from '../../client/request-system';
+import { traceReaderScope, type TraceFieldReader } from '../../client/trace';
 import type { InspectableDisplayItem, TrajectoryFacet } from './layout';
 
 export type ToolContent = { name?: string; arguments?: { value: unknown; truncated: boolean }; source?: TraceToolSource; definition?: TraceToolDefinition; result?: Pick<TraceToolResult, 'outcome' | 'detail' | 'blocks' | 'attachments'> | null };
@@ -22,6 +21,7 @@ export function useTraceContent(page: CheckpointPage | undefined, reader: TraceF
   const section = inspection?.content.type === 'tool' ? 'tool' : inspection?.content.type === 'messages' ? facet === 'source' ? 'source' : 'message' : item.record.kind === 'request' && (facet === 'overview' || facet === 'options') ? 'options' : facet;
   const identity = JSON.stringify([page, item.type, item.type === 'ContextRow' ? item.context.locator : undefined, section, previousDomain]);
   const owner = JSON.stringify([page?.read_cut.conversation_id, page?.read_cut.activation_id,
+    reader && traceReaderScope(reader),
     item.owner_record_id, item.type, item.type === 'ContextRow' ? item.context.locator : undefined, section, previousDomain]);
   const latest = useRef({ identity, reader }); latest.current = { identity, reader };
   const [state, setState] = useState<{ identity: string; owner: string; reader: typeof reader; content?: Content; error?: string }>();
@@ -79,19 +79,20 @@ export function useTraceContent(page: CheckpointPage | undefined, reader: TraceF
         request.options = { model: values.model, protocol: values.protocol, ...(values.profile ? { profile: values.profile } : {}), maxTokens: values.max_output_tokens, contextWindowTokens: values.context_window_tokens,
           ...Object.fromEntries((values.options as { name: string; value: { value: unknown } }[]).map(option => [option.name, option.value.value])) };
       }
-      let previousRequestDomain = previousDomain?.replace(/\.effective_system_prompt$/, '');
-      if (facet === 'diff' && item.record.request?.predecessor.availability === 'available' && !previousRequestDomain) {
-        const previous = await readRequestPredecessor(reader, cut, item.record, current);
-        if (previous) previousRequestDomain = requestDomain(previous);
-      }
+      const previousRequestDomain = previousDomain?.replace(/\.effective_system_prompt$/, '');
+      const preceding = facet === 'diff' && item.record.request?.predecessor.availability === 'available';
       if (facet === 'system-prompt' || facet === 'diff') request.effective_system_prompt = prompt(await readRequestField(reader, cut, `${domain}.effective_system_prompt`, current));
-      if (facet === 'diff' && previousRequestDomain && item.record.request?.system_prompt.state === 'changed') request.previous_system_prompt = prompt(await readRequestField(reader, cut, `${previousRequestDomain}.effective_system_prompt`, current));
+      if (preceding && item.record.request?.system_prompt.state === 'changed') {
+        const previousPrompt = previousRequestDomain ? `${previousRequestDomain}.effective_system_prompt` : `${domain}.previous_system_prompt`;
+        request.previous_system_prompt = prompt(await readRequestField(reader, cut, previousPrompt, current));
+      }
       if (facet === 'tools' || facet === 'diff' && item.record.request?.tool_catalog === 'changed') {
         const tools = await readRequestField(reader, cut, `${domain}.tools`, current);
         if (!Array.isArray(tools)) throw Error('Original Tool catalog is unavailable.');
         request.tools = tools as TraceToolDefinition[];
-        if (facet === 'diff' && previousRequestDomain) {
-          const previousTools = await readRequestField(reader, cut, `${previousRequestDomain}.tools`, current);
+        if (preceding) {
+          const previousToolsDomain = previousRequestDomain ? `${previousRequestDomain}.tools` : `${domain}.previous_tools`;
+          const previousTools = await readRequestField(reader, cut, previousToolsDomain, current);
           if (!Array.isArray(previousTools)) throw Error('Original preceding Tool catalog is unavailable.');
           request.previous_tools = previousTools as TraceToolDefinition[];
         }

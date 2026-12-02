@@ -3,7 +3,7 @@ import { useTraceContexts } from './useTraceContexts';
 import { useTranslation } from '../../locale/react';
 /* Copyright (c) 2026 DeepSeek. MIT. Adapted from pinned Harness ui-trajectory/TrajectoryTable.tsx and TrajectoryToolbar.tsx; see PROVENANCE.md. */
 import { useCallback, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
-import { traceInspectionHead, type TraceCache } from '../../client/trace';
+import { originalTraceId, traceInspectionHead, type TraceCache } from '../../client/trace';
 import { IconSearchOutline16 } from '../../presentation/primitives/icons';
 import { WorkflowNodeReadInspector, TrajectoryInspector, inspectorTabs } from './TrajectoryInspector';
 import { TrajectoryLedger, type LedgerHandle } from './TrajectoryLedger';
@@ -11,11 +11,13 @@ import type { TrajectoryRowActions } from './TrajectoryRow';
 import { TrajectoryTimeline } from './TrajectoryTimeline';
 import { projectTrajectory, trajectoryItems, matchingCalls, matchedRecordIds, visibleItems, displayUniverse, preferredItem, selectionOf, ledgerRows, withHistoryGaps, completeHistoryThrough, rowOwnsKey, isInspectable, type InspectableDisplayItem, type StructuralDisplayItem, type TrajectoryFacet, type TrajectorySelection } from './layout';
 import { searchItems } from './search';
-import { timelineFocus, timelineProjectionRevision, trajectoryTimeline, type TrajectoryTimeRange, type TrajectoryTimelineMode } from './timeline';
-import css from './Trajectory.module.css';
+import { timelineFocus, timelineProjectionRevision, trajectoryTimeline, type TrajectoryTimeRange } from './timeline';
+import { useTrajectoryDurationMode } from './preferences';
+import { trajectoryCss } from './trajectoryCss';
 import { workflowCalls, withWorkflowNodes } from './workflow';
 import { useWorkflowNodes } from './useWorkflowNodes';
 import { useWorkflowRunCanvas } from '../workflows/run-canvas/context';
+import { Input as TextInput } from '@/presentation/primitives/Input';
 
 const DETAILS_MIN_WIDTH = 320;
 const DETAILS_MAX_WIDTH = 720;
@@ -49,13 +51,14 @@ export interface TrajectoryProps {
 export function Trajectory({ cache, messageHistory, loadEarlier, onSelect, onLoadDetail, onLatest }: TrajectoryProps) {
   const tx = useTranslation();
   const [query, setQuery] = useState('');
-  const [mode, setMode] = useState<TrajectoryTimelineMode>('sequence');
+  const [mode, setMode] = useTrajectoryDurationMode();
   const [collapsedTurns, setCollapsedTurns] = useState<ReadonlySet<string>>(new Set());
   const [calls, setCalls] = useState<ReadonlySet<string>>(new Set());
   const [workflowExpansion, setWorkflowExpansion] = useState<{ epoch: number; ids: ReadonlySet<string> }>({ epoch: cache.epoch, ids: new Set() });
   const openedWorkflows = useMemo(() => workflowExpansion.epoch === cache.epoch ? workflowExpansion.ids : new Set<string>(), [workflowExpansion, cache.epoch]);
   const [selection, setSelection] = useState<TrajectorySelection | undefined>(() => {
-    const item = cache.selection ? preferredItem(trajectoryItems(tx, projectTrajectory(tx, cache.page.records)), cache.selection.id) : undefined;
+    const initialRecords = [...(cache.lineageRecords ?? []), ...cache.page.records];
+    const item = cache.selection ? preferredItem(trajectoryItems(tx, projectTrajectory(tx, initialRecords)), cache.selection.id) : undefined;
     return item ? selectionOf(item) : undefined;
   });
   const [focus, setFocus] = useState<{ epoch: number; ids: ReadonlySet<string>; range: TrajectoryTimeRange; revision: string } | null>(null);
@@ -68,9 +71,10 @@ export function Trajectory({ cache, messageHistory, loadEarlier, onSelect, onLoa
   const focusedDisplay = useRef<string | undefined>(undefined);
   const [pendingFocus, setPendingFocus] = useState<string | undefined>(() => selection?.display_key);
   const context = useTraceContexts(cache, selection?.owner_record_id);
-  const records = context.records;
+  const records = useMemo(() => [...(context.lineageRecords ?? []), ...context.records], [context.lineageRecords, context.records]);
+  const historyCursor = cache.lineageCursor === undefined ? cache.page.next_cursor : cache.page.next_cursor ?? cache.lineageCursor;
   const projection = useMemo(() => projectTrajectory(tx, records), [tx, records]);
-  const allItems = useMemo(() => trajectoryItems(tx, projection, cache.page.next_cursor), [tx, projection, cache.page.next_cursor]);
+  const allItems = useMemo(() => trajectoryItems(tx, projection, historyCursor), [tx, projection, historyCursor]);
   const matches = useMemo(() => searchItems(projection, query), [projection, query]);
   const visible = useMemo(() => visibleItems(tx, allItems, records, calls, matches), [tx, allItems, records, calls, matches]);
   const workflowMap = useMemo(() => workflowCalls(records), [records]);
@@ -141,7 +145,7 @@ export function Trajectory({ cache, messageHistory, loadEarlier, onSelect, onLoa
     }
   }, [selection, selectedItem]);
   const activeKey = selection?.display_key;
-  const canLoadEarlier = Boolean(cache.page.next_cursor) && !cache.loading;
+  const canLoadEarlier = Boolean(historyCursor) && !cache.loading;
   const requestOlder = () => ledger.current?.loadEarlier();
   const toggleTurn = (id: string) => setCollapsedTurns(current => { const next = new Set(current); if (!next.delete(id)) next.add(id); return next; });
   const toggleCalls = (id: string) => setCalls(current => { const next = new Set(current); if (!next.delete(id)) next.add(id); return next; });
@@ -193,14 +197,14 @@ export function Trajectory({ cache, messageHistory, loadEarlier, onSelect, onLoa
       sourceMode: 'history',
     }, trigger);
   }, [runCanvas, records, cache.readCuts, cache.fields, completeWorkflowNodes]);
-  const openRootCanvas = useCallback((root: import('../../../../protocol/app-server/v81').TraceRecord, trigger: HTMLElement | null) => {
+  const openRootCanvas = useCallback((root: import('../../../../protocol/app-server/v83').TraceRecord, trigger: HTMLElement | null) => {
     const loaded = workflowNodes.get(root.id);
     const cacheCut = cache.readCuts?.[root.id];
     const completeLoaded = completeWorkflowNodes(loaded, root.id);
     const cut = completeLoaded?.cut ?? cacheCut ?? loaded?.cut;
     const detailPage = cache.details[root.id]?.page;
     const detailHead = cut && detailPage && JSON.stringify(detailPage.read_cut) === JSON.stringify(cut)
-      ? traceInspectionHead(detailPage, root.id)
+      ? traceInspectionHead(detailPage, originalTraceId(root.id))
       : undefined;
     const workflow = detailHead?.content.type === 'workflow' ? detailHead.content : undefined;
     runCanvas?.openRunCanvas({
@@ -244,7 +248,7 @@ export function Trajectory({ cache, messageHistory, loadEarlier, onSelect, onLoa
   const inspector = selected && selection && selectedItem
     ? <TrajectoryInspector key={`${cache.epoch}:${selection.display_key}`} item={selectedItem} detail={selectedDetail?.detail} onLoadEarlier={loadEarlier} detailPage={selectedDetail?.page} detailReader={selectedDetail?.reader} loading={selectedDetail?.loading} stale={selectedDetail?.stale} error={selectedDetail?.error}
       facet={selection.facet} onFacet={setFacet} onLoadDetail={onLoadDetail} onClose={close} location={location}
-      records={records} executions={executions} requestNumbers={requestNumbers} completeHistory={completeHistoryThrough(cache.page.records, selected.id, cache.page.next_cursor, cache.gaps)} onOpen={openRecord}
+      records={records} executions={executions} requestNumbers={requestNumbers} completeHistory={completeHistoryThrough(records, selected.id, historyCursor, cache.gaps)} onOpen={openRecord}
       onOpenWorkflowCanvas={inspectorOpenCanvas} messageHistory={messageHistory} />
     : unresolvedWorkflow ? <WorkflowNodeReadInspector node={unresolvedWorkflow.instance} error={workflowNodes.get(selection!.owner_record_id)?.error}
       onRetry={() => retryWorkflowNodes(selection!.owner_record_id)} onClose={close} /> : null;
@@ -252,43 +256,53 @@ export function Trajectory({ cache, messageHistory, loadEarlier, onSelect, onLoa
   const turnIds = projection.sections.flatMap(section => section.kind === 'turn' ? [section.ownerKey] : []);
   const allTurnsCollapsed = foldableTurns.size > 0 && [...foldableTurns].every(id => collapsedTurns.has(id));
   const allCallsCollapsed = callOwners.size > 0 && [...callOwners].every(id => calls.has(id));
-  return <section className={css.root} data-conversation-composer-overlay="" aria-label={tx('trajectory:view.trajectory')} onFocusCapture={event => {
+  const workflowRootIds = useMemo(() => workflowRoots.map(root => root.id), [workflowRoots]);
+  const allSubCallsCollapsed = workflowRootIds.length === 0 || !workflowRootIds.some(id => openedWorkflows.has(id));
+  return <section className={trajectoryCss.root} data-conversation-composer-overlay="" aria-label={tx('trajectory:view.trajectory')} onFocusCapture={event => {
     focusedDisplay.current = (event.target as HTMLElement).closest<HTMLElement>('[data-display-key]')?.dataset.displayKey;
   }}>
-    <div className={css.toolbar} role="toolbar" aria-label={tx('trajectory:toolbar.aria')}>
-      <div className={css.toolbarActions}>
-        {cache.located && onLatest && <button type="button" className={css.action} onClick={() => { select(); ledger.current?.followTail(); onLatest(); }}>{tx('agent:agent-transcript.return-to-latest')}</button>}
-        <button type="button" className={css.toggle} aria-label={tx('trajectory:toolbar.use-actual-duration')} aria-pressed={mode === 'duration'}
+    <div className={trajectoryCss.toolbar} role="toolbar" aria-label={tx('trajectory:toolbar.aria')}>
+      <div className={trajectoryCss.toolbarActions}>
+        {cache.located && onLatest && <button type="button" className={trajectoryCss.action} onClick={() => { select(); ledger.current?.followTail(); onLatest(); }}>{tx('agent:agent-transcript.return-to-latest')}</button>}
+        <button type="button" className={trajectoryCss.toggle} aria-label={tx('trajectory:toolbar.use-actual-duration')} aria-pressed={mode === 'duration'}
           title={mode === 'duration' ? tx('trajectory:toolbar.use-equal-width') : tx('trajectory:toolbar.use-actual-duration')}
           onClick={() => { setMode(mode === 'duration' ? 'sequence' : 'duration'); setRange(null); }}>
-          <svg className={css.toggleIcon} viewBox="0 0 16 16" fill="none" aria-hidden="true"><circle cx="8" cy="8" r="5.25" /><path d="M8 4.75V8l2.25 1.5" /></svg>
+          <svg className={trajectoryCss.toggleIcon} viewBox="0 0 16 16" fill="none" aria-hidden="true"><circle cx="8" cy="8" r="5.25" /><path d="M8 4.75V8l2.25 1.5" /></svg>
           {tx('trajectory:toolbar.duration')}
         </button>
-        <button type="button" className={css.action} aria-label={allTurnsCollapsed ? tx('trajectory:toolbar.expand-turns') : tx('trajectory:toolbar.collapse-turns')} aria-pressed={allTurnsCollapsed}
+        <button type="button" className={trajectoryCss.action} aria-label={allTurnsCollapsed ? tx('trajectory:toolbar.expand-turns') : tx('trajectory:toolbar.collapse-turns')} aria-pressed={allTurnsCollapsed}
           title={allTurnsCollapsed ? tx('trajectory:toolbar.expand-turns') : tx('trajectory:toolbar.collapse-turns')}
           onClick={() => setCollapsedTurns(allTurnsCollapsed ? new Set() : new Set(turnIds))}>
-          <span className={css.actionIcon} aria-hidden="true">{allTurnsCollapsed ? '⊞' : '⊟'}</span>{tx('trajectory:toolbar.turns')}
+          <span className={trajectoryCss.actionIcon} aria-hidden="true">{allTurnsCollapsed ? '⊞' : '⊟'}</span>{tx('trajectory:toolbar.turns')}
         </button>
-        <button type="button" className={css.action} aria-label={allCallsCollapsed ? tx('trajectory:toolbar.expand-calls') : tx('trajectory:toolbar.collapse-calls')} aria-pressed={allCallsCollapsed}
+        <button type="button" className={trajectoryCss.action} aria-label={allCallsCollapsed ? tx('trajectory:toolbar.expand-calls') : tx('trajectory:toolbar.collapse-calls')} aria-pressed={allCallsCollapsed}
           title={allCallsCollapsed ? tx('trajectory:toolbar.expand-calls') : tx('trajectory:toolbar.collapse-calls')}
           onClick={() => setCalls(allCallsCollapsed ? new Set() : new Set(callOwners))}>
-          <span className={css.actionIcon} aria-hidden="true">{allCallsCollapsed ? '⊞' : '⊟'}</span>{tx('trajectory:toolbar.calls')}
+          <span className={trajectoryCss.actionIcon} aria-hidden="true">{allCallsCollapsed ? '⊞' : '⊟'}</span>{tx('trajectory:toolbar.calls')}
+        </button>
+        <button type="button" className={trajectoryCss.action} aria-label={allSubCallsCollapsed ? tx('trajectory:toolbar.expand-sub-calls') : tx('trajectory:toolbar.collapse-sub-calls')} aria-pressed={allSubCallsCollapsed}
+          title={allSubCallsCollapsed ? tx('trajectory:toolbar.expand-sub-calls') : tx('trajectory:toolbar.collapse-sub-calls')}
+          onClick={() => {
+            if (!allSubCallsCollapsed && selection?.workflow_node) select();
+            setWorkflowExpansion({ epoch: cache.epoch, ids: allSubCallsCollapsed ? new Set(workflowRootIds) : new Set() });
+          }}>
+          <span className={trajectoryCss.actionIcon} aria-hidden="true">{allSubCallsCollapsed ? '⊞' : '⊟'}</span>{tx('trajectory:toolbar.sub-calls')}
         </button>
       </div>
-      <div className={css.search}>
-        <IconSearchOutline16 size={11} className={css.searchIcon} />
-        <input type="search" className={css.searchInput} aria-label={tx('trajectory:toolbar.search')} value={query} onChange={event => setQuery(event.target.value)} placeholder={tx('trajectory:toolbar.search-placeholder')} />
+      <div className={trajectoryCss.search}>
+        <IconSearchOutline16 size={11} className={trajectoryCss.searchIcon} />
+        <TextInput unstyled type="search" className={trajectoryCss.searchInput} aria-label={tx('trajectory:toolbar.search')} value={query} onChange={event => setQuery(event.target.value)} placeholder={tx('trajectory:toolbar.search-placeholder')} />
       </div>
     </div>
-    {(cache.error || context.error) && <p role="alert" className={css.error}>{cache.error || context.error}</p>}
-    {[...workflowNodes.values()].filter(value => value.error && !(unresolvedWorkflow && value.root.id === selection?.owner_record_id)).map(value => <p role="alert" className={css.error} key={value.root.id}>{value.error} <button type="button" className={css.action} onClick={() => retryWorkflowNodes(value.root.id)}>{tx('interactions:interactions.retry-details')}</button></p>)}
+    {(cache.error || cache.lineageError || context.error) && <p role="alert" className={trajectoryCss.error}>{cache.error || cache.lineageError || context.error}</p>}
+    {[...workflowNodes.values()].filter(value => value.error && !(unresolvedWorkflow && value.root.id === selection?.owner_record_id)).map(value => <p role="alert" className={trajectoryCss.error} key={value.root.id}>{value.error} <button type="button" className={trajectoryCss.action} onClick={() => retryWorkflowNodes(value.root.id)}>{tx('interactions:interactions.retry-details')}</button></p>)}
     {/* Epoch retires read-domain ownership; the Timeline separately fences
         coordinate interactions by its semantic projection revision. */}
     <TrajectoryTimeline key={cache.epoch} model={timelineModel} mode={mode} range={range}
       selectedId={timelineModel?.spans.find(span => span.displayKey === selection?.display_key)?.id ?? null}
       searchMatches={matches === null ? null : new Set(timelineModel?.spans.filter(span => span.displayKey ? matches.has(span.displayKey) : matchingOwners?.has(span.ownerId ?? span.id)).map(span => span.id))}
       onRangeChange={setRange}
-      hasEarlierRecords={Boolean(cache.page.next_cursor)} canLoadEarlier={canLoadEarlier} loadingEarlier={cache.loading === true} onLoadEarlier={requestOlder}
+      hasEarlierRecords={Boolean(historyCursor)} canLoadEarlier={canLoadEarlier} loadingEarlier={cache.loading === true} onLoadEarlier={requestOlder}
       onSelect={id => {
         const span = timelineModel?.spans.find(span => span.id === id);
         const item = span?.displayKey ? allItems.find((item): item is InspectableDisplayItem => item.display_key === span.displayKey && isInspectable(item)) : preferredItem(allItems, id);
@@ -299,14 +313,14 @@ export function Trajectory({ cache, messageHistory, loadEarlier, onSelect, onLoa
         const key = span?.displayKey ?? preferredItem(allItems, id)?.display_key;
         if (key) ledger.current?.reveal(key);
       }} />
-    <div className={css.split} style={splitStyle}>
-      <div className={css.ledgerPane}>
+    <div className={trajectoryCss.split} style={splitStyle}>
+      <div className={trajectoryCss.ledgerPane}>
         <TrajectoryLedger ref={ledger} rows={rows} first={records[0]?.id} activeKey={activeKey} focusKey={pendingFocus} onFocused={() => setPendingFocus(undefined)}
           folded={collapsedTurns} focusedIds={focusedIds} actions={actions} close={close}
           loadEarlier={loadEarlier} canLoadEarlier={canLoadEarlier} loading={cache.loading === true} searching={matches !== null} />
       </div>
-      {inspector && <aside className={css.details} aria-label={tx('trajectory:details.event')} style={detailsWidth === null ? undefined : { width: detailsWidth }}>
-        <div className={css.detailsResizeHandle} role="separator" aria-label={tx('trajectory:details.resize')} aria-orientation="vertical" tabIndex={0}
+      {inspector && <aside className={trajectoryCss.details} aria-label={tx('trajectory:details.event')} style={detailsWidth === null ? undefined : { width: detailsWidth }}>
+        <div className={trajectoryCss.detailsResizeHandle} role="separator" aria-label={tx('trajectory:details.resize')} aria-orientation="vertical" tabIndex={0}
           title={tx('trajectory:details.resize-title')}
           onDoubleClick={() => { setDetailsWidth(null); setToolRequestOffset(null); }}
           onPointerDown={event => {

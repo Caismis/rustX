@@ -24,7 +24,7 @@ import { useGesture } from './pointer.ts'
 import { PaneTree, type SizePreview } from './PaneTree.tsx'
 import { TabLayout, type TabRetention } from './TabLayout.tsx'
 import type { PaneCallbacks, SplitBlock } from './render.ts'
-import css from './dockkit.module.css'
+import { dockkitCss } from './dockkitCss';
 
 /** What the docked surface needs: the layout, its limits, and the outward contracts. */
 export interface DockSurfaceProps {
@@ -169,6 +169,7 @@ function Surface({
   dropZones = 'edges', minPaneFraction = MIN_PANE_FRACTION, hideSplitWhenBlocked = false,
 }: DockSurfaceProps & { readonly draw: (callbacks: PaneCallbacks, preview: SizePreview | undefined) => ReactNode }): ReactNode {
   const surface = useRef<HTMLDivElement | null>(null)
+  const [stripOffsets] = useState(() => new Map<PaneId, number>())
   const [preview, setPreview] = useState<Preview>(NO_PREVIEW)
   const [fits, setFits] = useState(NO_FITS)
   const begin = useGesture(() => { setPreview(NO_PREVIEW) })
@@ -288,10 +289,11 @@ function Surface({
     renderTabMenuItems,
     chromePaneId: topRightPaneId(state),
     chrome,
+    stripOffsets,
   }
 
   return (
-    <div className={css.surface} ref={surface} data-dockkit-surface data-dockkit-drop-zones={dropZones}>
+    <div className={dockkitCss.surface} ref={surface} data-dockkit-surface data-dockkit-drop-zones={dropZones}>
       {draw(callbacks, preview.sizes)}
     </div>
   )

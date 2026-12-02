@@ -1,16 +1,16 @@
-import type { WorkflowToolChoice } from '../../../../../../../protocol/app-server/v81';
+import type { WorkflowToolChoice } from '../../../../../../../protocol/app-server/v83';
 import type { ArrayEdit } from '../../../document/fields';
 import { useTranslation } from '../../../../../locale/react';
 import { setWorkflow } from '../../../document/commands';
 import { setDisplay } from '../../../document/presentation';
-import { DEFAULT_WORKFLOW_ICON, IconPicker } from '../../WorkflowIcon';
+import { DEFAULT_WORKFLOW_ICON, WorkflowIconPicker } from '../../WorkflowIcon';
 import { blockField, workflowField } from '../../../document/fields';
 import { blockAt, type BlockPath, type WorkflowDocument } from '../../../document/model';
 import { Section, TextField } from './fields';
 import { InputFields } from './InputFields';
 import { NextStep } from '../NextStep';
 import type { Selection } from '../selection';
-import css from '../Editor.module.css';
+import { editorCss } from '../editorCss';
 
 type Edit = (apply: (document: WorkflowDocument) => WorkflowDocument, coalesce?: string, array?: ArrayEdit) => void;
 
@@ -39,9 +39,9 @@ export function BlockForm({ document, block, edit, onSelect, tools, start = fals
         onChange={(title, session) => editDisplay({ title }, session)} />
       <TextField label={tx('workflows:inspector.display-description')} value={display.description ?? ''} multiline field={workflowField('editor.display.description')}
         onChange={(description, session) => editDisplay({ description }, session)} />
-      <div className={css.field}>
-        <span className={css.fieldLabel}>{tx('workflows:inspector.display-icon')}</span>
-        <IconPicker value={display.icon ?? DEFAULT_WORKFLOW_ICON} onChange={icon => editDisplay({ icon })} />
+      <div className={editorCss.field}>
+        <span className={editorCss.fieldLabel}>{tx('workflows:inspector.display-icon')}</span>
+        <WorkflowIconPicker value={display.icon ?? DEFAULT_WORKFLOW_ICON} onChange={icon => editDisplay({ icon })} />
       </div>
     </Section>}
     {block.length === 0 && <Section title={tx('workflows:inspector.workflow-title')}>

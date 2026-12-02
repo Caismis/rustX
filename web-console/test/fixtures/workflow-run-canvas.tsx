@@ -1,3 +1,4 @@
+import '../../src/components/ui/coss.css';
 import '../../src/presentation/theme/base.css';
 import '../../src/presentation/theme/gradient-shadow-text.css';
 import '../../src/presentation/theme/design-platform.css';
@@ -27,7 +28,7 @@ import type {
   WorkflowRunId,
   WorkflowRunView,
   WorkflowTraceNode,
-} from '../../../protocol/app-server/v81';
+} from '../../../protocol/app-server/v83';
 import type { TraceCache } from '../../src/client/trace';
 import { applyTheme } from '../../src/app/appearance';
 import { WorkflowRunPanel } from '../../src/app/agent/WorkflowRunPanel';

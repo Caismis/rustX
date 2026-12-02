@@ -79,7 +79,9 @@ impl CheckpointSeed {
     ) -> RuntimeClientContextView {
         let mut context = RuntimeClientContextView {
             projection_head: self.snapshot.context.projection_head.clone(),
+            compaction_operations: self.snapshot.context.compaction_operations.clone(),
             compaction_in_progress: self.snapshot.context.compaction_in_progress,
+            compaction_progress: self.snapshot.context.compaction_progress.clone(),
             compaction_count: self.snapshot.context.compaction_count,
             latest_compaction: capture
                 .item(
@@ -472,6 +474,7 @@ impl CheckpointSeed {
                         read_cut: source.trace.read_cut.clone(),
                         records: trace_records.into_owned(),
                         updates: trace_page_updates.into_owned(),
+                        record_cuts: std::collections::BTreeMap::default(),
                         next_cursor: source.trace.next_cursor.clone(),
                     },
                     trace_updates: trace_updates.into_owned(),
@@ -558,6 +561,7 @@ impl CheckpointSeed {
                 read_cut: source.trace.read_cut.clone(),
                 records: self.trace_head.capture(&source.trace.records, &mut capture),
                 updates: capture.page("trace.updates", &source.trace.updates),
+                record_cuts: std::collections::BTreeMap::default(),
                 next_cursor: source.trace.next_cursor.clone(),
             },
             trace_updates: capture.page("trace_updates", &source.trace_updates),

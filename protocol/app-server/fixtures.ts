@@ -1,5 +1,5 @@
 // Generated from serialized Rust DTOs.
-import type {ProtocolMessage} from './v81.js';
+import type {ProtocolMessage} from './v83.js';
 export const fixtures = [
   {
     "jsonrpc": "2.0",
@@ -312,7 +312,7 @@ export const fixtures = [
     "id": "initialize-fixture",
     "method": "initialize",
     "params": {
-      "protocol_version": 81,
+      "protocol_version": 83,
       "client": {
         "name": "fixture-client",
         "version": "1"
@@ -330,7 +330,7 @@ export const fixtures = [
     "result": {
       "type": "initialized",
       "authority_id": "fixture-app-server-authority",
-      "protocol_version": 81,
+      "protocol_version": 83,
       "capabilities": {
         "upload_policy": {
           "max_concurrent_transfers": 2,
@@ -502,6 +502,7 @@ export const fixtures = [
               "outcome": "success",
               "detail": null
             },
+            "compaction": null,
             "calls": [],
             "native_id": null,
             "agent_id": null,
@@ -2013,7 +2014,7 @@ export const fixtures = [
             },
             {
               "name": "bash",
-              "description": "Run one non-interactive /bin/bash command inside the workspace. Provide description before command: a concise explanation of why you are running it, shown in the UI. No shell state survives between calls. A foreground command still running after 120 seconds, or after its timeout if set, moves to a background job instead of being killed. The optional timeout is in seconds, overrides that 120 second budget, and is capped at 600 seconds. A background execution immediately returns its live output file's absolute path; use Read or Grep on it to inspect the output while the command runs.",
+              "description": "Run one non-interactive /bin/bash command inside the workspace. Provide description before command: a concise explanation of why you are running it, shown in the UI. No shell state survives between calls. A foreground command still running after 120 seconds, or after its timeout if set, moves to a background job instead of being killed. The optional timeout is in seconds, overrides that 120 second budget, and is capped at 600 seconds. Promotion returns the job ID, live output file, and any output captured so far. Use job_status to check the job, or Read or Grep on the absolute output path to inspect the output while it runs.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
@@ -2365,7 +2366,7 @@ export const fixtures = [
             },
             {
               "name": "bash",
-              "description": "Run one non-interactive /bin/bash command inside the workspace. Provide description before command: a concise explanation of why you are running it, shown in the UI. No shell state survives between calls. A foreground command still running after 120 seconds, or after its timeout if set, moves to a background job instead of being killed. The optional timeout is in seconds, overrides that 120 second budget, and is capped at 600 seconds. A background execution immediately returns its live output file's absolute path; use Read or Grep on it to inspect the output while the command runs.",
+              "description": "Run one non-interactive /bin/bash command inside the workspace. Provide description before command: a concise explanation of why you are running it, shown in the UI. No shell state survives between calls. A foreground command still running after 120 seconds, or after its timeout if set, moves to a background job instead of being killed. The optional timeout is in seconds, overrides that 120 second budget, and is capped at 600 seconds. Promotion returns the job ID, live output file, and any output captured so far. Use job_status to check the job, or Read or Grep on the absolute output path to inspect the output while it runs.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
@@ -2717,7 +2718,7 @@ export const fixtures = [
             },
             {
               "name": "bash",
-              "description": "Run one non-interactive /bin/bash command inside the workspace. Provide description before command: a concise explanation of why you are running it, shown in the UI. No shell state survives between calls. A foreground command still running after 120 seconds, or after its timeout if set, moves to a background job instead of being killed. The optional timeout is in seconds, overrides that 120 second budget, and is capped at 600 seconds. A background execution immediately returns its live output file's absolute path; use Read or Grep on it to inspect the output while the command runs.",
+              "description": "Run one non-interactive /bin/bash command inside the workspace. Provide description before command: a concise explanation of why you are running it, shown in the UI. No shell state survives between calls. A foreground command still running after 120 seconds, or after its timeout if set, moves to a background job instead of being killed. The optional timeout is in seconds, overrides that 120 second budget, and is capped at 600 seconds. Promotion returns the job ID, live output file, and any output captured so far. Use job_status to check the job, or Read or Grep on the absolute output path to inspect the output while it runs.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
@@ -3069,7 +3070,7 @@ export const fixtures = [
             },
             {
               "name": "bash",
-              "description": "Run one non-interactive /bin/bash command inside the workspace. Provide description before command: a concise explanation of why you are running it, shown in the UI. No shell state survives between calls. A foreground command still running after 120 seconds, or after its timeout if set, moves to a background job instead of being killed. The optional timeout is in seconds, overrides that 120 second budget, and is capped at 600 seconds. A background execution immediately returns its live output file's absolute path; use Read or Grep on it to inspect the output while the command runs.",
+              "description": "Run one non-interactive /bin/bash command inside the workspace. Provide description before command: a concise explanation of why you are running it, shown in the UI. No shell state survives between calls. A foreground command still running after 120 seconds, or after its timeout if set, moves to a background job instead of being killed. The optional timeout is in seconds, overrides that 120 second budget, and is capped at 600 seconds. Promotion returns the job ID, live output file, and any output captured so far. Use job_status to check the job, or Read or Grep on the absolute output path to inspect the output while it runs.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
@@ -3421,7 +3422,7 @@ export const fixtures = [
             },
             {
               "name": "bash",
-              "description": "Run one non-interactive /bin/bash command inside the workspace. Provide description before command: a concise explanation of why you are running it, shown in the UI. No shell state survives between calls. A foreground command still running after 120 seconds, or after its timeout if set, moves to a background job instead of being killed. The optional timeout is in seconds, overrides that 120 second budget, and is capped at 600 seconds. A background execution immediately returns its live output file's absolute path; use Read or Grep on it to inspect the output while the command runs.",
+              "description": "Run one non-interactive /bin/bash command inside the workspace. Provide description before command: a concise explanation of why you are running it, shown in the UI. No shell state survives between calls. A foreground command still running after 120 seconds, or after its timeout if set, moves to a background job instead of being killed. The optional timeout is in seconds, overrides that 120 second budget, and is capped at 600 seconds. Promotion returns the job ID, live output file, and any output captured so far. Use job_status to check the job, or Read or Grep on the absolute output path to inspect the output while it runs.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
@@ -3773,7 +3774,7 @@ export const fixtures = [
             },
             {
               "name": "bash",
-              "description": "Run one non-interactive /bin/bash command inside the workspace. Provide description before command: a concise explanation of why you are running it, shown in the UI. No shell state survives between calls. A foreground command still running after 120 seconds, or after its timeout if set, moves to a background job instead of being killed. The optional timeout is in seconds, overrides that 120 second budget, and is capped at 600 seconds. A background execution immediately returns its live output file's absolute path; use Read or Grep on it to inspect the output while the command runs.",
+              "description": "Run one non-interactive /bin/bash command inside the workspace. Provide description before command: a concise explanation of why you are running it, shown in the UI. No shell state survives between calls. A foreground command still running after 120 seconds, or after its timeout if set, moves to a background job instead of being killed. The optional timeout is in seconds, overrides that 120 second budget, and is capped at 600 seconds. Promotion returns the job ID, live output file, and any output captured so far. Use job_status to check the job, or Read or Grep on the absolute output path to inspect the output while it runs.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
@@ -4125,7 +4126,7 @@ export const fixtures = [
             },
             {
               "name": "bash",
-              "description": "Run one non-interactive /bin/bash command inside the workspace. Provide description before command: a concise explanation of why you are running it, shown in the UI. No shell state survives between calls. A foreground command still running after 120 seconds, or after its timeout if set, moves to a background job instead of being killed. The optional timeout is in seconds, overrides that 120 second budget, and is capped at 600 seconds. A background execution immediately returns its live output file's absolute path; use Read or Grep on it to inspect the output while the command runs.",
+              "description": "Run one non-interactive /bin/bash command inside the workspace. Provide description before command: a concise explanation of why you are running it, shown in the UI. No shell state survives between calls. A foreground command still running after 120 seconds, or after its timeout if set, moves to a background job instead of being killed. The optional timeout is in seconds, overrides that 120 second budget, and is capped at 600 seconds. Promotion returns the job ID, live output file, and any output captured so far. Use job_status to check the job, or Read or Grep on the absolute output path to inspect the output while it runs.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,

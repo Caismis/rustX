@@ -1,6 +1,6 @@
 import{traceReceipt}from'./fixture';
 import { afterEach, expect, it, vi } from 'vitest';
-import type { MethodResult } from '../../protocol/app-server/v81';
+import type { MethodResult } from '../../protocol/app-server/v83';
 import { OutcomeUncertain, RpcFailure } from '../src/client/errors';
 import { checkpoint, Server, snapshot } from './fixture';
 import { traceRecord, requestDetail } from './trace-fixture';
@@ -189,14 +189,17 @@ it('Release during final validation retires A before send and admits only the ex
 it.each(['wrong-conversation', 'released'] as const)('cold History pagination cannot publish across its scope: %s', async invalidation => {
   const s = await setup(); s.held.add('thread/resume');
   const first = s.nodeSnapshots.get('left')!; first.transcript = { entries: [], next_cursor: '5' };
+  s.held.add('session/history');
   const opening = s.client.attach('A', 'left');
+  const latest = await s.waitFor('session/history', 1);
+  s.reply(latest);
   await published(s, () => !!s.client.getSnapshot().views.A.preview);
-  s.held.add('session/history'); const older = s.client.loadEarlierPreview('A'), page = await s.waitFor('session/history', 2);
+  const page = await s.waitFor('session/history', 2);
   expect(page.params).toMatchObject({ session_id: 'A', node_id: 'left', at: { type: 'older', before: '5' } });
   const release = invalidation === 'released' ? s.client.release('A') : undefined;
   s.socket.success(page, { type: 'session_history', conversation_id: invalidation === 'released' ? 'conversation-left' : 'wrong', window: {
     cut: { conversation_id: 'conversation-left', journal: '5', transcript: '5', mutation_revision: '0' ,ledger_through:'0',surface_revision:'0',transcript_total:'0',pending_through:'0',pending_total:'0'}, page: { entries: [{ cursor: '1', item: { type: 'message', message: { id: 'obsolete', role: 'user', source: 'human', content: [] } } }], next_cursor: null },
-  } }); await older;
+  } }); await Promise.resolve(); await Promise.resolve();
   expect(s.client.getSnapshot().views.A.preview?.history.page.entries).toEqual([]);
   if (invalidation === 'wrong-conversation') expect(s.client.getSnapshot().views.A.preview?.history.error).toContain('Invalid history');
   expect(requests(s)).toHaveLength(1); expect(s.claims()).toHaveLength(0);

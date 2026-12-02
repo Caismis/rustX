@@ -14,7 +14,8 @@ import { localeController } from '../../src/locale/controller';
 import { applyTheme } from '../../src/app/appearance';
 import { geometryFormat } from '../../src/app/components/documents/geometry/format';
 import { Server } from '../fixture';
-import type { SessionFileReference } from '../../../protocol/app-server/v81';
+import type { SessionFileReference } from '../../../protocol/app-server/v83';
+import '../../src/components/ui/coss.css';
 import '../../src/presentation/theme/base.css';
 import '../../src/presentation/theme/design-platform.css';
 import '../../src/presentation/theme/reset.css';
@@ -111,7 +112,19 @@ function Fixture() {
     </div>
   </PreviewContext.Provider>;
 }
+let raycastTimes: number[] = [];
 Object.assign(window, { geometryContract: {
+  async observeRaycasts() {
+    const { Mesh } = await import('three');
+    const original = Mesh.prototype.raycast;
+    raycastTimes = [];
+    Mesh.prototype.raycast = function (...args) {
+      const start = performance.now();
+      try { return original.apply(this, args); }
+      finally { raycastTimes.push(performance.now() - start); }
+    };
+  },
+  raycastTimes: () => [...raycastTimes],
   reads, operations, activity, source: (name: string) => [...files.get(name)!.data],
   async loadLargeStep() {
     const response = await fetch('/test/fixtures/large-step.step');

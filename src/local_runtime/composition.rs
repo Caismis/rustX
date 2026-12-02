@@ -608,6 +608,7 @@ impl LocalConversationCore {
             &crate::runtime::cancellation::CancellationSignal::new(),
             &dynamic_tools,
             execution_scope,
+            None,
         )
         .await
     }
@@ -631,6 +632,7 @@ impl LocalConversationCore {
         execution_scope: Option<
             crate::local_runtime::session_runtime_manager::SessionExecutionScope,
         >,
+        lineage_request: Option<Arc<crate::durable::store::LineageRequest>>,
     ) -> Result<Self, LocalRuntimeError> {
         startup.note_recovery_receipt(SubmissionIntent::now()); // Keep the one-shot preparation state off the awaiting caller's stack.
         Box::pin(async move {
@@ -697,6 +699,20 @@ impl LocalConversationCore {
             }
             tool_runtime_config.execution_scope = execution_scope;
             tool_runtime_config.clock = Some(clock.clone());
+            if lineage_request.is_some() {
+                let store = crate::durable::SqliteConversationStore::open(
+                    conversation_id.clone(),
+                    &artifacts_root.join("conversation.sqlite"),
+                )
+                .map_err(|error| LocalRuntimeError::ToolRuntime {
+                    detail: error.to_string(),
+                })?
+                .with_lifecycle(conversation_access.clone())
+                .with_lineage_request(lineage_request);
+                tool_runtime_config.durable_binding = Some(
+                    crate::durable::ConversationStoreBinding::new(Arc::new(store)),
+                );
+            }
             let mut tool_runtime =
                 ConversationToolRuntime::from_config(conversation_id.clone(), tool_runtime_config)
                     .map_err(|error| LocalRuntimeError::ToolRuntime {
@@ -972,8 +988,8 @@ impl LocalConversationCore {
                     tool_deadline_policy,
                     context: ConversationContextConfig {
                         status_clock: Arc::clone(&dependencies.status_clock),
-                        policy: runtime_config.context_policy(),
-                        estimator: Arc::clone(&dependencies.estimator), // The root Agent's frozen native Agent Extension composition
+                        estimator: Arc::clone(&dependencies.estimator),
+                        // The root Agent's frozen native Agent Extension composition
                         // is materialized here, once, and never again (Issue #256).
                         // Its Todo half was materialized alongside the conversation's
                         // other owned resources in the tool runtime above.

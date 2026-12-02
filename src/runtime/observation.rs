@@ -337,12 +337,7 @@ pub(crate) enum ConversationObservation {
     /// retry allowance for the current finite admission cycle and schedules a
     /// re-kick; the allowance remains consumed if the cycle advances to the
     /// other durable stage. Accepted pending work remains intact.
-    DurableFailure {
-        /// The human-readable storage failure description.
-        #[allow(dead_code)]
-        // surfaced by tests; the projection folds it without a client event
-        message: String,
-    },
+    DurableFailure,
     /// The durable authority failed persistently — a second failure of either
     /// transient admission stage in the same finite cycle, or an immediately
     /// non-transient durable
@@ -2149,89 +2144,7 @@ impl PendingObservations {
 }
 
 #[cfg(test)]
-#[cfg(test)]
-fn trace_fact_requires_publication(event: &RuntimeEvent) -> bool {
-    match event {
-        RuntimeEvent::AttemptStarted { .. }
-        | RuntimeEvent::AttemptCompleted { .. }
-        | RuntimeEvent::AttemptCancelled { .. }
-        | RuntimeEvent::AttemptTimedOut { .. }
-        | RuntimeEvent::AttemptLimitExceeded { .. }
-        | RuntimeEvent::AttemptFailed { .. }
-        | RuntimeEvent::TurnStarted
-        | RuntimeEvent::TurnCompleted
-        | RuntimeEvent::ContextContributionEmitted { .. }
-        | RuntimeEvent::ModelRetryScheduled { .. }
-        // A Session configuration commit is its own between-Attempt record.
-        | RuntimeEvent::ConfigurationApplied { .. }
-        // Adoption is the canonical linearization point at which inbound
-        // became a turn this conversation owes an answer for. Trace projects
-        // it as the ledger's User record, so its receipt must be published
-        // before a later owner may advance the represented prefix past it.
-        | RuntimeEvent::InboundTurnAdopted { .. }
-        | RuntimeEvent::AssistantMessageCommitted { .. }
-        | RuntimeEvent::ToolCallRequested { .. }
-        | RuntimeEvent::ToolExecutionStarted { .. }
-        | RuntimeEvent::ToolExecutionCompleted { .. }
-        | RuntimeEvent::ToolExecutionFailed { .. }
-        | RuntimeEvent::ToolMessageCommitted { .. }
-        | RuntimeEvent::CompactionStarted { .. }
-        | RuntimeEvent::CompactionCompleted { .. }
-        | RuntimeEvent::CompactionFailed { .. }
-        | RuntimeEvent::BackgroundExecutionCommitted { .. }
-        | RuntimeEvent::BackgroundTerminalPublished { .. }
-        | RuntimeEvent::AgentActivationAdmission { .. }
-        | RuntimeEvent::SubagentOwnershipCommitted { .. }
-        | RuntimeEvent::SubagentTerminalPublished { .. }
-        | RuntimeEvent::SubagentTerminalSettled { .. }
-        | RuntimeEvent::SubagentPhysicalSettlementProven { .. }
-        | RuntimeEvent::WorkflowStarted { .. }
-        | RuntimeEvent::WorkflowCompleted { .. }
-        | RuntimeEvent::WorkflowFailed { .. }
-        | RuntimeEvent::WorkflowCancelled { .. }
-        | RuntimeEvent::InteractionRequested { .. }
-        | RuntimeEvent::InteractionSettled { .. }
-        | RuntimeEvent::Goal { .. }
-        | RuntimeEvent::ModelRequestStarted {
-            owner: crate::model::snapshot::ModelRequestOwner::Agent { .. },
-            ..
-        }
-        | RuntimeEvent::ModelRequestCompleted {
-            owner: crate::model::snapshot::ModelRequestOwner::Agent { .. },
-            ..
-        }
-        | RuntimeEvent::ModelRequestFailed {
-            owner: crate::model::snapshot::ModelRequestOwner::Agent { .. },
-            ..
-        } => true,
-        RuntimeEvent::ModelRequestStarted { .. }
-        | RuntimeEvent::ModelRequestCompleted { .. }
-        | RuntimeEvent::ModelRequestFailed { .. }
-        | RuntimeEvent::AuxiliaryCallStarted { .. }
-        | RuntimeEvent::AuxiliaryCallSettled { .. }
-        | RuntimeEvent::AuxiliaryRetryScheduled { .. }
-        | RuntimeEvent::NativeToolInvocation { .. }
-        | RuntimeEvent::ToolExecutionProgress { .. }
-        | RuntimeEvent::ToolExecutionDeadlineFired { .. }
-        | RuntimeEvent::ToolExecutionCancellationRequested { .. }
-        | RuntimeEvent::ToolExecutionSettlementObserved { .. }
-        | RuntimeEvent::ToolExecutionSettlementControlFailed { .. }
-        | RuntimeEvent::WorkflowBlockStarted { .. }
-        | RuntimeEvent::WorkflowLoopIterationAdmitted { .. }
-        | RuntimeEvent::WorkflowLoopIterationSettled { .. }
-        | RuntimeEvent::WorkflowLoopExited { .. }
-        | RuntimeEvent::WorkflowBlockSettled { .. }
-        | RuntimeEvent::WorkflowNodeStarted { .. }
-        | RuntimeEvent::WorkflowNodeInputRecorded { .. }
-        | RuntimeEvent::WorkflowNodeOutputRecorded { .. }
-        | RuntimeEvent::WorkflowNodeWaiting { .. }
-        | RuntimeEvent::WorkflowNodeSettled { .. }
-        | RuntimeEvent::WorkflowAgentAdmitted { .. }
-        | RuntimeEvent::WorkflowAgentOutputCommitted { .. }
-        | RuntimeEvent::WorkflowBranchSelected { .. }
-        => false,
-    }
-}
+pub(crate) use crate::durable::trace::trace_fact_requires_publication;
 
 #[cfg(test)]
 mod tests {

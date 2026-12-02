@@ -58,7 +58,6 @@ test('Chat retains earlier and latest messages when loading beyond 500 retained 
   await expect.poll(() => page.evaluate(() => (window as any).startupFixture.history()?.page.entries.length)).toBe(1000);
   const reader = page.locator('[data-conversation-scroll]').first();
   await reader.evaluate(el => { el.scrollTop = 0; el.dispatchEvent(new Event('scroll')); });
-  await chat.getByRole('button', { name: 'Load earlier', exact: true }).click();
   await expect(chat.getByText('History message 1', { exact: true })).toBeAttached();
   await expect(chat.getByText('History message 560', { exact: true })).toBeAttached();
   await expect(chat.getByRole('button', { name: 'Load earlier', exact: true })).toHaveCount(0);

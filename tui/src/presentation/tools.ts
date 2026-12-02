@@ -1,6 +1,6 @@
 import { messageDescriptors } from './message-descriptors.ts';
 import { sameToolOccurrence } from '../../../protocol/app-server/projection.ts';
-import type { ContentRef } from '../../../protocol/app-server/v81.ts';
+import type { ContentRef } from '../../../protocol/app-server/v83.ts';
 /**
  * The presentation join between committed tool facts and live execution.
  *
@@ -290,14 +290,6 @@ export function correlateTools(state: PresentationState): ToolCorrelation {
     }
   }
   return { byCallId, anchoredCalls, anchoredResults, foldedResults, orphans };
-}
-
-/** The correlated entity of one call id, when the state knows of it. */
-export function correlatedTool(
-  correlation: ToolCorrelation,
-  callId: ToolCallId,
-): CorrelatedTool | undefined {
-  return correlation.byCallId.get(callId);
 }
 
 /**

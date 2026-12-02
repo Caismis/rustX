@@ -1,7 +1,7 @@
 import { startHttpMcpPeer } from './http-mcp-startup-gate';
 import type { Page } from '@playwright/test';
 import { appServerEndpoint } from '../../../dev/src/app-server-readiness.ts';
-import { drainWorkspaceHostRoutes, startWorkspaceHost } from './workspace-host.ts';
+import { drainAllWorkspaceHostRoutes, drainWorkspaceHostRoutes, startWorkspaceHost } from './workspace-host.ts';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync, opendirSync } from 'node:fs';
@@ -89,7 +89,7 @@ export async function startDogfood(scenario = 'web_console_dogfood', measurement
   process?: (process: { role: 'native' | 'provider_launcher'; pid: number }) => void;
   /** Runs after both original subprocesses exit, before fixture deletion. */
   afterExit?: () => void | Promise<void>;
-}, localWorkspacePicker = false) {
+}, options: { imageMcp?: boolean; handshakeSeconds?: number; localWorkspacePicker?: boolean } = {}) {
   const directory = mkdtempSync(join(tmpdir(), 'rustx-web-console-'));
   const settings = join(directory, 'rustx.toml');
   const workspaceA = join(directory, 'A'), workspaceB = join(directory, 'B');
@@ -107,8 +107,10 @@ export async function startDogfood(scenario = 'web_console_dogfood', measurement
     const providerUrl = await readiness(provider, 'stdout', line => {
       const message = JSON.parse(line); return message.ready ? `http://${message.host}:${message.port}` : undefined;
     });
+    const chunked = scenario === 'chunked_compaction';
+    const { compactionCatalog, compactionModelFields } = await import('../../../test-support/compaction-client-fixture.mts');
     const gatedModel = ['tui_multi_session', 'live_model_switch'].includes(scenario);
-    const primaryModel = gatedModel || scenario === 'mcp_startup' ? 'integration-model' : 'console-model';
+    const primaryModel = chunked ? 'chat-model' : gatedModel || scenario === 'mcp_startup' ? 'integration-model' : 'console-model';
     const profiles = gatedModel ? '\ndefault_profile = "high"\n[models."fixture/integration-model".profiles.high]\nrequest_params = \'{"reasoning_effort":"high"}\'\n[models."fixture/integration-model".profiles.low]\nmax_output_tokens = 1024\n' : '';
     const secondProfiles = scenario === 'live_model_switch' ? `
 default_profile = "native"
@@ -118,14 +120,15 @@ max_output_tokens = 256
 request_params = '{"reasoning_effort":"medium"}'
 max_output_tokens = 2048
 ` : '';
-    const catalog = `[providers.fixture]\nprotocol = "openai_chat_completions"\nbase_url = "${providerUrl}/v1"\napi_key = "$RUSTX_CONSOLE_FIXTURE_KEY"\n` +
+    const catalog = chunked ? compactionCatalog(providerUrl, 'RUSTX_CONSOLE_FIXTURE_KEY') : `[providers.fixture]\nprotocol = "openai_chat_completions"\nbase_url = "${providerUrl}/v1"\napi_key = "$RUSTX_CONSOLE_FIXTURE_KEY"\n` +
       [primaryModel, 'second-model'].map(id => `\n[models."fixture/${id}"]\nprovider = "fixture"\nid = "${id}"\ncontext_window = 128000\nmax_output_tokens = 4096\ncapabilities = { input_modalities = ["text"], output_modalities = ["text"] }\ncompat = { chat_reasoning_replay = "omit" }\n${id === primaryModel ? profiles : secondProfiles}`).join('');
-    if (['web_chat_history', 'web_child_capabilities'].includes(scenario)) {
+    const imageMcp = options.imageMcp || ['web_chat_history', 'web_child_capabilities'].includes(scenario);
+    if (imageMcp) {
       const agents = join(fixtureHome, 'rustx/.agents');
       mkdirSync(agents, { recursive: true });
-      writeFileSync(join(agents, 'mcp.toml'), `[mcp_servers.image_fixture]\ntype = "stdio"\ncommand = "python3"\nargs = [${JSON.stringify(resolve(root, 'web-console/test/e2e/image-mcp.py'))}]\n`);
+      writeFileSync(join(agents, 'mcp.toml'), `[mcp_servers.image_fixture]\ntype = "stdio"\ncommand = "python3"\nargs = [${[resolve(root, 'web-console/test/e2e/image-mcp.py'), String(options.handshakeSeconds ?? 0)].map(arg => JSON.stringify(arg)).join(', ')}]\n`);
     }
-    const imageSource = ['web_chat_history', 'web_child_capabilities'].includes(scenario) ? `
+    const imageSource = imageMcp ? `
 [agent.tools.sources]
 image_fixture = ["render_image"]
 ` : ['web_composer_context', 'web_harness_convergence'].includes(scenario) ? `
@@ -142,18 +145,16 @@ timezone = "UTC"
     // Ask proofs and permission-mode UI stay on Plan so elevation_reason can
     // publish Allow once. Lifecycle fixtures that mutate without a browser Ask
     // use Full Access (root here and/or Workspace rustx.toml below).
-    // Root approval_mode must precede any [context] table header.
-    const rootApprovalMode = ['web_composer_context', 'web_chat_history'].includes(scenario)
+    const rootApprovalMode = (chunked || ['web_composer_context', 'web_chat_history'].includes(scenario))
       ? 'full_access'
       : 'plan';
     // The reading fixture builds real text-only history, with no Tool calls.
     // Omit its unused Tool setup; retain all 300 durable Attempts and gates.
-    const writeSettings = (model = primaryModel, modelFields = '') => writeFileSync(settings, `approval_mode = "${rootApprovalMode}"\n` + (scenario === 'web_compaction' ? '[context]\nreserve_tokens = 0\nkeep_recent_tokens = 0\n' : '') + catalog + `[model_timeout_policy]\nresponse_start_timeout_ms = 600000\nstream_idle_timeout_ms = 600000\n[agent.tools]\nbuiltin = ${scenario === 'web_reading_surface' ? '[]' : '["read", "write", "edit", "glob", "grep", "bash", "present", "ask_user", "job_list", "job_status", "job_wait", "job_cancel"]'}\n[agent.model]\nmodel = "fixture/${model}"\n${modelFields}` + imageSource);
-    writeSettings();
-    if (localWorkspacePicker) {
+    const writeSettings = (model = primaryModel, modelFields = '') => writeFileSync(settings, `approval_mode = "${rootApprovalMode}"\n` + catalog + `[model_timeout_policy]\nresponse_start_timeout_ms = 600000\nstream_idle_timeout_ms = 600000\n[agent.tools]\nbuiltin = ${scenario === 'web_reading_surface' ? '[]' : '["read", "write", "edit", "glob", "grep", "bash", "present", "ask_user", "job_list", "job_status", "job_wait", "job_cancel"]'}\n[agent.model]\nmodel = "fixture/${model}"\n${modelFields}` + imageSource);
+    writeSettings(primaryModel, chunked ? compactionModelFields : '');
+    if (options.localWorkspacePicker) {
       writeFileSync(settings, readFileSync(settings, 'utf8') + `\n[app_server]\nenvironment_roots = ${JSON.stringify([workspaceA, workspaceB])}\n`);
     }
-    if (['web_child_capabilities', 'web_large_write'].includes(scenario)) writeFileSync(settings, readFileSync(settings, 'utf8') + '\n');
     // Automatically repairable sources (#464): the App Server repairs the User
     // document at startup and Workspace A before its first Session resolves.
     if (scenario === 'web_config_repair') {
@@ -187,7 +188,7 @@ timezone = "UTC"
     let execution: { sessionId: string; workspace: string } | undefined;
     const startApp = async (listen = 'ws://127.0.0.1:0') => {
       const args = ['app-server', '--config', settings, '--runtime-root', join(directory, 'runtime'), '--listen', listen, '--token-file', tokenFile, '--product-host-token-file', productHostTokenFile];
-      if (localWorkspacePicker) args.push('--local-workspace-picker');
+      if (options.localWorkspacePicker) args.push('--local-workspace-picker');
       if (execution) args.push('--local-execution-session', execution.sessionId, '--local-execution-workspace', execution.workspace);
       app = spawn(binary, args, { env, stdio: ['pipe', 'pipe', 'pipe'] });
       appIdentity = nativeIdentity(app.pid);
@@ -220,7 +221,7 @@ timezone = "UTC"
       await startOnSameEndpoint();
     };
     return { automaticTitles: scenario.startsWith('web_session_title_'), hostConfigFile, workspaceHost, workspaceHostUrl: workspaceHost.url, directory, endpoint, token, tokenFile, workspaceA, workspaceB, providerUrl, settings, writeSettings, control,
-      gate: (name: string) => control(`observations/await?kind=gate_reached&name=${name}&timeoutMs=30000`),
+      gate: (name: string, timeoutMs = 30_000) => control(`observations/await?kind=gate_reached&name=${name}&timeoutMs=${timeoutMs}`),
       release: (name: string) => control(`gates/${name}/release`, 'POST'),
       diagnostics: () => ({ providerErrors, appErrors, native: nativeDiagnostics(appIdentity) }),
       restartApp,
@@ -258,6 +259,9 @@ timezone = "UTC"
           const report = await control('shutdown', 'POST');
           // Product Host observers and terminals settle through the live native
           // connection; retire that ownership before terminating its server.
+          // Retire routed page proxies first so in-flight forwards finish
+          // against a listening server instead of racing the close.
+          await drainAllWorkspaceHostRoutes();
           await workspaceHost.stop();
           app!.kill('SIGTERM'); provider.stdin.end();
           const [providerCode] = await Promise.all([exited(provider), exited(app!)]);

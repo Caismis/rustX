@@ -1,5 +1,5 @@
 // Generated examples of incremental Hosted result requests.
-import type {HostUploadEnvelope} from './v81.js';
+import type {HostUploadEnvelope} from './v83.js';
 export const hostUploads = [
   {
     "jsonrpc": "2.0",

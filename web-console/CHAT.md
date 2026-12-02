@@ -484,8 +484,8 @@ no-overwrite rules, mutable file semantics, fork copies and deletion recovery.
 
 ## WEB-02 review corrections
 
-The mandatory App Server vocabulary is v81 (`rustx.app-server.v81` and generated
-`protocol/app-server/v81.ts` / `v81.schema.json`). v62 and earlier initialization and
+The mandatory App Server vocabulary is v83 (`rustx.app-server.v83` and generated
+`protocol/app-server/v83.ts` / `v83.schema.json`). v62 and earlier initialization and
 WebSocket offers are rejected; there is no compatibility mode. Runtime Client
 retains its independently versioned contract.
 
@@ -690,3 +690,52 @@ intakes. First-submit sealing transfers ownership to FirstSubmissions before cre
 admission/discard releases those files. A known rejected create returns files to the original live intake for editing.
 User-input count/byte limits are distinct from transfer limits and are independently
 validated by the native receipt collection owner before turn admission.
+
+## A2UI Express
+
+Assistant replies can include an Express surface in a top-level block between `<a2ui>` and `</a2ui>` on their own lines. A fenced block renders as a surface only when its whole content is wrapped in those two lines; the fence language alone, including `a2ui`, leaves it as code. Each block owns its data model. Reopening a rendered message initializes its values from the source. The chat draws a dotted blueprint as components arrive, then scans in the finished surface between the surrounding paragraphs. The blueprint admits no actions. History opens without a replay, and reduced-motion mode shows the blueprint without animation. For Playground surfaces the Web UI uses the official Express compiler and the vendored Playground renderers, whose UI primitives and palette are pinned from coss UI. The 121-entry browser catalog, renderer sources, and gallery tests are pinned together. [Playground port](src/presentation/markdown/vendor/playground/README.md)
+
+| Area | Supported in chat |
+| --- | --- |
+| Layout | Named components, inline components, positional and named arguments, `_` for optional arguments, and simple Playground `List(items=[…], marker="number")` lists. |
+| Templates | `_template(path, component)` in child lists, named and inline templates, nested array scopes, and `@index()` with an optional offset. |
+| Binding | Root and nested data assignments, absolute `$/path` and row-relative `$field` paths, JSON Pointer escapes, dynamic values in arrays and maps, and local control writeback. |
+| Playground display | The entire published renderer catalog, including data tables, timelines, metrics, weather, diagrams, media, maps, layouts, and form controls. |
+| Playground charts | Upstream chart rendering and hover details, including Candlestick, Pie, Scatter, Heatmap, Radar, Treemap, Sankey, Gauge, and grouped or stacked series where the catalog defines them. |
+| Formatting | `formatString` with path and function interpolation, `formatNumber`, `formatCurrency`, `formatDate`, and `pluralize`. |
+| Actions | In an attached chat, a user click on an `Event` button sends a regular user message. A nonempty `userMessage` takes precedence. Otherwise the message contains the event name and any resolved context as JSON on a second line. `openUrl` opens an HTTPS destination in a separate tab on click. |
+
+Each block defines a chat surface with `root`. Use `surface("name")` to select the full Playground catalog explicitly. `Svg` draws catalog shapes directly. `HtmlView` can render SVG markup inside a scriptless iframe with inline assets. Viewport events and renderer RPC are excluded from the inline transport. [Express technical specification](https://github.com/a2ui-project/a2ui/blob/main/specification/proposals/express/a2ui_express.md) · [Published Playground catalog](https://a2ui.open.bot/catalog.json)
+
+```a2ui
+<a2ui>
+$/items = [{name: "Alpha", price: 12.5}, {name: "Beta", price: 24}]
+root = List(_template($/items, item))
+item = Row([
+  Text(@index(1)),
+  Text($name),
+  Text(formatCurrency($price, "USD")),
+  Button(Text("Details"), action=Event("details", userMessage=formatString("Tell me more about ${name}")))
+])
+</a2ui>
+```
+
+The rustX display catalog adds three components for arrays of row objects.
+
+| Component | Positional arguments |
+| --- | --- |
+| `Table` | Rows, ordered column keys, title |
+| `LineChart` | Rows, x key, numeric y key or array of y keys, title |
+| `BarChart` | Rows, x key, numeric y key or array of y keys, title |
+
+```a2ui
+<a2ui>
+$/sales = [{month: "January", units: -2}, {month: "February", units: 3}, {month: "March", units: 10}]
+root = Card(Column([
+  Slider("February units", 0, 10, $/sales/1/units),
+  Table($/sales, ["month", "units"], "Sales data"),
+  LineChart($/sales, "month", "units", "Trend"),
+  BarChart($/sales, "month", "units", "Monthly totals")
+]))
+</a2ui>
+```

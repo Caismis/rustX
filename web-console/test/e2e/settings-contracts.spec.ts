@@ -1,4 +1,4 @@
-import {openResourceModule, settledSave } from './shell-actions';
+import {editMcpConnection, openResourceModule, settledSetting } from './shell-actions';
 import { expandModelAuthoring } from './shell-actions';
 import { openEmptySession } from './shell-actions';
 import { connectRemote } from './shell-actions';
@@ -48,17 +48,22 @@ profiles = { deep = { request_params = '{}' }, quick = { request_params = '{"tem
       else {
         surface=await openResourceModule(page,'subagents','Workspace A');
         await surface.getByRole('button', { name: 'optional', exact: true }).click();
+        await surface.getByRole('tab', { name: 'Advanced', exact: true }).click();
         await expect(surface.getByRole('heading', { name: 'Advanced options', exact: true })).toBeVisible();
       }
       const title = owner === 'Root' ? 'Default model' : 'Agent optional';
       const form = surface.getByRole('form', { name: title, exact: true });
       const save = async () => {
-        await form.getByRole('button', { name: `Save ${title}`, exact: true }).click();
-        if (owner === 'Root') await expect(settledSave(surface, title)).toBeVisible();
-        else await expect(surface.getByRole('button', { name: 'optional', exact: true })).toBeVisible({ timeout: 15_000 });
+        // The scalar 'Default model' unit commits itself after a short
+        // debounce; the structured subagent editor still saves explicitly.
+        if (owner === 'Root') await settledSetting(form);
+        else {
+          await surface.getByRole('button', { name: 'Save', exact: true }).click();
+          await expect(surface.getByRole('button', { name: 'optional', exact: true })).toBeVisible({ timeout: 15_000 });
+        }
       };
       if (owner === 'Root') {
-        await expect(form.getByRole('button', { name: /Auxiliary model$/ })).toBeHidden();
+        await expect(form.getByRole('combobox', { name: /Auxiliary model$/ })).toBeHidden();
         await choose(form, 'Model', 'summary-b');
         await choose(form, 'Profile', 'quick');
         await save();
@@ -70,25 +75,29 @@ profiles = { deep = { request_params = '{}' }, quick = { request_params = '{"tem
         continue;
       }
       await choose(form, 'Auxiliary model', 'summary-b');
+      await form.getByRole('tab', { name: 'Profile', exact: true }).click();
       await expect(form.getByLabel('Description', { exact: true })).toHaveValue('');
       await expect(form.getByLabel('System prompt', { exact: true })).toHaveValue('');
-      await form.getByLabel('read', { exact: true }).check();
+      await form.getByRole('tab', { name: 'Tools & skills', exact: true }).click();
+      await form.getByRole('checkbox', { name: 'read', exact: true }).check();
       await save();
       const sourceFile = join(fixture.workspaceA, '.agents/agents/optional.toml');
       const preserved = readFileSync(sourceFile, 'utf8');
       expect(preserved).not.toMatch(/^(description|instructions)\s*=/m);
-      for (const fact of ['summary-b', 'deep', '2048', '0.2']) expect(preserved).toContain(fact);
+      for (const fact of ['summary-b', 'deep', '0.2']) expect(preserved).toContain(fact);
+      expect(preserved).toContain('2048');
       // Native writes keep provider-native parameters as JSON strings.
       expect(preserved).toMatch(/request_params = '\{"temperature":0\.2\}'/);
       // Acknowledge then reread: clean forms follow the native source, not old drafts.
       const reopen = async () => {
         await surface.getByRole('button', { name: 'optional', exact: true }).click();
+        await form.getByRole('tab', { name: 'Advanced', exact: true }).click();
         await expect(form.getByRole('heading', { name: 'Advanced options', exact: true })).toBeVisible();
       };
       await reopen();
       const nested = form.getByRole('group', { name: 'Auxiliary model settings', exact: true });
-      await expect(form.getByRole('button', { name: /Auxiliary reasoning profile$/ })).toContainText('Explicit profile');
-      await expect(nested.getByRole('button', { name: /Auxiliary profile$/ })).toContainText('deep');
+      await expect(form.getByRole('combobox', { name: /Auxiliary reasoning profile$/ })).toContainText('Explicit profile');
+      await expect(nested.getByRole('combobox', { name: /Auxiliary profile$/ })).toContainText('deep');
       await expect(nested.getByLabel('Output limit (Auxiliary)')).toHaveValue('2048');
       await expect(nested.getByLabel('Request parameter overrides (Auxiliary)', {exact:true})).toHaveText('{\n  "temperature": 0.2\n}', {useInnerText:true});
       await choose(nested, 'Auxiliary profile', 'quick');
@@ -102,8 +111,8 @@ profiles = { deep = { request_params = '{}' }, quick = { request_params = '{"tem
       await reopen();
       await choose(form, 'Auxiliary model', 'Follow selected model'); await save();
       await reopen();
-      await expect(form.getByRole('button', { name: /Auxiliary model$/ })).toContainText('Follow selected model');
-      await expect(form.getByRole('button', { name: /Auxiliary reasoning profile$/ })).toContainText('Lowest');
+      await expect(form.getByRole('combobox', { name: /Auxiliary model$/ })).toContainText('Follow selected model');
+      await expect(form.getByRole('combobox', { name: /Auxiliary reasoning profile$/ })).toContainText('Lowest');
       await expect(nested.getByLabel('Output limit (Auxiliary)')).toHaveValue('');
       await expect(nested.getByLabel('Request parameter overrides (Auxiliary)', {exact:true})).toHaveText('{}', {useInnerText:true});
       expect(readFileSync(sourceFile, 'utf8')).toMatch(/mode\s*=\s*"session"/);
@@ -111,7 +120,7 @@ profiles = { deep = { request_params = '{}' }, quick = { request_params = '{"tem
     }
     surface=await openResourceModule(page,'mcp','Workspace A');
     for (const transport of ['http', 'stdio'] as const) {
-      await surface.getByRole('button', { name: `MCP implicit-${transport}`, exact: true }).click();
+      await editMcpConnection(surface, `implicit-${transport}`);
       await expect(surface).not.toContainText('fixture-header-secret');
       await expect(surface).not.toContainText('fixture-env-secret');
       await surface.getByRole('button', { name: 'JSON', exact: true }).click();

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
-import type { MethodResult, SessionSummary } from '../../protocol/app-server/v81';
+import type { MethodResult, SessionSummary } from '../../protocol/app-server/v83';
 import { configurationSystem } from '../src/app/settings/machines/system';
 import { workspaceSettingsTarget } from '../src/app/settings/projection';
 import { ResourceSurface } from '../src/app/resources/ResourceSurface';
@@ -431,7 +431,7 @@ it('keeps a new Skill transfer open when the superseded request finishes', async
     await ready();
     const previous = await openSkillCopy();
     fireEvent.click(within(previous).getByRole('button', { name: 'Copy' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh', hidden: true }));
     await ready();
     expect(screen.queryByRole('dialog')).toBeNull();
     const latest = await openSkillCopy();

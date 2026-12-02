@@ -1,14 +1,13 @@
-import { autoUpdate, flip, offset, shift, useFloating } from '@floating-ui/react-dom';
 import { useEffect, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
-import type { WorkflowModelPolicy, WorkflowModelChoices, WorkflowModelChoicesQuery } from '../../../../../../../protocol/app-server/v81';
+import type { WorkflowModelPolicy, WorkflowModelChoices, WorkflowModelChoicesQuery } from '../../../../../../../protocol/app-server/v83';
 import { useTranslation } from '../../../../../locale/react';
 import { encodeField, type FieldAddress, type FieldStep } from '../../../document/fields';
 import type { WorkflowScopePort } from '../../../port';
 import { IconSettingsOutline14 } from '../../../../../presentation/primitives/icons';
 import { KindIcon } from '../../icons';
 import { JsonField, NumberField, SelectField } from './fields';
-import css from '../Editor.module.css';
+import { editorCss } from '../editorCss';
+import { Popover, PopoverPopup, PopoverTrigger } from '@/components/ui/popover';
 
 type Query = { type: 'models' } | { type: 'profiles'; model: string };
 interface ChoiceOwner { readonly port: WorkflowScopePort; readonly key: string; active: boolean; request: number }
@@ -58,33 +57,24 @@ export function ModelSelection(props: {
   onChange: (value: WorkflowModelPolicy, field: readonly FieldStep[]) => void;
 }) {
   const tx = useTranslation(), { policy } = props, [open, setOpen] = useState(false);
-  const trigger = useRef<HTMLButtonElement>(null), popup = useRef<HTMLDivElement>(null);
-  const { refs, floatingStyles } = useFloating({
-    open, placement: 'left-start', strategy: 'fixed', whileElementsMounted: autoUpdate,
-    middleware: [offset(12), flip({ fallbackPlacements: ['bottom-end'], crossAxis: false }), shift({ padding: 12 })],
-  });
-  useEffect(() => {
-    if (!open) return;
-    const outside = (event: PointerEvent) => { if (!popup.current?.contains(event.target as Node) && !trigger.current?.contains(event.target as Node)) setOpen(false); };
-    window.document.addEventListener('pointerdown', outside);
-    return () => window.document.removeEventListener('pointerdown', outside);
-  }, [open]);
+  const trigger = useRef<HTMLButtonElement>(null);
   const selected = policy.mode === 'explicit' ? policy : undefined;
-  return <section className={css.group}>
-    <h3 className={css.groupHeading}>{tx('workflows:card.model')}<span className={css.required} aria-hidden>*</span></h3>
-    <button ref={element => { trigger.current = element; refs.setReference(element); }} type="button" className={css.modelTrigger} aria-haspopup="dialog" aria-expanded={open}
-      aria-invalid={selected && !selected.model || undefined} aria-label={tx('workflows:prompt.model-parameters')} onClick={() => setOpen(value => !value)}>
-      <span className={`${css.modelTriggerIcon} ${css.kind_model}`}><KindIcon kind="model" size={14} /></span>
-      <span className={css.modelTriggerName}>{selected ? selected.model || tx('workflows:inspector.model-choose') : tx('workflows:inspector.model-session')}</span>
-      {selected?.profile && <span className={css.modelTriggerBadge}>{selected.profile}</span>}
-      <span className={css.modelTriggerSettings} aria-hidden><IconSettingsOutline14 /></span>
-    </button>
-    {open && createPortal(<div ref={element => { popup.current = element; refs.setFloating(element); }} className={css.modelPopup} role="dialog" aria-label={tx('workflows:prompt.model-parameters')}
-      style={floatingStyles}
-      onKeyDown={event => { if (event.key === 'Escape' && !event.nativeEvent.isComposing) { event.preventDefault(); event.stopPropagation(); setOpen(false); trigger.current?.focus(); } }}>
-      <h4 className={css.modelPopupTitle}>{tx('workflows:prompt.model-parameters')}</h4>
-      <ModelParameters {...props} />
-    </div>, window.document.body)}
+  return <section className={editorCss.group}>
+    <h3 className={editorCss.groupHeading}>{tx('workflows:card.model')}<span className={editorCss.required} aria-hidden>*</span></h3>
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger ref={trigger} className={editorCss.modelTrigger}
+        aria-invalid={selected && !selected.model || undefined} aria-label={tx('workflows:prompt.model-parameters')}>
+        <span className={`${editorCss.modelTriggerIcon} ${editorCss.kind_model}`}><KindIcon kind="model" size={14} /></span>
+        <span className={editorCss.modelTriggerName}>{selected ? selected.model || tx('workflows:inspector.model-choose') : tx('workflows:inspector.model-session')}</span>
+        {selected?.profile && <span className={editorCss.modelTriggerBadge}>{selected.profile}</span>}
+        <span className={editorCss.modelTriggerSettings} aria-hidden><IconSettingsOutline14 /></span>
+      </PopoverTrigger>
+      <PopoverPopup className={editorCss.modelPopup} positionMethod="fixed" side="left" align="start" sideOffset={12} collisionPadding={12}
+        role="dialog" aria-label={tx('workflows:prompt.model-parameters')} finalFocus={() => trigger.current ?? false}>
+        <h4 className={editorCss.modelPopupTitle}>{tx('workflows:prompt.model-parameters')}</h4>
+        <ModelParameters {...props} />
+      </PopoverPopup>
+    </Popover>
   </section>;
 }
 
@@ -115,7 +105,7 @@ function ModelParameters({ policy, address, port, onChange }: {
         options={[{ value: '', label: tx('workflows:inspector.model-default-profile') }, ...withSelected(profileValues, selected.profile).map(profile => ({ value: profile, label: profile }))]}
         onChange={profile => onChange({ ...selected, profile: profile || undefined }, ['profile'])} />
       {selected.model && <ChoicePages choices={profiles} kind="profiles" />}
-      <details className={css.advanced}><summary>{tx('workflows:panel.advanced')}</summary>
+      <details className={editorCss.advanced}><summary>{tx('workflows:panel.advanced')}</summary>
       <NumberField label={tx('workflows:inspector.model-output-limit')} hint={tx('workflows:inspector.model-output-limit-hint')} value={selected.max_output_tokens} min={1} max={4294967295} optional address={{ ...address, path: [...address.path, 'max_output_tokens'] }} />
       <JsonField label={tx('workflows:inspector.model-params')} hint={tx('workflows:inspector.model-params-hint')} value={selected.request_params ?? {}} rows={5} address={{ ...address, path: [...address.path, 'request_params'], role: 'optional' }} />
       </details>
@@ -125,13 +115,13 @@ function ModelParameters({ policy, address, port, onChange }: {
 
 function ChoicePages({ choices: { state, load }, kind }: { choices: ReturnType<typeof useModelChoices>; kind: 'models' | 'profiles' }) {
   const tx = useTranslation();
-  if (state?.loading) return <p className={css.note} role="status">{tx('workflows:inspector.model-choices-loading')}</p>;
-  if (state?.failed) return <div><p className={css.note} role="alert">{tx('workflows:inspector.model-choices-failed')}</p>
-    <button type="button" className={css.smallButton} onClick={() => load()}>{tx('workflows:inspector.model-choices-reload')}</button></div>;
+  if (state?.loading) return <p className={editorCss.noteCls} role="status">{tx('workflows:inspector.model-choices-loading')}</p>;
+  if (state?.failed) return <div><p className={editorCss.noteCls} role="alert">{tx('workflows:inspector.model-choices-failed')}</p>
+    <button type="button" className={editorCss.smallButton} onClick={() => load()}>{tx('workflows:inspector.model-choices-reload')}</button></div>;
   if (!state?.choices) return null;
   const { revision, next_offset } = state.choices;
-  return <div className={css.inline}>
-    {state.offset > 0 && <button type="button" className={css.smallButton} onClick={() => load(Math.max(0, state.offset - 32), revision)}>{tx(kind === 'models' ? 'workflows:inspector.model-choices-previous-models' : 'workflows:inspector.model-choices-previous-profiles')}</button>}
-    {next_offset != null && <button type="button" className={css.smallButton} onClick={() => load(next_offset, revision)}>{tx(kind === 'models' ? 'workflows:inspector.model-choices-more-models' : 'workflows:inspector.model-choices-more-profiles')}</button>}
+  return <div className={editorCss.inline}>
+    {state.offset > 0 && <button type="button" className={editorCss.smallButton} onClick={() => load(Math.max(0, state.offset - 32), revision)}>{tx(kind === 'models' ? 'workflows:inspector.model-choices-previous-models' : 'workflows:inspector.model-choices-previous-profiles')}</button>}
+    {next_offset != null && <button type="button" className={editorCss.smallButton} onClick={() => load(next_offset, revision)}>{tx(kind === 'models' ? 'workflows:inspector.model-choices-more-models' : 'workflows:inspector.model-choices-more-profiles')}</button>}
   </div>;
 }

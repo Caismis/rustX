@@ -40,7 +40,12 @@ test('typed selectors, native upload-bearing retry branch, original lineage and 
     await expect(popup).toHaveCount(0); await expect(message).toHaveValue('');
     await expect.poll(async () => (await snapshot()).model?.configured.model).toBe('fixture/second-model');
     popup = await command('tools');
-    await expect(message).toHaveValue(''); await expect(popup).toBeVisible();
+    // The modal dialog inerts the composer behind it, so the cleared draft
+    // cannot be queried by role while the dialog is open; the textarea is
+    // still in the document. The wait itself is load-bearing: consuming the
+    // command input completes only once the panel's read settles.
+    await expect(popup).toBeVisible();
+    await expect(page.locator('[data-composer-card] textarea')).toHaveValue('');
     await popup.getByRole('button', { name: 'Close dialog' }).click();
     await message.fill('/model'); popup = page.locator('[data-model-picker]'); await popup.getByRole('combobox', { name: 'Search models…' }).press('Escape');
     await expect(popup).toHaveCount(0); await expect(message).toBeFocused();
@@ -100,6 +105,7 @@ test('typed selectors, native upload-bearing retry branch, original lineage and 
     await expect(transcript.getByText('Original native answer', { exact: true })).toHaveCount(0);
     await expect(transcript.getByText('Regenerate my uploaded note', { exact: true })).toHaveCount(1);
     await page.screenshot({ path: 'test-results/commands-retry-desktop.png' });
+    const beforeRestore = wire.responses.length;
     await sessionTree(page);
     await page.getByRole('dialog', { name: 'Session tree', exact: true }).getByRole('option').filter({ hasText: originalConversation }).click();
     await expect(transcript.getByText('Original native answer', { exact: true })).toBeVisible();
@@ -108,7 +114,11 @@ test('typed selectors, native upload-bearing retry branch, original lineage and 
     // installed. Wait for the native cut and for the action to settle within
     // the conversation panel before clicking, rather than clicking a moving
     // control during the tree-to-conversation layout handoff.
-    await expect.poll(async () => (await snapshot()).conversation_id).toBe(originalConversation);
+    await expect.poll(() => wire.responses.slice(beforeRestore).some(({ method, result }) =>
+      method === 'thread/resume' && result?.type === 'attached' &&
+      result.target.session_id === originalId && result.target.conversation_id === originalConversation
+    )).toBe(true);
+    expect((await snapshot()).conversation_id).toBe(originalConversation);
     const fork = page.getByRole('button', { name: 'Branch into a new Session', exact: true });
     await expect(fork).toBeEnabled();
     await fork.scrollIntoViewIfNeeded();

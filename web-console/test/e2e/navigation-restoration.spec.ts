@@ -6,6 +6,7 @@ import { connectRemote, openConnectionSettings } from './shell-actions';
 import { wireProbe } from './wire-probe';
 import { routeWorkspaceHost } from './workspace-host';
 import { sameTarget } from '../../../protocol/app-server/attachment-identity';
+import { selectCossOption } from './coss-select';
 
 test('a real page reload restores the last selected Session on the same native authority', async ({ page }) => {
   const fixture = await startDogfood();
@@ -45,8 +46,8 @@ test('a real page reload restores the last selected Session on the same native a
     await page.reload();
     await expect.poll(async () => (await native!.client.call('server/diagnostics', {}, 'diagnostics')).snapshot.external_attachments).toBe(0);
     await openConnectionSettings(page);
-    await expect(page.getByLabel('Connection mode', { exact: true })).toHaveValue('local');
-    await page.getByLabel('Connection mode', { exact: true }).selectOption('remote');
+    await expect(page.getByLabel('Connection mode', { exact: true })).toHaveAttribute('data-value', 'local');
+    await selectCossOption(page.getByLabel('Connection mode', { exact: true }), 'remote');
     await expect(page.getByLabel('Access token', { exact: true })).toHaveValue('');
     await connectRemote(page, fixture.endpoint, fixture.token);
     await expect(page.locator('#session-view')).toHaveAttribute('data-shell-route', 'session');
@@ -97,6 +98,9 @@ test('opening a dozen existing sessions and returning to the first keeps the con
     await routeWorkspaceHost(page, fixture);
     await page.goto('/');
     await connectRemote(page, fixture.endpoint, fixture.token);
+    const showMore = page.getByRole('button', { name: /^Show \d+ more sessions$/ });
+    await showMore.click();
+    await showMore.click();
     for (const i of [...ids.keys(), 0]) {
       await page.locator(`button[data-session-id="${ids[i]}"]`).click();
       await expect(page.locator('#session-view')).toHaveAttribute('data-shell-route', 'session');
@@ -140,6 +144,9 @@ test('a configured full runtime pool still serves the selected conversation hist
     await expect(transcript.getByText('Fork source', { exact: true })).toBeVisible();
     await expect(transcript.getByText('Completed fork answer.', { exact: true })).toBeVisible();
     await expect(page.getByText(/Operation rejected.*capacity/)).toHaveCount(0);
+    // Cold durable history paints before attachment admission, so transcript
+    // visibility no longer implies the runtime resume has reached the wire.
+    await expect.poll(() => wire.requests.filter(row => row.method === 'thread/resume').length).toBe(1);
     const resumesBeforeTrajectory = wire.requests.filter(row => row.method === 'thread/resume').length;
     expect(resumesBeforeTrajectory).toBe(1);
     await page.getByRole('tab', { name: 'Trajectory', exact: true }).click();

@@ -3,7 +3,7 @@ import {applicationReceipt} from './fixture';
 import {readCut} from './fixture';
 import { checkpoint } from "./fixture";
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { RuntimeClientSnapshot } from '../../protocol/app-server/v81';
+import type { RuntimeClientSnapshot } from '../../protocol/app-server/v83';
 import { interactionKey } from '../src/client/contracts';
 import { OutcomeUncertain, RequestNotDispatched, RpcFailure } from '../src/client/errors';
 import { conversation } from '../src/bindings/projection';
@@ -54,7 +54,7 @@ describe('native App Server connection', () => {
     const s = server(); await s.connect();
     expect(s.client.getSnapshot().connection).toBe('connected');
     expect(s.client.getSnapshot().capabilities).toEqual(s.capabilities);
-    expect(s.requests[0].request).toMatchObject({ method: 'initialize', params: { protocol_version: 81 } });
+    expect(s.requests[0].request).toMatchObject({ method: 'initialize', params: { protocol_version: 83 } });
     expect(JSON.stringify(s.client.getSnapshot())).not.toContain(TOKEN);
   });
   it('rejects incompatible versions and missing native capabilities', async () => {
@@ -189,6 +189,33 @@ describe('native App Server connection', () => {
     await s.client.attach('A');
     expect(s.client.getSnapshot().views.A.attachment).toBe('attached');
     expect(s.coldLoads.get('A')).toBe(1);
+  });
+  it('reattach to a resident runtime resumes its retained observation without a cold checkpoint read', async () => {
+    const s = server(); await s.attached('A', 'B');
+    await s.update('B', snapshot('B'));
+    const before = s.client.getSnapshot().views.B;
+    expect(before.cursor).toBeDefined();
+    const checkpoints = () => s.requests.filter(row => row.request.method === 'session/checkpoint').length;
+    const baseline = checkpoints();
+    await s.client.release('B');
+    await s.client.attach('B');
+    expect(checkpoints()).toBe(baseline);
+    const after = s.client.getSnapshot().views.B;
+    expect(after).toMatchObject({ attachment: 'attached', observationState: 'following' });
+    expect(after.snapshot).toBe(before.snapshot);
+    const subscribe = s.requests.filter(row => row.request.method === 'session/subscribe').at(-1)!;
+    expect(subscribe.request).toMatchObject({ method: 'session/subscribe', params: { after_cursor: before.cursor } });
+    await s.update('B', { ...snapshot('B'), shutting_down: true });
+    expect(s.client.getSnapshot().views.B.snapshot?.shutting_down).toBe(true);
+  });
+  it('reattach after the runtime was replaced still reads a fresh checkpoint', async () => {
+    const s = server(); await s.attached('A', 'B');
+    await s.client.release('B');
+    s.loaded.delete('B');
+    const baseline = s.requests.filter(row => row.request.method === 'session/checkpoint').length;
+    await s.client.attach('B');
+    expect(s.requests.filter(row => row.request.method === 'session/checkpoint')).toHaveLength(baseline + 1);
+    expect(s.client.getSnapshot().views.B).toMatchObject({ attachment: 'attached', observationState: 'following' });
   });
   it('does not deliver a response continuation after its connection has been replaced', async () => {
     const s = server(); await s.connect(); s.held.add('session/settings');
@@ -734,7 +761,7 @@ it('terminal Release after held Host admission settles proven absence and restor
   const opening = s.client.attach('A'); await entered.promise;
   expect(s.client.getSnapshot().views.A.attachment).toBe('attaching'); expect(attachmentRequests(s)).toEqual([]);
   const closing = s.client.release('A'); gate.resolve(); await Promise.all([opening, closing]);
-  expectReleased(s); expect(s.requests.slice(baseline).map(({ request }) => request.method)).toEqual(['session/read']); // Actor resolves the omitted Node from native evidence.
+  expectReleased(s); expect(s.requests.slice(baseline).map(({ request }) => request.method).sort()).toEqual(['session/history', 'session/read', 'session/settings', 'session/statistics', 'session/traceHistory']); // Identity and cold reads are native evidence; no mutation was sent.
 });
 
 it('terminal local Release permits a later explicit Open through normal native admission', async () => {
@@ -784,7 +811,7 @@ it('terminal Release during final validation aborts the reservation and settles 
   const signal = await entered.promise; expect(signal.aborted).toBe(false);
   const closing = s.client.release('A'); gate.resolve(true); await Promise.all([refused, closing]);
   expect(signal.aborted).toBe(true); expectReleased(s); expect(states).not.toContain('error');
-  expect(s.requests.slice(baseline).map(({ request }) => request.method)).toEqual(['session/read', 'session/node']);
+  expect(s.requests.slice(baseline).map(({ request }) => request.method).sort()).toEqual(['session/history', 'session/read', 'session/settings', 'session/statistics', 'session/traceHistory']);
   const afterIdentity = s.requests.length;
   s.held.add('session/summary');
   const reads = Array.from({ length: 6 }, () => s.client.request({ method: 'session/summary', params: { session_id: 'A' } }, 'session_summary'));
@@ -803,7 +830,7 @@ it('terminal Release across repeated unsent Opens preserves native snapshot and 
     const closing = s.client.release('A'); gate.resolve(); await Promise.all([opening, closing]);
     expectReleased(s); expect(s.client.getSnapshot().views.A.snapshot).toBe(retained);
   }
-  expect(s.requests.slice(baseline)).toEqual([]); expect(s.loaded.has('A')).toBe(true); expect(s.maxClaims).toBe(1);
+  expect(s.requests.slice(baseline).filter(({ request }) => ['thread/resume', 'session/detach', 'session/switchNode'].includes(request.method))).toEqual([]); expect(s.loaded.has('A')).toBe(true); expect(s.maxClaims).toBe(1);
 });
 
 it('terminal cleanup from an old generation cannot overwrite a new Open after reconnect', async () => {

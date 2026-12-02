@@ -24,21 +24,29 @@ import { PathLabel } from '../../presentation/primitives/PathLabel';
 import { languageForPath } from '../../presentation/primitives/file-language';
 import { CodeBlock } from '../../presentation/markdown/CodeBlock';
 import { Menu } from '../../presentation/primitives/Menu';
-import { IconFolderClose16, IconFolderOpenOutline16, IconRefreshOutline16, IconWrapLinesOutline16, IconCodeOutline16, IconChevronDownOutline14 } from '../../presentation/primitives/icons';
-import css from '../../presentation/right-panel/WorkbenchFiles.module.css';
+import { IconFolderClose16, IconFolderOpenOutline16, IconRefreshOutline16, IconWrapLinesOutline16, IconCodeOutline16, IconChevronDownOutline14, IconSearchOutline16, IconCloseOutline16 } from '../../presentation/primitives/icons';
+import { workbenchFilesCss } from '../../presentation/right-panel/workbenchFilesCss';
 import type { DesktopApplication } from '../../workspaces/desktop';
-export type WorkbenchCall = ((request: WorkbenchRequest, signal?: AbortSignal) => Promise<WorkbenchResult>) & { openPreview?: (path: string, signal: AbortSignal) => Promise<FilePreviewOperation>; observe?: (path: string, changed: () => void, signal: AbortSignal) => Promise<PreviewObservation> };
+export type WorkbenchCall = ((request: WorkbenchRequest, signal?: AbortSignal) => Promise<WorkbenchResult>) & { nativeStepPreview?: boolean; openPreview?: (path: string, signal: AbortSignal) => Promise<FilePreviewOperation>; observe?: (path: string, changed: () => void, signal: AbortSignal) => Promise<PreviewObservation> };
 /** Logical tab state; only inert layout/view metadata is persisted. */
 export interface FileTabView { line?: number; focusRevision?: number; treeFocus?: string; expanded: Set<string>; levels: Map<string, WorkbenchResult>; cwd: string; revision: number; mode?: Viewer; document?: PreviewViewState; top: number; left: number; wrap: boolean; cache: PreviewContentCache; current(): boolean; preview?: { call: WorkbenchCall; path: string; owner: PreviewContentOwner; dispose(): void } }
 export const fileTabView = (cache = new PreviewContentCache(), current = () => true): FileTabView => ({ expanded: new Set(), levels: new Map(), cwd: '', revision: 0, top: 0, left: 0, wrap: true, cache, current });
 const byName = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
 function Reload({ reload }: { reload: () => void }) {
   const tx = useTranslation(); const label = tx('artifacts:workbench.refresh');
-  return <button type="button" className={css.tool} aria-label={label} title={label} onClick={reload}><IconRefreshOutline16/></button>;
+  return <button type="button" className={workbenchFilesCss.tool} aria-label={label} title={label} onClick={reload}><IconRefreshOutline16/></button>;
 }
+const IGNORED_SEARCH_DIRS = new Set(['.git', 'node_modules', 'target', 'dist', '.next', '.turbo', '.cache']);
+const MAX_SEARCH_MATCHES = 200;
+const MAX_SEARCH_DIRS = 250;
+
 export function WorkspaceFiles({ call, view, onOpen, embedded = false, current }: { call: WorkbenchCall; view: FileTabView; onOpen: (path: string) => void; embedded?: boolean; current?: string }) {
   const tx = useTranslation(), [, redraw] = useReducer(n => n + 1, 0);
   const [revision, setRevision] = useState(view.revision), body = useRef<HTMLDivElement>(null);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [query, setQuery] = useState('');
+  const [searchState, setSearchState] = useState<{ results: string[]; loading: boolean; error: string }>({ results: [], loading: false, error: '' });
+  const searchInput = useRef<HTMLInputElement>(null);
   useLayoutEffect(() => {
     const el = body.current!; el.scrollTop = view.top;
     if (view.treeFocus) [...el.querySelectorAll<HTMLElement>('[data-files-path]')].find(row => row.dataset.filesPath === view.treeFocus)?.querySelector<HTMLButtonElement>('button')?.focus({ preventScroll: true });
@@ -48,10 +56,100 @@ export function WorkspaceFiles({ call, view, onOpen, embedded = false, current }
       view.treeFocus = active instanceof HTMLElement && el.contains(active) ? active.closest<HTMLElement>('[data-files-path]')?.dataset.filesPath : undefined;
     };
   }, [view]);
+  useEffect(() => {
+    if (searchOpen) searchInput.current?.focus();
+  }, [searchOpen]);
+  const trimmedQuery = query.trim().toLowerCase();
+  useEffect(() => {
+    if (!searchOpen || !trimmedQuery) {
+      setSearchState({ results: [], loading: false, error: '' });
+      return;
+    }
+    const abort = new AbortController();
+    setSearchState(prev => ({ ...prev, loading: true, error: '' }));
+    void (async () => {
+      const queue: string[] = [''];
+      const matches: string[] = [];
+      let visited = 0;
+      try {
+        while (queue.length > 0 && visited < MAX_SEARCH_DIRS && matches.length < MAX_SEARCH_MATCHES) {
+          if (abort.signal.aborted) return;
+          const dir = queue.shift()!;
+          visited += 1;
+          let level = view.levels.get(dir);
+          if (!level) {
+            level = await call({ kind: 'files', path: dir }, abort.signal);
+            if (abort.signal.aborted || revision !== view.revision) return;
+            view.levels.set(dir, level);
+          }
+          for (const entry of level.entries ?? []) {
+            if (entry.link) continue;
+            const child = [dir, entry.name].filter(Boolean).join('/');
+            if (entry.directory) {
+              if (!IGNORED_SEARCH_DIRS.has(entry.name)) queue.push(child);
+            } else if (child.toLowerCase().includes(trimmedQuery)) {
+              matches.push(child);
+              if (matches.length >= MAX_SEARCH_MATCHES) break;
+            }
+          }
+        }
+        if (!abort.signal.aborted) {
+          matches.sort((a, b) => byName.compare(a, b));
+          setSearchState({ results: matches, loading: false, error: '' });
+        }
+      } catch (cause) {
+        if (!abort.signal.aborted) setSearchState({ results: matches, loading: false, error: String(cause) });
+      }
+    })();
+    return () => abort.abort();
+  }, [searchOpen, trimmedQuery, call, view, revision]);
   const loaded = useCallback((result: WorkbenchResult) => { view.cwd = result.cwd ?? ''; redraw(); }, [view]);
-  return <section className={css.root} aria-label={tx('artifacts:workbench.files')} data-workbench-files>
-    {!embedded && <div className={css.header}><PathLabel path={view.cwd} className={css.path}/><Reload reload={() => { view.revision++; view.levels.clear(); setRevision(view.revision); }}/><OpenFileApp call={call} path="" directory/></div>}
-    <div className={css.body} ref={body} data-files-body><Directory path="" {...{ call, view, revision, onOpen, loaded, current }}/></div>
+  return <section className={workbenchFilesCss.root} aria-label={tx('artifacts:workbench.files')} data-workbench-files>
+    {!embedded && <div className={workbenchFilesCss.header}>
+      <PathLabel path={view.cwd} className={workbenchFilesCss.path}/>
+      <Reload reload={() => { view.revision++; view.levels.clear(); setRevision(view.revision); }}/>
+      <button type="button" className={workbenchFilesCss.tool} aria-label={tx('artifacts:workbench.search-files')} title={tx('artifacts:workbench.search-files')} aria-expanded={searchOpen} aria-pressed={searchOpen} data-files-search-toggle=""
+        onClick={() => { setSearchOpen(open => { if (open) setQuery(''); return !open; }); }}>
+        <IconSearchOutline16/>
+      </button>
+      <OpenFileApp call={call} path="" directory/>
+    </div>}
+    {searchOpen && <div className={workbenchFilesCss.searchBar}>
+      <div className={workbenchFilesCss.searchField}>
+        <IconSearchOutline16 size={13} className={workbenchFilesCss.searchIcon}/>
+        <input ref={searchInput} type="search" className={workbenchFilesCss.searchInput} data-files-search="" aria-label={tx('artifacts:workbench.search-files')} placeholder={tx('artifacts:workbench.search-placeholder')}
+          value={query} onChange={event => setQuery(event.currentTarget.value)}
+          onKeyDown={event => {
+            if (event.key === 'Escape') {
+              event.stopPropagation();
+              if (query) setQuery('');
+              else setSearchOpen(false);
+            }
+          }}/>
+        {query && <button type="button" className={workbenchFilesCss.searchClear} aria-label={tx('artifacts:workbench.search-clear')} onClick={() => { setQuery(''); searchInput.current?.focus(); }}><IconCloseOutline16 size={12}/></button>}
+      </div>
+    </div>}
+    <div className={workbenchFilesCss.body} ref={body} data-files-body>
+      {searchOpen && trimmedQuery ? (
+        <ul className={workbenchFilesCss.level}>
+          {searchState.error && <li className={workbenchFilesCss.noteCls} role="alert">{searchState.error}</li>}
+          {searchState.loading && !searchState.results.length && <li className={workbenchFilesCss.noteCls}>{tx('artifacts:workbench.loading')}</li>}
+          {!searchState.loading && !searchState.error && !searchState.results.length && <li className={workbenchFilesCss.noteCls} data-files-row="search-empty">{tx('artifacts:workbench.search-empty')}</li>}
+          {searchState.results.map(filePath => {
+            const slash = filePath.lastIndexOf('/');
+            const name = slash >= 0 ? filePath.slice(slash + 1) : filePath;
+            const dir = slash >= 0 ? filePath.slice(0, slash) : '';
+            return <li className={workbenchFilesCss.item} key={filePath} data-files-path={filePath}>
+              <button type="button" className={workbenchFilesCss.row} aria-current={filePath === current ? 'page' : undefined} title={filePath} onClick={() => onOpen(filePath)}>
+                <FileTypeIcon path={name} size={16} className={workbenchFilesCss.fileIcon}/>
+                <span className={workbenchFilesCss.name}>{name}</span>
+                {dir && <span className={workbenchFilesCss.searchDir}>{dir}</span>}
+              </button>
+            </li>;
+          })}
+        </ul>
+      ) : <Directory path="" {...{ call, view, revision, onOpen, loaded, current }}/>}
+    </div>
   </section>;
 }
 function Directory({ path, call, view, revision, onOpen, loaded, current }: { path: string; call: WorkbenchCall; view: FileTabView; revision: number; onOpen: (path: string) => void; loaded: (result: WorkbenchResult) => void; current?: string }) {
@@ -67,13 +165,13 @@ function Directory({ path, call, view, revision, onOpen, loaded, current }: { pa
     return () => abort.abort();
   }, [call, path, view, revision, loaded]);
   const value = view.levels.get(path);
-  return <ul className={css.level}>
-    {error ? <li className={css.note} role="alert">{error}</li> : !value ? <li className={css.note}>{tx('artifacts:workbench.loading')}</li> : !value.entries?.length ? <li className={css.note}>{tx('artifacts:workbench.empty')}</li> : [...value.entries].sort((a,b) => Number(b.directory) - Number(a.directory) || byName.compare(a.name,b.name)).map(entry => {
+  return <ul className={workbenchFilesCss.level}>
+    {error ? <li className={workbenchFilesCss.noteCls} role="alert">{error}</li> : !value ? <li className={workbenchFilesCss.noteCls}>{tx('artifacts:workbench.loading')}</li> : !value.entries?.length ? <li className={workbenchFilesCss.noteCls}>{tx('artifacts:workbench.empty')}</li> : [...value.entries].sort((a,b) => Number(b.directory) - Number(a.directory) || byName.compare(a.name,b.name)).map(entry => {
       const child = [path, entry.name].filter(Boolean).join('/'), expanded = view.expanded.has(child);
-      return <li className={css.item} key={entry.name} data-files-path={child}>
-        <button type="button" className={css.row} aria-current={child === current ? 'page' : undefined} disabled={entry.link} title={entry.link ? tx('artifacts:workbench.symlink') : entry.name} aria-expanded={entry.directory ? expanded : undefined} onClick={() => {
+      return <li className={workbenchFilesCss.item} key={entry.name} data-files-path={child}>
+        <button type="button" className={workbenchFilesCss.row} aria-current={child === current ? 'page' : undefined} disabled={entry.link} title={entry.link ? tx('artifacts:workbench.symlink') : entry.name} aria-expanded={entry.directory ? expanded : undefined} onClick={() => {
           if (entry.directory) { if (expanded) view.expanded.delete(child); else view.expanded.add(child); redraw(); } else onOpen(child);
-        }}>{entry.directory ? expanded ? <IconFolderOpenOutline16 className={css.icon}/> : <IconFolderClose16 className={css.icon}/> : <FileTypeIcon path={entry.name} size={16} className={css.fileIcon}/>}<span className={css.name}>{entry.name}</span></button>
+        }}>{entry.directory ? expanded ? <IconFolderOpenOutline16 className={workbenchFilesCss.icon}/> : <IconFolderClose16 className={workbenchFilesCss.icon}/> : <FileTypeIcon path={entry.name} size={16} className={workbenchFilesCss.fileIcon}/>}<span className={workbenchFilesCss.name}>{entry.name}</span></button>
         {entry.directory && expanded && <Directory path={child} {...{ call, view, revision, onOpen, loaded, current }}/ >}
       </li>;
     })}
@@ -81,6 +179,7 @@ function Directory({ path, call, view, revision, onOpen, loaded, current }: { pa
 }
 export function WorkspaceFile({ path, call, view, onOpen, visible = true, navigator, tools }: { navigator?: ReactNode; tools?: ReactNode; visible?: boolean; path: string; call: WorkbenchCall; view: FileTabView; onOpen:(path:string)=>void }) {
   const tx = useTranslation();
+  const nativeStep = call.nativeStepPreview === true && /\.(?:step|stp)$/i.test(path);
   const [wrap, setWrap] = useState(view.wrap);
   const [mode, setMode] = useState<Viewer>(view.mode ?? viewersForPath(path)[0]);
   if (!view.preview || view.preview.path !== path) {
@@ -122,7 +221,7 @@ export function WorkspaceFile({ path, call, view, onOpen, visible = true, naviga
     if (mode === 'geometry' && !visible) return;
     view.cache.release(owner); owner.activate();
   }, [owner, view, mode, visible]);
-  useEffect(() => { if (mode === 'geometry' && !visible) return; if (mode === 'geometry') preloadGeometry(path); if (mode) owner.ensure(mode === 'geometry' ? 'geometry' : mode === 'office' ? path.toLowerCase().endsWith('.docx') ? 'docx' : 'pptx' : loadsBytes(mode) ? 'bytes' : 'pages', Math.max(view.document?.textLoadedLines ?? 0, view.line ?? 0)); }, [owner, mode, path, visible]);
+  useEffect(() => { if (mode === 'geometry' && !visible) return; if (mode === 'geometry') preloadGeometry(path, nativeStep ? 'glb' : undefined); if (mode) owner.ensure(mode === 'geometry' ? 'geometry' : mode === 'office' ? path.toLowerCase().endsWith('.docx') ? 'docx' : 'pptx' : loadsBytes(mode) ? 'bytes' : 'pages', Math.max(view.document?.textLoadedLines ?? 0, view.line ?? 0)); }, [owner, mode, path, nativeStep, visible]);
   useLayoutEffect(() => {
     const el = scroll.current;
     if (!el || view.line === undefined || !['code', 'text'].includes(mode) || !value.page?.eof && value.loadedLines < view.line) return;
@@ -145,17 +244,17 @@ export function WorkspaceFile({ path, call, view, onOpen, visible = true, naviga
   const bytes = value.data ?? new Uint8Array();
   const fullPath = view.cwd ? `${view.cwd.replace(/\/$/, '')}/${path}` : path;
   const more = value.page && !value.page.eof && <Button disabled={value.loading} onClick={() => owner.more()}>{tx(value.loading ? 'artifacts:document.loading' : 'artifacts:artifact-preview.load-more')}</Button>;
-  return <PreviewFrame path={fullPath} data-workbench-file={path} navigator={navigator} tools={<><ViewerMenu choices={viewersForPath(path)} mode={mode} select={next => { view.mode = next; setMode(next); }}/><button hidden={mode !== 'text' && mode !== 'code'} type="button" className={css.tool} aria-label={tx('artifacts:artifact-preview.wrap-lines')} aria-pressed={wrap} title={tx('artifacts:artifact-preview.wrap-lines')} onClick={() => { view.wrap = !wrap; setWrap(!wrap); }}><IconWrapLinesOutline16/></button><Reload reload={() => owner.refresh()}/><OpenFileApp call={call} path={path} directory={false}/>{tools}</>}>
-    {failure !== undefined && <div className={css.note} role="alert"><p>{tx(`artifacts:document.${failure}`)}</p>{!['source_missing','source_unavailable','authorization_revoked','obsolete'].includes(failure) && !(failure === 'too_large' && value.text === undefined) && <Button onClick={() => owner.retry()}>{tx('artifacts:artifact-preview.retry-preview')}</Button>}</div>}
-    {mode !== 'geometry' && !owner.automaticRefresh && <p className={css.note} role="note">{tx('artifacts:document.manual-refresh')}</p>}
-    {value.text === '' && value.page?.eof && <p className={css.note}>{tx('artifacts:document.empty')}</p>}
-    {!mode ? <p className={css.note}>{tx('artifacts:artifact-preview.this-artifact-has-no-supported-inline-viewer')}</p> : !loaded ? error === undefined && <LoadingIndicator label={mode === 'geometry' && value.loading ? <GeometryLoading stage="reading"/> : tx('artifacts:workbench.loading')}/> : mode !== 'text' && mode !== 'code' ? <div ref={scroll} className={css.document} onScroll={reading.onScroll}><DocumentBody key={mode} visible={visible} call={call} onOpen={onOpen} mode={mode} text={value.text ?? ''} bytes={bytes} path={path} view={view} signal={lifetime.signal} retry={() => owner.retry()}/>{more}</div> : mode === 'code' ? <div className={css.renderer} data-wrap={wrap}><CodeBlock className={css.code} contentRef={scroll} code={value.text ?? ''} lang={languageForPath(path)} lineNumbers copyLabel={tx('common:search-block.copy')} copiedLabel={tx('common:search-block.copied')} toolbarLabel={tx('artifacts:workbench.code')}/>{more}</div> : <div ref={scroll} className={css.plainText} data-wrap={wrap} onScroll={event => {
+  return <PreviewFrame path={fullPath} data-workbench-file={path} navigator={navigator} tools={<><ViewerMenu choices={viewersForPath(path)} mode={mode} select={next => { view.mode = next; setMode(next); }}/><button hidden={mode !== 'text' && mode !== 'code'} type="button" className={workbenchFilesCss.tool} aria-label={tx('artifacts:artifact-preview.wrap-lines')} aria-pressed={wrap} title={tx('artifacts:artifact-preview.wrap-lines')} onClick={() => { view.wrap = !wrap; setWrap(!wrap); }}><IconWrapLinesOutline16/></button><Reload reload={() => owner.refresh()}/><OpenFileApp call={call} path={path} directory={false}/>{tools}</>}>
+    {failure !== undefined && <div className={workbenchFilesCss.noteCls} role="alert"><p>{tx(`artifacts:document.${failure}`)}</p>{!['source_missing','source_unavailable','authorization_revoked','obsolete'].includes(failure) && !(failure === 'too_large' && value.text === undefined) && <Button onClick={() => owner.retry()}>{tx('artifacts:artifact-preview.retry-preview')}</Button>}</div>}
+    {mode !== 'geometry' && !owner.automaticRefresh && <p className={workbenchFilesCss.noteCls} role="note">{tx('artifacts:document.manual-refresh')}</p>}
+    {value.text === '' && value.page?.eof && <p className={workbenchFilesCss.noteCls}>{tx('artifacts:document.empty')}</p>}
+    {!mode ? <p className={workbenchFilesCss.noteCls}>{tx('artifacts:artifact-preview.this-artifact-has-no-supported-inline-viewer')}</p> : !loaded ? error === undefined && <LoadingIndicator label={mode === 'geometry' && value.loading ? <GeometryLoading stage="reading"/> : tx('artifacts:workbench.loading')}/> : mode !== 'text' && mode !== 'code' ? <div ref={scroll} className={workbenchFilesCss.document} onScroll={reading.onScroll}><DocumentBody key={mode} visible={visible} call={call} onOpen={onOpen} mode={mode} text={value.text ?? ''} bytes={bytes} path={path} view={view} signal={lifetime.signal} retry={() => owner.retry()}/>{more}</div> : mode === 'code' ? <div className={workbenchFilesCss.renderer} data-wrap={wrap}><CodeBlock className={workbenchFilesCss.code} contentRef={scroll} code={value.text ?? ''} lang={languageForPath(path)} lineNumbers copyLabel={tx('common:search-block.copy')} copiedLabel={tx('common:search-block.copied')} toolbarLabel={tx('artifacts:workbench.code')}/>{more}</div> : <div ref={scroll} className={workbenchFilesCss.plainText} data-wrap={wrap} onScroll={event => {
       const node = event.currentTarget; reading.onScroll(event);
       if (value.page && !value.page.eof && !value.loading && error === undefined && node.scrollHeight - node.scrollTop - node.clientHeight < 160) owner.more();
     }}><TextLines text={value.text ?? ''}/>{more}</div>}
   </PreviewFrame>;
 }
-function OpenFileApp({ call, path, directory }: { call: WorkbenchCall; path: string; directory: boolean }) {
+export function OpenFileApp({ call, path, directory }: { call: WorkbenchCall; path: string; directory: boolean }) {
   const tx = useTranslation();
   const [apps, setApps] = useState<DesktopApplication[]>([]), [selected, setSelected] = useState<string>(), [menu, setMenu] = useState(false), [error, setError] = useState(''), [busy, setBusy] = useState(false);
   const live = useRef(true), pending = useRef(false);
@@ -171,9 +270,9 @@ function OpenFileApp({ call, path, directory }: { call: WorkbenchCall; path: str
     catch (cause) { if (live.current) setError(String(cause)); }
     finally { pending.current = false; if (live.current) setBusy(false); }
   };
-  return <div className={css.openApp}>
-    <Menu open={menu} onClose={() => setMenu(false)} align="end" dense autoFocus items={apps.map(a => ({ id: a.id, label: a.label }))} selectedId={app?.id} onSelect={id => { setSelected(id); setMenu(false); void launch(id as 'files' | 'code'); }} anchor={<div className={css.split}>
+  return <div className={workbenchFilesCss.openApp}>
+    <Menu open={menu} onClose={() => setMenu(false)} align="end" dense autoFocus items={apps.map(a => ({ id: a.id, label: a.label }))} selectedId={app?.id} onSelect={id => { setSelected(id); setMenu(false); void launch(id as 'files' | 'code'); }} anchor={<div className={workbenchFilesCss.split}>
       <button type="button" disabled={!app || busy} aria-label={label} title={label} onClick={() => void launch()}>{app?.id === 'code' ? <IconCodeOutline16/> : <IconFolderOpenOutline16/>}</button><button type="button" disabled={!apps.length || busy} aria-label={tx(directory ? 'agent:desktop.choose' : 'artifacts:workbench.choose-application')} aria-haspopup="menu" aria-expanded={menu} onClick={() => setMenu(!menu)}><IconChevronDownOutline14 size={10}/></button>
-    </div>}/>{error && <span role="alert" className={css.launchError}>{error}</span>}
+    </div>}/>{error && <span role="alert" className={workbenchFilesCss.launchError}>{error}</span>}
   </div>;
 }

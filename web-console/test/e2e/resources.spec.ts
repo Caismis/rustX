@@ -5,7 +5,7 @@ import {join} from 'node:path';
 import {PNG} from 'pngjs';
 import {startDogfood} from './dogfood-server';
 import {routeWorkspaceHost} from './workspace-host';
-import {connectRemote,newSubagent,openResourceModule,openSettingsPage,returnHome} from './shell-actions';
+import {connectRemote,editMcpConnection,newSubagent,openResourceModule,openSettingsPage,returnHome} from './shell-actions';
 import {captureEvidence} from './screenshot';
 import {wireProbe} from './wire-probe';
 
@@ -15,16 +15,77 @@ async function workspace(page:Page,scope:Locator) {
  await page.getByRole('menuitem',{name:'Workspace A',exact:true}).click();
 }
 async function checkCatalogView(scope: Locator, item: Locator) {
-  const list = scope.getByRole('button', { name: 'List view', exact: true });
-  await list.click();
-  await expect(list).toHaveAttribute('aria-pressed', 'true');
-  await expect(item).toBeVisible();
-  const cards = scope.getByRole('button', { name: 'Card view', exact: true });
-  await cards.click();
-  await expect(cards).toHaveAttribute('aria-pressed', 'true');
   await expect(item).toBeVisible();
   expect(await scope.locator(':scope > div').evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
 }
+
+test('subagent icons reuse the offline picker and persist to the owning Workspace', async ({ page }) => {
+  const fixture = await startDogfood();
+  const errors: string[] = [];
+  const remoteIconRequests: string[] = [];
+  page.on('pageerror', error => errors.push(error.message));
+  page.on('request', request => {
+    if (new URL(request.url()).hostname.includes('iconify')) remoteIconRequests.push(request.url());
+  });
+  const workspaceProfiles = join(fixture.workspaceA, '.agents/agents');
+  const workspaceProfile = join(workspaceProfiles, 'icon-reviewer.toml');
+  const globalProfile = join(fixture.directory, 'home/rustx/.agents/agents/icon-reviewer.toml');
+  try {
+    await routeWorkspaceHost(page, fixture);
+    await page.goto('/');
+    await connectRemote(page, fixture.endpoint, fixture.token);
+    await expect(page).toHaveTitle(/rustX/);
+    const surface = await openResourceModule(page, 'subagents', 'Workspace A');
+    const create = await newSubagent(surface, 'icon-reviewer');
+    const picker = surface.getByRole('button', { name: 'Choose subagent icon', exact: true });
+    const search = surface.getByRole('searchbox');
+    const save = surface.getByRole('button', { name: 'Save', exact: true });
+    await picker.click();
+    await expect(search).toBeFocused();
+    await search.fill('shield-check');
+    await search.press('Enter');
+    await expect(create).toBeVisible();
+    expect(existsSync(workspaceProfile)).toBe(false);
+    await captureEvidence(page, 'subagent-icon-picker-desktop');
+    await surface.getByRole('option', { name: 'shield-check', exact: true }).click();
+    await expect(picker).toBeFocused();
+    await expect(picker.locator('svg.iconify--lucide')).toBeVisible();
+    await save.click();
+    const card = surface.getByRole('listitem', { name: 'icon-reviewer', exact: true });
+    await expect(card.locator('svg.iconify--lucide')).toBeVisible();
+    expect(readFileSync(workspaceProfile, 'utf8')).toMatch(/^icon = ["']lucide:shield-check["']/m);
+    expect(existsSync(globalProfile)).toBe(false);
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await surface.getByRole('button', { name: 'List view', exact: true }).click();
+    const row = surface.getByRole('listitem', { name: 'icon-reviewer', exact: true });
+    await expect(row.locator('svg.iconify--lucide')).toBeVisible();
+    await row.getByRole('button', { name: 'icon-reviewer', exact: true }).click();
+    await picker.click();
+    await search.fill('shield-check');
+    await expect(surface.getByRole('option', { name: 'shield-check', exact: true })).toHaveAttribute('aria-selected', 'true');
+    await expect.poll(() => search.evaluate(element => {
+      const bounds = element.getBoundingClientRect();
+      const clip = element.closest('[data-resource-module]')!.getBoundingClientRect();
+      return bounds.left >= clip.left && bounds.right <= Math.min(clip.right, innerWidth)
+        && element === document.elementFromPoint(bounds.left + 4, bounds.top + bounds.height / 2);
+    }), { timeout: 10_000 }).toBe(true);
+    await captureEvidence(page, 'subagent-icon-picker-mobile');
+    await search.press('Escape');
+    await expect(picker).toBeFocused();
+    await picker.click();
+    await surface.getByRole('button', { name: 'Reset icon' }).click();
+    await expect(picker).toBeFocused();
+    await expect(picker.locator('svg.iconify--lucide')).toHaveCount(0);
+    await save.click();
+    await expect(row.getByRole('button', { name: 'icon-reviewer', exact: true })).toBeVisible();
+    await expect(row.locator('svg.iconify--lucide')).toHaveCount(0);
+    expect(readFileSync(workspaceProfile, 'utf8')).not.toMatch(/^icon\s*=/m);
+    expect(remoteIconRequests).toEqual([]);
+    expect(errors).toEqual([]);
+  } finally { await fixture.stop(false); }
+});
 
 test('skill cards render, edit and upload package display information from the workspace', async ({page}) => {
   const f = await startDogfood();
@@ -63,10 +124,27 @@ test('skill cards render, edit and upload package display information from the w
     await expect(pdf.locator('img')).toHaveAttribute('src', /^data:image\/svg\+xml;base64,/);
     await expect.poll(() => pdf.locator('img').evaluate(img => (img as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
     await skills.getByRole('searchbox').clear();
+    const backToList = skills.getByRole('button', {name: 'Skills', exact: true});
+    const save = async (editor: Locator) => {
+      const saveButton = editor.getByRole('button', {name: 'Save', exact: true});
+      await saveButton.click();
+      // A committed save clears the staged draft only once the refreshed
+      // display lands, so the footer settling is the write acknowledgement.
+      await expect(saveButton).toBeDisabled({ timeout: 20000 });
+    };
+    const cancel = async (editor: Locator) => {
+      const cancelButton = editor.getByRole('button', {name: 'Cancel', exact: true});
+      if (await cancelButton.isEnabled()) await cancelButton.click();
+      await expect(cancelButton).toBeDisabled();
+    };
+    // Display metadata edits stage into an in-page detail view (not a dialog):
+    // the shared footer commits them, and '← Skills' returns to the catalog.
     const edit = async (name: string) => {
       await skills.getByRole('button', {name: `Actions for ${name}`, exact: true}).click();
       await page.getByRole('menuitem', {name: 'Edit display information', exact: true}).click();
-      return page.getByRole('dialog', {name: 'Edit display information', exact: true});
+      const editor = skills;
+      await expect(editor.getByRole('heading', {name: 'Edit display information', exact: true})).toBeVisible();
+      return editor;
     };
     const upload = async (editor: Locator, file: {name: string; mimeType: string; buffer: Buffer}) => {
       const choosing = page.waitForEvent('filechooser');
@@ -77,10 +155,10 @@ test('skill cards render, edit and upload package display information from the w
       name: 'updated-pdf.svg', mimeType: 'image/svg+xml', buffer: Buffer.from(originalIcon.replace('red', '#5369dc')),
     };
     const globalEditor = await edit('PDF Toolkit');
-    await globalEditor.getByText('Existing asset paths', {exact: true}).click();
     await expect(globalEditor.getByLabel('Small icon path')).toHaveValue('./assets/pdf.svg');
     await globalEditor.getByLabel('Short description').fill('Review PDF pages');
-    await globalEditor.getByRole('button', {name: 'Save', exact: true}).click();
+    await save(globalEditor);
+    await backToList.click();
     await expect(pdf).toContainText('Review PDF pages');
     expect(readFileSync(globalMetadata, 'utf8')).toContain('brand_color:');
     expect(readFileSync(globalMetadata, 'utf8')).toContain('allow_implicit_invocation: false');
@@ -92,17 +170,21 @@ test('skill cards render, edit and upload package display information from the w
     await upload(staleEditor, updatedIcon);
     await expect(staleEditor.getByText(updatedIcon.name)).toBeVisible();
     await staleEditor.getByRole('button', {name: 'Save', exact: true}).click();
-    await expect(staleEditor.getByRole('alert')).toBeVisible();
+    // The page-level save surfaces a CAS conflict in the shared footer, after
+    // the remote write roundtrip refuses the stale base.
+    await expect(staleEditor.getByRole('alert')).toBeVisible({ timeout: 20000 });
     expect(readFileSync(globalMetadata, 'utf8')).toBe(externalEdit);
     expect(readdirSync(globalAssets)).toEqual(['pdf.svg']);
-    await staleEditor.getByRole('button', {name: 'Cancel', exact: true}).click();
+    await cancel(staleEditor);
+    await backToList.click();
     await expect(pdf).toContainText('Inspect a PDF');
 
     const uploadedPreview = `data:image/svg+xml;base64,${updatedIcon.buffer.toString('base64')}`;
     const previewOnly = await edit('PDF Toolkit');
     await upload(previewOnly, updatedIcon);
     await expect(previewOnly.locator('img')).toHaveAttribute('src', uploadedPreview);
-    await previewOnly.getByRole('button', {name: 'Cancel', exact: true}).click();
+    await cancel(previewOnly);
+    await backToList.click();
     expect(readdirSync(globalAssets)).toEqual(['pdf.svg']);
     expect(readFileSync(globalMetadata, 'utf8')).toBe(externalEdit);
 
@@ -114,7 +196,8 @@ test('skill cards render, edit and upload package display information from the w
     await expect(globalUpload.locator('img')).toHaveAttribute('src', uploadedPreview);
     await expect(globalUpload.getByRole('alert')).toHaveCount(0);
     await captureEvidence(globalUpload, 'skill-icon-upload-desktop');
-    await globalUpload.getByRole('button', {name: 'Save', exact: true}).click();
+    await save(globalUpload);
+    await backToList.click();
     await expect(pdf.locator('img')).toHaveAttribute('src', uploadedPreview);
     const globalYaml = readFileSync(globalMetadata, 'utf8');
     const globalIconPath = globalYaml.match(/icon_small: (\.\/assets\/icon-[0-9a-f]{64}\.svg)/)?.[1];
@@ -126,8 +209,8 @@ test('skill cards render, edit and upload package display information from the w
     const repeatUpload = await edit('PDF Toolkit');
     await upload(repeatUpload, updatedIcon);
     await expect(repeatUpload.getByText(updatedIcon.name)).toBeVisible();
-    await repeatUpload.getByRole('button', {name: 'Save', exact: true}).click();
-    await expect(repeatUpload).toHaveCount(0);
+    await save(repeatUpload);
+    await backToList.click();
     expect(readdirSync(globalAssets)).toEqual(savedGlobalAssets);
 
     await page.setViewportSize({width: 390, height: 844});
@@ -135,9 +218,10 @@ test('skill cards render, edit and upload package display information from the w
     await workspaceEditor.getByLabel('Display name').fill('Review Toolkit');
     await workspaceEditor.getByLabel('Short description').fill('Review workspace changes');
     await workspaceEditor.getByRole('button', {name: 'Choose Iconify icon', exact: true}).click();
-    await workspaceEditor.getByRole('searchbox').fill('book-open');
+    await workspaceEditor.getByRole('searchbox', {name: 'Search icons', exact: true}).fill('book-open');
     await workspaceEditor.getByRole('option', {name: 'book-open', exact: true}).click();
-    await workspaceEditor.getByRole('button', {name: 'Save', exact: true}).click();
+    await save(workspaceEditor);
+    await backToList.click();
     const review = skills.getByRole('listitem', {name: 'Review Toolkit', exact: true});
     await expect(review).toContainText('Review workspace changes');
     await expect(review.locator('svg.iconify')).toBeVisible();
@@ -160,7 +244,8 @@ test('skill cards render, edit and upload package display information from the w
     expect(readFileSync(localMetadata, 'utf8')).toContain('icon: lucide:book-open');
     expect(readdirSync(globalAssets)).toEqual(savedGlobalAssets);
     unlinkSync(localAssets);
-    await workspaceUpload.getByRole('button', {name: 'Save', exact: true}).click();
+    await save(workspaceUpload);
+    await backToList.click();
     await expect(review.locator('img')).toHaveAttribute('src', workspacePreview);
     const localYaml = readFileSync(localMetadata, 'utf8');
     const localIconPath = localYaml.match(/icon_small: (\.\/assets\/icon-[0-9a-f]{64}\.png)/)?.[1];
@@ -170,9 +255,10 @@ test('skill cards render, edit and upload package display information from the w
     expect(readFileSync(globalMetadata, 'utf8')).toBe(globalYaml);
     const reopened = await edit('Review Toolkit');
     await expect(reopened.locator('img')).toHaveAttribute('src', workspacePreview);
-    await reopened.getByRole('button', {name: 'Cancel', exact: true}).click();
+    await backToList.click();
     await review.getByRole('button', {name: 'Review Toolkit', exact: true}).click();
-    await expect(page.getByRole('dialog', {name: 'Review Toolkit', exact: true})).toContainText('Original instructions.');
+    await expect(skills.getByRole('heading', {name: 'Review Toolkit', exact: true})).toBeVisible();
+    await expect(skills).toContainText('Original instructions.');
     expect(errors).toEqual([]);
   } finally { await f.stop(false); }
 });
@@ -180,6 +266,9 @@ test('skill cards render, edit and upload package display information from the w
 test('skill directories copy, move and delete from their exact scopes', async ({page}) => {
   const fixture = await startDogfood();
   const errors: string[] = [];
+  const wire = await wireProbe(page);
+  let deletingGlobal = false;
+  let catalogBeforeSourceRefresh: Set<string | number> | undefined;
   page.on('pageerror', error => errors.push(error.message));
   try {
     const user = join(fixture.directory, 'home/rustx/.agents/skills');
@@ -204,7 +293,13 @@ test('skill directories copy, move and delete from their exact scopes', async ({
     const localShadow = seed(local, 'shadow-guide', 'Workspace shadow definition');
     writeFileSync(fixture.settings, readFileSync(fixture.settings, 'utf8') + '\n[agent]\nskills = "all"\n');
 
-    await routeWorkspaceHost(page, fixture);
+    await routeWorkspaceHost(page, fixture, undefined, request => {
+      if (!deletingGlobal || catalogBeforeSourceRefresh || !request.url().endsWith('/configuration')) return;
+      const body = request.postDataJSON();
+      if (body.operation?.expected_directory === fixture.workspaceA && body.operation.kind === 'read') {
+        catalogBeforeSourceRefresh = new Set(wire.requests.filter(row => row.method === 'skills/list').map(row => row.id));
+      }
+    });
     await page.goto('/');
     await connectRemote(page, fixture.endpoint, fixture.token);
     await expect(page).toHaveTitle(/rustX/);
@@ -214,10 +309,19 @@ test('skill directories copy, move and delete from their exact scopes', async ({
     const card = (group: Locator, name: string) => group.getByRole('listitem', {name, exact: true});
     const action = async (row: Locator, name: string) => {
       const menuButton = row.getByRole('button', {name: /^Actions for /});
-      if (await menuButton.getAttribute('aria-expanded') !== 'true') {
-        await menuButton.click({timeout: 8_000});
+      const item = page.getByRole('menuitem', {name, exact: true});
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        if (await menuButton.getAttribute('aria-expanded') !== 'true') {
+          await menuButton.click({timeout: 8_000});
+        }
+        await item.click({timeout: 8_000});
+        // An observation-driven card refresh can swap the open menu mid-click:
+        // the click lands on the stale node, the item never fires and the menu
+        // stays open. Only a menu that actually closed proves the item ran.
+        try { await item.waitFor({state: 'hidden', timeout: 2_000}); return; }
+        catch { /* menu still open — retry */ }
       }
-      await page.getByRole('menuitem', {name, exact: true}).click({timeout: 8_000});
+      throw new Error(`menuitem '${name}' never fired`);
     };
     const transfer = async (row: Locator, name: string, operation: 'Copy' | 'Move') => {
       await action(row, name);
@@ -338,15 +442,26 @@ test('skill directories copy, move and delete from their exact scopes', async ({
     await deleteDialog.getByRole('button', {name: 'Cancel', exact: true}).click();
     expect(existsSync(globalShadow)).toBe(true);
     await action(card(global, 'shadow-guide'), 'Delete');
+    deletingGlobal = true;
     await deleteDialog.getByRole('button', {name: 'Delete', exact: true}).click();
     await expect(card(global, 'shadow-guide')).toHaveCount(0);
+    // Deletion rescans the catalogs immediately and again when the source read
+    // settles. Wait for the workspace catalog requested after that real Host
+    // response; the first rescan can remove the Global card before the source
+    // read starts the second, disabling an already opened Delete menu mid-click.
+    await expect.poll(() => wire.responses.some(reply => {
+      const request = wire.requests.find(row => row.id === reply.id);
+      return catalogBeforeSourceRefresh && !catalogBeforeSourceRefresh.has(reply.id)
+        && request?.method === 'skills/list' && request.params.target.kind === 'workspace'
+        && request.params.target.directory === fixture.workspaceA && reply.result?.type === 'skills';
+    })).toBe(true);
     expect(existsSync(globalShadow)).toBe(false);
     expect(existsSync(localShadow)).toBe(true);
     await action(workspaceCopy, 'Delete');
     await expect(deleteDialog).toContainText('Workspace A');
     await deleteDialog.getByRole('button', {name: 'Delete', exact: true}).click();
     await expect(workspaceCopy).toHaveCount(0);
-    expect(existsSync(workspaceCopyPath)).toBe(false);
+    await expect.poll(() => existsSync(workspaceCopyPath)).toBe(false);
     await expect(page.locator('vite-error-overlay')).toHaveCount(0);
     expect(errors).toEqual([]);
   } finally { await fixture.stop(false); }
@@ -355,6 +470,12 @@ test('skill directories copy, move and delete from their exact scopes', async ({
 for(const width of [1440,390]) test(`independent resources have exact global and workspace toggles, and read-only skills at ${width}px`,async({page})=>{
  const f=await startDogfood();
  const wire=await wireProbe(page);
+ const catalogReads: string[] = [];
+ page.on('request', request => {
+   if (request.method() !== 'POST' || !request.url().endsWith('/product-host/workflow')) return;
+   const operation = request.postDataJSON()?.operation;
+   if (operation?.kind === 'tool_catalog') catalogReads.push(operation.source);
+ });
  const errors:string[]=[];
  page.on('pageerror',error=>errors.push(error.message));
  page.on('console',event=>{if(['error','warning'].includes(event.type()))errors.push(event.text());});
@@ -363,7 +484,8 @@ for(const width of [1440,390]) test(`independent resources have exact global and
   const workspaceRoot=join(f.workspaceA,'.agents');
   const toolCatalog = () => ({ tools: [{ name: 'render_image', description: 'Produce a deterministic one-pixel PNG', inputSchema: { type: 'object', properties: {} } }] });
   const globalMcpUrl = await f.serveMcpCatalog(toolCatalog);
-  const localMcpUrl = await f.serveMcpCatalog(toolCatalog);
+  const longDescription = 'Describe the image and its context, including framing, orientation, lighting, and relevant accessibility details. '.repeat(5).trim();
+  const localMcpUrl = await f.serveMcpCatalog(() => ({ tools: [...toolCatalog().tools, { name: 'describe_image', description: longDescription, inputSchema: { type: 'object', properties: {} } }] }));
   const workflow=readFileSync(new URL('../../../examples/local-runtime/workflow-templates/.agents/workflows/typed_agent.yaml',import.meta.url));
   for(const [root,prefix] of [[userRoot,'global'],[workspaceRoot,'local']]) {
    const skill = join(root,'skills','team',`${prefix}-guide`);
@@ -406,24 +528,26 @@ for(const width of [1440,390]) test(`independent resources have exact global and
   await expect(globalSkill.getByRole('switch')).toBeChecked();
   const openSkill=globalSkill.getByRole('button',{name:'global-guide',exact:true});
   await openSkill.click();
-  const detail=page.getByRole('dialog',{name:'global-guide',exact:true});
+  // Read-only instructions render as an in-page detail inside the Skills
+  // region: no dialog, no editable fields, '← Skills' returns to the list.
+  const detail=skills;
+  await expect(detail.getByRole('heading',{name:'global-guide',exact:true})).toBeVisible();
   await expect(detail).toContainText('global guide instructions.');
   await expect(detail.getByRole('heading',{name:/^name:/})).toHaveCount(0);
   await expect(detail).toContainText('SKILL.md');
-  await expect(detail.getByRole('button',{name:'Close',exact:true})).toBeFocused();
   await expect(detail.getByRole('textbox')).toHaveCount(0);await expect(detail.locator('.cm-editor')).toHaveCount(0);
-  await expect(detail.getByRole('button',{name:/Save|Delete|Edit/})).toHaveCount(0);
+  await expect(detail.getByRole('button',{name:'Save',exact:true})).toHaveCount(0);
   await captureEvidence(detail,`skill-read-only-${width}`);
-  await page.keyboard.press('Escape');
-  await expect(openSkill).toBeFocused();
+  await detail.getByRole('button',{name:'Skills',exact:true}).click();
+  await expect(globalSkill).toBeVisible();
   await workspace(page,skills);
   const manual=skills.getByRole('listitem',{name:'manual-guide',exact:true});
   await expect(manual).toContainText('Manual skill.');
   await expect(manual.getByRole('switch')).toHaveCount(0);
   await manual.getByRole('button',{name:'manual-guide',exact:true}).click();
-  const manualDetail=page.getByRole('dialog',{name:'manual-guide',exact:true});
-  await expect(manualDetail).toContainText('Instructions in a standalone file.');
-  await manualDetail.getByRole('button',{name:'Close',exact:true}).click();
+  await expect(skills.getByRole('heading',{name:'manual-guide',exact:true})).toBeVisible();
+  await expect(skills).toContainText('Instructions in a standalone file.');
+  await skills.getByRole('button',{name:'Skills',exact:true}).click();
   const inheritedSkill=skills.getByRole('listitem',{name:'global-guide',exact:true});
   await expect(inheritedSkill.getByRole('switch')).toBeChecked();
   await inheritedSkill.getByRole('switch').click();
@@ -442,7 +566,7 @@ for(const width of [1440,390]) test(`independent resources have exact global and
   await expect(globalSkill.getByRole('switch')).toBeChecked();
 
   const chooseSkillAccess = async (option: string) => {
-    const policy = skills.getByRole('button', { name: /Skill access$/ });
+    const policy = skills.getByRole('combobox', { name: /Skill access$/ });
     await expect(policy).toBeEnabled();
     await policy.click();
     await page.getByRole('option', { name: option, exact: true }).click();
@@ -456,7 +580,7 @@ for(const width of [1440,390]) test(`independent resources have exact global and
   await chooseSkillAccess('None');
   await expect.poll(() => readFileSync(f.settings, 'utf8')).toContain('skills = []');
   await skills.getByRole('tab', { name: 'Workspace', exact: true }).click();
-  await expect(skills.getByRole('button', { name: /Skill access$/ })).toContainText('Use global settings');
+  await expect(skills.getByRole('combobox', { name: /Skill access$/ })).toContainText('Use global settings');
   await expect(inheritedSkill.getByRole('switch')).not.toBeChecked();
   await chooseSkillAccess('None');
   await expect.poll(workspaceDocument).toContain('skills = []');
@@ -479,36 +603,71 @@ for(const width of [1440,390]) test(`independent resources have exact global and
   await expect(globalAgent.getByRole('switch')).toBeChecked();await globalAgent.getByRole('switch').click();
   await expect.poll(()=>readFileSync(f.settings,'utf8')).toContain('agents = []');
   const naming = await newSubagent(agents, 'Invalid Name');
-  const saveNew = naming.getByRole('button', { name: 'Save New subagent' });
-  await expect(saveNew).toBeDisabled();
+  const saveNew = agents.getByRole('button', { name: 'Save', exact: true });
+  // The footer's Save is enabled by any staged draft; invalid names are
+  // vetoed at save time, so the form's own messages are the gate.
+  await expect(naming.getByText('Start with a lowercase letter')).toBeVisible();
   await naming.getByLabel('Name', { exact: true }).fill('global-reviewer');
   await expect(naming.getByText('This name already exists.')).toBeVisible();
-  await expect(saveNew).toBeDisabled();
   await naming.getByLabel('Name', { exact: true }).fill('auditor');
   await expect(saveNew).toBeInViewport({ ratio: 1 });
   await naming.getByLabel('Description', { exact: true }).fill('Reviews code');
   await naming.getByLabel('System prompt', { exact: true }).fill('Check the changes carefully.');
   await captureEvidence(agents, `subagent-profile-${width}`);
-  await naming.getByRole('button', { name: 'Configuration scope', exact: true }).click();
+  await agents.getByRole('button', { name: 'Configuration scope', exact: true }).click();
   await page.getByRole('menuitem', { name: 'Workspace A', exact: true }).click();
   await expect(naming.getByLabel('Name', { exact: true })).toHaveValue('auditor');
   await expect(naming.getByLabel('System prompt', { exact: true })).toHaveValue('Check the changes carefully.');
+  const profileTab = naming.getByRole('tab', { name: 'Profile', exact: true });
+  await expect(profileTab).toHaveAttribute('aria-selected', 'true');
+  await expect(naming.getByRole('tabpanel', { name: 'Tools & skills', exact: true })).toBeHidden();
+  await profileTab.press('ArrowRight');
+  const capabilityTab = naming.getByRole('tab', { name: 'Tools & skills', exact: true });
+  await expect(capabilityTab).toBeFocused();
+  await expect(capabilityTab).toHaveAttribute('aria-selected', 'false');
+  expect(catalogReads).toEqual([]);
+  await capabilityTab.press('Enter');
+  await expect(capabilityTab).toHaveAttribute('aria-selected', 'true');
   await naming.getByRole('checkbox', { name: 'read', exact: true }).check();
   const draftMcp = naming.getByRole('group', { name: 'MCP tools', exact: true });
   await expect(naming.getByRole('group', { name: 'Workflows', exact: true })).toHaveCount(0);
   await expect(draftMcp.getByRole('region', { name: 'Global' }).getByRole('checkbox', { name: 'render_image' })).toBeVisible();
+  expect(catalogReads).toContain('global-server');
   const localTools = draftMcp.getByRole('region', { name: 'Workspace' });
   await localTools.getByRole('checkbox', { name: 'render_image' }).check();
+  const serverCard = localTools.getByRole('region', { name: 'local-server', exact: true });
+  await expect(serverCard).toContainText('1 of 2 selected');
+  const details = serverCard.getByRole('button', { name: 'Description for describe_image', exact: true });
+  const description = serverCard.getByText(/^Describe the image and its context/);
+  const descriptionHeight = () => description.evaluate(element => element.getBoundingClientRect().height);
+  await expect(details).toHaveAttribute('aria-expanded', 'false');
+  expect(await descriptionHeight()).toBeLessThan(20);
+  await details.press('Enter');
+  await expect(details).toHaveAttribute('aria-expanded', 'true');
+  expect(await descriptionHeight()).toBeGreaterThan(34);
+  await expect(serverCard.getByRole('checkbox', { name: 'describe_image' })).not.toBeChecked();
+  await expect(serverCard.getByRole('checkbox', { name: 'render_image' })).toBeChecked();
+  await details.press('Enter');
+  await expect(details).toHaveAttribute('aria-expanded', 'false');
+  const allTools = serverCard.getByRole('switch', { name: 'All tools from local-server' });
+  await allTools.click();
+  await expect(serverCard).toContainText('Includes new tools automatically');
+  await expect(serverCard.getByRole('checkbox', { name: 'describe_image' })).toBeChecked();
+  await serverCard.getByRole('checkbox', { name: 'describe_image' }).uncheck();
+  await expect(allTools).not.toBeChecked();
+  await expect(serverCard).toContainText('1 of 2 selected');
   await expect(localTools.getByRole('button', { name: 'Retry discovering tools from offline-server' })).toBeVisible();
+  await captureEvidence(naming.getByRole('region', { name: 'Available tools', exact: true }), `subagent-tools-${width}`);
   await captureEvidence(draftMcp, `subagent-mcp-${width}`);
   const draftSkills = naming.getByRole('group', { name: 'Skills', exact: true });
-  await expect(naming.getByRole('heading', { name: 'Advanced options' })).toBeVisible();
   await expect(draftSkills.getByRole('region', { name: 'Global' }).getByRole('checkbox', { name: 'catalog-33' })).toBeVisible();
   await draftSkills.getByRole('region', { name: 'Workspace' }).getByRole('checkbox', { name: 'local-guide' }).check();
   await expect(draftSkills.getByRole('checkbox', { name: 'manual-guide' })).toHaveCount(0);
-  await naming.getByRole('button', { name: 'Configuration scope', exact: true }).click();
+  await agents.getByRole('button', { name: 'Configuration scope', exact: true }).click();
   await page.getByRole('menuitem', { name: 'Global', exact: true }).click();
+  await naming.getByRole('tab', { name: 'Profile', exact: true }).click();
   await expect(naming.getByLabel('Description', { exact: true })).toHaveValue('Reviews code');
+  await capabilityTab.click();
   await expect(naming.getByRole('checkbox', { name: 'read', exact: true })).toBeChecked();
   await expect(draftMcp.getByRole('region', { name: 'Workspace' })).toHaveCount(0);
   await draftMcp.getByRole('checkbox', { name: 'render_image' }).check();
@@ -524,6 +683,16 @@ for(const width of [1440,390]) test(`independent resources have exact global and
   await expect(saveNew).toBeInViewport({ ratio: 1 });
   await filter.fill('global-guide');
   await expect(draftSkills.getByRole('checkbox', { name: 'global-guide' })).toBeChecked();
+  await naming.getByRole('tab', { name: 'Advanced', exact: true }).click();
+  await expect(naming.getByRole('heading', { name: 'Advanced options' })).toBeVisible();
+  const timeout = naming.getByRole('spinbutton');
+  await timeout.fill('0');
+  await naming.getByRole('tab', { name: 'Profile', exact: true }).click();
+  await saveNew.click();
+  await expect(timeout).toBeVisible();
+  expect(existsSync(join(userRoot, 'agents/auditor.toml'))).toBe(false);
+  await timeout.clear();
+  await naming.getByRole('tab', { name: 'Profile', exact: true }).click();
   const guidance = naming.getByRole('switch', { name: 'Include AGENTS.md' });
   await expect(guidance).toBeChecked();
   await guidance.click();
@@ -531,7 +700,10 @@ for(const width of [1440,390]) test(`independent resources have exact global and
   expect(await naming.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
   await captureEvidence(agents, `new-subagent-${width}`);
   await saveNew.click();
-  await expect(naming).toBeHidden();
+  // A committed save returns the editor to the catalog by itself once the
+  // write observation lands; the spec waits for that rather than the
+  // breadcrumb, whose transient dirty state would ask to discard.
+  await expect(agents.getByRole('button', { name: 'auditor', exact: true })).toBeVisible();
   const savedAgent=readFileSync(join(userRoot,'agents/auditor.toml'),'utf8');
   expect(savedAgent).toContain('Check the changes carefully.');
   expect(savedAgent).toContain('builtin = ["read"]');
@@ -547,16 +719,23 @@ for(const width of [1440,390]) test(`independent resources have exact global and
   const editor = agents.getByRole('form', { name: 'Agent auditor', exact: true });
   await expect(editor.getByLabel('Name', { exact: true })).toHaveAttribute('readonly', '');
   await editor.getByLabel('Description', { exact: true }).fill('Unsaved description');
-  await editor.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await agents.getByRole('button', { name: 'Cancel', exact: true }).click();
+  // Page-level Cancel discards the staged edit; the detail view stays open and
+  // the breadcrumb is the way back to the catalog.
+  await agents.getByRole('button', { name: 'Subagents', exact: true }).click();
   await agents.getByRole('button', { name: 'auditor', exact: true }).click();
   await expect(editor.getByLabel('Description', { exact: true })).toHaveValue('Reviews code');
+  await editor.getByRole('tab', { name: 'Tools & skills', exact: true }).click();
   await expect(editor.getByRole('group', { name: 'MCP tools', exact: true }).getByRole('checkbox', { name: 'render_image' })).toBeChecked();
   await expect(editor.getByRole('group', { name: 'Skills', exact: true }).getByRole('checkbox', { name: 'global-guide' })).toBeChecked();
   await captureEvidence(agents, `edit-subagent-${width}`);
-  await editor.getByRole('button', { name: 'Cancel', exact: true }).click();
+  // A clean editor reports nothing to discard: Cancel is already disabled.
+  await agents.getByRole('button', { name: 'Subagents', exact: true }).click();
   await agents.getByRole('button', { name: 'New subagent', exact: true }).click();
   await expect(naming.getByLabel('Name', { exact: true })).toHaveValue('');
-  await naming.getByRole('button', { name: 'Cancel', exact: true }).click();
+  // The fresh editor holds no staged edit, so Cancel is disabled; the
+  // breadcrumb returns to the catalog.
+  await agents.getByRole('button', { name: 'Subagents', exact: true }).click();
   await agents.getByRole('listitem',{name:'auditor',exact:true}).getByRole('switch').click();
   await expect.poll(()=>readFileSync(f.settings,'utf8')).toContain('agents = ["auditor"]');
   await workspace(page,agents);
@@ -564,24 +743,16 @@ for(const width of [1440,390]) test(`independent resources have exact global and
   await expect.poll(workspaceDocument).toContain('global-reviewer');
   expect(readFileSync(f.settings,'utf8')).toContain('agents = ["auditor"]');
   await expect(agents.getByRole('listitem',{name:'global-reviewer',exact:true}).getByRole('switch')).toBeEnabled();
-  const listView = agents.getByRole('button', { name: 'List view', exact: true });
-  await listView.click();
-  await expect(listView).toHaveAttribute('aria-pressed', 'true');
-  const inheritedRow = agents.getByRole('row', { name: /global-reviewer/ });
+  // The card/table view switcher is gone: the catalog is the single card
+  // list, and the inherited definition still shows its badge and switch.
+  const inheritedRow = agents.getByRole('listitem', { name: 'global-reviewer', exact: true });
   await expect(inheritedRow.getByRole('switch')).toBeChecked();
   await expect(inheritedRow.getByText('Inherit default', { exact: true })).toBeVisible();
   expect(await agents.locator(':scope > div').evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
-  await captureEvidence(agents, `workspace-subagents-list-${width}`);
+  await captureEvidence(agents, `workspace-subagents-${width}`);
   await inheritedRow.getByRole('button', { name: 'global-reviewer', exact: true }).click();
   await expect(agents.getByRole('form', { name: 'Agent global-reviewer' })).toBeVisible();
-  await agents.getByRole('button', { name: 'Cancel', exact: true }).click();
-  await expect(listView).toHaveAttribute('aria-pressed', 'true');
-  const cardView = agents.getByRole('button', { name: 'Card view', exact: true });
-  await cardView.click();
-  await expect(cardView).toHaveAttribute('aria-pressed', 'true');
-  await expect(agents.getByRole('listitem', { name: 'global-reviewer', exact: true }).getByRole('switch')).toBeChecked();
-  expect(await agents.locator(':scope > div').evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
-  await captureEvidence(agents,`workspace-subagents-${width}`);
+  await agents.getByRole('button', { name: 'Subagents', exact: true }).click();
 
   await page.getByRole('button',{name:'MCP servers',exact:true}).click();
   const mcp=page.getByRole('region',{name:'MCP servers',exact:true});
@@ -598,7 +769,7 @@ for(const width of [1440,390]) test(`independent resources have exact global and
   await checkCatalogView(mcp, inheritedServer);
   await captureEvidence(mcp,`workspace-mcp-${width}`);
   const localDefinition = readFileSync(join(workspaceRoot, 'mcp.toml'), 'utf8');
-  await inheritedServer.getByRole('button',{name:'MCP global-server',exact:true}).click();
+  await editMcpConnection(inheritedServer, 'global-server');
   const serverUrl = mcp.getByLabel('URL', { exact: true });
   await expect(serverUrl).toBeEnabled();
   await expect(serverUrl).toHaveValue(globalMcpUrl);
@@ -657,8 +828,18 @@ test('Workspace cards edit Global resources and transfer definitions in both dir
     await expect(page).toHaveTitle(/rustX/);
 
     const transfer = async (card: Locator, action: string, name: string, operation: 'Copy' | 'Move') => {
-      await card.getByRole('button', { name: /^Actions for / }).click();
-      await page.getByRole('menuitem', { name: action, exact: true }).click();
+      const menuButton = card.getByRole('button', { name: /^Actions for / });
+      const item = page.getByRole('menuitem', { name: action, exact: true });
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        if (await menuButton.getAttribute('aria-expanded') !== 'true') {
+          await menuButton.click();
+        }
+        await item.click();
+        // An observation-driven card refresh can swap the open menu mid-click;
+        // a menu that stayed open means the item never fired — retry the gesture.
+        try { await item.waitFor({ state: 'hidden', timeout: 2_000 }); break; }
+        catch { /* menu still open — retry */ }
+      }
       const dialog = page.getByRole('dialog', { name: `${operation} resource`, exact: true });
       await dialog.getByLabel('Destination name').fill(name);
       await dialog.getByRole('button', { name: operation, exact: true }).click();
@@ -704,7 +885,8 @@ test('Workspace cards edit Global resources and transfer definitions in both dir
     await sharedAgent.getByRole('button', { name: 'shared-agent', exact: true }).click();
     const editor = agents.getByRole('form', { name: 'Agent shared-agent', exact: true });
     await editor.getByLabel('Description', { exact: true }).fill('Updated Global profile');
-    await editor.getByRole('button', { name: 'Save Agent shared-agent', exact: true }).click();
+    await agents.getByRole('button', { name: 'Save', exact: true }).click();
+    // A committed editor save returns to the catalog by itself.
     await expect(sharedAgent).toContainText('Updated Global profile');
     expect(readFileSync(join(user, 'agents/shared-agent.toml'), 'utf8')).toContain('Updated Global profile');
     await transfer(sharedAgent, 'Copy to Workspace', 'shared-agent-copy', 'Copy');

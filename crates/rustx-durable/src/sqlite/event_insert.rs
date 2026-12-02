@@ -23,7 +23,6 @@ pub struct Guard {
     geometry: Option<std::sync::Arc<super::manifest::geometry::Cache>>,
 }
 impl Guard {
-    #[cfg(any(test, feature = "test-hooks"))]
     #[must_use]
     pub fn uninstalled() -> Self {
         Self {
@@ -362,6 +361,10 @@ fn prepare(
     let state_required = matches!(
         event.event,
         RuntimeEvent::CompactionStarted { .. }
+            | RuntimeEvent::CompactionChunkAccepted { .. }
+            | RuntimeEvent::CompactionOperationUpdated { .. }
+            | RuntimeEvent::CompactionCancelled { .. }
+            | RuntimeEvent::CompactionSkipped { .. }
             | RuntimeEvent::CompactionFailed { .. }
             | RuntimeEvent::CompactionCompleted { .. }
             | RuntimeEvent::Goal {
