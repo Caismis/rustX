@@ -317,14 +317,9 @@ mod tests {
         for index in 0_u64..65 {
             let ordinal = next.next_node_ordinal;
             next.next_node_ordinal += 1;
-            let id = SessionNodeId::new(format!(
-                "node_00000000-0000-7000-8000-{:012x}",
-                1000 + index
-            ));
-            let conversation_id = ConversationId::new(format!(
-                "conv_00000000-0000-7000-8000-{:012x}",
-                1000 + index
-            ));
+            let suffix = format!("00000000-0000-7000-8000-{:012x}", 1000 + index);
+            let id = SessionNodeId::new(format!("node_{suffix}"));
+            let conversation_id = ConversationId::new(format!("conv_{suffix}"));
             next.sessions.get_mut(&session_id).unwrap().nodes.insert(
                 id.clone(),
                 super::super::SessionNode {
