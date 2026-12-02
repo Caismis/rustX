@@ -1,17 +1,18 @@
 name: SQLite binding build dependency
-description: Install libclang for rusqlite's safe preupdate-hook bindings.
+description: Prepare libclang for rusqlite's safe preupdate-hook bindings.
 runs:
   using: composite
   steps:
-    - name: Install libclang
+    - name: Prepare libclang
       shell: bash
       env:
         APT_INSTALLER: ${{ github.action_path }}/../../scripts/install_ubuntu_packages.py
+        LIBCLANG_FINDER: ${{ github.action_path }}/../../scripts/find_libclang.py
       run: |
         set -euo pipefail
         case "$RUNNER_OS" in
           Linux)
-            sudo python3 "$APT_INSTALLER" libclang-dev
+            python3 "$LIBCLANG_FINDER" "$APT_INSTALLER" "$GITHUB_ENV"
             ;;
           macOS)
             brew list --versions llvm >/dev/null || brew install llvm

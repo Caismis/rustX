@@ -10,11 +10,16 @@ It stops traversal at a `SKILL.md`. Standalone Markdown files with Skill
 frontmatter are discovered directly in each collection root. Nested directories
 are searched for `SKILL.md` packages, not standalone Markdown files.
 
-Directory and file symlinks can point outside either collection. Discovered
-paths retain links below the collection root so package-relative references
-resolve beside the offered instruction file. Broken links and directory cycles
-are skipped. Package bodies and supporting files are opened on demand by the
-tools that use them.
+Collection directory aliases and instruction-file aliases can point outside
+the Skill collection. Copying global User packages follows the attachment
+rules below.
+For a bound Workspace, the Client resolves the link target under the admitted
+Workspace and offers its real path to ordinary Read and Bash. It observes
+both the authored link and its resolved target. Broken links, external
+Workspace targets and directory cycles are skipped. Unbound discovery
+retains the authored package path. The model receives metadata and a
+Client-visible path; it opens the instruction file and its supporting files
+only when needed.
 
 `skills/frontmatter.rs` reads up to 2 MiB of frontmatter with 4 KiB cancellable
 read-ahead and stops at the closing YAML delimiter. Two matching prefix reads verify the
@@ -32,7 +37,7 @@ uninterpreted text.
 `SkillSnapshot` publishes immutable catalog metadata, bindings, provenance and
 diagnostics. `all`, `exact` and `none` remain visibility choices, never filesystem
 ACLs. During agent execution, normal Tools read or execute bodies and resource
-files at their host paths under the existing authorization rules.
+files at the Client-visible catalog paths under the existing authorization rules.
 
 ## Skill display information
 
@@ -74,6 +79,177 @@ Package transfer accepts regular files and directories, with limits of
 4,096 entries, 64 nested levels, and 256 MiB of files. Symlinked installs
 and standalone Markdown files remain browseable.
 
+## Global User Skills on a Client
+
+The data Hello pins the Client's canonical User root to the binding. Each
+subsequent root inquiry must report that same path, including after recovery.
+
+The Host's `~/rustx/.agents/skills` is the User authority. At Client bind,
+rustX synchronizes its valid discoverable packages before publishing their Client
+paths. Malformed definitions retain their diagnostics; their attachment trees
+are not opened or copied. When the Host has no valid User Skills, the Client
+collection is not inspected or changed. For a local Unix binding, matching
+opened root and collection identities establish sharing in the same kernel;
+each package directory and marker is checked separately. A remote binding
+requires a fresh root probe and, when the collection is on another filesystem,
+a fresh collection probe. A candidate on another filesystem must be copied
+unless its identity can be established locally. Standalone root Markdown files
+are checked individually using bounded, no-follow metadata inquiries. These
+checks permit read-only shared roots and collections where sharing is proved.
+A local Unix endpoint can prove an entirely read-only shared root using opened
+identities in the same kernel. WSS always requires the fresh challenge proof,
+including on network loopback; path strings and cross-machine device/inode
+numbers cannot establish sharing. A wholly read-only WSS User root where a
+fresh root challenge cannot be created and the Client cache cannot be written
+is unsupported. Bind fails with a diagnostic requiring a writable Client cache
+or trusted strong sharing proof. A read-only Host root remains usable with a
+different, writable Client cache.
+Configured HOME and `rustx` aliases resolve to Client-readable physical paths.
+Equal path strings alone are insufficient. Discarding a Client never removes
+the standing User root.
+
+Separate filesystems use an ownership-marked cache under
+`<client-home>/rustx/.agents/skills/.rustx-sync`. An immutable package version
+is staged and published as a whole, so an already bound session can continue
+using its earlier paths. The Host stores a random, owner-only authority ID in
+its standing `~/rustx` root and combines it with the collection's filesystem
+identity. A read-only root without that ID uses a process-local identity, so
+its cache can be reused only during that Server process. One authority's binds
+serialize during synchronization. A synchronization pins versions provisionally
+until its catalog capture completes. The published catalog and its readers
+keep those leases, including Attempts that still use a previous snapshot.
+The Client can evict a version once its last reader finishes. Each authority
+has a 4 GiB and 1,024-version cache limit.
+The Client admits at most 64 cached authorities. When a new authority needs
+room, it reclaims a marked authority whose synchronization lock and version
+leases are free. The Client moves the authority out of the active namespace
+before deleting it and resumes any interrupted cleanup at the next bind.
+If every eligible authority is still in use, the new
+synchronization fails. Client cleanup removes its private staging directory
+and releases its leases.
+
+The Client inquiry stream-hashes only the named package's `SKILL.md`, up to
+the 512 MiB per-package bound.
+A matching digest skips the package without examining attachments. Attachments
+can consequently remain stale when `SKILL.md` is unchanged, including when an
+attachment subtree has a different mount view; this is an intentional
+performance tradeoff. A missing or different digest causes a whole
+package copy. The Host checks the marker revision captured with the metadata
+before reusing or publishing content. An intervening save during transfer
+restarts discovery. Final configuration verification compares the captured
+revision without transferring files.
+Cold eager synchronization admits regular files and directories under these
+limits:
+
+- **16,384 entries per package.** Every copied file and directory counts,
+  including `SKILL.md`. The package root itself sits outside this count.
+- **128 components and 4,096 UTF-8 bytes per package-relative path.** The file
+  or directory name at the end of the path counts as one component.
+- **512 MiB of payload per package and 1 GiB per bind.** The bind counts bytes
+  sent before a retry.
+
+Executable files remain executable. When `SKILL.md` is at the collection root,
+the copy excludes rustX's reserved cache, cache lock, and identity probe
+entries from its traversal.
+
+Exceeding a cold-copy structural or byte limit fails the eager bind before
+catalog publication. The diagnostic identifies the affected Skill and the limit.
+For a named package, add its collection-relative path to
+`~/rustx/.agents/skills/.ignore` on the Host and bind again. An excluded package
+is omitted from synchronization and from the catalog.
+
+For an oversized collection-root `SKILL.md` package, move the marker and its
+attachments into a named package directory, then exclude that directory in
+the Host collection's `.ignore` file. You can also remove the oversized package
+from the collection. The bounded discovery scan counts root entries before
+applying ignore patterns. Moving the attachments out of the collection root
+lets discovery reach the named sibling Skills on the next bind.
+
+The link layout contract distinguishes metadata discovery from cold copying:
+
+| Layout | Contract |
+| --- | --- |
+| Collection or package-directory alias | Resolve and pin its selected directory. The selected `SKILL.md` must be regular. |
+| Standalone instruction-file alias at the collection root | Resolve and copy that one regular file. |
+| Symlink or other nonregular package `SKILL.md` | Keep a diagnostic at the offered path and discover the target's valid definition independently. |
+| Attachment symlink, including a link to an in-package file | Fail the cold bind with the attachment's package-relative path and repair or `.ignore` guidance. |
+| Attachment special file, including a FIFO or socket | Unsupported during a cold copy, with the same explicit failure. |
+
+A verified shared view retains the package's native attachment layout without
+walking it. A matching cached marker also skips attachment traversal, including
+if the Host has since added a link. Cold copies stream file contents into the
+private cache. Replace unsupported attachments or exclude the whole package
+with `.ignore`. Standalone root Markdown Skills that require transfer are
+copied as individual files.
+
+File tools deny writes into the official User Skill tree, whether it is the
+shared standing root or the synced cache. Bash can still modify a shared
+standing root; this residual risk is accepted. The Client cache is not a
+second authoring authority. Unknown transfer outcomes are not retried as
+ordinary failures. User Skill transfer uses at most 512 KiB of raw bytes per
+ordered, acknowledged chunk. This Skill-only limit leaves the generic raw chunk
+limit at 64 KiB and the encoded frame cap at 1 MiB. Directory and complete
+small-file entries share one ordered acknowledgment per batch. Each batch
+allows up to 128 entries, 32 KiB of relative path names, and 512 KiB of decoded
+file payload. The Client stages entries privately and checks the grant between
+entries. A failed batch application blocks publication of its incomplete
+package until cleanup. Health, cancel and revoke use the independent control
+lane. Each exchange has at most
+its 30-second wire deadline, clipped to the same absolute eager cutoff. One 120-second budget
+covers waiting for the single flight, Host marker capture and hashing, cache
+hit revalidation, authoritative transfer/retain/publication and User catalog
+readiness. The budget starts before eager User capture and is not renewed by
+chunks, heartbeats, progress, retries or later packages. Workspace discovery's
+own shorter inquiry limit is also clipped to that cutoff before the combined
+catalog can return. Background workspace fingerprints neither consume nor
+extend this ready-time budget.
+
+Only the elected flight starts a physical worker. At the cutoff, the readiness
+caller reports `TimedOut` before stateful Client work or `WriteOutcomeUnknown`
+when an admitted mutation remains unresolved. Caller cancellation preserves
+`WriteOutcomeUnknown` for the same unsettled work. The caller accepts results
+within its deadline, and the registry retains ownership until physical
+settlement. Mutation admission and terminal-state checks use the same flight
+lock.
+Expiry during an unresolved transfer detaches the exact authenticated pair.
+The Client can release its cache lock while the Host worker still owns its
+remaining work. Same-instance recovery remains available. Acknowledged cache
+contention counts as ordinary waiting and can end with `TimedOut` or
+`Interrupted`.
+
+The real-Client cold/hit measurement is separate from background fingerprint
+and discovery-only benchmarks. Its scenario, exact timing boundary and raw
+repeated results are recorded in [the eager bind evidence](skill-discovery/eager-bind.md).
+
+Losing the data connection releases the synchronization lock and discards
+the unpublished stage and provisional pins. Completed catalog leases survive
+same-instance recovery. A lost publication reply retains its unknown outcome.
+
+The execution-boundary change and User Skill sync share one release gate:
+do not ship the boundary without both this behavior and #612 in place.
+On Linux, verify the combined release revision with
+`sh test-support/prove_paired_skill_read.sh` in addition to the package's
+bound-resource protocol preflight. This uses a real Client with a separate
+filesystem view to exercise the published Skill path through Read and verify
+file-tool write denial. The broader mount-view acceptance can include the same
+check by setting `RUSTX_PAIRED_RELEASE_PROOF=1`. Packaging may run on macOS;
+the Linux paired proof remains a release requirement.
+
+## Workspace change hints
+
+A bound Client starts one asynchronous fingerprint observation for its
+Workspace. Configuration watches share this sample and can schedule a fresh
+one after five seconds. A changed observation requests an exact resource
+rescan. The data lane and Session startup continue while the observation runs.
+
+Git workspaces use `git rev-parse --verify --quiet HEAD` and
+`git diff-index --quiet` for tracked index and worktree changes. The latter
+uses Git's stat information and produces a dirty bit. Both commands share
+a 750 ms deadline. Non-Git workspaces and repositories without a first
+commit use the root path and root modification time. The initial sample
+establishes the baseline. An unavailable sample preserves the last known one.
+Native watches continue to detect individual resource edits.
+
 ## Version and configuration semantics
 
 `SkillVersionId` is `sha256:<64 lowercase hex>` over the domain
@@ -103,8 +279,10 @@ in its admission budget, including hidden entries, so their creation/removal
 also invalidates source discovery. Hidden subtrees remain unobserved and package
 assets remain outside configuration scanning.
 
-A body/asset edit or semantically identical YAML produces no configuration
-revision, capability preparation or `configuration_applied` fact. Changes outside
+The definition version ignores body and asset edits. On a separate Client
+filesystem, a changed `SKILL.md` produces a new cache path even when frontmatter
+is unchanged. An attachment-only edit can remain cached until `SKILL.md` changes.
+Changes outside
 the Root/admitted Named Agent/Workflow Skill selection closure do not prepare
 Session capabilities. The inert discovery catalog still publishes at the same
 fenced safe boundary, so future invocation overrides observe additions, edits,
@@ -144,7 +322,7 @@ environment.
 
 | Path | Authoritative implementation | Excluded work and evidence |
 | --- | --- | --- |
-| Discovery | `skills/package.rs`, `frontmatter.rs`, `identity.rs` | Collection traversal and instruction-file prefix only. Tests use 10 GiB assets, a 4 GiB body, 4,200 nested files and an internal resource symlink; actual file-open/read counters admit only SKILL.md, with no package directory listing. |
+| Discovery | `skills/package.rs`, `frontmatter.rs`, `identity.rs` | Definition discovery reads instruction-file prefixes only. Bind synchronization separately traverses a package when its instruction digest does not match. |
 | Revision / rescan | `local_runtime/resource_directory.rs`, `resource_directory/evidence.rs` | Skill discovery owns its revision separately from generic resource traversal. Revision tests assert only two SKILL.md opens and zero resource-directory listings. |
 | Configuration preparation | `configuration/capture.rs`, `prospective.rs`, `capabilities/coordinator.rs` | Captured definitions are passed by value. No dependency merge and no environment writes. Tests cover inert body edits, conflicting metadata, safe Attempt snapshots, stale successors, source replacement and Journal differences. |
 | Child initialization | `runtime/subagent/resolver.rs`, `ipc.rs`, `composition/subagent_child.rs` | Frozen metadata and location only. IPC v39 and profile digest v9 carry no dependency manifest. Composition tests retain original host locations across rewritten definitions; no private Skill copy or Skill environment exists. |

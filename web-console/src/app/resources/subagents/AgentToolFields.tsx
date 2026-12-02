@@ -1,6 +1,6 @@
 import type { LoadMcpTools } from '../types';
-import { useEffect, useId, useState } from 'react';
-import type { NamedAgentProfileDocument, SourceScope, SourceSettings, SourceToolSelection, WorkflowToolChoice } from '../../../../../protocol/app-server/v82';
+import { useId, useLayoutEffect, useState } from 'react';
+import type { NamedAgentProfileDocument, SourceScope, SourceSettings, SourceToolSelection, WorkflowToolChoice } from '../../../../../protocol/app-server/v83';
 import { useTranslation } from '../../../locale/react';
 import { mcpConnectionIdentity } from '../../../bindings/mcp';
 import { Button } from '../../../presentation/primitives/Button';
@@ -77,18 +77,19 @@ function McpServerTools({ scope, owner, name, selected, change, loadMcpTools }: 
   const current = result?.attempt === attempt ? result : undefined;
   const discovered = current?.tools;
   const failed = current !== undefined && !discovered;
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!loadMcpTools || current) return;
-    let active = true;
-    void loadMcpTools(scope, name, owner, () => active).then(
+    const controller = new AbortController();
+    const { signal } = controller;
+    void loadMcpTools(scope, name, owner, signal).then(
       listed => {
-        if (!active) return;
+        if (signal.aborted) return;
         const tools = listed?.kind === 'mcp' && listed.scope === owner && listed.state === 'listed' ? listed.tools : undefined;
         setResult({ attempt, tools });
       },
-      () => { if (active) setResult({ attempt }); },
+      () => { if (!signal.aborted) setResult({ attempt }); },
     );
-    return () => { active = false; };
+    return () => controller.abort();
   }, [attempt, current, loadMcpTools, name, owner, scope]);
   const all = selected === 'all';
   const exact = all ? (discovered ?? []).map(tool => tool.name) : selected ?? [];

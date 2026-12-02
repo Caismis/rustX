@@ -1,14 +1,15 @@
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useSelector } from '@xstate/react';
 import clsx from 'clsx';
-import type { SkillDescriptor, SourceMutation, SourceScope, SourceSettings } from '../../../../protocol/app-server/v82';
+import type { SkillDescriptor, SourceMutation, SourceScope, SourceSettings, WorkspaceCatalogAuthority } from '../../../../protocol/app-server/v83';
+import { withWorkflowOperation } from '../../../../protocol/app-server/workflow-documents';
 import { bindResourceTransfer } from '../../workspaces/resource-transfer';
 import { mcpConnectionIdentity } from '../../bindings/mcp';
 import type { AppServerClient } from '../../client/app-server';
 import type { ProductHostWorkspaces } from '../../workspaces/host';
 import type { WorkspaceAuthority } from '../../workspaces/authority';
 import { sameEndpoint } from '../../workspaces/endpoint';
-import type { WorkspaceAssociations } from '../../workspaces/associations';
+import { clientCatalogWorkspace, type WorkspaceAssociations } from '../../workspaces/associations';
 import { useTranslation } from '../../locale/react';
 import { CatalogSearch, CatalogViewSwitch, type CatalogView } from '../../presentation/catalog/CatalogControls';
 import { catalogCss } from '../../presentation/catalog/catalogCss';
@@ -26,7 +27,7 @@ import { createWorkflowPort, readToolCatalog, USER_SCOPE } from '../workflows/po
 import { McpActions, McpDetail, McpPage } from './mcp/McpPage';
 import { PageTransactionProvider } from '../settings/forms/bridge';
 import { useMcpProbes } from './mcp/useMcpProbes';
-import { TransferDialog, type TransferIntent } from './shared/ResourceTransfer';
+import { TransferDialog, type TransferIntent, type TransferReopenReason } from './shared/ResourceTransfer';
 import { ResourceAvailability } from './shared/ResourceAvailability';
 import { ResourceBrowser } from './shared/ResourceBrowser';
 import type { SkillDisplayWriter } from './skills/SkillDetail';
@@ -37,16 +38,27 @@ import type { LoadMcpTools, McpFocus, ResourceModule } from './types';
 interface Props {
   module: ResourceModule; visible: boolean; client: AppServerClient; host: ProductHostWorkspaces;
   authority: WorkspaceAuthority; associations: WorkspaceAssociations; initialWorkspace?: string;
+  executionSession?: { id: string; cwd: string };
 }
 
 /** Retain each module's presentation independently of its source transactions. */
+type TransferNotice = {
+  scope: string;
+  name: string;
+  operation: TransferIntent['operation'];
+  fromLabel: string;
+  destination: string;
+  destinationLabel: string;
+  reason: TransferReopenReason;
+};
+
 export function ResourceSurface(props: Props) {
   const [visited, setVisited] = useState(props.visible);
   if (props.visible && !visited) setVisited(true);
   return (visited || props.visible) && <ResourcePage {...props} />;
 }
 
-function ResourcePage({ module, visible, client, host, authority, associations, initialWorkspace }: Props) {
+function ResourcePage({ module, visible, client, host, authority, associations, initialWorkspace, executionSession }: Props) {
   const tx = useTranslation();
   const catalog = useSyncExternalStore(authority.subscribe, authority.getCatalog);
   useEffect(() => { if (visible) void authority.observe().catch(() => {}); }, [authority, visible]);
@@ -54,15 +66,49 @@ function ResourcePage({ module, visible, client, host, authority, associations, 
   const [workspaceId, setWorkspace] = useState(initialWorkspace);
   const chosen = useRef(!!initialWorkspace);
   const workspaces = catalog?.workspaces ?? [];
+  const linked = useSyncExternalStore(associations.subscribe, associations.getSnapshot);
+  const sessionAssociation = executionSession && linked.entries.get(executionSession.id);
+  const clientWorkspace = clientCatalogWorkspace(sessionAssociation);
   useEffect(() => {
-    if (!chosen.current && workspaces.length) { chosen.current = true; setWorkspace(workspaces[0].id); }
-  }, [workspaces]);
+    if (chosen.current) return;
+    if (clientWorkspace && workspaces.some(row => row.id === clientWorkspace)) {
+      chosen.current = true; setWorkspace(clientWorkspace); setTab('workspace');
+    } else if (workspaces.length && (!executionSession || (sessionAssociation?.status !== 'pending' && !!sessionAssociation))) {
+      chosen.current = true; setWorkspace(workspaces[0].id);
+    }
+  }, [clientWorkspace, executionSession, sessionAssociation, workspaces]);
   const workspace = workspaces.find(row => row.id === workspaceId);
   const showingWorkspace = tab === 'workspace';
   const target = showingWorkspace && workspaceId ? workspaceSettingsTarget(workspaceId, workspace?.displayName ?? workspaceId) : userSettingsTarget;
   const available = !showingWorkspace || !!workspace;
+  const catalogModule = module === 'mcp' || module === 'skills';
+  const sessionCandidate = catalogModule && showingWorkspace && workspace && workspaceId && executionSession
+    && clientWorkspace === workspaceId
+    && sessionAssociation?.cwd === executionSession.cwd
+    && linked.catalog?.authorityId === catalog?.authorityId && sameEndpoint(linked.catalog?.endpoint, catalog?.endpoint)
+    ? executionSession : undefined;
+  const awaitingAssociation = catalogModule && showingWorkspace && !!executionSession && workspaceId === initialWorkspace
+    && (!sessionAssociation || sessionAssociation.status === 'pending' || sessionAssociation.status === 'refreshing');
   const hostOwner = catalog && JSON.stringify([catalog.authorityId, catalog.endpoint]);
-  const { actor, transport } = useSettingsTarget(client, target, host, visible && available, showingWorkspace ? hostOwner : undefined);
+  const [catalogRefresh, setCatalogRefresh] = useState(0);
+  const candidateOwner = `${client.getSnapshot().endpoint}|${client.getSnapshot().authorityRevision}`;
+  // An open Skill detail survives a catalog refresh; only a changed owner remounts it.
+  const browserKey = JSON.stringify([candidateOwner, hostOwner, client.getSnapshot().generation, workspaceId, workspace?.location, sessionCandidate?.id, sessionCandidate?.cwd]);
+  const boundKey = JSON.stringify([browserKey, catalogRefresh]);
+  const activeBoundKey = useRef(boundKey);
+  activeBoundKey.current = boundKey;
+  const [boundObservation, setBoundObservation] = useState<{ key: string; authority?: WorkspaceCatalogAuthority; source?: SourceSettings['user_mcp']; error?: string }>();
+  const [boundSkillObservation, setBoundSkillObservation] = useState<{ key: string; status: 'loading' | 'ready' | 'failed'; authority?: WorkspaceCatalogAuthority; clientAuthority?: boolean }>();
+  const boundSource = sessionCandidate && module === 'mcp' && boundObservation?.key === boundKey ? boundObservation : undefined;
+  const workspaceSkills = showingWorkspace && module === 'skills';
+  const boundSkillState = workspaceSkills && boundSkillObservation?.key === boundKey ? boundSkillObservation : undefined;
+  const observeSkills = (state: { status: 'loading' | 'ready' | 'failed'; authority?: WorkspaceCatalogAuthority; clientAuthority?: boolean }) =>
+    setBoundSkillObservation(prev => prev && prev.key === boundKey && prev.status === state.status && prev.authority === state.authority && prev.clientAuthority === state.clientAuthority
+      ? prev : { key: boundKey, ...state });
+  const authoringConfirmed = !!sessionCandidate && (module === 'mcp' ? boundSource?.authority === 'authoring' : boundSkillState?.authority === 'authoring');
+  const bound = sessionCandidate && (module === 'mcp' ? boundSource?.authority === 'client' && !!boundSource.source : boundSkillState?.authority === 'client')
+    ? sessionCandidate : undefined;
+  const { actor, transport } = useSettingsTarget(client, target, host, visible && available && !awaitingAssociation && (!sessionCandidate || authoringConfirmed), showingWorkspace ? hostOwner : undefined);
   const { actor: globalActor } = useSettingsTarget(client, userSettingsTarget, host, visible && showingWorkspace && module !== 'skills');
   const globalObservation = useSelector(globalActor, state => state.context.observation);
   const globalSource = useSelector(globalActor, state => state.context.observation ?? state.context.staleObservation);
@@ -78,8 +124,11 @@ function ResourcePage({ module, visible, client, host, authority, associations, 
   const [query, setQuery] = useState('');
   const [view, setView] = useState<CatalogView>('cards');
   const [detailScope, setDetailScope] = useState<SourceScope>();
-  const [transferIntent, setTransferIntent] = useState<TransferIntent>();
-  const [skillCatalogRefresh, setSkillCatalogRefresh] = useState(0);
+  const [pendingTransfer, setPendingTransfer] = useState<{ intent: TransferIntent; skillScope?: string; token: number; fromLabel: string }>();
+  const [transferNotices, setTransferNotices] = useState<ReadonlyMap<number, TransferNotice>>(() => new Map());
+  const [owedTransferRefresh, setOwedTransferRefresh] = useState<string>();
+  const transferSequence = useRef(0);
+  const liveTransfer = useRef<number | undefined>(undefined);
   const [mcpFocus, setMcpFocus] = useState<McpFocus>();
   const [resourceFocus, setResourceFocus] = useState<string>();
   const [newAgent, setNewAgent] = useState<AgentDraft>();
@@ -90,23 +139,69 @@ function ResourcePage({ module, visible, client, host, authority, associations, 
   const [presentedOwner, setPresentedOwner] = useState(owner);
   const [presentedHost, setPresentedHost] = useState(hostOwner);
   const agentEditor = module === 'subagents' && (newAgent !== undefined || resourceFocus !== undefined);
-  const detail = !!mcpFocus;
-  const probes = useMcpProbes(client, host, target, observation, visible && available && module === 'mcp' && !mcpFocus, associations);
+  const detail = !!mcpFocus && (!bound || detailScope === 'user');
+  const boundSession = bound?.id;
+  const boundDirectory = bound?.cwd;
+  const probeSession = target.kind === 'user' ? executionSession?.id : boundSession;
+  const boundTarget = boundDirectory ? { kind: 'workspace' as const, directory: boundDirectory } : undefined;
+  const candidateId = sessionCandidate?.id;
+  const candidateCwd = sessionCandidate?.cwd;
+  useEffect(() => {
+    if (!visible || module !== 'mcp' || !candidateId || !candidateCwd || transport.connection !== 'connected') return;
+    const hostAuthority = authority.capture();
+    const before = client.getSnapshot();
+    const registration = hostAuthority?.catalog.workspaces.find(row => row.id === workspaceId);
+    if (!registration || !sameEndpoint(before.endpoint, hostAuthority?.scope.endpoint)) return;
+    let currentRead = true;
+    const current = () => {
+      const live = client.getSnapshot();
+      const association = associations.getSnapshot().entries.get(candidateId);
+      const row = authority.getCatalog()?.workspaces.find(entry => entry.id === workspaceId);
+      return currentRead && activeBoundKey.current === boundKey && !!hostAuthority?.current()
+        && row?.location === registration.location
+        && clientCatalogWorkspace(association) === workspaceId && association?.cwd === candidateCwd
+        && live.connection === 'connected' && live.generation === before.generation
+        && live.endpoint === before.endpoint && live.authorityRevision === before.authorityRevision;
+    };
+    const controller = new AbortController();
+    void client.request({ method: 'mcp/sourceRead', params: {
+      target: { kind: 'workspace', directory: candidateCwd }, execution_session: candidateId,
+    } }, 'mcp_source', undefined, current, controller.signal).then(({ authority: resolvedAuthority, source }) => {
+      if (current()) setBoundObservation({ key: boundKey, authority: resolvedAuthority, source: source ?? undefined });
+    }, error => {
+      if (current()) setBoundObservation({ key: boundKey, error: String(error) });
+    });
+    return () => { currentRead = false; controller.abort(); };
+  }, [associations, authority, boundKey, candidateId, candidateCwd, client, module, transport.connection, visible, workspaceId]);
+  const probes = useMcpProbes(client, host, target, observation, visible && available && module === 'mcp' && !mcpFocus,
+    associations, probeSession, boundTarget && { target: boundTarget, document: boundSource?.source });
   const scope = target.kind;
   const config = configAuthoring(source, scope);
   const revision = config.state === 'structured' ? config.revision : undefined;
-  const editable = available && !!observation && !readError && transport.connection === 'connected';
+  const editable = available && !bound && !awaitingAssociation && (!sessionCandidate || authoringConfirmed) && !!observation && !readError && transport.connection === 'connected';
+  const skillTransferScope = module === 'skills' && visible && showingWorkspace && editable && directory
+    && boundSkillState?.status === 'ready' && boundSkillState.authority === 'authoring' ? JSON.stringify([lifetime, boundKey, directory]) : undefined;
+  const activeTransfer = pendingTransfer && (pendingTransfer.intent.family !== 'skill' || (
+    !!skillTransferScope && pendingTransfer.skillScope === skillTransferScope
+  )) ? pendingTransfer : undefined;
+  const liveTransferWorkspace = useRef(lifetime);
+  useLayoutEffect(() => {
+    liveTransferWorkspace.current = lifetime;
+    liveTransfer.current = activeTransfer?.token;
+    return () => { liveTransfer.current = undefined; };
+  }, [activeTransfer, lifetime]);
   const title = tx(`resources:${module}.title`);
   const scopeLabel = showingWorkspace ? workspace?.displayName : tx('resources:scope.global');
   const resetScope = () => {
     setMcpFocus(undefined);
     setDetailScope(undefined);
-    setTransferIntent(undefined);
+    setPendingTransfer(undefined);
     setResourceFocus(undefined);
     setNewAgent(undefined);
     setSkillFocused(false);
     setQuery('');
   };
+  if (pendingTransfer && !activeTransfer) setPendingTransfer(undefined);
   if (owner !== presentedOwner) {
     setPresentedOwner(owner);
     resetScope();
@@ -122,15 +217,19 @@ function ResourcePage({ module, visible, client, host, authority, associations, 
     setTab(next.kind === 'user' ? 'global' : 'workspace');
     if (next.kind === 'workspace') { chosen.current = true; setWorkspace(next.id); }
   };
-  const loadMcpTools = useCallback<LoadMcpTools>(async (scope, server, owner, owns) => {
+  const mcpToolsLane = useRef({});
+  const loadMcpTools = useCallback<LoadMcpTools>(async (scope, server, owner, signal) => {
     const hostAuthority = authority.capture();
     const currentHost = hostAuthority && JSON.stringify([hostAuthority.scope.authorityId, hostAuthority.scope.endpoint]);
     if (scope === 'workspace' && (!workspaceId || !directory || !hostAuthority || currentHost !== hostOwner)) return;
-    const port = createWorkflowPort({ client, host: () => host, hostAuthority, expectedWorkspaceDirectory: directory,
+    const port = createWorkflowPort({ client, host: () => host, hostAuthority, expectedWorkspaceDirectory: directory, executionSession,
       scope: scope === 'workspace' && workspaceId ? { kind: 'workspace', workspaceId } : USER_SCOPE });
-    const catalog = await readToolCatalog(port, server, owner, () => owns() && (scope === 'user' || !!hostAuthority?.current()));
-    return catalog.sources.find(entry => entry.source_id === server);
-  }, [client, host, authority, workspaceId, directory, hostOwner]);
+    const list = async () => {
+      const catalog = await readToolCatalog(port, server, owner, { signal, owns: () => scope === 'user' || !!hostAuthority?.current() });
+      return catalog.sources.find(entry => entry.source_id === server);
+    };
+    return scope === 'workspace' ? withWorkflowOperation(mcpToolsLane.current, list) : list();
+  }, [client, host, authority, workspaceId, directory, hostOwner, executionSession]);
   const listTitle = useRef<HTMLHeadingElement>(null);
   const returnFocus = useRef(false);
   useEffect(() => {
@@ -162,10 +261,24 @@ function ResourcePage({ module, visible, client, host, authority, associations, 
   const focusedMcp = mcpFocus?.name && mcpSource?.authored && Object.hasOwn(mcpSource.authored, mcpFocus.name)
     ? mcpSource.authored[mcpFocus.name] : undefined;
   const refresh = () => {
-    actor.send({ type: 'REFRESH' });
-    if (module === 'skills') setSkillCatalogRefresh(value => value + 1);
+    if (!sessionCandidate) actor.send({ type: 'REFRESH' });
+    if (catalogModule) setCatalogRefresh(value => value + 1);
     if (showingWorkspace && module !== 'skills') globalActor.send({ type: 'REFRESH' });
   };
+  const refreshCurrentWorkspace = useRef(refresh);
+  useLayoutEffect(() => { refreshCurrentWorkspace.current = refresh; });
+  const refreshTransferredWorkspace = (scope: string, token: number) => {
+    if (scope !== liveTransferWorkspace.current) return;
+    // A refresh would revoke a newer editable dialog. Let that dialog
+    // close first, then refresh the workspace that owned the old request.
+    if (liveTransfer.current !== undefined && liveTransfer.current !== token) setOwedTransferRefresh(scope);
+    else refreshCurrentWorkspace.current();
+  };
+  useEffect(() => {
+    if (!owedTransferRefresh || activeTransfer) return;
+    setOwedTransferRefresh(undefined);
+    if (owedTransferRefresh === lifetime) refreshCurrentWorkspace.current();
+  }, [activeTransfer, lifetime, owedTransferRefresh]);
   const bindSkillWrite = (skill: SkillDescriptor) => {
     const { endpoint, authorityRevision } = client.getSnapshot();
     const hostAuthority = authority.capture();
@@ -211,18 +324,21 @@ function ResourcePage({ module, visible, client, host, authority, associations, 
     ? shown?.agents.filter(agent => agent.scope === owner).map(agent => agent.name) ?? []
     : Object.keys((owner === 'user' ? shown?.user_mcp : shown?.workspace_mcp)?.authored ?? {});
   const startTransfer = (from: SourceScope, name: string, revision: string, operation: TransferIntent['operation'], skillNames?: ReadonlySet<string>) => {
-    if (!showingWorkspace || !workspace || !directory || !editable || (module !== 'skills' && !globalEditable)) return;
+    if (!showingWorkspace || !workspace || !directory || !editable || (module === 'skills' ? !skillTransferScope : !globalEditable)) return;
     const destination = from === 'user' ? resourceNames(source, 'workspace') : resourceNames(globalSource, 'user');
     const names = from === 'user' ? resourceNames(globalSource, 'user') : resourceNames(source, 'workspace');
-    setTransferIntent({
+    const token = ++transferSequence.current;
+    const fromLabel = from === 'user' ? tx('resources:scope.global') : workspace.displayName;
+    setPendingTransfer({ token, skillScope: skillTransferScope, fromLabel, intent: {
       from, name, revision, operation, family: module === 'skills' ? 'skill' : module === 'subagents' ? 'agent' : 'mcp', directory,
       destinationLabel: from === 'user' ? workspace.displayName : tx('resources:scope.global'),
       taken: skillNames ?? new Set([...names.filter(id => id !== name), ...destination]),
-      transfer: bindResourceTransfer(client, () => host, authority.capture(), workspace.id),
-    });
+      transfer: bindResourceTransfer(client, () => host, authority.capture(), workspace.id,
+        module === 'skills' ? () => liveTransfer.current === token : undefined),
+    } });
   };
   const transfer = showingWorkspace && workspace ? startTransfer : undefined;
-  const transferDisabled = !directory || !editable || (module !== 'skills' && !globalEditable) || busy || !host.configureWorkspace;
+  const transferDisabled = !directory || !editable || (module === 'skills' ? !skillTransferScope : !globalEditable) || busy || !host.configureWorkspace;
   const renderResources = (shown: SourceSettings, owner: SourceScope, inherited = false) => {
     const config = configAuthoring(shown, owner);
     const revision = config.state === 'structured' ? config.revision : undefined;
@@ -250,15 +366,24 @@ function ResourcePage({ module, visible, client, host, authority, associations, 
         canOverride={canOverride} onTransfer={transfer} transferDisabled={transferDisabled} workspaceAvailability={workspaceAvailability} />;
   };
 
+  const lifecycle = awaitingAssociation ? 'loading'
+    : workspaceSkills && (sessionCandidate || boundSkillState?.authority === 'client' || boundSkillState?.clientAuthority)
+      && (!authoringConfirmed || boundSkillState?.status !== 'ready')
+      ? (boundSkillState?.status ?? (readError ? 'failed' : 'loading'))
+    : sessionCandidate && !authoringConfirmed
+      ? (boundSource?.authority === 'client' && boundSource.source ? 'ready' : boundSource?.error ? 'failed' : 'loading')
+      : (available && observation && !readError ? 'ready' : readError ? 'failed' : 'loading');
+
   const detailErrors = [editorError, maintenanceError, convergenceError].filter(Boolean);
   return <section className={`primary-page ${catalogCss.surface}`} aria-label={title} data-resource-module={module}
-    data-lifecycle={available && observation && !readError ? 'ready' : readError ? 'failed' : 'loading'} hidden={!visible} inert={!visible}>
+    data-lifecycle={lifecycle} data-catalog-authority={visible ? boundSkillState?.authority : undefined} hidden={!visible} inert={!visible}>
     {agentEditor ? <div className="flex-1 min-w-0 min-h-0 h-full flex flex-col overflow-hidden" key={lifetime}><SettingsFeedback active={visible}>
       {!!detailErrors.length && <div className="flex-none px-[clamp(20px,4vw,40px)] pt-[10px] pb-0 [&>*]:max-w-[960px] [&>*]:mx-auto">{detailErrors.map((error, index) => <SettingsNotice text={error} key={index} />)}</div>}
       {editorAvailable && editorSource ? <SettingsActorContext value={editorActor}><SourceContext value={editorSource}>
         <PageTransactionProvider>
         <AgentEditor source={editorSource} target={editorTarget} host={host} name={resourceFocus} initialDraft={newAgent} editable={editorEditable}
-          client={client} discover={visible && editorEditable} onScopeChange={changeCreationScope} onClose={closeAgent} loadMcpTools={loadMcpTools}
+          client={client} executionSession={editorSource.target.kind === 'workspace' && executionSession?.cwd === editorSource.target.directory ? executionSession?.id : undefined}
+          discover={visible && editorEditable} onScopeChange={changeCreationScope} onClose={closeAgent} loadMcpTools={loadMcpTools}
           models={catalogIdentities(editorSource, editorTarget.kind, 'models')} profiles={catalogProfiles(editorSource, editorTarget.kind)} />
         </PageTransactionProvider>
       </SourceContext></SettingsActorContext> : <SettingsPageShell
@@ -337,13 +462,29 @@ function ResourcePage({ module, visible, client, host, authority, associations, 
         </div>}
         <div role="tabpanel" aria-label={tx(`resources:scope.${tab}`)} className={skillFocused ? 'flex-1 min-w-0 min-h-0 h-full flex flex-col overflow-hidden' : undefined}>
           {!skillFocused && !showingWorkspace && <p className={catalogCss.context}>{scopeLabel}</p>}
-          {!available ? <p className={catalogCss.state} role="status">{tx(workspaceId ? 'resources:scope.unavailable' : 'resources:scope.empty')}</p> : <>
+          {awaitingAssociation ? <CatalogListSkeleton label={tx('resources:loading')} />
+          : sessionCandidate && module === 'skills' ? <SettingsActorContext value={actor}>
+            <SourceContext value={authoringConfirmed ? source : undefined}>
+              {!skillFocused && authoringConfirmed && [readError, maintenanceError, convergenceError].filter(Boolean).map((error, index) => <p className={catalogCss.banner} role="alert" key={index}>{error}</p>)}
+              <ResourceBrowser key={visible ? browserKey : undefined} active={visible} client={client} source={source} target={{ kind: 'workspace', directory: sessionCandidate.cwd }} scope="workspace" revision={revision}
+                query={query} view={view} refresh={catalogRefresh} onRefresh={refresh} workspaceLabel={workspace?.displayName} executionSession={sessionCandidate.id}
+                bindDisplayWrite={bindSkillDisplayWrite} bindDelete={bindSkillDelete} onTransfer={transfer} transferDisabled={transferDisabled}
+                onCatalogState={observeSkills} onFocusChange={setSkillFocused} bodyDisabled={authoringConfirmed && !!source && !editable} />
+            </SourceContext>
+          </SettingsActorContext> : sessionCandidate && !authoringConfirmed && module === 'mcp' ? (
+            boundSource?.authority === 'client' && boundSource.source ? <McpPage workspaceDocument={boundSource.source} scope="workspace" query={query} view={view}
+              probeStates={probes.states} testConnection={probes.testConnection} probeAvailable={probes.available} />
+              : boundSource?.error ? <p className={catalogCss.banner} role="alert">{boundSource.error}</p>
+                : <CatalogListSkeleton label={tx('resources:loading')} />
+          ) : !available ? <p className={catalogCss.state} role="status">{tx(workspaceId ? 'resources:scope.unavailable' : 'resources:scope.empty')}</p> : <>
             {!skillFocused && [readError, maintenanceError, convergenceError].filter(Boolean).map((error, index) => <p className={catalogCss.banner} role="alert" key={index}>{error}</p>)}
             {!source ? <CatalogListSkeleton label={tx('resources:loading')} /> : <SettingsActorContext value={actor}><SourceContext value={source}>
-              {module === 'skills' ? <ResourceBrowser client={client} source={source} scope={scope} revision={revision}
-                query={query} view={view} refresh={skillCatalogRefresh} onRefresh={refresh} workspaceLabel={workspace?.displayName}
+              {module === 'skills' ? <ResourceBrowser key={workspaceSkills && visible ? browserKey : undefined} active={visible} client={client}
+                source={source} target={source.target} scope={scope} revision={revision}
+                query={query} view={view} refresh={catalogRefresh} onRefresh={refresh} workspaceLabel={workspace?.displayName}
                 bindDisplayWrite={bindSkillDisplayWrite} bindDelete={bindSkillDelete} onTransfer={transfer} transferDisabled={transferDisabled}
-                onFocusChange={setSkillFocused} bodyDisabled={!editable} />
+                onCatalogState={workspaceSkills ? observeSkills : undefined}
+                onFocusChange={setSkillFocused} bodyDisabled={!editable && boundSkillState?.authority !== 'client'} />
                 : <fieldset className="border-0 p-0 m-0 min-w-0" disabled={!editable} key={lifetime}>{renderResources(source, scope)}</fieldset>}
             </SourceContext></SettingsActorContext>}
           </>}
@@ -354,6 +495,29 @@ function ResourcePage({ module, visible, client, host, authority, associations, 
         </div>
       </div>
     </div>}
-    {transferIntent && <TransferDialog intent={transferIntent} close={() => setTransferIntent(undefined)} refresh={refresh} />}
+    {[...transferNotices].filter(([, notice]) => notice.scope === lifetime).map(([token, notice]) =>
+      <div className={catalogCss.banner} role="alert" key={token}>
+        <p><strong>{notice.name}</strong> {tx(`resources:transfer.notice-${notice.reason}`)}</p>
+        <p>{tx(notice.operation === 'move' ? 'resources:transfer.notice-move-target' : 'resources:transfer.notice-copy-target', {
+          p0: notice.fromLabel, p1: notice.destination, p2: notice.destinationLabel,
+        })}</p>
+        <Button size="sm" variant="outline" onClick={() => setTransferNotices(current => {
+          const remaining = new Map(current);
+          remaining.delete(token);
+          return remaining;
+        })}>{tx('workflows:dialog.close')}</Button>
+      </div>)}
+    {activeTransfer && <TransferDialog key={activeTransfer.token} intent={activeTransfer.intent}
+      close={() => setPendingTransfer(current => current?.token === activeTransfer.token ? undefined : current)}
+      refresh={activeTransfer.intent.family === 'skill' ? () => refreshTransferredWorkspace(lifetime, activeTransfer.token) : refresh}
+      onReopen={activeTransfer.intent.family === 'skill' ? (reason, destination) => {
+        const { token, intent, fromLabel } = activeTransfer;
+        setTransferNotices(current => new Map(current).set(token, {
+          scope: lifetime, name: intent.name, operation: intent.operation, fromLabel,
+          destination, destinationLabel: intent.destinationLabel, reason,
+        }));
+        setPendingTransfer(current => current?.token === token ? undefined : current);
+        refreshTransferredWorkspace(lifetime, token);
+      } : undefined} />}
   </section>;
 }

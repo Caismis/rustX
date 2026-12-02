@@ -1,6 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useSelector } from '@xstate/react';
-import type { SkillDescriptor, SourceScope, SourceSettings, TransferOperation } from '../../../../../protocol/app-server/v82';
+import type { SkillDescriptor, SourceScope, SourceSettings, SourceTarget, TransferOperation, WorkspaceCatalogAuthority } from '../../../../../protocol/app-server/v83';
 import type { AppServerClient } from '../../../client/app-server';
 import { useTranslation } from '../../../locale/react';
 import { CardMenu, type CardMenuItems } from '../../../presentation/catalog/CardMenu';
@@ -29,14 +29,15 @@ export function defaultEnabledSkillNames(catalog: { pending?: boolean; error?: s
   return catalog.skills.filter(skill => !skill.disable_model_invocation && skill.enabled_by_default).map(skill => skill.catalog.name);
 }
 
-export function ResourceBrowser({ client, source, scope, revision, query, view, refresh, onRefresh, workspaceLabel,
-  bindDisplayWrite, bindDelete, onTransfer, transferDisabled, onFocusChange, bodyDisabled = false }: {
-  client: AppServerClient; source: SourceSettings; scope: SourceScope; revision?: string;
+export function ResourceBrowser({ active, client, source: observedSource, target, scope, revision, query, view, refresh, onRefresh, workspaceLabel, executionSession,
+  bindDisplayWrite, bindDelete, onTransfer, transferDisabled, onCatalogState, onFocusChange, bodyDisabled = false }: {
+  active: boolean; client: AppServerClient; source?: SourceSettings; target: SourceTarget; scope: SourceScope; revision?: string;
   bindDisplayWrite: (skill: SkillDescriptor) => SkillDisplayWriter | undefined;
   bindDelete: (skill: SkillDescriptor) => (() => Promise<void>) | undefined;
   onTransfer?: (from: SourceScope, name: string, revision: string, operation: TransferOperation, taken: ReadonlySet<string>) => void;
-  transferDisabled: boolean; workspaceLabel?: string;
+  transferDisabled: boolean; workspaceLabel?: string; executionSession?: string;
   query: string; view: CatalogView; refresh: number; onRefresh: () => void;
+  onCatalogState?: (state: { status: 'loading' | 'ready' | 'failed'; authority?: WorkspaceCatalogAuthority; clientAuthority?: boolean }) => void;
   onFocusChange?: (focused: boolean) => void; bodyDisabled?: boolean;
 }) {
   const tx = useTranslation();
@@ -52,8 +53,26 @@ export function ResourceBrowser({ client, source, scope, revision, query, view, 
   const [deleting, setDeleting] = useState<{ title: string; owner: SourceScope; path: string; remove: () => Promise<void> }>();
   const settings = useSettingsActor();
   const sourceReading = useSelector(settings, state => state.matches({ authority: { attached: 'reading' } }));
-  const effective = useSkillCatalog(client, source, true, scope, refresh + localRefresh);
-  const global = useSkillCatalog(client, source, scope === 'workspace', 'user', refresh + localRefresh);
+  const effective = useSkillCatalog(client, observedSource, active, scope, refresh + localRefresh, executionSession, target);
+  const global = useSkillCatalog(client, observedSource, active && scope === 'workspace', 'user', refresh + localRefresh);
+  const catalogStatus: 'loading' | 'ready' | 'failed' = !effective || effective.pending ? 'loading' : effective.error ? 'failed' : 'ready';
+  // A source refresh keeps the last response's authority while the follow-up
+  // request is pending. The response that supplies the rows also gates edits.
+  const catalogAuthority = effective?.authority;
+  const clientAuthority = effective?.clientAuthority;
+  const canEditCatalog = catalogAuthority === 'authoring';
+  // The authored selection policy has its own source and revision. A
+  // discovery failure cannot invalidate an independent source, but Client
+  // authority or a typed execution refusal withdraws authoring claims.
+  const canAuthorPolicy = scope === 'user' || canEditCatalog
+    || (!executionSession && catalogAuthority !== 'client' && !clientAuthority);
+  const source = canAuthorPolicy ? observedSource : undefined;
+  if (scope === 'workspace' && !canEditCatalog && deleting) setDeleting(undefined);
+  const reportCatalogState = useRef(onCatalogState);
+  reportCatalogState.current = onCatalogState;
+  useLayoutEffect(() => {
+    reportCatalogState.current?.({ status: catalogStatus, authority: catalogAuthority, clientAuthority });
+  }, [catalogAuthority, catalogStatus, clientAuthority]);
   const listed = effective?.skills ?? [];
   // The effective catalog drives selection. Global's own catalog keeps shadowed
   // definitions accessible by their exact owning scope.
@@ -91,7 +110,7 @@ export function ResourceBrowser({ client, source, scope, revision, query, view, 
     const display = skill?.display;
     const operationRevision = skill?.operation_revision;
     const name = display?.authored.display_name ?? row.name;
-    const items: CardMenuItems = [
+    const items: CardMenuItems = !canEditCatalog ? [] : [
       ...(display?.revision ? [{ id: 'edit', label: tx('resources:skills.edit-display'), icon: <IconEditOutline16 /> }] : []),
       ...(operationRevision && onTransfer ? transferActions(tx, row.owner, transferDisabled || !effective || !!effective.error
         || effective.pending || !global || !!global.error || global.pending) : []),
@@ -114,12 +133,12 @@ export function ResourceBrowser({ client, source, scope, revision, query, view, 
             onTransfer(row.owner, row.name, operationRevision, id === 'copy-scope' ? 'copy' : 'move', taken);
           }
         }} />}
-      availability={revision !== undefined && selectable.has(key) && skill?.disable_model_invocation === false
+      availability={source && revision !== undefined && selectable.has(key) && skill?.disable_model_invocation === false
         && <ResourceAvailability family="skill" name={row.name} valid={row.valid} source={source} scope={scope} revision={revision}
           skillNames={skillNames} skillEnabledByDefault={skill.enabled_by_default} />} />;
   };
 
-  const deleteDialog = deleting && <SkillDeleteDialog name={deleting.title}
+  const deleteDialog = canEditCatalog && deleting && <SkillDeleteDialog name={deleting.title}
     scope={deleting.owner === 'user' ? tx('resources:scope.global') : workspaceLabel ?? tx('resources:scope.workspace')}
     path={deleting.path} close={() => setDeleting(undefined)} remove={async () => {
       try {
@@ -130,20 +149,20 @@ export function ResourceBrowser({ client, source, scope, revision, query, view, 
       }
     }} />;
 
-  if (focus) {
+  if (active && focus) {
     const skill = descriptors.get(rowKey(focus.owner, focus.name));
-    const writer = skill && bindDisplayWrite(skill);
+    const writer = canEditCatalog && skill ? bindDisplayWrite(skill) : undefined;
     return <>
       <PageTransactionProvider>
-        <SkillDetail key={rowKey(focus.owner, focus.name)} client={client}
-          target={focus.owner === 'user' ? userTarget : source.target}
+        <SkillDetail key={JSON.stringify([focus.owner, focus.name, executionSession])} client={client}
+          target={focus.owner === 'user' ? userTarget : target} executionSession={focus.owner === 'workspace' ? executionSession : undefined}
           name={focus.name} display={skill?.display} owner={focus.owner}
           bodyDisabled={bodyDisabled}
           write={writer ? async (authored, upload, expected_revision) => {
             try { await writer(authored, upload, expected_revision); }
             finally { setLocalRefresh(value => value + 1); }
           } : undefined}
-          onDelete={skill && bindDelete(skill) ? () => setDeleting({ title: focus.name, owner: focus.owner,
+          onDelete={canEditCatalog && skill && bindDelete(skill) ? () => setDeleting({ title: focus.name, owner: focus.owner,
             path: skill.catalog.location.replace(/\/SKILL\.md$/, ''), remove: bindDelete(skill)! }) : undefined}
           close={() => setFocus(undefined)} />
       </PageTransactionProvider>
@@ -152,7 +171,7 @@ export function ResourceBrowser({ client, source, scope, revision, query, view, 
   }
 
   return <fieldset disabled={bodyDisabled} style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
-    {revision !== undefined && <SkillSelectionPolicy source={source} scope={scope} revision={revision} skillNames={skillNames} />}
+    {source && revision !== undefined && <SkillSelectionPolicy source={source} scope={scope} revision={revision} skillNames={skillNames} />}
     {catalogError && <p role="alert">{catalogError}</p>}
     {!effective && !catalogError && !matches.length ? (
       <CatalogListSkeleton label={tx('resources:loading')} />

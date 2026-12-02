@@ -6,7 +6,8 @@
 //! their finite model-facing text projections, and leave mutations unchanged
 //! when validation or atomic commit fails.
 
-use crate::common::{NativeFixture, native_fixture, run_tool};
+use crate::common::{NativeFixture, native_fixture, native_fixture_with_execution, run_tool};
+#[cfg(feature = "test-support")]
 use rustx::runtime::identity::ToolExecutionId;
 use rustx::tools::types::{ToolExecutionResult, ToolExecutionStatus, ToolResultContent};
 
@@ -66,6 +67,66 @@ fn assert_no_stray_temps(fixture: &NativeFixture) {
     let mut found = Vec::new();
     walk(fixture.runtime.workspace().root(), &mut found);
     assert!(found.is_empty(), "temporary commit files remain: {found:?}");
+}
+
+/// The absolute path names different files in the Server and Client mount
+/// namespaces. Native tools must read and mutate only the Client's file.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "opt-in bwrap proof; run test-support/prove_execution_mount_view.sh"]
+async fn file_tools_use_the_client_only_external_mount() {
+    assert!(std::env::var_os("RUSTX_MOUNT_VIEW_PROOF").is_some());
+    let physical = tempfile::tempdir().unwrap();
+    let fixture = crate::common::native_fixture_with_mount_view(physical.path());
+    let external = fixture.mount_scratch().join("client-only.txt");
+    assert!(!external.starts_with(fixture.runtime.workspace().root()));
+    std::fs::write(&external, "server decoy").unwrap();
+
+    let result = run_tool(
+        &fixture,
+        "write",
+        serde_json::json!({
+            "path": external, "content": "needle original"
+        }),
+    )
+    .await;
+    assert!(
+        matches!(result.status, ToolExecutionStatus::Success),
+        "{result:?}"
+    );
+    let result = run_tool(&fixture, "read", serde_json::json!({"path": external})).await;
+    assert_eq!(text_content(&result), "needle original");
+    let result = run_tool(
+        &fixture,
+        "edit",
+        serde_json::json!({
+            "path": external, "edits": [edit("original", "updated")]
+        }),
+    )
+    .await;
+    assert!(
+        matches!(result.status, ToolExecutionStatus::Success),
+        "{result:?}"
+    );
+    let result = run_tool(
+        &fixture,
+        "grep",
+        serde_json::json!({
+            "path": external, "pattern": "updated"
+        }),
+    )
+    .await;
+    assert_eq!(text_content(&result), "client-only.txt:1: needle updated");
+    let result = run_tool(
+        &fixture,
+        "glob",
+        serde_json::json!({
+            "path": fixture.mount_scratch(), "pattern": "client-only.txt"
+        }),
+    )
+    .await;
+    assert_eq!(text_content(&result), "client-only.txt");
+    assert_eq!(std::fs::read_to_string(&external).unwrap(), "server decoy");
 }
 
 /// Executes a native executor without registry preflight. This keeps direct
@@ -154,7 +215,7 @@ async fn direct_executor_validation_rejects_invalid_inputs_without_side_effects(
 
 #[tokio::test]
 async fn read_is_cwd_oriented_and_has_no_implicit_200_line_window() {
-    let fixture = native_fixture();
+    let fixture = native_fixture_with_execution(Vec::new());
     let lines: Vec<String> = (1..=250).map(|index| format!("line-{index:03}")).collect();
     std::fs::write(workspace_path(&fixture, "many.txt"), lines.join("\n")).expect("fixture");
 
@@ -167,7 +228,7 @@ async fn read_is_cwd_oriented_and_has_no_implicit_200_line_window() {
 
 #[tokio::test]
 async fn read_line_accounting_handles_empty_and_final_newline_cases() {
-    let fixture = native_fixture();
+    let fixture = native_fixture_with_execution(Vec::new());
     let empty = workspace_path(&fixture, "empty.txt");
     std::fs::write(&empty, b"").expect("empty fixture");
     let result = run_tool(&fixture, "read", serde_json::json!({"path": "empty.txt"})).await;
@@ -203,7 +264,7 @@ async fn read_line_accounting_handles_empty_and_final_newline_cases() {
 
 #[tokio::test]
 async fn read_normalizes_zero_offset_and_reports_user_page_continuation() {
-    let fixture = native_fixture();
+    let fixture = native_fixture_with_execution(Vec::new());
     std::fs::write(
         workspace_path(&fixture, "sample.txt"),
         "one\ntwo\nthree\nfour",
@@ -234,7 +295,7 @@ async fn read_normalizes_zero_offset_and_reports_user_page_continuation() {
 
 #[tokio::test]
 async fn native_tools_interpret_dot_and_dotdot_lexically_before_filesystem_access() {
-    let fixture = native_fixture();
+    let fixture = native_fixture_with_execution(Vec::new());
     let root = fixture.runtime.workspace().root();
 
     let write = run_tool(
@@ -278,8 +339,9 @@ async fn native_tools_interpret_dot_and_dotdot_lexically_before_filesystem_acces
     assert!(!root.join("sub").exists());
 
     let absolute = fixture
-        .dir()
-        .path()
+        .runtime
+        .workspace()
+        .root()
         .join("missing-absolute/../absolute.txt");
     let absolute_result = run_tool(
         &fixture,
@@ -295,10 +357,10 @@ async fn native_tools_interpret_dot_and_dotdot_lexically_before_filesystem_acces
         ToolExecutionStatus::Success
     ));
     assert_eq!(
-        std::fs::read_to_string(fixture.dir().path().join("absolute.txt")).unwrap(),
+        std::fs::read_to_string(root.join("absolute.txt")).unwrap(),
         "absolute"
     );
-    assert!(!fixture.dir().path().join("missing-absolute").exists());
+    assert!(!root.join("missing-absolute").exists());
 
     let search_root = root.join("search");
     std::fs::create_dir_all(&search_root).expect("search root");
@@ -326,8 +388,75 @@ async fn native_tools_interpret_dot_and_dotdot_lexically_before_filesystem_acces
 }
 
 #[tokio::test]
+async fn relative_file_paths_never_traverse_above_the_workspace() {
+    let fixture = native_fixture_with_execution(Vec::new());
+    let workspace = fixture.runtime.workspace().root();
+    std::fs::create_dir(workspace.join("existing")).unwrap();
+    std::fs::write(workspace.join("inside.txt"), "inside needle").unwrap();
+    let outside = workspace.parent().unwrap().join("outside.txt");
+    std::fs::write(&outside, "outside needle").unwrap();
+
+    let within = run_tool(
+        &fixture,
+        "read",
+        serde_json::json!({
+            "path": "existing/../inside.txt"
+        }),
+    )
+    .await;
+    assert_eq!(text_content(&within), "inside needle");
+
+    let escape = "existing/../../outside.txt";
+    for (tool, arguments) in [
+        ("read", serde_json::json!({"path": escape})),
+        (
+            "write",
+            serde_json::json!({"path": escape, "content": "changed"}),
+        ),
+        (
+            "edit",
+            serde_json::json!({"path": escape, "edits": [edit("outside", "changed")]}),
+        ),
+        (
+            "grep",
+            serde_json::json!({"path": escape, "pattern": "needle"}),
+        ),
+        (
+            "glob",
+            serde_json::json!({"path": "existing/../..", "pattern": "*.txt"}),
+        ),
+    ] {
+        let result = run_tool(&fixture, tool, arguments).await;
+        assert_failed_contains(
+            &result,
+            "relative file path cannot leave the Client workspace",
+        );
+    }
+    // Even returning to the workspace after crossing its boundary is denied.
+    let reentry = run_tool(
+        &fixture,
+        "read",
+        serde_json::json!({
+            "path": "existing/../../workspace/inside.txt"
+        }),
+    )
+    .await;
+    assert_failed_contains(
+        &reentry,
+        "relative file path cannot leave the Client workspace",
+    );
+    assert_eq!(std::fs::read_to_string(&outside).unwrap(), "outside needle");
+    assert_eq!(
+        std::fs::read_to_string(workspace.join("inside.txt")).unwrap(),
+        "inside needle"
+    );
+    let absolute = run_tool(&fixture, "read", serde_json::json!({"path": outside})).await;
+    assert_eq!(text_content(&absolute), "outside needle");
+}
+
+#[tokio::test]
 async fn read_uses_contiguous_complete_line_head_for_line_and_byte_limits() {
-    let fixture = native_fixture();
+    let fixture = native_fixture_with_execution(Vec::new());
     let exact_lines: Vec<String> = (1..=2000).map(|index| format!("exact-{index}")).collect();
     std::fs::write(
         workspace_path(&fixture, "exact-lines.txt"),
@@ -399,7 +528,7 @@ async fn read_uses_contiguous_complete_line_head_for_line_and_byte_limits() {
 
 #[tokio::test]
 async fn write_creates_parents_accepts_absolute_paths_and_reports_utf8_bytes() {
-    let fixture = native_fixture();
+    let fixture = native_fixture_with_execution(Vec::new());
     let relative = run_tool(
         &fixture,
         "write",
@@ -415,8 +544,32 @@ async fn write_creates_parents_accepts_absolute_paths_and_reports_utf8_bytes() {
         "héllo"
     );
 
-    let outside = fixture.dir().path().join("outside").join("file.txt");
+    // Absolute targets resolve on the Client both inside and outside
+    // the workspace.
+    let inside = workspace_path(&fixture, "absolute.txt");
     let absolute = run_tool(
+        &fixture,
+        "write",
+        serde_json::json!({
+            "path": inside.to_str().expect("utf8"),
+            "content": "inside"
+        }),
+    )
+    .await;
+    assert_eq!(
+        text_content(&absolute),
+        format!("Successfully wrote 6 bytes to {}", inside.display())
+    );
+    assert_eq!(std::fs::read_to_string(&inside).unwrap(), "inside");
+
+    let outside = fixture
+        .dir()
+        .path()
+        .canonicalize()
+        .unwrap()
+        .join("outside")
+        .join("file.txt");
+    let created = run_tool(
         &fixture,
         "write",
         serde_json::json!({
@@ -425,16 +578,13 @@ async fn write_creates_parents_accepts_absolute_paths_and_reports_utf8_bytes() {
         }),
     )
     .await;
-    assert_eq!(
-        text_content(&absolute),
-        format!("Successfully wrote 7 bytes to {}", outside.display())
-    );
+    assert!(matches!(created.status, ToolExecutionStatus::Success));
     assert_eq!(std::fs::read_to_string(outside).unwrap(), "outside");
 }
 
 #[tokio::test]
 async fn write_overwrites_empty_content_and_failed_commit_leaves_target_unchanged() {
-    let fixture = native_fixture();
+    let fixture = native_fixture_with_execution(Vec::new());
     let path = workspace_path(&fixture, "file.txt");
     std::fs::write(&path, "old").expect("fixture");
     run_tool(
@@ -460,45 +610,48 @@ async fn write_overwrites_empty_content_and_failed_commit_leaves_target_unchange
 
 #[cfg(unix)]
 #[tokio::test]
-async fn write_and_edit_follow_final_component_symlinks_without_replacing_the_link() {
+async fn write_and_edit_never_follow_final_component_symlinks() {
     use std::os::unix::fs::symlink;
 
-    let fixture = native_fixture();
-    let target = fixture.dir().path().join("symlink-target.txt");
+    let fixture = native_fixture_with_execution(Vec::new());
+    let target = workspace_path(&fixture, "symlink-target.txt");
     let link = workspace_path(&fixture, "link.txt");
     std::fs::write(&target, "old").expect("target");
     symlink(&target, &link).expect("symlink");
+    // The Client's retained leaf open is no-follow: a symlinked target
+    // is refused at prepare — never followed, never replaced.
     let write = run_tool(
         &fixture,
         "write",
         serde_json::json!({"path": "link.txt", "content": "new"}),
     )
     .await;
-    assert!(matches!(write.status, ToolExecutionStatus::Success));
+    assert!(matches!(write.status, ToolExecutionStatus::Failed { .. }));
     assert!(
         std::fs::symlink_metadata(&link)
             .unwrap()
             .file_type()
             .is_symlink()
     );
-    assert_eq!(std::fs::read_to_string(&target).unwrap(), "new");
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "old");
 
     let edit = run_tool(
         &fixture,
         "edit",
-        serde_json::json!({"path": "link.txt", "edits": [edit("new", "edited")]}),
+        serde_json::json!({"path": "link.txt", "edits": [edit("old", "edited")]}),
     )
     .await;
-    assert!(matches!(edit.status, ToolExecutionStatus::Success));
+    assert!(matches!(edit.status, ToolExecutionStatus::Failed { .. }));
     assert!(
         std::fs::symlink_metadata(&link)
             .unwrap()
             .file_type()
             .is_symlink()
     );
-    assert_eq!(std::fs::read_to_string(&target).unwrap(), "edited");
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "old");
 }
 
+#[cfg(feature = "test-support")]
 #[tokio::test]
 async fn managed_output_is_readable_but_model_mutation_cannot_replace_a_live_inode() {
     let fixture = native_fixture();
@@ -538,16 +691,22 @@ async fn managed_output_is_readable_but_model_mutation_cannot_replace_a_live_ino
     assert_failed_contains(&edit, "managed tool-output root");
 
     sink.append("B").expect("append B through original inode");
+    // The managed tool-output root is a managed source, not part of the
+    // Session's admitted workspace — and this fixture binds no execution
+    // route at all: native Read reports honest unavailability instead of
+    // reaching the file through a Server-local branch. The sink inode
+    // itself stays intact, which the domain-level read below proves.
     let read = run_tool(
         &fixture,
         "read",
         serde_json::json!({"path": advertised.to_str().expect("utf8 advertised path")}),
     )
     .await;
-    assert_eq!(text_content(&read), "AB");
+    assert_failed_contains(&read, "Session execution unavailable");
     assert_eq!(std::fs::read_to_string(&advertised).unwrap(), "AB");
 }
 
+#[cfg(feature = "test-support")]
 #[tokio::test]
 async fn managed_output_descendants_are_rejected_before_parent_creation() {
     let fixture = native_fixture();
@@ -609,11 +768,12 @@ async fn managed_output_descendants_are_rejected_before_parent_creation() {
 }
 
 #[cfg(unix)]
+#[cfg(feature = "test-support")]
 #[tokio::test]
 async fn managed_output_symlink_mutations_are_rejected_without_side_effects() {
     use std::os::unix::fs::symlink;
 
-    let fixture = native_fixture();
+    let fixture = native_fixture_with_execution(Vec::new());
     let managed_root = fixture.runtime.tool_output().root().unwrap();
     std::fs::create_dir_all(managed_root.join("nested")).unwrap();
     let managed_file = managed_root.join("nested/managed.txt");
@@ -630,7 +790,12 @@ async fn managed_output_symlink_mutations_are_rejected_without_side_effects() {
         }),
     )
     .await;
-    assert_failed_contains(&final_result, "managed tool-output root");
+    // A symlinked leaf is refused no-follow — the link is never
+    // resolved to the managed file and never replaced.
+    assert!(matches!(
+        final_result.status,
+        ToolExecutionStatus::Failed { .. }
+    ));
     assert_eq!(std::fs::read_to_string(&managed_file).unwrap(), "original");
     assert!(
         std::fs::symlink_metadata(&final_link)
@@ -651,7 +816,12 @@ async fn managed_output_symlink_mutations_are_rejected_without_side_effects() {
         }),
     )
     .await;
-    assert_failed_contains(&ancestor_result, "managed tool-output root");
+    // A symlinked ancestor fails the no-follow descent — the managed
+    // target is never created.
+    assert!(matches!(
+        ancestor_result.status,
+        ToolExecutionStatus::Failed { .. }
+    ));
     assert!(!managed_root.join("nested/new.txt").exists());
 
     let dangling_target = managed_root.join("nested/dangling.txt");
@@ -666,7 +836,10 @@ async fn managed_output_symlink_mutations_are_rejected_without_side_effects() {
         }),
     )
     .await;
-    assert_failed_contains(&dangling_result, "managed tool-output root");
+    assert!(matches!(
+        dangling_result.status,
+        ToolExecutionStatus::Failed { .. }
+    ));
     assert!(!dangling_target.exists());
 
     let lexical_link = workspace_path(&fixture, "managed-lexical-link");
@@ -681,16 +854,21 @@ async fn managed_output_symlink_mutations_are_rejected_without_side_effects() {
         }),
     )
     .await;
-    assert_failed_contains(&lexical_result, "managed tool-output root");
+    // The lexically normalized path descends through the symlinked
+    // ancestor — refused no-follow; the managed file is never created.
+    assert!(matches!(
+        lexical_result.status,
+        ToolExecutionStatus::Failed { .. }
+    ));
     assert!(!managed_root.join("nested/lexical-managed.txt").exists());
 }
 
 #[cfg(unix)]
 #[tokio::test]
-async fn write_creates_parents_for_a_dangling_symlink_destination() {
+async fn write_refuses_a_dangling_symlink_leaf_and_creates_nothing() {
     use std::os::unix::fs::symlink;
 
-    let fixture = native_fixture();
+    let fixture = native_fixture_with_execution(Vec::new());
     let destination = fixture.dir().path().join("outside/deep/file.txt");
     let link = workspace_path(&fixture, "outside-link.txt");
     symlink(&destination, &link).expect("dangling destination link");
@@ -700,10 +878,12 @@ async fn write_creates_parents_for_a_dangling_symlink_destination() {
         serde_json::json!({"path": "outside-link.txt", "content": "written"}),
     )
     .await;
-    assert!(matches!(result.status, ToolExecutionStatus::Success));
-    assert_eq!(std::fs::read_to_string(destination).unwrap(), "written");
+    // The no-follow leaf retain refuses the link — nothing is created
+    // under it, and the outside destination is never reached.
+    assert!(matches!(result.status, ToolExecutionStatus::Failed { .. }));
+    assert!(!destination.exists());
     assert!(
-        std::fs::symlink_metadata(link)
+        std::fs::symlink_metadata(&link)
             .unwrap()
             .file_type()
             .is_symlink()
@@ -712,10 +892,10 @@ async fn write_creates_parents_for_a_dangling_symlink_destination() {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn dangling_symlink_destination_with_lexical_parent_is_written_through() {
+async fn dangling_symlink_destination_with_lexical_parent_is_refused() {
     use std::os::unix::fs::symlink;
 
-    let fixture = native_fixture();
+    let fixture = native_fixture_with_execution(Vec::new());
     let existing_parent = fixture.dir().path().join("symlink-parent");
     std::fs::create_dir_all(&existing_parent).expect("symlink parent");
     let destination = existing_parent.join("../symlink-destination/deep/file.txt");
@@ -731,18 +911,16 @@ async fn dangling_symlink_destination_with_lexical_parent_is_written_through() {
         }),
     )
     .await;
-    assert!(matches!(result.status, ToolExecutionStatus::Success));
-    assert_eq!(
-        std::fs::read_to_string(
-            fixture
-                .dir()
-                .path()
-                .join("symlink-destination/deep/file.txt")
-        )
-        .unwrap(),
-        "written"
+    // The retained leaf is the link itself — no-follow refuses it and
+    // no parents or destination are ever created.
+    assert!(matches!(result.status, ToolExecutionStatus::Failed { .. }));
+    assert!(!fixture.dir().path().join("symlink-destination").exists());
+    assert!(
+        std::fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink()
     );
-    assert_eq!(std::fs::read_to_string(link).unwrap(), "written");
 }
 
 // ---------------------------------------------------------------------------
@@ -751,7 +929,7 @@ async fn dangling_symlink_destination_with_lexical_parent_is_written_through() {
 
 #[tokio::test]
 async fn edit_applies_disjoint_replacements_against_one_original_snapshot() {
-    let fixture = native_fixture();
+    let fixture = native_fixture_with_execution(Vec::new());
     let path = workspace_path(&fixture, "edit.txt");
     std::fs::write(&path, "alpha\nbeta\ngamma").expect("fixture");
     let result = run_tool(
@@ -772,7 +950,7 @@ async fn edit_applies_disjoint_replacements_against_one_original_snapshot() {
 
 #[tokio::test]
 async fn edit_preserves_bom_and_original_line_ending_style() {
-    let fixture = native_fixture();
+    let fixture = native_fixture_with_execution(Vec::new());
     for (name, original) in [
         ("lf.txt", "\u{FEFF}one\ntwo\n"),
         ("crlf.txt", "\u{FEFF}one\r\ntwo\r\n"),
@@ -819,7 +997,7 @@ async fn edit_preserves_bom_and_original_line_ending_style() {
 
 #[tokio::test]
 async fn edit_fuzzy_matching_normalizes_quotes_dashes_spaces_and_trailing_whitespace() {
-    let fixture = native_fixture();
+    let fixture = native_fixture_with_execution(Vec::new());
     let path = workspace_path(&fixture, "fuzzy.txt");
     std::fs::write(&path, "‘quote’ — value\u{00A0}  \nnext").expect("fixture");
     let result = run_tool(
@@ -860,7 +1038,7 @@ async fn edit_fuzzy_matching_normalizes_quotes_dashes_spaces_and_trailing_whites
 
 #[tokio::test]
 async fn edit_resolves_exact_and_fuzzy_matches_independently_per_edit() {
-    let fixture = native_fixture();
+    let fixture = native_fixture_with_execution(Vec::new());
     let original = "‘same’\n'same'\n‘other’";
     let path = workspace_path(&fixture, "mixed.txt");
     std::fs::write(&path, original).expect("fixture");
@@ -899,7 +1077,7 @@ async fn edit_resolves_exact_and_fuzzy_matches_independently_per_edit() {
 
 #[tokio::test]
 async fn edit_fuzzy_mapping_preserves_unrelated_source_representation() {
-    let fixture = native_fixture();
+    let fixture = native_fixture_with_execution(Vec::new());
     let path = workspace_path(&fixture, "fuzzy-collateral.txt");
     let original = "‘target’ — café and Δ\nuntouched “text”";
     std::fs::write(&path, original).expect("fixture");
@@ -972,7 +1150,7 @@ async fn edit_fuzzy_mapping_preserves_unrelated_source_representation() {
 
 #[tokio::test]
 async fn edit_rejects_unsafe_partial_normalization_ranges_without_mutation() {
-    let fixture = native_fixture();
+    let fixture = native_fixture_with_execution(Vec::new());
 
     let expansion_path = workspace_path(&fixture, "unsafe-expansion.txt");
     let expansion_original = "before ﬃ after";
@@ -1031,7 +1209,7 @@ async fn edit_rejects_unsafe_partial_normalization_ranges_without_mutation() {
 
 #[tokio::test]
 async fn edit_accepts_safe_full_normalized_ranges_but_rejects_unsafe_mixed_edits_atomically() {
-    let fixture = native_fixture();
+    let fixture = native_fixture_with_execution(Vec::new());
 
     let safe_path = workspace_path(&fixture, "safe-combining.txt");
     std::fs::write(&safe_path, "before a\u{301}\u{323} after").expect("safe fixture");
@@ -1068,7 +1246,7 @@ async fn edit_accepts_safe_full_normalized_ranges_but_rejects_unsafe_mixed_edits
 
 #[tokio::test]
 async fn edit_rejects_overlap_between_exact_and_fuzzy_ranges_atomically() {
-    let fixture = native_fixture();
+    let fixture = native_fixture_with_execution(Vec::new());
     let path = workspace_path(&fixture, "mixed-overlap.txt");
     let original = "‘same’";
     std::fs::write(&path, original).expect("fixture");
@@ -1087,7 +1265,7 @@ async fn edit_rejects_overlap_between_exact_and_fuzzy_ranges_atomically() {
 
 #[tokio::test]
 async fn edit_fuzzy_empty_anchors_fail_without_panicking_or_mutating() {
-    let fixture = native_fixture();
+    let fixture = native_fixture_with_execution(Vec::new());
     for (name, old_text) in [("ascii-space.txt", "   "), ("nbsp.txt", "\u{00a0}")] {
         let path = workspace_path(&fixture, name);
         std::fs::write(&path, "unchanged\n").expect("fixture");
@@ -1107,7 +1285,7 @@ async fn edit_fuzzy_empty_anchors_fail_without_panicking_or_mutating() {
 
 #[tokio::test]
 async fn edit_non_overlapping_occurrences_are_used_and_ambiguous_fuzzy_matches_fail() {
-    let fixture = native_fixture();
+    let fixture = native_fixture_with_execution(Vec::new());
     let path = workspace_path(&fixture, "occurrences.txt");
     std::fs::write(&path, "aaa").expect("fixture");
     let result = run_tool(
@@ -1142,7 +1320,7 @@ async fn edit_non_overlapping_occurrences_are_used_and_ambiguous_fuzzy_matches_f
 
 #[tokio::test]
 async fn edit_rejects_missing_later_edits_overlap_and_noop_without_partial_commit() {
-    let fixture = native_fixture();
+    let fixture = native_fixture_with_execution(Vec::new());
     let path = workspace_path(&fixture, "atomic-edit.txt");
     std::fs::write(&path, "alpha beta gamma").expect("fixture");
 
@@ -1182,7 +1360,7 @@ async fn edit_rejects_missing_later_edits_overlap_and_noop_without_partial_commi
 
 #[tokio::test]
 async fn edit_accepts_known_model_argument_variants_but_keeps_one_canonical_execution_shape() {
-    let fixture = native_fixture();
+    let fixture = native_fixture_with_execution(Vec::new());
     let variants = [
         serde_json::json!({"path": "one.txt", "edits": [edit("a", "b")]}),
         serde_json::json!({"path": "two.txt", "edits": serde_json::to_string(&vec![edit("a", "b")]).unwrap()}),
@@ -1208,7 +1386,13 @@ async fn edit_accepts_known_model_argument_variants_but_keeps_one_canonical_exec
         );
     }
 
-    let outside = fixture.dir().path().join("absolute-edit.txt");
+    // An absolute edit outside the workspace is performed on the Client.
+    let outside = fixture
+        .dir()
+        .path()
+        .canonicalize()
+        .unwrap()
+        .join("absolute-edit.txt");
     std::fs::write(&outside, "outside").expect("absolute fixture");
     let result = run_tool(
         &fixture,
@@ -1228,8 +1412,8 @@ async fn edit_accepts_known_model_argument_variants_but_keeps_one_canonical_exec
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn grep_is_in_process_text_output_with_cwd_absolute_single_file_and_context() {
-    let fixture = native_fixture();
+async fn grep_is_bounded_text_output_with_cwd_single_file_and_context() {
+    let fixture = native_fixture_with_execution(Vec::new());
     std::fs::create_dir_all(workspace_path(&fixture, "src")).expect("src");
     std::fs::write(
         workspace_path(&fixture, "src/a.txt"),
@@ -1247,7 +1431,13 @@ async fn grep_is_in_process_text_output_with_cwd_absolute_single_file_and_contex
     assert!(output.contains("a.txt:2: hit"));
     assert!(output.contains("a.txt-3- after"));
 
-    let outside = fixture.dir().path().join("outside.txt");
+    // A Client file outside the workspace is a valid search root.
+    let outside = fixture
+        .dir()
+        .path()
+        .canonicalize()
+        .unwrap()
+        .join("outside.txt");
     std::fs::write(&outside, "outside-hit").expect("outside");
     let result = run_tool(
         &fixture,
@@ -1256,11 +1446,20 @@ async fn grep_is_in_process_text_output_with_cwd_absolute_single_file_and_contex
     )
     .await;
     assert_eq!(text_content(&result), "outside.txt:1: outside-hit");
+
+    // A single-file root inside the workspace is the whole grep universe.
+    let file = run_tool(
+        &fixture,
+        "grep",
+        serde_json::json!({"pattern": "hit", "path": "src/a.txt"}),
+    )
+    .await;
+    assert_eq!(text_content(&file), "a.txt:2: hit");
 }
 
 #[tokio::test]
 async fn grep_default_and_large_limits_are_actionable_and_safe() {
-    let fixture = native_fixture();
+    let fixture = native_fixture_with_execution(Vec::new());
     for index in 0..101 {
         std::fs::write(
             workspace_path(&fixture, &format!("file-{index:03}.txt")),
@@ -1296,7 +1495,7 @@ async fn grep_default_and_large_limits_are_actionable_and_safe() {
 
 #[tokio::test]
 async fn grep_bounds_long_utf8_lines_and_the_50kb_projection() {
-    let fixture = native_fixture();
+    let fixture = native_fixture_with_execution(Vec::new());
     let long = format!("{}hit{}", "a".repeat(600), "é".repeat(600));
     std::fs::write(workspace_path(&fixture, "long.txt"), &long).expect("fixture");
     let result = run_tool(&fixture, "grep", serde_json::json!({"pattern": "hit"})).await;
@@ -1323,7 +1522,7 @@ async fn grep_bounds_long_utf8_lines_and_the_50kb_projection() {
 
 #[tokio::test]
 async fn grep_preserves_regex_literal_case_context_and_binary_skip_semantics() {
-    let fixture = native_fixture();
+    let fixture = native_fixture_with_execution(Vec::new());
     let root = fixture.runtime.workspace().root();
     std::fs::write(
         root.join("patterns.txt"),
@@ -1408,7 +1607,7 @@ async fn grep_preserves_regex_literal_case_context_and_binary_skip_semantics() {
 async fn grep_and_glob_keep_hidden_and_ignore_file_behavior_and_never_follow_symlinks() {
     use std::os::unix::fs::symlink;
 
-    let fixture = native_fixture();
+    let fixture = native_fixture_with_execution(Vec::new());
     let root = fixture.runtime.workspace().root();
     std::fs::write(root.join(".gitignore"), "ignored.txt\n").expect("ignore fixture");
     std::fs::write(root.join(".hidden.txt"), "needle\n").expect("hidden fixture");
@@ -1430,9 +1629,95 @@ async fn grep_and_glob_keep_hidden_and_ignore_file_behavior_and_never_follow_sym
     assert!(!glob_text.contains("linked.txt"));
 }
 
+/// An unbound Session never falls back to Server-local traversal: the
+/// files exist on disk, yet glob and grep both refuse honestly and
+/// report no names and no matches.
+#[tokio::test]
+async fn unbound_sessions_refuse_search_without_server_traversal() {
+    let fixture = native_fixture();
+    std::fs::write(workspace_path(&fixture, "present.txt"), "needle\n").expect("fixture");
+    for (tool, arguments) in [
+        ("glob", serde_json::json!({"pattern": "*.txt"})),
+        ("grep", serde_json::json!({"pattern": "needle"})),
+    ] {
+        let result = run_tool(&fixture, tool, arguments).await;
+        let ToolExecutionStatus::Failed { error } = &result.status else {
+            panic!("an unbound search must fail honestly: {result:?}");
+        };
+        assert!(
+            error.contains("Session execution unavailable: no admitted Execution Client"),
+            "{tool} reports the honest unbound diagnostic: {error}"
+        );
+        assert!(
+            !error.contains("present.txt") && !error.contains("needle"),
+            "no traversal may run for an unbound Session: {error}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn unbound_sessions_refuse_mutations_without_server_side_write() {
+    let fixture = native_fixture();
+    std::fs::write(
+        workspace_path(&fixture, "present.txt"),
+        "old
+",
+    )
+    .expect("fixture");
+    for (tool, arguments) in [
+        (
+            "write",
+            serde_json::json!({"path": "created.txt", "content": "new"}),
+        ),
+        (
+            "edit",
+            serde_json::json!({
+                "path": "present.txt",
+                "edits": [{"oldText": "old", "newText": "new"}],
+            }),
+        ),
+    ] {
+        let result = run_tool(&fixture, tool, arguments).await;
+        let ToolExecutionStatus::Failed { error } = &result.status else {
+            panic!("an unbound mutation must fail honestly: {result:?}");
+        };
+        assert!(
+            error.contains("Session execution unavailable: no admitted Execution Client"),
+            "{tool} reports the honest unbound diagnostic: {error}"
+        );
+    }
+    // Neither tool may mutate the workspace without the admitted Client.
+    assert!(!workspace_path(&fixture, "created.txt").exists());
+    assert_eq!(
+        std::fs::read_to_string(workspace_path(&fixture, "present.txt")).expect("read"),
+        "old
+"
+    );
+}
+
+#[tokio::test]
+async fn write_creates_missing_parents_through_the_client_staged_subtree() {
+    let fixture = native_fixture_with_execution(Vec::new());
+    let result = run_tool(
+        &fixture,
+        "write",
+        serde_json::json!({"path": "missing/deep/nested.txt", "content": "subtree"}),
+    )
+    .await;
+    assert!(
+        matches!(result.status, ToolExecutionStatus::Success),
+        "missing parents are created by the staged subtree publish: {result:?}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(workspace_path(&fixture, "missing/deep/nested.txt"))
+            .expect("published subtree"),
+        "subtree"
+    );
+}
+
 #[tokio::test]
 async fn grep_no_matches_is_exact_plain_text() {
-    let fixture = native_fixture();
+    let fixture = native_fixture_with_execution(Vec::new());
     std::fs::write(workspace_path(&fixture, "none.txt"), "nothing").expect("fixture");
     let result = run_tool(&fixture, "grep", serde_json::json!({"pattern": "missing"})).await;
     assert_eq!(text_content(&result), "No matches found");
@@ -1444,14 +1729,27 @@ async fn grep_no_matches_is_exact_plain_text() {
 
 #[tokio::test]
 async fn glob_is_cwd_oriented_sorted_posix_text_and_supports_absolute_roots() {
-    let fixture = native_fixture();
+    let fixture = native_fixture_with_execution(Vec::new());
     std::fs::create_dir_all(workspace_path(&fixture, "z/sub")).expect("directories");
     std::fs::write(workspace_path(&fixture, "z/sub/b.txt"), "b").expect("fixture");
     std::fs::write(workspace_path(&fixture, "a.txt"), "a").expect("fixture");
     let result = run_tool(&fixture, "glob", serde_json::json!({"pattern": "**/*.txt"})).await;
     assert_eq!(text_content(&result), "a.txt\nz/sub/b.txt");
 
-    let outside = fixture.dir().path().join("outside");
+    // An absolute root inside the admitted workspace resolves exactly.
+    let inside = workspace_path(&fixture, "inside");
+    std::fs::create_dir_all(&inside).expect("inside");
+    std::fs::write(inside.join("inside.txt"), "inside").expect("inside fixture");
+    let result = run_tool(
+        &fixture,
+        "glob",
+        serde_json::json!({"pattern": "*.txt", "path": inside.to_str().unwrap()}),
+    )
+    .await;
+    assert_eq!(text_content(&result), "inside.txt");
+
+    // An absolute directory outside the workspace is a valid Client root.
+    let outside = fixture.dir().path().canonicalize().unwrap().join("outside");
     std::fs::create_dir_all(&outside).expect("outside");
     std::fs::write(outside.join("outside.txt"), "outside").expect("outside fixture");
     let result = run_tool(
@@ -1465,7 +1763,7 @@ async fn glob_is_cwd_oriented_sorted_posix_text_and_supports_absolute_roots() {
 
 #[tokio::test]
 async fn glob_default_and_large_limits_have_continuation_guidance() {
-    let fixture = native_fixture();
+    let fixture = native_fixture_with_execution(Vec::new());
     for index in 0..1001 {
         std::fs::write(
             workspace_path(&fixture, &format!("file-{index:04}.txt")),
@@ -1491,7 +1789,7 @@ async fn glob_default_and_large_limits_have_continuation_guidance() {
 
 #[tokio::test]
 async fn glob_byte_limit_and_no_match_contract_are_plain_text() {
-    let fixture = native_fixture();
+    let fixture = native_fixture_with_execution(Vec::new());
     for index in 0..200 {
         let directory = workspace_path(&fixture, &format!("dir-{index:03}"));
         std::fs::create_dir_all(&directory).expect("directory");
@@ -1520,7 +1818,7 @@ async fn glob_byte_limit_and_no_match_contract_are_plain_text() {
 async fn glob_does_not_follow_symlinks_and_keeps_hidden_files_visible() {
     use std::os::unix::fs::symlink;
 
-    let fixture = native_fixture();
+    let fixture = native_fixture_with_execution(Vec::new());
     let hidden = workspace_path(&fixture, ".hidden.txt");
     std::fs::write(&hidden, "hidden").expect("hidden");
     std::fs::write(workspace_path(&fixture, ".gitignore"), "ignored.txt\n").expect("ignore file");

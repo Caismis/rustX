@@ -430,6 +430,8 @@ pub struct McpAuthoring {
 impl McpAuthoring {
     pub(super) fn resolve(self) -> McpServerDocument {
         McpServerDocument {
+            client_owned: false,
+            workspace_source: false,
             sensitive_env: self.sensitive_env.unwrap_or_default(),
             sensitive_headers: self.sensitive_headers.unwrap_or_default(),
             transport_type: self.transport_type,
@@ -465,6 +467,9 @@ impl AgentProfileLayer {
         // Workspace, and a Workspace adds its own.
         if let Some(ids) = layer.workflows {
             let target = self.workflows.get_or_insert_default();
+            if matches!(origin, Origin::Session { .. }) {
+                target.clear();
+            }
             // Only identities a lower scope enabled merge; a repeat within
             // one document stays for validation to reject.
             let lower = target.len();

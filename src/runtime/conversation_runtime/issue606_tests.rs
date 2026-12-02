@@ -952,12 +952,6 @@ async fn manual_compaction_worker_panic_settles_through_the_join_error_path() {
             "the lent slot is poisoned"
         );
     }
-    assert!(
-        runtime
-            .activity()
-            .is_some_and(|activity| activity.system_error),
-        "the absorbing failure fact committed"
-    );
     let shutdown = tokio::time::timeout(std::time::Duration::from_secs(30), drained)
         .await
         .expect("drain terminates")
@@ -967,6 +961,12 @@ async fn manual_compaction_worker_panic_settles_through_the_join_error_path() {
     assert!(
         shutdown.is_err(),
         "shutdown surfaces the durability failure instead of hanging"
+    );
+    // Activity uses try-locks. Observe the absorbing failure after drain releases its locks.
+    let activity = runtime.activity();
+    assert!(
+        activity.is_some_and(|activity| activity.system_error),
+        "the absorbing failure fact is observable after drain: {activity:?}"
     );
 }
 

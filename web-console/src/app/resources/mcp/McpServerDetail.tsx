@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { Tab, TabList, TabPanel, Tabs } from 'react-aria-components';
-import type { SourceScope, SourceSettings, WorkflowToolSource } from '../../../../../protocol/app-server/v82';
+import type { SourceScope, SourceSettings, WorkflowToolSource } from '../../../../../protocol/app-server/v83';
 import { useTranslation } from '../../../locale/react';
 import { CatalogSearch } from '../../../presentation/catalog/CatalogControls';
 import { catalogCss } from '../../../presentation/catalog/catalogCss';
@@ -35,13 +35,13 @@ function useToolListing({ enabled, name, scope, authority, load }: {
   const current = listing?.key === requestKey ? listing : undefined;
   useEffect(() => {
     if (!enabled || current) return;
-    let owns = true;
-    void load(scope, name, scope, () => owns).then(result => {
-      if (owns) setListing({ key: requestKey, result: result?.kind === 'mcp' && result.scope === scope && result.source_id === name ? result : undefined });
+    const controller = new AbortController();
+    void load(scope, name, scope, controller.signal).then(result => {
+      if (!controller.signal.aborted) setListing({ key: requestKey, result: result?.kind === 'mcp' && result.scope === scope && result.source_id === name ? result : undefined });
     }, () => {
-      if (owns) setListing({ key: requestKey });
+      if (!controller.signal.aborted) setListing({ key: requestKey });
     });
-    return () => { owns = false; };
+    return () => controller.abort();
   }, [enabled, current, load, name, requestKey, scope]);
   return { current: enabled ? current : undefined, refresh: () => setAttempt(value => value + 1) };
 }

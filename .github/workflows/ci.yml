@@ -22,6 +22,11 @@ on:
   schedule:
     - cron: "17 19 * * *"
   workflow_dispatch:
+    inputs:
+      installed_macos:
+        description: "Also verify the three native macOS installation layouts"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -60,6 +65,48 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: python3 .github/scripts/verification.py plan
+
+  installed-macos:
+    name: Installed release conformance (macOS)
+    if: github.event_name == 'workflow_dispatch' && inputs.installed_macos
+    runs-on: macos-15
+    # The native checks alone took over an hour on a fresh runner. Keep the
+    # independent optimized builds and installed cases within the same job.
+    timeout-minutes: 180
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      RUSTX_REQUIRE_PROVIDER_EMULATOR: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.100.0"
+          components: clippy
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@v5
+      - name: Install native build prerequisites
+        run: |
+          brew install llvm
+          echo "LIBCLANG_PATH=$(brew --prefix llvm)/lib" >> "$GITHUB_ENV"
+          corepack enable
+      - name: Prepare the existing provider emulator
+        working-directory: test-support/fake-provider
+        run: uv sync --frozen
+      - name: Verify the three native macOS products
+        run: python3 release/verify_macos.py --out "$RUNNER_TEMP/products"
+      - name: Save verified installation manifests and checksums
+        uses: actions/upload-artifact@v4
+        with:
+          name: installed-macos-manifests
+          path: |
+            ${{ runner.temp }}/products/*.manifest.json
+            ${{ runner.temp }}/products/*.sha256
 
   notifications:
     name: Notification metadata and signing
@@ -202,6 +249,8 @@ jobs:
 
       - name: Install SQLite binding build dependency
         uses: ./.github/actions/libclang
+
+      - uses: ./.github/actions/execution-domain-runtime
       # The rust-boundaries lineage: the same all-feature library, test
       # harness and integration-target dependency graph.
       - name: Cache Rust dependencies
@@ -231,32 +280,55 @@ jobs:
       - name: Run the FAST unit and contract core
         env:
           RUSTX_REQUIRE_PROVIDER_EMULATOR: "1"
-        run: 'cargo test --lib --all-features --locked -- --skip boundary_suites:: --skip ::scale:: --skip local_runtime::session_runtime_manager::tests:: --skip local_runtime::session:: --skip runtime_client::response::'
+        run: 'cargo test -p rustx --lib --all-features --locked -- --skip boundary_suites:: --skip ::scale:: --skip local_runtime::session_runtime_manager::tests:: --skip local_runtime::session:: --skip runtime_client::response::'
 
       - name: Run the App Server and Session contracts (App Server or local runtime changes)
         if: fromJSON(needs.plan.outputs.steps)['rust-fast:app-server']
         env:
           RUSTX_REQUIRE_PROVIDER_EMULATOR: "1"
-        run: 'cargo test --lib --all-features --locked -- local_runtime::session_runtime_manager::tests:: local_runtime::session:: --skip ::scale::'
+        run: 'cargo test -p rustx --lib --all-features --locked -- local_runtime::session_runtime_manager::tests:: local_runtime::session:: --skip ::scale::'
 
       - name: Run the runtime client response contracts (runtime client changes)
         if: fromJSON(needs.plan.outputs.steps)['rust-fast:runtime-client']
-        run: 'cargo test --lib --all-features --locked -- runtime_client::response:: --skip ::scale::'
+        run: 'cargo test -p rustx --lib --all-features --locked -- runtime_client::response:: --skip ::scale::'
 
       - name: Run the real-process App Server and CLI workflows
         env:
           RUSTX_REQUIRE_PROVIDER_EMULATOR: "1"
         run: cargo test --all-features --locked --test process
 
-
       # Unit tests of the extracted workspace crates (rustx-*), including
       # rustx-durable's SQLite store contracts, run here unconditionally so a
       # crates/** change cannot slip past FAST; only the `::scale::` capacity
-      # module is excluded. check_test_lanes enumerates each member's lib
-      # tests and fails closed when a new member is left unselected, when the
-      # skip matches nothing, or when a member `::scale::` test is selected.
+      # module is excluded. `rustx-execution-client` and
+      # `rustx-process-supervisor` are staged and run in their own `-p` scopes
+      # because their unit/binary tests exec the sibling `bash-supervisor`.
       - name: Run extracted workspace crate tests
-        run: 'cargo test --workspace --exclude rustx --lib --all-features --locked -- --skip ::scale::'
+        run: 'cargo test --workspace --exclude rustx --exclude rustx-execution-client --exclude rustx-process-supervisor --lib --all-features --locked -- --skip ::scale::'
+
+      - name: Stage the Process Supervisor harnesses
+        run: >-
+          python3 test-support/prepare_native_tests.py --
+          cargo test -p rustx-process-supervisor --lib --bins --all-features --locked --no-run
+      - name: Run the Process Supervisor tests
+        run: cargo test -p rustx-process-supervisor --lib --bins --all-features --locked
+
+      - name: Run the Execution Client boundary
+        run: cargo test -p rustx-execution-client --test bootstrap --all-features --locked
+
+      - name: Run the Execution Client WebSocket boundary
+        run: cargo test -p rustx-execution-client --test websocket --all-features --locked
+
+      # The library and binary unit tests (`workspace_python::`, `mutation::`,
+      # `process::`) exec the real `bash-supervisor`, which the preparation
+      # stage must place beside both harnesses under the same `-p` feature
+      # unification.
+      - name: Stage the Execution Client unit and binary harnesses
+        run: >-
+          python3 test-support/prepare_native_tests.py --
+          cargo test -p rustx-execution-client --lib --bins --all-features --locked --no-run
+      - name: Run the Execution Client unit and binary tests
+        run: cargo test -p rustx-execution-client --lib --bins --all-features --locked
 
       - name: Check test lane coverage
         run: cargo run --profile test --all-features --locked --example check_test_lanes -- --job rust-fast
@@ -303,8 +375,8 @@ jobs:
   # provider, or a network beyond loopback fixture servers. (Unit tests of
   # boundary-owning modules still exercise their module's own primitive —
   # the bash tool's unit tests spawn bash, the uv backend's run uv — which
-  # is what `--bins` is for: it builds the `bash-supervisor` binary those
-  # unit tests exec.)
+  # is what `--bins` is for: it builds the `rustx-process-supervisor`
+  # package's `bash-supervisor` binary those unit tests exec.)
   #
   # Semantic class and compilation placement are different axes: the lib
   # test binary also contains the in-crate *boundary conformance* suites, so
@@ -337,12 +409,24 @@ jobs:
 
       - name: Install SQLite binding build dependency
         uses: ./.github/actions/libclang
+
+      - uses: ./.github/actions/execution-domain-runtime
       # One lineage per lane; see the policy note in the `quality` job.
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2
         with:
           shared-key: rust-contracts
           save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+
+      # The Client Workspace Python suite exercises uv with two real Python
+      # minors. Use the runner's system Python alongside this staged version.
+      - name: Install Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
 
       # Compile the contracts lane's targets once with `--all-features` and stage
       # the emitted package binaries beside every emitted test harness executable.
@@ -442,6 +526,7 @@ jobs:
           toolchain: "1.100.0"
       - name: Install SQLite binding build dependency
         uses: ./.github/actions/libclang
+      - uses: ./.github/actions/execution-domain-runtime
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2
         with:
@@ -449,6 +534,14 @@ jobs:
           # This job runs in parallel with rust-contracts, which owns the
           # lineage's publication; saving here too would race the same key.
           save-if: false
+
+      - name: Install Python 3.12
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v10.3.3
 
       # Doctests (both positive API counterparts and `compile_fail` encapsulation
       # proofs) are not executed by `--all-targets`; execute them explicitly
@@ -458,11 +551,25 @@ jobs:
         # crates keep executing; the lane checker forwards it the same way.
         run: cargo test --doc --workspace --all-features --locked
 
-      # Unit tests of the extracted workspace crates (rustx-*): the lanes
-      # select only the root package, so run every member except rustx once.
-      # check_test_lanes fails closed when a new member is left unselected.
+      # Unit and binary tests of the extracted workspace crates: the sharded
+      # lanes select only the root package, so run every member except rustx
+      # once; `rustx-execution-client` and `rustx-process-supervisor` run in
+      # their own staged `-p` scopes so companion binaries sit beside each
+      # test harness.
       - name: Run extracted workspace crate tests
-        run: cargo test --workspace --exclude rustx --lib --all-features --locked
+        run: cargo test --workspace --exclude rustx --exclude rustx-execution-client --exclude rustx-process-supervisor --lib --bins --examples --all-features --locked
+      - name: Stage the Process Supervisor harnesses
+        run: >-
+          python3 test-support/prepare_native_tests.py --
+          cargo test -p rustx-process-supervisor --lib --bins --all-features --locked --no-run
+      - name: Run the Process Supervisor tests
+        run: cargo test -p rustx-process-supervisor --lib --bins --all-features --locked
+      - name: Stage the Execution Client unit and binary harnesses
+        run: >-
+          python3 test-support/prepare_native_tests.py --
+          cargo test -p rustx-execution-client --lib --bins --all-features --locked --no-run
+      - name: Run the Execution Client unit and binary tests
+        run: cargo test -p rustx-execution-client --lib --bins --all-features --locked
 
   # Real boundaries: SQLite durability/recovery, the spawned rustx process
   # and stdio/IPC transport, the subagent child-process boundary, the tool
@@ -570,6 +677,8 @@ jobs:
 
       - name: Install SQLite binding build dependency
         uses: ./.github/actions/libclang
+
+      - uses: ./.github/actions/execution-domain-runtime
       # One lineage per lane; see the policy note in the `quality` job.
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2
@@ -646,6 +755,12 @@ jobs:
             ${{ runner.temp }}/boundaries-manifest/
           retention-days: 14
           if-no-files-found: error
+
+      - name: Run the Execution Client boundary
+        run: cargo test -p rustx-execution-client --test bootstrap --all-features --locked
+
+      - name: Run the Execution Client WebSocket boundary
+        run: cargo test -p rustx-execution-client --test websocket --all-features --locked
 
       # Extracted workspace crate unit tests run once, in rust-contracts:
       # executing them here too was a measured six-to-seven-minute duplicate
@@ -884,10 +999,27 @@ jobs:
       # REQUIREMENTS in the checker) must execute here.
 
       # Unit tests of the extracted workspace crates (rustx-*): the lanes
-      # select only the root package, so run every member except rustx once.
-      # check_test_lanes fails closed when a new member is left unselected.
+      # select only the root package, so run every member except rustx once;
+      # `rustx-execution-client` and `rustx-process-supervisor` run in their
+      # own staged `-p` scopes so companion binaries sit beside each harness.
       - name: Run extracted workspace crate tests
-        run: 'cargo test --workspace --exclude rustx --lib --all-features --locked -- --skip ::scale::'
+        run: 'cargo test --workspace --exclude rustx --exclude rustx-execution-client --exclude rustx-process-supervisor --lib --all-features --locked -- --skip ::scale::'
+
+      - name: Stage the Process Supervisor harnesses
+        run: >-
+          python3 test-support/prepare_native_tests.py --
+          cargo test -p rustx-process-supervisor --lib --bins --all-features --locked --no-run
+
+      - name: Run the Process Supervisor tests
+        run: cargo test -p rustx-process-supervisor --lib --bins --all-features --locked
+
+      - name: Stage the Execution Client unit and binary harnesses
+        run: >-
+          python3 test-support/prepare_native_tests.py --
+          cargo test -p rustx-execution-client --lib --bins --all-features --locked --no-run
+
+      - name: Run the Execution Client unit and binary tests
+        run: cargo test -p rustx-execution-client --lib --bins --all-features --locked
 
       - name: Check test lane coverage
         run: cargo run --profile test --all-features --locked --example check_test_lanes -- --job rust-platform-core
@@ -1044,7 +1176,15 @@ jobs:
         # The scripted contract suites are `cfg(target_os = "linux")` and are
         # not compiled on macOS, so no `scripted_suites::` skip belongs here:
         # a skip that excludes nothing fails the lane checker.
-        run: '/usr/bin/time -l cargo test --lib --bins --all-features --locked -- --skip local_runtime::session_runtime_manager::tests::'
+        run: '/usr/bin/time -l cargo test -p rustx --lib --bins --all-features --locked -- --skip local_runtime::session_runtime_manager::tests::'
+
+      # The broader Session manager suite stays excluded above. This bind
+      # exercises Darwin mount evidence through the real local Client.
+      - name: Verify read-only shared User Skill binding on macOS
+        run: >-
+          cargo test -p rustx --lib --all-features --locked
+          -- local_runtime::session_runtime_manager::tests::configuration::session_creation::shared_skill_readonly::readonly_shared_user_package_binds_without_opening_cache
+          --exact
 
       - name: Run the external boundary targets
         env:
@@ -1059,14 +1199,38 @@ jobs:
           --test cfg3_catalog
           --test cfg3_managed_output
 
-      # Unit tests of the extracted workspace crates (rustx-*): the lanes
-      # select only the root package, so run every member except rustx once.
-      # check_test_lanes fails closed when a new member is left unselected.
+      # Unit and binary tests of the extracted workspace crates: the lanes
+      # above select only the root package, so run every member except rustx
+      # once; `rustx-execution-client` and `rustx-process-supervisor` run in
+      # their own staged `-p` scopes so companion binaries sit beside each
+      # test harness.
       # Kept in this job on purpose: macos-15 concurrency is limited to two
       # slots on the free tier, and a separate member job was measured to
       # delay this lane's start by ~40 minutes (run 45555289930).
       - name: Run extracted workspace crate tests
-        run: cargo test --workspace --exclude rustx --lib --all-features --locked
+        run: cargo test --workspace --exclude rustx --exclude rustx-execution-client --exclude rustx-process-supervisor --lib --bins --examples --all-features --locked
+
+      - name: Stage the Process Supervisor harnesses
+        run: >-
+          python3 test-support/prepare_native_tests.py --
+          cargo test -p rustx-process-supervisor --lib --bins --all-features --locked --no-run
+
+      - name: Run the Process Supervisor tests
+        run: cargo test -p rustx-process-supervisor --lib --bins --all-features --locked
+
+      - name: Stage the Execution Client unit and binary harnesses
+        run: >-
+          python3 test-support/prepare_native_tests.py --
+          cargo test -p rustx-execution-client --lib --bins --all-features --locked --no-run
+
+      - name: Run the Execution Client unit and binary tests
+        run: cargo test -p rustx-execution-client --lib --bins --all-features --locked
+
+      - name: Run the Execution Client boundary
+        run: cargo test -p rustx-execution-client --test bootstrap --all-features --locked
+
+      - name: Run the Execution Client WebSocket boundary
+        run: cargo test -p rustx-execution-client --test websocket --all-features --locked
 
 
       # Native macOS discovery: both --skip selectors must still exclude
@@ -1105,6 +1269,8 @@ jobs:
 
       - name: Install SQLite binding build dependency
         uses: ./.github/actions/libclang
+
+      - uses: ./.github/actions/execution-domain-runtime
       # The real-child integration suite drives the shared provider emulator,
       # so this job needs the same Python 3.12 + uv toolchain as the Rust one.
       - name: Install Python 3.12
@@ -1172,7 +1338,7 @@ jobs:
       # Real stdio integration also launches MCP through the sibling
       # interactive-supervisor, so build the executable set before testing.
       - name: Build the real integration binaries
-        run: cargo build --bins --locked
+        run: cargo build --workspace --bins --locked
 
       - name: Test
         working-directory: tui
@@ -1259,7 +1425,7 @@ jobs:
       # The supervisor already compiles the rustx library; the real App Server
       # binary for the TUI Save integration suite adds only its own link.
       - name: Build native PTY ownership supervisor and the App Server
-        run: cargo build --bins --locked
+        run: cargo build --workspace --bins --locked
       - uses: actions/setup-node@v6
         with:
           node-version: ${{ env.NODE_VERSION }}

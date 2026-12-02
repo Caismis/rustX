@@ -23,7 +23,15 @@
 //! model context. Only definition edits publish a later generation at the
 //! existing safe boundary. Bodies and assets remain live Tool inputs.
 
+mod locations;
+
 use std::collections::BTreeMap;
+use std::io;
+
+use rustx_confined_fs::{FileMetadata, PackageDirectory};
+use rustx_execution_protocol::EntryKind;
+
+use super::tree::{Client, Native, SkillTree, SkillWatchObservation};
 use std::path::{Path, PathBuf};
 
 use crate::runtime::identity::{SkillId, SkillVersionId};
@@ -113,8 +121,12 @@ pub struct SkillPackage {
     version_id: SkillVersionId,
     definition: Frontmatter,
     location: String,
+    offered_source: PathBuf,
     instruction_source: PathBuf,
     source: SkillSource,
+    marker_revision: Option<FileMetadata>,
+    client_lease:
+        Option<std::sync::Arc<crate::local_runtime::session_runtime_manager::UserSkillLease>>,
 }
 
 impl SkillPackage {
@@ -188,13 +200,18 @@ impl SkillPackage {
         self.definition.allowed_tools.as_deref()
     }
 
-    /// The model-visible host path of this package's `SKILL.md`.
+    /// The model-visible path of this package's `SKILL.md`.
     ///
     /// This is the one published address: the catalog projects it verbatim,
     /// and the model hands it straight back to Read and Bash.
     #[must_use]
     pub fn location(&self) -> &str {
         &self.location
+    }
+
+    /// Instruction path as offered by the source collection, before publication.
+    pub(crate) fn offered_source(&self) -> &Path {
+        &self.offered_source
     }
 
     /// The resolved regular file captured during discovery.
@@ -243,6 +260,8 @@ impl SkillDiscoveryConfig {
 /// or shadowed on the way there.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SkillDiscoveryOutcome {
+    /// Workspace directories and named facts read by the admitted Client.
+    pub(crate) observed_workspace: super::tree::ObservedSkillDirectories,
     /// Winning malformed identities, retained for source inventory and shadowing.
     pub invalid: Vec<SkillProvenance>,
     /// Resolved collection roots, including roots with no packages.
@@ -285,13 +304,171 @@ pub struct SkillDiscovery {
 }
 
 /// A valid definition or an invalid declared file for source inspection.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct Candidate {
     source: SkillSource,
     name: String,
     location: String,
-    canonical: PathBuf,
+    offered: PathBuf,
+    identity: PathBuf,
     package: Option<SkillPackage>,
+    bound: bool,
+}
+
+/// A User-source discovery shared by concurrent work on one binding.
+#[derive(Debug, Clone)]
+pub(crate) struct UserSkillCapture {
+    root: AutomaticSkillRoot,
+    candidates: Vec<Candidate>,
+    diagnostics: Vec<SkillDiagnostic>,
+}
+
+impl UserSkillCapture {
+    pub(crate) fn candidates(&self) -> impl Iterator<Item = (&Path, Option<&FileMetadata>)> + '_ {
+        self.candidates.iter().map(|candidate| {
+            (
+                candidate.offered.as_path(),
+                candidate
+                    .package
+                    .as_ref()
+                    .and_then(|package| package.marker_revision.as_ref()),
+            )
+        })
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("User Skill marker changed during capture")]
+pub(crate) struct SkillMarkerChanged;
+
+impl SkillMarkerChanged {
+    pub(crate) fn io_error() -> io::Error {
+        io::Error::new(io::ErrorKind::InvalidData, Self)
+    }
+
+    pub(crate) fn matches(error: &io::Error) -> bool {
+        error
+            .get_ref()
+            .is_some_and(<dyn std::error::Error + Send + Sync>::is::<Self>)
+    }
+
+    pub(crate) fn if_missing(error: io::Error) -> io::Error {
+        if error.kind() == io::ErrorKind::NotFound {
+            Self::io_error()
+        } else {
+            error
+        }
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("User Skill marker must be a regular file")]
+struct SkillMarkerNotRegular;
+
+/// An actionable Host cold-copy limit, safe to expose at bind.
+#[derive(Debug, Clone, thiserror::Error)]
+#[error("{message}")]
+pub(crate) struct SkillColdCopyLimit {
+    marker: PathBuf,
+    message: String,
+    correction: String,
+}
+
+impl SkillColdCopyLimit {
+    pub(crate) fn io_error(
+        kind: io::ErrorKind,
+        marker: PathBuf,
+        collection: &Path,
+        detail: impl std::fmt::Display,
+    ) -> io::Error {
+        let ignore = collection.join(".ignore");
+        let (remedy, correction) = if marker == collection.join("SKILL.md") {
+            let remedy = format!(
+                "Move SKILL.md and its attachments into a named package directory, then exclude that directory in the Host User Skills collection .ignore file {}, or remove the oversized package from the collection",
+                ignore.display()
+            );
+            (remedy.clone(), remedy)
+        } else {
+            (
+                format!(
+                    "Exclude this package in the Host User Skills collection .ignore file {}",
+                    ignore.display()
+                ),
+                "exclude the package in the Host User Skills collection .ignore".to_owned(),
+            )
+        };
+        let message = format!("User Skill package {} {detail}. {remedy}", marker.display());
+        io::Error::new(
+            kind,
+            Self {
+                marker,
+                message,
+                correction,
+            },
+        )
+    }
+
+    pub(crate) fn correction(&self) -> &str {
+        &self.correction
+    }
+
+    pub(crate) fn marker(&self) -> &Path {
+        &self.marker
+    }
+
+    pub(crate) fn in_error(error: &io::Error) -> Option<&Self> {
+        error.get_ref()?.downcast_ref::<Self>()
+    }
+}
+
+fn bound_user_frontmatter(
+    offered: &Path,
+    signal: &crate::runtime::CancellationSignal,
+) -> io::Result<(Vec<u8>, Option<FileMetadata>)> {
+    use super::frontmatter::{BUFFER_BYTES, prefix};
+    // Package directory aliases are permitted, but the package marker itself
+    // must obey the same no-follow rule as its synchronized attachments.
+    let package = offered.file_name().is_some_and(|name| name == "SKILL.md");
+    let source = if package {
+        offered.to_owned()
+    } else {
+        offered
+            .canonicalize()
+            .map_err(SkillMarkerChanged::if_missing)?
+    };
+    let parent = source.parent().ok_or(io::ErrorKind::InvalidData)?;
+    let parent = parent
+        .canonicalize()
+        .map_err(SkillMarkerChanged::if_missing)?;
+    let name = Path::new(source.file_name().ok_or(io::ErrorKind::InvalidData)?);
+    let directory = PackageDirectory::open(&parent).map_err(SkillMarkerChanged::if_missing)?;
+    if !directory
+        .entry_metadata(name)
+        .map_err(SkillMarkerChanged::if_missing)?
+        .is_file
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            SkillMarkerNotRegular,
+        ));
+    }
+    let file = directory
+        .file(name)
+        .map_err(SkillMarkerChanged::if_missing)?;
+    let opened = FileMetadata::of(&file)?;
+    let header = prefix(
+        &mut io::BufReader::with_capacity(BUFFER_BYTES, &file),
+        signal,
+    );
+    if FileMetadata::of(&file)? != opened
+        || directory
+            .entry_metadata(name)
+            .map_err(SkillMarkerChanged::if_missing)?
+            != opened
+    {
+        return Err(SkillMarkerChanged::io_error());
+    }
+    Ok((header?.0, Some(opened)))
 }
 
 impl SkillDiscovery {
@@ -337,34 +514,227 @@ impl SkillDiscovery {
     }
 
     /// Discovers the effective Skill set in source and collection precedence.
+    ///
+    /// # Panics
+    /// Panics if the internal native reader returns an uncaught collection error.
     #[must_use]
     pub fn discover(&self) -> SkillDiscoveryOutcome {
+        self.discover_with(None, None)
+            .expect("native Skill observation reports collection errors as diagnostics")
+    }
+
+    /// Captures Workspace packages in the authenticated Client filesystem.
+    pub(crate) fn discover_bound(
+        &self,
+        endpoint: &std::sync::Arc<
+            crate::local_runtime::session_runtime_manager::LocalExecutionEndpoint,
+        >,
+    ) -> io::Result<SkillDiscoveryOutcome> {
+        self.discover_bound_observed(endpoint, &mut None)
+            .map(|(outcome, _)| outcome)
+    }
+
+    pub(crate) fn discover_bound_observed(
+        &self,
+        endpoint: &std::sync::Arc<
+            crate::local_runtime::session_runtime_manager::LocalExecutionEndpoint,
+        >,
+        observed: &mut Option<SkillWatchObservation>,
+    ) -> io::Result<(SkillDiscoveryOutcome, SkillDiscoveryOutcome)> {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+        // Host User definitions remain authoritative. The Client copy is
+        // synchronized before any Client-visible catalog path is published.
+        let mut user_sync = None;
+        for root in self
+            .config
+            .automatic
+            .iter()
+            .filter(|root| root.source == SkillSource::User)
+        {
+            let home = user_home_from_collection(&root.root)?;
+            if user_sync.is_some() {
+                return Err(io::ErrorKind::InvalidInput.into());
+            }
+            user_sync = Some(endpoint.sync_user_skills(home, &self.cancellation, deadline)?);
+        }
+        let client = Client::new(endpoint, &self.cancellation).with_deadline(deadline);
+        let outcome =
+            self.discover_with(Some(&client), user_sync.as_ref().map(|sync| &sync.capture));
+        let paths = client.into_observations();
+        *observed = Some(SkillWatchObservation {
+            paths: paths.clone(),
+            complete: outcome.is_ok(),
+        });
+        outcome.and_then(|mut outcome| {
+            outcome.observed_workspace = paths;
+            let captured = outcome.clone();
+            if let Some(sync) = user_sync {
+                outcome.project_user_locations(&sync.collection, &sync.paths)?;
+                let cache = sync
+                    .collection
+                    .join(rustx_execution_protocol::skills::CACHE_DIRECTORY);
+                for package in &mut outcome.packages {
+                    if package.source == SkillSource::User
+                        && Path::new(&package.location).starts_with(&cache)
+                    {
+                        package.client_lease.clone_from(&sync.lease);
+                    }
+                }
+            }
+            if std::time::Instant::now() >= deadline {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "User Skill catalog readiness exceeded its absolute bind deadline",
+                ));
+            }
+            Ok((outcome, captured))
+        })
+    }
+
+    /// Reread the captured definition facts without transferring User assets.
+    pub(crate) fn verify_bound(
+        &self,
+        endpoint: &crate::local_runtime::session_runtime_manager::LocalExecutionEndpoint,
+    ) -> io::Result<SkillDiscoveryOutcome> {
+        let mut user_capture = None;
+        for root in self
+            .config
+            .automatic
+            .iter()
+            .filter(|root| root.source == SkillSource::User)
+        {
+            let home = user_home_from_collection(&root.root)?;
+            if user_capture.is_some() {
+                return Err(io::ErrorKind::InvalidInput.into());
+            }
+            user_capture = Some(capture_user_skills(
+                &home.join("rustx/.agents/skills"),
+                &self.cancellation,
+            )?);
+        }
+        let client = Client::new(endpoint, &self.cancellation);
+        let mut outcome = self.discover_with(Some(&client), user_capture.as_ref())?;
+        outcome.observed_workspace = client.into_observations();
+        Ok(outcome)
+    }
+
+    fn discover_with(
+        &self,
+        client: Option<&Client<'_>>,
+        user_capture: Option<&UserSkillCapture>,
+    ) -> io::Result<SkillDiscoveryOutcome> {
         let mut diagnostics = Vec::new();
         let mut candidates = Vec::new();
-        let automatic = &self.config.automatic;
+        let mut roots = Vec::new();
         for source in [SkillSource::Workspace, SkillSource::User] {
-            let roots: Vec<_> = automatic
+            if source == SkillSource::User
+                && let Some(capture) = user_capture
+            {
+                roots.push(capture.root.clone());
+                candidates.extend(capture.candidates.clone());
+                diagnostics.extend(capture.diagnostics.clone());
+                continue;
+            }
+            let workspace_client = client.filter(|_| source == SkillSource::Workspace);
+            let tree: &dyn SkillTree = workspace_client.map_or(&Native, |tree| tree);
+            for root in self
+                .config
+                .automatic
                 .iter()
                 .filter(|root| root.source == source)
-                .collect();
-            candidates.extend(collect_automatic_source(
-                source,
-                &roots,
-                &mut diagnostics,
-                &self.cancellation,
-            ));
+            {
+                let canonical = tree
+                    .canonical(&root.root)
+                    .unwrap_or_else(|_| root.root.clone());
+                roots.push(AutomaticSkillRoot {
+                    source,
+                    root: canonical,
+                });
+                candidates.extend(collect_automatic_source(
+                    root,
+                    &mut diagnostics,
+                    &self.cancellation,
+                    tree,
+                    match (client.is_some(), source) {
+                        (false, _) => CollectionView::Native,
+                        (true, SkillSource::Workspace) => CollectionView::BoundWorkspace,
+                        (true, SkillSource::User) => CollectionView::BoundUser,
+                    },
+                )?);
+            }
         }
         let mut outcome = merge_candidates(candidates, diagnostics);
-        outcome.roots = automatic
-            .iter()
-            .map(|root| AutomaticSkillRoot {
-                source: root.source,
-                root: std::fs::canonicalize(&root.root).unwrap_or_else(|_| root.root.clone()),
+        roots.sort();
+        roots.dedup();
+        outcome.roots = roots;
+        if let Some(client) = client {
+            let visible = client.user_skill_collection()?;
+            outcome.publish_user_paths(&visible, |relative| Ok(visible.join(relative)))?;
+        }
+        Ok(outcome)
+    }
+}
+
+fn user_home_from_collection(root: &Path) -> io::Result<&Path> {
+    let agents = root
+        .parent()
+        .filter(|_| root.file_name().is_some_and(|name| name == "skills"))
+        .ok_or(io::ErrorKind::InvalidInput)?;
+    let product = agents
+        .parent()
+        .filter(|_| agents.file_name().is_some_and(|name| name == ".agents"))
+        .ok_or(io::ErrorKind::InvalidInput)?;
+    product
+        .parent()
+        .filter(|_| product.file_name().is_some_and(|name| name == "rustx"))
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "bound User Skills require the official User root",
+            )
+        })
+}
+
+/// Inspect User candidates with the same bounded frontmatter policy used by
+/// discovery. Invalid definitions keep diagnostics, but their attachments
+/// must not be traversed or transferred during bind.
+pub(crate) fn capture_user_skills(
+    root: &Path,
+    cancellation: &crate::runtime::CancellationSignal,
+) -> io::Result<UserSkillCapture> {
+    let source = AutomaticSkillRoot {
+        source: SkillSource::User,
+        root: Native.canonical(root).unwrap_or_else(|_| root.to_owned()),
+    };
+    let mut diagnostics = Vec::new();
+    let candidates = collect_automatic_source(
+        &source,
+        &mut diagnostics,
+        cancellation,
+        &Native,
+        CollectionView::BoundUser,
+    )?;
+    Ok(UserSkillCapture {
+        root: source,
+        candidates,
+        diagnostics,
+    })
+}
+
+impl SkillDiscoveryOutcome {
+    fn project_user_locations(
+        &mut self,
+        client_root: &Path,
+        paths: &BTreeMap<PathBuf, PathBuf>,
+    ) -> io::Result<()> {
+        self.publish_user_paths(client_root, |relative| {
+            paths.get(relative).cloned().ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::NotFound,
+                    "a discovered User Skill was not synchronized",
+                )
             })
-            .collect();
-        outcome.roots.sort();
-        outcome.roots.dedup();
-        outcome
+        })
     }
 }
 
@@ -376,7 +746,7 @@ fn merge_candidates(
     let mut identities: BTreeMap<String, Vec<Candidate>> = BTreeMap::new();
     let mut seen = std::collections::BTreeSet::new();
     for candidate in candidates {
-        if seen.insert(candidate.canonical.clone()) {
+        if seen.insert((candidate.bound, candidate.identity.clone())) {
             identities
                 .entry(candidate.name.clone())
                 .or_default()
@@ -438,6 +808,7 @@ fn merge_candidates(
     diagnostics.sort();
     diagnostics.dedup();
     SkillDiscoveryOutcome {
+        observed_workspace: std::collections::BTreeMap::new(),
         invalid,
         roots: Vec::new(),
         packages,
@@ -446,107 +817,198 @@ fn merge_candidates(
     }
 }
 
+fn invalid_collection(
+    root: &AutomaticSkillRoot,
+    reason: impl std::fmt::Display,
+) -> SkillDiagnostic {
+    SkillDiagnostic::SourceRootInvalid {
+        source: root.source,
+        root: root.root.display().to_string(),
+        detail: reason.to_string(),
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CollectionView {
+    Native,
+    BoundWorkspace,
+    BoundUser,
+}
+
+#[allow(
+    clippy::too_many_lines,
+    reason = "the collection source owns discovery, diagnostics and the offered paths"
+)]
 fn collect_automatic_source(
-    source: SkillSource,
-    roots: &[&AutomaticSkillRoot],
+    root: &AutomaticSkillRoot,
     diagnostics: &mut Vec<SkillDiagnostic>,
     cancellation: &crate::runtime::CancellationSignal,
-) -> Vec<Candidate> {
-    let mut files = Vec::new();
-    let mut seen = std::collections::BTreeSet::new();
-    for root in roots {
-        rustx_bounded_file::record_read(&root.root);
-        let canonical = match super::discovery::canonical_root(&root.root) {
-            Ok(path) => path,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                diagnostics.push(SkillDiagnostic::SourceRootMissing {
-                    source,
-                    root: root.root.display().to_string(),
-                });
-                continue;
-            }
-            Err(error) => {
-                diagnostics.push(SkillDiagnostic::SourceRootInvalid {
-                    source,
-                    root: root.root.display().to_string(),
-                    detail: error.to_string(),
-                });
-                continue;
-            }
-        };
-        let collection = super::discovery::collect(&canonical, cancellation);
-        if let Some(error) = collection.error {
-            diagnostics.push(SkillDiagnostic::SourceRootInvalid {
+    tree: &dyn SkillTree,
+    view: CollectionView,
+) -> io::Result<Vec<Candidate>> {
+    let bound = view == CollectionView::BoundWorkspace;
+    let source = root.source;
+    tree.observe(&root.root);
+    let collection = match tree.entry(&root.root) {
+        Ok(Some(entry)) if entry.kind == EntryKind::Directory => tree.canonical(&root.root),
+        Ok(None) => {
+            diagnostics.push(SkillDiagnostic::SourceRootMissing {
                 source,
                 root: root.root.display().to_string(),
-                detail: error.to_string(),
             });
+            return Ok(Vec::new());
+        }
+        Ok(Some(_)) => {
+            diagnostics.push(invalid_collection(
+                root,
+                "Skill collection is not a directory",
+            ));
+            return Ok(Vec::new());
+        }
+        Err(error) => Err(error),
+    }
+    .map(|directory| {
+        (
+            super::discovery::collect_from(&directory, cancellation, tree),
+            directory,
+        )
+    });
+    let (files, collection_root) = match collection {
+        Ok((collection, directory)) if collection.error.is_none() => (collection.files, directory),
+        failed => {
+            let error = match failed {
+                Ok((collection, _)) => collection.error.expect("matched failed collection"),
+                Err(error) => error,
+            };
+            if bound {
+                return Err(error);
+            }
+            diagnostics.push(invalid_collection(root, error));
+            return Ok(Vec::new());
+        }
+    };
+    let mut candidates = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    for file in files {
+        tree.observe(&file);
+        let canonical = match tree.canonical(&file) {
+            Ok(canonical) => canonical,
+            Err(error) if bound => return Err(error),
+            Err(_) => continue,
+        };
+        tree.observe(&canonical);
+        if view != CollectionView::BoundUser && seen.contains(&canonical) {
             continue;
         }
-        for file in collection.files {
-            rustx_bounded_file::record_read(&file);
-            let Ok(path) = std::fs::canonicalize(&file) else {
-                continue;
-            };
-            rustx_bounded_file::record_read(&path);
-            if seen.insert(path.clone()) {
-                files.push((file, path));
+        let Some(directory) = file.parent().and_then(Path::file_name) else {
+            continue;
+        };
+        let fallback_name = directory.to_string_lossy().into_owned();
+        // Bound User locations cross filesystem namespaces. Retain only their
+        // collection-relative spelling in the catalog until Client projection.
+        let logical = if view == CollectionView::BoundUser {
+            file.strip_prefix(&collection_root)
+                .map_err(io::Error::other)?
+        } else {
+            &file
+        };
+        let location = logical.display().to_string();
+        let location_for_tools = if bound { &canonical } else { logical };
+        let inspected = if view == CollectionView::BoundUser {
+            bound_user_frontmatter(&file, cancellation)
+        } else {
+            tree.frontmatter(&canonical, cancellation)
+                .map(|header| (header, None))
+        };
+        let inspected = match inspected {
+            Err(error)
+                if SkillMarkerChanged::matches(&error)
+                    || error.kind() == io::ErrorKind::Interrupted =>
+            {
+                return Err(error);
             }
+            inspected => inspected,
+        };
+        // A refused marker has no authority over the target it linked to.
+        // Keep its diagnostic under its offered path, even when an accepted
+        // definition already names that same canonical target.
+        let identity = if inspected.as_ref().err().is_some_and(|error| {
+            error
+                .get_ref()
+                .is_some_and(<dyn std::error::Error + Send + Sync>::is::<SkillMarkerNotRegular>)
+        }) {
+            file.clone()
+        } else {
+            canonical.clone()
+        };
+        if !seen.insert(identity.clone()) {
+            continue;
         }
-    }
-    files
-        .into_iter()
-        .filter_map(|(file, canonical)| {
-            let declared = file
-                .file_name()
-                .is_some_and(|name| name == SKILL_MARKDOWN_FILE);
-            let fallback_name = file.parent()?.file_name()?.to_string_lossy().into_owned();
-            let location = file.display().to_string();
-            let result = discover_package(&file, &canonical, &fallback_name, source, cancellation);
-            match result {
-                Ok((package, warnings)) => {
-                    for detail in warnings {
-                        diagnostics.push(SkillDiagnostic::PackageWarning {
-                            source,
-                            package: location.clone(),
-                            detail,
-                        });
-                    }
-                    Some(Candidate {
-                        source,
-                        name: package.name().to_owned(),
-                        location,
-                        canonical,
-                        package: Some(package),
-                    })
-                }
-                Err(cause) if declared => {
-                    diagnostics.push(SkillDiagnostic::PackageInvalid {
+        let result = match inspected {
+            Ok((header, revision)) => discover_package(
+                location_for_tools,
+                &file,
+                &canonical,
+                &fallback_name,
+                source,
+                &header,
+            )
+            .map(|(mut package, warnings)| {
+                package.marker_revision = revision;
+                (package, warnings)
+            }),
+            Err(error) if bound && error.kind() != io::ErrorKind::InvalidData => return Err(error),
+            Err(error) => Err(SkillPackageError::MalformedFrontmatter {
+                directory: fallback_name.clone(),
+                detail: error.to_string(),
+            }),
+        };
+        let (name, package) = match result {
+            Ok((package, warnings)) => {
+                diagnostics.extend(warnings.into_iter().map(|detail| {
+                    SkillDiagnostic::PackageWarning {
                         source,
                         package: location.clone(),
-                        cause,
-                    });
-                    Some(Candidate {
-                        source,
-                        name: fallback_name,
-                        location,
-                        canonical,
-                        package: None,
-                    })
-                }
-                Err(_) => None, // Ordinary Markdown without a Skill definition is inert.
+                        detail,
+                    }
+                }));
+                (package.name().to_owned(), Some(package))
             }
-        })
-        .collect()
+            Err(cause)
+                if file
+                    .file_name()
+                    .is_some_and(|name| name == SKILL_MARKDOWN_FILE) =>
+            {
+                diagnostics.push(SkillDiagnostic::PackageInvalid {
+                    source,
+                    package: location.clone(),
+                    cause,
+                });
+                (fallback_name, None)
+            }
+            Err(_) => continue,
+        };
+        candidates.push(Candidate {
+            source,
+            name,
+            location,
+            offered: file,
+            identity,
+            package,
+            bound,
+        });
+    }
+    Ok(candidates)
 }
 
 /// Parses, validates, and hashes one Skill instruction file.
 fn discover_package(
     path: &Path,
+    offered: &Path,
     canonical: &Path,
     directory_name: &str,
     source: SkillSource,
-    cancellation: &crate::runtime::CancellationSignal,
+    header: &[u8],
 ) -> Result<(SkillPackage, Vec<String>), SkillPackageError> {
     let location = path
         .to_str()
@@ -558,8 +1020,7 @@ fn discover_package(
         directory: directory_name.to_owned(),
         detail,
     };
-    let header = super::frontmatter::read(canonical, cancellation).map_err(malformed)?;
-    let markdown = String::from_utf8_lossy(&header);
+    let markdown = String::from_utf8_lossy(header);
     let mut frontmatter = parse_frontmatter(&markdown).map_err(malformed)?;
     if frontmatter.name.is_empty() {
         directory_name.clone_into(&mut frontmatter.name);
@@ -588,8 +1049,11 @@ fn discover_package(
             version_id,
             definition: frontmatter,
             location,
+            offered_source: offered.to_owned(),
             instruction_source: canonical.to_path_buf(),
             source,
+            marker_revision: None,
+            client_lease: None,
         },
         warnings,
     ))
@@ -672,17 +1136,124 @@ fn parse_frontmatter(markdown: &str) -> Result<Frontmatter, String> {
 
 #[cfg(test)]
 mod frontmatter_tests {
+    use std::io;
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
 
     use super::{
-        AutomaticSkillRoot, SkillDiscovery, SkillDiscoveryConfig, SkillPackage, SkillSource,
-        parse_frontmatter,
+        AutomaticSkillRoot, SkillDiscovery, SkillDiscoveryConfig, SkillMarkerChanged, SkillPackage,
+        SkillSource, bound_user_frontmatter, capture_user_skills, parse_frontmatter,
     };
     use crate::skills::diagnostics::SkillDiagnostic;
     use crate::skills::source::automatic_skill_roots;
     use crate::skills::{SkillDiagnosticSeverity, SkillSnapshot};
     use crate::tools::Workspace;
+
+    #[test]
+    fn collection_root_limit_remedy_is_distinct_from_named_and_standalone_skills() {
+        let collection = Path::new("/host/rustx/.agents/skills");
+        for (marker, root) in [
+            (collection.join("SKILL.md"), true),
+            (collection.join("guide/SKILL.md"), false),
+            (collection.join("NAME.md"), false),
+            (collection.join("guide/NAME.md"), false),
+            (PathBuf::from("/other/collection/SKILL.md"), false),
+        ] {
+            let error = super::SkillColdCopyLimit::io_error(
+                io::ErrorKind::FileTooLarge,
+                marker.clone(),
+                collection,
+                "exceeds the active limit of 16384 entries",
+            );
+            let limit = super::SkillColdCopyLimit::in_error(&error).unwrap();
+            assert_eq!(limit.marker(), marker);
+            let message = error.to_string();
+            assert!(message.contains("16384 entries"));
+            assert!(message.contains(marker.to_str().unwrap()));
+            assert!(message.contains(collection.join(".ignore").to_str().unwrap()));
+            if root {
+                assert!(
+                    message.contains(
+                        "Move SKILL.md and its attachments into a named package directory"
+                    )
+                );
+                assert!(message.contains("then exclude that directory"));
+                assert!(message.contains("or remove the oversized package from the collection"));
+                assert!(
+                    limit
+                        .correction()
+                        .starts_with("Move SKILL.md and its attachments")
+                );
+                assert!(message.ends_with(limit.correction()));
+                assert!(!message.contains("Exclude this package"));
+            } else {
+                assert!(message.contains(
+                    "Exclude this package in the Host User Skills collection .ignore file"
+                ));
+                assert!(!message.contains("Move SKILL.md"));
+                assert_eq!(
+                    limit.correction(),
+                    "exclude the package in the Host User Skills collection .ignore"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn bound_user_catalog_uses_client_path_without_injecting_the_body() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().join("rustx/.agents/skills");
+        let package = root.join("example");
+        std::fs::create_dir_all(&package).unwrap();
+        std::fs::write(
+            package.join("SKILL.md"),
+            "---\nname: example\ndescription: A useful example\n---\nsecret body sentinel\n",
+        )
+        .unwrap();
+        let mut discovered = SkillDiscovery::user_root(root).discover();
+        let host = PathBuf::from(discovered.packages[0].location());
+        let client =
+            PathBuf::from("/client/rustx/.agents/skills/.rustx-sync/version/data/SKILL.md");
+        let mut preprojected = discovered.clone();
+        preprojected
+            .project_user_locations(
+                Path::new("/client/rustx/.agents/skills"),
+                &std::collections::BTreeMap::from([(
+                    PathBuf::from("example/SKILL.md"),
+                    PathBuf::from("/client/rustx/.agents/skills/example/SKILL.md"),
+                )]),
+            )
+            .unwrap();
+        preprojected
+            .project_user_locations(
+                Path::new("/client/rustx/.agents/skills"),
+                &std::collections::BTreeMap::from([(
+                    PathBuf::from("example/SKILL.md"),
+                    client.clone(),
+                )]),
+            )
+            .unwrap();
+        discovered
+            .project_user_locations(
+                Path::new("/client/rustx/.agents/skills"),
+                &std::collections::BTreeMap::from([(
+                    PathBuf::from("example/SKILL.md"),
+                    client.clone(),
+                )]),
+            )
+            .unwrap();
+        assert_eq!(preprojected, discovered);
+        assert_eq!(Path::new(discovered.packages[0].location()), client);
+        assert_eq!(discovered.packages[0].instruction_source(), host);
+        let snapshot = crate::skills::SkillSnapshot::from_discovery(discovered);
+        let catalog = crate::skills::render_skill_catalog(
+            snapshot.catalog_entries(),
+            crate::skills::SkillReadTool::Read,
+        );
+        assert!(catalog.contains("A useful example"));
+        assert!(catalog.contains(client.to_str().unwrap()));
+        assert!(!catalog.contains("secret body sentinel"));
+    }
 
     fn write_skill(root: &Path, name: &str, description: &str, extra: &str) {
         let directory = root.join(name);
@@ -911,6 +1482,39 @@ mod frontmatter_tests {
     }
 
     #[test]
+    fn bound_user_locations_publish_the_client_collection_and_retain_the_host_reader() {
+        let (_temp, base, workspace) = workspace_fixture();
+        let host = base.join("private-user/skills");
+        let visible = Path::new("/client-home/rustx/.agents/skills");
+        write_skill(&host, "guide", "Host guide", "");
+        write_skill(&host, "shared", "Global version", "");
+        let project = workspace.root().join(".agents/skills");
+        write_skill(&project, "shared", "Workspace version", "");
+        let mut outcome = SkillDiscovery::with_config(automatic(&[
+            (SkillSource::User, host.clone()),
+            (SkillSource::Workspace, project),
+        ]))
+        .discover();
+        outcome
+            .publish_user_paths(visible, |relative| Ok(visible.join(relative)))
+            .unwrap();
+        let guide = &outcome.packages[0];
+        assert_eq!(Path::new(guide.location()), visible.join("guide/SKILL.md"));
+        assert_eq!(guide.instruction_source(), host.join("guide/SKILL.md"));
+        let provenance = &outcome.provenance[1];
+        assert_eq!(provenance.source, SkillSource::Workspace);
+        assert_eq!(
+            Path::new(&provenance.shadowed[0].location),
+            visible.join("shared/SKILL.md")
+        );
+        assert_eq!(
+            outcome.diagnostics[0].severity(),
+            SkillDiagnosticSeverity::Warning
+        );
+        assert!(outcome.roots.iter().any(|root| root.root == visible));
+    }
+
+    #[test]
     fn malformed_project_skill_does_not_shadow_user_skill() {
         let (_temp, base, workspace) = workspace_fixture();
         let global = base.join("home/.agents/skills");
@@ -929,6 +1533,101 @@ mod frontmatter_tests {
             outcome.diagnostics.as_slice(),
             [SkillDiagnostic::PackageInvalid { .. }]
         ));
+    }
+
+    #[test]
+    fn bound_user_capture_rejects_linked_marker_without_refreshing_it() {
+        let temp = tempfile::tempdir().unwrap();
+        let collection = temp.path().join("skills");
+        let package = collection.join("linked-marker");
+        std::fs::create_dir_all(&package).unwrap();
+        let instructions = temp.path().join("instructions.md");
+        std::fs::write(
+            &instructions,
+            "---\nname: linked-marker\ndescription: Linked marker\n---\n",
+        )
+        .unwrap();
+        let marker = package.join("SKILL.md");
+        std::os::unix::fs::symlink(&instructions, &marker).unwrap();
+        let signal = crate::runtime::CancellationSignal::new();
+        let error = bound_user_frontmatter(&marker, &signal).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert!(!SkillMarkerChanged::matches(&error));
+        let captured = capture_user_skills(&collection, &signal).unwrap();
+        assert_eq!(captured.candidates.len(), 1);
+        assert!(captured.candidates[0].package.is_none());
+        assert!(matches!(
+            captured.diagnostics.as_slice(),
+            [SkillDiagnostic::PackageInvalid { .. }]
+        ));
+    }
+
+    #[test]
+    fn rejected_bound_marker_never_hides_its_real_definition_in_either_sort_order() {
+        for (linked_name, real_name) in [("aaa-linked", "zzz-real"), ("zzz-linked", "aaa-real")] {
+            let temp = tempfile::tempdir().unwrap();
+            let collection = temp.path().join("skills");
+            write_skill(&collection, real_name, "Real definition", "");
+            let real_marker = collection.join(real_name).join("SKILL.md");
+            let linked = collection.join(linked_name);
+            std::fs::create_dir(&linked).unwrap();
+            std::os::unix::fs::symlink(&real_marker, linked.join("SKILL.md")).unwrap();
+            // Two admitted directory aliases must still collapse to one real
+            // definition; neither may suppress the rejected marker diagnostic.
+            std::os::unix::fs::symlink(collection.join(real_name), collection.join("zzzz-alias"))
+                .unwrap();
+            let captured =
+                capture_user_skills(&collection, &crate::runtime::CancellationSignal::new())
+                    .unwrap();
+            assert_eq!(captured.candidates.len(), 2, "{linked_name}");
+            assert_eq!(
+                captured
+                    .candidates
+                    .iter()
+                    .filter(|candidate| candidate.package.is_some())
+                    .count(),
+                1
+            );
+            let outcome = super::merge_candidates(captured.candidates, captured.diagnostics);
+            assert_eq!(names(&outcome.packages), [real_name], "{linked_name}");
+            assert_eq!(outcome.invalid.len(), 1);
+            assert_eq!(
+                outcome.invalid[0].location,
+                format!("{linked_name}/SKILL.md")
+            );
+            assert!(
+                matches!(outcome.diagnostics.as_slice(), [SkillDiagnostic::PackageInvalid { package, .. }]
+                if package == &format!("{linked_name}/SKILL.md"))
+            );
+        }
+    }
+
+    #[test]
+    fn bound_user_capture_accepts_package_directory_alias_and_standalone_file_alias() {
+        let temp = tempfile::tempdir().unwrap();
+        let collection = temp.path().join("skills");
+        let external = temp.path().join("external");
+        write_skill(&external, "guide", "Guide", "");
+        std::fs::create_dir(&collection).unwrap();
+        std::os::unix::fs::symlink(external.join("guide"), collection.join("guide")).unwrap();
+        let instructions = temp.path().join("standalone.md");
+        std::fs::write(
+            &instructions,
+            "---\nname: standalone\ndescription: Standalone\n---\n",
+        )
+        .unwrap();
+        std::os::unix::fs::symlink(&instructions, collection.join("standalone.md")).unwrap();
+        std::os::unix::fs::symlink(&instructions, collection.join("zzzz-standalone.md")).unwrap();
+        let captured =
+            capture_user_skills(&collection, &crate::runtime::CancellationSignal::new()).unwrap();
+        assert_eq!(captured.candidates.len(), 2);
+        assert!(captured.candidates.iter().all(|candidate| {
+            candidate
+                .package
+                .as_ref()
+                .is_some_and(|package| package.marker_revision.is_some())
+        }));
+        assert_eq!(captured.diagnostics, [] as [SkillDiagnostic; 0]);
     }
 
     #[test]

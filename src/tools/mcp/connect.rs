@@ -8,9 +8,11 @@
 //! mechanism. Every failure after physical process ownership began awaits
 //! the same settlement proof drain uses ([`settle_connect_failure`]).
 
+#[cfg(any(test, feature = "test-support"))]
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use rmcp::ClientServiceExt;
 use rmcp::model::ProtocolVersion;
@@ -18,8 +20,10 @@ use rmcp::service::{RoleClient, RunningService};
 
 use crate::runtime::cancellation::CancellationSignal;
 use crate::runtime::identity::McpServerId;
-use crate::runtime::interactive_process::{InteractiveProcessSpec, SupervisedInteractiveProcess};
 use crate::tools::workspace::Workspace;
+#[cfg(any(test, feature = "test-support"))]
+use rustx_process_supervisor::interactive_process::InteractiveProcessSpec;
+use rustx_process_supervisor::interactive_process::SupervisedInteractiveProcess;
 
 use super::handler::McpClientHandler;
 use super::invalidation::McpInvalidationState;
@@ -42,6 +46,8 @@ pub(crate) struct OwnedConnect<'a> {
     workspace: &'a Workspace,
     invalidation: Arc<McpInvalidationState>,
     cancellation: CancellationSignal,
+    #[cfg(any(test, feature = "test-support"))]
+    fixture_stdio: bool,
     /// Test-only: parks the connect exactly once physical process ownership
     /// exists and before the handshake begins.
     #[cfg(test)]
@@ -62,6 +68,8 @@ impl<'a> OwnedConnect<'a> {
             workspace,
             invalidation,
             cancellation,
+            #[cfg(any(test, feature = "test-support"))]
+            fixture_stdio: cfg!(test),
             #[cfg(test)]
             ownership_pause: None,
         }
@@ -77,9 +85,92 @@ impl<'a> OwnedConnect<'a> {
     }
 }
 
+/// Hydrates Session-bound Client environment grants only when a service is actually
+/// prepared or connected. Unselected Workspace HTTP services never contact the Client.
+///
+/// Returns `false` if `cancellation` fired before or while waiting for the Client reply.
+pub(crate) async fn hydrate_client_credentials(
+    server_id: &McpServerId,
+    binding: &mut McpServerBinding,
+    workspace: &Workspace,
+    cancellation: &CancellationSignal,
+) -> bool {
+    let Some(scope) = workspace.execution_scope() else {
+        return !cancellation.is_cancelled();
+    };
+    let deadline = Instant::now()
+        + crate::local_runtime::session_runtime_manager::LocalExecutionEndpoint::MCP_ENVIRONMENT_BUDGET;
+    hydrate_client_credentials_with_scope_until(server_id, binding, scope, deadline, cancellation)
+        .await
+}
+
+/// Hydrates Session-bound Client environment grants using an explicit
+/// [`SessionExecutionScope`] under a shared `deadline` and `cancellation` signal.
+///
+/// Returns `false` if `cancellation` fired before or during the RPC.
+/// A dispatched exchange still consumes its reply if the caller stops waiting.
+pub(crate) async fn hydrate_client_credentials_with_scope_until(
+    server_id: &McpServerId,
+    binding: &mut McpServerBinding,
+    scope: &crate::local_runtime::session_runtime_manager::SessionExecutionScope,
+    deadline: Instant,
+    cancellation: &CancellationSignal,
+) -> bool {
+    if cancellation.is_cancelled() {
+        return false;
+    }
+    if !binding.credentials.needs_client_hydration() {
+        return true;
+    }
+    let McpTransportConfig::StreamableHttp { endpoint: url, .. } = &binding.transport else {
+        return true;
+    };
+    let Ok(endpoint) = scope.endpoint() else {
+        return true;
+    };
+    let Ok(parsed) = url::Url::parse(url) else {
+        return true;
+    };
+    let request = rustx_execution_protocol::mcp_environment::Request {
+        service: server_id.to_string(),
+        origin: parsed.origin().ascii_serialization(),
+        names: binding.credentials.client_environment_names(),
+    };
+    if request.names.is_empty() {
+        return true;
+    }
+    if Instant::now() >= deadline {
+        binding.credentials.mark_client_hydrated();
+        return true;
+    }
+    let worker_cancel = cancellation.clone();
+    let mut task = tokio::task::spawn_blocking(move || {
+        endpoint.mcp_environment_by(&request, deadline, &worker_cancel)
+    });
+    let hydration = tokio::select! {
+        biased;
+        () = cancellation.cancelled() => {
+            task.abort();
+            return false;
+        }
+        () = tokio::time::sleep_until(tokio::time::Instant::from_std(deadline)) => {
+            task.abort();
+            binding.credentials.mark_client_hydrated();
+            return true;
+        }
+        result = &mut task => result,
+    };
+    binding.credentials.mark_client_hydrated();
+    if let Ok(Ok(values)) = hydration {
+        binding
+            .credentials
+            .capture(crate::credentials::CredentialSnapshot::new(values));
+    }
+    true
+}
+
 impl McpServerRuntime {
-    /// Connects one configured server, negotiating a mutually supported MCP
-    /// protocol revision.
+    /// Connects a protocol fixture without constructing a Session binding.
     ///
     /// `server_id` is the authoritative identity of the binding; the binding
     /// itself carries none.
@@ -94,19 +185,25 @@ impl McpServerRuntime {
     ///
     /// Panics only if the connection's invalidation sink is installed twice,
     /// which the single-install control flow below makes impossible.
-    pub async fn connect(
+    #[cfg(any(test, feature = "test-support"))]
+    #[doc(hidden)]
+    pub async fn connect_fixture(
         server_id: &McpServerId,
         binding: &McpServerBinding,
         workspace: &Workspace,
         invalidation: Arc<McpInvalidationState>,
     ) -> Result<Arc<Self>, McpError> {
-        Self::connect_owned(OwnedConnect::new(
+        let request = OwnedConnect::new(
             server_id,
             binding,
             workspace,
             invalidation,
             CancellationSignal::new(),
-        ))
+        );
+        Self::connect_owned(OwnedConnect {
+            fixture_stdio: true,
+            ..request
+        })
         .await
     }
 
@@ -122,15 +219,25 @@ impl McpServerRuntime {
     ///
     /// # Errors
     ///
-    /// Same as [`McpServerRuntime::connect`], plus a cancellation diagnostic
-    /// when the owner was cancelled before the handshake completed.
+    /// Returns an admission, transport, or physical-settlement failure.
     #[allow(clippy::too_many_lines)]
     pub(crate) async fn connect_owned(request: OwnedConnect<'_>) -> Result<Arc<Self>, McpError> {
         #[cfg(test)]
         crate::local_runtime::static_effects::observe(
             crate::local_runtime::static_effects::Effect::Connect,
         );
-        let binding = request.binding.with_connection_redactions();
+        let mut binding = request.binding.clone();
+        if !hydrate_client_credentials(
+            request.server_id,
+            &mut binding,
+            request.workspace,
+            &request.cancellation,
+        )
+        .await
+        {
+            return Err(cancelled_before_ownership());
+        }
+        let binding = binding.with_connection_redactions(request.server_id);
         let request = OwnedConnect {
             binding: &binding,
             ..request
@@ -146,9 +253,19 @@ impl McpServerRuntime {
             workspace,
             invalidation,
             cancellation,
+            #[cfg(any(test, feature = "test-support"))]
+            fixture_stdio,
             #[cfg(test)]
             ownership_pause,
         } = request;
+        if cancellation.is_cancelled() {
+            return Err(cancelled_before_ownership());
+        }
+        if binding.policy.execution != crate::tools::types::ToolExecutionPolicy::ForegroundOnly {
+            return Err(McpError::Configuration(format!(
+                "source {server_id}: MCP requires foreground execution; remove the obsolete background policy"
+            )));
+        }
         let credentials = binding
             .credentials
             .resolve()
@@ -160,11 +277,6 @@ impl McpServerRuntime {
                 "server_id must be non-empty".to_owned(),
             ));
         }
-        if cancellation.is_cancelled() {
-            return Err(McpError::Discovery(
-                "MCP connection cancelled before any process ownership began".to_owned(),
-            ));
-        }
         let closed = Arc::new(AtomicBool::new(false));
         let call_gate = Arc::new(tokio::sync::RwLock::new(()));
         let handler = McpClientHandler::new();
@@ -173,12 +285,48 @@ impl McpServerRuntime {
         // observes); the recorder exists for every transport so the
         // violation check is uniform. Streamable HTTP surfaces corruption
         // through its own worker transport and is unchanged by this seam.
-        let protocol_violation =
-            framing::ProtocolViolationRecorder::new(binding.credentials.clone());
+        let protocol_violation = framing::ProtocolViolationRecorder::new(
+            #[cfg(any(test, feature = "test-support"))]
+            binding.credentials.clone(),
+        );
         // Set by the Streamable HTTP arm only: stdio owns no per-request
         // local HTTP state.
         let mut request_ownership: Option<Arc<streamable_http::McpHttpRequestOwnership>> = None;
+        let mut remote_stdio = None;
         let (service, process) = match &binding.transport {
+            McpTransportConfig::Stdio { .. } | McpTransportConfig::ManagedPython { .. }
+                if workspace.execution_scope().is_some() =>
+            {
+                let scope = workspace
+                    .execution_scope()
+                    .expect("checked execution scope");
+                let launch = super::stdio::launch_spec(binding, server_id, workspace.root())?
+                    .expect("matched stdio transport");
+                let (owner, transport, admission) = super::stdio::Session::open(
+                    scope,
+                    workspace.root(),
+                    server_id.as_str(),
+                    launch,
+                    &cancellation,
+                    protocol_violation.clone(),
+                    &binding.credentials,
+                )
+                .await?;
+                let transport = dispatch::ObservingTransport::new(
+                    transport,
+                    Arc::new(dispatch::McpDispatchSeam::new(
+                        Arc::clone(&handler.progress),
+                        None,
+                    )),
+                );
+                let service =
+                    rmcp::service::serve_admitted_client(handler.clone(), transport, admission);
+                disable_sdk_response_cache(service.peer()).await;
+                remote_stdio = Some(owner);
+                (service, None)
+            }
+            McpTransportConfig::ManagedPython { .. } => return Err(stdio_requires_binding()),
+            #[cfg(any(test, feature = "test-support"))]
             McpTransportConfig::Stdio {
                 program,
                 args,
@@ -190,7 +338,9 @@ impl McpServerRuntime {
                         "stdio program must be non-empty".to_owned(),
                     ));
                 }
-                let cwd = resolve_workspace_cwd(workspace, cwd.as_deref())?;
+                if !fixture_stdio {
+                    return Err(stdio_requires_binding());
+                }
                 let mut explicit_environment =
                     vec![("PATH".to_owned(), "/usr/local/bin:/usr/bin:/bin".to_owned())];
                 explicit_environment.extend(
@@ -204,6 +354,7 @@ impl McpServerRuntime {
                         .iter()
                         .map(|(key, value)| (key.clone(), value.expose().to_owned())),
                 );
+                let cwd = resolve_workspace_cwd(workspace, cwd.as_deref())?;
                 let process = SupervisedInteractiveProcess::spawn(InteractiveProcessSpec {
                     program: PathBuf::from(program),
                     args: args.clone(),
@@ -218,7 +369,7 @@ impl McpServerRuntime {
                 // no retained runtime behind it.
                 #[cfg(test)]
                 if let Some(pause) = &ownership_pause {
-                    pause.record_process(process.lock().await.supervisor_child_pid);
+                    pause.record_process(process.lock().await.supervisor_child_pid());
                     pause.park().await;
                 }
                 let stdout = {
@@ -311,12 +462,32 @@ impl McpServerRuntime {
                 };
                 (service, Some(process))
             }
+            #[cfg(not(any(test, feature = "test-support")))]
+            McpTransportConfig::Stdio { .. } => return Err(stdio_requires_binding()),
             McpTransportConfig::StreamableHttp { endpoint, headers } => {
                 if endpoint.trim().is_empty() {
                     return Err(McpError::Configuration(
                         "HTTP endpoint must be non-empty".to_owned(),
                     ));
                 }
+                let endpoint = if binding.credentials.client_owned {
+                    let resolved = binding
+                        .credentials
+                        .interpolate(endpoint)
+                        .map_err(McpError::Configuration)?;
+                    let before = url::Url::parse(endpoint).map_err(|_| {
+                        McpError::Configuration("invalid Workspace MCP endpoint".into())
+                    })?;
+                    let after = url::Url::parse(&resolved).map_err(|_| {
+                        McpError::Configuration("invalid Workspace MCP endpoint".into())
+                    })?;
+                    if before.origin() != after.origin() {
+                        return Err(McpError::Configuration("Workspace MCP environment references cannot change the destination origin".into()));
+                    }
+                    resolved
+                } else {
+                    endpoint.clone()
+                };
                 let mut transport_config = rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig::with_uri(endpoint.clone());
                 transport_config.custom_headers = headers
                     .iter()
@@ -324,9 +495,13 @@ impl McpServerRuntime {
                         let name = http::HeaderName::try_from(name).map_err(|_| {
                             McpError::Configuration("invalid HTTP header name".to_owned())
                         })?;
-                        let value = http::HeaderValue::try_from(value).map_err(|_| {
+                        let value = binding.http_header_value(value)?;
+                        let mut value = http::HeaderValue::try_from(value).map_err(|_| {
                             McpError::Configuration("invalid HTTP header value".to_owned())
                         })?;
+                        if binding.credentials.client_owned {
+                            value.set_sensitive(true);
+                        }
                         Ok((name, value))
                     })
                     .collect::<Result<_, McpError>>()?;
@@ -340,6 +515,15 @@ impl McpServerRuntime {
                     value.set_sensitive(true);
                     transport_config.custom_headers.insert(name, value);
                 }
+                if binding.credentials.client_owned
+                    && transport_config
+                        .custom_headers
+                        .contains_key(&http::header::HOST)
+                {
+                    return Err(McpError::Configuration(
+                        "Workspace MCP requests must use the HTTP authority of their configured origin".into(),
+                    ));
+                }
                 transport_config.reinit_on_expired_session = false;
                 transport_config.allow_stateless = true;
                 // rustX supplies the HTTP client rather than taking rmcp's
@@ -348,7 +532,18 @@ impl McpServerRuntime {
                 // call has to terminate and prove released. The registry
                 // returned here is that authority; it belongs to exactly
                 // this connection generation.
-                let (client, ownership) = streamable_http::McpHttpClient::new()?;
+                let (client, ownership) = if binding.credentials.client_owned {
+                    let no_configured_credentials = headers.is_empty()
+                        && binding.credentials.headers.is_empty()
+                        && binding.credentials.templates.is_empty()
+                        && url::Url::parse(&endpoint).is_ok_and(|url| url.query().is_none());
+                    streamable_http::McpHttpClient::for_workspace(
+                        &endpoint,
+                        no_configured_credentials,
+                    )?
+                } else {
+                    streamable_http::McpHttpClient::new()?
+                };
                 request_ownership = Some(Arc::clone(&ownership));
                 let transport = rmcp::transport::StreamableHttpClientTransport::with_client(
                     client,
@@ -393,9 +588,13 @@ impl McpServerRuntime {
         {
             Ok(info) => info,
             Err(error) => {
-                return Err(
-                    settle_connect_failure(&binding.credentials, process.as_ref(), error).await,
-                );
+                return Err(settle_admitted_failure(
+                    &binding.credentials,
+                    process.as_ref(),
+                    remote_stdio.as_deref(),
+                    error,
+                )
+                .await);
             }
         };
         // rmcp's discover lifecycle already rejects a peer with no shared
@@ -405,8 +604,9 @@ impl McpServerRuntime {
         let supported = supported_protocol_versions();
         if !supported.contains(&info.protocol_version) {
             return Err(
-                settle_connect_failure(&binding.credentials,
+                settle_admitted_failure(&binding.credentials,
                     process.as_ref(),
+                    remote_stdio.as_deref(),
                     McpError::ProtocolCompatibility(bound_error(&format!(
                         "rustX speaks {}; server negotiated MCP revision {}, which rustX does not speak",
                         joined_versions(&supported),
@@ -429,6 +629,7 @@ impl McpServerRuntime {
             service: Arc::new(tokio::sync::Mutex::new(Some(service))),
             handler,
             process,
+            remote_stdio,
             closed,
             call_gate,
             subscription: tokio::sync::Mutex::new(None),
@@ -621,7 +822,24 @@ async fn settle_connect_failure(
     }
 }
 
-fn append_server_stderr(error: McpError, preview: &str) -> McpError {
+async fn settle_admitted_failure(
+    credentials: &crate::credentials::SourceCredentials,
+    process: Option<&Arc<tokio::sync::Mutex<SupervisedInteractiveProcess>>>,
+    remote: Option<&super::stdio::Session>,
+    error: McpError,
+) -> McpError {
+    if let Some(remote) = remote {
+        return match remote.close().await {
+            Ok(()) => error,
+            Err(settlement) => {
+                McpError::PhysicalSettlement(bound_error(&format!("{error}; {settlement}")))
+            }
+        };
+    }
+    settle_connect_failure(credentials, process, error).await
+}
+
+pub(super) fn append_server_stderr(error: McpError, preview: &str) -> McpError {
     if preview.is_empty() {
         return error;
     }
@@ -647,6 +865,15 @@ pub(super) fn joined_versions(versions: &[ProtocolVersion]) -> String {
         .join(", ")
 }
 
+fn stdio_requires_binding() -> McpError {
+    McpError::Discovery("stdio MCP requires an authenticated Session Execution Client".into())
+}
+
+fn cancelled_before_ownership() -> McpError {
+    McpError::Discovery("MCP connection cancelled before any process ownership began".to_owned())
+}
+
+#[cfg(any(test, feature = "test-support"))]
 fn resolve_workspace_cwd(workspace: &Workspace, cwd: Option<&Path>) -> Result<PathBuf, McpError> {
     let Some(cwd) = cwd else {
         return Ok(workspace.root().to_path_buf());
@@ -667,6 +894,77 @@ fn resolve_workspace_cwd(workspace: &Workspace, cwd: Option<&Path>) -> Result<Pa
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn cancelled_connection_precedes_missing_client_credentials() {
+        let root = tempfile::tempdir().unwrap();
+        let workspace = Workspace::new(root.path()).unwrap();
+        let id = McpServerId::new("cancelled-credentials");
+        for admitted in [false, true] {
+            let binding = McpServerBinding {
+                credentials: serde_json::from_value(serde_json::json!({
+                    "clientOwned": true,
+                    "templates": {"API_AUTH": "$UNAVAILABLE_API_AUTH"}
+                }))
+                .unwrap(),
+                transport: McpTransportConfig::StreamableHttp {
+                    endpoint: "https://fixture.invalid/mcp".into(),
+                    headers: [("Authorization".into(), "$API_AUTH".into())].into(),
+                },
+                policy: crate::tools::types::ToolInvocationPolicy::default(),
+                permissions: None,
+                tool_permissions: std::collections::BTreeMap::new(),
+            };
+            let cancellation = CancellationSignal::new();
+            cancellation.cancel();
+            let request =
+                OwnedConnect::new(&id, &binding, &workspace, Arc::default(), cancellation);
+            let result = if admitted {
+                McpServerRuntime::connect_admitted(request).await
+            } else {
+                McpServerRuntime::connect_owned(request).await
+            };
+            assert!(matches!(result, Err(McpError::Discovery(reason))
+                if reason == "MCP connection cancelled before any process ownership began"));
+            assert!(binding.credentials.resolved.get().is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn obsolete_mcp_background_policy_is_refused_before_the_peer_can_start() {
+        use crate::tools::types::{ToolExecutionPolicy, ToolInvocationPolicy};
+
+        let root = tempfile::tempdir().unwrap();
+        let workspace = Workspace::new(root.path()).unwrap();
+        let id = McpServerId::new("foreground-only");
+        for policy in [
+            ToolExecutionPolicy::BackgroundOnly,
+            ToolExecutionPolicy::ModelSelectable,
+        ] {
+            let binding = McpServerBinding {
+                credentials: crate::credentials::SourceCredentials::default(),
+                transport: McpTransportConfig::Stdio {
+                    program: "/bin/sh".into(),
+                    args: vec!["-c".into(), "printf started > peer-started".into()],
+                    cwd: None,
+                    environment: std::collections::BTreeMap::new(),
+                },
+                policy: ToolInvocationPolicy::new(policy),
+                permissions: None,
+                tool_permissions: std::collections::BTreeMap::new(),
+            };
+            let result = McpServerRuntime::connect_fixture(
+                &id,
+                &binding,
+                &workspace,
+                Arc::new(McpInvalidationState::default()),
+            )
+            .await;
+            assert!(matches!(result, Err(McpError::Configuration(reason))
+                if reason.contains("remove the obsolete background policy")));
+            assert!(!root.path().join("peer-started").exists());
+        }
+    }
 
     #[test]
     fn sanitized_error_and_complete_stderr_share_one_final_diagnostic_budget() {

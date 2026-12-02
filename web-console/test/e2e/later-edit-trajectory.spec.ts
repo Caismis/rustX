@@ -2,7 +2,7 @@ import { expect, test, type Page } from '@playwright/test';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { startDogfood, stopDogfoodPage } from './dogfood-server';
-import { connectRemote, expectSettled, openEmptySession } from './shell-actions';
+import { connectRemote, createBoundSession, expectSettled, openEmptySession, openExistingSession } from './shell-actions';
 import { wireProbe } from './wire-probe';
 import { routeWorkspaceHost } from './workspace-host';
 
@@ -32,11 +32,12 @@ test('editing the second question retains the first turn and its own version pag
   try {
     const toolResult = 'Original tool result for the shared turn.';
     writeFileSync(join(fixture.workspaceA, 'version-prefix.txt'), toolResult);
+    const session = await createBoundSession(fixture);
     const wire = await wireProbe(page);
     await routeWorkspaceHost(page, fixture);
     await page.goto('/');
     await connectRemote(page, fixture.endpoint, fixture.token);
-    await openEmptySession(page, fixture, 'Workspace A');
+    await openExistingSession(page, session);
     for (const [prompt, answer] of [
       ['Earlier question', 'Earlier answer stays.'],
       ['Retry this question', 'Old reply to replace.'],

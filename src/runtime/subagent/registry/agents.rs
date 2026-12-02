@@ -849,7 +849,10 @@ impl SubagentRegistry {
                         }
                         // The mutex reservation still owns this exact Agent/activation
                         // and frozen authority. Filesystem I/O stays off that mutex.
-                        super::preparation::validate_execution_workspace(&identity.workspace)?;
+                        super::preparation::validate_execution_workspace(
+                            &identity.workspace,
+                            registry.execution_scope.as_ref(),
+                        )?;
                         if cancellation.is_cancelled() {
                             return Err(SubagentStartError::Cancelled);
                         }
@@ -1179,7 +1182,9 @@ fn load_durable_agent_authority(
             )
         })?;
     for binding in authority.resolved.materialization.sources.values_mut() {
-        binding.credentials.capture(credentials.clone());
+        if !binding.credentials.client_owned {
+            binding.credentials.capture(credentials.clone());
+        }
     }
     Ok(authority)
 }

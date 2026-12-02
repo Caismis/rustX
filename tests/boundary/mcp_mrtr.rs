@@ -266,8 +266,11 @@ impl Harness {
         let observations = directory.path().join("mrtr-observations.jsonl");
         let prefix = tool_prefix(test_name);
         let mut environment = std::collections::BTreeMap::from([
-            (FIXTURE_MODE_ENV.to_owned(), "1".to_owned()),
-            (MRTR_TOOLS_ENV.to_owned(), "1".to_owned()),
+            (
+                FIXTURE_MODE_ENV.to_owned(),
+                "fixture-mrtr-process".to_owned(),
+            ),
+            (MRTR_TOOLS_ENV.to_owned(), "fixture-mrtr-tools".to_owned()),
             (TOOL_PREFIX_ENV.to_owned(), prefix.clone()),
             (
                 MRTR_OBSERVATION_FILE_ENV.to_owned(),
@@ -275,7 +278,10 @@ impl Harness {
             ),
         ]);
         if let Some(rounds) = options.rounds {
-            environment.insert(MRTR_ROUNDS_ENV.to_owned(), rounds.to_string());
+            environment.insert(
+                MRTR_ROUNDS_ENV.to_owned(),
+                format!("fixture-rounds:{rounds}"),
+            );
         }
         let binding = McpServerBinding {
             credentials: crate::credentials::SourceCredentials::default(),
@@ -293,7 +299,7 @@ impl Harness {
             tool_permissions: std::collections::BTreeMap::new(),
         };
         let workspace = Workspace::new(&workspace_root).expect("workspace");
-        let runtime = McpServerRuntime::connect(
+        let runtime = McpServerRuntime::connect_fixture(
             &McpServerId::new("mrtr-fixture"),
             &binding,
             &workspace,
@@ -480,6 +486,136 @@ fn requester_of(request: &InteractionRequest) -> crate::events::interaction::Int
     }
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[allow(
+    clippy::too_many_lines,
+    reason = "the real HTTP peer, registry preflight, and questionnaire identity form one proof"
+)]
+async fn workspace_http_mrtr_questionnaire_uses_the_registered_tool_origin() {
+    use crate::tools::executor::{PreflightOutcome, ToolRegistry};
+    use crate::tools::types::{ToolCall, ToolOrigin};
+    use rmcp::transport::streamable_http_server::{
+        StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager,
+    };
+
+    if serve_if_fixture_mode(FixtureServer::from_env()).await {
+        return;
+    }
+    let harness = Harness::connect(
+        "boundary_suites::mcp_mrtr::workspace_http_mrtr_questionnaire_uses_the_registered_tool_origin",
+        FixtureOptions::default(),
+    ).await;
+    let (listener, guard) = crate::tools::mcp::streamable_http::WorkspaceFixtureGuard::bind().await;
+    let peer = FixtureServer {
+        mrtr_tools: true,
+        ..Default::default()
+    };
+    let mut server_config = StreamableHttpServerConfig::default();
+    server_config.sse_keep_alive = None;
+    server_config.allowed_hosts = vec![guard.authority()];
+    let service = StreamableHttpService::<FixtureServer, LocalSessionManager>::new(
+        move || Ok(peer.clone()),
+        Arc::default(),
+        server_config,
+    );
+    let endpoint = guard.url("/mcp");
+    let server = tokio::spawn(async move {
+        let _guard = guard;
+        axum::serve(listener, axum::Router::new().nest_service("/mcp", service))
+            .await
+            .unwrap();
+    });
+    let credentials = crate::credentials::SourceCredentials {
+        client_owned: true,
+        workspace_source: true,
+        ..Default::default()
+    };
+    let binding = McpServerBinding {
+        credentials,
+        transport: McpTransportConfig::StreamableHttp {
+            endpoint,
+            headers: std::collections::BTreeMap::new(),
+        },
+        policy: ToolInvocationPolicy::default(),
+        permissions: None,
+        tool_permissions: std::collections::BTreeMap::new(),
+    };
+    let server_id = McpServerId::new("workspace-http-mrtr");
+    let runtime = McpServerRuntime::connect_fixture(
+        &server_id,
+        &binding,
+        harness.tool_runtime.workspace(),
+        Arc::new(McpInvalidationState::new()),
+    )
+    .await
+    .unwrap();
+    let tools = runtime.list_tools().await.unwrap();
+    let (definition, executor) =
+        crate::tools::mcp::definitions(&server_id, binding.policy, &runtime, tools)
+            .into_iter()
+            .find(|(definition, _)| definition.name == MRTR_CONFIRM_TOOL)
+            .unwrap();
+    let registration = crate::tools::mcp::with_binding_permissions(definition, executor, &binding);
+    let expected_origin = registration.definition.origin.clone();
+    assert_eq!(
+        expected_origin,
+        ToolOrigin::Mcp {
+            server_id: server_id.clone(),
+            source: Some("workspace".into())
+        }
+    );
+    let expected_id = registration.definition.id.clone();
+    let expected_name = registration.definition.name.clone();
+    let mut registry = ToolRegistry::new();
+    registry.register_registration(registration).unwrap();
+    let call = ToolCall {
+        id: ToolCallId::new("workspace-http-questionnaire"),
+        tool_id: expected_id.clone(),
+        name: expected_name.clone(),
+        arguments: serde_json::json!({"arguments": {}}),
+    };
+    let outcome = registry.preflight(&call).unwrap();
+    let PreflightOutcome::Ready(prepared) = outcome else {
+        panic!("the registered Workspace tool must preflight: {outcome:?}");
+    };
+    assert_eq!(prepared.origin, expected_origin);
+    let progress = RecordingProgress::default();
+    let mut context = ToolExecutionContext::new(
+        harness.tool_runtime.conversation_id(),
+        None,
+        harness.owner.execution_cancellation(),
+        harness.tool_runtime.workspace(),
+        &progress,
+        harness.tool_runtime.artifacts(),
+        harness.tool_runtime.tool_output(),
+        harness.tool_runtime.environment(),
+    )
+    .with_questionnaire_requester(harness.requester());
+    context.registered_origin = Some(&prepared.origin);
+    let executor = registry.executor(&expected_id);
+    let operation = executor.start(prepared.invocation, context).completion;
+    tokio::pin!(operation);
+    let request = tokio::select! {
+        result = &mut operation => panic!("the Workspace tool settled before asking: {result:?}"),
+        request = harness.next_pending() => request,
+    };
+    let requester = requester_of(&request);
+    assert_eq!(requester.tool_id, expected_id);
+    assert_eq!(requester.tool_name, expected_name);
+    assert_eq!(requester.origin, expected_origin);
+    harness.answer(&request, "stable").await;
+    let result = operation.await;
+    assert!(
+        matches!(result.status, ToolExecutionStatus::Success),
+        "{result:?}"
+    );
+    assert_eq!(text(&result), "rounds=2 choice=stable");
+    runtime.close().await.unwrap();
+    server.abort();
+    let _ = server.await;
+    harness.shutdown().await;
+}
+
 /// The declared options of one typed choice question.
 fn choice_options(question: &QuestionSpecification) -> &[OptionSpecification] {
     match &question.answer {
@@ -587,6 +723,7 @@ async fn one_supported_elicitation_drives_exactly_one_interaction_and_one_result
         requester.origin,
         crate::tools::types::ToolOrigin::Mcp {
             server_id: McpServerId::new("mrtr-fixture"),
+            source: None
         }
     );
     assert_eq!(
@@ -1750,29 +1887,22 @@ async fn a_routed_child_coordinator_still_owns_the_mrtr_questionnaire() {
         routed_requester.origin,
         crate::tools::types::ToolOrigin::Mcp {
             server_id: McpServerId::new("mrtr-fixture"),
+            source: None
         },
         "a routed child interaction still names the MCP server that asked"
     );
     harness.shutdown().await;
 }
 
-/// A **detached background** MCP execution never advertises elicitation and
-/// refuses an `input_required` answer deterministically, under its own
-/// `ToolExecutionId` and with exactly one settlement.
-///
-/// This is the honest resolution of Issue #242 §4 for background work: rustX
-/// has no background human-interaction domain — `ask_user` is foreground-only
-/// and an interaction is owned by a live attempt — so instead of inventing one
-/// (or attributing an interaction to an already-terminal attempt) the adapter
-/// simply tells the server the truth *per request*, and refuses what it cannot
-/// serve.
+/// An attempted background MCP invocation settles once without dispatching
+/// to the real peer or publishing an interaction.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_background_mcp_execution_advertises_nothing_and_settles_once() {
+async fn a_background_mcp_invocation_has_no_remote_round_and_settles_once() {
     if serve_if_fixture_mode(FixtureServer::from_env()).await {
         return;
     }
     let harness = Harness::connect(
-        "boundary_suites::mcp_mrtr::a_background_mcp_execution_advertises_nothing_and_settles_once",
+        "boundary_suites::mcp_mrtr::a_background_mcp_invocation_has_no_remote_round_and_settles_once",
         FixtureOptions::default(),
     )
     .await;
@@ -1838,16 +1968,8 @@ async fn a_background_mcp_execution_advertises_nothing_and_settles_once() {
     assert_eq!(snapshot.execution_id, execution_id);
     let result = snapshot.result.expect("one terminal result");
     let error = failure(&result);
-    assert!(
-        error.contains("no runtime-owned interaction authority"),
-        "the refusal is explicit about ownership: {error}"
-    );
-    let rounds = harness.rounds();
-    assert_eq!(rounds.len(), 1, "no continuation round is dispatched");
-    assert!(
-        !rounds[0].elicitation_advertised,
-        "a detached execution never advertises a capability it cannot settle"
-    );
+    assert_eq!(error, "MCP tools require foreground execution");
+    assert!(harness.rounds().is_empty(), "no MCP round is dispatched");
     // No interaction of any kind was created for the detached work.
     assert_eq!(harness.coordinator.pending_count(), 0);
     assert_eq!(
