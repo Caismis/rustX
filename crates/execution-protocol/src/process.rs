@@ -58,9 +58,6 @@ pub const MAX_BASH_CAPTURES: usize = 32;
 /// Maximum bytes of one raw output/stdin data message.
 pub const MAX_PROCESS_DATA_BYTES: usize = 64 * 1024;
 
-/// Maximum total bytes of one final process result.
-pub const MAX_PROCESS_FINAL_BYTES: usize = 1024 * 1024;
-
 /// Maximum `timeout_ms` one spec may carry — the product command bound
 /// of one hour, never unbounded.
 pub const MAX_PROCESS_TIMEOUT_MS: u64 = 3_600_000;
