@@ -76,9 +76,9 @@ RUSTX_SCHEDULER_BENCH_MODE=idle cargo test --offline --release --lib \
   --all-features measure_native_scheduler_reconciliation -- --ignored --nocapture
 ```
 
-Before isolation, [the guard failed](../benchmarks/runtime/scheduler/probe-count-red.json):
+Before isolation, [the guard failed](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/benchmarks/runtime/scheduler/probe-count-red.json):
 one registered probe became three retained probes. After isolation,
-[the same run passed](../benchmarks/runtime/scheduler/probe-count-green.json) with
+[the same run passed](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/benchmarks/runtime/scheduler/probe-count-green.json) with
 one registered and one retained probe. These small runs validate the measurement
 fixture; their CPU/latency samples are not release evidence.
 
@@ -94,9 +94,9 @@ so these records cannot establish the production resource gate.
 
 | Conversations | Cold pass | Warm pass p95 | Foreground read p95 | Steady CPU cores | RSS growth |
 | --- | --- | --- | --- | --- | --- |
-| [100](../benchmarks/runtime/scheduler/schema78-instrumented-sparse-100.json) | 0.664 s | 0.313 s | 4.31 ms | 0.023 | 3.93 MiB |
-| [1,000](../benchmarks/runtime/scheduler/schema78-instrumented-sparse-1000.json) | 7.092 s | 2.967 s | 4.63 ms | 0.103 | 16.78 MiB |
-| [10,000](../benchmarks/runtime/scheduler/schema78-instrumented-sparse-10000.json) | 86.040 s | 30.639 s | 5.69 ms | 0.508 | 128.65 MiB |
+| [100](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/benchmarks/runtime/scheduler/schema78-instrumented-sparse-100.json) | 0.664 s | 0.313 s | 4.31 ms | 0.023 | 3.93 MiB |
+| [1,000](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/benchmarks/runtime/scheduler/schema78-instrumented-sparse-1000.json) | 7.092 s | 2.967 s | 4.63 ms | 0.103 | 16.78 MiB |
+| [10,000](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/benchmarks/runtime/scheduler/schema78-instrumented-sparse-10000.json) | 86.040 s | 30.639 s | 5.69 ms | 0.508 | 128.65 MiB |
 
 The 10,000-store fixture took 756.60 seconds to prepare and 207.07 seconds to
 measure. Steady logical reads were 17.15 MiB/s and physical reads were zero;
@@ -104,8 +104,8 @@ startup physical reads are reported separately in the raw JSON. The 30.639-secon
 warm result, 0.508-core steady CPU and 128.65-MiB growth are diagnostic observations,
 not passed budgets. No budget has been relaxed.
 
-Earlier schema 77 [100-store](../benchmarks/runtime/scheduler/schema77-sparse-100.json)
-and [1,000-store](../benchmarks/runtime/scheduler/schema77-sparse-1000.json) records
+Earlier schema 77 [100-store](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/benchmarks/runtime/scheduler/schema77-sparse-100.json)
+and [1,000-store](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/benchmarks/runtime/scheduler/schema77-sparse-1000.json) records
 are retained as pre-integration characterization. The first 100-store attempt
 failed on a foreground read timeout; its unchanged repeat passed. Native builds
 overlapped the 1,000-store setup/measurement. Those records also include automatic
@@ -120,11 +120,11 @@ with all sources available and recorded zero discovery-pass overruns.
 
 | Conversations | Cold pass | Warm pass p95 | Foreground read p95 | Steady CPU cores | Sampled RSS growth |
 | --- | --- | --- | --- | --- | --- |
-| [100](../benchmarks/runtime/scheduler/schema79-sparse-100.json) | 0.688 s | 0.293 s | 3.82 ms | 0.0229 | 2.70 MiB |
-| [1,000](../benchmarks/runtime/scheduler/schema79-sparse-1000.json) | 7.128 s | 2.844 s | 4.04 ms | 0.0995 | 13.36 MiB |
-| [10,000](../benchmarks/runtime/scheduler/schema79-sparse-10000.json) | 76.012 s | 28.381 s | 5.09 ms | 0.4871 | 111.10 MiB |
+| [100](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/benchmarks/runtime/scheduler/schema79-sparse-100.json) | 0.688 s | 0.293 s | 3.82 ms | 0.0229 | 2.70 MiB |
+| [1,000](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/benchmarks/runtime/scheduler/schema79-sparse-1000.json) | 7.128 s | 2.844 s | 4.04 ms | 0.0995 | 13.36 MiB |
+| [10,000](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/benchmarks/runtime/scheduler/schema79-sparse-10000.json) | 76.012 s | 28.381 s | 5.09 ms | 0.4871 | 111.10 MiB |
 
-The independent [10,000-store idle release run](../benchmarks/runtime/scheduler/schema79-idle-10000.json)
+The independent [10,000-store idle release run](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/benchmarks/runtime/scheduler/schema79-idle-10000.json)
 completed ten passes over 600.010 seconds with `release_gate_eligible: true`,
 `release_gate_passed: true` and `probe_integrity: true`:
 
@@ -145,18 +145,18 @@ drained its driver, readers, commits and writers successfully after measurement.
 
 ## Schema validation diagnosis and regression evidence
 
-The corrected [schema 79 idle baseline](../benchmarks/runtime/scheduler/schema79-baseline-idle-10000.json)
+The corrected [schema 79 idle baseline](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/benchmarks/runtime/scheduler/schema79-baseline-idle-10000.json)
 ran ten passes over 626.391 seconds with intact probes and healthy sources. It
 failed the original budgets at 31.260 seconds warm p95 and 0.5086 steady CPU
 cores. Its sampled RSS growth was 118.79 MiB. The corresponding sparse
-[100](../benchmarks/runtime/scheduler/schema79-baseline-sparse-100.json),
-[1,000](../benchmarks/runtime/scheduler/schema79-baseline-sparse-1000.json) and
-[10,000](../benchmarks/runtime/scheduler/schema79-baseline-sparse-10000.json)
+[100](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/benchmarks/runtime/scheduler/schema79-baseline-sparse-100.json),
+[1,000](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/benchmarks/runtime/scheduler/schema79-baseline-sparse-1000.json) and
+[10,000](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/benchmarks/runtime/scheduler/schema79-baseline-sparse-10000.json)
 results are retained independently of the accepted matrix.
 
 The native open-cost diagnostic isolates fresh connections to one warm historical
-database. Two [baseline](../benchmarks/runtime/scheduler/schema79-open-baseline.json)
-[runs](../benchmarks/runtime/scheduler/schema79-open-baseline-repeat.json) measured
+database. Two [baseline](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/benchmarks/runtime/scheduler/schema79-open-baseline.json)
+[runs](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/benchmarks/runtime/scheduler/schema79-open-baseline-repeat.json) measured
 2.755/2.795 ms per complete native read and 1.948/1.910 ms in complete schema
 validation, with 147 SELECT compilations per validation. The finite read-witness
 field-order check repeatedly queried the same table's column positions.
@@ -168,7 +168,7 @@ discarded after the check; no schema decision or connection is cached across
 opens or databases. Header, full shape, identity, allocation retention,
 cancellation and writer ownership checks remain in the ordinary native path.
 
-The [optimized diagnostic](../benchmarks/runtime/scheduler/schema79-open-optimized.json)
+The [optimized diagnostic](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/benchmarks/runtime/scheduler/schema79-open-optimized.json)
 measured 2.408 ms per complete native read, 1.620 ms in schema validation and
 99 SELECT compilations. This isolated diagnostic locates the saved work; the
 accepted full scale matrix and idle release run establish the resource gate.
@@ -186,20 +186,20 @@ its run. Temporary native fixture data is released by the benchmark's owners.
 
 ## Schema 80 margin diagnosis
 
-The first schema 80 [idle integration result](../benchmarks/runtime/scheduler/schema80-baseline-idle-10000.json)
+The first schema 80 [idle integration result](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/benchmarks/runtime/scheduler/schema80-baseline-idle-10000.json)
 completed ten passes over 601.944 seconds with intact probes and all 10,000
 sources healthy. It failed the unchanged limits at 0.50265 steady CPU cores and
 30.018 seconds warm p95. Its foreground read p95 was 5.64 ms and sampled RSS
 growth was 119.61 MiB. The accompanying sparse
-[100](../benchmarks/runtime/scheduler/schema80-baseline-sparse-100.json),
-[1,000](../benchmarks/runtime/scheduler/schema80-baseline-sparse-1000.json) and
-[10,000](../benchmarks/runtime/scheduler/schema80-baseline-sparse-10000.json)
+[100](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/benchmarks/runtime/scheduler/schema80-baseline-sparse-100.json),
+[1,000](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/benchmarks/runtime/scheduler/schema80-baseline-sparse-1000.json) and
+[10,000](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/benchmarks/runtime/scheduler/schema80-baseline-sparse-10000.json)
 records remain separate from the final matrix below.
 
-The [native opening diagnostic](../benchmarks/runtime/scheduler/schema80-open-baseline.json)
+The [native opening diagnostic](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/benchmarks/runtime/scheduler/schema80-open-baseline.json)
 measured 2.561 ms per complete read, including 1.674 ms in full schema checking
 and 99 SELECT compilations. Merely reusing two index lookup statements reduced
-the [compilation count to 72](../benchmarks/runtime/scheduler/schema80-open-prepared-indexes.json)
+the [compilation count to 72](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/benchmarks/runtime/scheduler/schema80-open-prepared-indexes.json)
 but did not establish a wall-time improvement (2.597 ms complete, 1.705 ms schema).
 That candidate was not retained as a performance fix.
 
@@ -211,19 +211,19 @@ bound the returned set. Other column, order, uniqueness, foreign-key, identity,
 header, allocation and cancellation checks remain. No database validation result
 is cached across opens or stores.
 
-The [batch diagnostic](../benchmarks/runtime/scheduler/schema80-open-optimized.json)
+The [batch diagnostic](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/benchmarks/runtime/scheduler/schema80-open-optimized.json)
 measured 2.353 ms complete / 1.462 ms schema with 71 SELECT compilations.
 Sequential same-host paired repetitions measured complete reads of
-[2.52](../benchmarks/runtime/scheduler/schema80-open-prepared-indexes-repeat-1.json) /
-[2.54](../benchmarks/runtime/scheduler/schema80-open-prepared-indexes-repeat-2.json) ms
+[2.52](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/benchmarks/runtime/scheduler/schema80-open-prepared-indexes-repeat-1.json) /
+[2.54](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/benchmarks/runtime/scheduler/schema80-open-prepared-indexes-repeat-2.json) ms
 for the prior candidate and
-[2.31](../benchmarks/runtime/scheduler/schema80-open-optimized-repeat-1.json) /
-[2.26](../benchmarks/runtime/scheduler/schema80-open-optimized-repeat-2.json) ms
+[2.31](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/benchmarks/runtime/scheduler/schema80-open-optimized-repeat-1.json) /
+[2.26](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/benchmarks/runtime/scheduler/schema80-open-optimized-repeat-2.json) ms
 for the batch verifier. These isolate the saved work; only the full native
 matrix and idle run below establish release acceptance.
 
 The first full idle attempt with this batch verifier
-[aborted on a foreground read](../benchmarks/runtime/scheduler/schema80-idle-lock-failure.txt)
+[aborted on a foreground read](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/benchmarks/runtime/scheduler/schema80-idle-lock-failure.txt)
 after three complete passes at `read journal mode: database is locked`.
 SQLite documents the last connection's short exclusive cleanup lock among
 [WAL busy cases](https://sqlite.org/wal.html#sometimes_queries_return_sqlite_busy_in_wal_mode).
@@ -246,11 +246,11 @@ logical CPUs, native stores on WSL2 ext4.
 
 | Conversations | Cold pass | Warm pass p95 | Foreground read p95 | Steady CPU cores | Sampled RSS growth |
 | --- | --- | --- | --- | --- | --- |
-| [100](../benchmarks/runtime/scheduler/schema80-sparse-100.json) | 0.642 s | 0.264 s | 3.66 ms | 0.0211 | 3.25 MiB |
-| [1,000](../benchmarks/runtime/scheduler/schema80-sparse-1000.json) | 5.901 s | 2.571 s | 3.75 ms | 0.0905 | 12.92 MiB |
-| [10,000](../benchmarks/runtime/scheduler/schema80-sparse-10000.json) | 72.666 s | 25.540 s | 4.82 ms | 0.4722 | 112.63 MiB |
+| [100](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/benchmarks/runtime/scheduler/schema80-sparse-100.json) | 0.642 s | 0.264 s | 3.66 ms | 0.0211 | 3.25 MiB |
+| [1,000](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/benchmarks/runtime/scheduler/schema80-sparse-1000.json) | 5.901 s | 2.571 s | 3.75 ms | 0.0905 | 12.92 MiB |
+| [10,000](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/benchmarks/runtime/scheduler/schema80-sparse-10000.json) | 72.666 s | 25.540 s | 4.82 ms | 0.4722 | 112.63 MiB |
 
-The [idle release result](../benchmarks/runtime/scheduler/schema80-idle-10000.json)
+The [idle release result](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/benchmarks/runtime/scheduler/schema80-idle-10000.json)
 completed 10 passes over 600.148 seconds with
 intact registered probes, all 10,000 sources healthy, no discovery overrun,
 and `release_gate_eligible: true` / `release_gate_passed: true`.
@@ -283,11 +283,11 @@ measured Scheduler storage, discovery, execution or manager read paths.
 
 | Conversations | Cold pass | Warm pass p95 | Foreground read p95 | Steady CPU cores | Sampled RSS growth |
 | --- | --- | --- | --- | --- | --- |
-| [100](../benchmarks/runtime/scheduler/schema81-sparse-100.json) | 0.643 s | 0.290 s | 3.70 ms | 0.0218 | 2.69 MiB |
-| [1,000](../benchmarks/runtime/scheduler/schema81-sparse-1000.json) | 6.816 s | 2.715 s | 3.89 ms | 0.0934 | 12.16 MiB |
-| [10,000](../benchmarks/runtime/scheduler/schema81-sparse-10000.json) | 80.073 s | 27.040 s | 5.00 ms | 0.4827 | 112.00 MiB |
+| [100](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/benchmarks/runtime/scheduler/schema81-sparse-100.json) | 0.643 s | 0.290 s | 3.70 ms | 0.0218 | 2.69 MiB |
+| [1,000](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/benchmarks/runtime/scheduler/schema81-sparse-1000.json) | 6.816 s | 2.715 s | 3.89 ms | 0.0934 | 12.16 MiB |
+| [10,000](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/benchmarks/runtime/scheduler/schema81-sparse-10000.json) | 80.073 s | 27.040 s | 5.00 ms | 0.4827 | 112.00 MiB |
 
-The [schema 81 idle release result](../benchmarks/runtime/scheduler/schema81-idle-10000.json)
+The [schema 81 idle release result](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/benchmarks/runtime/scheduler/schema81-idle-10000.json)
 completed 10 passes over 600.170 seconds. Registered probes were intact,
 all 10,000 sources were healthy with zero pending targets, and there was no pass
 overrun. Both release_gate_eligible and release_gate_passed are true.
