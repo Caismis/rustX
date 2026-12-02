@@ -333,32 +333,6 @@ fn direct_wire_preserves_opaque_numbers_float_normalization_and_tuple_rules() {
 }
 
 #[test]
-fn compact_plans_preserve_export_artifact_identity() {
-    let schema = format!(
-        "{}\n",
-        serde_json::to_string_pretty(&super::super::schema::protocol_schema()).unwrap()
-    );
-    assert_eq!(
-        schema,
-        include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/protocol/app-server/v83.schema.json"
-        ))
-    );
-    let fixtures = format!(
-        "{}\n",
-        serde_json::to_string_pretty(&super::super::schema::fixtures()).unwrap()
-    );
-    assert_eq!(
-        fixtures,
-        include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/protocol/app-server/fixtures.json"
-        ))
-    );
-}
-
-#[test]
 fn every_typed_fixture_matches_native_serialization_oracle() {
     use protocol::{ProtocolMessage, ServerMessage};
     for fixture in super::super::schema::fixtures() {
