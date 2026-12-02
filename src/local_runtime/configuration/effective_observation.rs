@@ -1,6 +1,6 @@
 //! Bounded reads remain projections of the native configuration/application owner.
 use super::{
-    observation::{INLINE_BYTES, READ_BYTES, count_bounded, digest, encode},
+    observation::{INLINE_BYTES, READ_BYTES, digest, encode, inline_value},
     settings::EffectiveConfiguration,
 };
 use base64::Engine;
@@ -130,38 +130,24 @@ pub(crate) fn bounded(
         })
     })
     .collect::<Result<Vec<_>, String>>()?;
-    if total <= 524_288 {
-        let value: serde_json::Value =
-            serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
-        if count_bounded(&value) {
-            return Ok(BoundedEffectiveConfiguration {
-                revision,
-                inline: Some(Box::new(source.clone())),
-                fields: vec![],
-                collections,
-            });
-        }
+    if inline_value(&bytes, total, 524_288)?.is_some() {
+        return Ok(BoundedEffectiveConfiguration {
+            revision,
+            inline: Some(Box::new(source.clone())),
+            fields: vec![],
+            collections,
+        });
     }
     let mut fields = Vec::with_capacity(FIELDS.len());
     for name in FIELDS {
         let (bytes, total) = field(source, name, 0, INLINE_BYTES)?;
-        let inline_value = (total <= INLINE_BYTES as u64)
-            .then(|| serde_json::from_slice::<serde_json::Value>(&bytes))
-            .transpose()
-            .map_err(|error| error.to_string())?;
-        let (value, reference) = if inline_value.as_ref().is_some_and(count_bounded) {
-            (inline_value, None)
-        } else {
-            (
-                None,
-                Some(EffectiveFieldRef {
-                    revision: revision.clone(),
-                    field: name,
-                    item_index: None,
-                    byte_length: total,
-                }),
-            )
-        };
+        let value = inline_value(&bytes, total, INLINE_BYTES)?;
+        let reference = value.is_none().then(|| EffectiveFieldRef {
+            revision: revision.clone(),
+            field: name,
+            item_index: None,
+            byte_length: total,
+        });
         fields.push(EffectiveField {
             name,
             value,
@@ -308,23 +294,13 @@ pub(crate) fn page(
     let mut items = Vec::with_capacity(limit);
     for index in offset..end {
         let (bytes, total) = item(source, name, index, 0, INLINE_BYTES)?;
-        let inline_value = (total <= INLINE_BYTES as u64)
-            .then(|| serde_json::from_slice::<serde_json::Value>(&bytes))
-            .transpose()
-            .map_err(|error| error.to_string())?;
-        let (value, reference) = if inline_value.as_ref().is_some_and(count_bounded) {
-            (inline_value, None)
-        } else {
-            (
-                None,
-                Some(EffectiveFieldRef {
-                    revision: revision.into(),
-                    field: name,
-                    item_index: Some(index),
-                    byte_length: total,
-                }),
-            )
-        };
+        let value = inline_value(&bytes, total, INLINE_BYTES)?;
+        let reference = value.is_none().then(|| EffectiveFieldRef {
+            revision: revision.into(),
+            field: name,
+            item_index: Some(index),
+            byte_length: total,
+        });
         items.push(EffectivePageItem {
             index,
             value,
