@@ -10,6 +10,7 @@ test('explicit native delivery, safe shared viewers, actual original-byte downlo
   const fixture = await startDogfood('web_file_delivery');
   let passed = false;
   const errors: string[] = []; page.on('pageerror', error => errors.push(error.message));
+  await page.route('https://example.org/tracker', route => route.fulfill({ status: 204 }));
   const wire = await wireProbe(page);
   let deliveryRead: any;
   page.on('request', request => { if (request.url().endsWith('/product-host/file-read')) deliveryRead = request.postDataJSON().read; });
@@ -86,7 +87,9 @@ test('explicit native delivery, safe shared viewers, actual original-byte downlo
     expect(contentReads).toHaveLength(2); page.off('request', reading);
     await expect(panel.locator('strong', { hasText: 'Original' })).toBeVisible();
     expect(await page.evaluate(() => (window as any).PWNED)).toBeUndefined();
-    await expect(panel.locator('script,img,iframe,object')).toHaveCount(0);
+    await expect(panel.locator('script,iframe,object')).toHaveCount(0);
+    await expect(panel.locator('img')).toHaveCount(1);
+    await expect(panel.getByRole('img', { name: 'blocked' })).toHaveAttribute('src', 'https://example.org/tracker');
     await download(panel.getByRole('button', { name: 'Download artifact', exact: true }), '报告 file.md', original);
     expect(deliveryRead).toBeDefined();
     const admission = await page.evaluate(({ endpoint, token, read, cwd }) => new Promise<{ deliveryAccess?: boolean; removedMethod?: number; copiedTarget?: string; ownDelivery?: any }>((resolve, reject) => {

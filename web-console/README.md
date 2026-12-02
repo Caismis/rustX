@@ -501,8 +501,10 @@ constant-time parser. Append detection compares the current source prefix.
 
 Streaming TeX intentionally stays literal; settled TeX uses untrusted KaTeX.
 Reference links/footnotes crossing a frozen boundary may stay literal until
-settlement, matching the pinned architecture. Raw HTML is text, links allow only
-HTTP(S)/mailto, and images are inert alt text. No workspace/file actions are exposed.
+settlement, matching the pinned architecture. Raw HTML stays literal. Links allow
+HTTP, HTTPS and mailto. Chat and delivered Markdown load images from explicit
+HTTPS URLs and display alt text for other sources. The Workbench document viewer
+can also resolve relative images through the workspace that owns the document.
 Unknown code languages remain plain. Clipboard denial does not report success.
 
 The normal real-server acceptance test still runs against the production build.
