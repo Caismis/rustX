@@ -44,8 +44,7 @@ for (const width of [1440, 390]) for (const theme of ['light', 'dark'] as const)
       expect(await gap(read, bash)).toBe(4);
     }
 
-    // The whole row is a keyboard target; Inspect is visible while it owns focus.
-    const readToggle = read.locator('[data-disclosure-row]');
+    const readToggle = read.locator('[data-disclosure-row] button[aria-controls]');
     await readToggle.focus(); await readToggle.press('Enter');
     await expect(readToggle).toHaveAttribute('aria-expanded', 'true');
     await expect(read.getByRole('button', { name: t('tools:tool-card.inspect'), exact: true })).toHaveCSS('opacity', '1');
