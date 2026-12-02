@@ -137,7 +137,7 @@ fn assert_summary_original_sources(request: &ModelRequest, expected: &[MessageBl
 
 /// Checkpoint activation preserves the frozen contributor batch and adds one
 /// start-owned canonical permission reminder, without moving it into System.
-fn assert_reminder_activation_refresh(
+pub(super) fn assert_reminder_activation_refresh(
     before: &rustx::model::snapshot::RequestSnapshot,
     after: &rustx::model::snapshot::RequestSnapshot,
     request: &ModelRequest,
