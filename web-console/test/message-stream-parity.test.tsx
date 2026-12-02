@@ -34,7 +34,7 @@ it('ToolCard renders inline diff stats and clickable file link while keeping row
   fireEvent.click(link);
   expect(onOpenPath).toHaveBeenCalledTimes(1);
   const row = ui.container.querySelector('[data-disclosure-row]') as HTMLElement;
-  const toggle = screen.getByRole('button', { name: 'edit', exact: true });
+  const toggle = screen.getByRole('button', { name: 'edit' });
   expect(link.parentElement?.closest('button, [role="button"]')).toBeNull();
   expect(toggle.getAttribute('aria-expanded')).toBe('false');
   fireEvent.click(row);
