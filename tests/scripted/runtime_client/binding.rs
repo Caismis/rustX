@@ -383,10 +383,12 @@ async fn the_host_conversation_identity_is_the_tool_runtime_identity() {
 
     // A client-submitted inbound message is allocated in that identity
     // domain.
-    let response = attachment.handle_request(RuntimeClientRequest::SubmitInbound {
-        id: rustx::runtime_client::RequestId::new(2),
-        content: text("go"),
-    });
+    let response = attachment
+        .handle_request_async(RuntimeClientRequest::SubmitInbound {
+            id: rustx::runtime_client::RequestId::new(2),
+            content: text("go"),
+        })
+        .await;
     let Some(RuntimeClientResult::InboundAccepted { message_id, .. }) = response.result else {
         panic!("inbound accepted");
     };

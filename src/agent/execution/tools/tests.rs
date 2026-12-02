@@ -694,3 +694,122 @@ async fn plan_write_refuses_when_authorized_plan_target_is_replaced_before_execu
         "PLAN.md remains the swapped symlink rather than being rewritten as the authorized file"
     );
 }
+
+fn mixed_hook_rules() -> crate::local_runtime::authoring::RuntimeLayer {
+    let rule = |id: &str, phase: &str, command: &str| serde_json::json!({"id":id,"phase":phase,"deadline_ms":10000,"handler":{"type":"command","argv":["/bin/sh","-c",command]}});
+    let mut veto = rule(
+        "gate",
+        "pre_tool_use",
+        r#"cat >/dev/null && printf '%s' '{"version":1,"result":{"decision":"deny","reason":"blocked"}}'"#,
+    );
+    veto["tool_id"] = serde_json::json!("fixture:first");
+    let post = rule(
+        "observer",
+        "post_tool_use",
+        r#"cat >> observed && printf '%s' '{"version":1,"result":{"decision":"observe"}}'"#,
+    );
+    serde_json::from_value(serde_json::json!({"hooks":[veto,post]})).unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn hook_veto_and_observer_share_the_native_sibling_result_batch() {
+    use crate::durable::{CanonicalStore, JournalStore};
+    let calls = ["first", "second"].map(|name| ToolCall {
+        id: ToolCallId::new(format!("call-{name}")),
+        tool_id: ToolId::new(format!("fixture:{name}")),
+        name: name.into(),
+        arguments: crate::scripted_suites::common::tool_call_envelope(serde_json::json!({})),
+    });
+    let adapter = Arc::new(ScriptedAdapter::new(vec![
+        workflow_output_turn(&calls, None),
+        workflow_output_turn(&[], Some("done")),
+    ]));
+    let request = request(&adapter);
+    let store = Arc::new(
+        crate::durable::SqliteConversationStore::in_memory(request.conversation_id.clone())
+            .unwrap(),
+    );
+    let fixture = tool_runtime_with_store_and_execution(
+        request.conversation_id.as_str(),
+        Some(store.clone()),
+    );
+    let mut tools = (*fixture).clone();
+    let config = mixed_hook_rules();
+    tools.hooks = Some(Arc::new(
+        crate::runtime::hooks::lifecycle::LifecycleHooks::new(
+            Arc::new(config.resolve().unwrap()),
+            crate::credentials::CredentialSnapshot::default(),
+            tools.workspace().execution_scope().cloned(),
+            tools.workspace().root().into(),
+        ),
+    ));
+    let mut registry = ToolRegistry::new();
+    for call in &calls {
+        registry
+            .register(
+                InstantTool::definition(call.tool_id.as_str(), &call.name),
+                Arc::new(InstantTool),
+            )
+            .unwrap();
+    }
+    let lease = capability_lease(registry, &tools).await.into_lease();
+    let cancel = AgentCancellation::new(CancellationReason::UserRequested);
+    let execution = AgentExecution::new(
+        request,
+        lease,
+        &cancel,
+        crate::scripted_suites::support::default_execution_policy(),
+        runtime(&adapter),
+        &tools,
+        crate::agent::AttemptLifecycle::inert(),
+    )
+    .unwrap();
+    let result = execution.run().await;
+    assert!(
+        result.durable_failure.is_none(),
+        "{:?}",
+        result.durable_failure
+    );
+    let rows = store.load_canonical().unwrap();
+    let results = rows
+        .iter()
+        .filter_map(|m| {
+            if let crate::message::types::MessageBlock::Tool(t) = m {
+                Some(t)
+            } else {
+                None
+            }
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(results.len(), 2);
+    assert_eq!(results[0].tool_call_id, calls[0].id);
+    assert!(matches!(
+        results[0].result.status,
+        ToolExecutionStatus::Denied { .. }
+    ));
+    assert_eq!(results[1].tool_call_id, calls[1].id);
+    assert_eq!(results[1].result.status, ToolExecutionStatus::Success);
+    let seen: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(tools.workspace().root().join("observed")).unwrap())
+            .unwrap();
+    assert_eq!(seen["tool_call_id"], "call-second");
+    let events = store.read_events(None, 128).unwrap().events;
+    let receipt = events
+        .iter()
+        .find(|e| {
+            matches!(
+                &e.event,
+                RuntimeEvent::HookRunSettled {
+                    disposition: rustx_types::hooks::HookDisposition::Denied,
+                    ..
+                }
+            )
+        })
+        .unwrap();
+    assert!(
+        events
+            .iter()
+            .filter(|e| matches!(&e.event, RuntimeEvent::ToolMessageCommitted { .. }))
+            .all(|e| e.sequence < receipt.sequence)
+    );
+}

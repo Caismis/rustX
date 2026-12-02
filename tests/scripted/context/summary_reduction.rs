@@ -135,12 +135,14 @@ async fn smaller_primary_reduces_summary_only_history_and_preserves_fresh_input(
     let subscription = attachment
         .subscribe_events(host.checkpoint().unwrap().cursor)
         .unwrap();
-    let response = attachment.handle_request(RuntimeClientRequest::SubmitInbound {
-        id: RequestId::new(1),
-        content: vec![UserContentBlock::Text(TextBlock {
-            text: "FRESH-INPUT".into(),
-        })],
-    });
+    let response = attachment
+        .handle_request_async(RuntimeClientRequest::SubmitInbound {
+            id: RequestId::new(1),
+            content: vec![UserContentBlock::Text(TextBlock {
+                text: "FRESH-INPUT".into(),
+            })],
+        })
+        .await;
     assert!(response.error.is_none(), "{response:?}");
     let outcome = tokio::time::timeout(Duration::from_secs(30), async {
         loop {

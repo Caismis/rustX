@@ -115,19 +115,21 @@ fn warmed_turn_write_work_is_fixed() {
     // Schema 115's sparse Compaction Call index adds eight VM steps per
     // native INSERT (six text / twelve tool). Keep the integrated baseline exact.
 
+    // Attempt terminalization checks the Stop frontier and seeks tool-hook obligations
+    // by Attempt. These two reads add 22 VM steps and no writes to a hook-free turn.
     let expected = [
         TurnWork {
-            calls: 617,
+            calls: 619,
             prepares: 18,
-            steps: 20_560,
+            steps: 20_582,
             commits: 7,
             wal_frames: 263,
             event_index_entries: 58,
         },
         TurnWork {
-            calls: 1392,
+            calls: 1394,
             prepares: 38,
-            steps: 45_729,
+            steps: 45_751,
             commits: 13,
             wal_frames: 559,
             event_index_entries: 112,

@@ -302,7 +302,7 @@ impl ManagedRuntimeClient {
     /// Rejects stale incarnations and native admission failures.
     /// # Panics
     /// Panics if an internal residency mutex was poisoned.
-    pub fn submit_inbound(
+    pub async fn submit_inbound(
         &self,
         content: Vec<crate::message::types::UserContentBlock>,
     ) -> Result<crate::runtime::conversation_runtime::InboundAdmission, RuntimeManagerError> {
@@ -314,12 +314,17 @@ impl ManagedRuntimeClient {
         }
         let lease = self.admit_operation()?;
         let runtime = lease.0.as_ref().expect("operation resident");
-        let composition = runtime.composition.lock().expect("composition mutex");
-        composition
+        let runtime = runtime
+            .composition
+            .lock()
+            .expect("composition mutex")
             .as_ref()
             .ok_or(RuntimeManagerError::StaleIncarnation)?
             .runtime()
+            .clone();
+        runtime
             .submit_inbound(content)
+            .await
             .map_err(|e| error(format!("{e:?}")))
     }
 

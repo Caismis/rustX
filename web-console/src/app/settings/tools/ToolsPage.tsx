@@ -4,7 +4,7 @@ import { useState } from 'react';
 import type {
   ExecutionPermissionMode as ApprovalMode,
   RuntimeLayer, SourceMutation, SourceScope, SourceSettings, SourceToolSelection,
-} from '../../../../../protocol/app-server/v83';
+} from '../../../../../protocol/app-server/v84';
 import { Button } from '../../../presentation/primitives/Button';
 import { Switch } from '../../../presentation/primitives/Switch';
 import { UnitForm } from '../forms/bridge';

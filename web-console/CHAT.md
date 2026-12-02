@@ -484,8 +484,8 @@ no-overwrite rules, mutable file semantics, fork copies and deletion recovery.
 
 ## WEB-02 review corrections
 
-The mandatory App Server vocabulary is v83 (`rustx.app-server.v83` and generated
-`protocol/app-server/v83.ts` / `v83.schema.json`). v62 and earlier initialization and
+The mandatory App Server vocabulary is v83 (`rustx.app-server.v84` and generated
+`protocol/app-server/v84.ts` / `v83.schema.json`). v62 and earlier initialization and
 WebSocket offers are rejected; there is no compatibility mode. Runtime Client
 retains its independently versioned contract.
 

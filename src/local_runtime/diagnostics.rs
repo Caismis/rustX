@@ -520,7 +520,10 @@ fn redact(value: &mut Value) {
             for (key, value) in object {
                 if matches!(
                     key.as_str(),
-                    "environment"
+                    "hooks"
+                        | "hook_grants"
+                        | "hookGrants"
+                        | "environment"
                         | "env"
                         | "headers"
                         | "args"

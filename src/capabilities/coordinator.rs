@@ -626,7 +626,27 @@ impl PreparedCapabilityCandidate {
     }
 }
 
+#[derive(Clone)]
+pub(crate) struct HookBindings(std::sync::Weak<CoordinatorInner>);
+
+impl HookBindings {
+    pub(crate) fn resolve(
+        &self,
+        server: &crate::runtime::identity::McpServerId,
+    ) -> Option<crate::tools::mcp::McpRuntimeBinding> {
+        CapabilityCoordinator {
+            inner: self.0.upgrade()?,
+        }
+        .current_snapshot()
+        .hook_mcp_binding(server)
+    }
+}
+
 impl CapabilityCoordinator {
+    pub(crate) fn hook_bindings(&self) -> HookBindings {
+        HookBindings(Arc::downgrade(&self.inner))
+    }
+
     /// The composition-identifying shape of the extension Tool plane this
     /// coordinator serves (Issue #259).
     ///

@@ -76,6 +76,12 @@ pub enum TraceFieldSource {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum TraceFieldKind {
+    HookInput,
+    HookOutcome,
+    HookStdout,
+    HookStderr,
+    HookMcpArguments,
+    HookMcpReply,
     RequestId,
     ProvisionalMessageId,
     Provenance,
@@ -109,6 +115,7 @@ pub struct TraceLocation {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum TraceKind {
+    Hook,
     Attempt,
     Step,
     /// Canonical inbound accepted as a turn this conversation owes an answer for.
@@ -290,6 +297,7 @@ pub enum TraceToolCatalogState {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum TraceContextKind {
+    HookContinuation,
     NativeEnvironment,
     GoalStatus,
     RuntimeToolObservation,

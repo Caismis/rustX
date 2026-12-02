@@ -151,11 +151,13 @@ impl TraceFactKind {
             Self::WorkflowCancelled => "workflow_cancelled",
             Self::InteractionRequested => "interaction_requested",
             Self::InteractionSettled => "interaction_settled",
+            Self::HookRunStarted => "hook_run_started",
+            Self::HookRunSettled => "hook_run_settled",
             Self::ConfigurationApplied => "configuration_applied",
         }
     }
     /// Every native Trace fact kind.
-    pub const ALL: [Self; 36] = [
+    pub const ALL: [Self; 38] = [
         Self::AttemptStarted,
         Self::AttemptCompleted,
         Self::AttemptFailed,
@@ -190,6 +192,8 @@ impl TraceFactKind {
         Self::WorkflowCancelled,
         Self::InteractionRequested,
         Self::InteractionSettled,
+        Self::HookRunStarted,
+        Self::HookRunSettled,
         Self::ConfigurationApplied,
         Self::ToolCallRequested,
     ];
@@ -222,6 +226,8 @@ impl TraceFactKind {
                 | Self::SubagentOwnershipCommitted
                 | Self::WorkflowStarted
                 | Self::InteractionRequested
+                | Self::HookRunStarted
+                | Self::HookRunSettled
                 | Self::ConfigurationApplied
         )
     }
@@ -378,6 +384,32 @@ fn headers(
     }
     Ok(result)
 }
+fn hook_filters(
+    kind: TraceFactKind,
+    query: &TraceFactQuery,
+    owned: bool,
+) -> (&'static str, &'static str, bool) {
+    let distinct_hook = if !owned
+        && kind == TraceFactKind::HookRunSettled
+        && query.kinds.contains(&TraceFactKind::HookRunStarted)
+        && query.kinds.iter().all(|k| k.is_anchor())
+    {
+        " AND observation_trace_owner=sequence"
+    } else {
+        ""
+    };
+    let is_hook = matches!(
+        kind,
+        TraceFactKind::HookRunStarted | TraceFactKind::HookRunSettled
+    );
+    let ledger_filter = if is_hook {
+        " AND COALESCE(json_extract(event_json,'$.event.run.ledger_position'),0)<=?7"
+    } else {
+        ""
+    };
+    (distinct_hook, ledger_filter, is_hook)
+}
+
 pub fn facts(
     connection: &Connection,
     cut: &ObservationReadCut,
@@ -455,18 +487,27 @@ pub fn facts(
                 super::event_kind_key::parameter(kind.as_str()),
             )
         };
+        let (distinct_hook, ledger_filter, is_hook) = hook_filters(*kind, query, owner.is_some());
         let sql = format!(
-            "SELECT sequence FROM events INDEXED BY {index} WHERE {kind_column}=?1 AND sequence<?2 AND sequence>?3 AND sequence<=?4 AND {predicate} ORDER BY sequence {} LIMIT ?6",
+            "SELECT sequence FROM events INDEXED BY {index} WHERE {kind_column}=?1 AND sequence<?2 AND sequence>?3 AND sequence<=?4 AND {predicate}{distinct_hook}{ledger_filter} ORDER BY sequence {} LIMIT ?6",
             if query.ascending { "ASC" } else { "DESC" }
         );
         let mut statement = connection
             .prepare_cached(&sql)
             .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
+        let bindings: &[&dyn rusqlite::ToSql] = &[
+            &kind_value,
+            &before,
+            &query.after,
+            &through,
+            &owner,
+            &query.limit,
+            &cut.ledger_through,
+        ];
         let rows = statement
-            .query_map(
-                params![kind_value, before, query.after, through, owner, query.limit],
-                |row| row.get::<_, u64>(0),
-            )
+            .query_map(&bindings[..if is_hook { 7 } else { 6 }], |row| {
+                row.get::<_, u64>(0)
+            })
             .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
         for row in rows {
             sequences.push(row.map_err(|error| storage(error.to_string()))?);

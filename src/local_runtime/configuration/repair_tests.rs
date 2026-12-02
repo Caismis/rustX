@@ -217,7 +217,7 @@ fn the_issue_example_converges_to_its_documented_result() {
     let plan = plan(before.as_bytes()).unwrap();
     assert_eq!(
         String::from_utf8(plan.candidate.clone()).unwrap(),
-        "schema_version = 13\n\n[agent.tools]\nbuiltin = [\"read\", \"grep\"]\n\n[agent.plugins.todo]\nenabled = true\n"
+        "schema_version = 14\n\n[agent.tools]\nbuiltin = [\"read\", \"grep\"]\n\n[agent.plugins.todo]\nenabled = true\n"
     );
     assert_eq!(
         plan.changes,
@@ -367,11 +367,11 @@ CUSTOM_TOKEN = "SECRET_ENV"
 
 #[test]
 fn comments_and_unrelated_bytes_survive_deletions() {
-    let text = "# head comment\nschema_version = 13 # trailing\n\n# before agent\n[agent]\ndescription = 'kept'   # spaced comment\nstale = 'x'\n\n[agent.tools]\n# list comment\nbuiltin = [\n  \"read\", # first\n  \"nope\",\n  \"grep\",\n]\n";
+    let text = "# head comment\nschema_version = 14 # trailing\n\n# before agent\n[agent]\ndescription = 'kept'   # spaced comment\nstale = 'x'\n\n[agent.tools]\n# list comment\nbuiltin = [\n  \"read\", # first\n  \"nope\",\n  \"grep\",\n]\n";
     let repaired = candidate(text);
     assert_eq!(
         repaired,
-        "# head comment\nschema_version = 13 # trailing\n\n# before agent\n[agent]\ndescription = 'kept'   # spaced comment\n\n[agent.tools]\n# list comment\nbuiltin = [\n  \"read\", # first\n  \"grep\",\n]\n"
+        "# head comment\nschema_version = 14 # trailing\n\n# before agent\n[agent]\ndescription = 'kept'   # spaced comment\n\n[agent.tools]\n# list comment\nbuiltin = [\n  \"read\", # first\n  \"grep\",\n]\n"
     );
 }
 
@@ -448,14 +448,14 @@ fn explicit_schema_versions_are_normalized_and_omission_is_preserved() {
             changes(&text),
             vec![ConfigRepairChange::UpdatedSchemaVersion { from, to: 13 }]
         );
-        assert_eq!(candidate(&text), "schema_version = 13 # authored\n");
+        assert_eq!(candidate(&text), "schema_version = 14 # authored\n");
     }
     assert_eq!(
-        changes("schema_version = 13\n"),
+        changes("schema_version = 14\n"),
         [] as [crate::local_runtime::configuration::repair::ConfigRepairChange; 0]
     );
     assert_eq!(
-        changes("schema_version = 13 # authored\n"),
+        changes("schema_version = 14 # authored\n"),
         [] as [crate::local_runtime::configuration::repair::ConfigRepairChange; 0]
     );
     assert_eq!(
@@ -3274,7 +3274,7 @@ fn a_repair_candidate_exactly_at_the_bound_is_published_and_readable() {
     );
     let published = std::fs::read(fixture.path(&SourceTarget::User)).unwrap();
     assert_eq!(published.len(), bound());
-    assert!(published.starts_with(b"schema_version = 13\n"));
+    assert!(published.starts_with(b"schema_version = 14\n"));
     // The normal native reader accepts exactly what was published.
     let read = fixture
         .manager

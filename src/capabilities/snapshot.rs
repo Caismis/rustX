@@ -220,6 +220,13 @@ impl CapabilitySnapshot {
 
     /// Acquires the physical MCP leases paired with this immutable
     /// capability generation.
+    pub(crate) fn hook_mcp_binding(
+        &self,
+        id: &crate::runtime::identity::McpServerId,
+    ) -> Option<crate::tools::mcp::McpRuntimeBinding> {
+        self.mcp_lease_authority.for_server(id)
+    }
+
     pub(crate) fn acquire_mcp_leases(&self) -> Option<McpRuntimeLeaseSet> {
         self.mcp_lease_authority.acquire()
     }

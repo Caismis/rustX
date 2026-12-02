@@ -1245,6 +1245,7 @@ async fn scheduler85_review_busy_hot_writer_does_not_block_activation_or_other_s
             .inspect_runtime()
             .unwrap()
             .submit_inbound(input("request-A"))
+            .await
             .unwrap();
         f.gates[0].wait_entered().await;
         let created = receipt(start(&f, 0, "pending-target").await.unwrap().unwrap());

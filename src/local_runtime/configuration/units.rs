@@ -30,6 +30,9 @@ pub(super) fn unit_keys(unit: application::ApplyUnit) -> &'static [&'static str]
     use application::ApplyUnit;
     match unit {
         ApplyUnit::ExecutionPolicy => &[
+            "hooks",
+            "hook_grants",
+            "phase_budget_ms",
             "approval_mode",
             "model_timeout_policy",
             "tool_deadline_policy",
@@ -61,7 +64,10 @@ impl IndependentPolicy {
         provenance: &mut BTreeMap<String, Origin>,
         revisions: &mut BTreeMap<application::ApplyUnit, String>,
     ) {
-        let unchanged = config.approval_mode == self.config.approval_mode
+        let unchanged = config.hooks == self.config.hooks
+            && config.hook_grants == self.config.hook_grants
+            && config.phase_budget_ms == self.config.phase_budget_ms
+            && config.approval_mode == self.config.approval_mode
             && config.model_timeout_policy == self.config.model_timeout_policy
             && config.tool_deadline_policy == self.config.tool_deadline_policy
             && config.mcp_startup_policy == self.config.mcp_startup_policy
@@ -70,6 +76,14 @@ impl IndependentPolicy {
             && effective.tool_deadline_policy == self.effective.tool_deadline_policy
             && effective.mcp_startup_policy == self.effective.mcp_startup_policy;
         let old_provenance = provenance.clone();
+        config.hooks.clone_from(&self.config.hooks);
+        config.hook_grants.clone_from(&self.config.hook_grants);
+        config
+            .phase_budget_ms
+            .clone_from(&self.config.phase_budget_ms);
+        effective
+            .phase_budget_ms
+            .clone_from(&self.effective.phase_budget_ms);
         config.approval_mode = self.config.approval_mode;
         config.model_timeout_policy = self.config.model_timeout_policy;
         config.tool_deadline_policy = self.config.tool_deadline_policy;

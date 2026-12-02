@@ -69,17 +69,62 @@ impl ClientInner {
             crate::runtime::conversation_runtime::ConversationRuntime::pending_interaction_headers,
         )
     }
+    pub(crate) async fn vet_turn(
+        &self,
+        content: &[crate::message::types::UserContentBlock],
+        expected: Option<&crate::runtime::identity::AttemptId>,
+        id: &str,
+        queued: bool,
+    ) -> Result<Option<crate::durable::hooks::HookSubmission>, RuntimeClientError> {
+        self.ensure_writable_runtime()?;
+        self.runtime
+            .as_ref()
+            .expect("writable runtime")
+            .vet_turn_input(id, content, expected, queued)
+            .await
+            .map_err(input_admission_error)
+    }
+    pub(crate) fn discard_vetted_input(
+        &self,
+        vetted: Option<&crate::durable::hooks::HookSubmission>,
+    ) -> Result<(), RuntimeClientError> {
+        if let Some(vetted) = vetted {
+            self.runtime
+                .as_ref()
+                .expect("writable runtime")
+                .store()
+                .displace_submission(&vetted.correlation)
+                .map_err(|e| RuntimeClientError::InvalidState {
+                    message: e.to_string(),
+                })?;
+        }
+        Ok(())
+    }
+    pub(crate) fn hook_input_lookup(
+        &self,
+        id: &str,
+    ) -> Result<Option<crate::durable::hooks::HookSubmissionStatus>, RuntimeClientError> {
+        self.runtime
+            .as_ref()
+            .ok_or(RuntimeClientError::NotAttached)?
+            .store()
+            .hook_submission_status(&format!("app-server:{id}"))
+            .map_err(|e| RuntimeClientError::InvalidState {
+                message: e.to_string(),
+            })
+    }
     pub(crate) fn admit_turn(
         &self,
         content: Vec<crate::message::types::UserContentBlock>,
         expected: Option<&crate::runtime::identity::AttemptId>,
         input_id: &str,
+        vetted: Option<&crate::durable::hooks::HookSubmission>,
     ) -> Result<crate::runtime::conversation_runtime::TurnInputAdmission, RuntimeClientError> {
         self.ensure_writable_runtime()?;
         self.runtime
             .as_ref()
             .expect("writable runtime")
-            .start_or_steer(content, expected, input_id)
+            .start_or_steer_vetted(content, expected, input_id, vetted)
             .map_err(|error| admit_turn_error(error, expected.is_some()))
     }
 
@@ -302,7 +347,7 @@ impl ClientInner {
     /// [`RuntimeClientError::RuntimeShutdown`] after shutdown, and
     /// [`RuntimeClientError::InvalidState`] for a mailbox admission
     /// failure.
-    pub(crate) fn submit_inbound(
+    pub(crate) async fn submit_inbound(
         &self,
         content: Vec<crate::message::types::UserContentBlock>,
     ) -> Result<RuntimeClientResult, RuntimeClientError> {
@@ -314,7 +359,21 @@ impl ClientInner {
                 message: "user uploads require server-issued Session receipts".into(),
             });
         }
-        self.submit_session_inbound(content)
+        self.submit_session_inbound(content).await
+    }
+
+    pub(crate) async fn vet_edit(
+        &self,
+        expected: &crate::durable::PendingInboundRef,
+        text: &str,
+    ) -> Result<Option<crate::durable::hooks::HookSubmission>, RuntimeClientError> {
+        self.ensure_writable_runtime()?;
+        self.runtime
+            .as_ref()
+            .expect("writable runtime")
+            .vet_pending_edit(expected, text)
+            .await
+            .map_err(input_admission_error)
     }
 
     pub(crate) fn edit_pending(
@@ -323,8 +382,10 @@ impl ClientInner {
         text: &str,
     ) -> Result<crate::durable::PendingMutationOutcome, RuntimeClientError> {
         self.ensure_writable_runtime()?;
-        let runtime = self.runtime.as_ref().expect("writable runtime");
-        Ok(runtime
+        Ok(self
+            .runtime
+            .as_ref()
+            .expect("writable runtime")
             .tool_runtime()
             .mailbox()
             .edit_pending(expected, text)
@@ -364,7 +425,7 @@ impl ClientInner {
         }
     }
 
-    pub(crate) fn submit_session_inbound(
+    pub(crate) async fn submit_session_inbound(
         &self,
         content: Vec<crate::message::types::UserContentBlock>,
     ) -> Result<RuntimeClientResult, RuntimeClientError> {
@@ -375,6 +436,7 @@ impl ClientInner {
             .expect("a writable Runtime Client host has a runtime");
         let admission = runtime
             .submit_inbound(content)
+            .await
             .map_err(|error| match error {
                 InboundAdmissionError::Shutdown => RuntimeClientError::RuntimeShutdown,
                 InboundAdmissionError::Inactive => RuntimeClientError::InvalidState {
@@ -396,7 +458,8 @@ impl ClientInner {
                 }
                 // The activation guidance seal belongs to the child plane;
                 // the human submit path never enters that class.
-                error @ (InboundAdmissionError::GuidanceSealed
+                error @ (InboundAdmissionError::HookGate { .. }
+                | InboundAdmissionError::GuidanceSealed
                 | InboundAdmissionError::StaleAttempt
                 | InboundAdmissionError::NotSteerable
                 | InboundAdmissionError::InvalidInputId) => RuntimeClientError::InvalidState {

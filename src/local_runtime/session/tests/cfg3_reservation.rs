@@ -57,6 +57,7 @@ fn seed_published_sessions(catalog: &mut SessionCatalog, count: usize) {
     for lineage in prepared {
         let now = chrono::Utc::now();
         let node = SessionNode {
+            start_hooks: false,
             name: None,
             archived: false,
             dynamic_tools: Vec::new(),

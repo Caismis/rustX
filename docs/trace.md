@@ -807,3 +807,18 @@ accepted-Assistant duplicate span or Context duration is introduced.
 
 See [Harness convergence and validation](trajectory-harness-convergence.md) for
 pinned source mapping and deterministic evidence.
+
+### Lifecycle hooks
+
+A Hook record is rooted at the dispatch claim, or at its settlement when the
+handler was never dispatched. The inspector identifies the phase, scoped rule,
+native call and stable run ID. The known backend outcome and the applied or
+displaced disposition are independent fields. A claimed command or MCP request
+can have an unknown external outcome after a crash. Reopening Trace reads
+committed evidence without executing handlers.
+
+Command stdout and stderr and the MCP arguments and reply have separate
+bounded field reads. A fork persists its immediate source's Journal ceiling.
+List, detail and field reads use that source's Journal coordinates together
+with the inherited Ledger prefix. This preserves a rejected submission between
+two forks at the same message position.

@@ -22,7 +22,7 @@ async fn completed_trace_fixture() -> (HostFixture, RuntimeClientCheckpoint, Che
         settled.as_mut().enable();
         fixture
             .runtime
-            .submit_inbound(submit_content(&original))
+            .submit_inbound(submit_content(&original)).await
             .unwrap();
         tokio::time::timeout(STREAM_LIVENESS_GUARD, settled)
             .await
@@ -195,7 +195,7 @@ async fn admitted_detail_does_not_bypass_a_later_pending_mutation_epoch() {
         settled.as_mut().enable();
         fixture
             .runtime
-            .submit_inbound(submit_content("later native pending mutation"))
+            .submit_inbound(submit_content("later native pending mutation")).await
             .unwrap();
         tokio::time::timeout(STREAM_LIVENESS_GUARD, settled)
             .await

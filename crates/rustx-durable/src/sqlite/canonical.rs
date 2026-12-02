@@ -977,10 +977,11 @@ impl CanonicalStore for SqliteConversationStore {
         process_death::reach_event("after:canonical", &persisted.event.event);
         Ok((persisted.event, receipt))
     }
-    fn append_canonical_batch_with_events(
+    fn commit_tool_result_batch(
         &self,
         messages: &[MessageBlock],
         events: &[RuntimeEventEnvelope],
+        hooks: crate::hooks::ToolBatchHooks<'_>,
     ) -> Result<(Vec<RuntimeEventEnvelope>, Vec<TranscriptCommitReceipt>), ConversationStoreError>
     {
         if messages.len() != events.len() {
@@ -1052,6 +1053,8 @@ impl CanonicalStore for SqliteConversationStore {
         for event in &mut persisted {
             event.observation.clone_from(&shared);
         }
+        self.hook_journal()
+            .commit_batch(&transaction, messages, hooks, &self.conn.hook_clock)?;
         process_death::reach("before:append_canonical_batch");
         transaction.commit().map_err(|error| {
             crate::sqlite::sqlite_error(&error, format!("canonical event batch commit: {error}"))

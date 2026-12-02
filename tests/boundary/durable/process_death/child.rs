@@ -79,6 +79,7 @@ pub(crate) const STRUCTURAL_FAILURE: &str = "structural_failure";
 /// One inbound message answered by a tool-calling turn, its real native Read
 /// execution, and a continuation turn.
 pub(crate) const TOOL_TURN: &str = "tool_turn";
+pub(crate) const HOOK_MIXED_BATCH: &str = "hook_mixed_batch";
 /// [`TOOL_TURN`] with native Read requiring approval and a child that approves.
 pub(crate) const TOOL_APPROVAL: &str = "tool_approval";
 /// [`TOOL_TURN`] with native Read requiring approval and a child that never
@@ -176,6 +177,7 @@ pub(crate) const TODO_STATUS_TURN: &str = "todo_status_turn";
 /// A reopened conversation that submits **nothing**, so recovery behavior can
 /// be observed without a new inbound request creating work.
 pub(crate) const RESUME_IDLE: &str = "resume_idle";
+pub(crate) const RESUME_STOP_SETTLED: &str = "resume_stop_settled";
 
 /// A text payload larger than the coalescer's default byte threshold, so the
 /// publication plane provably stages and releases frames *before* the stream
@@ -666,8 +668,8 @@ impl Child {
     }
 
     fn submit(&self, body: &str) {
-        self.runtime()
-            .submit_inbound(user_text(body))
+        futures_util::FutureExt::now_or_never(self.runtime().submit_inbound(user_text(body)))
+            .expect("fixture has no input hook")
             .expect("accept the inbound message");
     }
 
@@ -1208,6 +1210,19 @@ async fn scenario_body(root: &Path, scenario: &str) {
                 // derive that fact from durable request/snapshot evidence.
                 park_owning(child).await;
             }
+            child.log.wait_settled(1).await;
+            note("settled");
+        }
+        HOOK_MIXED_BATCH => {
+            let mut steps = vec![started()];
+            steps.extend(call_steps(0, &read_call("gate-A", "note.txt")));
+            steps.extend(call_steps(1,&ScriptedCall {
+                id:"sibling-B",name:"bash",tool_id:"tool-bash",
+                arguments:serde_json::json!({"command":"echo started > hook-sibling-start; while test -f hook-hold; do sleep 0.02; done","execution_mode":"foreground","description":"mark sibling dispatch"}),
+            }));
+            steps.push(done(ModelFinishReason::ToolCalls));
+            let child = Child::require(root, vec![steps, short_text_turn()], false, true).await;
+            child.submit("run the tool batch");
             child.log.wait_settled(1).await;
             note("settled");
         }
@@ -1871,7 +1886,7 @@ async fn scenario_body(root: &Path, scenario: &str) {
             note("auxiliary-reopen:idle:shutdown-ok");
             park_owning(child).await;
         }
-        RESUME_IDLE => {
+        RESUME_IDLE | RESUME_STOP_SETTLED => {
             // Nothing is submitted here. A recovery-permitted continuation,
             // when an independent durable answer obligation allows one, is
             // therefore distinguishable from new inbound work. The
@@ -1889,6 +1904,10 @@ async fn scenario_body(root: &Path, scenario: &str) {
                 true,
             )
             .await;
+            if scenario == RESUME_STOP_SETTLED {
+                child.runtime().attempt_settlement(0).await;
+                note("stop-settled");
+            }
             note(&format!(
                 "recovery:{:?}",
                 child.runtime().recovery().resume()
@@ -1928,6 +1947,7 @@ async fn scenario_body(root: &Path, scenario: &str) {
                 .0
                 .runtime()
                 .submit_inbound(user_text("workflow conformance request"))
+                .await
                 .expect("accept workflow inbound message");
             park_owning(composed).await;
         }

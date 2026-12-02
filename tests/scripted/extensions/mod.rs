@@ -403,6 +403,7 @@ async fn goal351_paused_goal_admits_zero_rounds_and_a_human_turn_charges_no_budg
         .submit_inbound(vec![UserContentBlock::Text(TextBlock {
             text: "An ordinary Human turn".into(),
         })])
+        .await
         .unwrap();
     tokio::time::timeout(Duration::from_secs(10), parked.wait_for(|value| *value))
         .await
@@ -1404,7 +1405,7 @@ fn ext259_todo_is_rejected_on_every_ordinary_selection_surface() {
     use rustx::capabilities::AgentActivation as Selection;
 
     // Root configuration.
-    let config = r#"schema_version = 13
+    let config = r#"schema_version = 14
 agent_id = "agent-ext259"
 
 
@@ -3016,6 +3017,7 @@ async fn goal351_runtime_client_projection_same_cursor_controls_and_replay() {
     composed
         .runtime
         .submit_inbound(inbound("unused", "Hold foreground").content)
+        .await
         .unwrap();
     tokio::time::timeout(Duration::from_secs(10), parked.wait_for(|value| *value))
         .await
@@ -3179,6 +3181,7 @@ async fn goal84_runtime_client_subscriber_sees_model_create_block_and_complete()
         let accepted = composed
             .runtime
             .submit_inbound(inbound("unused", "Keep working until deployment succeeds").content)
+            .await
             .unwrap();
         let (created, cursor1) = goal_event(&subscription).await;
         let created = created.current.unwrap();
@@ -3379,6 +3382,7 @@ async fn goal351_cancelling_an_unrelated_human_attempt_never_pauses_an_active_go
     composed
         .runtime
         .submit_inbound(inbound("unused", "An ordinary Human turn").content)
+        .await
         .unwrap();
     drop(release);
     activation.join().unwrap();
@@ -3460,6 +3464,7 @@ async fn goal351_model_create_goal_starts_no_nested_attempt_and_continues_after_
     composed
         .runtime
         .submit_inbound(inbound("unused", "Keep working until deployment succeeds").content)
+        .await
         .unwrap();
     let waiter = domain.clone();
     tokio::time::timeout(
@@ -3821,6 +3826,7 @@ async fn goal351_trace_still_identifies_the_exact_native_goal_tools() {
     composed
         .runtime
         .submit_inbound(inbound("unused", "Keep working until deployment succeeds").content)
+        .await
         .unwrap();
     tokio::time::timeout(Duration::from_secs(10), parked.wait_for(|value| *value))
         .await
@@ -3925,6 +3931,7 @@ async fn goal351_model_mutation_and_drain_have_one_owned_commit_order() {
             composed
                 .runtime
                 .submit_inbound(inbound("unused", "Keep working until delivery").content)
+                .await
                 .unwrap();
             drop(release);
             activation.join().unwrap();

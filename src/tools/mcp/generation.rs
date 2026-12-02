@@ -295,6 +295,13 @@ pub(crate) struct McpRuntimeLeaseAuthority {
 }
 
 impl McpRuntimeLeaseAuthority {
+    pub(crate) fn for_server(&self, id: &McpServerId) -> Option<McpRuntimeBinding> {
+        self.bindings
+            .iter()
+            .find(|binding| &binding.inner.server_id == id)
+            .cloned()
+    }
+
     pub(crate) fn empty() -> Self {
         Self::default()
     }

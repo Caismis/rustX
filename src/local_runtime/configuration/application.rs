@@ -758,6 +758,9 @@ impl ApplicationState {
                 && captured.policy.approval_mode == adopted.config.approval_mode
                 && captured.policy.model_timeout_policy == adopted.config.model_timeout_policy
                 && captured.policy.tool_deadline_policy == adopted.config.tool_deadline_policy
+                && captured.policy.hooks == adopted.config.hooks
+                && captured.policy.hook_grants == adopted.config.hook_grants
+                && captured.policy.phase_budget_ms == adopted.config.phase_budget_ms
                 && captured.policy.mcp_startup_policy == adopted.config.mcp_startup_policy
                 && captured.policy.subagents == adopted.config.subagents
                 && self

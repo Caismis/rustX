@@ -316,7 +316,7 @@ impl McpServerRuntime {
     /// the same cancellation and local-release proof as its eventual call.
     pub(super) async fn list_tools_for_invocation(
         &self,
-        context: &crate::tools::executor::ToolExecutionContext<'_>,
+        context: &dyn crate::tools::mcp::invocation::McpProtocolContext,
         generation: u64,
     ) -> Result<Vec<CanonicalMcpTool>, McpError> {
         self.list_tools_for_invocation_admitted(context, generation)
@@ -325,7 +325,7 @@ impl McpServerRuntime {
 
     async fn list_tools_for_invocation_admitted(
         &self,
-        context: &crate::tools::executor::ToolExecutionContext<'_>,
+        context: &dyn crate::tools::mcp::invocation::McpProtocolContext,
         generation: u64,
     ) -> Result<Vec<CanonicalMcpTool>, McpError> {
         use super::outcome::{McpPhysicalOutcome, McpResponseOutcome};

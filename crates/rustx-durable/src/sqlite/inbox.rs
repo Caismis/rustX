@@ -625,6 +625,11 @@ pub fn accept_inbound_tx(
             "Scheduler identities require atomic scheduled admission".into(),
         ));
     }
+    if let Some(key) = draft.correlation.as_deref()
+        && draft.source == UserSource::Human
+    {
+        store.finish_submission(transaction, key, Some(&draft.content), false)?;
+    }
     accept_scheduled_inbound_tx(store, transaction, draft)
 }
 
@@ -986,7 +991,9 @@ impl SqliteConversationStore {
             {
                 return Ok(Outcome::InvalidItem);
             }
+            let edit = crate::hooks::edit_correlation(expected, text);
             display_available = rewrite_pending_body(&transaction, &mut item, expected, text)?;
+            self.finish_submission(&transaction, &edit, Some(&item.message.content), false)?;
         } else {
             let _ = optional_display_layout(&transaction, || {
                 content::clear_pending(&transaction, &item.sequence.get().to_string())

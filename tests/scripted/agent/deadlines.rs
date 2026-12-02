@@ -1362,6 +1362,7 @@ async fn runtime_composition_shares_one_clock_between_primary_and_summarizer() {
     // parked state.
     runtime
         .submit_inbound(text_content("run the primary turn"))
+        .await
         .expect("primary inbound accepted");
     // The stream-open count proves the second adapter invocation has opened,
     // which also means the stale summary `parked` value was reset. The next

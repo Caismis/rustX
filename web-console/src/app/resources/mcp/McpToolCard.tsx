@@ -1,4 +1,4 @@
-import type { McpWrite, ResourcePermissionSet, WorkflowToolChoice } from '../../../../../protocol/app-server/v83';
+import type { McpWrite, ResourcePermissionSet, WorkflowToolChoice } from '../../../../../protocol/app-server/v84';
 import { useTranslation } from '../../../locale/react';
 import { UnitForm } from '../../settings/forms/bridge';
 import { ResourcePermissionFields, blankResourcePermissions } from '../../settings/forms/ResourcePermissionFields';

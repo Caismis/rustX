@@ -118,6 +118,9 @@ pub(crate) struct TurnInputAdmission {
 /// An inbound publish failure.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InboundAdmissionError {
+    HookGate {
+        reason: String,
+    },
     /// The precise native target is no longer the steerable active Attempt.
     StaleAttempt,
     /// Malformed or already accepted caller correlation; repair by lookup.
@@ -155,6 +158,9 @@ pub enum InboundAdmissionError {
 impl core::fmt::Display for InboundAdmissionError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
+            Self::HookGate { reason } => {
+                write!(f, "submission refused by lifecycle hook: {reason}")
+            }
             Self::InvalidInputId => {
                 f.write_str("input ID is invalid or already accepted; use inbound/submissionLookup")
             }
@@ -625,6 +631,13 @@ impl RuntimeInner {
             }
             Ok(_) => {}
         }
+        if matches!(
+            state.foreground.recovered_continuation,
+            Some(AttemptProvenance::RecoveredStop(_))
+        ) {
+            self.admit_continuation(state);
+            return;
+        }
         // Selection freezes the finite watermark (non-destructive): an
         // acceptance that linearizes after this point can never join the
         // selected batch. A storage failure here is never silently
@@ -906,9 +919,16 @@ impl RuntimeInner {
         fresh: Option<FreshInboundTurn>,
         provenance: AttemptProvenance,
     ) {
-        let attempt_id =
-            AttemptId::for_conversation(&self.conversation_id, state.foreground.next_attempt_seq);
-        state.foreground.next_attempt_seq = state.foreground.next_attempt_seq.saturating_add(1);
+        let attempt_id = if let AttemptProvenance::RecoveredStop(id) = &provenance {
+            id.clone()
+        } else {
+            let id = AttemptId::for_conversation(
+                &self.conversation_id,
+                state.foreground.next_attempt_seq,
+            );
+            state.foreground.next_attempt_seq = state.foreground.next_attempt_seq.saturating_add(1);
+            id
+        };
         // The coordinator-owned cancellation handle is the exact trigger
         // `cancel_current_attempt` requests on: the attempt task runs
         // against the same signal, so protocol cancellation always reaches
@@ -1110,11 +1130,30 @@ impl ConversationRuntime {
     ///
     /// Panics only if the test-only coordinator probe lock is poisoned,
     /// which would mean a previous test hook panicked while holding it.
-    pub fn submit_inbound(
+    pub async fn submit_inbound(
         &self,
         content: Vec<UserContentBlock>,
     ) -> Result<InboundAdmission, InboundAdmissionError> {
-        self.submit_sourced_inbound(UserSource::Human, content)
+        let key = format!("app-server:{}", uuid::Uuid::new_v4());
+        let vetted = self
+            .vet_human(
+                key.clone(),
+                &content,
+                crate::durable::hooks::HookInputAction::Submit,
+            )
+            .await?;
+        if vetted.is_none() {
+            return self.submit_sourced_inbound(UserSource::Human, content);
+        }
+        let result = self.accept_sourced_inbound_locked(
+            &self.inner.lock_state(),
+            UserSource::Human,
+            content,
+            SemanticInboundClass::Ordinary,
+            InboundKind::Message,
+            Some(key),
+        );
+        self.finish_vetted(vetted.as_ref(), result)
     }
 
     /// Submits one ordinary inbound message under an explicit provenance.
@@ -1181,7 +1220,7 @@ impl ConversationRuntime {
         )
     }
 
-    fn accept_sourced_inbound_locked(
+    pub(super) fn accept_sourced_inbound_locked(
         &self,
         state: &CoordinatorState,
         source: UserSource,
@@ -1276,13 +1315,22 @@ impl ConversationRuntime {
 
     /// Admit input and its precise routing decision under the native
     /// coordinator and terminal-steering gate, in that order.
-    pub(crate) fn start_or_steer(
+    pub(crate) fn start_or_steer_vetted(
         &self,
         content: Vec<UserContentBlock>,
         expected: Option<&AttemptId>,
         input_id: &str,
+        vetted: Option<&crate::durable::hooks::HookSubmission>,
     ) -> Result<TurnInputAdmission, InboundAdmissionError> {
         let state = self.inner.lock_state();
+        if let Some(crate::durable::hooks::HookSubmission {
+            action: crate::durable::hooks::HookInputAction::StartOrSteer { target },
+            ..
+        }) = vetted
+            && state.foreground.slot.as_attempt().map(|a| &a.attempt_id) != target.as_ref()
+        {
+            return Err(InboundAdmissionError::StaleAttempt);
+        }
         let correlation = input_correlation(input_id)?;
         self.require_new_input(&correlation)?;
         let mut steering = self
@@ -1468,7 +1516,7 @@ pub(super) enum IdleProbe {
     InMemory,
 }
 
-fn input_correlation(id: &str) -> Result<String, InboundAdmissionError> {
+pub(super) fn input_correlation(id: &str) -> Result<String, InboundAdmissionError> {
     if !crate::durable::inbox::valid_public_input_id(id) {
         return Err(InboundAdmissionError::InvalidInputId);
     }

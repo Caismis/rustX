@@ -208,6 +208,7 @@ async fn measure_turns(tool: bool) -> TurnWork {
         fixture
             .host
             .submit_inbound(submit_content(&format!("turn {turn}")))
+            .await
             .unwrap();
         let mut events = receive_until(&subscription, |event| {
             matches!(

@@ -41,6 +41,8 @@ impl AgentExecution<'_> {
         &mut self,
         message_id: &MessageId,
         content: Vec<crate::message::types::AssistantContentBlock>,
+        pre_hooks: Option<&crate::durable::hooks::HookOccurrence>,
+        stop_hooks: Option<&crate::durable::hooks::HookOccurrence>,
     ) -> Result<Option<bool>, CanonicalCommitError> {
         let block = MessageBlock::Assistant(AssistantMessageBlock {
             id: message_id.clone(),
@@ -51,7 +53,7 @@ impl AgentExecution<'_> {
             .as_ref()
             .is_some_and(|publication| publication.provider_completion.is_some())
         {
-            return self.commit_model_output(block);
+            return self.commit_model_output(block, pre_hooks, stop_hooks);
         }
         if self.workflow_output.is_none() {
             return Err(CanonicalCommitError::Durable(
@@ -122,6 +124,7 @@ impl AgentExecution<'_> {
         &mut self,
         blocks: Vec<MessageBlock>,
         todos: Option<crate::tools::todo::TodoBatch>,
+        hooks: crate::durable::hooks::ToolBatchHooks<'_>,
     ) -> Result<Option<TranscriptCursor>, CanonicalCommitError> {
         let prepared = self.conversation.prepare_owned_batch(blocks)?;
         let envelopes = prepared
@@ -141,7 +144,7 @@ impl AgentExecution<'_> {
             .collect::<Result<Vec<_>, _>>()?;
         let (persisted_events, receipts) = self
             .store
-            .append_canonical_batch_with_events(prepared.messages(), &envelopes)
+            .commit_tool_result_batch(prepared.messages(), &envelopes, hooks)
             .map_err(CanonicalCommitError::Durable)?;
         let mut batch_anchor: Option<TranscriptCursor> = None;
         let mut todo_messages = Vec::new();

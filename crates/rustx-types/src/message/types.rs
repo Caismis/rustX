@@ -632,6 +632,8 @@ impl AgentStatusGenerationMetadata {
 #[serde(rename_all = "snake_case")]
 #[derive(schemars::JsonSchema)]
 pub enum ContextKind {
+    /// Runtime-owned reason for the one additional Stop step.
+    HookContinuation,
     /// Bounded task data from a composition-bound native producer.
     NativeEnvironment,
     /// Frozen current Goal observation; objective text remains user data.
@@ -673,6 +675,10 @@ impl ContextKind {
             Self::RuntimeToolObservation => Some((
                 NativeContextContributor::RuntimeToolObservation,
                 UserContextLane::RuntimeToolObservation,
+            )),
+            Self::HookContinuation => Some((
+                NativeContextContributor::HookContinuation,
+                UserContextLane::TaskData,
             )),
             Self::ExtensionEnvironment | Self::NativeEnvironment => None,
         }

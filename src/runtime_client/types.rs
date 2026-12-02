@@ -291,7 +291,8 @@ use crate::runtime::interaction::{InteractionRef, InteractionResponse};
 /// Version 87 combines that delivery with main's auxiliary and permission vocabulary.
 /// Version 88 adds the exact committed checkpoint to finite Compaction inspection.
 /// Version 89 combines cursor-relative projection edits with native asynchronous Compaction inspection.
-pub const RUNTIME_CLIENT_PROTOCOL_VERSION: u16 = 89;
+/// Version 90 includes native Hook Trace facts, dispositions, and continuation context.
+pub const RUNTIME_CLIENT_PROTOCOL_VERSION: u16 = 90;
 
 /// The external cursor of the Runtime Client observation stream.
 ///
@@ -805,7 +806,8 @@ impl RuntimeClientRequest {
     pub fn requires_async(&self) -> bool {
         matches!(
             self,
-            Self::TraceLocateTool { .. }
+            Self::SubmitInbound { .. }
+                | Self::TraceLocateTool { .. }
                 | Self::TraceLocateWorkflow { .. }
                 | Self::AgentTraceLocateWorkflow { .. }
                 | Self::InteractionPageGet { .. }
@@ -1419,7 +1421,7 @@ mod tests {
     #[test]
     fn protocol_version_is_independent_from_event_schema_version() {
         let _ = EVENT_SCHEMA_VERSION;
-        assert_eq!(RUNTIME_CLIENT_PROTOCOL_VERSION, 89);
+        assert_eq!(RUNTIME_CLIENT_PROTOCOL_VERSION, 90);
         // Structural independence: no Runtime Client protocol type carries
         // a `schema_version` field, and serialized requests never embed it.
         let request = RuntimeClientRequest::Initialize {

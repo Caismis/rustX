@@ -47,7 +47,7 @@ async fn issue383_disabled_extension_keeps_admitted_configuration_until_settleme
         .await;
         applied(&fixture, 0).await;
         let runtime = fixture.manager.configuration_runtime(id).unwrap();
-        runtime.submit_inbound(input("request-A")).unwrap();
+        runtime.submit_inbound(input("request-A")).await.unwrap();
         fixture.gates[0].wait_entered().await;
         let admitted =
             crate::local_runtime::configuration::settings::EffectiveConfiguration::adopted(
@@ -106,7 +106,7 @@ async fn issue383_disabled_extension_keeps_admitted_configuration_until_settleme
         }
         let change = configuration_changes(&runtime).pop().unwrap();
         assert_eq!(change.tools.removed.names, ["todo"]);
-        runtime.submit_inbound(input("request-B")).unwrap();
+        runtime.submit_inbound(input("request-B")).await.unwrap();
         fixture.gates[1].wait_entered().await;
         let future: serde_json::Value =
             serde_json::from_str(fixture.provider.request_bodies().last().unwrap()).unwrap();
@@ -222,7 +222,7 @@ async fn t11_newer_desire_supersedes_a_staged_candidate_and_rescan_does_not_repr
         let id = &fixture.sessions[0].id;
         fixture.manager.load(id, None).await.unwrap();
         let runtime = fixture.manager.configuration_runtime(id).unwrap();
-        runtime.submit_inbound(input("request-A")).unwrap();
+        runtime.submit_inbound(input("request-A")).await.unwrap();
         fixture.gates[0].wait_entered().await;
         write_guidance(&fixture, "candidate one".into()).await;
         let staged = settled(&fixture, 0).await;
@@ -304,7 +304,7 @@ async fn t01_new_attempt_captures_automatic_policy_old_attempt_retains_capture()
         let id = &fixture.sessions[0].id;
         fixture.manager.load(id, None).await.unwrap();
         let runtime = fixture.manager.configuration_runtime(id).unwrap();
-        runtime.submit_inbound(input("request-A")).unwrap();
+        runtime.submit_inbound(input("request-A")).await.unwrap();
         fixture.gates[0].wait_entered().await;
         let captured =
             crate::local_runtime::configuration::settings::EffectiveConfiguration::adopted(
@@ -362,7 +362,7 @@ async fn t01_new_attempt_captures_automatic_policy_old_attempt_retains_capture()
         let mut settlement = SettlementReceiptWait::capture(&runtime);
         fixture.gates[0].release();
         settlement.wait().await;
-        runtime.submit_inbound(input("request-B")).unwrap();
+        runtime.submit_inbound(input("request-B")).await.unwrap();
         fixture.gates[1].wait_entered().await;
         let later = crate::local_runtime::configuration::settings::EffectiveConfiguration::adopted(
             &runtime,
@@ -404,7 +404,7 @@ async fn timeout_and_deadline_edits_alone_each_record_one_execution_policy_fact(
                 .unwrap()
         };
         let mut settlement = SettlementReceiptWait::capture(&runtime);
-        runtime.submit_inbound(input("request-A")).unwrap();
+        runtime.submit_inbound(input("request-A")).await.unwrap();
         fixture.gates[0].wait_entered().await;
         let captured = admitted(&runtime);
         write(
@@ -425,7 +425,7 @@ async fn timeout_and_deadline_edits_alone_each_record_one_execution_policy_fact(
         assert_eq!(changes[0].domains, [ConfigurationDomain::ExecutionPolicy]);
         fixture.gates[0].release();
         settlement.wait().await;
-        runtime.submit_inbound(input("request-B")).unwrap();
+        runtime.submit_inbound(input("request-B")).await.unwrap();
         fixture.gates[1].wait_entered().await;
         let timed = admitted(&runtime);
         assert_ne!(timed.model_timeout, captured.model_timeout);
@@ -479,7 +479,7 @@ async fn t06_offside_preparation_allows_admission_and_t07_new_failure_supersedes
             .configuration_application(id)
             .unwrap()
             .desired;
-        runtime.submit_inbound(input("request-A")).unwrap();
+        runtime.submit_inbound(input("request-A")).await.unwrap();
         fixture.gates[0].wait_entered().await;
         assert!(Arc::ptr_eq(&before, &runtime.runtime_resources()));
         // External source ingestion, including its failure, wins the source
@@ -542,7 +542,7 @@ async fn t11_ready_candidate_commits_before_racing_independent_admission() {
         let gate = Arc::new(crate::runtime::conversation_runtime::Gate::default());
         let release = gate.arm_scoped();
         runtime.install_configuration_admission_gate(gate.clone());
-        runtime.submit_inbound(input("request-A")).unwrap();
+        runtime.submit_inbound(input("request-A")).await.unwrap();
         tokio::task::spawn_blocking(move || gate.wait_entered())
             .await
             .unwrap();
@@ -597,7 +597,7 @@ async fn busy_capability_commit_defers_admission_until_the_boundary_releases() {
         let gate = Arc::new(crate::runtime::conversation_runtime::Gate::default());
         let admission = gate.arm_scoped();
         runtime.install_configuration_admission_gate(gate.clone());
-        runtime.submit_inbound(input("request-A")).unwrap();
+        runtime.submit_inbound(input("request-A")).await.unwrap();
         tokio::task::spawn_blocking(move || gate.wait_entered())
             .await
             .unwrap();
@@ -730,7 +730,7 @@ async fn reattaching_the_same_runtime_keeps_its_ready_candidate() {
         let probe = fixture
             .manager
             .probe(&fixture.sessions[0].active_conversation_id);
-        runtime.submit_inbound(input("request-A")).unwrap();
+        runtime.submit_inbound(input("request-A")).await.unwrap();
         fixture.gates[0].wait_entered().await;
         write_guidance(&fixture, "kept across attach".into()).await;
         let staged = settled(&fixture, 0).await;
@@ -786,7 +786,7 @@ async fn a_reallocation_consumes_its_deferral_and_a_later_attach_keeps_the_candi
         let probe = fixture
             .manager
             .probe(&fixture.sessions[0].active_conversation_id);
-        runtime.submit_inbound(input("request-A")).unwrap();
+        runtime.submit_inbound(input("request-A")).await.unwrap();
         fixture.gates[0].wait_entered().await;
         write_guidance(&fixture, "after reallocation".into()).await;
         let first = settled(&fixture, 0).await;
@@ -1425,7 +1425,7 @@ async fn workflow_program_only_change_records_one_changed_fact() {
             identity(&runtime).program_digest.as_str()
         );
         let mut done = SettlementReceiptWait::capture(&runtime);
-        runtime.submit_inbound(input("request-A")).unwrap();
+        runtime.submit_inbound(input("request-A")).await.unwrap();
         fixture.gates[0].wait_entered().await;
         fixture.gates[0].release();
         done.wait().await;
@@ -1513,7 +1513,7 @@ async fn named_agent_edits_change_exactly_the_tools_that_run_them() {
             );
         }
         let mut done = SettlementReceiptWait::capture(&runtime);
-        runtime.submit_inbound(input("request-A")).unwrap();
+        runtime.submit_inbound(input("request-A")).await.unwrap();
         fixture.gates[0].wait_entered().await;
         fixture.gates[0].release();
         done.wait().await;
@@ -1695,7 +1695,7 @@ async fn unselected_skill_catalog_updates_future_overrides_without_preparation_o
             settled(&fixture, 0).await
         };
         assert_eq!(resolve(&old, "idle").unwrap().skills[0].catalog_entry.description, "Original");
-        runtime.submit_inbound(input("request-A")).unwrap();
+        runtime.submit_inbound(input("request-A")).await.unwrap();
         fixture.gates[0].wait_entered().await;
         skill("idle", "Updated", false, "2.0");
         skill("new-skill", "New", false, "1.0");
@@ -3908,7 +3908,7 @@ async fn an_unrecorded_live_commit_is_uncertain_and_fences_admission() {
         assert!(runtime.durability_failure().is_some());
         let desired = view.desired.clone();
         assert!(
-            runtime.submit_inbound(input("request-A")).is_err(),
+            runtime.submit_inbound(input("request-A")).await.is_err(),
             "admission is fenced"
         );
         runtime.admit_now_for_test();

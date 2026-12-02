@@ -14,13 +14,13 @@ use rmcp::model::{
     UpdateTaskParams, UpdateTaskRequest,
 };
 
-use crate::tools::executor::ToolExecutionContext;
+use super::invocation::{McpCallOutcome, McpProtocolContext};
 use crate::tools::types::{ToolExecutionResult, ToolExecutionStatus};
 
 use super::invocation::McpCallIdentity;
 use super::outcome::{McpPhysicalOutcome, McpResponseOutcome, is_transport_loss};
 use super::request::McpRequestOwnership;
-use super::result::{failed_mcp, mcp_empty_terminal, translate_remote_result};
+use super::result::{failed_mcp, mcp_empty_terminal};
 use super::runtime::McpServerRuntime;
 #[cfg(test)]
 use super::test_sync;
@@ -70,45 +70,46 @@ impl McpServerRuntime {
     pub(super) async fn drive_remote_task(
         &self,
         created: &rmcp::model::CreateTaskResult,
-        identity: &McpCallIdentity<'_>,
-        context: &ToolExecutionContext<'_>,
+        identity: Option<&McpCallIdentity<'_>>,
+        context: &dyn McpProtocolContext,
         generation: u64,
         started: Instant,
-    ) -> ToolExecutionResult {
+    ) -> McpCallOutcome {
         // Advertisement is authority in both directions. rustX declares the
         // extension per request; a peer that never declared it in its own
         // negotiated capabilities does not acquire the right to hand this
         // invocation a remote lifecycle by simply answering with one.
         if !self.server_tasks {
-            return self.task_outcome_unknown(
+            return McpCallOutcome::Terminal(self.task_outcome_unknown(
                 &created.task.task_id,
                 "the MCP server answered tools/call with a task result without advertising the \
                  io.modelcontextprotocol/tasks extension",
                 started,
                 generation,
-            );
+            ));
         }
         let mut task = match tasks::RemoteTask::create(created) {
             Ok(task) => task,
             Err(violation) => {
-                return self.task_outcome_unknown(
+                return McpCallOutcome::Terminal(self.task_outcome_unknown(
                     &created.task.task_id,
                     &violation.diagnostic,
                     started,
                     generation,
-                );
+                ));
             }
         };
         if let Err(violation) = tasks::RemoteTask::validate_creation(created) {
-            return self
-                .abandon_active_task(
+            return McpCallOutcome::Terminal(
+                self.abandon_active_task(
                     task.task_id(),
                     &violation.diagnostic,
                     context,
                     started,
                     generation,
                 )
-                .await;
+                .await,
+            );
         }
         // All nonterminal exits converge here: addressable abandonment owes
         // at most one cooperative cancellation; unreachable peers cannot carry it.
@@ -135,13 +136,12 @@ impl McpServerRuntime {
                 // `completed` task carrying `isError: true` is a completed
                 // task with a failed tool, not a failed task.
                 tasks::RemoteTaskObservation::Completed(result) => {
-                    return translate_remote_result(*result, context, started, &self.credentials)
-                        .await;
+                    return McpCallOutcome::Returned(result);
                 }
                 // The task's own terminal failure, correlated to this task
                 // by the protocol. A known terminal outcome, bounded.
                 tasks::RemoteTaskObservation::Failed(error) => {
-                    return failed_mcp(
+                    return McpCallOutcome::Terminal(failed_mcp(
                         &format!(
                             "the MCP task failed ({}): {}",
                             self.generation_tag(generation),
@@ -151,22 +151,27 @@ impl McpServerRuntime {
                             )
                         ),
                         started,
-                    );
+                    ));
                 }
                 // A remote protocol fact, never a rustX cancellation:
                 // `CancellationReason` is local authority and rustX did not
                 // cancel this. The task reached a terminal state carrying no
                 // result, which is a known failed outcome of the tool.
                 tasks::RemoteTaskObservation::Cancelled => {
-                    return failed_mcp(
+                    return McpCallOutcome::Terminal(failed_mcp(
                         &format!(
                             "the MCP server cancelled the task and it produced no result ({})",
                             self.generation_tag(generation)
                         ),
                         started,
-                    );
+                    ));
                 }
                 tasks::RemoteTaskObservation::InputRequired(requests) => {
+                    let Some(identity) = identity else {
+                        break TaskDriveFailure::AbandonAddressable(
+                            "hook MCP task requested interaction".into(),
+                        );
+                    };
                     if let Err(failure) = self
                         .answer_task_input(&mut task, &requests, identity, context, generation)
                         .await
@@ -181,7 +186,7 @@ impl McpServerRuntime {
                 tasks::RemoteTaskObservation::Working => {}
             }
         };
-        match failure {
+        McpCallOutcome::Terminal(match failure {
             TaskDriveFailure::Unreachable(detail) => {
                 self.task_outcome_unknown(task.task_id(), &detail, started, generation)
             }
@@ -189,7 +194,7 @@ impl McpServerRuntime {
                 self.abandon_active_task(task.task_id(), &detail, context, started, generation)
                     .await
             }
-        }
+        })
     }
 
     /// Polls the remote task once and validates the snapshot it answered.
@@ -202,7 +207,7 @@ impl McpServerRuntime {
     async fn observe_remote_task(
         &self,
         task: &mut tasks::RemoteTask,
-        context: &ToolExecutionContext<'_>,
+        context: &dyn McpProtocolContext,
         generation: u64,
     ) -> Result<tasks::RemoteTaskObservation, TaskDriveFailure> {
         let snapshot = match self.poll_remote_task(task, context, generation).await {
@@ -234,7 +239,7 @@ impl McpServerRuntime {
     async fn poll_remote_task(
         &self,
         task: &tasks::RemoteTask,
-        context: &ToolExecutionContext<'_>,
+        context: &dyn McpProtocolContext,
         generation: u64,
     ) -> McpTaskAnswer<rmcp::model::GetTaskResult> {
         let request = ClientRequest::GetTaskRequest(GetTaskRequest::new(GetTaskParams::new(
@@ -269,7 +274,7 @@ impl McpServerRuntime {
         task: &mut tasks::RemoteTask,
         requests: &rmcp::model::InputRequests,
         identity: &McpCallIdentity<'_>,
-        context: &ToolExecutionContext<'_>,
+        context: &dyn McpProtocolContext,
         generation: u64,
     ) -> Result<(), TaskDriveFailure> {
         use crate::runtime::interaction::{
@@ -285,7 +290,7 @@ impl McpServerRuntime {
         // Cancellation observed before publication: no interaction is created
         // at all, so there is no pending prompt to settle and no waiter to
         // race.
-        if context.cancellation.is_cancelled() {
+        if context.cancellation().is_cancelled() {
             return Err(TaskDriveFailure::Cancelled(
                 "the rustX execution was cancelled before the MCP task interaction was published"
                     .to_owned(),
@@ -403,7 +408,7 @@ impl McpServerRuntime {
         task_id: &str,
         request: ClientRequest,
         ownership: McpRequestOwnership<'_>,
-        context: &ToolExecutionContext<'_>,
+        context: &dyn McpProtocolContext,
         generation: u64,
     ) -> McpTaskAnswer<T> {
         // Test-only: the deterministic task-request dispatch frontier. A
@@ -507,7 +512,7 @@ impl McpServerRuntime {
         &self,
         task_id: &str,
         detail: &str,
-        context: &ToolExecutionContext<'_>,
+        context: &dyn McpProtocolContext,
         started: Instant,
         generation: u64,
     ) -> ToolExecutionResult {
@@ -572,7 +577,7 @@ impl McpServerRuntime {
     pub(super) async fn abandon_remote_task(
         &self,
         created: &rmcp::model::CreateTaskResult,
-        context: &ToolExecutionContext<'_>,
+        context: &dyn McpProtocolContext,
         started: Instant,
         generation: u64,
     ) -> ToolExecutionResult {
@@ -659,11 +664,11 @@ enum TaskDriveFailure {
 /// cancellation, however large it is.
 async fn wait_before_next_poll(
     interval: std::time::Duration,
-    context: &ToolExecutionContext<'_>,
+    context: &dyn McpProtocolContext,
 ) -> bool {
     tokio::select! {
         biased;
-        () = context.cancellation.cancelled() => false,
+        () = context.cancellation().cancelled() => false,
         () = async {
             match tokio::time::Instant::now().checked_add(interval) {
                 Some(deadline) => tokio::time::sleep_until(deadline).await,

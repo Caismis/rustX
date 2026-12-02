@@ -1,0 +1,377 @@
+//! Hook configuration and phase-specific command reply decoding.
+mod arguments;
+mod command;
+pub(crate) mod lifecycle;
+mod mcp;
+use crate::runtime::identity::ToolId;
+use rustx_types::hooks::{HookDecision, HookOutcome, HookPhase};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct HookRule {
+    pub id: String,
+    pub phase: HookPhase,
+    pub handler: HookHandler,
+    pub deadline_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_id: Option<ToolId>,
+    #[serde(skip)]
+    pub workspace: bool,
+    #[serde(skip)]
+    pub(crate) document: Option<PathBuf>,
+    #[serde(skip)]
+    pub(crate) document_revision: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum HookHandler {
+    Command {
+        argv: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cwd: Option<PathBuf>,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        env: BTreeMap<String, String>,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        sensitive_env: BTreeMap<String, crate::credentials::EnvironmentReference>,
+    },
+    McpTool {
+        server: crate::runtime::identity::McpServerId,
+        tool: String,
+        arguments: serde_json::Map<String, serde_json::Value>,
+    },
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WorkspaceHookGrant {
+    pub workspace: PathBuf,
+    pub rule_id: String,
+    pub execution_digest: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_contract_digest: Option<String>,
+}
+
+impl WorkspaceHookGrant {
+    pub(crate) fn validate(&self) -> Result<(), String> {
+        let digest = |value: &str| {
+            value.len() == 64
+                && value
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        };
+        if !self.workspace.is_absolute()
+            || self
+                .workspace
+                .components()
+                .any(|c| matches!(c, std::path::Component::ParentDir))
+            || self.rule_id.is_empty()
+            || !digest(&self.execution_digest)
+            || self
+                .tool_contract_digest
+                .as_deref()
+                .is_some_and(|v| !digest(v))
+        {
+            return Err("invalid Workspace hook grant identity or digest".into());
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum HandlerKind {
+    Command,
+    McpTool,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum CatalogStatus {
+    Active,
+    MissingGrant,
+    VerificationRequired,
+    TargetChanged,
+    HandlerUnavailable,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct CatalogRule {
+    #[serde(skip)]
+    pub(crate) revision: String,
+    pub id: String,
+    pub phase: HookPhase,
+    pub handler: HandlerKind,
+    pub tool_id: Option<ToolId>,
+    pub source: crate::runtime::resources::SourceScope,
+    pub status: CatalogStatus,
+}
+
+impl HookRule {
+    pub(crate) fn catalog(
+        &self,
+        target: &crate::local_runtime::configuration::settings::SourceTarget,
+        grants: &[WorkspaceHookGrant],
+    ) -> CatalogRule {
+        let handler = match self.handler {
+            HookHandler::Command { .. } => HandlerKind::Command,
+            HookHandler::McpTool { .. } => HandlerKind::McpTool,
+        };
+        let status = if let Some(workspace) = target.workspace() {
+            if grants
+                .iter()
+                .any(|grant| grant.workspace == workspace && grant.rule_id == self.id)
+            {
+                CatalogStatus::VerificationRequired
+            } else {
+                CatalogStatus::MissingGrant
+            }
+        } else {
+            CatalogStatus::Active
+        };
+        CatalogRule {
+            revision: lifecycle::fingerprint(self),
+            id: self.id.clone(),
+            phase: self.phase,
+            handler,
+            tool_id: self.tool_id.clone(),
+            source: target.scope(),
+            status,
+        }
+    }
+
+    pub(crate) fn matches_tool(&self, id: Option<&ToolId>, builtin_name: Option<&str>) -> bool {
+        let Some(selector) = &self.tool_id else {
+            return true;
+        };
+        let Some(id) = id else {
+            return false;
+        };
+        if selector == id {
+            return true;
+        }
+        let selector = selector.as_str();
+        if let Some(name) = selector.strip_prefix("builtin:") {
+            return builtin_name == Some(name);
+        }
+        selector
+            .strip_prefix("mcp:")
+            .and_then(|rest| rest.split_once(':'))
+            .is_some_and(|(server, tool)| {
+                !server.is_empty()
+                    && !tool.is_empty()
+                    && crate::tools::mcp::mcp_tool_id(
+                        &crate::runtime::identity::McpServerId::new(server),
+                        tool,
+                    ) == id.as_str()
+            })
+    }
+    pub(crate) fn validate(&self) -> Result<(), String> {
+        if self.id.is_empty()
+            || self.id.len() > 128
+            || !self
+                .id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+        {
+            return Err(
+                "hook id must contain 1 to 128 ASCII letters, digits, '.', '_' or '-'".into(),
+            );
+        }
+        if self.deadline_ms == 0 || self.deadline_ms > i64::MAX as u64 {
+            return Err("hook deadline_ms must be positive and finite".into());
+        }
+        if self.tool_id.is_some()
+            && !matches!(self.phase, HookPhase::PreToolUse | HookPhase::PostToolUse)
+        {
+            return Err("hook tool_id requires a tool phase".into());
+        }
+        match &self.handler {
+            HookHandler::Command {
+                argv,
+                env,
+                sensitive_env,
+                ..
+            } => {
+                if argv.first().is_none_or(String::is_empty)
+                    || argv.iter().any(|arg| arg.contains('\0'))
+                {
+                    return Err("hook command requires a valid direct argv".into());
+                }
+                if env
+                    .keys()
+                    .chain(sensitive_env.keys())
+                    .any(|name| !crate::credentials::valid_environment_name(name))
+                    || env.keys().any(|key| sensitive_env.contains_key(key))
+                {
+                    return Err("invalid or overlapping hook environment binding".into());
+                }
+            }
+            HookHandler::McpTool { tool, .. } if tool.is_empty() => {
+                return Err("hook MCP tool name must be nonempty".into());
+            }
+            HookHandler::McpTool {
+                arguments: fields, ..
+            } => {
+                arguments::arguments(self.phase, fields, None)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Reply<T> {
+    version: u32,
+    result: T,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "decision", rename_all = "snake_case", deny_unknown_fields)]
+enum GateReply {
+    Allow,
+    Deny { reason: String },
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "decision", rename_all = "snake_case", deny_unknown_fields)]
+enum ObserverReply {
+    Observe,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "decision", rename_all = "snake_case", deny_unknown_fields)]
+enum StopReply {
+    Allow,
+    ContinueOnce { reason: String },
+}
+
+fn reply<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Option<T> {
+    let reply = serde_json::from_slice::<Reply<T>>(bytes).ok()?;
+    (reply.version == 1).then_some(reply.result)
+}
+
+pub(crate) type DispatchAuthority = std::sync::Arc<dyn Fn() -> bool + Send + Sync>;
+
+pub(super) struct HookResult {
+    outcome: HookOutcome,
+    evidence: Option<rustx_types::hooks::HookEvidence>,
+}
+
+impl From<HookOutcome> for HookResult {
+    fn from(outcome: HookOutcome) -> Self {
+        Self {
+            outcome,
+            evidence: None,
+        }
+    }
+}
+
+pub(crate) fn decode_reply(phase: HookPhase, bytes: &[u8]) -> HookOutcome {
+    let decision = match phase {
+        HookPhase::SessionStart | HookPhase::UserPromptSubmit | HookPhase::PreToolUse => {
+            reply::<GateReply>(bytes).map(|result| match result {
+                GateReply::Allow => HookDecision::Allow,
+                GateReply::Deny { reason } => HookDecision::Deny { reason },
+            })
+        }
+        HookPhase::PostToolUse => {
+            reply::<ObserverReply>(bytes).map(|ObserverReply::Observe| HookDecision::Observe)
+        }
+        HookPhase::Stop => reply::<StopReply>(bytes).map(|result| match result {
+            StopReply::Allow => HookDecision::Allow,
+            StopReply::ContinueOnce { reason } => HookDecision::ContinueOnce { reason },
+        }),
+    };
+    if let Some(decision) = decision
+        && match &decision {
+            HookDecision::Deny { reason } | HookDecision::ContinueOnce { reason } => {
+                !reason.trim().is_empty()
+                    && reason.chars().count()
+                        <= crate::events::interaction::MAX_APPROVAL_DENIAL_REASON_CHARS
+            }
+            _ => true,
+        }
+    {
+        return HookOutcome::Returned { reply: decision };
+    }
+    HookOutcome::HandlerFailed {
+        detail: "invalid versioned reply for hook phase".into(),
+    }
+}
+
+/// Attach the committed status and as much of the canonical result as the event permits.
+pub(crate) fn observe_result(
+    event: &mut serde_json::Value,
+    result: &crate::tools::types::ToolExecutionResult,
+) {
+    use rustx_bounded_json::encode_capped_bytes;
+    let limit = rustx_execution_protocol::process::MAX_PROCESS_DATA_BYTES;
+    let base = encode_capped_bytes(event, limit).map_or(limit, |bytes| bytes.len());
+    let header = serde_json::json!({"status":result.status,"duration_ms":result.duration_ms,"exit_code":result.exit_code});
+    let Some(room) = limit.checked_sub(base).and_then(|n| n.checked_sub(128)) else {
+        event["result"] = serde_json::json!({"omitted":"size"});
+        return;
+    };
+    let Ok(bytes) = encode_capped_bytes(&header, room) else {
+        event["result"] = serde_json::json!({"omitted":"status_size"});
+        return;
+    };
+    let content = encode_capped_bytes(&result.content, room - bytes.len())
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok());
+    event["result"] = header;
+    if let Some(content) = content {
+        event["result"]["content"] = content;
+    } else {
+        event["result"]["content_omitted"] = true.into();
+    }
+}
+
+/// Admission for a hook-only MCP source. Workspace-shadowed transports require
+/// a matching User grant even when the referencing rule belongs to the User.
+pub(crate) fn mcp_authority(
+    config: &crate::local_runtime::config::CurrentRuntimeConfig,
+    rule: &HookRule,
+) -> Option<String> {
+    let HookHandler::McpTool { server, .. } = &rule.handler else {
+        return None;
+    };
+    let document = config.mcp_servers.get(server)?;
+    let workspace = config.hook_workspace.as_ref()?;
+    let digest = mcp_execution_digest(workspace, server, document, rule);
+    if (rule.workspace || document.client_owned || document.workspace_source)
+        && !config.hook_grants.iter().any(|grant| {
+            &grant.workspace == workspace
+                && grant.rule_id == rule.id
+                && grant.execution_digest == digest
+                && grant.tool_contract_digest.is_some()
+        })
+    {
+        return None;
+    }
+    Some(digest)
+}
+
+pub(crate) fn mcp_execution_digest(
+    workspace: &std::path::Path,
+    server: &crate::runtime::identity::McpServerId,
+    document: &crate::local_runtime::config::McpServerDocument,
+    rule: &HookRule,
+) -> String {
+    lifecycle::fingerprint(&(
+        workspace,
+        server,
+        document.client_owned,
+        document.workspace_source,
+        document,
+        rule.workspace,
+        rule,
+    ))
+}

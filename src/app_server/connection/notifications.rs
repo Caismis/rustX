@@ -183,7 +183,7 @@ impl AppServerConnection {
     pub(crate) fn next_source_repair(&self) -> Option<NotificationMethod> {
         use crate::local_runtime::configuration::repair::{SourceChange, SourceKey};
         use crate::local_runtime::configuration::settings::SourceTarget;
-        // A v83 notice reaches only a connection that negotiated v83.
+        // A v84 notice reaches only a connection that negotiated v84.
         if self.initialized.lock().expect("initialize mutex").is_none() {
             return None;
         }

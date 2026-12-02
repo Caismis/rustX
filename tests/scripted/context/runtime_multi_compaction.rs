@@ -285,11 +285,13 @@ fn attach(host: &RuntimeClientHost) -> (RuntimeAttachment, EventSubscription) {
 }
 
 /// Submits one inbound message through the attachment control channel.
-fn submit(attachment: &RuntimeAttachment, id: u64, value: &str) {
-    let response = attachment.handle_request(RuntimeClientRequest::SubmitInbound {
-        id: RequestId::new(id),
-        content: text(value),
-    });
+async fn submit(attachment: &RuntimeAttachment, id: u64, value: &str) {
+    let response = attachment
+        .handle_request_async(RuntimeClientRequest::SubmitInbound {
+            id: RequestId::new(id),
+            content: text(value),
+        })
+        .await;
     assert!(
         response.error.is_none(),
         "submit must be accepted: {response:?}"
@@ -631,14 +633,14 @@ async fn repeated_proactive_compaction_preserves_canonical_evidence_through_the_
     let (attachment, subscription) = attach(host);
 
     // Attempt 1: the small request never compacts.
-    submit(&attachment, 1, "turn one");
+    submit(&attachment, 1, "turn one").await;
     let first_events = receive_until(&subscription, settled).await;
     assert_last_attempt_completed(&first_events);
     await_request_history_len(host, 1).await;
     let (_, r1_early) = reconstruct_at(host, 0);
 
     // Attempt 2 commits compaction #1 proactively, before admission.
-    submit(&attachment, 2, "turn two");
+    submit(&attachment, 2, "turn two").await;
     let events_two = receive_until(&subscription, settled).await;
     assert_last_attempt_completed(&events_two);
     await_request_history_len(host, 2).await;
@@ -647,7 +649,7 @@ async fn repeated_proactive_compaction_preserves_canonical_evidence_through_the_
     let (_, r2_mid) = reconstruct_at(host, 1);
 
     // Attempt 3 commits compaction #2 on the already-compacted surface.
-    submit(&attachment, 3, "turn three");
+    submit(&attachment, 3, "turn three").await;
     let events_three = receive_until(&subscription, settled).await;
     assert_last_attempt_completed(&events_three);
     await_request_history_len(host, 3).await;
@@ -978,17 +980,17 @@ async fn repeated_overflow_compaction_invalidates_continuation_once_and_retires_
     let (attachment, subscription) = attach(host);
 
     let mut events = Vec::new();
-    submit(&attachment, 1, "turn one");
+    submit(&attachment, 1, "turn one").await;
     events.extend(receive_until(&subscription, settled).await);
     assert_last_attempt_completed(&events);
     await_request_history_len(host, 1).await;
 
-    submit(&attachment, 2, "turn two");
+    submit(&attachment, 2, "turn two").await;
     events.extend(receive_until(&subscription, settled).await);
     assert_last_attempt_completed(&events);
     await_request_history_len(host, 4).await;
 
-    submit(&attachment, 3, "turn three");
+    submit(&attachment, 3, "turn three").await;
     events.extend(receive_until(&subscription, settled).await);
     assert_last_attempt_completed(&events);
     await_request_history_len(host, 6).await;
@@ -1279,17 +1281,19 @@ async fn compaction_and_canonical_truth_survive_client_detach_and_reattach() {
     let attachment_a_id = attachment_a.attachment_id().clone();
 
     // Attempt 1 under the first attachment.
-    submit(&attachment_a, 1, &historical_output("first"));
+    submit(&attachment_a, 1, &historical_output("first")).await;
     let first_events = receive_until(&subscription_a, settled).await;
     assert_last_attempt_completed(&first_events);
     await_request_history_len(host, 1).await;
 
     // Detach the only client; its handle is revoked immediately.
     attachment_a.detach();
-    let rejected = attachment_a.handle_request(RuntimeClientRequest::SubmitInbound {
-        id: RequestId::new(90),
-        content: text("rejected"),
-    });
+    let rejected = attachment_a
+        .handle_request_async(RuntimeClientRequest::SubmitInbound {
+            id: RequestId::new(90),
+            content: text("rejected"),
+        })
+        .await;
     assert!(
         matches!(rejected.error, Some(RuntimeClientError::NotAttached)),
         "a detached handle cannot control the runtime: {rejected:?}"
@@ -1300,6 +1304,7 @@ async fn compaction_and_canonical_truth_survive_client_detach_and_reattach() {
     fixture
         .runtime
         .submit_inbound(text("second"))
+        .await
         .expect("the runtime admits inbound without any client");
     await_request_history_len(host, 3).await;
     let detached_ledger = await_ledger(
@@ -1363,7 +1368,7 @@ async fn compaction_and_canonical_truth_survive_client_detach_and_reattach() {
     );
 
     // Compaction #2 commits under the new attachment.
-    submit(&attachment_b, 2, "third");
+    submit(&attachment_b, 2, "third").await;
     let live = receive_until(&subscription_b, settled).await;
     assert_last_attempt_completed(&live);
     await_request_history_len(host, 5).await;
@@ -1520,12 +1525,12 @@ async fn session_summary_mode_freezes_the_attempt_summary_model_against_mid_atte
     let host = &fixture.host;
     let (attachment, subscription) = attach(host);
 
-    submit(&attachment, 1, &historical_output("first"));
+    submit(&attachment, 1, &historical_output("first")).await;
     let first_events = receive_until(&subscription, settled).await;
     assert_last_attempt_completed(&first_events);
     await_request_history_len(host, 1).await;
 
-    submit(&attachment, 2, "second");
+    submit(&attachment, 2, "second").await;
     // The attempt is provably inside its first model stream.
     let mut parked = adapter.parked();
     tokio::time::timeout(LIVENESS, parked.wait_for(|parked| *parked))
@@ -1575,7 +1580,7 @@ async fn session_summary_mode_freezes_the_attempt_summary_model_against_mid_atte
         SessionModelConfig::of(ModelRef::parse("fixture/model-b").expect("valid reference"))
     );
 
-    submit(&attachment, 3, "third");
+    submit(&attachment, 3, "third").await;
     let third_events = receive_until(&subscription, settled).await;
     assert_last_attempt_completed(&third_events);
     await_request_history_len(host, 4).await;

@@ -323,6 +323,7 @@ mod tests {
             next.sessions.get_mut(&session_id).unwrap().nodes.insert(
                 id.clone(),
                 super::super::SessionNode {
+                    start_hooks: false,
                     name: None,
                     archived: false,
                     dynamic_tools: Vec::new(),

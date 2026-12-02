@@ -1563,6 +1563,9 @@ impl ObservationStore for SqliteConversationStore {
             NativeObservationTransition::ModelTurnSettlement { boundary, .. } => {
                 use crate::observation::ModelTurnObservationBoundary;
                 match boundary {
+                    Some(ModelTurnObservationBoundary::PendingHooks { turn }) => {
+                        [turn.transcript_cursor, None]
+                    }
                     Some(ModelTurnObservationBoundary::Completed { turn, attempt }) => {
                         [turn.transcript_cursor, attempt.transcript_cursor]
                     }

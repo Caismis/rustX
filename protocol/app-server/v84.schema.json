@@ -2900,6 +2900,12 @@
     "TraceFieldKind": {
       "type": "string",
       "enum": [
+        "hook_input",
+        "hook_outcome",
+        "hook_stdout",
+        "hook_stderr",
+        "hook_mcp_arguments",
+        "hook_mcp_reply",
         "request_id",
         "provisional_message_id",
         "provenance",
@@ -3222,6 +3228,7 @@
         {
           "type": "string",
           "enum": [
+            "hook",
             "attempt",
             "step",
             "request",
@@ -3542,6 +3549,7 @@
     "NativeContextContributor": {
       "type": "string",
       "enum": [
+        "hook_continuation",
         "goal_status",
         "workspace_instructions",
         "skill_guidance",
@@ -3559,6 +3567,11 @@
     "ContextKind": {
       "description": "The semantic family of one admitted model-visible context fact.",
       "oneOf": [
+        {
+          "description": "Runtime-owned reason for the one additional Stop step.",
+          "type": "string",
+          "const": "hook_continuation"
+        },
         {
           "description": "Bounded task data from a composition-bound native producer.",
           "type": "string",
@@ -5702,6 +5715,7 @@
       "description": "The closed presentation family of one admitted model-visible context fact.\n\nThis is a presentation vocabulary, not the internal `ContextKind` payload:\na complete `GoalSnapshot` or Agent Status generation metadata never enters\na pageable summary through it.",
       "type": "string",
       "enum": [
+        "hook_continuation",
         "native_environment",
         "goal_status",
         "runtime_tool_observation",
@@ -6403,6 +6417,43 @@
         {
           "type": "object",
           "properties": {
+            "run": {
+              "$ref": "#/$defs/HookRunIdentity"
+            },
+            "outcome": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/HookOutcome"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "disposition": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/HookDisposition"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": {
+              "type": "string",
+              "const": "hook"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "run"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
             "type": {
               "type": "string",
               "const": "lifecycle"
@@ -6495,6 +6546,212 @@
             "workflow_id"
           ]
         }
+      ]
+    },
+    "HookRunIdentity": {
+      "type": "object",
+      "properties": {
+        "ledger_position": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^(0|[1-9][0-9]{0,18}|18446744073709551615|1[0-7][0-9]{18}|18[0-3][0-9]{17}|184[0-3][0-9]{16}|1844[0-5][0-9]{15}|18446[0-6][0-9]{14}|184467[0-3][0-9]{13}|1844674[0-3][0-9]{12}|184467440[0-6][0-9]{10}|1844674407[0-2][0-9]{9}|18446744073[0-6][0-9]{8}|1844674407370[0-8][0-9]{6}|18446744073709[0-4][0-9]{5}|184467440737095[0-4][0-9]{4}|1844674407370955[0-0][0-9]{3}|18446744073709551[0-5][0-9]{2}|184467440737095516[0-0][0-9]{1}|1844674407370955161[0-4][0-9]{0})$(?![\\s\\S])"
+        },
+        "run_id": {
+          "type": "string"
+        },
+        "phase": {
+          "$ref": "#/$defs/HookPhase"
+        },
+        "scoped_rule_id": {
+          "type": "string"
+        },
+        "tool_call_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ToolCallId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "run_id",
+        "phase",
+        "scoped_rule_id"
+      ]
+    },
+    "HookPhase": {
+      "type": "string",
+      "enum": [
+        "session_start",
+        "user_prompt_submit",
+        "pre_tool_use",
+        "post_tool_use",
+        "stop"
+      ]
+    },
+    "HookOutcome": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "reply": {
+              "$ref": "#/$defs/HookDecision"
+            },
+            "status": {
+              "type": "string",
+              "const": "returned"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "status",
+            "reply"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "detail": {
+              "type": "string"
+            },
+            "status": {
+              "type": "string",
+              "const": "handler_failed"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "status",
+            "detail"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "status": {
+              "type": "string",
+              "const": "timed_out"
+            }
+          },
+          "required": [
+            "status"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "status": {
+              "type": "string",
+              "const": "outcome_unknown"
+            }
+          },
+          "required": [
+            "status"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "status": {
+              "type": "string",
+              "const": "phase_budget_exhausted"
+            }
+          },
+          "required": [
+            "status"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "HookDecision": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "decision": {
+              "type": "string",
+              "const": "allow"
+            }
+          },
+          "required": [
+            "decision"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "reason": {
+              "type": "string"
+            },
+            "decision": {
+              "type": "string",
+              "const": "deny"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "decision",
+            "reason"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "decision": {
+              "type": "string",
+              "const": "observe"
+            }
+          },
+          "required": [
+            "decision"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "reason": {
+              "type": "string"
+            },
+            "decision": {
+              "type": "string",
+              "const": "continue_once"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "decision",
+            "reason"
+          ]
+        }
+      ]
+    },
+    "HookDisposition": {
+      "type": "string",
+      "enum": [
+        "applied",
+        "observed",
+        "denied",
+        "phase_budget_exhausted",
+        "skipped_by_native_policy",
+        "skipped_after_decision",
+        "skipped_after_prior_failure",
+        "displaced_by_cancellation",
+        "displaced_by_steering",
+        "displaced_by_recovery_terminal",
+        "displaced_by_revision",
+        "observed_before_attempt_terminal",
+        "recorded_before_recovery_terminal"
       ]
     },
     "TraceInspectionCompactionCalls": {
@@ -8878,6 +9135,16 @@
                 }
               ]
             },
+            "gate": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/HookSubmissionStatus"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
             "type": {
               "type": "string",
               "const": "inbound_submission"
@@ -10650,6 +10917,26 @@
         {
           "type": "object",
           "properties": {
+            "rules": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/CatalogRule"
+              }
+            },
+            "type": {
+              "type": "string",
+              "const": "hook_catalog"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "rules"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
             "authority": {
               "$ref": "#/$defs/WorkspaceCatalogAuthority"
             },
@@ -12016,6 +12303,79 @@
       "description": "A conversation-scoped inbound sequence number.\n\nThe sequence identifies one item of the conversation's inbound ordering\ndomain. It is **not**\n[`RuntimeEventEnvelope`](rustx_types::events::types::RuntimeEventEnvelope)`::sequence`\nand is never allocated from the Event Journal sequence; the durable\nPending Inbound Inbox owns allocation, and the first successful\nacceptance of a conversation receives `1`.",
       "type": "string",
       "pattern": "^(0|[1-9][0-9]{0,18}|18446744073709551615|1[0-7][0-9]{18}|18[0-3][0-9]{17}|184[0-3][0-9]{16}|1844[0-5][0-9]{15}|18446[0-6][0-9]{14}|184467[0-3][0-9]{13}|1844674[0-3][0-9]{12}|184467440[0-6][0-9]{10}|1844674407[0-2][0-9]{9}|18446744073[0-6][0-9]{8}|1844674407370[0-8][0-9]{6}|18446744073709[0-4][0-9]{5}|184467440737095[0-4][0-9]{4}|1844674407370955[0-0][0-9]{3}|18446744073709551[0-5][0-9]{2}|184467440737095516[0-0][0-9]{1}|1844674407370955161[0-4][0-9]{0})$(?![\\s\\S])"
+    },
+    "HookSubmissionStatus": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "status": {
+              "type": "string",
+              "const": "checking"
+            }
+          },
+          "required": [
+            "status"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "status": {
+              "type": "string",
+              "const": "authorized"
+            }
+          },
+          "required": [
+            "status"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "status": {
+              "type": "string",
+              "const": "accepted"
+            }
+          },
+          "required": [
+            "status"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "reason": {
+              "type": "string"
+            },
+            "status": {
+              "type": "string",
+              "const": "rejected"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "status",
+            "reason"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "status": {
+              "type": "string",
+              "const": "unconsumed"
+            }
+          },
+          "required": [
+            "status"
+          ],
+          "additionalProperties": false
+        }
+      ]
     },
     "TurnInputDisposition": {
       "type": "string",
@@ -28931,6 +29291,53 @@
             "$ref": "#/$defs/ProviderView"
           }
         },
+        "hooks": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/$defs/HookRule"
+          }
+        },
+        "hook_grants": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/$defs/WorkspaceHookGrant"
+          }
+        },
+        "phase_budget_ms": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "properties": {
+            "post_tool_use": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]{0,18}|18446744073709551615|1[0-7][0-9]{18}|18[0-3][0-9]{17}|184[0-3][0-9]{16}|1844[0-5][0-9]{15}|18446[0-6][0-9]{14}|184467[0-3][0-9]{13}|1844674[0-3][0-9]{12}|184467440[0-6][0-9]{10}|1844674407[0-2][0-9]{9}|18446744073[0-6][0-9]{8}|1844674407370[0-8][0-9]{6}|18446744073709[0-4][0-9]{5}|184467440737095[0-4][0-9]{4}|1844674407370955[0-0][0-9]{3}|18446744073709551[0-5][0-9]{2}|184467440737095516[0-0][0-9]{1}|1844674407370955161[0-4][0-9]{0})$(?![\\s\\S])"
+            },
+            "pre_tool_use": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]{0,18}|18446744073709551615|1[0-7][0-9]{18}|18[0-3][0-9]{17}|184[0-3][0-9]{16}|1844[0-5][0-9]{15}|18446[0-6][0-9]{14}|184467[0-3][0-9]{13}|1844674[0-3][0-9]{12}|184467440[0-6][0-9]{10}|1844674407[0-2][0-9]{9}|18446744073[0-6][0-9]{8}|1844674407370[0-8][0-9]{6}|18446744073709[0-4][0-9]{5}|184467440737095[0-4][0-9]{4}|1844674407370955[0-0][0-9]{3}|18446744073709551[0-5][0-9]{2}|184467440737095516[0-0][0-9]{1}|1844674407370955161[0-4][0-9]{0})$(?![\\s\\S])"
+            },
+            "session_start": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]{0,18}|18446744073709551615|1[0-7][0-9]{18}|18[0-3][0-9]{17}|184[0-3][0-9]{16}|1844[0-5][0-9]{15}|18446[0-6][0-9]{14}|184467[0-3][0-9]{13}|1844674[0-3][0-9]{12}|184467440[0-6][0-9]{10}|1844674407[0-2][0-9]{9}|18446744073[0-6][0-9]{8}|1844674407370[0-8][0-9]{6}|18446744073709[0-4][0-9]{5}|184467440737095[0-4][0-9]{4}|1844674407370955[0-0][0-9]{3}|18446744073709551[0-5][0-9]{2}|184467440737095516[0-0][0-9]{1}|1844674407370955161[0-4][0-9]{0})$(?![\\s\\S])"
+            },
+            "stop": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]{0,18}|18446744073709551615|1[0-7][0-9]{18}|18[0-3][0-9]{17}|184[0-3][0-9]{16}|1844[0-5][0-9]{15}|18446[0-6][0-9]{14}|184467[0-3][0-9]{13}|1844674[0-3][0-9]{12}|184467440[0-6][0-9]{10}|1844674407[0-2][0-9]{9}|18446744073[0-6][0-9]{8}|1844674407370[0-8][0-9]{6}|18446744073709[0-4][0-9]{5}|184467440737095[0-4][0-9]{4}|1844674407370955[0-0][0-9]{3}|18446744073709551[0-5][0-9]{2}|184467440737095516[0-0][0-9]{1}|1844674407370955161[0-4][0-9]{0})$(?![\\s\\S])"
+            },
+            "user_prompt_submit": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]{0,18}|18446744073709551615|1[0-7][0-9]{18}|18[0-3][0-9]{17}|184[0-3][0-9]{16}|1844[0-5][0-9]{15}|18446[0-6][0-9]{14}|184467[0-3][0-9]{13}|1844674[0-3][0-9]{12}|184467440[0-6][0-9]{10}|1844674407[0-2][0-9]{9}|18446744073[0-6][0-9]{8}|1844674407370[0-8][0-9]{6}|18446744073709[0-4][0-9]{5}|184467440737095[0-4][0-9]{4}|1844674407370955[0-0][0-9]{3}|18446744073709551[0-5][0-9]{2}|184467440737095516[0-0][0-9]{1}|1844674407370955161[0-4][0-9]{0})$(?![\\s\\S])"
+            }
+          },
+          "additionalProperties": false
+        },
         "models": {
           "type": [
             "object",
@@ -29114,6 +29521,140 @@
             "variable"
           ]
         }
+      ]
+    },
+    "HookRule": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "phase": {
+          "$ref": "#/$defs/HookPhase"
+        },
+        "handler": {
+          "$ref": "#/$defs/HookHandler"
+        },
+        "deadline_ms": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,18}|18446744073709551615|1[0-7][0-9]{18}|18[0-3][0-9]{17}|184[0-3][0-9]{16}|1844[0-5][0-9]{15}|18446[0-6][0-9]{14}|184467[0-3][0-9]{13}|1844674[0-3][0-9]{12}|184467440[0-6][0-9]{10}|1844674407[0-2][0-9]{9}|18446744073[0-6][0-9]{8}|1844674407370[0-8][0-9]{6}|18446744073709[0-4][0-9]{5}|184467440737095[0-4][0-9]{4}|1844674407370955[0-0][0-9]{3}|18446744073709551[0-5][0-9]{2}|184467440737095516[0-0][0-9]{1}|1844674407370955161[0-4][0-9]{0})$(?![\\s\\S])"
+        },
+        "tool_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ToolId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "phase",
+        "handler",
+        "deadline_ms"
+      ]
+    },
+    "HookHandler": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "argv": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "cwd": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "env": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string"
+              }
+            },
+            "sensitive_env": {
+              "type": "object",
+              "additionalProperties": {
+                "$ref": "#/$defs/EnvironmentReference"
+              }
+            },
+            "type": {
+              "type": "string",
+              "const": "command"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "argv"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "server": {
+              "$ref": "#/$defs/McpServerId"
+            },
+            "tool": {
+              "type": "string"
+            },
+            "arguments": {
+              "type": "object",
+              "additionalProperties": true
+            },
+            "type": {
+              "type": "string",
+              "const": "mcp_tool"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "server",
+            "tool",
+            "arguments"
+          ]
+        }
+      ]
+    },
+    "EnvironmentReference": {
+      "description": "A validated reference, written as `$ENV_VAR` only in declared secret fields.",
+      "type": "string",
+      "pattern": "^\\$[A-Za-z_][A-Za-z0-9_]*$"
+    },
+    "WorkspaceHookGrant": {
+      "type": "object",
+      "properties": {
+        "workspace": {
+          "type": "string"
+        },
+        "rule_id": {
+          "type": "string"
+        },
+        "execution_digest": {
+          "type": "string"
+        },
+        "tool_contract_digest": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "workspace",
+        "rule_id",
+        "execution_digest"
       ]
     },
     "Model": {
@@ -30429,6 +30970,61 @@
         "timed_out"
       ]
     },
+    "CatalogRule": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "phase": {
+          "$ref": "#/$defs/HookPhase"
+        },
+        "handler": {
+          "$ref": "#/$defs/HandlerKind"
+        },
+        "tool_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ToolId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "source": {
+          "$ref": "#/$defs/SourceScope"
+        },
+        "status": {
+          "$ref": "#/$defs/CatalogStatus"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "phase",
+        "handler",
+        "source",
+        "status"
+      ]
+    },
+    "HandlerKind": {
+      "type": "string",
+      "enum": [
+        "command",
+        "mcp_tool"
+      ]
+    },
+    "CatalogStatus": {
+      "type": "string",
+      "enum": [
+        "active",
+        "missing_grant",
+        "verification_required",
+        "target_changed",
+        "handler_unavailable"
+      ]
+    },
     "SourceView": {
       "type": "object",
       "properties": {
@@ -30577,11 +31173,6 @@
         }
       },
       "additionalProperties": false
-    },
-    "EnvironmentReference": {
-      "description": "A validated reference, written as `$ENV_VAR` only in declared secret fields.",
-      "type": "string",
-      "pattern": "^\\$[A-Za-z_][A-Za-z0-9_]*$"
     },
     "McpTransportType": {
       "description": "The transport an `mcpServers` entry selects explicitly.",
@@ -40619,6 +41210,41 @@
         },
         {
           "description": "Read a redacted Workspace MCP document from its authenticated Client.",
+          "type": "object",
+          "properties": {
+            "method": {
+              "type": "string",
+              "const": "hooks/list"
+            },
+            "params": {
+              "type": "object",
+              "properties": {
+                "target": {
+                  "$ref": "#/$defs/SourceTarget"
+                },
+                "execution_session": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/SessionId"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "target"
+              ]
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ]
+        },
+        {
           "type": "object",
           "properties": {
             "method": {

@@ -103,10 +103,13 @@ before parsing, together with a few other exactly recognizable constructs. The
 obsolete `[context]` table requires manual removal and is never repaired silently
 (see [Automatic source repair](#automatic-source-repair-464)). TOML tables and arrays
 preserve authored omission versus explicit empty values. The current document
-version is `schema_version = 13`.
+version is `schema_version = 14`.
 
 | Top-level field | Owner and meaning |
 | --- | --- |
+| `hooks` | Ordered lifecycle rules for a root Conversation |
+| `phase_budget_ms` | Per-occurrence wait budgets keyed by phase |
+| `hook_grants` | User authorizations for scoped Workspace rules and Workspace-owned MCP transports |
 | `schema_version` | Authoring format version; omitted uses the current format |
 | `providers` | Independently named Provider definitions |
 | `models` | Independently named Model definitions |
@@ -606,6 +609,73 @@ fixed foreground-only policy; its selection still uses `agent.tools.builtin`.
 plus `max_connections` (32), `max_external_attachments` (64), `idle_grace_ms`
 (300000), and `shutdown_deadline_ms` (30000). It is User-authored process policy.
 Workspace authoring is rejected and application cannot rebind the process.
+
+### Lifecycle hooks
+
+A User or Workspace `rustx.toml` declares one rule per `[[hooks]]` entry.
+The runtime matches User rules first and preserves declaration order within
+each source. A tool phase can select an exact native Tool ID. Rules without
+a selector match every eligible call in that phase.
+
+```toml
+[phase_budget_ms]
+pre_tool_use = 4000
+post_tool_use = 2500
+
+[[hooks]]
+id = "review-bash"
+phase = "pre_tool_use"
+tool_id = "builtin:bash"
+deadline_ms = 2000
+handler = { type = "command", argv = ["/opt/rustx-hooks/review-bash"], cwd = "." }
+
+[[hooks]]
+id = "observe-result"
+phase = "post_tool_use"
+deadline_ms = 1000
+[hooks.handler]
+type = "mcp_tool"
+server = "audit"
+tool = "record"
+arguments = { call = "${event.tool_call_id}", status = "${event.result.status}" }
+```
+
+Each phase defaults to 30 seconds. A handler receives the smaller of its
+deadline and the remaining phase budget. The PostToolUse clock starts when
+the sibling result batch commits. A slow tool therefore leaves its observers
+their configured wait budget. Recovery includes downtime in elapsed time.
+
+Both User and Workspace command handlers execute on the admitted Session
+Client. Relative executable names resolve in the configured Workspace working
+directory. The command receives a single version-1 JSON event followed by EOF.
+It writes one JSON reply to stdout and exits successfully. The phase determines
+the valid decision.
+
+| Phase | Valid replies inside `result` |
+| --- | --- |
+| `session_start`, `user_prompt_submit`, `pre_tool_use` | `{"decision":"allow"}` or `{"decision":"deny","reason":"..."}` |
+| `post_tool_use` | `{"decision":"observe"}` |
+| `stop` | `{"decision":"allow"}` or `{"decision":"continue_once","reason":"..."}` |
+
+For example, a passing gate writes `{"version":1,"result":{"decision":"allow"}}`.
+A tool-phase event includes `version`, `phase`, `conversation_id`,
+`attempt_id`, `tool_id`, `tool_call_id` and `arguments`. An observer also
+receives the canonical result status, duration, exit code and bounded result content.
+A Stop event identifies the committed Assistant message with `assistant_message_id`.
+The `assistant` field contains its text prefix and `assistant_truncated` records whether the prefix was shortened. MCP handlers return the same reply in
+`structuredContent`. In argument values, an entire event reference preserves the
+field's JSON type. Interpolated fields must be scalar. `$${` emits a literal
+`${`. References to absent or disallowed fields fail the handler.
+
+Workspace rule authorization belongs to `[[hook_grants]]` in User configuration.
+A grant identifies the canonical `workspace`, the `rule_id` and its
+`execution_digest`. MCP grants also require `tool_contract_digest`. The
+runtime compares the Client executable and directory identity, argv, environment
+bindings and credential references for commands. For MCP it checks the effective
+transport definition before hook-only demand and the published tool contract
+before invocation. Configuration reload applies to later admissions. Existing
+obligations keep their recorded target. The Hooks sidebar lists configuration
+and authorization status. Conversation Trace contains the execution evidence.
 
 ## Exact overlay matrix
 

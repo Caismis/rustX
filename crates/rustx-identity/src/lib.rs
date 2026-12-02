@@ -526,6 +526,7 @@ pub enum NativeContextContributor {
     /// this owner explains the native ones inside the accepted context
     /// generation; no observer supplies its own provenance or identity.
     RuntimeToolObservation,
+    HookContinuation,
     /// Sparse execution-permission mode reminder (Issue #544).
     PermissionReminder,
 }
@@ -549,7 +550,8 @@ impl NativeContextContributor {
     /// Every native semantic owner, in contract order. This is the source
     /// used by the compatibility manifest and reserved-identity validation;
     /// callers must not maintain a second list of native slots.
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
+        Self::HookContinuation,
         Self::GoalStatus,
         Self::WorkspaceInstructions,
         Self::SkillGuidance,
@@ -574,6 +576,7 @@ impl NativeContextContributor {
             Self::AgentStatus => "agent-status",
             Self::CoreSystemIdentity => "core-runtime-identity",
             Self::AgentProfile => "agent-profile",
+            Self::HookContinuation => "hook-continuation",
             Self::RuntimeToolObservation => "runtime-tool-observation",
             Self::PermissionReminder => "permission-reminder",
         }
@@ -593,6 +596,7 @@ impl NativeContextContributor {
             Self::AgentStatus => "agent_status",
             Self::CoreSystemIdentity => "core_runtime_identity",
             Self::AgentProfile => "agent_profile",
+            Self::HookContinuation => "hook_continuation",
             Self::RuntimeToolObservation => "runtime_tool_observation",
             Self::PermissionReminder => "permission_reminder",
         }

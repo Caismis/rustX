@@ -1169,6 +1169,64 @@ impl UserConfigManager {
         })
     }
 
+    /// Read only the authored hook declarations and the User grant catalog.
+    /// Bound Workspace bytes are obtained from the selected Session Client.
+    pub(crate) fn hook_catalog(
+        &self,
+        target: &SourceTarget,
+        bound: Option<&crate::local_runtime::session_runtime_manager::LocalExecutionEndpoint>,
+    ) -> Result<(Vec<crate::runtime::hooks::CatalogRule>, String), SettingsError> {
+        let read =
+            |bytes: Option<Vec<u8>>, workspace: bool| -> Result<RuntimeLayer, SettingsError> {
+                let Some(bytes) = bytes else {
+                    return Ok(RuntimeLayer::default());
+                };
+                let path = self.config_path(if workspace {
+                    target
+                } else {
+                    &SourceTarget::User
+                });
+                super::capture::parse_layer(&path, &bytes, workspace)
+                    .map_err(|_| SettingsError::Invalid)
+            };
+        let project = |user: RuntimeLayer, selected: Option<RuntimeLayer>| {
+            let rules = selected
+                .as_ref()
+                .unwrap_or(&user)
+                .hooks
+                .as_deref()
+                .unwrap_or_default();
+            let grants = user.hook_grants.as_deref().unwrap_or_default();
+            let rows = rules
+                .iter()
+                .map(|rule| {
+                    rule.validate().map_err(|_| SettingsError::Invalid)?;
+                    Ok(rule.catalog(target, grants))
+                })
+                .collect::<Result<Vec<_>, SettingsError>>()?;
+            Ok((rows, crate::runtime::hooks::lifecycle::fingerprint(&grants)))
+        };
+        if let Some(endpoint) = bound {
+            let workspace = endpoint
+                .workspace_document(std::path::Path::new("rustx.toml"))
+                .map_err(|_| SettingsError::ExecutionUnavailable)?;
+            let selected = read(workspace.document.map(|(bytes, _)| bytes), true)?;
+            return self.with_source_documents(&SourceTarget::User, |user, _| {
+                project(
+                    read(user.read().map_err(|_| SettingsError::Invalid)?, false)?,
+                    Some(selected.clone()),
+                )
+            });
+        }
+        self.with_source_documents(target, |user, workspace| {
+            let user = read(user.read().map_err(|_| SettingsError::Invalid)?, false)?;
+            let workspace = workspace
+                .map(|source| read(source.read().map_err(|_| SettingsError::Invalid)?, true))
+                .transpose()?;
+            project(user, workspace)
+        })
+    }
+
     fn with_source_documents<T>(
         &self,
         target: &SourceTarget,

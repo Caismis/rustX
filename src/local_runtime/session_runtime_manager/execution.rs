@@ -2706,6 +2706,12 @@ pub(crate) struct WorkspaceDocumentSnapshot {
 }
 
 impl SessionExecutionScope {
+    pub(crate) fn for_client(session: SessionId, endpoint: Arc<LocalExecutionEndpoint>) -> Self {
+        Self {
+            session,
+            route: ExecutionRoute::Fixed(endpoint),
+        }
+    }
     /// Freeze a finite management operation to its admitted generation.
     pub(crate) fn pin(&self) -> io::Result<Self> {
         Ok(Self {

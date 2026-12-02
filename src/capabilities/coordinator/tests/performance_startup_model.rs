@@ -253,6 +253,7 @@ async fn measure(servers: usize, profile: Profile, order: ConversationOrder) -> 
         .submit_inbound(vec![UserContentBlock::Text(TextBlock {
             text: "Reply once without calling a tool.".into(),
         })])
+        .await
         .unwrap();
     runtime.attempt_settlement(after).await;
     let attempt_settled_ms = milliseconds(start.elapsed());

@@ -15,6 +15,7 @@ async fn headless_full_turn_without_any_runtime_client() {
     let admission = fixture
         .runtime
         .submit_inbound(text_content("hello"))
+        .await
         .expect("accepted");
     assert_eq!(
         admission.message_id.as_str(),
@@ -103,6 +104,7 @@ async fn runtime_uses_one_durable_binding_without_snapshot_enumeration() {
 
     let accepted = runtime
         .submit_inbound(text_content("one durable authority"))
+        .await
         .expect("accepted");
     let ledger = await_settled_ledger(&runtime, 0).await;
 
@@ -228,6 +230,7 @@ async fn headless_tool_cycle_with_zero_attachments() {
 
     let admission = runtime
         .submit_inbound(text_content("use echo"))
+        .await
         .expect("accepted");
 
     // Deterministic settlement handoff: the settlement signal fires
@@ -407,6 +410,7 @@ async fn async_wake_vs_client_submit_admits_exactly_one_attempt() {
     fixture
         .runtime
         .submit_inbound(text_content("client"))
+        .await
         .expect("client submit accepted");
 
     // Release: one admission drains both messages in mailbox order.
@@ -627,6 +631,7 @@ async fn automatic_compaction_keeps_attempt_pinned_resources_after_external_edit
     runtime.activate();
     runtime
         .submit_inbound(text_content("fresh request"))
+        .await
         .expect("fresh request");
     let mut parked = model.parked();
     parked
@@ -813,6 +818,7 @@ async fn admitted_attempt_executes_under_the_frozen_tool_deadline_policy() {
     runtime.activate();
     runtime
         .submit_inbound(text_content("start the foreground tool"))
+        .await
         .expect("accepted");
     within_liveness_guard(
         "the foreground tool to start at its executor-start frontier",

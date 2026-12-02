@@ -331,16 +331,29 @@ impl SessionController {
         binding: Option<super::configuration::AdmittedSessionConfig>,
         published: impl FnOnce(&SessionTransitionResult),
     ) -> Result<SessionTransitionResult, SessionError> {
-        self.create_session_for(settings, dynamic_tools, binding, None, || Ok(()), published)
-            .await
+        self.create_session_for(
+            settings,
+            dynamic_tools,
+            binding,
+            None,
+            None,
+            || Ok(()),
+            published,
+        )
+        .await
     }
 
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "Session reservation carries its prepared identity, configuration and Client binding through one catalog publication"
+    )]
     pub(crate) async fn create_session_for(
         &self,
         settings: SessionPersistentState,
         dynamic_tools: Vec<crate::tools::host::HostToolDefinition>,
         binding: Option<super::configuration::AdmittedSessionConfig>,
         session: Option<SessionId>,
+        hook_scope: Option<super::session_runtime_manager::SessionExecutionScope>,
         admit: impl FnOnce() -> Result<(), SessionError>,
         published: impl FnOnce(&SessionTransitionResult),
     ) -> Result<SessionTransitionResult, SessionError> {
@@ -352,25 +365,7 @@ impl SessionController {
         // Blocking preparation outlives a cancelled async caller. Transfer the
         // allocator guard into that work and retain it through publication.
         let preparation = self.acquire_preparation().await;
-        // The real controller snapshots (clones) the whole Catalog document
-        // before preparation. Instrument that clone so the stage profile does
-        // not bypass it and later claim catalog cloning was measured.
-        let snapshot = {
-            let catalog = self.catalog.lock().await;
-            #[cfg(test)]
-            {
-                crate::local_runtime::session::create_profile::timed(
-                    |times: &mut crate::local_runtime::session::create_profile::StageTimes| {
-                        &mut times.catalog_snapshot_ns
-                    },
-                    || (*catalog).clone(),
-                )
-            }
-            #[cfg(not(test))]
-            {
-                (*catalog).clone()
-            }
-        };
+        let snapshot = self.creation_snapshot().await;
         #[cfg(test)]
         let gate = self
             .create_gate
@@ -395,6 +390,28 @@ impl SessionController {
         })?;
         let mut prepared = prepared?;
         prepared.dynamic_tools = dynamic_tools;
+        if let Some(paths) = &binding
+            && !paths.config.hooks.is_empty()
+        {
+            let hooks = crate::runtime::hooks::lifecycle::LifecycleHooks::new(
+                paths.config.clone(),
+                paths.credentials.clone(),
+                hook_scope,
+                paths.workspace.clone(),
+            );
+            match Box::pin(hooks.reserve_start(&prepared.conversation_id, &prepared.database_path))
+                .await
+            {
+                Ok(reserved) => prepared.start_hooks = reserved,
+                Err(error) => {
+                    self.catalog
+                        .lock()
+                        .await
+                        .discard_prepared_session(&prepared)?;
+                    return Err(SessionError::Store(error));
+                }
+            }
+        }
         let mut catalog = self.catalog.lock().await;
         if let Err(error) = admit() {
             catalog.discard_prepared_session(&prepared)?;
@@ -435,6 +452,26 @@ impl SessionController {
     /// exactly when this task's lock future is polled and returns `Pending`,
     /// which is the deterministic "this task is registered as a waiter on the
     /// preparation mutex" boundary. The production path is unchanged.
+    async fn creation_snapshot(&self) -> super::session::SessionCatalog {
+        // The real controller snapshots (clones) the whole Catalog document
+        // before preparation. Instrument that clone so the stage profile does
+        // not bypass it and later claim catalog cloning was measured.
+        let catalog = self.catalog.lock().await;
+        #[cfg(test)]
+        {
+            crate::local_runtime::session::create_profile::timed(
+                |times: &mut crate::local_runtime::session::create_profile::StageTimes| {
+                    &mut times.catalog_snapshot_ns
+                },
+                || (*catalog).clone(),
+            )
+        }
+        #[cfg(not(test))]
+        {
+            (*catalog).clone()
+        }
+    }
+
     async fn acquire_preparation(&self) -> tokio::sync::OwnedMutexGuard<()> {
         #[cfg(test)]
         {

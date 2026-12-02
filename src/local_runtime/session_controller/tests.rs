@@ -74,6 +74,7 @@ async fn session_create_publishes_while_another_session_provider_is_blocked() {
                 text: "unsettled turn".into(),
             },
         )])
+        .await
         .unwrap();
     let mut parked = adapter.parked();
     tokio::time::timeout(

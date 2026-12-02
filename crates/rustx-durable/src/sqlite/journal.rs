@@ -789,6 +789,14 @@ pub fn persist_event_tx_with_requests(
             "request {request_id} already has a request-start fact"
         )));
     }
+    super::hooks::before_attempt_terminal(
+        &super::hooks::HookJournal {
+            guard,
+            conversation_id,
+        },
+        transaction,
+        &event.event,
+    )?;
     let current: i64 = transaction
         .prepare_cached("SELECT next_event_sequence FROM rustx_store WHERE id=1")
         .and_then(|mut statement| statement.query_row([], |row| row.get(0)))
@@ -1769,7 +1777,10 @@ pub fn requires_specialized_transition(event: &RuntimeEvent) -> bool {
         RuntimeEvent::Goal {
             fact: rustx_types::goal::GoalFact::Written { .. }
                 | rustx_types::goal::GoalFact::RoundAdmitted { .. }
-        } | RuntimeEvent::InboundTurnAdopted { .. }
+        } | RuntimeEvent::HookStopBoundary { .. }
+            | RuntimeEvent::HookRunStarted { .. }
+            | RuntimeEvent::HookRunSettled { .. }
+            | RuntimeEvent::InboundTurnAdopted { .. }
             | RuntimeEvent::AssistantMessageCommitted { .. }
             | RuntimeEvent::ToolMessageCommitted { .. }
             | RuntimeEvent::CompactionCompleted { .. }
@@ -1817,6 +1828,14 @@ pub fn validate_canonical_event_for_message(
 #[allow(clippy::too_many_lines)] // Closed mapping from durable facts to exact terminal domains.
 pub fn lifecycle_keys(event: &RuntimeEventEnvelope) -> Vec<(String, bool)> {
     match &event.event {
+        RuntimeEvent::HookStopBoundary { .. } => return Vec::new(),
+        // Stop runs belong to the completed Turn but settle under HookStore ownership.
+        RuntimeEvent::HookRunStarted { run, .. } => {
+            return vec![(format!("hook-run:{}", run.run_id), false)];
+        }
+        RuntimeEvent::HookRunSettled { run, .. } => {
+            return vec![(format!("hook-run:{}", run.run_id), true)];
+        }
         RuntimeEvent::AuxiliaryCallStarted { call_id, .. } => {
             return vec![(format!("auxiliary-call:{call_id}"), false)];
         }

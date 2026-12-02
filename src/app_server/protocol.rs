@@ -1,4 +1,4 @@
-//! Rust authority for the App Server v83 envelope and method vocabulary.
+//! Rust authority for the App Server v84 envelope and method vocabulary.
 //!
 //! Request identities correlate responses on a connection. They carry no
 //! execution identity, persistence, or exactly-once guarantee.
@@ -12,7 +12,7 @@ use crate::runtime_client::types::{AttachmentId, RuntimeClientCursor};
 
 /// Independent of crate, journal, manifest and local stdio protocol versions.
 /// One version identifies the complete mandatory method vocabulary. No compatibility mode.
-pub const APP_SERVER_PROTOCOL_VERSION: u16 = 83;
+pub const APP_SERVER_PROTOCOL_VERSION: u16 = 84;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub enum JsonRpcVersion {
@@ -1107,6 +1107,12 @@ pub enum Method {
         source: crate::local_runtime::model_probe::ModelProbeSource,
     },
     /// Read a redacted Workspace MCP document from its authenticated Client.
+    #[serde(rename = "hooks/list")]
+    HooksList {
+        target: crate::local_runtime::configuration::settings::SourceTarget,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        execution_session: Option<crate::local_runtime::session::SessionId>,
+    },
     #[serde(rename = "mcp/sourceRead")]
     McpSourceRead {
         target: crate::local_runtime::configuration::settings::SourceTarget,
@@ -1412,6 +1418,7 @@ impl Method {
             | Self::ConversationWorkflowRunSnapshotHeader { .. }
             | Self::ConversationWorkflowRunSnapshotChunk { .. }
             | Self::ConversationWorkflowTraceNode { .. }
+            | Self::HooksList { .. }
             | Self::McpSourceRead { .. }
             | Self::McpProbe { .. }
             | Self::SettingsRead { .. }
@@ -1775,7 +1782,7 @@ pub enum MethodResult {
     Thread { thread: super::thread_status::Thread },
     Threads { data: Vec<super::thread_status::ThreadSummary>, next_offset: Option<usize> },
     LoadedThreads { data: Vec<super::thread_status::ThreadStatusEntry>, next_offset: Option<usize> },
-    InboundSubmission { acceptance: Option<crate::durable::inbox::InboundAcceptance> },
+    InboundSubmission { acceptance: Option<crate::durable::inbox::InboundAcceptance>, gate: Option<crate::durable::hooks::HookSubmissionStatus> },
     TurnInputAccepted {
         #[serde(rename = "turnId")]
         turn_id: crate::runtime::identity::AttemptId,
@@ -2033,6 +2040,7 @@ pub enum MethodResult {
     ModelProbe {
         outcome: crate::local_runtime::model_probe::ModelProbeOutcome,
     },
+    HookCatalog { rules:Vec<crate::runtime::hooks::CatalogRule> },
     McpSource {
         authority: WorkspaceCatalogAuthority,
         #[serde(default, skip_serializing_if = "Option::is_none")]

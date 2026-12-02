@@ -25,6 +25,7 @@ impl ProgressReporter for Silent {
 
 #[derive(Clone)]
 struct Peer {
+    hook_reply: Arc<Mutex<Option<serde_json::Value>>>,
     tool: Arc<Mutex<Tool>>,
     lists: watch::Sender<usize>,
     release: watch::Sender<bool>,
@@ -85,7 +86,11 @@ impl ServerHandler for Peer {
         _context: RequestContext<RoleServer>,
     ) -> impl Future<Output = Result<CallToolResponse, rmcp::ErrorData>> {
         self.calls.fetch_add(1, Ordering::SeqCst);
-        std::future::ready(Ok(CallToolResult::success(vec![]).into()))
+        let mut result = CallToolResult::success(vec![]);
+        result
+            .structured_content
+            .clone_from(&self.hook_reply.lock().unwrap());
+        std::future::ready(Ok(result.into()))
     }
 }
 
@@ -104,6 +109,7 @@ impl Fixture {
             StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager,
         };
         let peer = Peer {
+            hook_reply: Arc::default(),
             tool: Arc::new(Mutex::new(tool("string"))),
             lists: watch::channel(0).0,
             release: watch::channel(true).0,
@@ -810,4 +816,43 @@ async fn cancelled_validation_does_not_poison_the_same_connection_for_another_ca
     ));
     assert_eq!(fixture.peer.calls.load(Ordering::SeqCst), 1);
     assert_eq!(fixture.peer.handshakes.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn hook_mcp_leases_exact_contract_and_preserves_the_full_structured_reply() {
+    let fixture = Fixture::new().await;
+    let connection = fixture.connection();
+    let declaration = connection.discover_catalog().await.unwrap().remove(0);
+    let retirement = McpRuntimeRetirementRegistry::new();
+    let generation = McpRuntimeGeneration::from_connection(
+        McpServerId::new("catalog-test"),
+        connection.clone(),
+        None,
+        tokio::runtime::Handle::current(),
+        &retirement,
+    );
+    let binding = generation.binding();
+    let reply =
+        serde_json::json!({"version":1,"result":{"decision":"allow"},"large":"x".repeat(20*1024)});
+    *fixture.peer.hook_reply.lock().unwrap() = Some(reply.clone());
+    let cancel = crate::runtime::cancellation::ExecutionCancellation::detached(
+        CancellationSignal::new(),
+        crate::runtime::types::CancellationReason::UserRequested,
+    );
+    let authorized: crate::runtime::hooks::DispatchAuthority = Arc::new(|| true);
+    let result = binding
+        .call_hook(&declaration, serde_json::json!({}), &cancel, &authorized)
+        .await
+        .unwrap();
+    assert_eq!(result, reply);
+    assert_eq!(fixture.peer.calls.load(Ordering::SeqCst), 1);
+    let revoked: crate::runtime::hooks::DispatchAuthority = Arc::new(|| false);
+    assert!(
+        binding
+            .call_hook(&declaration, serde_json::json!({}), &cancel, &revoked)
+            .await
+            .is_err()
+    );
+    assert_eq!(fixture.peer.calls.load(Ordering::SeqCst), 1);
+    assert!(generation.retire_and_close().await.is_none());
 }

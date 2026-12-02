@@ -488,6 +488,15 @@ impl UserConfigManager {
             let revision = super::super::settings::revision(Some(bytes));
             observed.insert(document.clone(), revision.clone());
             let layer = parse_layer(&document, bytes, true)?;
+            if layer.hooks.is_some() || layer.phase_budget_ms.is_some() {
+                return Err(LaunchFailure::at(
+                    Some(document),
+                    "hooks",
+                    "Session overrides cannot author hooks or hook budgets",
+                    "use User or Workspace rustx.toml",
+                    "hook policy has User and Workspace source identities".into(),
+                ));
+            }
             revisions.insert(document.clone(), revision);
             let origin = Origin::Session {
                 document,
@@ -671,6 +680,14 @@ impl UserConfigManager {
         }
         let effective = merged.clone();
         let mut config = merged.resolve()?;
+        for rule in &mut config.hooks {
+            rule.document_revision = rule
+                .document
+                .as_ref()
+                .and_then(|path| revisions.get(path))
+                .cloned();
+        }
+        config.hook_workspace = Some(locations.workspace.clone());
         if allow_unselected
             && config.agent.model.as_ref().is_none_or(|selection| {
                 !models
@@ -1590,6 +1607,15 @@ pub(in crate::local_runtime) fn source_restrictions(
     layer: &RuntimeLayer,
     workspace: bool,
 ) -> Result<(), LaunchFailure> {
+    if workspace && layer.hook_grants.is_some() {
+        return Err(LaunchFailure::at(
+            Some(path.into()),
+            "hook_grants",
+            "Workspace cannot grant hook execution",
+            "author hook_grants in User rustx.toml",
+            "Workspace grants require User authority".into(),
+        ));
+    }
     if workspace && layer.app_server.is_some() {
         return Err(LaunchFailure::at(
             Some(path.into()),

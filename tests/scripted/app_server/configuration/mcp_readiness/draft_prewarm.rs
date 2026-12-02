@@ -50,7 +50,7 @@ async fn submit(
 async fn first_request(fixture: &Fixture, session: &SessionSnapshot, expected: &[&str]) {
     fixture.manager.load(&session.id, None).await.unwrap();
     let runtime = fixture.manager.configuration_runtime(&session.id).unwrap();
-    runtime.submit_inbound(input("request-A")).unwrap();
+    runtime.submit_inbound(input("request-A")).await.unwrap();
     fixture.gates[0].wait_entered().await;
     let bodies = fixture.provider.request_bodies();
     assert_eq!(bodies.len(), 1);

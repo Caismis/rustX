@@ -1788,6 +1788,17 @@ async fn run_operation(
         argv,
         stdin_socket: listener.as_ref().map(|_| input_socket.clone()),
         terminal: terminal.as_ref().map(|terminal| terminal.path.clone()),
+        hook_executable: match &spec.program {
+            ProcessProgram::HookArgv { target, .. } => Some(
+                rustx_process_supervisor::invocation::HookExecutableIdentity {
+                    device: target.executable_device.get(),
+                    inode: target.executable_inode.get(),
+                    changed_seconds: target.executable_changed_seconds,
+                    changed_nanos: target.executable_changed_nanos,
+                },
+            ),
+            _ => None,
+        },
         cwd_identity: identity,
     };
     // Pre-START cancellation under the same grant decides: a revoked or

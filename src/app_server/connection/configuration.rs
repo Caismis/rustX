@@ -460,6 +460,25 @@ impl AppServerConnection {
                 let outcome = self.host.manager().probe_model(target, model, source).await;
                 Ok(MethodResult::ModelProbe { outcome })
             }
+            Method::HooksList {
+                target,
+                execution_session,
+            } => {
+                self.validate_catalog_session(&target, execution_session.as_ref())
+                    .await?;
+                let endpoint = workspace_catalog_endpoint(
+                    self.host.manager(),
+                    &target,
+                    &SourceCatalogExecution::Session(execution_session.clone()),
+                )?;
+                let rules = self
+                    .host
+                    .manager()
+                    .hook_catalog(target, endpoint, execution_session.as_ref())
+                    .await
+                    .map_err(source_settings_error)?;
+                Ok(MethodResult::HookCatalog { rules })
+            }
             Method::McpSourceRead {
                 target,
                 execution_session,

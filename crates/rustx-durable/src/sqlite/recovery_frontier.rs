@@ -15,7 +15,7 @@ use rusqlite::{Connection, OptionalExtension};
 use rustx_types::events::types::RuntimeEventEnvelope;
 use rustx_types::runtime::identity::ConversationId;
 
-fn read(connection: &Connection) -> Result<RecoveryFrontier, ConversationStoreError> {
+pub(super) fn read(connection: &Connection) -> Result<RecoveryFrontier, ConversationStoreError> {
     let bytes: Option<Vec<u8>> = connection
         .query_row_cached(
             "SELECT recovery_frontier FROM rustx_store WHERE id=1",
@@ -63,6 +63,13 @@ pub fn advance(
         }
         frontier.reduce_adoption_task(event.sequence, &adopted);
     }
+    write(connection, &frontier)
+}
+
+pub(super) fn write(
+    connection: &Connection,
+    frontier: &RecoveryFrontier,
+) -> Result<(), ConversationStoreError> {
     let bytes = frontier
         .encode()
         .map_err(|error| storage(format!("encode recovery frontier: {error}")))?;

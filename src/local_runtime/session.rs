@@ -219,6 +219,9 @@ pub enum LineageSide {
 /// One node in the native Session graph.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct SessionNode {
+    /// This newly-created root has a durable first-activation gate.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) start_hooks: bool,
     pub name: Option<String>,
     pub archived: bool,
     pub dynamic_tools: Vec<crate::tools::host::HostToolDefinition>,
@@ -509,6 +512,7 @@ mod title;
 pub use catalog_commit::CatalogCommitError;
 #[cfg(test)]
 use catalog_commit::CatalogWriteFault;
+pub(crate) use catalog_commit::PlannedCatalog;
 use catalog_commit::{validate_document, validate_id};
 #[cfg(test)]
 pub(crate) use creation::fail_next_database_initializations;

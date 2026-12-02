@@ -238,6 +238,35 @@ impl<'a> AgentExecution<'a> {
                 InitialTurnTrigger::Continuation => None,
             };
             let mut terminal = None;
+            if self.tool_runtime.hooks.is_some()
+                && matches!(
+                    self.request.initial_turn_trigger,
+                    InitialTurnTrigger::Continuation
+                )
+            {
+                match self.store.stop_boundary() {
+                    Ok(Some(boundary))
+                        if boundary.attempt_id == self.request.attempt_id
+                            && boundary.state
+                                != crate::durable::hooks::StopBoundaryState::Spent =>
+                    {
+                        pending_attempt = None;
+                        if let Ok(turn) = boundary.turn_id.as_str().parse::<u32>() {
+                            self.turn = turn;
+                            terminal = self.run_stop_boundary(boundary, true).await;
+                        } else {
+                            terminal = Some(self.durable_failure_terminal(
+                                "invalid recovered Stop turn",
+                                &boundary.turn_id,
+                            ));
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(e) => {
+                        terminal = Some(self.durable_failure_terminal("read recovered Stop", &e));
+                    }
+                }
+            }
             while terminal.is_none() {
                 // Generic Agent Loop cancellation checkpoint:
                 // observable cancellation is checked before every model
@@ -417,13 +446,46 @@ impl<'a> AgentExecution<'a> {
         let mut next_request_ordinal = 0_u32;
         let mut transient_retries = 0_u32;
         let mut overflow_retries = 0_u32;
-        let prepared = match self.prepare_model_turn(next_request_ordinal).await {
-            Ok(prepared) => prepared,
-            Err(terminal) => return Some(terminal),
-        };
-        let started = match self.start_actual_model_request(prepared, &mut next_request_ordinal) {
-            Ok(started) => started,
-            Err(terminal) => return Some(terminal),
+        let started = loop {
+            let prepared = match self.prepare_model_turn(next_request_ordinal).await {
+                Ok(prepared) => prepared,
+                Err(terminal) => return Some(terminal),
+            };
+            let mailbox = self.tool_runtime.mailbox();
+            if self.queued_stop() {
+                crate::runtime::process_death::reach("before:queued_hook_model_arbitration");
+            }
+            let guard = self.queued_stop().then(|| {
+                mailbox
+                    .steering
+                    .lock()
+                    .expect("continuation model-start arbitration")
+            });
+            if guard.is_some() {
+                match self.drain_stop_steering() {
+                    Ok(true) => {
+                        if let Some(boundary) = &mut self.stop_boundary {
+                            boundary.state = crate::durable::hooks::StopBoundaryState::Spent;
+                        }
+                        self.logical_step.accepted_context = None;
+                        drop(guard);
+                        continue;
+                    }
+                    Err(terminal) => return Some(terminal),
+                    Ok(false) => {}
+                }
+            }
+            match self.start_actual_model_request(prepared, &mut next_request_ordinal) {
+                Ok(started) => {
+                    if guard.is_some()
+                        && let Some(boundary) = &mut self.stop_boundary
+                    {
+                        boundary.state = crate::durable::hooks::StopBoundaryState::Spent;
+                    }
+                    break started;
+                }
+                Err(terminal) => return Some(terminal),
+            }
         };
         let mut invocation = match self.consume_invocation(started).await {
             Ok(invocation) => invocation,
@@ -774,16 +836,29 @@ impl<'a> AgentExecution<'a> {
         } else {
             Vec::new()
         };
-        let boundary =
-            match self.commit_assistant_message(&assistant_message_id, turn_assembly.content) {
-                Ok(boundary) => boundary,
-                Err(error) => {
-                    return Some(self.commit_failure_terminal(
-                        "the assembled Assistant message cannot be committed",
-                        error,
-                    ));
-                }
-            };
+        let hooks = self
+            .freeze_tool_hooks(&assistant_message_id, &preflight)
+            .await;
+        let stop = if has_tool_calls {
+            None
+        } else {
+            self.plan_stop(&assistant_message_id, &turn_assembly.content)
+                .await
+        };
+        let boundary = match self.commit_assistant_message(
+            &assistant_message_id,
+            turn_assembly.content,
+            hooks.pre.as_ref(),
+            stop.as_ref(),
+        ) {
+            Ok(boundary) => boundary,
+            Err(error) => {
+                return Some(self.commit_failure_terminal(
+                    "the assembled Assistant message cannot be committed",
+                    error,
+                ));
+            }
+        };
         // C succeeded: the logical model step is no longer unresolved, even
         // if a later tool/result phase causes the attempt itself to fail.
         self.logical_step.model_step = LogicalModelStepState::CanonicalAccepted;
@@ -803,6 +878,19 @@ impl<'a> AgentExecution<'a> {
         } else {
             None
         };
+        if stop.is_some() {
+            match self.store.stop_boundary() {
+                Ok(Some(boundary))
+                    if boundary.state == crate::durable::hooks::StopBoundaryState::PendingHooks =>
+                {
+                    return self.run_stop_boundary(boundary, false).await;
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    return Some(self.durable_failure_terminal("read Stop boundary", &error));
+                }
+            }
+        }
         if !has_tool_calls {
             return if boundary.expect("no-tool output commits its native boundary") {
                 None
@@ -819,7 +907,7 @@ impl<'a> AgentExecution<'a> {
         // cancelled after the structurally complete result batch is
         // committed; no next model turn starts after cancellation.
         let settled = match self
-            .execute_tools(turn_assembly.tool_calls, occurrences, preflight)
+            .execute_tools(turn_assembly.tool_calls, occurrences, preflight, hooks)
             .await
         {
             Ok(settled) => settled,
@@ -989,7 +1077,7 @@ impl<'a> AgentExecution<'a> {
         result
     }
 
-    fn drain_steering(&mut self) -> Result<bool, Terminal> {
+    pub(super) fn drain_steering(&mut self) -> Result<bool, Terminal> {
         let mailbox = self.tool_runtime.mailbox();
         if self.cancellation.is_cancelled() {
             return Err(Terminal::Cancelled {

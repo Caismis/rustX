@@ -224,7 +224,7 @@ async fn identical_explicit_selection_is_inert_during_an_attempt() {
         let execution_release = execution.arm_scoped();
         runtime.install_attempt_execution_gate(execution.clone());
         let after = runtime.settlement_ordinal_for_test();
-        runtime.submit_inbound(input("request-A")).unwrap();
+        runtime.submit_inbound(input("request-A")).await.unwrap();
         stage.set("native execution gate");
         tokio::task::spawn_blocking(move || execution.wait_entered())
             .await

@@ -63,6 +63,7 @@ async fn permission_task_never_promotes_an_initial_runtime_notice_into_authority
     reopened.activate();
     let human = reopened
         .submit_inbound(text_content("Inspect the repository"))
+        .await
         .unwrap();
     await_settled_ledger(&reopened, 0).await;
     assert_eq!(
@@ -126,6 +127,7 @@ async fn permission_task_commits_only_when_the_primary_request_starts() {
                 runtime.activate();
                 let established = runtime
                     .submit_inbound(text_content("Task A is the committed Human authority"))
+                    .await
                     .unwrap();
                 await_settled_ledger(&runtime, 0).await;
                 let (pause, pre_start, _) = StartBoundaryPause::install(true, false);
@@ -195,6 +197,7 @@ async fn permission_task_commits_only_when_the_primary_request_starts() {
                         .start_boundary_pause = Some(pause);
                     runtime
                         .submit_inbound(text_content("Task B is cancelled before request start"))
+                        .await
                         .unwrap();
                     (runtime, 1, 1)
                 };
@@ -391,6 +394,7 @@ async fn permission_task_recovery_keeps_the_task_across_an_adopted_runtime_notic
     runtime.activate();
     let human = runtime
         .submit_inbound(text_content("Keep this exact Human task"))
+        .await
         .unwrap();
     await_settled_ledger(&runtime, 0).await;
     runtime.shutdown().await.unwrap();
@@ -494,6 +498,7 @@ async fn permission_task_preserves_established_intent_across_idle_agent_attempts
         );
         let human = runtime
             .submit_inbound(text_content("A new Human task replaces the previous task"))
+            .await
             .unwrap();
         await_settled_ledger(&runtime, 2).await;
         assert_eq!(
@@ -670,6 +675,7 @@ async fn permission_task_pointer_survives_reopen_and_is_replaced_by_new_human_in
         .submit_inbound(text_content(
             "The new Human request replaces the delegated task",
         ))
+        .await
         .unwrap();
     await_settled_ledger(&reopened, 1).await;
     let human_id = request_snapshots(&reopened.request_history())[2]
@@ -742,6 +748,7 @@ async fn permission_reminder_ignores_modes_that_never_reached_a_request_start() 
         runtime.activate();
         runtime
             .submit_inbound(text_content("First request in mode A"))
+            .await
             .unwrap();
         await_settled_ledger(&runtime, 0).await;
         for mode in [ApprovalMode::Plan, ApprovalMode::FullAccess] {
@@ -769,6 +776,7 @@ async fn permission_reminder_ignores_modes_that_never_reached_a_request_start() 
                 let mut pre_start = pre_start.unwrap();
                 runtime
                     .submit_inbound(text_content("Mode B is cancelled before request start"))
+                    .await
                     .unwrap();
                 pre_start.await_park(1).await;
                 runtime
@@ -825,6 +833,7 @@ async fn permission_reminder_ignores_modes_that_never_reached_a_request_start() 
         };
         runtime
             .submit_inbound(text_content("Next request still uses mode A"))
+            .await
             .unwrap();
         await_settled_ledger(&runtime, after).await;
         assert!(
@@ -876,6 +885,7 @@ async fn permission_reminder_survives_compaction_then_cancel_or_failed_request_s
             .submit_inbound(text_content(
                 &"First native user request and its retained historical facts; ".repeat(32),
             ))
+            .await
             .unwrap();
         await_settled_ledger(&runtime, 0).await;
         runtime.compact_context(None, None).await.unwrap();
@@ -897,6 +907,7 @@ async fn permission_reminder_survives_compaction_then_cancel_or_failed_request_s
         };
         runtime
             .submit_inbound(text_content("This request will never start"))
+            .await
             .unwrap();
         if let Some(pause) = paused.as_mut() {
             pause.await_park(1).await;
@@ -956,6 +967,7 @@ async fn permission_reminder_survives_compaction_then_cancel_or_failed_request_s
             .submit_inbound(text_content(
                 "Next actual request needs the new-context reminder",
             ))
+            .await
             .unwrap();
         await_settled_ledger(&runtime, after).await;
         assert!(
@@ -987,6 +999,7 @@ async fn permission_reminder_reconstructs_from_primary_request_and_context_activ
                     .submit_inbound(text_content(
                         &"native user task and its retained historical facts; ".repeat(32),
                     ))
+                    .await
                     .unwrap();
                 await_settled_ledger(&runtime, attempt).await;
             }
@@ -1034,6 +1047,7 @@ async fn permission_reminder_reconstructs_from_primary_request_and_context_activ
             reopened.activate();
             reopened
                 .submit_inbound(text_content("resume the native user task"))
+                .await
                 .unwrap();
             await_settled_ledger(&reopened, 0).await;
             assert_eq!(
@@ -1567,6 +1581,7 @@ async fn runtime_constructs_a_fresh_status_engine_for_each_attempt() {
 
     runtime
         .submit_inbound(text_content("first attempt"))
+        .await
         .expect("first inbound accepted");
     let first_ledger = await_settled_ledger(&runtime, 0).await;
     assert_eq!(
@@ -1588,6 +1603,7 @@ async fn runtime_constructs_a_fresh_status_engine_for_each_attempt() {
 
     runtime
         .submit_inbound(text_content("second attempt"))
+        .await
         .expect("second inbound accepted");
     let second_ledger = await_settled_ledger(&runtime, 1).await;
     assert_eq!(
@@ -1640,6 +1656,7 @@ async fn cold_reopen_uses_current_resources_without_rewriting_history() {
         .submit_inbound(text_content(
             &"historical request A and its facts; ".repeat(32),
         ))
+        .await
         .expect("request A");
     let _ = await_settled_ledger(&runtime_a, 0).await;
     let snapshots_a = request_snapshots(&runtime_a.request_history());
@@ -1696,6 +1713,7 @@ async fn cold_reopen_uses_current_resources_without_rewriting_history() {
     runtime_b.activate();
     runtime_b
         .submit_inbound(text_content("new request B"))
+        .await
         .expect("request B");
     let ledger_b = await_settled_ledger(&runtime_b, 0).await;
     let snapshots_b = request_snapshots(&runtime_b.request_history());
@@ -1805,7 +1823,9 @@ async fn preactivation_mcp_settlement_failure_is_replayed_and_fences_activation(
         "activation cannot reopen healthy admission after callback replay"
     );
     assert_eq!(
-        runtime.submit_inbound(text_content("must never start")),
+        runtime
+            .submit_inbound(text_content("must never start"))
+            .await,
         Err(InboundAdmissionError::Shutdown)
     );
     assert!(model.requests().is_empty(), "no attempt crossed activation");
@@ -1917,7 +1937,7 @@ async fn mcp_settlement_failure_wins_deterministic_activation_race() {
         ConversationLifecycleState::Draining
     );
     assert_eq!(
-        runtime.submit_inbound(text_content("must be fenced")),
+        runtime.submit_inbound(text_content("must be fenced")).await,
         Err(InboundAdmissionError::Shutdown)
     );
     assert_eq!(
@@ -2007,7 +2027,7 @@ async fn mcp_settlement_failure_fences_after_activation_wins() {
         "a later failure immediately fences a runtime that activated first"
     );
     assert_eq!(
-        runtime.submit_inbound(text_content("must be fenced")),
+        runtime.submit_inbound(text_content("must be fenced")).await,
         Err(InboundAdmissionError::Shutdown)
     );
     assert_eq!(
@@ -2035,7 +2055,7 @@ async fn default_system_prompt_is_frozen_without_optional_instructions() {
     );
     runtime.activate();
     for attempt in 0..2 {
-        runtime.submit_inbound(text_content("hello")).unwrap();
+        runtime.submit_inbound(text_content("hello")).await.unwrap();
         let _ = await_settled_ledger(&runtime, attempt).await;
     }
 
@@ -2110,6 +2130,7 @@ async fn agent_and_project_instructions_extend_default_system_authority() {
     runtime.activate();
     runtime
         .submit_inbound(text_content("delegated task"))
+        .await
         .expect("delegated inbound");
     let _ = await_settled_ledger(&runtime, 0).await;
     let expected = format!(
@@ -2664,6 +2685,7 @@ async fn complete_tool_group_is_recoverable_and_admits_normally() {
     // Normal admission is allowed and the attempt settles.
     let admission = runtime
         .submit_inbound(text_content("hello"))
+        .await
         .expect("accepted after recovery");
     runtime.attempt_settlement(0).await;
     let ledger = runtime.coordinator_ledger().expect("settled");
@@ -3142,6 +3164,7 @@ async fn class_c_restart_issues_no_provider_request_of_its_own() {
     // the old request, not to the conversation.
     runtime
         .submit_inbound(text_content("a new turn"))
+        .await
         .expect("accepted after recovery");
     runtime.attempt_settlement(0).await;
     assert_eq!(
@@ -3285,6 +3308,7 @@ async fn class_e_restart_issues_no_replacement_request() {
     // turn.
     runtime
         .submit_inbound(text_content("a new turn"))
+        .await
         .expect("accepted after recovery");
     runtime.attempt_settlement(0).await;
     assert_eq!(
@@ -3348,6 +3372,7 @@ async fn a_restart_allocates_an_attempt_id_past_durable_history() {
     runtime.activate();
     runtime
         .submit_inbound(text_content("after restart"))
+        .await
         .expect("accepted");
     runtime.attempt_settlement(0).await;
 

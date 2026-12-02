@@ -52,6 +52,20 @@ pub(crate) struct PlannedCatalog {
 }
 
 impl PlannedCatalog {
+    pub(crate) fn mark_start_hooks(&mut self) -> Result<(), SessionError> {
+        let node = self
+            .document
+            .sessions
+            .get_mut(&self.target)
+            .and_then(|session| session.nodes.get_mut(&self.target_node))
+            .ok_or_else(|| SessionError::Catalog {
+                detail: "missing prepared SessionStart node".into(),
+            })?;
+        node.start_hooks = true;
+        self.changed = true;
+        Ok(())
+    }
+
     /// The explicit destination node of this startup plan, and its Session-local state.
     ///
     /// Read from the planned document, not from the catalog on disk: this is
@@ -210,6 +224,7 @@ impl SessionCatalog {
         }
         let now = Utc::now();
         let node = SessionNode {
+            start_hooks: prepared.start_hooks,
             name: None,
             archived: false,
             dynamic_tools: prepared.dynamic_tools.clone(),
@@ -286,6 +301,7 @@ impl SessionCatalog {
             });
         }
         let node = SessionNode {
+            start_hooks: prepared.start_hooks,
             name: None,
             archived: false,
             dynamic_tools: prepared.dynamic_tools.clone(),

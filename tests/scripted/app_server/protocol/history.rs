@@ -44,7 +44,7 @@ async fn t08_t11_t15_cold_trace_pages_read_exact_deferred_request_and_fence_fore
             .unwrap();
         let runtime = identity.inspect_runtime().unwrap();
         let text = "é\\\"\n".repeat(8_000);
-        runtime.submit_inbound(input(&text)).unwrap();
+        runtime.submit_inbound(input(&text)).await.unwrap();
         fixture.gates[0].wait_entered().await;
         let connection = AppServerConnection::new(fixture.host.clone());
         initialize(&connection).await;

@@ -391,7 +391,60 @@ impl ProgressReporter for ForegroundProgressFanout<'_> {
     }
 }
 
+pub(super) struct FrozenToolHooks {
+    pub(super) pre: Option<crate::durable::hooks::HookOccurrence>,
+    post: Option<crate::durable::hooks::HookOccurrence>,
+}
+
 impl AgentExecution<'_> {
+    pub(super) async fn freeze_tool_hooks(
+        &self,
+        message: &MessageId,
+        preflight: &[PreflightOutcome],
+    ) -> FrozenToolHooks {
+        use crate::runtime::hooks::lifecycle::{PhaseIdentity, PhaseInput};
+        use rustx_types::hooks::HookPhase;
+        let empty = FrozenToolHooks {
+            pre: None,
+            post: None,
+        };
+        let Some(runtime) = self.tool_runtime.hooks.as_ref() else {
+            return empty;
+        };
+        let policy = runtime.policy();
+        if preflight.is_empty() || policy.hooks.is_empty() || self.workflow_output.is_some() {
+            return empty;
+        }
+        let inputs = preflight
+            .iter()
+            .filter_map(|slot| {
+                let PreflightOutcome::Ready(prepared) = slot else {
+                    return None;
+                };
+                Some(PhaseInput {
+                    builtin_name: matches!(prepared.origin, ToolOrigin::Builtin)
+                        .then(|| prepared.invocation.tool_name.clone()),
+                    call_id: prepared.invocation.id.canonical_call_id().cloned(),
+                    tool_id: Some(prepared.invocation.tool_id.clone()),
+                    event: serde_json::json!({"arguments":prepared.invocation.arguments}),
+                })
+            })
+            .collect::<Vec<_>>();
+        let identity = |phase, kind: &str| PhaseIdentity {
+            ledger_anchor: Some(message),
+            phase,
+            conversation: &self.request.conversation_id,
+            attempt: Some(&self.request.attempt_id),
+            turn: Some(crate::runtime::identity::TurnId::new(self.turn.to_string())),
+            key: format!("{message}:{kind}"),
+        };
+        let (pre, post) = tokio::join!(
+            runtime.freeze(&policy, identity(HookPhase::PreToolUse, "pre"), &inputs),
+            runtime.freeze(&policy, identity(HookPhase::PostToolUse, "post"), &inputs),
+        );
+        FrozenToolHooks { pre, post }
+    }
+
     /// Preflights every model-issued tool call of the turn.
     ///
     /// An impossible canonical identity mismatch or unregistered tool is a
@@ -481,6 +534,7 @@ impl AgentExecution<'_> {
         calls: Vec<ToolCall>,
         occurrences: Vec<crate::message::types::ToolCallOccurrenceRef>,
         preflight: Vec<PreflightOutcome>,
+        hooks: FrozenToolHooks,
     ) -> Result<Vec<SettledCall>, CanonicalCommitError> {
         for call in &calls {
             self.emit(RuntimeEvent::ToolCallRequested {
@@ -514,7 +568,7 @@ impl AgentExecution<'_> {
                     .is_some_and(|profile| profile.extensions.todo().is_some())
             })
             .and_then(crate::tools::todo::ConversationTodoList::open_batch);
-        self.execute_tools_staged(calls, occurrences, preflight, batch)
+        self.execute_tools_staged(calls, occurrences, preflight, batch, hooks)
             .await
     }
 
@@ -526,7 +580,10 @@ impl AgentExecution<'_> {
         occurrences: Vec<crate::message::types::ToolCallOccurrenceRef>,
         preflight: Vec<PreflightOutcome>,
         todos: Option<crate::tools::todo::TodoBatch>,
+        mut hooks: FrozenToolHooks,
     ) -> Result<Vec<SettledCall>, CanonicalCommitError> {
+        let phase_started = std::time::Instant::now();
+        let gates = std::sync::Mutex::new(Vec::new());
         assert_eq!(calls.len(), occurrences.len());
         assert_eq!(calls.len(), preflight.len());
         let todo_writer = todos.as_ref().map(crate::tools::todo::TodoBatch::writer);
@@ -610,6 +667,10 @@ impl AgentExecution<'_> {
                         auth_cancels.insert(slot_index, auth_trigger);
                         let workspace = self.tool_runtime.workspace();
                         let tool_output = self.tool_runtime.tool_output();
+                        let pre = hooks.pre.as_ref();
+                        let runtime = self.tool_runtime.hooks.as_deref();
+                        let store = self.store.as_ref();
+                        let gates = &gates;
                         auth_futures.push(Box::pin(async move {
                             if let Some(prepared) = prepared_opt.as_mut() {
                                 match crate::tools::native::support::bind_invocation_mutation_target(
@@ -642,7 +703,7 @@ impl AgentExecution<'_> {
                                 }
                             }
                             let outcome =
-                                authorize_owned(&lifecycle, &cancellation, &facts).await;
+                                authorize_owned(&lifecycle, &cancellation, &facts, runtime.zip(pre),store,phase_started,gates).await;
                             (facts.slot_index, prepared_opt, outcome)
                         }));
                     }
@@ -715,7 +776,7 @@ impl AgentExecution<'_> {
                                     }
                                     Err(error) => {
                                         group_error =
-                                            Some(CanonicalCommitError::Interaction(error));
+                                            Some(error);
                                     }
                                 }
                             }
@@ -899,6 +960,18 @@ impl AgentExecution<'_> {
             !self.lifecycle.tool_result_observers().is_empty() && !self.cancellation.is_cancelled();
         let mut blocks = Vec::with_capacity(slots.len());
         let mut settled = Vec::new();
+        if let Some(plan) = &mut hooks.post {
+            plan.rules.retain_mut(|rule| {
+                let Some(slot) = slots.iter().find(|slot| {
+                    Some(&slot.call.id) == rule.tool_call_id.as_ref() && slot.executor_started
+                }) else {
+                    return false;
+                };
+                let result = slot.result.as_ref().expect("settled executor slot");
+                crate::runtime::hooks::observe_result(&mut rule.input, result);
+                true
+            });
+        }
         for (slot, occurrence) in slots.into_iter().zip(occurrences) {
             let result = std::sync::Arc::new(slot.result.expect("every call slot settles"));
             for event in slot.execution_facts {
@@ -943,7 +1016,28 @@ impl AgentExecution<'_> {
                 result,
             }));
         }
-        let batch_anchor = self.commit_tool_result_batch(blocks, todos)?;
+        let gates = gates.into_inner().expect("hook gate receipts");
+        let post = hooks.post.as_ref().filter(|p| !p.rules.is_empty());
+        let effects = crate::durable::hooks::ToolBatchHooks::Live {
+            pre: hooks.pre.as_ref(),
+            gates: &gates,
+            observations: post,
+            cancelled: self.cancellation.is_cancelled(),
+            now: chrono::Utc::now(),
+        };
+        let batch_anchor = self.commit_tool_result_batch(blocks, todos, effects)?;
+        if let (Some(runtime), Some(plan)) = (&self.tool_runtime.hooks, post) {
+            runtime
+                .chain(
+                    &*self.store,
+                    plan,
+                    None,
+                    std::time::Instant::now(),
+                    self.cancellation.signal(),
+                )
+                .await
+                .map_err(CanonicalCommitError::Durable)?;
+        }
         // The complete canonical ToolResult batch, not an individual tool
         // completion, establishes one attempt-local PostToolBatch
         // opportunity for the next primary step that already exists.
@@ -1572,7 +1666,19 @@ async fn authorize_owned(
     lifecycle: &crate::agent::AttemptLifecycle,
     cancellation: &crate::runtime::cancellation::ExecutionCancellation,
     facts: &ParallelAuthFacts,
-) -> Result<Option<ToolExecutionResult>, InteractionFailure> {
+    hook: Option<(
+        &crate::runtime::hooks::lifecycle::LifecycleHooks,
+        &crate::durable::hooks::HookOccurrence,
+    )>,
+    store: &dyn crate::durable::ConversationStore,
+    started: std::time::Instant,
+    gates: &std::sync::Mutex<
+        Vec<(
+            crate::durable::hooks::HookFence,
+            rustx_types::hooks::HookDisposition,
+        )>,
+    >,
+) -> Result<Option<ToolExecutionResult>, CanonicalCommitError> {
     let view = PreToolView {
         task: facts.task.as_deref(),
         conversation_id: &facts.conversation_id,
@@ -1592,7 +1698,53 @@ async fn authorize_owned(
         mutation_target: facts.mutation_target.as_deref(),
         resource_permission: facts.resource_permission,
     };
-    crate::tools::invocation::authorize(lifecycle, &view, cancellation).await
+    if let Some((hooks, plan)) = hook {
+        let call = facts
+            .invocation_id
+            .canonical_call_id()
+            .expect("canonical agent invocation");
+        let deny = if let Some(reason) = lifecycle.pre_tool_policy().deterministic_denial(&view) {
+            for (ordinal, _) in plan
+                .rules
+                .iter()
+                .enumerate()
+                .filter(|(_, rule)| rule.tool_call_id.as_ref() == Some(call))
+            {
+                store
+                    .retire_hook_run(
+                        &plan.key,
+                        ordinal,
+                        rustx_types::hooks::HookDisposition::SkippedByNativePolicy,
+                    )
+                    .map_err(CanonicalCommitError::Durable)?;
+            }
+            Some(reason)
+        } else {
+            let decision = hooks
+                .chain(
+                    store,
+                    plan,
+                    Some(call),
+                    started,
+                    cancellation.signal().clone(),
+                )
+                .await
+                .map_err(CanonicalCommitError::Durable)?;
+            gates
+                .lock()
+                .expect("hook gate receipts")
+                .extend(decision.gates);
+            decision.deny
+        };
+        if let Some(reason) = deny {
+            return Ok(Some(crate::tools::invocation::terminal(
+                ToolExecutionStatus::Denied { reason },
+            )));
+        }
+    }
+    crate::tools::invocation::authorize(lifecycle, &view, cancellation)
+        .await
+        .map_err(CanonicalCommitError::Interaction)
 }
 
 #[cfg(test)]

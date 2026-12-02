@@ -156,7 +156,10 @@ async fn failed_primary_staging_returns_the_ready_result_to_its_owner() {
         }
         installing
     }));
-    runtime.submit_inbound(text_content("next turn")).unwrap();
+    runtime
+        .submit_inbound(text_content("next turn"))
+        .await
+        .unwrap();
     runtime.inner.admit_next_attempt();
     within_liveness_guard("failed staging settlement", runtime.attempt_settlement(0)).await;
     assert!(observed.load(Ordering::Acquire));
