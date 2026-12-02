@@ -2578,6 +2578,20 @@ fn project_metadata(entry: EntryStamp) -> rustx_confined_fs::FileMetadata {
     }
 }
 
+fn project_line_end(end: rustx_execution_protocol::LineEnd) -> rustx_confined_fs::PageEnd {
+    use rustx_confined_fs::PageEnd;
+    use rustx_execution_protocol::LineEnd;
+
+    match end {
+        LineEnd::Complete => PageEnd::Complete,
+        LineEnd::RequestedLimit => PageEnd::RequestedLimit,
+        LineEnd::LineLimit => PageEnd::LineLimit,
+        LineEnd::ByteLimit => PageEnd::ByteLimit,
+        LineEnd::FirstLineTooLarge { bytes } => PageEnd::FirstLineTooLarge { bytes: bytes.get() },
+        LineEnd::OffsetPastEnd => PageEnd::OffsetPastEnd,
+    }
+}
+
 /// Projects a validated wire text page onto the shared product shape —
 /// the wire `LineEnd` mirrors the scanner's [`rustx_confined_fs::PageEnd`]
 /// one to one, and the stamped source size is the page's original bytes.
@@ -2590,20 +2604,7 @@ fn project_lines(
         total_lines: page.total_lines,
         original_bytes: metadata.size,
         shown_lines: page.shown_lines,
-        end: match page.end {
-            rustx_execution_protocol::LineEnd::Complete => rustx_confined_fs::PageEnd::Complete,
-            rustx_execution_protocol::LineEnd::RequestedLimit => {
-                rustx_confined_fs::PageEnd::RequestedLimit
-            }
-            rustx_execution_protocol::LineEnd::LineLimit => rustx_confined_fs::PageEnd::LineLimit,
-            rustx_execution_protocol::LineEnd::ByteLimit => rustx_confined_fs::PageEnd::ByteLimit,
-            rustx_execution_protocol::LineEnd::FirstLineTooLarge { bytes } => {
-                rustx_confined_fs::PageEnd::FirstLineTooLarge { bytes: bytes.get() }
-            }
-            rustx_execution_protocol::LineEnd::OffsetPastEnd => {
-                rustx_confined_fs::PageEnd::OffsetPastEnd
-            }
-        },
+        end: project_line_end(page.end),
     };
     (metadata, page)
 }
@@ -2620,20 +2621,7 @@ fn project_document(
         total_lines: page.total_lines,
         original_bytes: page.logical_bytes,
         shown_lines: page.shown_lines,
-        end: match page.end {
-            rustx_execution_protocol::LineEnd::Complete => rustx_confined_fs::PageEnd::Complete,
-            rustx_execution_protocol::LineEnd::RequestedLimit => {
-                rustx_confined_fs::PageEnd::RequestedLimit
-            }
-            rustx_execution_protocol::LineEnd::LineLimit => rustx_confined_fs::PageEnd::LineLimit,
-            rustx_execution_protocol::LineEnd::ByteLimit => rustx_confined_fs::PageEnd::ByteLimit,
-            rustx_execution_protocol::LineEnd::FirstLineTooLarge { bytes } => {
-                rustx_confined_fs::PageEnd::FirstLineTooLarge { bytes: bytes.get() }
-            }
-            rustx_execution_protocol::LineEnd::OffsetPastEnd => {
-                rustx_confined_fs::PageEnd::OffsetPastEnd
-            }
-        },
+        end: project_line_end(page.end),
     };
     (metadata, page)
 }
