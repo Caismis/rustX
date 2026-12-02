@@ -128,11 +128,21 @@ impl NestedMounts {
 
 #[cfg(target_os = "linux")]
 #[derive(PartialEq, Eq)]
+enum MountRoot {
+    /// A plain absolute path within the backing filesystem.
+    Path(PathBuf),
+    /// A namespace handle such as `net:[4026533709]`. It addresses nothing
+    /// by path: descriptors inside such a mount keep failing closed.
+    Opaque,
+}
+
+#[cfg(target_os = "linux")]
+#[derive(PartialEq, Eq)]
 struct MountRecord {
     id: u64,
     parent: u64,
     device: (u32, u32),
-    root: PathBuf,
+    root: MountRoot,
     point: PathBuf,
 }
 
@@ -203,7 +213,7 @@ impl MountInventory {
                 id,
                 parent,
                 device: (device.0.parse().ok()?, device.1.parse().ok()?),
-                root: decode_mount_point(fields[3])?,
+                root: decode_mount_root(fields[3])?,
                 point: decode_mount_point(fields[4])?,
             });
         }
@@ -219,11 +229,10 @@ impl MountInventory {
 
     fn coordinate(&self, location: &DescriptorLocation) -> Option<PathBuf> {
         let record = self.record(location)?;
-        Some(
-            record
-                .root
-                .join(location.path.strip_prefix(&record.point).ok()?),
-        )
+        let MountRoot::Path(root) = &record.root else {
+            return None;
+        };
+        Some(root.join(location.path.strip_prefix(&record.point).ok()?))
     }
 
     fn backing_device(&self, location: &DescriptorLocation) -> Option<(u32, u32)> {
@@ -273,10 +282,18 @@ impl MountInventory {
         }
         // Mounted assets can live on another device or expose another subtree
         // of this device. Only overlapping backing roots affect this target.
+        // Opaque namespace roots address no path, so they never overlap one.
         Some(
-            !self.0.iter().filter(relevant).any(|record| {
-                record.device == target_device && destination.starts_with(&record.root)
-            }),
+            !self
+                .0
+                .iter()
+                .filter(relevant)
+                .any(|record| match &record.root {
+                    MountRoot::Path(root) => {
+                        record.device == target_device && destination.starts_with(root)
+                    }
+                    MountRoot::Opaque => false,
+                }),
         )
     }
 }
@@ -444,6 +461,22 @@ fn add_darwin_mount(mounts: &mut Vec<PathBuf>, root: &Path, mount: PathBuf) {
     if mount.starts_with(root) {
         mounts.push(mount);
     }
+}
+
+fn decode_mount_root(encoded: &[u8]) -> Option<MountRoot> {
+    if let Some(path) = decode_mount_point(encoded) {
+        return Some(MountRoot::Path(path));
+    }
+    // Namespace filesystems report a `kind:[id]` handle instead of a path.
+    // Anything else keeps the whole table unverifiable.
+    let encoded = std::str::from_utf8(encoded).ok()?;
+    let (kind, id) = encoded.split_once(':')?;
+    let id = id.strip_prefix('[')?.strip_suffix(']')?;
+    (!kind.is_empty()
+        && !kind.contains('\\')
+        && !id.is_empty()
+        && id.bytes().all(|byte| byte.is_ascii_digit()))
+    .then_some(MountRoot::Opaque)
 }
 
 #[cfg(target_os = "linux")]
@@ -720,6 +753,9 @@ mod tests {
             b"11 10 invalid / /skills rw - ext4 disk rw\n",
             b"11 10 8:1 / /skills rw - ext4 disk\n",
             b"11 10 8:1 / /skills rw - ext4 disk rw\n11 10 8:1 / /other rw - ext4 disk rw\n",
+            b"11 10 8:1 net:[x /skills rw - nsfs nsfs rw\n".as_slice(),
+            b"11 10 8:1 net:[] /skills rw - nsfs nsfs rw\n".as_slice(),
+            b"11 10 8:1 [4026533709] /skills rw - nsfs nsfs rw\n".as_slice(),
         ] {
             assert!(MountInventory::parse(table).is_none());
         }
@@ -760,6 +796,63 @@ mod tests {
         assert!(mounts.has_no_mount_below(Path::new("/skills/guides-other")));
         assert!(mounts.has_no_mount_below(Path::new("/skills/guides")));
         assert!(NestedMounts::parse(b"11 10 0:1 / /skills\\", Path::new("/skills")).is_none());
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn namespace_roots_parse_and_fail_closed_inside_their_mounts() {
+        let table = b"11 10 8:1 / / rw - ext4 disk rw\n\
+            12 11 0:5 net:[4026533709] /skills/netns rw shared:736 - nsfs nsfs rw\n\
+            13 11 0:2 /assets /skills/assets rw - tmpfs assets rw\n";
+        let mounts = MountInventory::parse(table).unwrap();
+        let location = |mount, device, path: &str| DescriptorLocation {
+            mount: Some(mount),
+            device,
+            inode: 1,
+            path: path.into(),
+        };
+        // A descriptor inside an opaque-root mount coordinates to nothing.
+        assert_eq!(
+            mounts.separates(
+                &location(11, (8, 1), "/skills"),
+                &location(12, (0, 5), "/skills/netns/package")
+            ),
+            None
+        );
+        assert_eq!(
+            mounts.separates(
+                &location(11, (8, 1), "/skills"),
+                &location(12, (8, 1), "/skills/netns/package")
+            ),
+            None
+        );
+        // Ordinary directories keep proving their coordinates beside the mount.
+        assert_eq!(
+            mounts.separates(
+                &location(11, (8, 1), "/skills"),
+                &location(13, (0, 2), "/skills/assets")
+            ),
+            Some(false)
+        );
+        assert_eq!(
+            mounts.separates(
+                &location(11, (8, 1), "/libraries"),
+                &location(13, (0, 2), "/skills/assets")
+            ),
+            Some(true)
+        );
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn snapshot_accepts_namespace_mounts_below_the_package() {
+        let table = b"11 10 8:1 / / rw - ext4 disk rw\n\
+            12 11 0:5 net:[4026533709] /skills/netns rw - nsfs nsfs rw\n\
+            13 11 0:5 mnt:[4026533158] /elsewhere rw - nsfs nsfs rw\n";
+        let mounts = NestedMounts::parse(table, Path::new("/skills")).unwrap();
+        assert!(!mounts.has_no_mount_below(Path::new("/skills")));
+        assert!(mounts.has_no_mount_below(Path::new("/skills/netns/package")));
+        assert!(mounts.has_no_mount_below(Path::new("/elsewhere")));
     }
 
     #[test]
