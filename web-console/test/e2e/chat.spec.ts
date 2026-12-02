@@ -8,6 +8,9 @@ import { test, expect, type Page } from '@playwright/test';
 import { startDogfood } from './dogfood-server';
 import { AppServerHost } from '../../../tui/src/app-server/host';
 
+/** Detached trace reading offset clear of the ledger's top-edge auto-paging band. */
+const DETACHED_TRACE_TOP = 300;
+
 /** Explicit older gestures assemble a reading window from bounded native pages. */
 async function loadOriginalHistory(page: Page) {
   const earlier = page.getByRole('button', { name: 'Load earlier', exact: true });
@@ -168,7 +171,10 @@ test('native history, rich settlement, real image previews, reconnect and native
     await expect.poll(() => ledger.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThan(2);
     await expect(trajectory.locator('[data-request-owner][data-state="running"]').first()).toBeVisible();
     // A reader away from the tail owns their position while live repair runs.
-    await ledger.evaluate(el => { el.scrollTop = 0; el.dispatchEvent(new Event('scroll')); });
+    // Stay clear of the top edge: the ledger pages in older history within 48px
+    // of it, and that prepend raises scrollTop by the inserted height while the
+    // anchored row stays in place.
+    await ledger.evaluate((el, top) => { el.scrollTop = top; el.dispatchEvent(new Event('scroll')); }, DETACHED_TRACE_TOP);
     const previousTraceTarget = await wire.attachedTarget(id);
     await connectionAction(page, 'Reconnect');
     await expect(page.getByLabel('Access token')).toBeHidden();
@@ -181,7 +187,7 @@ test('native history, rich settlement, real image previews, reconnect and native
     await expect.poll(() => ledger.evaluate(el => el.scrollHeight - el.clientHeight)).toBeGreaterThan(200);
     await ledger.evaluate(el => { el.scrollTop = el.scrollHeight; el.dispatchEvent(new Event('scroll')); });
     await expect(trajectory.locator('[data-request-owner][data-state="running"]').first()).toBeVisible();
-    await ledger.evaluate(el => { el.scrollTop = 0; el.dispatchEvent(new Event('scroll')); });
+    await ledger.evaluate((el, top) => { el.scrollTop = top; el.dispatchEvent(new Event('scroll')); }, DETACHED_TRACE_TOP);
     // Settlement appends the running Request's Assistant output, which then
     // hosts its marker in place of the Request's own seat.
     const running = trajectory.locator('[data-request-owner][data-state="running"]');
@@ -190,7 +196,7 @@ test('native history, rich settlement, real image previews, reconnect and native
     await fixture.release('settle-chat');
     await expect(settling).toHaveAttribute('data-state', 'completed');
     await expect(settling.locator('xpath=ancestor::*[@role="row"]')).toHaveAttribute('data-kind', 'assistant');
-    expect(await ledger.evaluate(el => el.scrollTop)).toBe(0);
+    expect(await ledger.evaluate(el => el.scrollTop)).toBe(DETACHED_TRACE_TOP);
     await returnHome(page); await page.getByRole('tab', { name: 'Chat', exact: true }).click();
     await expect(page.getByText('Settled', { exact: true })).toHaveCount(1);
     await expect(page.locator('[aria-label="Streaming response"]')).toHaveCount(0);

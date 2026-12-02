@@ -175,8 +175,16 @@ test('native distant reading rail, detached/latest follow and measured width in 
     await page.mouse.move(10, 10);
     const stops = await viewport.evaluate(el => {
       const owners = [...el.querySelectorAll<HTMLElement>('[data-chat-turn-owner]')].filter(row => !row.closest('[hidden]'));
-      const first = owners[0], next = owners.find(row => row.dataset.chatTurnOwner !== first.dataset.chatTurnOwner)!;
       const offset = el.scrollTop - el.getBoundingClientRect().top - Math.min(96, el.clientHeight * 0.2);
+      // Test a boundary inside the loaded window: the transcript opens inside
+      // the preceding Turn above the scroll range, and reaching that top edge
+      // pages in older history (Harness auto-paging), which shifts every later
+      // offset. The reading-line rule is the same for any rendered boundary.
+      const boundaries = owners.flatMap((row, at) => at > 0 && row.dataset.chatTurnOwner !== owners[at - 1].dataset.chatTurnOwner ? [at] : []);
+      const at = boundaries[Math.floor(boundaries.length / 2)]!;
+      let startAt = at - 1;
+      while (startAt > 0 && owners[startAt - 1].dataset.chatTurnOwner === owners[at - 1].dataset.chatTurnOwner) startAt--;
+      const first = owners[startAt], next = owners[at];
       const start = first.getBoundingClientRect().top + offset;
       const end = next.getBoundingClientRect().top + offset;
       return { first: first.dataset.chatTurnOwner!.slice(5), next: next.dataset.chatTurnOwner!.slice(5),
