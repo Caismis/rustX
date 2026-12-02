@@ -38,11 +38,15 @@ it('continues following the tail when an append enables virtualization', async (
 it('pages in older history once per top anchor when the reader reaches the top edge', () => {
   const loadEarlier = vi.fn();
   const f = fixture(100, { canLoadEarlier: true, loadEarlier });
+  f.pane.scrollTop = 40; fireEvent.scroll(f.pane);
+  expect(loadEarlier).not.toHaveBeenCalled();
+  fireEvent.wheel(f.pane, { deltaY: -20 });
   f.pane.scrollTop = 20; fireEvent.scroll(f.pane);
   expect(loadEarlier).toHaveBeenCalledTimes(1);
   fireEvent.scroll(f.pane);
   expect(loadEarlier).toHaveBeenCalledTimes(1);
   f.pane.scrollTop = 200; fireEvent.scroll(f.pane);
+  fireEvent.keyDown(f.pane, { key: 'Home' });
   f.pane.scrollTop = 20; fireEvent.scroll(f.pane);
   expect(loadEarlier).toHaveBeenCalledTimes(2);
 });

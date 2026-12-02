@@ -2905,7 +2905,7 @@
           "treatment": "Issue #421 semantic ledger adaptation; exact rustX native ownership replaces Harness runtime relationships."
         }
       ],
-      "local_sha256": "5ba9ed74feeb4ecdc4b867aa0a227098949cce1a167bc97bc90e8c1e42e3d27a"
+      "local_sha256": "3a76d30dce39f229bee9dbc853a70195b41bd4e60e8e2fc41ccde6863be8854f"
     },
     {
       "commit": "477b4f420553e8a52c2fbccc464d7561b239c443",

@@ -31,6 +31,7 @@ export function TrajectoryLedger({ ref, rows, first, activeKey, focusKey, onFocu
   const viewport = useRef<HTMLDivElement>(null);
   const followsTail = useRef(true);
   const topLoadFirst = useRef<string | undefined>(undefined);
+  const readerScrolling = useRef(false);
   const restoringFocus = useRef<string | undefined>(undefined);
   const prepend = useRef<{ first?: string; boundary?: string; key: string; offset: number } | null>(null);
   const virtualized = rows.length > 100;
@@ -125,17 +126,29 @@ export function TrajectoryLedger({ ref, rows, first, activeKey, focusKey, onFocu
     if (virtualized && (!box || !bounds || box.top < bounds.top - 1 || box.bottom > bounds.bottom + 1)) virtualizer.scrollToIndex(index, { align: 'auto' });
     if (node) { node.focus({ preventScroll: virtualized }); onFocused(); }
   });
+  function pageAtTop(pane: HTMLDivElement) {
+    if (pane.scrollTop > 48 || pane.scrollHeight - pane.clientHeight - pane.scrollTop <= 2) return;
+    if (!canLoadEarlier || loading || !first || topLoadFirst.current === first) return;
+    readerScrolling.current = false;
+    topLoadFirst.current = first;
+    requestOlder();
+  }
   const rendered = virtualized ? virtualizer.getVirtualItems().map(item => ({ row: rows[item.index]!, index: item.index, start: item.start })) : rows.map((row, index) => ({ row, index, start: 0 }));
-  return <div ref={viewport} className={trajectoryCss.ledger} data-trajectory-scroll="" role="table" aria-label={tx('trajectory:trajectory.trace-ledger')} aria-rowcount={rows.length} style={{ overflowAnchor: 'none' }} onScroll={event => {
+  return <div ref={viewport} className={trajectoryCss.ledger} data-trajectory-scroll="" role="table" aria-label={tx('trajectory:trajectory.trace-ledger')} aria-rowcount={rows.length} style={{ overflowAnchor: 'none' }}
+    onWheel={event => {
+      readerScrolling.current = event.deltaY < 0;
+      if (readerScrolling.current) pageAtTop(event.currentTarget);
+    }}
+    onTouchMove={() => { readerScrolling.current = true; }}
+    onPointerDown={event => { readerScrolling.current = event.target === event.currentTarget; }}
+    onKeyDownCapture={event => { readerScrolling.current = ['ArrowUp', 'PageUp', 'Home'].includes(event.key); }}
+    onScroll={event => {
     const pane = event.currentTarget;
     const atBottom = pane.scrollHeight - pane.clientHeight - pane.scrollTop <= 2;
     followsTail.current = atBottom;
     if (pane.scrollTop > 48) {
       topLoadFirst.current = undefined;
-    } else if (!atBottom && canLoadEarlier && !loading && first && topLoadFirst.current !== first) {
-      topLoadFirst.current = first;
-      requestOlder();
-    }
+    } else if (readerScrolling.current) pageAtTop(pane);
   }} onClick={event => { if (event.target === event.currentTarget) close(); }}>
     <div style={{ position: 'relative', ...(virtualized ? { height: virtualizer.getTotalSize() } : {}) }}>
       {rendered.map(({ row, index, start }) => {
