@@ -2,7 +2,7 @@
 
 use super::callbacks::{is_sed_in_place_option, run_danger_callback};
 use super::commands::{
-    READONLY_ALLOW_ANY_ARG_COMMANDS, READONLY_COMMAND_POLICIES, sorted_multiword_policies,
+    READONLY_ALLOW_ANY_ARG_COMMANDS, READONLY_COMMAND_POLICIES, READONLY_MULTIWORD_COMMAND_POLICIES,
 };
 use super::direct::{evaluate_direct_readonly_argv, is_find_write_option};
 use super::flags_walk::is_argv_allowed_by_policy;
@@ -69,16 +69,15 @@ pub fn analysis_contains_git(commands: &[BashCommandInvocation]) -> bool {
 }
 
 fn evaluate_prefix(argv: &[String]) -> Option<bool> {
-    for (prefix, policy) in sorted_multiword_policies() {
-        let words: Vec<&str> = prefix.split_whitespace().collect();
-        if !words
-            .iter()
-            .enumerate()
-            .all(|(i, w)| argv.get(i).map(String::as_str) == Some(*w))
+    for (prefix, policy) in READONLY_MULTIWORD_COMMAND_POLICIES.iter() {
+        let mut remaining = argv.iter();
+        if !prefix
+            .split_whitespace()
+            .all(|word| remaining.next().map(String::as_str) == Some(word))
         {
             continue;
         }
-        let args = &argv[words.len()..];
+        let args = remaining.as_slice();
         if args
             .iter()
             .any(|a| a.contains('$') || (a.contains('{') && (a.contains(',') || a.contains(".."))))
@@ -90,7 +89,7 @@ fn evaluate_prefix(argv: &[String]) -> Option<bool> {
                 return Some(false);
             }
         }
-        if !is_argv_allowed_by_policy(argv, &policy, &argv[0], words.len()) {
+        if !is_argv_allowed_by_policy(argv, policy, &argv[0], argv.len() - args.len()) {
             return Some(false);
         }
         return Some(true);

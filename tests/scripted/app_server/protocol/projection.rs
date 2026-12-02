@@ -61,7 +61,7 @@ async fn the_first_turn_publishes_the_bounded_projection_and_later_turns_never_r
         // The companion rendering: the wire row must equal `preview_of` of
         // the same boundary, normalized to one line and bounded at 120 chars.
         let expected =
-            crate::local_runtime::session::preview_of(&crate::message::types::UserMessageBlock {
+            crate::durable::preview::preview_of(&crate::message::types::UserMessageBlock {
                 id: crate::runtime::identity::MessageId::new("p05-companion"),
                 content: input(&text),
                 source: crate::message::types::UserSource::Human,

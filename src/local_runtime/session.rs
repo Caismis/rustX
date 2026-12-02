@@ -156,10 +156,6 @@ pub enum SessionTitleProvenance {
     },
 }
 
-/// The largest `/resume` row preview derived from a Session's first user
-/// message.
-const SESSION_PREVIEW_LIMIT: usize = 120;
-
 /// The largest page a native Session list request may return.
 pub const SESSION_LIST_PAGE_LIMIT: usize = 32;
 
@@ -500,8 +496,6 @@ pub use rustx_types::local_runtime::session::invalidations;
 mod lineage;
 mod metadata;
 mod projection;
-#[cfg(test)]
-pub(crate) use projection::preview_of;
 pub mod threads;
 mod title;
 pub use catalog_commit::CatalogCommitError;
