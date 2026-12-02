@@ -17,7 +17,7 @@
  */
 import { Children, useEffect, useRef } from 'react'
 import type { ReactNode } from 'react'
-import { focusWithoutRing, modalSelector, observeComposition } from '../primitives'
+import { focusWithoutRing, IconCloseOutlineRegular, modalSelector, observeComposition } from '../primitives'
 import type { DockLabels } from '../contract/adapter.ts'
 import { dockkitCss } from './dockkitCss';
 import { Popover, PopoverPopup } from '@/components/ui/popover'
@@ -110,7 +110,8 @@ export function TabMenu({ labels, anchor, onClose, onDismiss, extras }: TabMenuP
       >
         {onClose !== undefined && (
           <button type="button" role="menuitem" className={dockkitCss.menuItem} data-dockkit-menu-close onClick={onClose}>
-            {labels.closeTab}
+            <span className={dockkitCss.menuItemIcon} aria-hidden="true"><IconCloseOutlineRegular size={14} /></span>
+            <span className={dockkitCss.menuItemLabel}>{labels.closeTab}</span>
           </button>
         )}
         {/* Embedder items last: the kit's own item is the same in every menu, so

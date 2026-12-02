@@ -1,6 +1,6 @@
 import { useTranslation } from '../../locale/react';
 /* Copyright (c) 2026 DeepSeek. MIT. Adapted WorkspaceBrowser composition; see PROVENANCE.md. */
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import clsx from 'clsx';
 import { IconSearchOutline16, IconCloseFill14, IconProjectAddOutline16, IconEllipsisOutline16 } from '../primitives/icons';
 import { Menu } from '../primitives/Menu';
@@ -10,10 +10,43 @@ import type { DraftConversation, GroupNode, SessionNode } from './types';
 import { workspaceBrowserCss } from './workspaceBrowserCss';
 import { Input as TextInput } from '@/presentation/primitives/Input';
 
+const SESSION_BATCH_SIZE = 5;
+
+/** Running Session ids, observed only where folding needs them so execution
+ * transitions never re-render the browser itself. */
+export interface RunningSessions { subscribe(listener: () => void): () => void; getSnapshot(): readonly string[] }
+const emptyRunningSessions: readonly string[] = [];
+const NO_RUNNING: RunningSessions = { subscribe: () => () => undefined, getSnapshot: () => emptyRunningSessions };
+
+function WorkspaceSessionRows({ sessions, selected, running: runningStore, renderRow }: {
+  sessions: readonly SessionNode[];
+  selected?: string;
+  running: RunningSessions;
+  renderRow: (node: SessionNode) => ReactNode;
+}) {
+  const tx = useTranslation();
+  const running = useSyncExternalStore(runningStore.subscribe, runningStore.getSnapshot);
+  const baseline = sessions.reduce((count, node, index) => node.id === selected || node.running || running.includes(node.id) ? Math.max(count, index + 1) : count, SESSION_BATCH_SIZE);
+  const [limit, setLimit] = useState(baseline);
+  const visible = Math.max(baseline, limit);
+  // Keep automatically revealed rows in place until the user folds the list.
+  if (visible > limit) setLimit(visible);
+  const remaining = Math.max(0, sessions.length - visible);
+  const expanded = remaining === 0;
+  return <>
+    {sessions.slice(0, visible).map(renderRow)}
+    {sessions.length > baseline && <button type="button" className={workspaceBrowserCss.sessionOverflowButton} aria-expanded={expanded}
+      onClick={() => setLimit(expanded ? baseline : remaining <= SESSION_BATCH_SIZE ? Infinity : visible + SESSION_BATCH_SIZE)}>
+      {expanded ? tx('workspace:workspace-browser.show-less-sessions') : tx('workspace:workspace-browser.show-more-sessions', { count: remaining })}
+    </button>}
+  </>;
+}
+
 /** Native adapters supply facts/gestures. This component owns only visual state. */
 export function WorkspaceBrowser({ unclassified = [], groups, sessions, selected, draft, query, search, open, rename, fork, remove, pin, copyId, closeView, closeAllViews,
-  selectWorkspace, create, renameWorkspace, removeWorkspace, workspaceSettings, addWorkspace, addingWorkspace, refresh, previous, next, notices, renderSession = (_node, render) => render(_node) }: {
+  selectWorkspace, create, renameWorkspace, removeWorkspace, workspaceSettings, addWorkspace, addingWorkspace, refresh, previous, next, notices, renderSession = (_node, render) => render(_node), runningSessions = NO_RUNNING }: {
   draft?: DraftConversation;
+  runningSessions?: RunningSessions;
   unclassified?: readonly string[];
   renderSession?: (node: SessionNode, render: (node: SessionNode) => ReactNode) => ReactNode;
   workspaceSettings?: (id: string, label: string) => void;
@@ -66,7 +99,7 @@ export function WorkspaceBrowser({ unclassified = [], groups, sessions, selected
           onToggle={() => setCollapsed(value => value.includes(group.key) ? value.filter(id => id !== group.key) : [...value, group.key])}
           onSelect={() => group.workspaceId && selectWorkspace(group.workspaceId)} onCreate={() => group.workspaceId && create(group.workspaceId)}
           actions={group.workspaceId ? { settings: workspaceSettings ? () => workspaceSettings(group.workspaceId!, group.label) : undefined, rename: () => renameWorkspace(group.workspaceId!, group.label), delete: () => removeWorkspace(group.workspaceId!, group.label) } : undefined} />
-        {!collapsed.includes(group.key) && <>{group.key === draftGroup && draftRow}{group.sessions.map(row)}</>}
+        {!collapsed.includes(group.key) && <>{group.key === draftGroup && draftRow}<WorkspaceSessionRows sessions={group.sessions} selected={selected} running={runningSessions} renderRow={row} /></>}
       </div>)}
       {!flat && !query && groups.length > 0 && sessions.some(session => !unclassified.includes(session.id) && !groups.some(group => group.sessions.some(member => member.id === session.id))) && <details><summary>{tx('workspace:workspace-browser.sessions-outside-registered-workspaces')}</summary>{sessions.filter(session => !unclassified.includes(session.id) && !groups.some(group => group.sessions.some(member => member.id === session.id))).map(row)}</details>}
       {!flat && !query && groups.length > 0 && unclassified.length > 0 && <section aria-label={tx('workspace:association.unclassified')}><p>{tx('workspace:association.unclassified')}</p>{sessions.filter(session => unclassified.includes(session.id)).map(row)}</section>}

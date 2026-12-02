@@ -17,6 +17,49 @@ no old protocol path is retained. The picker uses existing Base UI modal and
 React Aria grid/search controls. Browser plugin is unavailable in this session;
 validation uses the repository's pinned Playwright/Chromium runner.
 
+## Subagent authoring layout
+
+Compared PI-Desktop `7ce62ea03` (`AgentSubagentsPage.tsx` and
+`SubagentEditorSheet.tsx`), ZCode `29628c9a` (`SubagentsSection.tsx`), and Claude
+Code's subagent documentation. The catalog separates activation from editing;
+the editor distinguishes a description used for delegation from instructions
+used at runtime. RustX groups profile, tools and skills, and advanced options
+into tabs while keeping its existing configuration scopes and single native
+write. Tool and skill discovery starts on opening their tab. No reference
+code or assets were copied.
+
+The editor and catalog share the bundled Iconify/Lucide picker introduced for
+Workflows. The selected identifier is stored in the owning named-Agent TOML as
+presentation metadata; it is not lowered into an Agent runtime profile.
+
+## MCP tool approvals and the A2UI Playground theme
+
+MCP detail follows the distinction in VS Code's tool and approval settings and
+Cursor's MCP management between exposing a tool and approving its invocation.
+The Web Console writes the native exact-tool permission object on the selected
+server. An omitted object inherits that server's rules. A `default` entry in an
+explicit object delegates to the corresponding built-in mode. No VS Code or
+Cursor source is included.
+
+The Express message renderer adapts CopilotKit A2UI Playground's catalog
+renderers from `CopilotKit/CopilotKit` at
+`535978c0ff44d7ee4132f69cca4e96f2ad16e968`, under
+`examples/showcases/a2ui-playground/src/`. Its controls and card styling come
+from coss ui (`cosscom/ui` at `11f4620946e5fb0e2c12a815388ccdf5b3120dd0`,
+MIT). `components/ui/` holds unmodified copies of coss ui's Base UI primitives
+from `packages/ui/src/components/`, with only import paths rewritten, the
+Spinner label translated and the portal positioners scoped to
+`.rustx-playground`. `surface.css` reproduces coss ui's neutral light/dark
+palette from `packages/ui/src/styles/globals.css`, and
+`design-systems/coss.tsx` maps the standard Badge, Button, Divider, Alert,
+Callout, Stat and Progress components onto those primitives. RustX scopes
+these styles to supported Express surfaces and retains its own parser and
+local bindings. CopilotKit runtime, provider, and unrelated catalog components
+are not included. The MIT notices are in
+`licenses/copilotkit-a2ui-playground.txt`, in
+`src/presentation/markdown/vendor/playground/components/ui/LICENSE` and in the
+shipped third-party notices.
+
 ## Settings information density (2026-11-08)
 
 Compared ZCode `29628c9acdb81b703bbd4080c207a0e7ce5e276e` SettingsPage,
@@ -1439,7 +1482,7 @@ Pinned dependencies adopted for demonstrated #393 requirements:
   rendered test pages, are never bundled, never modified and never
   redistributed with the Web Console, so they add no production notice.
 
-- `@base-ui/react` 1.8.0 (MIT), production, with `@base-ui/utils` 0.4.0
+- `@base-ui/react` 1.9.0 (MIT), production, with `@base-ui/utils` 0.5.0
   and `reselect` 5.3.0 added transitively. Its closure also makes the existing
   `@babel/runtime` 7.29.7 a production dependency. The normal notice generator
   reproduces the complete closure in `public/THIRD-PARTY-NOTICES.txt`; no
@@ -2968,11 +3011,14 @@ Behavioral and layout reference: local ZCode
 transactions and supports its own MCP fields rather than inventing unsupported
 ZCode protocol options. No bundled ZCode servers are included.
 
-The MCP glyph reuses the exact Lucide `Cable` path data from `lucide-react@1.17.0`,
-the version pinned by ZCode's lockfile:
-https://unpkg.com/lucide-react@1.17.0/dist/esm/icons/cable.mjs
-The ISC license is shipped in `public/LICENSE-Lucide-1.17.txt` and the generated
-third-party notices. Only the React SVG wrapper is local.
+The sidebar, MCP server list, and Agent tool settings use the Model Context
+Protocol glyph from the pinned `@lobehub/icons-static-svg` package. The license
+is included in the generated third-party notices.
+
+Sidebar navigation and its two header controls use a small, synchronous subset
+of the pinned Iconify Lucide collection (ISC), reproduced by
+`node scripts/sidebar-icons.ts`. Both packages are recorded in the generated
+third-party notices.
 
 
 Child statistics now use App Server v39's native `agent/statistics` reading.
@@ -5699,6 +5745,38 @@ Current UI references are refreshed for the added primary navigation. The former
 Workflow reference is frozen byte-for-byte in the comparator fixtures so its
 historical CI observations remain independently verifiable. Existing comparison
 policies, regions and deltas are unchanged.
+
+## Session scroll memory (2026-11-19)
+
+Reference inspected: DeepSeek Harness `ddefc45fbc7f8e46dd73185e68295696d1297887`,
+`packages/client/ui-chat/src/client/apply.ts`, `chat/use-chat-reading.ts` and
+`chat/use-chat-viewport.ts` (per-session `ChatScrollPosition` bookmark of
+anchor key, anchor offset and scroll offset), and ZCode
+`packages/ui/src/lib/chatSessionScrollMemory.ts` plus
+`packages/ui/src/v4/ConversationTimeline.tsx` (bounded per-session scroll
+memory whose pending restore refuses release while a temporary clamp could
+be mistaken for the final anchor). No source code is copied; rustX keeps its
+own anchor/intent coordinator.
+
+Only the selected Session mounts `ConversationLive`, so `ChatViewport` state
+was discarded on every A → B → A switch and each warm revisit restarted in
+follow mode at the tail. `ChatViewport` now keeps a bounded (200-entry)
+presentation-only `Map` keyed by Session, endpoint, authority and Conversation, saved on unmount from the
+maintained reading position — including an unsampled reader gesture — and
+restored on mount before the first layout frame. Following sessions store no
+position. A restored detached position whose anchor rows are not yet
+representable parks at the tail while `initialHistoryLoading` holds, then
+releases on the first matching anchor or the completed-window fallback;
+temporary clamps never become the saved position. Reader gestures, explicit
+latest, turn navigation and reading-scope resets still retire the pending
+restore. Native history reads, attachment fences and retry/trajectory owners
+are unchanged.
+
+Validation: `test/chat-viewport-regression.test.tsx` covers same-key
+restore, key isolation and the pending-restore park. The real-browser
+`test/e2e/session-switch-reading.spec.ts` seeds two 72-turn native histories
+and measures click → stable correct text plus scroll retention across warm
+B → A → B → A switches.
 
 ## Compaction presentation
 

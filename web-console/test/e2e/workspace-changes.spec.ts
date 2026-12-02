@@ -1,6 +1,5 @@
 import { test,expect } from '@playwright/test';
 import { captureEvidence, expectStableScreenshot } from './screenshot';
-import { selectCossOption } from './coss-select';
 const origin=`http://127.0.0.1:${process.env.RUSTX_E2E_FIXTURE_PORT??5174}`;
 for(const width of [1440,390])test(`completed turn changes and sampled back-to-bottom at ${width}px`,async({page})=>{
   const errors:string[]=[];page.on('pageerror',error=>errors.push(error.message));
@@ -29,20 +28,22 @@ for(const width of [1440,390])test(`completed turn changes and sampled back-to-b
   await card.getByRole('button',{name:'View changes to src/file-2.ts',exact:true}).click();
   const review=page.locator('[data-changes-review]');
   await expect(review).toBeVisible();
-  await expect(review.getByRole('combobox')).toContainText('1');
+  const fileSelector = review.getByRole('button',{name:'Select a file',exact:true});
+  await expect(review.locator('[data-review-file]')).toHaveAttribute('data-review-file','/workspace/A/src/file-2.ts');
+  const chooseFile = async (name: string) => { await fileSelector.click(); await page.getByRole('menuitem',{name:new RegExp(name.replaceAll('.','\\.'))}).click(); };
   await expect(review.locator('[data-change-comparison]')).toContainText('export const enabled = true;');
   await expectStableScreenshot(review,`turn-changes-review-${width}.png`);
-  await selectCossOption(review.getByRole('combobox'), '4');
-  await expect(review.locator('[data-change-comparison]')).toContainText('src/file-5.ts');
+  await chooseFile('src/file-5.ts');
+  await expect(review.locator('[data-review-file]')).toHaveAttribute('data-review-file','/workspace/A/src/file-5.ts');
   if(width===1440) {
     await page.getByRole('tab',{name:'Trajectory',exact:true}).click();
     await expect(page.getByRole('tab',{name:'Trajectory',exact:true})).toHaveAttribute('aria-selected','true');
-    await selectCossOption(review.getByRole('combobox'), '2');
+    await chooseFile('src/file-3.ts');
     await expect(review.locator('[data-change-comparison]')).toContainText('export const enabled = true;');
     await page.getByRole('tab',{name:'Chat',exact:true}).click();
     await expect(page.getByLabel('Canonical conversation')).toBeVisible();
-    await selectCossOption(review.getByRole('combobox'), '0');
-    await expect(review.locator('[data-change-comparison]')).toContainText('src/file-1.ts');
+    await chooseFile('src/file-1.ts');
+    await expect(review.locator('[data-review-file]')).toHaveAttribute('data-review-file','/workspace/A/src/file-1.ts');
     await expect(review.locator('[data-change-comparison]')).toContainText('export const enabled = true;');
   }
   expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);

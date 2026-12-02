@@ -22,8 +22,14 @@ for (const locale of ['en', 'zh'] as const) for (const narrow of [false, true]) 
     await file.click({ button: 'right' });
     const menu = page.locator('[data-dockkit-tab-menu]');
     const close = menu.getByRole('menuitem', { name: locale === 'en' ? 'Close' : '关闭', exact: true });
+    const closeOthers = menu.getByRole('menuitem', { name: locale === 'en' ? 'Close other tabs' : '关闭其他标签页', exact: true });
     await expect(menu).toBeVisible();
-    await expect(menu.getByRole('menuitem')).toHaveCount(1);
+    // The file is the last tab: it closes alone or leaves its siblings, with no
+    // right-hand group to close.
+    await expect(menu.getByRole('menuitem')).toHaveCount(2);
+    await expect(close).toBeVisible();
+    await expect(closeOthers).toBeEnabled();
+    await expect(menu.getByRole('menuitem', { name: locale === 'en' ? 'Close tabs to the right' : '关闭右侧标签页' })).toHaveCount(0);
     await expect(files).toHaveAttribute('aria-selected', 'true');
     await expect(panel.locator('[data-dockkit-float]')).toHaveCount(0);
     expect(await menu.evaluate(element => {
@@ -31,7 +37,7 @@ for (const locale of ['en', 'zh'] as const) for (const narrow of [false, true]) 
       return { padding: style.padding, minWidth: style.minWidth,
         matchesRadius: style.borderRadius === style.getPropertyValue('--dsw-radius-lg').trim(),
         withinViewport: box.left >= 0 && box.right <= innerWidth };
-    })).toEqual({ padding: '4px', minWidth: '96px', matchesRadius: true, withinViewport: true });
+    })).toEqual({ padding: '4px', minWidth: '148px', matchesRadius: true, withinViewport: true });
     await close.hover();
     await page.screenshot({ path: info.outputPath('tab-context-menu.png') });
 

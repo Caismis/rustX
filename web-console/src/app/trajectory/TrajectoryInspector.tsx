@@ -1,6 +1,6 @@
 import { modelToolCall } from '../../../../protocol/app-server/model-tool-call';
 import { canonicalLocatorKey } from '../../../../protocol/app-server/content-identity';
-import {traceInspectionHead} from '../../client/trace';
+import { isComposedTraceId, originalTraceId, traceInspectionHead } from '../../client/trace';
 import {traceRequestAccepts,sameTraceStep,traceOccurrenceKey,traceFieldKey} from '../../../../protocol/app-server/trace-identity';
 import type { TraceDisplayBlock } from '../../client/trace-content';
 import { completeTools } from '../../client/request-system';
@@ -10,7 +10,7 @@ import { Button } from '../../presentation/primitives/Button';
 import { parseJson, isJsonNumber } from '../../presentation/primitives/json';
 import type { Translate } from '../../locale/translation';
 import { useTranslation } from '../../locale/react';
-import { backgroundLaunch } from '../../bindings/jobs';
+import { backgroundLaunch, bashOutput, bashPromotion } from '../../bindings/jobs';
 import { READ_IMAGE_RECEIPT, READ_IMAGE_TOOL, readImageName } from '../../bindings/tools';
 import { traceStateLabel } from '../../bindings/status-labels';
 import { ToolDetails } from '../../presentation/agent/ToolDetails';
@@ -30,6 +30,7 @@ import { structuredPatch } from 'diff';
 import type { TraceArtifact, TraceContentBlock, TraceDetail, TraceJson, TraceRecord, TraceToolDefinition, WorkflowNodeInstance } from '../../../../protocol/app-server/v82';
 import { writeClipboard } from '../../presentation/primitives/clipboard';
 import { JsonTree, type JsonTreeLabels } from '../../presentation/primitives/JsonTree';
+import { trajectoryStringWrappingStore, useTrajectoryStringWrapping } from './preferences';
 import { IconCheckOutline16, IconChevronRightOutline14, IconCopyOutline16, IconWrapLinesOutline16 } from '../../presentation/primitives/icons';
 import { MarkdownText } from '../../presentation/markdown/MarkdownText';
 import { CodeBlock } from '../../presentation/markdown/CodeBlock';
@@ -42,6 +43,7 @@ import { useWorkflowNodeContent } from './useWorkflowNodeContent';
 import { workflowStatus } from '../agent/workflow-state';
 import { MessageVersionPager } from '../agent/UserMessageVersions';
 import type { TrajectoryRowActions } from './TrajectoryRow';
+import { traceUserVersion } from './message-version';
 
 type RecordState = 'complete' | 'running' | 'error';
 
@@ -152,11 +154,19 @@ export function WorkflowNodeReadInspector({ node, error, onRetry, onClose }: { n
   </>;
 }
 
+function jsonStringWrapping(tx: Translate) {
+  return {
+    getDefault: trajectoryStringWrappingStore.getSnapshot,
+    setDefault: trajectoryStringWrappingStore.set,
+    label: tx('trajectory:record.wrap-lines'),
+  };
+}
+
 function Json({ value, label, preview = false, error = false }: { value: unknown; label: string; preview?: boolean; error?: boolean }) {
   const tx = useTranslation();
   const className = [preview ? trajectoryCss.jsonPreview : trajectoryCss.jsonPayload, error ? trajectoryCss.errorPayload : undefined].filter(Boolean).join(' ');
   if (value === null || typeof value !== 'object' || isJsonNumber(value)) return <pre className={[trajectoryCss.payload, preview ? trajectoryCss.payloadPreview : undefined, error ? trajectoryCss.errorPayload : undefined].filter(Boolean).join(' ')}>{JSON.stringify(value)}</pre>;
-  return <JsonTree data={value} label={label} labels={jsonLabels(tx)} collapsedStringLines={preview ? 3 : 12} className={className} />;
+  return <JsonTree data={value} label={label} labels={jsonLabels(tx)} stringWrapping={jsonStringWrapping(tx)} collapsedStringLines={preview ? 3 : 12} className={className} />;
 }
 
 function parseJsonContainer(value: string): object | undefined {
@@ -399,6 +409,16 @@ function ToolResult({ record, detail, preview = false }: { record: TraceRecord; 
   const blocks = imageRead ? result.blocks.filter(block => block.type !== 'text' || block.text.truncated || block.text.text !== READ_IMAGE_RECEIPT) : result.blocks;
   const block = result.blocks.length === 1 ? result.blocks[0] : undefined;
   const value = block?.type === 'json' && !block.value.truncated ? block.value.value : undefined;
+  const bash = record.tool?.tool_id === 'tool-bash';
+  const promotion = bash && !error && block?.type === 'text' ? bashPromotion(block.text.text) : undefined;
+  if (promotion) return <div>
+    <p>{tx('common:activity.background-promoted')}</p>
+    <p>{tx('common:activity.job-title', { id: promotion.jobId })}</p>
+    <pre className={trajectoryCss.payload}>{promotion.outputPath}</pre>
+    {promotion.truncated && <p>{tx('common:activity.job-output-truncated')}</p>}
+    {promotion.output && <pre className={trajectoryCss.resultBlockText}>{promotion.output}</pre>}
+    <Attachments artifacts={artifacts} preview={preview}/>
+  </div>;
   const launch = !error ? backgroundLaunch(value, record.tool?.name ?? '') : undefined;
   if (launch) return <div><p>{tx('common:activity.background-started')}</p><p>{tx('common:activity.job-title', { id: launch.jobId })}</p><pre className={trajectoryCss.payload}>{launch.outputPath}</pre><Attachments artifacts={artifacts} preview={preview}/></div>;
   // The overview shares Chat's recorded details. Result keeps the original
@@ -415,7 +435,9 @@ function ToolResult({ record, detail, preview = false }: { record: TraceRecord; 
   if (json !== undefined && !error) return <><Json value={json} label={tx('trajectory:record.result-json')} preview={preview} /><Attachments artifacts={artifacts} preview={preview} imageName={imageName} /></>;
   return <div className={[trajectoryCss.resultBlocks, preview ? trajectoryCss.resultBlocksPreview : undefined, error ? trajectoryCss.errorPayload : undefined].filter(Boolean).join(' ')}>
     {error && result.detail?.text && <pre className={trajectoryCss.resultBlockText}>{result.detail.text}</pre>}
-    {blocks.map((block, index) => block.type === 'json'
+    {blocks.map((block, index) => block.type === 'json' && bash && bashOutput(block.value.value) !== undefined
+      ? <pre key={index} className={trajectoryCss.resultBlockText}>{bashOutput(block.value.value) || tx('trajectory:record.no-output')}</pre>
+      : block.type === 'json'
       ? <Json key={index} value={block.value.value} label={tx('trajectory:record.result-json')} preview={preview} error={error} />
       : block.type === 'image' || block.type === 'file' ? null
         : rawBlockContent(block) !== '' ? <pre key={index} className={trajectoryCss.resultBlockText}>{rawBlockContent(block)}</pre> : null)}
@@ -442,7 +464,7 @@ function Schema({ definition, preview = false }: { definition: TraceToolDefiniti
     <section className={trajectoryCss.schemaParameters}>
       <h4 className={trajectoryCss.schemaParametersTitle}>{tx('trajectory:record.parameters')}</h4>
       {parameters !== null && typeof parameters === 'object'
-        ? <JsonTree data={parameters} label={tx('trajectory:record.named-parameters-json', { name: definition.name })} labels={jsonLabels(tx)} collapsedStringLines={preview ? 3 : 12} className={trajectoryCss.schemaTree} />
+        ? <JsonTree data={parameters} label={tx('trajectory:record.named-parameters-json', { name: definition.name })} labels={jsonLabels(tx)} stringWrapping={jsonStringWrapping(tx)} collapsedStringLines={preview ? 3 : 12} className={trajectoryCss.schemaTree} />
         : <pre className={`${trajectoryCss.payload} ${preview ? trajectoryCss.payloadPreview : ''}`}>{JSON.stringify(parameters)}</pre>}
     </section>
   </div>;
@@ -467,7 +489,7 @@ function CopyAction({ text, label }: { text: string; label: string }) {
 function ProgramInput({ source, language, args, onOpen }: { source: string; language: string | undefined; args: TraceJson | null | undefined; onOpen?: () => void }) {
   const tx = useTranslation();
   const contents = useId();
-  const [wrapped, setWrapped] = useState(false);
+  const [wrapped, setWrapped] = useTrajectoryStringWrapping();
   const [showJson, setShowJson] = useState(false);
   const actions = <span className={trajectoryCss.programActions}>
     {!showJson && language !== undefined && <span className={trajectoryCss.programLanguage}>{language}</span>}
@@ -547,7 +569,7 @@ function ToolCatalog({ tools }: { tools: readonly TraceToolDefinition[] }) {
       <div className={trajectoryCss.toolCatalogDefinition}>
         {tool.description.text !== '' && <p className={trajectoryCss.toolCatalogFullDescription}>{tool.description.text}</p>}
         {tool.input_schema.value !== null && typeof tool.input_schema.value === 'object'
-          ? <JsonTree data={tool.input_schema.value} label={tx('trajectory:record.named-parameters-json', { name: tool.name })} labels={jsonLabels(tx)} className={trajectoryCss.toolCatalogTree} />
+          ? <JsonTree data={tool.input_schema.value} label={tx('trajectory:record.named-parameters-json', { name: tool.name })} labels={jsonLabels(tx)} stringWrapping={jsonStringWrapping(tx)} className={trajectoryCss.toolCatalogTree} />
           : <pre className={trajectoryCss.payload}>{JSON.stringify(tool.input_schema.value)}</pre>}
       </div>
     </details>)}
@@ -609,7 +631,7 @@ export interface TrajectoryInspectorProps {
  */
 export function TrajectoryInspector({ detailPage,detailReader,item, facet, onFacet, detail, loading,stale,error,onLoadDetail,onLoadEarlier, onClose, location, records, executions, requestNumbers, completeHistory, onOpen, onOpenWorkflowCanvas, messageHistory }: TrajectoryInspectorProps) {
   const tx = useTranslation();
-  const inspection=detailPage?traceInspectionHead(detailPage,item.record.id):undefined;
+  const inspection=detailPage?traceInspectionHead(detailPage,originalTraceId(item.record.id)):undefined;
   const messagesHead=inspection?.content.type==='messages'?inspection.content.page:undefined;
   const record = item.record;
   // The selected durable content head never replaces the outer live lifecycle.
@@ -629,17 +651,19 @@ export function TrajectoryInspector({ detailPage,detailReader,item, facet, onFac
     return <Json value={nodeContent.values[field]} label={tx(field === 'input' ? 'trajectory:tab.payload' : 'trajectory:tab.result')} preview={preview}/>;
   };
   const predecessor=record.request?.predecessor;
-  const previous=predecessor?.availability==='available'?records.find(row=>row.request&&(predecessor.request_id!=null?row.request.request_id===predecessor.request_id:predecessor.request_id_source!=null&&row.request.request_id_source!=null&&traceFieldKey(predecessor.request_id_source)===traceFieldKey(row.request.request_id_source))):undefined;
-  const previousSequence=previous&&/^trace:(0|[1-9][0-9]*)$/.exec(previous.id)?.[1];
+  const previous=!isComposedTraceId(record.id)&&predecessor?.availability==='available'?records.find(row=>row.request&&(predecessor.request_id!=null?row.request.request_id===predecessor.request_id:predecessor.request_id_source!=null&&row.request.request_id_source!=null&&traceFieldKey(predecessor.request_id_source)===traceFieldKey(row.request.request_id_source))):undefined;
+  const previousSequence=previous&&!isComposedTraceId(previous.id)&&/^trace:(0|[1-9][0-9]*)$/.exec(previous.id)?.[1];
   const previousDomain=previousSequence?`trace.records.${previousSequence}.detail.request.effective_system_prompt`:undefined;
   const native = useTraceContent(detailPage, detailReader, inspection, item, active, previousDomain);
   const resolved = native?.content;
-  // An adoption can represent several inputs. Only the ledger row's own ID has a pager there.
+  // Grouped inputs use their own canonical positions inside the inspector.
   const adoptedVersions = messageHistory && item.type === 'RecordRow' && record.kind === 'user'
+    && !traceUserVersion(record, messageHistory.versions)
     ? (resolved?.messages ?? messagesHead?.items ?? []).flatMap(message => {
+      if (!message.ordinary_input) return [];
       const key = canonicalLocatorKey(message.locator);
       const family = messageHistory.versions.get(key);
-      if (!family || (family.current.message_id && family.current.message_id === record.message_id)) return [];
+      if (!family) return [];
       const label = message.preview?.text || message.attachments.find(file => file.name)?.name || tx('trajectory:request.no-content');
       return [<li key={key}><span className={trajectoryCss.contentText} title={label}>{label}</span><MessageVersionPager compact family={family}
         disabled={messageHistory.disabled} onSwitch={messageHistory.switchVersion}/></li>];

@@ -1,0 +1,311 @@
+@layer theme, base, components, utilities;
+@import "tailwindcss/theme.css" layer(theme);
+@import "tailwindcss/utilities.css" layer(utilities) source(none);
+@import "./a2ui/catalog/renderers/renderers.css";
+
+@source "./";
+@custom-variant dark (&:where(body[data-ds-dark-theme] *));
+
+@theme inline {
+  --font-heading: var(--font-sans);
+  --color-chart-5: var(--chart-5);
+  --color-chart-4: var(--chart-4);
+  --color-chart-3: var(--chart-3);
+  --color-chart-2: var(--chart-2);
+  --color-chart-1: var(--chart-1);
+  --color-ring: var(--ring);
+  --color-input: var(--input);
+  --color-border: var(--border);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-info: var(--info);
+  --color-info-foreground: var(--info-foreground);
+  --color-success: var(--success);
+  --color-success-foreground: var(--success-foreground);
+  --color-warning: var(--warning);
+  --color-warning-foreground: var(--warning-foreground);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-accent: var(--accent);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-muted: var(--muted);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-secondary: var(--secondary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-primary: var(--primary);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-popover: var(--popover);
+  --color-card-foreground: var(--card-foreground);
+  --color-card: var(--card);
+  --color-foreground: var(--foreground);
+  --color-background: var(--background);
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+  --radius-2xl: calc(var(--radius) + 8px);
+}
+
+/* The color overlays and hairlines are drawn in: near-black on light, white on dark. */
+.rustx-playground {
+  --ink: 0.21 0.012 285;
+}
+body[data-ds-dark-theme] .rustx-playground {
+  --ink: 1 0 0;
+}
+
+/* ───────────────────────── Design system ─────────────────────────
+   coss ui's neutral palette (packages/ui/src/styles/globals.css), light and dark, with its chart and
+   status colors. Light is the default; dark applies under body[data-ds-dark-theme], the attribute the
+   Web Console's appearance setting toggles. The playground's --a2-* tokens map onto the same palette. */
+.rustx-playground {
+  --radius: 0.625rem;
+  --background: var(--color-white);
+  --foreground: var(--color-neutral-800);
+  --card: var(--color-white);
+  --card-foreground: var(--color-neutral-800);
+  --popover: var(--color-white);
+  --popover-foreground: var(--color-neutral-800);
+  --primary: var(--color-neutral-800);
+  --primary-foreground: var(--color-neutral-50);
+  --secondary: --alpha(var(--color-black) / 4%);
+  --secondary-foreground: var(--color-neutral-800);
+  --muted: --alpha(var(--color-black) / 4%);
+  --muted-foreground: color-mix(in srgb, var(--color-neutral-500) 90%, var(--color-black));
+  --accent: --alpha(var(--color-black) / 4%);
+  --accent-foreground: var(--color-neutral-800);
+  --destructive: var(--color-red-500);
+  --destructive-foreground: var(--color-red-700);
+  --info: var(--color-blue-500);
+  --info-foreground: var(--color-blue-700);
+  --success: var(--color-emerald-500);
+  --success-foreground: var(--color-emerald-700);
+  --warning: var(--color-amber-500);
+  --warning-foreground: var(--color-amber-700);
+  --border: --alpha(var(--color-black) / 8%);
+  --input: --alpha(var(--color-black) / 10%);
+  --ring: var(--color-neutral-400);
+  --chart-1: var(--color-orange-600);
+  --chart-2: var(--color-teal-600);
+  --chart-3: var(--color-cyan-900);
+  --chart-4: var(--color-amber-400);
+  --chart-5: var(--color-amber-500);
+  --ts-chart-1: var(--chart-1);
+  --ts-chart-2: var(--chart-2);
+  --ts-chart-3: var(--chart-3);
+  --ts-chart-4: var(--chart-4);
+  --ts-chart-5: var(--chart-5);
+  --ts-chart-6: var(--color-neutral-500);
+  --a2-surface: var(--card);
+  --a2-surface-2: color-mix(in srgb, var(--card), var(--color-black) 2%);
+  --a2-line: var(--border);
+  --a2-line-strong: --alpha(var(--color-black) / 14%);
+  --a2-radius: calc(var(--radius) + 8px);
+  --a2-accent: var(--info);
+  --a2-positive: var(--success-foreground);
+  --a2-negative: var(--destructive-foreground);
+  --a2-warning: var(--warning-foreground);
+  --a2-info: var(--info-foreground);
+}
+body[data-ds-dark-theme] .rustx-playground {
+  --background: color-mix(in srgb, var(--color-neutral-950) 96%, var(--color-white));
+  --foreground: var(--color-neutral-100);
+  --card: color-mix(in srgb, var(--background) 98%, var(--color-white));
+  --card-foreground: var(--color-neutral-100);
+  --popover: color-mix(in srgb, var(--background) 96%, var(--color-white));
+  --popover-foreground: var(--color-neutral-100);
+  --primary: var(--color-neutral-100);
+  --primary-foreground: var(--color-neutral-800);
+  --secondary: --alpha(var(--color-white) / 4%);
+  --secondary-foreground: var(--color-neutral-100);
+  --muted: --alpha(var(--color-white) / 4%);
+  --muted-foreground: color-mix(in srgb, var(--color-neutral-500) 90%, var(--color-white));
+  --accent: --alpha(var(--color-white) / 4%);
+  --accent-foreground: var(--color-neutral-100);
+  --destructive: color-mix(in srgb, var(--color-red-500) 90%, var(--color-white));
+  --destructive-foreground: var(--color-red-400);
+  --info: var(--color-blue-500);
+  --info-foreground: var(--color-blue-400);
+  --success: var(--color-emerald-500);
+  --success-foreground: var(--color-emerald-400);
+  --warning: var(--color-amber-500);
+  --warning-foreground: var(--color-amber-400);
+  --border: --alpha(var(--color-white) / 6%);
+  --input: --alpha(var(--color-white) / 8%);
+  --ring: var(--color-neutral-500);
+  --chart-1: var(--color-blue-700);
+  --chart-2: var(--color-emerald-500);
+  --chart-3: var(--color-amber-500);
+  --chart-4: var(--color-purple-500);
+  --chart-5: var(--color-rose-500);
+  --ts-chart-1: var(--color-blue-500);
+  --ts-chart-6: var(--color-neutral-500);
+  --a2-surface-2: color-mix(in srgb, var(--card), var(--color-white) 4%);
+  --a2-line-strong: --alpha(var(--color-white) / 12%);
+}
+/* coss's Card: its fill, its shadow-xs/5 and the 1px edge highlight (on top in dark mode). */
+.rustx-playground .a2-card {
+  background: var(--a2-surface);
+  box-shadow:
+    0 1px 2px 0 oklch(0 0 0 / 5%),
+    0 1px 0 0 oklch(0 0 0 / 4%);
+}
+body[data-ds-dark-theme] .rustx-playground .a2-card {
+  box-shadow:
+    0 1px 2px 0 oklch(0 0 0 / 5%),
+    inset 0 1px 0 0 oklch(1 0 0 / 6%);
+}
+.rustx-playground .a2-chart {
+  color: var(--muted-foreground);
+}
+
+@layer components {
+  /* Base card: every boxed component uses it. */
+  .a2-card {
+    background:
+      linear-gradient(180deg, var(--a2-card-sheen), transparent 40%),
+      var(--a2-surface);
+    border: 1px solid var(--a2-line);
+    border-radius: var(--a2-radius);
+    box-shadow: var(--a2-card-shadow);
+  }
+  /* Inset well inside a card (rows, chips, mini panels). */
+  .a2-well {
+    background: oklch(var(--ink) / 3%);
+    border: 1px solid var(--a2-line);
+    border-radius: 10px;
+  }
+  /* A heading's context line: sentence case, quiet, never a tracked uppercase kicker. */
+  .a2-label {
+    font-size: 12.5px;
+    font-weight: 500;
+    color: var(--muted-foreground);
+  }
+  .a2-chart {
+    color: var(--a2-chart-ink);
+  }
+  .a2-chart svg text {
+    font-family: var(--font-sans);
+  }
+}
+
+/* Gen UI sizes every h2 to h4 inside a surface (1.5, 1.25 and 1em, all 600), unlayered, so it outranks the
+   catalog's own Tailwind sizes: a Heading came out at one size whatever its level, and a table's title at
+   20px beside a 13.5px chart title. Headings take their own type back here, and one that sets none keeps the
+   page's. Kept at one element's specificity so a design system's heading rules still win, and off Markdown,
+   which sizes its own headings (below). */
+:where(.a2ui-surface) :is(h2, h3, h4):where(:not(.a2-md *)) {
+  font-size: revert-layer;
+  font-weight: revert-layer;
+  line-height: revert-layer;
+}
+
+/* Markdown + code inside surfaces */
+.a2-md > * + * {
+  margin-top: 0.6em;
+}
+.a2-md h1,
+.a2-md h2,
+.a2-md h3 {
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+.a2-md h1 {
+  font-size: 18px;
+}
+.a2-md h2 {
+  font-size: 16px;
+}
+.a2-md h3 {
+  font-size: 14px;
+}
+.a2-md ul {
+  list-style: disc;
+  padding-left: 1.2em;
+}
+.a2-md ol {
+  list-style: decimal;
+  padding-left: 1.3em;
+}
+.a2-md li + li {
+  margin-top: 0.25em;
+}
+.a2-md li::marker {
+  color: var(--muted-foreground);
+}
+.a2-md a {
+  color: var(--a2-accent);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  text-decoration-color: color-mix(in oklch, var(--a2-accent) 40%, transparent);
+}
+.a2-md strong {
+  font-weight: 600;
+  color: var(--foreground);
+}
+.a2-md code {
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 0.88em;
+  padding: 0.1em 0.35em;
+  border-radius: 5px;
+  background: oklch(var(--ink) / 7%);
+}
+.a2-md blockquote {
+  border-left: 2px solid var(--a2-line-strong);
+  padding-left: 0.9em;
+  color: var(--muted-foreground);
+}
+.a2-md table {
+  width: 100%;
+  font-size: 12.5px;
+  border-collapse: collapse;
+}
+.a2-md th,
+.a2-md td {
+  border-bottom: 1px solid var(--a2-line);
+  padding: 6px 8px;
+  text-align: left;
+}
+.a2-code {
+  --sh-class: oklch(0.55 0.14 70);
+  --sh-identifier: oklch(0.3 0.02 285);
+  --sh-sign: oklch(0.5 0.02 285);
+  --sh-property: oklch(0.48 0.12 235);
+  --sh-entity: oklch(0.5 0.13 160);
+  --sh-jsxliterals: oklch(0.4 0.05 285);
+  --sh-string: oklch(0.5 0.12 150);
+  --sh-keyword: oklch(0.5 0.18 300);
+  --sh-comment: oklch(0.58 0.015 285);
+}
+body[data-ds-dark-theme] .a2-code {
+  --sh-class: oklch(0.82 0.12 75);
+  --sh-identifier: oklch(0.9 0.02 285);
+  --sh-sign: oklch(0.65 0.02 285);
+  --sh-property: oklch(0.78 0.1 225);
+  --sh-entity: oklch(0.8 0.13 160);
+  --sh-jsxliterals: oklch(0.85 0.05 285);
+  --sh-string: oklch(0.8 0.12 150);
+  --sh-keyword: oklch(0.74 0.16 300);
+  --sh-comment: oklch(0.55 0.02 285);
+}
+
+
+.rustx-playground {
+  font-family: inherit;
+  min-width: 0;
+}
+@layer base {
+.rustx-playground *, .rustx-playground *::before, .rustx-playground *::after {
+  box-sizing: border-box;
+  border-width: 0;
+  border-style: solid;
+  border-color: var(--border);
+}
+.rustx-playground img, .rustx-playground video { display: block; max-width: 100%; }
+.rustx-playground button, .rustx-playground input, .rustx-playground select, .rustx-playground textarea {
+  font: inherit;
+  color: inherit;
+}
+.rustx-playground :where(figure, h1, h2, h3, h4, p, ul, ol, dl, dd) { margin: 0; }
+.rustx-playground :where(ul, ol) { padding: 0; list-style-position: inside; }
+.rustx-playground button:enabled { cursor: pointer; }
+}

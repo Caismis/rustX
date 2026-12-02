@@ -13,7 +13,7 @@ import { settingsTransactionOwners } from '../src/app/settings/Settings';
 import { userSettingsTarget, workspaceSettingsTarget } from '../src/app/settings/projection';
 import { OutcomeUncertain, RpcFailure } from '../src/client/errors';
 import {
-  chooseOption, confirmAction, openMcpContractEditor, openResourceRow, openSettingsPage, settingsReady, SettingsSurface,
+  chooseOption, confirmAction, selectMcpDetailTab, openResourceRow, openSettingsPage, settingsReady, SettingsSurface,
 } from './settings-harness';
 import { cfg3Client, cfg3Host } from './cfg3-fixture';
 afterEach(cleanup);
@@ -329,8 +329,10 @@ async function mcpDetail(s: Subject) {
   await openResourceModule('mcp');
   await openResourceRow('search');
   fireEvent.change(screen.getByLabelText('Command'), { target: { value: 'search-server-2' } });
+  selectMcpDetailTab('Permissions');
   const selection = screen.getByRole('form', { name: 'Tools: search' });
   await chooseOption('Selection', 'All', within(selection));
+  selectMcpDetailTab('Connection');
 }
 
 it('S2-06 an uncertain definition save never submits the root selection on its behalf', async () => {
@@ -364,6 +366,8 @@ it('S2-06 a rejected definition and a saved selection are reported as two outcom
   // The rejected definition keeps its draft; the selection's success is not
   // the definition's — it committed as its own independent unit anyway.
   expect((screen.getByLabelText('Command') as HTMLInputElement).value).toBe('search-server-2');
+  // The selection's own write already committed during mcpDetail(); the
+  // rejected definition keeps its draft and can still be submitted on its own.
   expect(screen.queryByText(/MCP search saved/)).toBeNull();
   expect(writes(s).map(op => op.params.mutation.kind)).toEqual(['config', 'mcp']);
   expect(writes(s)[0].params.mutation).toEqual({ kind: 'config', mutation: { unit: 'source_tools', id: 'search', authored: 'all' } });
@@ -374,11 +378,26 @@ it('S2-06 a rejected definition and a saved selection are reported as two outcom
   expect(writes(s)[2].params.mutation.kind).toBe('mcp');
 });
 
+it('saves server permissions opened directly from the catalog', async () => {
+  const s = cfg3Client();
+  s.source.user_mcp!.authored = { search: { definition: { type: 'stdio', command: 'search-server' }, retained_env: [], retained_headers: [] } };
+  s.source.prospective_resources = inventory();
+  await user(s, 'Extensions');
+  await openResourceModule('mcp');
+  fireEvent.click(screen.getByRole('button', { name: 'Permissions search' }));
+  await chooseOption('Automatic', 'Allow', within(screen.getByRole('form', { name: 'Permissions' })));
+  fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+  await waitFor(() => expect(writes(s)).toHaveLength(1));
+  expect(writes(s)[0].params.mutation).toMatchObject({ kind: 'mcp', id: 'search', authored: { definition: { command: 'search-server', permissions: { automatic: 'allow' } } } });
+});
+
 it('S2-06 connection and permission edits land in a single definition write', async () => {
   const s = cfg3Client();
   await mcpDetail(s);
-  // The embedded permissions section shares the connection editor's McpWrite
-  // unit: Command + permission edits are one draft and one document write.
+  // The permissions pane edits the same McpWrite transaction as the
+  // connection editor: Command + permission edits are one draft and one
+  // document write.
+  selectMcpDetailTab('Permissions');
   await chooseOption('Automatic', 'Allow', within(screen.getByRole('form', { name: 'Permissions' })));
   fireEvent.click(screen.getByRole('button', { name: 'Save' }));
   await waitFor(() => expect(writes(s)).toHaveLength(2));
@@ -511,13 +530,15 @@ async function openWorkspaceDefinition(name: string, module: 'mcp' | 'subagents'
   const ownGroup = screen.queryByRole('group', { name: module === 'mcp' ? 'Installed' : 'Custom subagents' });
   const owned = ownGroup && within(ownGroup).queryByRole('listitem', { name });
   if (owned) {
-    fireEvent.click(within(owned).getByRole('button', { name: module === 'mcp' ? `MCP ${name}` : name }));
+    if (module === 'mcp') {
+      fireEvent.click(within(owned).getByRole('button', { name: `Actions for ${name}` }));
+      fireEvent.click(await screen.findByRole('menuitem', { name: 'Edit' }));
+    } else fireEvent.click(within(owned).getByRole('button', { name }));
   } else {
     const global = await screen.findByRole('group', { name: 'Available from Global' });
     fireEvent.click(within(global).getByRole('button', { name: `Actions for ${name}` }));
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Override in Workspace' }));
   }
-  if (module === 'mcp') openMcpContractEditor();
 }
 
 it('S2-07 an inherited MCP definition is inspected read-only; only Override begins a Workspace draft, and Save writes it once', async () => {
@@ -562,7 +583,9 @@ it('S2-07 an inherited MCP definition is inspected read-only; only Override begi
   expect(retained(s)).toContain('search-workspace');
   expect(definitionState('Edit MCP server')).toBe('overriding');
   // Root availability is a second, independent draft.
+  selectMcpDetailTab('Permissions');
   await chooseOption('Selection', 'All', within(screen.getByRole('form', { name: 'Tools: search' })));
+  selectMcpDetailTab('Connection');
 
   // One page Save commits every staged unit on the detail: the Workspace
   // definition and the independent root selection are two separate writes.
@@ -665,7 +688,6 @@ it('S2-07 a new Workspace resource and a Workspace-only definition are worded as
   await openResourceModule('mcp');
   fireEvent.click(screen.getByRole('button', { name: '＋ New MCP server' }));
   fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'fresh' } });
-  openMcpContractEditor();
   // Creation is its own explicit gesture: writable at once, no override action.
   expect(definitionState('New MCP server')).toBe('new');
   expect(disabled(field('Command'))).toBe(false);
@@ -1065,20 +1087,26 @@ function sources(dir: string): string[] {
 // Source files do not change during this suite. Read once, especially on bind mounts.
 const sourceImports = sources(join(root, 'src')).map(path => ({ path, text: readFileSync(path, 'utf8') }));
 const importers = (module: string) => sourceImports
-  .filter(source => new RegExp(`from '${module}'`).test(source.text))
+  .filter(source => new RegExp(`from ['"]${module}['"]`).test(source.text))
   .map(source => relative(root, source.path)).sort();
 
 it('S2-12 no global state framework, router, second design system or form devtools is a dependency', () => {
   const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as { dependencies: Record<string, string>; devDependencies: Record<string, string> };
   const names = Object.keys({ ...pkg.dependencies, ...pkg.devDependencies });
-  const forbidden = /^(zustand|redux|@reduxjs\/.*|mobx.*|@tanstack\/react-query|@tanstack\/.*devtools.*|@radix-ui\/.*|react-router.*|@tanstack\/react-router|@mui\/.*|antd|zod|valibot|@react-spectrum\/.*|@adobe\/react-spectrum)$/;
+  const forbidden = /^(zustand|redux|@reduxjs\/.*|mobx.*|@tanstack\/react-query|@tanstack\/.*devtools.*|@radix-ui\/.*|radix-ui|cmdk|react-router.*|@tanstack\/react-router|@mui\/.*|antd|valibot|@react-spectrum\/.*|@adobe\/react-spectrum)$/;
   expect(names.filter(name => forbidden.test(name))).toEqual([]);
+  // The inline Playground owns its catalog validators.
+  for (const module of ['zod']) {
+    expect(importers(module).filter(path => !path.startsWith('src/presentation/markdown/vendor/playground/'))).toEqual([]);
+  }
   expect(pkg.dependencies['react-aria-components']).toBeDefined();
   expect(pkg.dependencies['@tanstack/react-form']).toBeDefined();
 });
 
 it('S2-12 React Aria and TanStack Form stay bounded to their declared interaction owners', () => {
   expect(importers('react-aria-components')).toEqual([
+    'src/app/resources/mcp/McpServerDetail.tsx',
+    'src/app/resources/subagents/AgentEditor.tsx',
     'src/app/settings/models/ProviderIcon.tsx',
     'src/app/settings/primitives/aria.tsx',
   ]);

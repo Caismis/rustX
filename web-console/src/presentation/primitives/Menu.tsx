@@ -591,6 +591,38 @@ export function Menu({ open: requestedOpen, anchor, items, selectedId, selectedI
       if (!(event.target instanceof Element)) return
       const inSubmenu = event.target.closest('[data-slot="menu-sub-content"]') !== null
       const inMenu = event.target.closest('[data-slot="menu-popup"]') !== null
+      // Arrows walk the menu from the anchor too. The popup's own capture
+      // handler owns keys once a row holds the keyboard; until then the
+      // keyboard is still on the trigger (or Base UI parked it on the popup),
+      // and a portaled event never passes through the anchor subtree.
+      const active = document.activeElement
+      const popup = popupRef.current
+      const activeRow = active instanceof HTMLElement ? active.closest('[role="menuitem"]') : null
+      const ownsKeyboard = rootRef.current?.contains(active) === true
+        || popup !== null && (popup.contains(active) || popup.parentElement?.contains(active) === true)
+      if (!inSubmenu && activeRow === null && ownsKeyboard && ['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
+        event.preventDefault()
+        event.stopPropagation()
+        const walk = (attempts = 0) => {
+          const surface = popupRef.current
+          if (surface !== null && surface.getAttribute('aria-hidden') !== 'true') {
+            const rows = surfaceRows(surface)
+            if (rows.length > 0) {
+              const index = rows.indexOf(document.activeElement as HTMLElement)
+              const next = event.key === 'Home' ? 0
+                : event.key === 'End' ? rows.length - 1
+                  : index >= 0 ? (index + (event.key === 'ArrowDown' ? 1 : -1) + rows.length) % rows.length
+                    : event.key === 'ArrowDown' ? 0 : rows.length - 1
+              rows[next]?.focus({ preventScroll: true })
+              return
+            }
+          }
+          // The portal can mount a frame after the open state lands.
+          if (attempts < 10) requestAnimationFrame(() => walk(attempts + 1))
+        }
+        walk()
+        return
+      }
       const closeAll = event.key === 'Escape' && !inSubmenu && (inMenu || rootRef.current?.contains(event.target) === true)
         || event.key === 'Tab' && event.shiftKey && inSubmenu
       if (!closeAll) return

@@ -7,8 +7,7 @@ import { Button } from '../../../presentation/primitives/Button';
 import { DefinitionNotice, UnitOutcomeNotice, usePageTransaction, useUnitEditing } from '../../settings/forms/bridge';
 import { documentAuthoring } from '../../settings/projection';
 import type { McpFieldBuffers, McpFocus } from '../types';
-import { McpPermissionDetail } from '../shared/McpPermissionDetail';
-import { Advanced,ConfirmAction } from '../../settings/primitives/aria';
+import { ConfirmAction } from '../../settings/primitives/aria';
 import { McpFormFields } from './McpFormFields';
 import { formatMcpJson, parseMcpJson } from './json';
 import { JsonCodeEditor } from '../../../presentation/primitives/JsonCodeEditor';
@@ -16,18 +15,17 @@ import { mcpCss } from './mcpCss';
 import { Input as TextInput } from '@/presentation/primitives/Input';
 
 interface EditorProps {
-  source: SourceSettings; scope: SourceScope; revision?: string; focus: McpFocus; scopeControl: ReactNode; close: () => void;
+  source: SourceSettings; scope: SourceScope; focus: McpFocus; scopeControl: ReactNode; close: () => void;
 }
 
 export function McpEditor(props: EditorProps) {
-  const { source, scope, revision, focus } = props;
+  const { source, scope } = props;
   const tx = useTranslation();
-  if (focus.mode === 'permissions' && focus.name) return <McpPermissionDetail source={source} scope={scope} revision={revision} name={focus.name}/>;
   const document = documentAuthoring(scope === 'user' ? source.user_mcp : source.workspace_mcp);
   if (document.state !== 'structured') return <p role="alert">{document.state === 'malformed' ? document.diagnostic : tx('settings:source.not-loaded')}</p>;
   return <Editor {...props} document={document}/>;
 }
-function Editor({ source, scope, revision, focus, scopeControl, close, document }: EditorProps & {
+function Editor({ scope, focus, scopeControl, close, document }: EditorProps & {
   document: Extract<ReturnType<typeof documentAuthoring<NonNullable<SourceSettings['user_mcp']['authored']>>>, {state:'structured'}>;
 }) {
   const tx = useTranslation();
@@ -176,7 +174,21 @@ function Editor({ source, scope, revision, focus, scopeControl, close, document 
   const review = () => {
     if (jsonEdit) setJsonEdit({ ...jsonEdit, revision: document.revision });
     if (pendingImport) setPendingImport({ ...pendingImport, revision: document.revision });
+    const draft = mode === 'form' && !jsonEdit && !pendingImport && unit.draft ? unit.displayed : undefined;
     unit.review();
+    if (draft && authored) {
+      const sameTransport = mcpTransport(draft.definition) === mcpTransport(authored.definition);
+      const { permissions: _permissions, tools: _tools, ...connection } = draft.definition;
+      unit.edit({
+        definition: {
+          ...connection,
+          ...(authored.definition.permissions !== undefined ? { permissions: authored.definition.permissions } : {}),
+          ...(authored.definition.tools !== undefined ? { tools: authored.definition.tools } : {}),
+        },
+        retained_env: sameTransport ? authored.retained_env ?? [] : [],
+        retained_headers: sameTransport ? authored.retained_headers ?? [] : [],
+      });
+    }
   };
   // The page transaction's Save runs this first: `false` vetoes while the
   // buffers aren't saveable; a complete JSON buffer becomes the unit draft
@@ -231,6 +243,5 @@ function Editor({ source, scope, revision, focus, scopeControl, close, document 
         {error && mode !== 'json' && <p role="alert" className={mcpCss.error}>{tx('settings:mcp.invalid-json',{error})}</p>}
       </fieldset>
     </form>
-    {focus.name && <Advanced title={tx('resources:mcp.permissions')}><McpPermissionDetail embedded source={source} scope={scope} revision={revision} name={focus.name}/></Advanced>}
   </>;
 }

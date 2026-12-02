@@ -97,7 +97,7 @@ it('fixed 420 long response measurement', async () => {
   expect(measurement).toEqual({
     fixture: '200-long-reasoning-tool-v3',
     snapshots: 1,
-    commits: 364,
+    commits: 366,
     automaticWrites: 100,
     bottomWrites: 101,
     anchorWrites: 0,

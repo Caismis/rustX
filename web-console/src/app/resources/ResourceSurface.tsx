@@ -3,6 +3,7 @@ import { useSelector } from '@xstate/react';
 import clsx from 'clsx';
 import type { SkillDescriptor, SourceMutation, SourceScope, SourceSettings } from '../../../../protocol/app-server/v82';
 import { bindResourceTransfer } from '../../workspaces/resource-transfer';
+import { mcpConnectionIdentity } from '../../bindings/mcp';
 import type { AppServerClient } from '../../client/app-server';
 import type { ProductHostWorkspaces } from '../../workspaces/host';
 import type { WorkspaceAuthority } from '../../workspaces/authority';
@@ -30,9 +31,8 @@ import { ResourceAvailability } from './shared/ResourceAvailability';
 import { ResourceBrowser } from './shared/ResourceBrowser';
 import type { SkillDisplayWriter } from './skills/SkillDetail';
 import { AgentEditor, type AgentDraft } from './subagents/AgentEditor';
-import type { LoadMcpTools } from './subagents/AgentToolFields';
 import { SubagentList } from './subagents/SubagentList';
-import type { McpFocus, ResourceModule } from './types';
+import type { LoadMcpTools, McpFocus, ResourceModule } from './types';
 
 interface Props {
   module: ResourceModule; visible: boolean; client: AppServerClient; host: ProductHostWorkspaces;
@@ -158,6 +158,9 @@ function ResourcePage({ module, visible, client, host, authority, associations, 
     setResourceFocus(name);
   };
   const editorConfig = configAuthoring(editorSource, editorTarget.kind);
+  const mcpSource = editorTarget.kind === 'user' ? editorSource?.user_mcp : editorSource?.workspace_mcp;
+  const focusedMcp = mcpFocus?.name && mcpSource?.authored && Object.hasOwn(mcpSource.authored, mcpFocus.name)
+    ? mcpSource.authored[mcpFocus.name] : undefined;
   const refresh = () => {
     actor.send({ type: 'REFRESH' });
     if (module === 'skills') setSkillCatalogRefresh(value => value + 1);
@@ -240,7 +243,7 @@ function ResourcePage({ module, visible, client, host, authority, associations, 
       ? <McpPage source={shown} scope={owner} revision={revision} onFocus={next => focusMcp(next, owner)}
         query={query} view={view} group={group} probeStates={inherited ? undefined : probes.states}
         testConnection={probes.testConnection} probeAvailable={!inherited && probes.available}
-        onOverride={canOverride ? name => focusMcp({ kind: 'mcp', name }, 'workspace') : undefined} canOverride={canOverride}
+        onOverride={canOverride ? name => focusMcp({ kind: 'mcp', name, mode: 'connection' }, 'workspace') : undefined} canOverride={canOverride}
         onTransfer={transfer} transferDisabled={transferDisabled} workspaceAvailability={workspaceAvailability} />
       : <SubagentList source={shown} scope={owner} revision={revision} query={query} view={view} group={group}
         onOpen={name => openAgent(name, owner)} onOverride={canOverride ? name => openAgent(name, 'workspace') : undefined}
@@ -273,7 +276,9 @@ function ResourcePage({ module, visible, client, host, authority, associations, 
       {editorSource && mcpFocus ? <SettingsActorContext value={editorActor}><SourceContext value={editorSource}>
         <PageTransactionProvider>
         <McpDetail source={editorSource} scope={editorTarget.kind} revision={editorConfig.state === 'structured' ? editorConfig.revision : undefined}
-          focus={mcpFocus} bodyDisabled={!editorEditable} onClose={() => focusMcp(undefined)} scopeControl={<span>{editorScopeLabel}</span>} />
+          focus={mcpFocus} bodyDisabled={!editorEditable} onClose={() => focusMcp(undefined)} scopeControl={<span>{editorScopeLabel}</span>}
+          loadMcpTools={loadMcpTools} listingAuthority={JSON.stringify([lifetime, transport.generation, mcpConnectionIdentity(focusedMcp, mcpSource?.revision)])}
+          listingAvailable={visible && editorEditable && !!focusedMcp} />
         </PageTransactionProvider>
       </SourceContext></SettingsActorContext> : <SettingsPageShell
         title={mcpFocus?.name ?? tx('settings:mcp.new')}

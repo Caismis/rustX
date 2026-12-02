@@ -1,0 +1,158 @@
+.tableScroll {
+  max-width: 100%;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  border: 1px solid var(--a2-border);
+  border-radius: var(--a2-radius);
+  background: var(--a2-card);
+  box-shadow: var(--a2-shadow);
+}
+
+.tableScroll:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px color-mix(in oklch, var(--a2-ring) 50%, transparent);
+}
+
+.tableScroll table {
+  border-collapse: collapse;
+  inline-size: 100%;
+  font-size: .8125rem;
+}
+
+.caption {
+  padding: .75rem var(--a2-inset);
+  border-bottom: 1px solid var(--a2-border);
+  background: var(--a2-card);
+  font-size: .875rem;
+  font-weight: 600;
+  text-align: start;
+}
+
+.tableScroll th, .tableScroll td {
+  padding: .6rem var(--a2-inset);
+  border-bottom: 1px solid var(--a2-border);
+  text-align: start;
+}
+
+.tableScroll th {
+  min-inline-size: 5.5rem;
+  background: color-mix(in oklch, var(--a2-muted) 55%, var(--a2-card));
+  color: var(--a2-muted-foreground);
+  font-size: .75rem;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.tableScroll td { overflow-wrap: anywhere; }
+.tableScroll tbody tr:hover { background: color-mix(in oklch, var(--a2-muted) 50%, transparent); }
+.tableScroll tbody tr:last-child td { border-bottom: 0; }
+
+.tableScroll .numeric {
+  text-align: end;
+  font-variant-numeric: tabular-nums;
+}
+
+.tableScroll .missing {
+  color: var(--a2-muted-foreground);
+}
+
+.tableScroll td.emptyTable {
+  height: 5rem;
+  color: var(--a2-muted-foreground);
+  font-size: .875em;
+  text-align: center;
+}
+
+.figure {
+  container-type: inline-size;
+  min-width: 0;
+  margin: 0;
+  padding: var(--a2-inset);
+  border: 1px solid var(--a2-border);
+  border-radius: var(--a2-radius);
+  background: var(--a2-card);
+  box-shadow: var(--a2-shadow);
+}
+
+.title {
+  display: block;
+  margin: 0 0 .625rem;
+  font-weight: 600;
+}
+
+.subtitle {
+  display: block;
+  color: var(--a2-muted-foreground);
+  font-size: .75rem;
+  font-weight: 400;
+}
+
+.chart {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.grid {
+  stroke: var(--a2-border);
+  stroke-width: 1;
+  stroke-dasharray: 3 4;
+}
+
+.zero,
+.axis {
+  stroke: var(--a2-border);
+  stroke-width: 1;
+}
+
+.tick {
+  fill: var(--a2-muted-foreground);
+  font-variant-numeric: tabular-nums;
+  font-size: 10px;
+}
+
+.line {
+  fill: none;
+  stroke-width: 2;
+  vector-effect: non-scaling-stroke;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+@container (max-width: 26rem) {
+  .tick { font-size: 18px; }
+}
+
+.point {
+  stroke: var(--a2-card);
+  stroke-width: 1;
+}
+
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem 1rem;
+  margin: .625rem 0 0;
+  padding: 0;
+  color: var(--a2-muted-foreground);
+  font-size: 0.8rem;
+  list-style: none;
+}
+
+.legend li {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.swatch {
+  flex: none;
+  width: 0.65em;
+  height: 0.65em;
+  border-radius: 2px;
+}
+
+.empty {
+  margin: 0.5rem 0;
+  color: var(--a2-muted-foreground);
+  font-size: 0.875em;
+}

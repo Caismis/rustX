@@ -14681,6 +14681,13 @@
             "$ref": "#/$defs/TraceRecord"
           }
         },
+        "record_cuts": {
+          "description": "Cuts owned by records that belong to an ancestor segment. A record not\nnamed here resolves through `read_cut`.",
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/CheckpointReadCut"
+          }
+        },
         "next_cursor": {
           "anyOf": [
             {
@@ -31548,6 +31555,14 @@
       "description": "A complete named Agent resource profile.",
       "type": "object",
       "properties": {
+        "icon": {
+          "description": "Presentation-only Iconify identifier (for example `lucide:shield-check`).",
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 128
+        },
         "workflows": {
           "type": "array",
           "items": {

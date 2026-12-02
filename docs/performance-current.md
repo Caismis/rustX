@@ -18,18 +18,18 @@ Unless a section says otherwise, measurements used:
 
 Measurement: `cd web-console && RUSTX_PERFORMANCE_OUTPUT=<output> pnpm test:issue-420-performance` for fixture `200-long-reasoning-tool-v3`.
 
-- Input fixture aggregate SHA-256: `5f872fb8f60d5e90def34585098b355c486f9352798780878f1b68e531e7eb13` over `test/incremental-performance.measurement.tsx`, `test/fixture.ts`, and `vite.performance.config.ts`.
+- The concatenated contents of `test/incremental-performance.measurement.tsx`, `test/fixture.ts`, and `vite.performance.config.ts`, in that order, have SHA-256 `7c7c4ee59c667ab367338156a2d0a35d7ab1946a31f26d1ca13278397b52027a`.
 - Concurrency/load: one jsdom Vitest file, `maxWorkers: 1`, `fileParallelism: false`; in-process fixture runtime, no native App Server or browser.
-- Samples: 3 independent successful Vitest process runs after repair. The workload is deterministic and all three runs produced the identical counter vector, so the median and worst sample are the same vector.
+- Five alternating pairs of independent Vitest runs recorded 364 React commits on `bfb7f844e` and 366 on `a65f380dd` in every pair. Instrumenting the event phases located one additional commit during the initial reasoning and text updates and one when the tool call started. The subsequent paragraph appends had the same commit counts on both revisions.
 - Assertion kind: exact deterministic structural counters only; no wall-clock threshold assertion.
 
 Accepted counter vector:
 
 | fixture | snapshots | commits | automaticWrites | bottomWrites | anchorWrites | rowReplacements |
 |---|---:|---:|---:|---:|---:|---:|
-| `200-long-reasoning-tool-v3` | 1 | 364 | 100 | 101 | 0 | 0 |
+| `200-long-reasoning-tool-v3` | 1 | 366 | 100 | 101 | 0 | 0 |
 
-Repair contrast: before the fixture repair the command exited 1 with six unhandled `Fixture needs an explicit native result for conversation/contentRead` errors and printed `snapshots: 1, commits: 412`; because those errors invalidated the run, the pre-repair vector is diagnostic only and is not an accepted baseline. After repair the command exits 0 with zero unhandled errors and the accepted vector above.
+The fixture serves `conversation/contentRead` from the emitted live prefix. An earlier version rejected six of these reads and recorded 412 commits. Those failed reads invalidate that historical result.
 
 ## Turn-growth smoke, schema 114
 

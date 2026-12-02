@@ -67,6 +67,11 @@
   --radius-xl: calc(var(--radius) + 4px);
   --radius-2xl: calc(var(--radius) + 8px);
   --animate-skeleton: skeleton 2s -1s infinite linear;
+  --animate-running-enters-slot: running-enters-slot 140ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  @keyframes running-enters-slot {
+    from { opacity: 0; translate: 0 calc(-44px - var(--dsh-content-font-delta, 0px)); }
+    40% { opacity: 1; }
+  }
   --animate-pending-reveal: pending-reveal .16s ease-out .2s backwards;
   --animate-pending-sweep: pending-sweep 2s ease-in-out infinite;
   --animate-fade-in: drop-fade-in 160ms ease-out;

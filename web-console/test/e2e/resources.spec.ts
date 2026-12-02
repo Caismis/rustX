@@ -6,7 +6,7 @@ import {fileURLToPath} from 'node:url';
 import {PNG} from 'pngjs';
 import {startDogfood} from './dogfood-server';
 import {routeWorkspaceHost} from './workspace-host';
-import {connectRemote,newSubagent,openResourceModule,openSettingsPage,returnHome} from './shell-actions';
+import {connectRemote,editMcpConnection,newSubagent,openResourceModule,openSettingsPage,returnHome} from './shell-actions';
 import {captureEvidence} from './screenshot';
 import {wireProbe} from './wire-probe';
 
@@ -19,6 +19,74 @@ async function checkCatalogView(scope: Locator, item: Locator) {
   await expect(item).toBeVisible();
   expect(await scope.locator(':scope > div').evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
 }
+
+test('subagent icons reuse the offline picker and persist to the owning Workspace', async ({ page }) => {
+  const fixture = await startDogfood();
+  const errors: string[] = [];
+  const remoteIconRequests: string[] = [];
+  page.on('pageerror', error => errors.push(error.message));
+  page.on('request', request => {
+    if (new URL(request.url()).hostname.includes('iconify')) remoteIconRequests.push(request.url());
+  });
+  const workspaceProfiles = join(fixture.workspaceA, '.agents/agents');
+  const workspaceProfile = join(workspaceProfiles, 'icon-reviewer.toml');
+  const globalProfile = join(fixture.directory, 'home/rustx/.agents/agents/icon-reviewer.toml');
+  try {
+    await routeWorkspaceHost(page, fixture);
+    await page.goto('/');
+    await connectRemote(page, fixture.endpoint, fixture.token);
+    await expect(page).toHaveTitle(/rustX/);
+    const surface = await openResourceModule(page, 'subagents', 'Workspace A');
+    const create = await newSubagent(surface, 'icon-reviewer');
+    const picker = surface.getByRole('button', { name: 'Choose subagent icon', exact: true });
+    const search = surface.getByRole('searchbox');
+    const save = surface.getByRole('button', { name: 'Save', exact: true });
+    await picker.click();
+    await expect(search).toBeFocused();
+    await search.fill('shield-check');
+    await search.press('Enter');
+    await expect(create).toBeVisible();
+    expect(existsSync(workspaceProfile)).toBe(false);
+    await captureEvidence(page, 'subagent-icon-picker-desktop');
+    await surface.getByRole('option', { name: 'shield-check', exact: true }).click();
+    await expect(picker).toBeFocused();
+    await expect(picker.locator('svg.iconify--lucide')).toBeVisible();
+    await save.click();
+    const card = surface.getByRole('listitem', { name: 'icon-reviewer', exact: true });
+    await expect(card.locator('svg.iconify--lucide')).toBeVisible();
+    expect(readFileSync(workspaceProfile, 'utf8')).toMatch(/^icon = ["']lucide:shield-check["']/m);
+    expect(existsSync(globalProfile)).toBe(false);
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await surface.getByRole('button', { name: 'List view', exact: true }).click();
+    const row = surface.getByRole('listitem', { name: 'icon-reviewer', exact: true });
+    await expect(row.locator('svg.iconify--lucide')).toBeVisible();
+    await row.getByRole('button', { name: 'icon-reviewer', exact: true }).click();
+    await picker.click();
+    await search.fill('shield-check');
+    await expect(surface.getByRole('option', { name: 'shield-check', exact: true })).toHaveAttribute('aria-selected', 'true');
+    await expect.poll(() => search.evaluate(element => {
+      const bounds = element.getBoundingClientRect();
+      const clip = element.closest('[data-resource-module]')!.getBoundingClientRect();
+      return bounds.left >= clip.left && bounds.right <= Math.min(clip.right, innerWidth)
+        && element === document.elementFromPoint(bounds.left + 4, bounds.top + bounds.height / 2);
+    }), { timeout: 10_000 }).toBe(true);
+    await captureEvidence(page, 'subagent-icon-picker-mobile');
+    await search.press('Escape');
+    await expect(picker).toBeFocused();
+    await picker.click();
+    await surface.getByRole('button', { name: 'Reset icon' }).click();
+    await expect(picker).toBeFocused();
+    await expect(picker.locator('svg.iconify--lucide')).toHaveCount(0);
+    await save.click();
+    await expect(row.getByRole('button', { name: 'icon-reviewer', exact: true })).toBeVisible();
+    await expect(row.locator('svg.iconify--lucide')).toHaveCount(0);
+    expect(readFileSync(workspaceProfile, 'utf8')).not.toMatch(/^icon\s*=/m);
+    expect(remoteIconRequests).toEqual([]);
+    expect(errors).toEqual([]);
+  } finally { await fixture.stop(false); }
+});
 
 test('skill cards render, edit and upload package display information from the workspace', async ({page}) => {
   const f = await startDogfood();
@@ -370,7 +438,7 @@ test('skill directories copy, move and delete from their exact scopes', async ({
     await expect(deleteDialog).toContainText('Workspace A');
     await deleteDialog.getByRole('button', {name: 'Delete', exact: true}).click();
     await expect(workspaceCopy).toHaveCount(0);
-    expect(existsSync(workspaceCopyPath)).toBe(false);
+    await expect.poll(() => existsSync(workspaceCopyPath)).toBe(false);
     await expect(page.locator('vite-error-overlay')).toHaveCount(0);
     expect(errors).toEqual([]);
   } finally { await fixture.stop(false); }
@@ -379,6 +447,12 @@ test('skill directories copy, move and delete from their exact scopes', async ({
 for(const width of [1440,390]) test(`independent resources have exact global and workspace toggles, and read-only skills at ${width}px`,async({page})=>{
  const f=await startDogfood();
  const wire=await wireProbe(page);
+ const catalogReads: string[] = [];
+ page.on('request', request => {
+   if (request.method() !== 'POST' || !request.url().endsWith('/product-host/workflow')) return;
+   const operation = request.postDataJSON()?.operation;
+   if (operation?.kind === 'tool_catalog') catalogReads.push(operation.source);
+ });
  const errors:string[]=[];
  page.on('pageerror',error=>errors.push(error.message));
  page.on('console',event=>{if(['error','warning'].includes(event.type()))errors.push(event.text());});
@@ -397,7 +471,8 @@ for(const width of [1440,390]) test(`independent resources have exact global and
    const instructionFile=prefix==='global'?join(f.directory,'shared-global-guide.md'):skillFile;
    writeFileSync(instructionFile,`---\nname: ${prefix}-guide\ndescription: A ${prefix} skill for reviewing changes.\n---\n# ${prefix} guide\n${prefix} guide instructions.\n`);
    if(instructionFile!==skillFile)symlinkSync(instructionFile,skillFile);
-   writeFileSync(join(root,'mcp.toml'),`[mcp_servers.${prefix}-server]\ntype = "stdio"\ncommand = "python3"\nargs = [${JSON.stringify(mcpScript)}]\n`);
+   const args = prefix === 'local' ? [mcpScript, '0', 'long-description'] : [mcpScript];
+   writeFileSync(join(root,'mcp.toml'),`[mcp_servers.${prefix}-server]\ntype = "stdio"\ncommand = "python3"\nargs = ${JSON.stringify(args)}\n`);
   }
   const localMcp = join(workspaceRoot, 'mcp.toml');
   writeFileSync(localMcp, readFileSync(localMcp, 'utf8') + '\n[mcp_servers.offline-server]\ntype = "stdio"\ncommand = "/missing-mcp-fixture"\n');
@@ -517,22 +592,56 @@ for(const width of [1440,390]) test(`independent resources have exact global and
   await page.getByRole('menuitem', { name: 'Workspace A', exact: true }).click();
   await expect(naming.getByLabel('Name', { exact: true })).toHaveValue('auditor');
   await expect(naming.getByLabel('System prompt', { exact: true })).toHaveValue('Check the changes carefully.');
+  const profileTab = naming.getByRole('tab', { name: 'Profile', exact: true });
+  await expect(profileTab).toHaveAttribute('aria-selected', 'true');
+  await expect(naming.getByRole('tabpanel', { name: 'Tools & skills', exact: true })).toBeHidden();
+  await profileTab.press('ArrowRight');
+  const capabilityTab = naming.getByRole('tab', { name: 'Tools & skills', exact: true });
+  await expect(capabilityTab).toBeFocused();
+  await expect(capabilityTab).toHaveAttribute('aria-selected', 'false');
+  expect(catalogReads).toEqual([]);
+  await capabilityTab.press('Enter');
+  await expect(capabilityTab).toHaveAttribute('aria-selected', 'true');
   await naming.getByRole('checkbox', { name: 'read', exact: true }).check();
   const draftMcp = naming.getByRole('group', { name: 'MCP tools', exact: true });
   await expect(naming.getByRole('group', { name: 'Workflows', exact: true })).toHaveCount(0);
   await expect(draftMcp.getByRole('region', { name: 'Global' }).getByRole('checkbox', { name: 'render_image' })).toBeVisible();
+  expect(catalogReads).toContain('global-server');
   const localTools = draftMcp.getByRole('region', { name: 'Workspace' });
   await localTools.getByRole('checkbox', { name: 'render_image' }).check();
+  const serverCard = localTools.getByRole('region', { name: 'local-server', exact: true });
+  await expect(serverCard).toContainText('1 of 2 selected');
+  const details = serverCard.getByRole('button', { name: 'Description for describe_image', exact: true });
+  const description = serverCard.getByText(/^Describe the image and its context/);
+  const descriptionHeight = () => description.evaluate(element => element.getBoundingClientRect().height);
+  await expect(details).toHaveAttribute('aria-expanded', 'false');
+  expect(await descriptionHeight()).toBeLessThan(20);
+  await details.press('Enter');
+  await expect(details).toHaveAttribute('aria-expanded', 'true');
+  expect(await descriptionHeight()).toBeGreaterThan(34);
+  await expect(serverCard.getByRole('checkbox', { name: 'describe_image' })).not.toBeChecked();
+  await expect(serverCard.getByRole('checkbox', { name: 'render_image' })).toBeChecked();
+  await details.press('Enter');
+  await expect(details).toHaveAttribute('aria-expanded', 'false');
+  const allTools = serverCard.getByRole('switch', { name: 'All tools from local-server' });
+  await allTools.click();
+  await expect(serverCard).toContainText('Includes new tools automatically');
+  await expect(serverCard.getByRole('checkbox', { name: 'describe_image' })).toBeChecked();
+  await serverCard.getByRole('checkbox', { name: 'describe_image' }).uncheck();
+  await expect(allTools).not.toBeChecked();
+  await expect(serverCard).toContainText('1 of 2 selected');
   await expect(localTools.getByRole('button', { name: 'Retry discovering tools from offline-server' })).toBeVisible();
+  await captureEvidence(naming.getByRole('region', { name: 'Available tools', exact: true }), `subagent-tools-${width}`);
   await captureEvidence(draftMcp, `subagent-mcp-${width}`);
   const draftSkills = naming.getByRole('group', { name: 'Skills', exact: true });
-  await expect(naming.getByRole('heading', { name: 'Advanced options' })).toBeVisible();
   await expect(draftSkills.getByRole('region', { name: 'Global' }).getByRole('checkbox', { name: 'catalog-33' })).toBeVisible();
   await draftSkills.getByRole('region', { name: 'Workspace' }).getByRole('checkbox', { name: 'local-guide' }).check();
   await expect(draftSkills.getByRole('checkbox', { name: 'manual-guide' })).toHaveCount(0);
   await agents.getByRole('button', { name: 'Configuration scope', exact: true }).click();
   await page.getByRole('menuitem', { name: 'Global', exact: true }).click();
+  await naming.getByRole('tab', { name: 'Profile', exact: true }).click();
   await expect(naming.getByLabel('Description', { exact: true })).toHaveValue('Reviews code');
+  await capabilityTab.click();
   await expect(naming.getByRole('checkbox', { name: 'read', exact: true })).toBeChecked();
   await expect(draftMcp.getByRole('region', { name: 'Workspace' })).toHaveCount(0);
   await draftMcp.getByRole('checkbox', { name: 'render_image' }).check();
@@ -548,6 +657,16 @@ for(const width of [1440,390]) test(`independent resources have exact global and
   await expect(saveNew).toBeInViewport({ ratio: 1 });
   await filter.fill('global-guide');
   await expect(draftSkills.getByRole('checkbox', { name: 'global-guide' })).toBeChecked();
+  await naming.getByRole('tab', { name: 'Advanced', exact: true }).click();
+  await expect(naming.getByRole('heading', { name: 'Advanced options' })).toBeVisible();
+  const timeout = naming.getByRole('spinbutton');
+  await timeout.fill('0');
+  await naming.getByRole('tab', { name: 'Profile', exact: true }).click();
+  await saveNew.click();
+  await expect(timeout).toBeVisible();
+  expect(existsSync(join(userRoot, 'agents/auditor.toml'))).toBe(false);
+  await timeout.clear();
+  await naming.getByRole('tab', { name: 'Profile', exact: true }).click();
   const guidance = naming.getByRole('switch', { name: 'Include AGENTS.md' });
   await expect(guidance).toBeChecked();
   await guidance.click();
@@ -580,6 +699,7 @@ for(const width of [1440,390]) test(`independent resources have exact global and
   await agents.getByRole('button', { name: 'Subagents', exact: true }).click();
   await agents.getByRole('button', { name: 'auditor', exact: true }).click();
   await expect(editor.getByLabel('Description', { exact: true })).toHaveValue('Reviews code');
+  await editor.getByRole('tab', { name: 'Tools & skills', exact: true }).click();
   await expect(editor.getByRole('group', { name: 'MCP tools', exact: true }).getByRole('checkbox', { name: 'render_image' })).toBeChecked();
   await expect(editor.getByRole('group', { name: 'Skills', exact: true }).getByRole('checkbox', { name: 'global-guide' })).toBeChecked();
   await captureEvidence(agents, `edit-subagent-${width}`);
@@ -623,7 +743,7 @@ for(const width of [1440,390]) test(`independent resources have exact global and
   await checkCatalogView(mcp, inheritedServer);
   await captureEvidence(mcp,`workspace-mcp-${width}`);
   const localDefinition = readFileSync(join(workspaceRoot, 'mcp.toml'), 'utf8');
-  await inheritedServer.getByRole('button',{name:'MCP global-server',exact:true}).click();
+  await editMcpConnection(inheritedServer, 'global-server');
   const command = mcp.getByLabel('Command', { exact: true });
   await expect(command).toBeEnabled();
   await expect(command).toHaveValue('python3');

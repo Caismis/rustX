@@ -10610,6 +10610,10 @@ export interface AppServerPolicy {
  * via the `definition` "NamedAgentProfileDocument".
  */
 export interface NamedAgentProfileDocument {
+  /**
+   * Presentation-only Iconify identifier (for example `lucide:shield-check`).
+   */
+  icon?: string | null;
   workflows?: WorkflowId[];
   /**
    * The bounded model-facing routing description. Empty defaults stay omitted
@@ -11739,6 +11743,13 @@ export interface TracePage {
    */
   updates?: TraceLifecycle[];
   records: TraceRecord[];
+  /**
+   * Cuts owned by records that belong to an ancestor segment. A record not
+   * named here resolves through `read_cut`.
+   */
+  record_cuts?: {
+    [k: string]: CheckpointReadCut;
+  };
   next_cursor?: TraceCursor | null;
 }
 /**
@@ -14635,6 +14646,13 @@ export interface TracePage1 {
    */
   updates?: TraceLifecycle[];
   records: TraceRecord[];
+  /**
+   * Cuts owned by records that belong to an ancestor segment. A record not
+   * named here resolves through `read_cut`.
+   */
+  record_cuts?: {
+    [k: string]: CheckpointReadCut;
+  };
   next_cursor?: TraceCursor | null;
 }
 /**

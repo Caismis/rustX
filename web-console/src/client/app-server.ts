@@ -111,16 +111,28 @@ export class AppServerClient {
   private acquiring = new Set<string>();
   private resubscribe = new Set<string>();
   private observationChains = new Map<string, ObservationChain<RuntimeClientEvent>>();
-  private resumeSeeds = new Map<string,{target:AttachmentTarget;snapshot:RuntimeClientSnapshot;checkpoint:import('../../../protocol/app-server/v82').RuntimeClientCheckpoint;cursor:string;bytes:number}>();
+  private resumeSeeds = new Map<string,{target:AttachmentTarget;snapshot:RuntimeClientSnapshot;checkpoint:import('../../../protocol/app-server/v82').RuntimeClientCheckpoint;bytes:number}>();
+  /** A disconnect or a retired claim can leave the native runtime resident.
+   * Keep each view's last contiguous applied observation so a later attach
+   * can resume it instead of paying a fresh cold checkpoint read; the
+   * Conversation/incarnation fence in observeAttached decides whether the
+   * retained copy is still the exact live one. */
+  private retainAppliedObservation(id: string, view: SessionView | undefined) {
+    const chain=this.observationChains.get(id);
+    if(!chain)return;
+    const {target,snapshot,checkpoint}=view??{};
+    const applied=chain.applied;
+    if(!target||!snapshot||!checkpoint||!applied||view?.cursor!==applied||checkpoint.read_cut.revision!==applied){if(target)this.resumeSeeds.delete(id);return;}
+    const bytes=new TextEncoder().encode(JSON.stringify(snapshot)).length;
+    if(bytes>1_048_576){this.resumeSeeds.delete(id);return;}
+    this.resumeSeeds.delete(id);
+    this.resumeSeeds.set(id,{target,snapshot,checkpoint,bytes});
+    this.evictResumeSeeds();
+  }
   private retainAppliedObservations() {
-    for(const [id,chain] of this.observationChains) {
-      const view=this.state.views[id];
-      if(!view?.target||!view.snapshot||!view.checkpoint||!chain.applied||view.cursor!==chain.applied) {this.resumeSeeds.delete(id);continue;}
-      const bytes=new TextEncoder().encode(JSON.stringify(view.snapshot)).length;
-      if(bytes>1_048_576){this.resumeSeeds.delete(id);continue;}
-      this.resumeSeeds.delete(id);
-      this.resumeSeeds.set(id,{target:view.target,snapshot:view.snapshot,checkpoint:view.checkpoint,cursor:chain.applied,bytes});
-    }
+    for(const id of this.observationChains.keys())this.retainAppliedObservation(id,this.state.views[id]);
+  }
+  private evictResumeSeeds() {
     let bytes=Array.from(this.resumeSeeds.values()).reduce((sum,value)=>sum+value.bytes,0);
     while(this.resumeSeeds.size>32||bytes>16*1024*1024){const key=this.resumeSeeds.keys().next().value!;bytes-=this.resumeSeeds.get(key)!.bytes;this.resumeSeeds.delete(key);}
   }
@@ -209,7 +221,10 @@ export class AppServerClient {
     const changedNode=previous&&facts.nodeId!==undefined&&previous.facts.nodeId!==undefined&&facts.nodeId!==previous.facts.nodeId;
     const opening = facts.attachment === 'attaching' && previous?.epoch !== context.epoch;
     const revoked = !!previous?.facts.attachmentObservation && facts.attachmentObservation !== previous.facts.attachmentObservation;
-    if (revoked) this.retireObservationWork(id);
+    if (revoked) {
+      if (facts.attachmentIntent === 'released' && !facts.deleting && view.target && this.observationChains.get(id)?.phase === 'following' && !this.refreshes.has(id)) this.retainAppliedObservation(id, view);
+      this.retireObservationWork(id);
+    }
     const retiredClaim = !!previous?.facts.target && !facts.target;
     const attached = context.attachmentResult && context.attachmentResult !== previous?.attachmentResult && facts.attachmentObservation;
     const result = context.attachmentResult;
@@ -233,6 +248,7 @@ export class AppServerClient {
         turnOutline: undefined, turnNavigation: undefined } : {}),
     };
     if (context.deleted) {
+      this.resumeSeeds.delete(id);
       this.retireAttachmentWork(id);
       const views = { ...this.state.views }; delete views[id];
       this.publish({ views, sessions: this.state.sessions.filter(row => row.id !== id) });
@@ -254,6 +270,7 @@ export class AppServerClient {
     if (previous?.epoch !== context.epoch) this.catalog.epochChanged(id);
     if (retiredClaim || facts.deletionCommitted && facts.deletionCommitted !== previous?.facts.deletionCommitted) this.retireAttachmentWork(id);
     if (facts.deletionCommitted && facts.deletionCommitted !== previous?.facts.deletionCommitted) {
+      this.resumeSeeds.delete(id);
       this.publish({ sessions: this.state.sessions.filter(row => row.id !== id) });
       this.deletionListeners.forEach(listener => listener(id));
       this.setSession(id, { snapshot: undefined });
@@ -304,7 +321,7 @@ export class AppServerClient {
           &&previous.target.runtime_incarnation===result.target.runtime_incarnation;
         let checkpoint:import('../../../protocol/app-server/v82').RuntimeClientCheckpoint;
         let observed:RuntimeClientSnapshot;
-        if(resumable){checkpoint={...previous.checkpoint,cursor:previous.cursor};observed=previous.snapshot;}
+        if(resumable){checkpoint=previous.checkpoint;observed=previous.snapshot;}
         else {
           this.setSession(id,{observationState:'checkpointLoading'});
           checkpoint=(await this.request({method:'session/checkpoint',params:{target:result.target,trace_records:[]}},'checkpoint',undefined,current)).checkpoint;
@@ -388,6 +405,13 @@ export class AppServerClient {
     const allowed = await owner.admit(id, valid);
     return allowed && valid() && { current: () => allowed.current() && valid(), validate: allowed.validate };
   }
+  async recordSubmissionIntent(id: string, node: string, current: () => boolean): Promise<void> {
+    // The receipt can start native loading, so authorize the fixed workspace
+    // before arming the MCP budget for an actual Send.
+    const admitted = await this.admitSessionOperation(id, current);
+    if (!admitted) throw new RequestNotDispatched('Workspace admission changed before submission intent. No operation was sent.');
+    await this.request({ method: 'session/submissionIntent', params: { session_id: id, node_id: node } }, 'submission_intent_accepted', undefined, admitted);
+  }
   restoreViews(ids: readonly string[]) {
     for (const id of ids) if (!this.state.views[id]) this.lifecycles.restore(id);
   }
@@ -403,7 +427,7 @@ export class AppServerClient {
     // model/cancellation continuations only update already-reserved Session rows.
     const detached = [...(this.state.detached ?? [])];
     if (this.state.uncertain.length || sessions.length) detached.push({ authority: this.state.endpoint!, authorityId: this.state.authorityId, operations: this.state.uncertain, sessions });
-    this.lifecycles.replaceAuthority(); this.reading.retireAuthority(); this.catalog.retireAuthority();
+    this.lifecycles.replaceAuthority(); this.reading.retireAuthority(); this.catalog.retireAuthority(); this.traces.disconnect();
     this.inputAcknowledgements.clear();
     this.statusNotifications.clear();
     this.publish({ threadStatusSynchronized:false, authorityId: undefined, views: {}, sessions: [], nextOffset: undefined, uncertain: [], interactionOperations: {}, detached,
@@ -729,6 +753,7 @@ export class AppServerClient {
   });
   loadEarlierTrace(id: string, gapBefore?: string) { return this.traces.loadEarlierTrace(id, false, gapBefore); }
   loadInitialTrace(id: string) { return this.traces.loadInitialTrace(id); }
+  loadLineageTrace(id: string) { return this.traces.loadLineageTrace(id); }
   locateToolTrace(id: string, locator: TraceToolLocator) { return this.traces.locateToolTrace(id, locator); }
   returnToLatestTrace(id: string) { return this.traces.returnToLatestTrace(id); }
   selectTrace(id: string, record?: string) { this.traces.selectTrace(id, record); }

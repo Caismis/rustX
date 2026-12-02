@@ -49,6 +49,10 @@ pub struct TracePage {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub updates: Vec<TraceLifecycle>,
     pub records: Vec<TraceRecord>,
+    /// Cuts owned by records that belong to an ancestor segment. A record not
+    /// named here resolves through `read_cut`.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub record_cuts: std::collections::BTreeMap<String, crate::observation::cut::CheckpointReadCut>,
     pub next_cursor: Option<TraceCursor>,
 }
 

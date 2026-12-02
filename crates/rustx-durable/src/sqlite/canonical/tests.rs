@@ -3,7 +3,7 @@
 use crate::sqlite::canonical::transcript::*;
 use crate::sqlite::test_support::*;
 use crate::sqlite::*;
-use crate::{CanonicalStore, InboxStore, JournalStore, ProjectionStore};
+use crate::{CanonicalStore, InboxStore, JournalStore, ObservationStore, ProjectionStore};
 use crate::{ConversationStoreError, InboundDraft};
 use rusqlite::Connection;
 use rustx_conversation::ConversationState;
@@ -645,4 +645,250 @@ fn t14_t20_atomic_canonical_batch_owns_one_finite_shared_observation_proof() {
         batch.read_cut.ledger_through, 73,
         "immutable batch does not jump to the new source head"
     );
+}
+
+#[test]
+fn lineage_prefix_cut_retains_the_last_turn_settlement_and_never_moves() {
+    let store = store();
+    store.initialize(&[]).unwrap();
+    append_completed_turns(&store, 0, 2, false);
+    let retained = store.observation_read_cut().unwrap().ledger_through;
+    let cut = store.observation_prefix_cut(retained).unwrap();
+    let settled: u64 = store
+        .lock()
+        .unwrap()
+        .query_row(
+            "SELECT MAX(sequence) FROM events WHERE attempt_id='response-frontier-1'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(
+        cut.read.journal >= settled,
+        "prefix through {retained} ends at {} before turn settlement {settled}",
+        cut.read.journal
+    );
+
+    // A later turn appends its own messages and facts; the retained cut is a
+    // property of the prefix, not of the native head.
+    append_completed_turns(&store, 2, 1, false);
+    let after = store.observation_prefix_cut(retained).unwrap();
+    assert_eq!(after.read.journal, cut.read.journal);
+    assert_eq!(after.read.ledger_through, retained);
+    assert_eq!(
+        (
+            after.read.transcript,
+            after.read.transcript_total,
+            after.read.surface_revision,
+            after.read.pending_through,
+            after.read.pending_total,
+            after.transcript_total,
+            after.surface_revision,
+            after.inherited_through,
+        ),
+        (
+            cut.read.transcript,
+            cut.read.transcript_total,
+            cut.read.surface_revision,
+            cut.read.pending_through,
+            cut.read.pending_total,
+            cut.transcript_total,
+            cut.surface_revision,
+            cut.inherited_through,
+        ),
+        "every retained data frontier belongs to the prefix, not the native head"
+    );
+}
+
+#[test]
+fn lineage_prefix_cut_resolves_every_adopted_batch_member_to_its_attempt() {
+    let store = store();
+    store.initialize(&[]).unwrap();
+    store.accept_inbound(draft("batch one")).unwrap();
+    let second = store.accept_inbound(draft("batch two")).unwrap();
+    let attempt = response_start(&store, "batch");
+    let adopted = store
+        .adopt_pending_batch(second.sequence, Some(attempt.clone()))
+        .unwrap();
+    assert_eq!(adopted.items.len(), 2);
+    let adoption = adopted.adoption.expect("batch adoption fact").sequence;
+    response_complete(&store, &attempt);
+    let settled: u64 = store
+        .lock()
+        .unwrap()
+        .query_row(
+            "SELECT MAX(sequence) FROM events WHERE attempt_id=?1",
+            [attempt.as_str()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let connection = store.lock().unwrap();
+    for position in [1, 2] {
+        assert_eq!(
+            super::message_turn_end(&connection, store.conversation_id(), position).unwrap(),
+            Some(settled),
+            "adopted batch member {position} must keep its shared Attempt"
+        );
+    }
+    drop(connection);
+    let cut = store.observation_prefix_cut(1).unwrap();
+    assert_eq!(cut.ledger_through, 1);
+    assert!(
+        cut.read.journal >= adoption,
+        "shared adoption {adoption} stays inside the retained prefix"
+    );
+}
+
+#[test]
+fn lineage_prefix_cut_unsettled_prefix_excludes_later_turn_pre_adoption_events() {
+    let store = store();
+    store.initialize(&[]).unwrap();
+    let retained = store.accept_inbound(draft("retained input")).unwrap();
+    let adoption = store
+        .adopt_pending_batch(retained.sequence, None)
+        .unwrap()
+        .adoption
+        .unwrap();
+    // The retained turn remains unsettled. A later Attempt starts before its
+    // steering message is adopted, so its first Journal fact precedes the
+    // later Ledger entry's own adoption frontier.
+    let _retained_attempt = response_start(&store, "retained");
+    let later_attempt = response_start(&store, "later");
+    let later_start: u64 = store
+        .lock()
+        .unwrap()
+        .query_row(
+            "SELECT sequence FROM events WHERE attempt_id=?1 AND event_kind='attempt_started'",
+            [later_attempt.as_str()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let later = store.accept_inbound(draft("later input")).unwrap();
+    store
+        .adopt_pending_batch(later.sequence, Some(later_attempt))
+        .unwrap();
+    let connection = store.lock().unwrap();
+    assert_eq!(
+        super::message_turn_lead(&connection, 2).unwrap(),
+        Some(later_start),
+        "the later entry owns the turn that starts before its adoption"
+    );
+    drop(connection);
+    let cut = store.observation_prefix_cut(1).unwrap();
+    assert_eq!(cut.ledger_through, 1);
+    assert!(
+        cut.read.journal < later_start,
+        "unsettled prefix {} must stop before later turn start {later_start}, retained adoption {}",
+        cut.read.journal,
+        adoption.sequence
+    );
+}
+
+#[test]
+fn lineage_prefix_cut_through_a_prompt_keeps_its_own_turn_facts() {
+    let store = store();
+    store.initialize(&[]).unwrap();
+    let accepted = store.accept_inbound(draft("prompt")).unwrap();
+    store
+        .adopt_pending_batch(accepted.sequence, None)
+        .unwrap()
+        .adoption
+        .unwrap();
+    let attempt = response_start(&store, "prompt");
+    response_message(&store, &attempt, "prompt-answer");
+    response_complete(&store, &attempt);
+    let attempt_start: u64 = store
+        .lock()
+        .unwrap()
+        .query_row(
+            "SELECT sequence FROM events WHERE attempt_id=?1 AND event_kind='attempt_started'",
+            [attempt.as_str()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let response_frontier: u64 = store
+        .lock()
+        .unwrap()
+        .query_row(
+            "SELECT journal_position FROM transcript_entries WHERE ledger_position=2",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let cut = store.observation_prefix_cut(1).unwrap();
+    assert_eq!(
+        cut.read.journal, attempt_start,
+        "a prompt inside the retained turn keeps its own Attempt start"
+    );
+    assert!(
+        cut.read.journal < response_frontier,
+        "the Journal prefix through a prompt ends before its own response commit"
+    );
+}
+
+#[test]
+fn lineage_prefix_cut_through_an_attempt_message_stops_before_its_later_message() {
+    let store = store();
+    store.initialize(&[]).unwrap();
+    let accepted = store.accept_inbound(draft("prompt")).unwrap();
+    store
+        .adopt_pending_batch(accepted.sequence, None)
+        .unwrap()
+        .adoption
+        .unwrap();
+    let attempt = response_start(&store, "prompt");
+    response_message(&store, &attempt, "first answer");
+    response_message(&store, &attempt, "second answer");
+    response_complete(&store, &attempt);
+    let second_frontier: u64 = store
+        .lock()
+        .unwrap()
+        .query_row(
+            "SELECT journal_position FROM transcript_entries WHERE ledger_position=3",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let cut = store.observation_prefix_cut(2).unwrap();
+    assert_eq!(cut.ledger_through, 2);
+    assert!(
+        cut.read.journal < second_frontier,
+        "a prefix through the first answer {} must stop before the second answer frontier {second_frontier}",
+        cut.read.journal
+    );
+}
+
+#[test]
+fn lineage_prefix_queries_use_indexed_seeks() {
+    let store = store();
+    store.initialize(&[]).unwrap();
+    append_completed_turns(&store, 0, 1, false);
+    let connection = store.lock().unwrap();
+    for (sql, index) in [
+        (super::MESSAGE_FRONTIER_SQL, "transcript_entries_ledger_idx"),
+        (super::MESSAGE_ATTEMPT_SQL, "events_message_id_kind_idx"),
+        (super::ATTEMPT_FIRST_SQL, "events_attempt_kind_idx"),
+        (super::ATTEMPT_END_SQL, "events_attempt_kind_idx"),
+    ] {
+        let mut statement = connection
+            .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+            .unwrap();
+        let parameters = statement.parameter_count();
+        let plan: Vec<String> = statement
+            .query_map(
+                rusqlite::params_from_iter(vec![rusqlite::types::Value::Null; parameters]),
+                |row| row.get(3),
+            )
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert!(
+            plan.iter().all(|detail| !detail.contains("SCAN events")),
+            "{sql}: {plan:?}"
+        );
+        assert!(
+            plan.iter().any(|detail| detail.contains(index)),
+            "{sql}: {plan:?}"
+        );
+    }
 }

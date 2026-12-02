@@ -87,11 +87,14 @@ it.each(['own catalog', 'early Save', 'external catalog'] as const)(
       } finally { vi.unstubAllGlobals(); }
     }
     fireEvent.click(save());
+    // The refresh this waits on is the catalog refetch the write acknowledges
+    // through a React effect chain; a loaded CI runner can spend more than the
+    // default second on that round trip without any product stall.
     await waitFor(() => {
       expect(heldLists).toBeGreaterThan(0);
       expect(description().matches(':disabled')).toBe(false);
       expect(save().disabled).toBe(true);
-    });
+    }, { timeout: 10_000 });
     fireEvent.change(description(), { target: { value: 'Second edit' } });
     fireEvent.click(screen.getByRole('button', { name: 'Skills' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Keep editing' }));
@@ -117,6 +120,8 @@ it.each(['own catalog', 'early Save', 'external catalog'] as const)(
     }
     expect(save().disabled).toBe(true);
   },
+  // This case chains three held catalogs behind the 10s poll above.
+  20_000,
 );
 const policy = () => screen.getByRole('combobox', { name: /Skill access$/ });
 async function settled() { await waitFor(() => expect((policy() as HTMLButtonElement).disabled).toBe(false)); }

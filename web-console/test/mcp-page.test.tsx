@@ -1,4 +1,4 @@
-import {openResourceModule} from './settings-harness';
+import {openResourceModule, openResourceRow} from './settings-harness';
 import { changeJson, readJson } from './json-editor-helpers';
 // @vitest-environment jsdom
 import {afterEach,expect,it} from 'vitest';
@@ -21,7 +21,7 @@ it('MCP has its own navigation and saves a new HTTP server before returning to t
  fireEvent.click(screen.getByRole('button',{name:'Save'}));
 
  await screen.findByRole('listitem',{name:'exa'});
- fireEvent.click(screen.getByRole('button',{name:'MCP exa'}));
+ await openResourceRow('exa');
  expect((screen.getByLabelText('URL') as HTMLInputElement).value).toBe('https://mcp.example.com/mcp');
  expect(writes(s)[0]).toMatchObject({target:{kind:'user'},expected_revision:'mcp-1',mutation:{kind:'mcp',id:'exa',authored:{definition:{type:'http',url:'https://mcp.example.com/mcp'}}}});
  await openSettingsPage('Extensions');
@@ -144,8 +144,8 @@ it('retained raw JSON cannot overwrite a newly observed MCP source revision', as
  fireEvent.change(screen.getByLabelText('Command'), { target: { value: 'initial' } });
  fireEvent.click(screen.getByRole('button', { name: 'Save' }));
  await screen.findByRole('listitem', { name: 'docs' });
- const openServer = () => fireEvent.click(screen.getByRole('button', { name: 'MCP docs' }));
- openServer();
+ const openServer = () => openResourceRow('docs');
+ await openServer();
  fireEvent.click(screen.getByRole('button', { name: 'JSON' }));
  const draft = '{"docs":{"command":"stale-draft"}}';
  changeJson(await screen.findByLabelText('Complete configuration'), draft);
@@ -157,7 +157,7 @@ it('retained raw JSON cannot overwrite a newly observed MCP source revision', as
  s.source.user_mcp.authored!.docs.retained_env = ['NEW_TOKEN'];
  fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
  await screen.findByText('stdio · external-command');
- openServer();
+ await openServer();
  // The discarded buffer does not survive: the reopened editor starts from
  // the observed definition, not the abandoned raw JSON.
  expect((screen.getByLabelText('Command') as HTMLInputElement).value).toBe('external-command');
@@ -181,7 +181,8 @@ it.each([
  fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'docs' } });
  fireEvent.change(screen.getByLabelText('Command'), { target: { value: 'initial' } });
  fireEvent.click(screen.getByRole('button', { name: 'Save' }));
- fireEvent.click(await screen.findByRole('button', { name: 'MCP docs' }));
+ await screen.findByRole('listitem', { name: 'docs' });
+ await openResourceRow('docs');
  fireEvent.click(screen.getByRole('button', { name: 'JSON' }));
  const json = () => screen.getByLabelText('Complete configuration');
  const draft = '{"docs":{"command":"initial","args":["local-argument"]}}';
@@ -306,7 +307,7 @@ it('a shadowed User definition stays editable at its exact source and retained h
  s.source.prospective_resources={...s.effective.resources,definitions:[{family:'mcp',name:'docs',valid:true,location:{scope:'workspace',path:'/workspace/.agents/mcp.toml',shadowed:s.source.user_mcp.path}}]};
  render(<SettingsSurface client={s.client} target={userSettingsTarget} host={cfg3Host(s)}/>);
  await settingsReady();await openResourceModule('mcp');
- fireEvent.click(screen.getByRole('button',{name:'MCP docs'}));
+ await openResourceRow('docs');
  expect((screen.getByLabelText('URL') as HTMLInputElement).value).toBe('https://user.invalid');
  expect(screen.queryByRole('textbox',{name:'Authorization'})).toBeNull();
  expect(screen.queryByLabelText('Authorization')).toBeNull();

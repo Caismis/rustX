@@ -23,4 +23,10 @@ export const workbenchFilesCss = {
  launchError: 'absolute right-0 top-[30px] z-2 w-[260px] p-[8px] bg-[var(--dsw-alias-bg-base)] [border:1px_solid_var(--dsw-alias-border-l3)]',
  plainText: 'flex-1 min-h-0 overflow-auto px-[18px] py-[8px] [&_pre]:m-0 [&_pre]:max-h-none [&_pre]:overflow-visible [&_pre]:[font:var(--dsw-font-markdown-code-block)] [&_pre]:whitespace-pre [&_pre]:wrap-normal [&[data-wrap=true]_pre]:whitespace-pre-wrap [&[data-wrap=true]_pre]:wrap-anywhere',
  document: 'flex-1 min-h-0 overflow-auto relative',
+ searchBar: 'flex flex-none items-center gap-[6px] px-[10px] py-[6px] [border-bottom:0.5px_solid_var(--dsw-alias-border-l2)]',
+ searchField: 'flex flex-[1_1_auto] items-center gap-[6px] min-w-0 h-[28px] px-[8px] [border:0.5px_solid_var(--dsw-alias-border-l3)] rounded-[var(--dsw-radius-sm)] bg-[var(--dsw-alias-bg-base)] focus-within:[border-color:var(--dsw-alias-state-business-primary)]',
+ searchIcon: 'flex-none [color:var(--dsw-alias-label-tertiary)]',
+ searchInput: 'flex-[1_1_auto] min-w-0 p-0 border-0 bg-transparent [color:var(--dsw-alias-label-primary)] [font:inherit] text-[12px] outline-none placeholder:[color:var(--dsw-alias-label-tertiary)]',
+ searchClear: 'inline-flex flex-none items-center justify-center w-[20px] h-[20px] p-0 border-0 rounded-[var(--dsw-radius-sm)] bg-transparent [color:var(--dsw-alias-label-tertiary)] cursor-pointer hover:[color:var(--dsw-alias-label-primary)] hover:bg-[var(--dsw-alias-interactive-bg-hover)]',
+ searchDir: 'flex-[0_1_auto] min-w-0 ms-auto overflow-hidden [color:var(--dsw-alias-label-tertiary)] text-[11px] text-ellipsis whitespace-nowrap',
 };

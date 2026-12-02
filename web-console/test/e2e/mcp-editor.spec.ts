@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { openResourceModule } from './shell-actions';
+import { editMcpConnection, openResourceModule } from './shell-actions';
 
 for (const width of [1440, 390]) test(`MCP More actions opens Import by keyboard and pointer at ${width}px`, async ({ page }) => {
   await page.setViewportSize({ width, height: width === 390 ? 844 : 1000 });
@@ -41,8 +41,7 @@ test('MCP Back guards unsaved JSON and footer Cancel resets the JSON and form to
   await surface.getByLabel('Name', { exact: true }).fill('draft-mcp');
   await surface.getByLabel('Command', { exact: true }).fill('initial');
   await surface.getByRole('button', { name: 'Save', exact: true }).click();
-  const server = surface.getByRole('button', { name: 'MCP draft-mcp', exact: true });
-  await server.click();
+  await editMcpConnection(surface, 'draft-mcp');
   await surface.getByLabel('Command', { exact: true }).fill('form-draft');
   await surface.getByRole('button', { name: 'JSON', exact: true }).click();
   const json = surface.getByLabel('Complete configuration', { exact: true });
@@ -127,6 +126,7 @@ for (const width of [1440, 390]) test(`MCP compact creation form, reference JSON
   await expect(page.getByRole('listitem',{name:'browser-compact'})).toBeVisible();
   await page.getByRole('button',{name:'MCP browser-compact',exact:true}).click();
   await expect(page.getByRole('region',{name:'MCP servers',exact:true}).getByText('Global',{exact:true}).first()).toBeVisible();
+  await page.getByRole('tab',{name:'Connection',exact:true}).click();
   await page.getByRole('button',{name:'JSON',exact:true}).click();
   const json=page.getByLabel('Complete configuration',{exact:true});
   const completeEditor=page.locator('[data-json-editor]').filter({has:json});

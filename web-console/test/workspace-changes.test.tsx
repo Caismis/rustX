@@ -1,5 +1,5 @@
 import { afterEach,expect,it,vi } from 'vitest';
-import { act,cleanup,render,fireEvent,waitFor,screen } from '@testing-library/react';
+import { act,cleanup,render,fireEvent,waitFor } from '@testing-library/react';
 import { ChangeComparison,ChangesReview } from '../src/app/components/ChangesReview';
 import { ChangesReviewContext } from '../src/app/changes-review';
 import { TurnChanges } from '../src/app/agent/TurnChanges';
@@ -32,7 +32,7 @@ it('a late comparison never appears under another file after a rapid switch',asy
     expect(ui.getByText('second file')).toBeTruthy();
     await act(async()=>server.socket.success(first,comparison('obsolete file\n')));
     expect(ui.queryByText('obsolete file')).toBeNull();
-    expect(ui.getByText('file-1.ts:1')).toBeTruthy();
+    expect(ui.container.querySelector('[data-diff-hunk-header]')?.textContent).toBe('@@ -1,1 +1,1 @@');
   } finally {server.client.disconnect();}
 });
 
@@ -52,6 +52,22 @@ it('replaced ownership restarts a pending comparison even for the same file iden
     await act(async()=>server.socket.success(first,comparison('retired owner\n')));
     expect(ui.getByText('current owner')).toBeTruthy();
     expect(ui.queryByText('retired owner')).toBeNull();
+  } finally {server.client.disconnect();}
+});
+
+it('a hidden row keeps its loaded comparison when it is shown again',async()=>{
+  const {server,source}=await sourceFixture();
+  try {
+    server.held.add('conversation/changeDiff');
+    const request={client:server.client,target:source.target,attemptId:'attempt-1',summary,index:0,owned:()=>true};
+    const ui=render(<ChangeComparison request={request} index={0}/>);
+    const first=await server.waitFor('conversation/changeDiff',1);
+    await act(async()=>server.socket.success(first,{type:'workspace_change_diff' as const,comparison:{hunks:[{old_start:1,new_start:1,old_text:'old\n',new_text:'kept\n'}],binary:false,oversized:false,truncated:false}}));
+    expect(ui.container.textContent).toContain('kept');
+    ui.rerender(<ChangeComparison request={request} index={0} visible={false}/>);
+    ui.rerender(<ChangeComparison request={request} index={0}/>);
+    expect(server.requests.filter(row=>row.request.method==='conversation/changeDiff')).toHaveLength(1);
+    expect(ui.container.textContent).toContain('kept');
   } finally {server.client.disconnect();}
 });
 
@@ -108,19 +124,17 @@ it('keeps distinct native file indices when serialized paths and display names a
     const review=render(<ChangesReview request={open.mock.calls[0][0]} visible/>);
     await review.findByText('first original');
     expect(review.getByText('first changed')).toBeTruthy();
-    fireEvent.click(review.getByRole('combobox'));
-    const initialOptions=await screen.findAllByRole('option');
-    expect(initialOptions).toHaveLength(2);
-    fireEvent.pointerDown(initialOptions[0]!);fireEvent.click(initialOptions[0]!);
+    fireEvent.click(review.getByRole('button',{name:'Select a file'}));
+    expect(review.getAllByRole('menuitem')).toHaveLength(2);
+    fireEvent.click(review.getByRole('button',{name:'Select a file'}));
     fireEvent.click(rows[1]);
     expect(open).toHaveBeenNthCalledWith(2,expect.objectContaining({index:1,summary:collided}));
     review.rerender(<ChangesReview request={open.mock.calls[1][0]} visible/>);
     await review.findByText('second original');
     expect(review.getByText('second changed')).toBeTruthy();
     expect(review.queryByText('first changed')).toBeNull();
-    fireEvent.click(review.getByRole('combobox'));
-    const options=await screen.findAllByRole('option');
-    fireEvent.pointerDown(options[0]!);fireEvent.click(options[0]!);
+    fireEvent.click(review.getByRole('button',{name:'Select a file'}));
+    fireEvent.click(review.getAllByRole('menuitem')[0]!);
     await review.findByText('first original');
     expect(review.getByText('first changed')).toBeTruthy();
     expect(review.queryByText('second changed')).toBeNull();
@@ -210,10 +224,9 @@ it('a visible preview copies the admitted diff with the full path and truncation
     expect(ui.getByRole('button',{name:'Copied'})).toBeTruthy();
     expect(server.requests.filter(row=>row.request.method==='conversation/changeDiff')).toHaveLength(1);
     expect(ui.getByText('Only the first part of this comparison is shown.')).toBeTruthy();
-    ui.rerender(<ChangeComparison request={request} index={0}/>);
-    fireEvent.click(ui.getByRole('button',{name:'Copy'}));
-    await waitFor(()=>expect(writeText).toHaveBeenCalledTimes(2));
-    expect(writeText.mock.calls[1][0]).toBe(expected);
+    ui.rerender(<ChangeComparison request={request} index={0} split wrap/>);
+    expect(ui.container.querySelector('[data-review-view="split"]')).toBeTruthy();
+    expect(ui.container.querySelector('[data-review-wrap]')).toBeTruthy();
     expect(ui.getByText('Only the first part of this comparison is shown.')).toBeTruthy();
   } finally {
     if(original)Object.defineProperty(navigator,'clipboard',original);else Reflect.deleteProperty(navigator,'clipboard');

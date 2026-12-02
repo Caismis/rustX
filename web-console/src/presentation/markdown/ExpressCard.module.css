@@ -1,0 +1,141 @@
+.surface {
+  /* coss ui's neutral palette (packages/ui/src/styles/globals.css). */
+  --a2-background: oklch(1 0 0);
+  --a2-foreground: oklch(0.269 0 0);
+  --a2-canvas: oklch(0.985 0 0);
+  --a2-card: oklch(1 0 0);
+  --a2-control: var(--a2-card);
+  --a2-primary: oklch(0.269 0 0);
+  --a2-primary-foreground: oklch(0.985 0 0);
+  --a2-muted: oklch(0 0 0 / 4%);
+  --a2-muted-foreground: oklch(0.51 0 0);
+  --a2-destructive: oklch(0.637 0.237 25.331);
+  --a2-border: oklch(0 0 0 / 8%);
+  --a2-input: oklch(0 0 0 / 10%);
+  --a2-ring: oklch(0.708 0 0);
+  --a2-radius: 18px;
+  --a2-radius-control: 10px;
+  --a2-inset: clamp(.875rem, 2.2vw, 1.25rem);
+  --a2-gap: 1rem;
+  --a2-chart-1: oklch(0.646 0.222 41.116);
+  --a2-chart-2: oklch(0.6 0.118 184.704);
+  --a2-chart-3: oklch(0.398 0.07 227.392);
+  --a2-chart-4: oklch(0.828 0.189 84.429);
+  --a2-chart-5: oklch(0.769 0.188 70.08);
+  --a2-chart-6: oklch(0.556 0 0);
+  --a2-positive: oklch(0.508 0.118 165.612);
+  --a2-negative: oklch(0.505 0.213 27.518);
+  --a2-amber: oklch(0.555 0.163 48.998);
+  --a2-shadow: 0 1px 2px oklch(0 0 0 / 5%);
+  /* Keep renderer layers below the sticky composer without clipping tooltips. */
+  isolation: isolate;
+  min-inline-size: 0;
+  margin-block: 1rem;
+  padding: var(--a2-inset);
+  border: 1px solid var(--a2-border);
+  border-radius: calc(var(--a2-radius) + 4px);
+  background: radial-gradient(circle at 1px 1px, color-mix(in oklch, var(--a2-muted-foreground) 17%, transparent) .65px, transparent 1px)
+    0 0 / 1.125rem 1.125rem, var(--a2-canvas);
+  overflow-wrap: anywhere;
+  color: var(--a2-foreground);
+  color-scheme: light;
+  font-size: .875rem;
+  line-height: 1.5;
+}
+:global(body[data-ds-dark-theme]) .surface {
+  --a2-background: oklch(0.175 0 0);
+  --a2-foreground: oklch(0.97 0 0);
+  --a2-canvas: oklch(0.175 0 0);
+  --a2-card: oklch(0.19 0 0);
+  --a2-control: oklch(1 0 0 / 3%);
+  --a2-primary: oklch(0.97 0 0);
+  --a2-primary-foreground: oklch(0.269 0 0);
+  --a2-muted: oklch(1 0 0 / 4%);
+  --a2-muted-foreground: oklch(0.63 0 0);
+  --a2-destructive: oklch(0.704 0.191 22.216);
+  --a2-border: oklch(1 0 0 / 6%);
+  --a2-input: oklch(1 0 0 / 8%);
+  --a2-ring: oklch(0.556 0 0);
+  --a2-chart-1: oklch(0.488 0.243 264.376);
+  --a2-chart-2: oklch(0.696 0.17 162.48);
+  --a2-chart-3: oklch(0.769 0.188 70.08);
+  --a2-chart-4: oklch(0.627 0.265 303.9);
+  --a2-chart-5: oklch(0.645 0.246 16.439);
+  --a2-positive: oklch(0.765 0.177 163.223);
+  --a2-negative: oklch(0.704 0.191 22.216);
+  --a2-amber: oklch(0.828 0.189 84.429);
+  --a2-shadow: 0 1px 2px oklch(0 0 0 / 5%);
+  color-scheme: dark;
+}
+.Card {
+  --a2-gap: .625rem;
+  display: flex;
+  flex-direction: column;
+  min-inline-size: 0;
+  gap: var(--a2-gap);
+  padding: var(--a2-inset);
+  border: 1px solid var(--a2-border);
+  border-radius: var(--a2-radius);
+  background: var(--a2-card);
+  box-shadow: var(--a2-shadow);
+}
+.surface > .Card {
+  --a2-gap: 1rem;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+}
+.Column { display: flex; flex-direction: column; min-inline-size: 0; gap: var(--a2-gap); }
+.Row { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem .875rem; min-inline-size: 0; }
+.Row:has(> .Card):not(:has(> :not(.Card))) {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr));
+  gap: .75rem;
+  align-items: stretch;
+}
+.Row > .text:first-child:not(:last-child) { flex: 1 1 10rem; min-inline-size: 0; }
+.Row[data-align='start'], .Column[data-align='start'] { align-items: flex-start; }
+.Row[data-align='center'], .Column[data-align='center'] { align-items: center; }
+.Row[data-align='end'], .Column[data-align='end'] { align-items: flex-end; }
+.Row[data-justify='center'], .Column[data-justify='center'] { justify-content: center; }
+.Row[data-justify='end'], .Column[data-justify='end'] { justify-content: flex-end; }
+.Row[data-justify='spaceBetween'], .Column[data-justify='spaceBetween'] { justify-content: space-between; }
+.list {
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--a2-border);
+  border-radius: var(--a2-radius);
+  background: var(--a2-card);
+  list-style: none;
+}
+.list > li { padding: .55rem .875rem; }
+.list > li + li, .divider { border: 0; border-top: 1px solid var(--a2-border); }
+.list[data-marker='number'] { list-style: decimal inside; }
+.list[data-marker='number'] > li::marker { color: var(--a2-muted-foreground); }
+.list[data-direction='horizontal'] { display: flex; overflow-x: auto; }
+.list[data-direction='horizontal'] > li { flex: 0 0 auto; }
+.list[data-direction='horizontal'] > li + li { border-top: 0; border-inline-start: 1px solid var(--a2-border); }
+.divider { width: 100%; margin: 0; }
+
+.text { margin: 0; white-space: pre-wrap; }
+.text:is(h1, h2, h3, h4, h5, h6),
+.text[data-variant='value'] { font-weight: 600; line-height: 1.25; letter-spacing: -.025em; }
+.text:is(h1, h2, h3) { text-wrap: balance; }
+.text:is(h1) { font-size: 1.75rem; }
+.text:is(h2), .text[data-variant='value'] { font-size: 1.5rem; }
+.text:is(h3) { font-size: 1.125rem; }
+.text:is(h4, h5, h6) { font-size: .875rem; }
+.text:is([data-variant='description'], [data-variant='label'], [data-variant='caption']) { color: var(--a2-muted-foreground); }
+.text[data-variant='label'] { font-weight: 500; }
+.text:is([data-variant='caption'], [data-variant='value']) { font-variant-numeric: tabular-nums; }
+.text[data-variant='caption'] { font-size: .75rem; }
+.Column > .text:is([data-variant='label'], [data-variant='caption']) + .text:is(h1, h2, h3),
+.Column > .text:is(h1, h2, h3) + .text[data-variant='description'] {
+  margin-block-start: calc(.375rem - var(--a2-gap));
+}
+
+.sectionHeader {
+  display: grid;
+  gap: .2rem;
+}

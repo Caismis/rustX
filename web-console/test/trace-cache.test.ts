@@ -1,6 +1,7 @@
 import {traceRefreshed} from './fixture';
 import{traceReceipt}from'./fixture';
 import { afterEach, expect, it } from 'vitest';
+import { RpcFailure } from '../src/client/errors';
 import { Server, snapshot,checkpoint } from './fixture';
 import { beginTraceDetail, completeTraceDetail, fillTraceGap, prependTrace, refreshTrace, replaceTrace, selectTrace,traceInterestBatches, traceInterests, TRACE_DETAIL_LIMIT, TRACE_DETAIL_MAX_BYTES } from '../src/client/trace';
 import { requestDetail as detail, traceRecord as entry } from './trace-fixture';
@@ -223,6 +224,21 @@ it('native lifecycle patches repair selected history alongside a disjoint live t
   expect(updated.page.next_cursor).toBe('trace:1');
   expect(updated.page.records.map(item => item.id)).toEqual(['trace:1', 'trace:2', 'trace:100']);
   expect(updated.selection).toMatchObject({ state: 'completed', timing: { ...old.timing, duration_ms: '123' } });
+});
+
+it('keeps the canonical input boundary when a lifecycle patch assigns its answering attempt', () => {
+  const input = entry(1, {
+    kind: 'user', request: null, location: {}, message_id: 'retained-input',
+    collections: [{ domain: 'messages.ledger:4.blocks', total: '1', loaded: '0', revision: '1', next_offset: '0' }],
+  });
+  const history = selectTrace(replaceTrace({ records: [input] }), input.id);
+  const location = { attempt_id: 'answering-attempt' };
+  const refreshed = refreshTrace(history, { records: [] }, [{
+    id: input.id, location, state: input.state, timing: input.timing,
+    fields: [], collections: [], attachments: [], truncated: false,
+  }], undefined, true);
+  expect(refreshed.page.records).toEqual([{ ...input, location }]);
+  expect(refreshed.selection).toEqual({ ...input, location });
 });
 
 it('repairs only the exact compaction row with its latest native phase', () => {
@@ -640,4 +656,161 @@ it('a disjoint append keeps an in-flight detail read valid', () => {
   const pending = beginTraceDetail(selectTrace(replaceTrace({records:[entry(1)]}),'trace:1'),'trace:1');
   const live = refreshTrace(pending,{records:[entry(50)],next_cursor:'before-fifty'});
   expect(completeTraceDetail(live,'trace:1',pending.epoch,detail(1)).details['trace:1']?.detail).toEqual(detail(1));
+});
+
+it('loadLineageTrace retires pending reads across reattachment and skips leading local-only pages', async () => {
+  server = new Server();
+  server.snapshots.set('A', { ...snapshot(), trace: { records: [], next_cursor: null } });
+  await server.attached('A');
+  server.held.add('session/traceHistory');
+  const staleCount = server.requests.filter(row => row.request.method === 'session/traceHistory').length;
+  const staleLoad = server.client.loadLineageTrace('A');
+  const staleRequest = await server.waitFor('session/traceHistory', staleCount + 1);
+  // Release and reattach starts a fresh TraceCache with the same epoch=1.
+  server.held.delete('session/traceHistory');
+  await server.client.release('A');
+  await server.client.attach('A');
+  server.held.add('session/traceHistory');
+  const freshCount = server.requests.filter(row => row.request.method === 'session/traceHistory').length;
+  const freshLoad = server.client.loadLineageTrace('A');
+  const localPageRequest = await server.waitFor('session/traceHistory', freshCount + 1);
+  const staleComposedId = `trace:${(1n << 48n) + 99n}`;
+  const freshComposedId = `trace:${(1n << 48n) + 1n}`;
+  const nextSlotCursor = `trace:${(2n << 48n) + 1n}`;
+  server.socket.success(staleRequest, {
+    type: 'session_trace_history', conversation_id: 'conversation-A',
+    page: { read_cut: { ...rootCut(), revision: '0' }, records: [entry(99, { id: staleComposedId, position: staleComposedId })], next_cursor: null },
+  });
+  await staleLoad;
+  expect(server.client.getSnapshot().views.A.trace?.lineageRecords).toBeUndefined();
+  // First page for empty live head contains only local records; loader must advance to ancestor slot.
+  server.socket.success(localPageRequest, {
+    type: 'session_trace_history', conversation_id: 'conversation-A',
+    page: { read_cut: { ...rootCut(), revision: '0' }, records: [entry(1)], next_cursor: nextSlotCursor },
+  });
+  const ancestorPageRequest = await server.waitFor('session/traceHistory', freshCount + 2);
+  expect(ancestorPageRequest.params).toMatchObject({ before: nextSlotCursor });
+  server.socket.success(ancestorPageRequest, {
+    type: 'session_trace_history', conversation_id: 'conversation-A',
+    page: { read_cut: { ...rootCut(), revision: '0' }, records: [entry(1, { id: freshComposedId, position: freshComposedId })], next_cursor: null },
+  });
+  await freshLoad;
+  const trace = server.client.getSnapshot().views.A.trace!;
+  expect(trace.lineageRecords?.map(record => record.id)).toEqual([freshComposedId]);
+  expect(trace.lineageCursor).toBeNull();
+  expect(trace.loading).toBe(false);
+});
+
+it('loadLineageDetail releases its pending loading marker when admission declines', async () => {
+  server = new Server();
+  const composedId = `trace:${(1n << 48n) + 4n}`;
+  server.snapshots.set('A', { ...snapshot(), trace: { records: [entry(5)], next_cursor: null } });
+  await server.attached('A');
+  let allow = false;
+  server.client.setSessionAdmission(async () => allow ? { current: () => true, validate: async () => true } : false);
+  await server.client.loadTraceDetail('A', composedId);
+  expect(server.client.getSnapshot().views.A.trace?.details[composedId]).toBeUndefined();
+  expect(server.requests.filter(row => row.request.method === 'session/traceHistoryDetail')).toHaveLength(0);
+  allow = true;
+  server.handlers.set('session/traceHistoryDetail', () => ({
+    type: 'session_trace_history_detail', conversation_id: 'conversation-A',
+    page: {
+      read_cut: { ...rootCut(), revision: '0' }, cursor: '0', domain: 'trace.records.4.detail',
+      total: '1', next_offset: null, collections: [],
+      items: [{ offset: '0', identity: 'trace:4', key: null, value: detail(4), deferred: false, body_complete: true, content: [] }],
+    },
+  }));
+  await server.client.loadTraceDetail('A', composedId);
+  expect(server.client.getSnapshot().views.A.trace?.details[composedId]?.detail).toEqual(detail(4));
+  expect(server.requests.filter(row => row.request.method === 'session/traceHistoryDetail')).toHaveLength(1);
+});
+
+it('retries a lineage detail once when its source cut expired', async () => {
+  server = new Server();
+  const composedId = `trace:${(1n << 48n) + 4n}`;
+  server.snapshots.set('A', { ...snapshot(), trace: { records: [], next_cursor: null } });
+  server.handlers.set('session/traceHistory', () => ({
+    type: 'session_trace_history', conversation_id: 'conversation-A',
+    page: { read_cut: { ...rootCut(), revision: '0' }, records: [], next_cursor: null },
+  }));
+  let attempts = 0;
+  server.handlers.set('session/traceHistoryDetail', () => {
+    if (++attempts === 1) throw new RpcFailure({ code: -32000, message: 'Read cut expired', data: { kind: 'read_cut_expired' } });
+    return {
+      type: 'session_trace_history_detail', conversation_id: 'conversation-A',
+      page: {
+        read_cut: { ...rootCut(), revision: '0' }, cursor: '0', domain: 'trace.records.4.detail',
+        total: '1', next_offset: null, collections: [],
+        items: [{ offset: '0', identity: 'trace:4', key: null, value: detail(4), deferred: false, body_complete: true, content: [] }],
+      },
+    };
+  });
+  await server.attached('A');
+  const before = server.requests.filter(row => row.request.method === 'session/traceHistory').length;
+  await server.client.loadTraceDetail('A', composedId);
+  expect(attempts).toBe(2);
+  expect(server.requests.filter(row => row.request.method === 'session/traceHistory').length - before).toBe(1);
+  expect(server.client.getSnapshot().views.A.trace?.details[composedId]?.detail).toEqual(detail(4));
+});
+
+it.each([false, true])('keeps a concurrently published live head while lineage recovers (native history available: %s)', async nativeHistory => {
+  server = new Server();
+  const composedId = `trace:${(1n << 48n) + 4n}`;
+  const cut = checkpoint(snapshot()).read_cut;
+  const ancestor = entry(4, { id: composedId, position: composedId });
+  const lineagePage = { type: 'session_trace_history' as const, conversation_id: 'conversation-A', page: { read_cut: cut, records: [ancestor], next_cursor: null } };
+  server.snapshots.set('A', { ...snapshot(), trace: { read_cut: cut, records: [entry(5)], next_cursor: null } });
+  let ancestorsDuringRecovery: string[] | undefined;
+  server.handlers.set('session/traceHistory', () => {
+    ancestorsDuringRecovery = server.client.getSnapshot().views.A.trace?.lineageRecords?.map(row => row.id);
+    return lineagePage;
+  });
+  let attempts = 0;
+  server.handlers.set('session/traceHistoryDetail', () => {
+    if (++attempts === 1) throw new RpcFailure({ code: -32000, message: 'Read cut expired', data: { kind: 'read_cut_expired' } });
+    return {
+      type: 'session_trace_history_detail', conversation_id: 'conversation-A',
+      page: {
+        read_cut: cut, cursor: '0', domain: 'trace.records.4.detail',
+        total: '1', next_offset: null, collections: [],
+        items: [{ offset: '0', identity: 'trace:4', key: null, value: detail(4), deferred: false, body_complete: true, content: [] }],
+      },
+    };
+  });
+  await server.attached('A');
+  const head = () => server.client.getSnapshot().views.A.trace!.page.records.map(row => row.id);
+  server.held.add('session/traceHistory');
+  const lineageCount = server.requests.filter(row => row.request.method === 'session/traceHistory').length;
+  const prefix = server.client.loadLineageTrace('A');
+  const prefixRequest = await server.waitFor('session/traceHistory', lineageCount + 1);
+  server.held.add('session/traceHistoryDetail');
+  const detailCount = server.requests.filter(row => row.request.method === 'session/traceHistoryDetail').length;
+  const detailLoad = server.client.loadTraceDetail('A', composedId);
+  const detailRequest = await server.waitFor('session/traceHistoryDetail', detailCount + 1);
+  const expired = server.commit(detailRequest);
+  server.held.delete('session/traceHistoryDetail');
+  server.socket.deliver(expired);
+  // Recovery now waits on the held prefix page. Publish the newer live head
+  // first and hold its repair so recovery resumes with those rows resident.
+  server.held.add('session/trace');
+  const traceCount = server.requests.filter(row => row.request.method === 'session/trace').length;
+  const publication = checkpoint(snapshot(), '1');
+  server.socket.deliver({ jsonrpc: '2.0', method: 'session/event', params: { target: server.target('A'), cursor: '1', event: { type: 'projection_transition', events: [{ type: 'trace_changed' }], metadata: { read_cut: publication.read_cut, content: publication.content, collections: publication.collections } } } });
+  const repair = await server.waitFor('session/trace', traceCount + 1);
+  const records = nativeHistory ? [entry(3), entry(5), entry(6)] : [entry(5), entry(6)];
+  const next_cursor = nativeHistory ? 'trace:3' : null;
+  server.socket.success(repair, { type: 'trace', refreshed: traceRefreshed(repair), page: { read_cut: cut, records, next_cursor } });
+  await server.client['traces']['traceReads'].get('A')!.work;
+  expect(head()).toEqual(records.map(row => row.id));
+  server.held.delete('session/traceHistory');
+  server.socket.success(prefixRequest, lineagePage);
+  await Promise.all([prefix, detailLoad]);
+  const trace = server.client.getSnapshot().views.A.trace!;
+  expect(head()).toEqual(records.map(row => row.id));
+  expect(trace.page.next_cursor).toBe(next_cursor);
+  expect(trace.loading).toBe(false);
+  expect(trace.lineageRecords?.map(record => record.id)).toEqual([composedId]);
+  expect(ancestorsDuringRecovery).toEqual([composedId]);
+  expect(trace.details[composedId]?.detail).toEqual(detail(4));
+  expect(attempts).toBe(2);
 });

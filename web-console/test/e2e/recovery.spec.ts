@@ -1,4 +1,4 @@
-import { expandModelAuthoring, leaveRetainedDetail } from './shell-actions';
+import { editMcpConnection, expandModelAuthoring, leaveRetainedDetail } from './shell-actions';
 import { openEmptySession } from './shell-actions';
 import { connectionAction, connectRemote, openSettingsPage, selectedSettingsPage, settingsSectionMenu } from './shell-actions';
 import { expect, test } from '@playwright/test';
@@ -118,7 +118,7 @@ test('CFG3 committed write and reconciliation response loss reconstructs native 
     expect(readFileSync(join(fixture.directory, 'home/rustx/.agents/mcp.toml'), 'utf8')).toContain('inert-fixture');
     await reconnect();
     await openMcp();
-    await mcp.getByRole('button', { name: 'MCP loss-fixture', exact: true }).click();
+    await editMcpConnection(mcp, 'loss-fixture');
     await expect(mcp.getByLabel('Command', { exact: true })).toHaveValue('inert-fixture');
     expect(writes()).toHaveLength(3);
     wire.loseNext('configuration/reconcile');
@@ -132,7 +132,7 @@ test('CFG3 committed write and reconciliation response loss reconstructs native 
     // guard asks first, Keep editing preserves the draft, Discard and leave
     // abandons it — a draft cannot cross a confirmed leave.
     await openMcp();
-    await mcp.getByRole('button', { name: 'MCP loss-fixture', exact: true }).click();
+    await editMcpConnection(mcp, 'loss-fixture');
     await mcp.getByLabel('Command', { exact: true }).fill('unsaved-draft');
     await page.getByRole('button', { name: 'Home', exact: true }).click();
     await expect(leave).toBeVisible();
@@ -145,7 +145,7 @@ test('CFG3 committed write and reconciliation response loss reconstructs native 
     await page.getByRole('button', { name: 'Settings', exact: true }).click();
     expect(await selectedSettingsPage(page)).toBe('Advanced');
     await openMcp();
-    await mcp.getByRole('button', { name: 'MCP loss-fixture', exact: true }).click();
+    await editMcpConnection(mcp, 'loss-fixture');
     // The abandoned draft stayed abandoned: the committed command is what
     // the editor shows now.
     await expect(mcp.getByLabel('Command', { exact: true })).toHaveValue('inert-fixture');

@@ -1,7 +1,7 @@
-import { useState, type ReactNode } from 'react';
+import { useId, useState, type ReactNode } from 'react';
 import type { SourceScope } from '../../../../../protocol/app-server/v82';
 import { useTranslation } from '../../../locale/react';
-import { IconSearchOutline16 } from '../../../presentation/primitives/icons';
+import { IconChevronDownOutline14, IconSearchOutline16 } from '../../../presentation/primitives/icons';
 import { subagentsCss } from './subagentsCss';
 import { Input as TextInput } from '@/presentation/primitives/Input';
 import { Checkbox } from '@/components/ui/checkbox';
@@ -19,11 +19,36 @@ export function ScopedChoices({ owner, children }: { owner: SourceScope; childre
   </section>;
 }
 
-export function ResourceChoices({ label, options, selected, change }: {
+type ResourceOption = { name: string; description?: string };
+
+function ToolChoiceRow({ option, checked, onChange }: {
+  option: ResourceOption; checked: boolean; onChange: (checked: boolean) => void;
+}) {
+  const tx = useTranslation();
+  const descriptionId = useId();
+  const [expanded, setExpanded] = useState(false);
+  const { name, description } = option;
+  return <div className={subagentsCss.toolChoiceRow} data-expanded={expanded || undefined}>
+    <label className={subagentsCss.toolChoiceLabel}>
+      <Checkbox checked={checked} aria-label={name} onCheckedChange={onChange} />
+      <span className={subagentsCss.toolChoiceText}>
+        <span className={subagentsCss.toolChoiceName}>{name}</span>
+        {description && <span id={descriptionId} className={subagentsCss.toolChoiceDescription}>{description}</span>}
+      </span>
+    </label>
+    {description && <button type="button" className={subagentsCss.toolChoiceDetails} aria-expanded={expanded} aria-controls={descriptionId}
+      aria-label={tx('resources:subagents.tool-description', { name })} onClick={() => setExpanded(!expanded)}>
+      <IconChevronDownOutline14 />
+    </button>}
+  </div>;
+}
+
+export function ResourceChoices({ label, options, selected, change, compactTools = false }: {
   label: string;
-  options: readonly { name: string; description?: string }[];
+  options: readonly ResourceOption[];
   selected: readonly string[];
   change: (next: string[]) => void;
+  compactTools?: boolean;
 }) {
   const tx = useTranslation();
   const [query, setQuery] = useState('');
@@ -32,6 +57,7 @@ export function ResourceChoices({ label, options, selected, change }: {
   const matching = term ? options.filter(({ name, description }) =>
     name.toLowerCase().includes(term) || description?.toLowerCase().includes(term)) : options;
   const checked = new Set(selected);
+  const update = (name: string, include: boolean) => change(include ? (checked.has(name) ? [...selected] : [...selected, name]) : selected.filter(id => id !== name));
   return <div className={subagentsCss.resourceList} role="group" aria-label={label}>
     {searchable && <div className={subagentsCss.filter}>
       <IconSearchOutline16 />
@@ -39,15 +65,17 @@ export function ResourceChoices({ label, options, selected, change }: {
         placeholder={tx('resources:subagents.filter-choices')} value={query} onChange={event => setQuery(event.target.value)}
         onKeyDown={event => { if (event.key === 'Enter') event.preventDefault(); }} />
     </div>}
-    {matching.length ? <div className={subagentsCss.resourceChoices}>
-      {matching.map(({ name, description }) => <label key={name} className={subagentsCss.resourceChoice} title={description}>
-        <Checkbox aria-label={name} checked={checked.has(name)}
-          onCheckedChange={checkedNow => change(checkedNow ? [...selected, name] : selected.filter(id => id !== name))} />
-        <span>
-          <span className={subagentsCss.choiceName}>{name}</span>
-          {description && <span className={subagentsCss.choiceDescription}>{description}</span>}
-        </span>
-      </label>)}
+    {matching.length ? <div className={compactTools ? subagentsCss.toolChoiceList : subagentsCss.resourceChoices}>
+      {matching.map(option => compactTools
+        ? <ToolChoiceRow key={option.name} option={option} checked={checked.has(option.name)} onChange={include => update(option.name, include)} />
+        : <label key={option.name} className={subagentsCss.resourceChoice} title={option.description}>
+          <Checkbox aria-label={option.name} checked={checked.has(option.name)}
+            onCheckedChange={checkedNow => update(option.name, checkedNow)} />
+          <span>
+            <span className={subagentsCss.choiceName}>{option.name}</span>
+            {option.description && <span className={subagentsCss.choiceDescription}>{option.description}</span>}
+          </span>
+        </label>)}
     </div> : <p className={subagentsCss.noMatches} role="status">{tx('resources:subagents.no-matching-choices')}</p>}
   </div>;
 }

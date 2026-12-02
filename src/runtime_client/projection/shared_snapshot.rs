@@ -387,6 +387,7 @@ impl From<crate::observation::trace::TracePage> for SharedTrace {
             read_cut,
             records,
             updates,
+            record_cuts: _,
             next_cursor,
         } = value;
         Self {
@@ -414,6 +415,7 @@ impl SharedTrace {
             read_cut: self.read_cut.clone(),
             records: self.records.owned(),
             updates: self.updates.owned(),
+            record_cuts: std::collections::BTreeMap::default(),
             next_cursor: self.next_cursor.clone(),
         }
     }

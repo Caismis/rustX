@@ -1,5 +1,47 @@
 # Session operation latency investigation
 
+### Click to stable transcript (two one-turn Sessions)
+
+The short-switch browser regression seeds two distinct prompts and replies. It
+timestamps the actual sidebar click, looks for the destination's prompt **and**
+reply (without the source markers), then confirms scrollport and composer
+geometry over five animation frames. The confirmation time includes those
+frames; it is not time spent waiting on the server.
+
+In two local passes on the pinned Chromium build, the first open of each
+Session selected its sidebar row in 24–34 ms, displayed the correct body in
+149–217 ms and confirmed stable geometry in 212–272 ms. First opens resolved
+the native Session/Node, fetched durable history and attached/subscribed to
+the runtime. Already-open A–B–A switches displayed the body in 27–41 ms and
+confirmed stability in 78–80 ms, without a blank frame, skeleton, or fresh
+attachment. These are fixture measurements, not a remote-service SLA. The
+separate two-by-72-turn regression leaves each Session at a different reading
+position and checks that switching back restores it rather than jumping to
+the newest reply.
+
+## Web navigation follow-up — 2026-11-19
+
+The production Web build and isolated `web_fork_feedback` fixture distinguish
+selecting an open view from reopening a closed view with a resident runtime.
+In the short-history baseline, the already-open destination was selected in
+about 20–29 ms; this did not reproduce a multi-second stall. Reopening the
+resident view did reproduce a layout jump: the textarea moved from y=876 to
+y=906 and back as the statistics row disappeared between resume and checkpoint.
+
+The browser now reuses a bounded, contiguous snapshot for a healthy released
+view only when the runtime incarnation and Conversation still match. It obtains
+a fresh attachment and subscribes from the applied cursor; a replaced runtime
+still needs a checkpoint. During that wait, the composer can reserve its
+previous statistics row without presenting old readings as current.
+
+In the final pinned Chromium run, the first sampled frame selecting the warm
+destination was 22 ms after the click. On reopening the resident view the
+destination was selected at 31 ms and its executable route appeared at 102 ms;
+the textarea stayed at y=876 and no `session/checkpoint` RPC was sent. These
+are individual local samples, not a latency guarantee for large histories or
+remote connections. PI Desktop's reference design also retains mounted panes
+and their scroll offsets; this change does not implement that separate feature.
+
 Measured on 2026-10-21, starting from `fe83a992`, on the local Linux host.
 This investigation separates native mutation, runtime preparation, browser
 navigation, and model generation. It does not change production behavior.

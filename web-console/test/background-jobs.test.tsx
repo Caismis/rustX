@@ -7,7 +7,7 @@ import { SessionPanelToggle } from '../src/app/agent/SessionPanelToggle';
 import { SessionPanelProvider } from '../src/app/agent/session-panel-state';
 import { RuntimeFacts } from './runtime-facts';
 import { traceRecord } from './trace-fixture';
-import { Server, snapshot, domainReceipt } from './fixture';
+import { Server, snapshot, domainReceipt, settingsReceipt } from './fixture';
 import { RpcFailure } from '../src/client/errors';
 
 afterEach(() => { cleanup(); localStorage.clear(); vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
@@ -50,6 +50,83 @@ it('keeps Session panel toggle present without jobs and shows blue dot only when
     expect(screen.getByRole('button', { name: 'Session panel' })).toBeTruthy();
     expect(screen.getByRole('heading', { name: 'Background jobs', level: 2 })).toBeTruthy();
   } finally { server.client.disconnect(); }
+});
+
+it('shows the session working directory above background jobs, even with zero jobs', async () => {
+  const server = new Server();
+  try {
+    server.snapshots.set('A', { ...snapshot(), jobs: [] });
+    await server.attached('A');
+    renderPanel(server, 'A', true);
+    fireEvent.click(toggleButton());
+    const panel = document.querySelector('[data-session-panel]') as HTMLElement;
+    expect(panel).toBeTruthy();
+    const environment = panel.querySelector('[data-session-panel-section="environment"]') as HTMLElement;
+    expect(within(environment).getByRole('heading', { name: 'Environment', level: 2 })).toBeTruthy();
+    const row = environment.querySelector('[data-session-panel-project]') as HTMLElement;
+    expect(row.textContent).toContain('A');
+    expect(row.textContent).toContain('/workspace');
+    const folder = row.querySelector<HTMLElement>('[tabindex="0"]') as HTMLElement;
+    fireEvent.keyDown(document.body, { key: 'Tab' });
+    fireEvent.focus(folder);
+    const tip = await screen.findByRole('tooltip');
+    expect(tip.textContent).toContain('Working folder');
+    expect(tip.textContent).toContain('/workspace/A');
+    const jobs = panel.querySelector('[data-session-panel-section="background-jobs"]') as HTMLElement;
+    expect(jobs.querySelector('[data-slot]')?.childElementCount).toBe(0);
+    const order = [...panel.querySelectorAll('[data-session-panel-section]')].map(el => el.getAttribute('data-session-panel-section'));
+    expect(order).toEqual(['environment', 'background-jobs']);
+  } finally { server.client.disconnect(); }
+});
+
+it('splits a Windows working directory into name and parent and keeps the native path in the tooltip', async () => {
+  const server = new Server();
+  try {
+    server.summaries.set('A', { cwd: 'D:\\work\\app' });
+    server.snapshots.set('A', { ...snapshot(), jobs: [] });
+    await server.attached('A');
+    renderPanel(server, 'A', true);
+    fireEvent.click(toggleButton());
+    const panel = document.querySelector('[data-session-panel]') as HTMLElement;
+    const row = panel.querySelector('[data-session-panel-project]') as HTMLElement;
+    const folder = row.querySelector<HTMLElement>('[tabindex="0"]') as HTMLElement;
+    const parts = folder.querySelectorAll('span');
+    expect(parts[0]?.textContent).toBe('app');
+    expect(parts[1]?.textContent).toBe('D:\\work');
+    fireEvent.keyDown(document.body, { key: 'Tab' });
+    fireEvent.focus(folder);
+    const tip = await screen.findByRole('tooltip');
+    expect(tip.textContent).toContain('D:\\work\\app');
+  } finally { server.client.disconnect(); }
+});
+
+it('falls through an empty summary cwd to settings cwd and hides the row when all cwd sources are empty', async () => {
+  const fallbackServer = new Server();
+  try {
+    fallbackServer.summaries.set('A', { cwd: '' });
+    fallbackServer.snapshots.set('A', { ...snapshot(), jobs: [] });
+    await fallbackServer.attached('A');
+    const ui = renderPanel(fallbackServer, 'A', true);
+    fireEvent.click(toggleButton());
+    const panel = document.querySelector('[data-session-panel]') as HTMLElement;
+    const row = panel.querySelector('[data-session-panel-project]') as HTMLElement;
+    expect(row.textContent).toContain('A');
+    expect(row.textContent).toContain('/workspace');
+    ui.unmount();
+    localStorage.clear();
+  } finally { fallbackServer.client.disconnect(); }
+
+  const emptyServer = new Server();
+  try {
+    emptyServer.summaries.set('A', { cwd: '' });
+    emptyServer.handlers.set('session/settings', () => settingsReceipt({ cwd: '' }, '0'));
+    emptyServer.snapshots.set('A', { ...snapshot(), jobs: [] });
+    await emptyServer.attached('A');
+    renderPanel(emptyServer, 'A', true);
+    fireEvent.click(toggleButton());
+    const panel = document.querySelector('[data-session-panel]') as HTMLElement;
+    expect(panel.querySelector('[data-session-panel-project]')).toBeNull();
+  } finally { emptyServer.client.disconnect(); }
 });
 
 it('docks automatically when probe fits, flips pinned storage, and marks toggle unavailable outside Chat view', async () => {

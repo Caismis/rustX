@@ -1,4 +1,4 @@
-import {openResourceModule, settledSetting } from './shell-actions';
+import {editMcpConnection, openResourceModule, settledSetting } from './shell-actions';
 import { expandModelAuthoring } from './shell-actions';
 import { openEmptySession } from './shell-actions';
 import { connectRemote } from './shell-actions';
@@ -48,6 +48,7 @@ profiles = { deep = { request_params = '{}' }, quick = { request_params = '{"tem
       else {
         surface=await openResourceModule(page,'subagents','Workspace A');
         await surface.getByRole('button', { name: 'optional', exact: true }).click();
+        await surface.getByRole('tab', { name: 'Advanced', exact: true }).click();
         await expect(surface.getByRole('heading', { name: 'Advanced options', exact: true })).toBeVisible();
       }
       const title = owner === 'Root' ? 'Default model' : 'Agent optional';
@@ -74,8 +75,10 @@ profiles = { deep = { request_params = '{}' }, quick = { request_params = '{"tem
         continue;
       }
       await choose(form, 'Auxiliary model', 'summary-b');
+      await form.getByRole('tab', { name: 'Profile', exact: true }).click();
       await expect(form.getByLabel('Description', { exact: true })).toHaveValue('');
       await expect(form.getByLabel('System prompt', { exact: true })).toHaveValue('');
+      await form.getByRole('tab', { name: 'Tools & skills', exact: true }).click();
       await form.getByRole('checkbox', { name: 'read', exact: true }).check();
       await save();
       const sourceFile = join(fixture.workspaceA, '.agents/agents/optional.toml');
@@ -88,6 +91,7 @@ profiles = { deep = { request_params = '{}' }, quick = { request_params = '{"tem
       // Acknowledge then reread: clean forms follow the native source, not old drafts.
       const reopen = async () => {
         await surface.getByRole('button', { name: 'optional', exact: true }).click();
+        await form.getByRole('tab', { name: 'Advanced', exact: true }).click();
         await expect(form.getByRole('heading', { name: 'Advanced options', exact: true })).toBeVisible();
       };
       await reopen();
@@ -116,7 +120,7 @@ profiles = { deep = { request_params = '{}' }, quick = { request_params = '{"tem
     }
     surface=await openResourceModule(page,'mcp','Workspace A');
     for (const transport of ['http', 'stdio'] as const) {
-      await surface.getByRole('button', { name: `MCP implicit-${transport}`, exact: true }).click();
+      await editMcpConnection(surface, `implicit-${transport}`);
       await expect(surface).not.toContainText('fixture-header-secret');
       await expect(surface).not.toContainText('fixture-env-secret');
       await surface.getByRole('button', { name: 'JSON', exact: true }).click();

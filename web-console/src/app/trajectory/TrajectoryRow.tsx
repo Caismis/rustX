@@ -5,10 +5,10 @@ import { CellContent, KindTag, cellKind, cellLabel, isErrorRecord, listText } fr
 import type { InspectableDisplayItem, TrajectoryLedgerRow } from './layout';
 import { trajectoryCss } from './trajectoryCss';;
 import type { SessionMessageVersion, SessionMessageVersionFamily, TraceRecord } from '../../../../protocol/app-server/v82';
-import { canonicalLocatorKey } from '../../../../protocol/app-server/content-identity';
 import { IconChevronRightOutline14 } from '../../presentation/primitives/icons';
 import { MessageVersionPager } from '../agent/UserMessageVersions';
 import type { WorkflowNodes, WorkflowTraceNode } from './workflow';
+import { traceUserVersion } from './message-version';
 
 export interface TrajectoryRowActions {
   messageHistory?: {
@@ -42,9 +42,7 @@ export function TrajectoryRow({ row, index, style, activeKey, activeTurn, folded
   const item = row.item;
   const record = item?.record;
   const messageHistory = actions.messageHistory;
-  const messageFamily = item?.type === 'RecordRow' && record?.kind === 'user' && record.message_id
-    ? messageHistory?.versions.get(canonicalLocatorKey({ type: 'by_message_id', message_id: record.message_id }))
-    : undefined;
+  const messageFamily = item?.type === 'RecordRow' && messageHistory ? traceUserVersion(item.record, messageHistory.versions) : undefined;
   const workflow = item && item.type !== 'WorkflowNode' ? actions.workflows?.get(item.owner_record_id) : undefined;
   const workflowOpen = !!workflow && actions.openedWorkflows?.has(workflow.id) === true;
   const node = item?.type === 'WorkflowNode' ? item.workflowNode : undefined;

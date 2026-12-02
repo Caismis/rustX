@@ -123,7 +123,9 @@ async function execute(self: { getSnapshot(): { context: LifecycleContext }; sen
         const admission = await port.admit(current);
         const admitted = () => !!admission && admission.current() && current();
         if (admission && admitted()) {
-          const conversation = context().facts.nodeConversationId ?? await port.conversation(node, admitted);
+          // session/read already carries the active Node's immutable
+          // Conversation; only an addressed Node still needs its own read.
+          const conversation = context().facts.nodeConversationId ?? selected?.conversation ?? await port.conversation(node, admitted);
           if (admitted()) {
             self.send({ type: 'NODE', token: op.token, node, conversation });
             submit();

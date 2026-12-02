@@ -10,7 +10,12 @@ import type { Translate } from '../../locale/translation';
 import { useTranslation } from '../../locale/react';
 import { IconDatabaseOutline16, IconGaugeOutline16 } from '../../presentation/primitives/icons';
 import { StatDialog, StatHeading, statCss } from '../../presentation/primitives/StatDialog';
+import { useConversationPreferences } from '../conversation-preferences';
 import { formatCacheHitPercent, formatDuration, formatExactTokens, formatTokens, formatTokensPerSecond, type TokenCount } from './token-format';
+
+const pillClass = 'inline-flex items-center gap-[6px] box-border max-w-full min-w-0 px-[8px] py-[1px] border-none rounded-full [corner-shape:round]! bg-transparent [color:var(--dsw-alias-label-tertiary)] tabular-nums [line-height:inherit] whitespace-nowrap [&_svg]:w-[14px] [&_svg]:h-[14px] [&_svg]:flex-none [&:is(button)]:cursor-pointer [&:is(button)]:aria-expanded:bg-[var(--dsw-alias-interactive-bg-hover)] [&:is(button)]:aria-expanded:[color:var(--dsw-alias-label-secondary)] [&:is(button):hover]:bg-[var(--dsw-alias-interactive-bg-hover)] [&:is(button):hover]:[color:var(--dsw-alias-label-secondary)] focus-visible:[outline:2px_solid_var(--dsw-alias-button-info-fill)] focus-visible:outline-offset-2';
+const labelClass = 'min-w-0 overflow-hidden text-ellipsis';
+const dockClass = 'flex items-center justify-center gap-[12px] min-w-0 max-w-full box-border px-[8px] py-[4px] text-[12px] leading-[20px] empty:hidden';
 
 const count = (tx: Translate, value: TokenCount | null | undefined) => value == null ? tx('agent:usage.not-reported') : tx('agent:usage.count', { count: formatTokens(value, tx) });
 const exact = (tx: Translate, value: TokenCount | null | undefined) => value == null ? tx('agent:usage.not-reported') : tx('agent:usage.count', { count: formatExactTokens(value, tx) });
@@ -55,47 +60,49 @@ function Joined({ first, second }: { first: string; second: string | null }) {
 }
 
 /** Turn and Step counts with whole-session speed, opening the time and speed dialog. */
-function ActivityPill({ statistics }: { statistics: ConversationStatistics }) {
- const tx = useTranslation();
- const steps = Number(statistics.steps);
- if (!steps) return null;
- const timing = statistics.timing;
- const speed = timing?.output_tokens_per_second != null ? tx('agent:usage.tps', { tps: formatTokensPerSecond(timing.output_tokens_per_second) }) : null;
- const counts = tx('agent:usage.counts', { turns: statistics.turns, steps: statistics.steps });
- const model = timing?.model_ms ?? 0, tools = timing?.tool_ms ?? 0, ttft = timing?.mean_ttft_ms;
- const content = <><IconGaugeOutline16/><span className="min-w-0 overflow-hidden text-ellipsis"><Joined first={counts} second={speed}/></span></>;
- // Without one timed figure the dialog would be empty, so the pill stays a plain reading.
- if (model <= 0 && tools <= 0 && ttft == null && speed === null) return <span className="inline-flex items-center gap-[6px] box-border max-w-full min-w-0 px-[8px] py-[1px] border-none rounded-full [corner-shape:round]! bg-transparent [color:var(--dsw-alias-label-tertiary)] tabular-nums [line-height:inherit] whitespace-nowrap [&_svg]:w-[14px] [&_svg]:h-[14px] [&_svg]:flex-none [&:is(button)]:cursor-pointer [&:is(button)]:aria-expanded:bg-[var(--dsw-alias-interactive-bg-hover)] [&:is(button)]:aria-expanded:[color:var(--dsw-alias-label-secondary)] [&:is(button):hover]:bg-[var(--dsw-alias-interactive-bg-hover)] [&:is(button):hover]:[color:var(--dsw-alias-label-secondary)] focus-visible:[outline:2px_solid_var(--dsw-alias-button-info-fill)] focus-visible:outline-offset-2" data-composer-stat="activity">{content}</span>;
- return <StatDialog triggerClassName="inline-flex items-center gap-[6px] box-border max-w-full min-w-0 px-[8px] py-[1px] border-none rounded-full [corner-shape:round]! bg-transparent [color:var(--dsw-alias-label-tertiary)] tabular-nums [line-height:inherit] whitespace-nowrap [&_svg]:w-[14px] [&_svg]:h-[14px] [&_svg]:flex-none [&:is(button)]:cursor-pointer [&:is(button)]:aria-expanded:bg-[var(--dsw-alias-interactive-bg-hover)] [&:is(button)]:aria-expanded:[color:var(--dsw-alias-label-secondary)] [&:is(button):hover]:bg-[var(--dsw-alias-interactive-bg-hover)] [&:is(button):hover]:[color:var(--dsw-alias-label-secondary)] focus-visible:[outline:2px_solid_var(--dsw-alias-button-info-fill)] focus-visible:outline-offset-2" label={speed === null ? counts : `${counts} · ${speed}`} title={tx('agent:usage.session-title')} trigger={content}>
- <StatHeading icon={<IconGaugeOutline16/>} title={tx('agent:usage.session-title')}/>
- <dl className={statCss.details} data-session-stats-details="">
- {model > 0 && <><dt>{tx('agent:usage.llm-time')}</dt><dd>{formatDuration(model, tx)}</dd></>}
- {tools > 0 && <><dt>{tx('agent:usage.tool-time')}</dt><dd>{formatDuration(tools, tx)}</dd></>}
- {ttft != null && <><dt>{tx('agent:usage.ttft')}</dt><dd>{formatDuration(ttft, tx)}</dd></>}
- {speed !== null && <><dt>{tx('agent:usage.speed')}</dt><dd>{speed}</dd></>}
- </dl>
- </StatDialog>;
+function ActivityPill({ statistics, compact }: { statistics: ConversationStatistics; compact: boolean }) {
+  const tx = useTranslation();
+  const timing = statistics.timing;
+  const speed = timing?.output_tokens_per_second != null ? tx('agent:usage.tps', { tps: formatTokensPerSecond(timing.output_tokens_per_second) }) : null;
+  if (compact) return speed === null ? null : <span className={pillClass} data-composer-stat="activity"><IconGaugeOutline16/><span className={labelClass}>{speed}</span></span>;
+  const steps = Number(statistics.steps);
+  if (!steps) return null;
+  const counts = tx('agent:usage.counts', { turns: statistics.turns, steps: statistics.steps });
+  const model = timing?.model_ms ?? 0, tools = timing?.tool_ms ?? 0, ttft = timing?.mean_ttft_ms;
+  const content = <><IconGaugeOutline16/><span className={labelClass}><Joined first={counts} second={speed}/></span></>;
+  // Without one timed figure the dialog would be empty, so the pill stays a plain reading.
+  if (model <= 0 && tools <= 0 && ttft == null && speed === null) return <span className={pillClass} data-composer-stat="activity">{content}</span>;
+  return <StatDialog triggerClassName={pillClass} label={speed === null ? counts : `${counts} · ${speed}`} title={tx('agent:usage.session-title')} trigger={content}>
+    <StatHeading icon={<IconGaugeOutline16/>} title={tx('agent:usage.session-title')}/>
+    <dl className={statCss.details} data-session-stats-details="">
+      {model > 0 && <><dt>{tx('agent:usage.llm-time')}</dt><dd>{formatDuration(model, tx)}</dd></>}
+      {tools > 0 && <><dt>{tx('agent:usage.tool-time')}</dt><dd>{formatDuration(tools, tx)}</dd></>}
+      {ttft != null && <><dt>{tx('agent:usage.ttft')}</dt><dd>{formatDuration(ttft, tx)}</dd></>}
+      {speed !== null && <><dt>{tx('agent:usage.speed')}</dt><dd>{speed}</dd></>}
+    </dl>
+  </StatDialog>;
 }
 
 /** Whole-conversation reported tokens and cache hit. */
-function UsagePill({ statistics }: { statistics: ConversationStatistics }) {
- const tx = useTranslation();
- const usage = statistics.reported_usage;
- if (!usage || (usage.input_tokens != null && usage.output_tokens != null && BigInt(usage.input_tokens) === 0n && BigInt(usage.output_tokens) === 0n)) return null;
- const hit = cacheHit(usage, 0);
- const hitText = hit === null ? null : tx('agent:usage.cache-hit-percent', { percent: hit });
- const total = count(tx, usage.total_tokens);
- return <StatDialog triggerClassName="inline-flex items-center gap-[6px] box-border max-w-full min-w-0 px-[8px] py-[1px] border-none rounded-full [corner-shape:round]! bg-transparent [color:var(--dsw-alias-label-tertiary)] tabular-nums [line-height:inherit] whitespace-nowrap [&_svg]:w-[14px] [&_svg]:h-[14px] [&_svg]:flex-none [&:is(button)]:cursor-pointer [&:is(button)]:aria-expanded:bg-[var(--dsw-alias-interactive-bg-hover)] [&:is(button)]:aria-expanded:[color:var(--dsw-alias-label-secondary)] [&:is(button):hover]:bg-[var(--dsw-alias-interactive-bg-hover)] [&:is(button):hover]:[color:var(--dsw-alias-label-secondary)] focus-visible:[outline:2px_solid_var(--dsw-alias-button-info-fill)] focus-visible:outline-offset-2" label={hitText === null ? total : `${total} · ${hitText}`} title={tx('agent:usage.usage-title')}
- trigger={<><IconDatabaseOutline16/><span className="min-w-0 overflow-hidden text-ellipsis"><Joined first={total} second={hitText}/></span></>}>
- <StatHeading icon={<IconDatabaseOutline16/>} title={tx('agent:usage.usage-title')} value={exact(tx, usage.total_tokens)}/>
- <dl className={statCss.details} data-session-stats-usage="">
- {hit !== null && <><dt>{tx('agent:usage.cache-hit')}</dt><dd>{`${hit}%`}</dd></>}
- {inputRows(tx, usage)}
- <dt>{tx('agent:usage.output')}</dt><dd>{exact(tx, usage.output_tokens)}</dd>
- {/* Coverage is explicit: requests without a usage report are missing, not zero. */}
- {statistics.requests_with_usage !== statistics.model_requests && <><dt>{tx('agent:usage.reports')}</dt><dd>{`${statistics.requests_with_usage}/${statistics.model_requests}`}</dd></>}
- </dl>
- </StatDialog>;
+function UsagePill({ statistics, compact }: { statistics: ConversationStatistics; compact: boolean }) {
+  const tx = useTranslation();
+  const usage = statistics.reported_usage;
+  if (!usage || (usage.input_tokens != null && usage.output_tokens != null && BigInt(usage.input_tokens) === 0n && BigInt(usage.output_tokens) === 0n)) return null;
+  const hit = cacheHit(usage, 0);
+  const hitText = hit === null ? null : tx('agent:usage.cache-hit-percent', { percent: hit });
+  if (compact) return hitText === null ? null : <span className={pillClass} data-composer-stat="usage"><IconDatabaseOutline16/><span className={labelClass}>{hitText}</span></span>;
+  const total = count(tx, usage.total_tokens);
+  return <StatDialog triggerClassName={pillClass} label={hitText === null ? total : `${total} · ${hitText}`} title={tx('agent:usage.usage-title')}
+    trigger={<><IconDatabaseOutline16/><span className={labelClass}><Joined first={total} second={hitText}/></span></>}>
+    <StatHeading icon={<IconDatabaseOutline16/>} title={tx('agent:usage.usage-title')} value={exact(tx, usage.total_tokens)}/>
+    <dl className={statCss.details} data-session-stats-usage="">
+      {hit !== null && <><dt>{tx('agent:usage.cache-hit')}</dt><dd>{`${hit}%`}</dd></>}
+      {inputRows(tx, usage)}
+      <dt>{tx('agent:usage.output')}</dt><dd>{exact(tx, usage.output_tokens)}</dd>
+      {/* Coverage is explicit: requests without a usage report are missing, not zero. */}
+      {statistics.requests_with_usage !== statistics.model_requests && <><dt>{tx('agent:usage.reports')}</dt><dd>{`${statistics.requests_with_usage}/${statistics.model_requests}`}</dd></>}
+    </dl>
+  </StatDialog>;
 }
 
 /** Ring geometry: 14px viewBox, 2px stroke. */
@@ -145,12 +152,14 @@ function ContextMeter({ occupancy }: { occupancy: RuntimeClientContextOccupancy 
 }
 
 /** The composer dock: native whole-conversation totals and current context reading. */
-export function ConversationStats({ statistics, occupancy }: { statistics?: ConversationStatistics | null; occupancy?: RuntimeClientContextOccupancy | null }) {
- const tx = useTranslation();
- if (!statistics && !occupancy) return null;
- return <div className="flex items-center justify-center gap-[12px] min-w-0 max-w-full box-border px-[8px] py-[4px] text-[12px] leading-[20px] empty:hidden" aria-label={tx('agent:usage.session-title')} data-composer-dock="">
- {statistics && <ActivityPill statistics={statistics}/>}
- {statistics && <UsagePill statistics={statistics}/>}
- {occupancy && <ContextMeter occupancy={occupancy}/>}
- </div>;
+export function ConversationStats({ statistics, occupancy, reserveDock }: { statistics?: ConversationStatistics | null; occupancy?: RuntimeClientContextOccupancy | null; reserveDock?: boolean }) {
+  const tx = useTranslation();
+  const [{ performanceUsage }] = useConversationPreferences();
+  const compact = performanceUsage === 'compact';
+  if (!statistics && !occupancy) return reserveDock ? <div className="h-[30px]" aria-hidden="true" data-composer-dock=""/> : null;
+  return <div className={dockClass} aria-label={tx('agent:usage.session-title')} data-composer-dock="">
+    {statistics && <ActivityPill statistics={statistics} compact={compact}/>}
+    {statistics && <UsagePill statistics={statistics} compact={compact}/>}
+    {occupancy && <ContextMeter occupancy={occupancy}/>}
+  </div>;
 }

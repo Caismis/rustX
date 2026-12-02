@@ -4,6 +4,8 @@ import type { AppServerClient } from '../../client/app-server';
 import { useTranslation } from '../../locale/react';
 import { observeComposition } from '../../presentation/primitives/keyboard-composition';
 import { BackgroundJobs } from './BackgroundJobs';
+import { SubagentsProgress, SubagentsSection, useHasSessionSubagents } from './SessionPanelSubagents';
+import { WorkingDirectory } from './WorkingDirectory';
 import { panelElementId, presentationOf, toggleElementId, useSessionPanelState } from './session-panel-state';
 
 function isBehindModal(panel: HTMLElement | null): boolean {
@@ -82,7 +84,10 @@ export function SessionPanel({ client, sessionId }: { client: AppServerClient; s
  useOverlayDismissal(panel, presentation === 'overlay', toggleId, dismissOverlay);
  const focus = useFocusReturn(!shown, toggleId);
 
+ const environmentTitleId = `${panelElementId(sessionId)}-environment`;
+ const subagentsTitleId = `${panelElementId(sessionId)}-subagents`;
  const sectionTitleId = `${panelElementId(sessionId)}-background-jobs`;
+ const hasSubagents = useHasSessionSubagents(sessionId);
 
  return (
  <div className="absolute inset-x-0 top-0 bottom-[var(--dsh-composer-height,0px)] z-[9] pointer-events-none [--dsh-chat-aside-gutter:max(0px,calc((100%-var(--dsh-chat-content-width,100%))/2))]">
@@ -97,6 +102,28 @@ export function SessionPanel({ client, sessionId }: { client: AppServerClient; s
  onBlur={focus.onBlur}
  data-session-panel={presentation}
  >
+ <section className="sp-section pt-[4px] pb-[6px] has-[>.sp-body>[data-slot]:empty]:hidden has-[>.sp-body>[data-slot]>[data-slot]:only-child:empty]:hidden [[.sp-section:not(:has(>.sp-body>[data-slot]:empty)):not(:has(>.sp-body>[data-slot]>[data-slot]:only-child:empty))~&]:not-has-[>.sp-body>[data-slot]:empty]:not-has-[>.sp-body>[data-slot]>[data-slot]:only-child:empty]:mt-[2px] [[.sp-section:not(:has(>.sp-body>[data-slot]:empty)):not(:has(>.sp-body>[data-slot]>[data-slot]:only-child:empty))~&]:not-has-[>.sp-body>[data-slot]:empty]:not-has-[>.sp-body>[data-slot]>[data-slot]:only-child:empty]:pt-[8px] [[.sp-section:not(:has(>.sp-body>[data-slot]:empty)):not(:has(>.sp-body>[data-slot]>[data-slot]:only-child:empty))~&]:not-has-[>.sp-body>[data-slot]:empty]:not-has-[>.sp-body>[data-slot]>[data-slot]:only-child:empty]:[border-top:0.5px_solid_var(--dsw-alias-border-l2)]" aria-labelledby={environmentTitleId} data-session-panel-section="environment">
+ <div className="flex items-center gap-[8px] min-h-[24px] px-[6px]">
+ <h2 id={environmentTitleId} className="flex-[0_1_auto] min-w-0 m-0 overflow-hidden [color:var(--dsw-alias-label-secondary)] [font:var(--dsw-font-xxs-12)] font-medium text-ellipsis whitespace-nowrap">{tx('common:activity.environment')}</h2>
+ </div>
+ <div className="sp-body">
+ <div data-slot="">
+ <WorkingDirectory client={client} sessionId={sessionId} />
+ </div>
+ </div>
+ </section>
+ {hasSubagents && ( <section className="sp-section pt-[4px] pb-[6px] has-[>.sp-body>[data-slot]:empty]:hidden has-[>.sp-body>[data-slot]>[data-slot]:only-child:empty]:hidden [[.sp-section:not(:has(>.sp-body>[data-slot]:empty)):not(:has(>.sp-body>[data-slot]>[data-slot]:only-child:empty))~&]:not-has-[>.sp-body>[data-slot]:empty]:not-has-[>.sp-body>[data-slot]>[data-slot]:only-child:empty]:mt-[2px] [[.sp-section:not(:has(>.sp-body>[data-slot]:empty)):not(:has(>.sp-body>[data-slot]>[data-slot]:only-child:empty))~&]:not-has-[>.sp-body>[data-slot]:empty]:not-has-[>.sp-body>[data-slot]>[data-slot]:only-child:empty]:pt-[8px] [[.sp-section:not(:has(>.sp-body>[data-slot]:empty)):not(:has(>.sp-body>[data-slot]>[data-slot]:only-child:empty))~&]:not-has-[>.sp-body>[data-slot]:empty]:not-has-[>.sp-body>[data-slot]>[data-slot]:only-child:empty]:[border-top:0.5px_solid_var(--dsw-alias-border-l2)]" aria-labelledby={subagentsTitleId} data-session-panel-section="subagents">
+ <div className="flex items-center gap-[8px] min-h-[24px] px-[6px]">
+ <h2 id={subagentsTitleId} className="flex-[0_1_auto] min-w-0 m-0 overflow-hidden [color:var(--dsw-alias-label-secondary)] [font:var(--dsw-font-xxs-12)] font-medium text-ellipsis whitespace-nowrap">{tx('common:subagents.list')}</h2>
+ <div className="ml-auto"><div data-slot=""><SubagentsProgress sessionId={sessionId} /></div></div>
+ </div>
+ <div className="sp-body">
+ <div data-slot="">
+ <SubagentsSection sessionId={sessionId} onOpened={presentation === 'overlay' ? dismissOverlay : undefined} />
+ </div>
+ </div>
+ </section>
+ )}
  <section className="sp-section pt-[4px] pb-[6px] has-[>.sp-body>[data-slot]:empty]:hidden has-[>.sp-body>[data-slot]>[data-slot]:only-child:empty]:hidden [[.sp-section:not(:has(>.sp-body>[data-slot]:empty)):not(:has(>.sp-body>[data-slot]>[data-slot]:only-child:empty))~&]:not-has-[>.sp-body>[data-slot]:empty]:not-has-[>.sp-body>[data-slot]>[data-slot]:only-child:empty]:mt-[2px] [[.sp-section:not(:has(>.sp-body>[data-slot]:empty)):not(:has(>.sp-body>[data-slot]>[data-slot]:only-child:empty))~&]:not-has-[>.sp-body>[data-slot]:empty]:not-has-[>.sp-body>[data-slot]>[data-slot]:only-child:empty]:pt-[8px] [[.sp-section:not(:has(>.sp-body>[data-slot]:empty)):not(:has(>.sp-body>[data-slot]>[data-slot]:only-child:empty))~&]:not-has-[>.sp-body>[data-slot]:empty]:not-has-[>.sp-body>[data-slot]>[data-slot]:only-child:empty]:[border-top:0.5px_solid_var(--dsw-alias-border-l2)]" aria-labelledby={sectionTitleId} data-session-panel-section="background-jobs">
  <div className="flex items-center gap-[8px] min-h-[24px] px-[6px]">
  <h2 id={sectionTitleId} className="flex-[0_1_auto] min-w-0 m-0 overflow-hidden [color:var(--dsw-alias-label-secondary)] [font:var(--dsw-font-xxs-12)] font-medium text-ellipsis whitespace-nowrap">{tx('common:activity.background-jobs')}</h2>

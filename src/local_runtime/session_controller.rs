@@ -217,6 +217,7 @@ mod reads;
 mod settings;
 #[cfg(test)]
 mod tests;
+mod trace_lineage;
 mod uploads;
 
 impl SessionController {

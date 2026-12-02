@@ -98,6 +98,9 @@ test('opening a dozen existing sessions and returning to the first keeps the con
     await routeWorkspaceHost(page, fixture);
     await page.goto('/');
     await connectRemote(page, fixture.endpoint, fixture.token);
+    const showMore = page.getByRole('button', { name: /^Show \d+ more sessions$/ });
+    await showMore.click();
+    await showMore.click();
     for (const i of [...ids.keys(), 0]) {
       await page.locator(`button[data-session-id="${ids[i]}"]`).click();
       await expect(page.locator('#session-view')).toHaveAttribute('data-shell-route', 'session');
@@ -141,6 +144,9 @@ test('a configured full runtime pool still serves the selected conversation hist
     await expect(transcript.getByText('Fork source', { exact: true })).toBeVisible();
     await expect(transcript.getByText('Completed fork answer.', { exact: true })).toBeVisible();
     await expect(page.getByText(/Operation rejected.*capacity/)).toHaveCount(0);
+    // Cold durable history paints before attachment admission, so transcript
+    // visibility no longer implies the runtime resume has reached the wire.
+    await expect.poll(() => wire.requests.filter(row => row.method === 'thread/resume').length).toBe(1);
     const resumesBeforeTrajectory = wire.requests.filter(row => row.method === 'thread/resume').length;
     expect(resumesBeforeTrajectory).toBe(1);
     await page.getByRole('tab', { name: 'Trajectory', exact: true }).click();

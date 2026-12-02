@@ -8,7 +8,7 @@ import type { LibraryConfirmation, WorkflowLibraryActor } from '../../machines/l
 import { setDisplay } from '../../document/presentation';
 import { classifyFailure, type WorkflowFailure } from '../../port';
 import { FailureText } from '../notices';
-import { DEFAULT_WORKFLOW_ICON, IconPicker } from '../WorkflowIcon';
+import { DEFAULT_WORKFLOW_ICON, WorkflowIconPicker } from '../WorkflowIcon';
 import { catalogCss } from '../../../../presentation/catalog/catalogCss';
 import { Input as TextInput } from '@/presentation/primitives/Input';
 import { Textarea } from '@/components/ui/textarea';
@@ -157,7 +157,7 @@ function InfoForm({ confirmation, scopeLabel, library, busy, title: heading, sou
  <section className={"flex flex-col gap-[14px] min-w-0"}>
  <p className={"mt-0 mb-[-4px] pb-[8px] [border-bottom:0.5px_solid_var(--dsw-alias-border-l2,var(--dsw-alias-border-l3))] text-[12px] font-medium [color:var(--dsw-alias-label-secondary)]"}>{tx('workflows:dialog.for-people')}</p>
  <div className={"flex gap-[12px] items-start [&_.wf-field]:flex-1 [&_.wf-field]:min-w-0"}>
- <IconPicker value={icon} onChange={setIcon} disabled={blocked} className={"mt-[19px]"} />
+ <WorkflowIconPicker value={icon} onChange={setIcon} disabled={blocked} className={"mt-[19px]"} />
  <label className={"flex flex-col gap-[6px] text-[12px] [color:var(--dsw-alias-label-secondary)] [&_input]:px-[10px] [&_input]:py-[8px] [&_input]:[border:0.5px_solid_var(--dsw-alias-border-l3)] [&_input]:rounded-[var(--dsw-radius-sm)] [&_input]:bg-[var(--dsw-alias-bg-layer-1)] [&_input]:[color:var(--dsw-alias-label-primary)] [&_input]:[&_input]:text-[13px] [&_input]:[font-family:var(--ds-font-family-code)] [&_textarea]:px-[10px] [&_textarea]:py-[8px] [&_textarea]:[border:0.5px_solid_var(--dsw-alias-border-l3)] [&_textarea]:rounded-[var(--dsw-radius-sm)] [&_textarea]:bg-[var(--dsw-alias-bg-layer-1)] [&_textarea]:[color:var(--dsw-alias-label-primary)] [&_textarea]:[&_textarea]:text-[13px] [&_textarea]:resize-none [&_textarea]:[field-sizing:content] [&_textarea]:min-h-[calc(3lh+18px)] [&_textarea]:max-h-[calc(8lh+18px)] [&_textarea]:leading-normal [&_::placeholder]:[color:var(--dsw-alias-label-tertiary)] [&_::placeholder]:[font-family:inherit] [&_small]:[color:var(--dsw-alias-label-tertiary)] wf-field"}>
  <span>{tx('workflows:dialog.title')}</span>
  <TextInput className={"[font-family:inherit]"} value={title} data-modal-autofocus maxLength={128} disabled={blocked} placeholder={tx('workflows:dialog.title-placeholder')}

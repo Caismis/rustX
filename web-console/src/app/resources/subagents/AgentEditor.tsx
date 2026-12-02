@@ -1,10 +1,13 @@
 /* Copyright (c) 2026 DeepSeek. MIT. Adapted resource controls; see PROVENANCE.md. */
-import { useEffect, useId, useRef } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
+import { Tab, TabList, TabPanel, Tabs } from 'react-aria-components';
 import clsx from 'clsx';
 import type { NamedAgentProfileDocument, SourceSettings } from '../../../../../protocol/app-server/v82';
 import type { AppServerClient } from '../../../client/app-server';
 import { useTranslation } from '../../../locale/react';
+import { catalogCss } from '../../../presentation/catalog/catalogCss';
 import { Button } from '../../../presentation/primitives/Button';
+import { IconPicker } from '../../../presentation/primitives/IconPicker';
 import { Switch } from '../../../presentation/primitives/Switch';
 import { SettingsBackButton, SettingsPageShell } from '../../../presentation/settings/SettingsPageShell';
 import { settingsContentCss } from '../../../presentation/settings/settingsContentCss';
@@ -17,9 +20,11 @@ import { SettingsScopeMenu } from '../../settings/SettingsScopeMenu';
 import type { SettingsTarget } from '../../settings/projection';
 import type { ProductHostWorkspaces } from '../../../workspaces/host';
 import { extensionEntries } from '../shared/inventory';
+import type { LoadMcpTools } from '../types';
 import { subagentsCss } from './subagentsCss';
-import { AgentToolFields, ManagedToolSelections, type LoadMcpTools } from './AgentToolFields';
+import { AgentToolFields, ManagedToolSelections } from './AgentToolFields';
 import { AgentSkillFields } from './AgentSkillFields';
+import { AgentIcon } from './AgentIcon';
 import { Input as TextInput } from '@/presentation/primitives/Input';
 import { Textarea } from '@/components/ui/textarea';
 
@@ -67,6 +72,9 @@ export function AgentEditor({
   const validationId = useId();
   const promptId = useId();
   const sections = useId();
+  const [section, setSection] = useState<'profile' | 'capabilities' | 'advanced'>('profile');
+  const [openedCapabilities, setOpenedCapabilities] = useState(false);
+  const [openedAdvanced, setOpenedAdvanced] = useState(false);
   const invalid = creating && !/^[a-z][a-z0-9_-]{0,63}$/.test(identity);
   const duplicate = creating && !!identity && (
     source.agents.some(agent => agent.name === identity) ||
@@ -90,7 +98,12 @@ export function AgentEditor({
     false,
     undefined,
     creating ? () => { discardRef.current(); closeRef.current(); } : undefined,
-    () => saveable,
+    () => {
+      if (!saveable || !form.current) return false;
+      if (form.current.checkValidity()) return true;
+      requestAnimationFrame(() => form.current?.reportValidity());
+      return false;
+    },
   ), [setLocal, creating, saveable]);
 
   const model = value.model ?? undefined;
@@ -183,106 +196,141 @@ export function AgentEditor({
           >
             {(unit.definition === 'inherited' || unit.definition === 'overriding' || unit.unparsed) && <DefinitionNotice unit={unit} />}
             <SettingsNotice text={current?.source.diagnostic ?? undefined} />
-            <fieldset className={subagentsCss.fields} disabled={!unit.writable}>
-              <section className={subagentsCss.section} aria-labelledby={`${sections}-profile`}>
-                <div className={subagentsCss.sectionHead}>
-                  <h2 id={`${sections}-profile`}>{tx('resources:subagents.profile')}</h2>
-                </div>
-                <div className={subagentsCss.identity}>
-                  <div>
-                    <label>
-                      {tx('resources:subagents.name')}
-                      <TextInput
-                        value={name ?? value.name ?? ''}
-                        readOnly={!creating}
-                        maxLength={64}
-                        spellCheck={false}
-                        aria-invalid={nameError ? true : undefined}
-                        aria-describedby={nameError ? validationId : undefined}
-                        onChange={event => update({ name: event.target.value })}
-                      />
-                    </label>
-                    {nameError && <span id={validationId} className={subagentsCss.validation}>{nameError}</span>}
+            <Tabs selectedKey={section} keyboardActivation="manual" onSelectionChange={key => {
+              const next = key as typeof section;
+              if (next === 'capabilities') setOpenedCapabilities(true);
+              if (next === 'advanced') setOpenedAdvanced(true);
+              setSection(next);
+            }}>
+              <TabList className={clsx(catalogCss.tabs, subagentsCss.editorTabs)} aria-label={tx('resources:subagents.editor-tabs')}>
+                <Tab id="profile" className={catalogCss.tab}>{tx('resources:subagents.profile')}</Tab>
+                <Tab id="capabilities" className={catalogCss.tab}>{tx('resources:subagents.capabilities')}</Tab>
+                <Tab id="advanced" className={catalogCss.tab}>{tx('resources:subagents.advanced')}</Tab>
+              </TabList>
+              <TabPanel id="profile" className={subagentsCss.editorPanel} shouldForceMount>
+                <fieldset className={subagentsCss.section} disabled={!unit.writable}>
+                  <div className={subagentsCss.sectionHead}>
+                    <h2 id={`${sections}-profile`}>{tx('resources:subagents.profile')}</h2>
+                    <IconPicker value={value.icon ?? ''} onChange={icon => update({ icon })}
+                      disabled={!editable || busy || !unit.writable} label={tx('resources:subagents.choose-icon')}
+                      onReset={() => update({ icon: undefined })}
+                      className={clsx(catalogCss.fileTile, subagentsCss.editorIcon)}>
+                      <AgentIcon icon={value.icon} size={20} />
+                    </IconPicker>
                   </div>
-                  <Choice
-                    label={tx('settings:models-page.model')}
-                    value={model?.model ?? ''}
-                    options={[['', tx('resources:subagents.inherit-model')], ...modelChoices.map(id => [id, id] as const)]}
-                    onChange={id => {
-                      const { profile: _profile, ...rest } = model ?? {};
-                      update({ model: id ? { ...rest, model: id } : null });
-                    }}
-                  />
-                  {model?.model && (
-                    <ModelProfileChoice
-                      label={tx('settings:models-page.profile')}
-                      profile={model.profile}
-                      profiles={profiles[model.model] ?? []}
-                      onChange={profile => {
-                        const { profile: _profile, ...rest } = model;
-                        update({ model: profile ? { ...rest, profile } : rest });
+                  <div className={subagentsCss.identity}>
+                    <div>
+                      <label>
+                        {tx('resources:subagents.name')}
+                        <TextInput
+                          value={name ?? value.name ?? ''}
+                          readOnly={!creating}
+                          maxLength={64}
+                          spellCheck={false}
+                          aria-invalid={nameError ? true : undefined}
+                          aria-describedby={nameError ? validationId : undefined}
+                          onChange={event => update({ name: event.target.value })}
+                        />
+                      </label>
+                      {nameError && <span id={validationId} className={subagentsCss.validation}>{nameError}</span>}
+                    </div>
+                    <Choice
+                      label={tx('settings:models-page.model')}
+                      value={model?.model ?? ''}
+                      options={[['', tx('resources:subagents.inherit-model')], ...modelChoices.map(id => [id, id] as const)]}
+                      onChange={id => {
+                        const { profile: _profile, ...rest } = model ?? {};
+                        update({ model: id ? { ...rest, model: id } : null });
                       }}
                     />
-                  )}
-                </div>
-                <label>
-                  {tx('settings:extension-detail.description')}
-                  <TextInput value={value.description ?? ''} onChange={event => update({ description: event.target.value })} />
-                </label>
-                <div className={subagentsCss.prompt}>
-                  <label htmlFor={promptId}>{tx('resources:subagents.prompt')}</label>
-                  <Textarea id={promptId} rows={4} value={value.instructions ?? ''} onChange={event => update({ instructions: event.target.value })} />
-                </div>
-                <div className={subagentsCss.settingRow}>
-                  <span>{tx('resources:subagents.inject-guidance')}</span>
-                  <Switch
-                    label={tx('resources:subagents.inject-guidance')}
-                    checked={guidance.inherit ?? true}
-                    onChange={inherit => update({ agents_md: { ...guidance, inherit } })}
-                  />
-                </div>
-              </section>
-              <AgentToolFields
-                source={source}
-                scope={resourceScope}
-                value={value}
-                change={update}
-                loadMcpTools={discover && unit.writable ? loadMcpTools : undefined}
-              />
-              <section className={subagentsCss.section} aria-labelledby={`${sections}-advanced`}>
-                <h2 id={`${sections}-advanced`}>{tx('settings:agent-page.advanced-options')}</h2>
-                <AgentSkillFields
-                  client={client}
-                  source={source}
-                  scope={resourceScope}
-                  active={discover}
-                  value={value.skills ?? []}
-                  change={skills => update({ skills })}
-                />
-                {model && <AgentModelOptions value={model} change={next => update({ model: next })} models={models} profiles={profiles} />}
-                <ManagedToolSelections tools={value.tools} change={tools => update({ tools })} />
-                <label className={subagentsCss.timeout}>
-                  {tx('settings:extension-detail.child-timeout-ms')}
-                  <TextInput type="number" min="1" value={value.timeout_ms ?? ''} onChange={event => update({ timeout_ms: event.target.value || null })} />
-                </label>
-                <fieldset className={subagentsCss.featureGroup}>
-                  <legend>{tx('settings:extension-detail.extensions-default-off')}</legend>
-                  {(['todo', 'agent_status'] as const).map(id => {
-                    const label = tx(`resources:subagents.feature-${id}`);
-                    return (
-                      <div className={subagentsCss.settingRow} key={id}>
-                        <span>{label}</span>
-                        <Switch
-                          label={label}
-                          checked={value.plugins?.[id]?.enabled ?? false}
-                          onChange={enabled => update({ plugins: { ...value.plugins, [id]: { ...value.plugins?.[id], enabled } } })}
-                        />
-                      </div>
-                    );
-                  })}
+                    {model?.model && (
+                      <ModelProfileChoice
+                        label={tx('settings:models-page.profile')}
+                        profile={model.profile}
+                        profiles={profiles[model.model] ?? []}
+                        onChange={profile => {
+                          const { profile: _profile, ...rest } = model;
+                          update({ model: profile ? { ...rest, profile } : rest });
+                        }}
+                      />
+                    )}
+                  </div>
+                  <div className={subagentsCss.prompt}>
+                    <label>
+                      {tx('settings:extension-detail.description')}
+                      <TextInput value={value.description ?? ''} aria-describedby={`${sections}-description-help`}
+                        onChange={event => update({ description: event.target.value })} />
+                    </label>
+                    <p id={`${sections}-description-help`}>{tx('resources:subagents.description-help')}</p>
+                  </div>
+                  <div className={subagentsCss.prompt}>
+                    <label htmlFor={promptId}>{tx('resources:subagents.prompt')}</label>
+                    <Textarea id={promptId} rows={6} aria-describedby={`${sections}-prompt-help`}
+                      value={value.instructions ?? ''} onChange={event => update({ instructions: event.target.value })} />
+                    <p id={`${sections}-prompt-help`}>{tx('resources:subagents.prompt-help')}</p>
+                  </div>
+                  <div className={subagentsCss.settingRow}>
+                    <span>{tx('resources:subagents.inject-guidance')}</span>
+                    <Switch
+                      label={tx('resources:subagents.inject-guidance')}
+                      checked={guidance.inherit ?? true}
+                      onChange={inherit => update({ agents_md: { ...guidance, inherit } })}
+                    />
+                  </div>
                 </fieldset>
-              </section>
-            </fieldset>
+              </TabPanel>
+              <TabPanel id="capabilities" className={subagentsCss.editorPanel} shouldForceMount>
+                {openedCapabilities && <fieldset disabled={!unit.writable}>
+                  <AgentToolFields
+                    source={source}
+                    scope={resourceScope}
+                    value={value}
+                    change={update}
+                    loadMcpTools={discover && unit.writable ? loadMcpTools : undefined}
+                  />
+                  <div className={subagentsCss.section}>
+                    <AgentSkillFields
+                      client={client}
+                      source={source}
+                      scope={resourceScope}
+                      active={discover}
+                      value={value.skills ?? []}
+                      change={skills => update({ skills })}
+                    />
+                  </div>
+                  {Object.keys(value.tools?.sources ?? {}).some(id => id.startsWith('python:')) && <div className={subagentsCss.section}>
+                    <ManagedToolSelections tools={value.tools} change={tools => update({ tools })} />
+                  </div>}
+                </fieldset>}
+              </TabPanel>
+              <TabPanel id="advanced" className={subagentsCss.editorPanel} shouldForceMount>
+                {openedAdvanced && <fieldset className={subagentsCss.section} disabled={!unit.writable} onInvalid={() => setSection('advanced')}>
+                  <h2 id={`${sections}-advanced`}>{tx('settings:agent-page.advanced-options')}</h2>
+                  <p className={subagentsCss.panelHint}>{tx('resources:subagents.advanced-help')}</p>
+                  {model && <AgentModelOptions value={model} change={next => update({ model: next })} models={models} profiles={profiles} />}
+                  <label className="max-w-[220px]">
+                    {tx('settings:extension-detail.child-timeout-ms')}
+                    <TextInput type="number" min="1" value={value.timeout_ms ?? ''} onChange={event => update({ timeout_ms: event.target.value || null })} />
+                  </label>
+                  <fieldset className={subagentsCss.featureGroup}>
+                    <legend>{tx('settings:extension-detail.extensions-default-off')}</legend>
+                    {(['todo', 'agent_status'] as const).map(id => {
+                      const label = tx(`resources:subagents.feature-${id}`);
+                      return (
+                        <div className={subagentsCss.settingRow} key={id}>
+                          <span>{label}</span>
+                          <Switch
+                            label={label}
+                            checked={value.plugins?.[id]?.enabled ?? false}
+                            onChange={enabled => update({ plugins: { ...value.plugins, [id]: { ...value.plugins?.[id], enabled } } })}
+                          />
+                        </div>
+                      );
+                    })}
+                  </fieldset>
+                </fieldset>}
+              </TabPanel>
+            </Tabs>
             <UnitOutcomeNotice title={formName} outcome={unit.outcome} />
             <SettingsNotice text={unit.reviewNeeded && unit.outcome.kind !== 'conflict' ? tx(unit.committed && !unit.draft ? 'settings:forms.committed-changed-elsewhere' : 'settings:forms.changed-elsewhere') : undefined} />
           </form>

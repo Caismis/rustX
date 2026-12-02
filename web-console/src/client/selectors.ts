@@ -3,21 +3,24 @@ import type { AppServerClient } from './app-server';
 import type { ClientView, SessionView, SessionSummary } from './contracts';
 
 /** Selected snapshots are cached across publications, not debounced. */
+export function clientSelectorStore<T>(client: AppServerClient, select: (state: ClientView) => T, equal: (a: T, b: T) => boolean = Object.is) {
+  let previous: ClientView | undefined;
+  let selected: T;
+  const getSnapshot = () => {
+    const state = client.getSnapshot();
+    if (state !== previous) {
+      const next = select(state);
+      if (!previous || !equal(selected, next)) selected = next;
+      previous = state;
+    }
+    return selected;
+  };
+  return { subscribe: client.subscribe, getSnapshot };
+}
+
 export function useClientSelector<T>(client: AppServerClient, select: (state: ClientView) => T, equal: (a: T, b: T) => boolean = Object.is): T {
-  const read = useMemo(() => {
-    let previous: ClientView | undefined;
-    let selected: T;
-    return () => {
-      const state = client.getSnapshot();
-      if (state !== previous) {
-        const next = select(state);
-        if (!previous || !equal(selected, next)) selected = next;
-        previous = state;
-      }
-      return selected;
-    };
-  }, [client, select, equal]);
-  return useSyncExternalStore(client.subscribe, read);
+  const store = useMemo(() => clientSelectorStore(client, select, equal), [client, select, equal]);
+  return useSyncExternalStore(store.subscribe, store.getSnapshot);
 }
 
 export const sameValue = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);

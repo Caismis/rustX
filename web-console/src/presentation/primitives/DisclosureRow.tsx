@@ -15,6 +15,7 @@ export interface DisclosureRowProps {
   running?: boolean
   /** Makes the complete title row the disclosure target. */
   expandOnRowClick?: boolean | undefined
+  hasInteractiveSummary?: boolean
   /** Replaces the collapsed icon with a chevron while the row is hovered. */
   previewChevron?: boolean | undefined
   /** Keeps `collapsedContent` inline while open. */
@@ -44,6 +45,7 @@ export function DisclosureRow({
   onToggle,
   running = false,
   expandOnRowClick = false,
+  hasInteractiveSummary = false,
   previewChevron = expandable,
   keepContentWhenOpen = false,
   collapsedContent,
@@ -58,6 +60,7 @@ export function DisclosureRow({
 }: DisclosureRowProps) {
   const contentId = useId()
   const rowExpands = expandable && expandOnRowClick
+  const rowIsButton = rowExpands && !hasInteractiveSummary
   const toggleFromLeading = (event: MouseEvent<HTMLButtonElement>) => {
     event.stopPropagation()
     onToggle()
@@ -86,14 +89,14 @@ export function DisclosureRow({
         className={clsx('group/dr flex-auto relative overflow-hidden flex items-center h-[calc(24px+var(--dsh-content-font-delta,0px))] min-w-0 [color:var(--dsw-alias-label-tertiary)] transition-colors duration-100 motion-reduce:transition-none data-[expandable]:cursor-pointer focus-visible:[color:var(--dsw-alias-label-secondary)] focus-visible:[outline:2px_solid_var(--dsw-alias-button-info-fill)] focus-visible:-outline-offset-2 focus-visible:rounded-[var(--dsw-radius-sm)] hover:[color:var(--dsw-alias-label-secondary)]', rowClassName)}
         data-disclosure-row
         data-expandable={rowExpands || undefined}
-        role={rowExpands ? 'button' : undefined}
-        tabIndex={rowExpands ? 0 : undefined}
-        aria-expanded={rowExpands ? open : undefined}
-        aria-controls={rowExpands ? contentId : undefined}
+        role={rowIsButton ? 'button' : undefined}
+        tabIndex={rowIsButton ? 0 : undefined}
+        aria-expanded={rowIsButton ? open : undefined}
+        aria-controls={rowIsButton ? contentId : undefined}
         onClick={rowExpands ? onToggle : undefined}
-        onKeyDown={rowExpands ? toggleFromKeyboard : undefined}
+        onKeyDown={rowIsButton ? toggleFromKeyboard : undefined}
       >
-        {expandable && !rowExpands ? (
+        {expandable && !rowIsButton ? (
           <button
             type="button"
             className={clsx('relative flex-none w-[calc(16px+var(--dsh-content-font-delta,0px))] h-[calc(16px+var(--dsh-content-font-delta,0px))] inline-flex items-center justify-center mr-[6px] p-0 border-none bg-none [color:inherit] [&_svg:not([data-state])]:w-[calc(14px+var(--dsh-content-font-delta,0px))] [&_svg:not([data-state])]:h-[calc(14px+var(--dsh-content-font-delta,0px))] [&:is(button)]:cursor-pointer', leadingClassName)}

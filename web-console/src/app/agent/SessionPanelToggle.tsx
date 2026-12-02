@@ -6,6 +6,7 @@ import { Button } from '../../presentation/primitives/Button';
 import { Tooltip } from '../../presentation/primitives/Tooltip';
 import { IconFlatListOutline16 } from '../../presentation/primitives/icons';
 import { JobsRunningIndicator } from './BackgroundJobs';
+import { SubagentsRunningIndicator } from './SessionPanelSubagents';
 import { panelElementId, presentationOf, toggleElementId, useSessionPanelState } from './session-panel-state';
 
 export function SessionPanelToggle({ client, sessionId }: { client: AppServerClient; sessionId: string }) {
@@ -39,6 +40,7 @@ export function SessionPanelToggle({ client, sessionId }: { client: AppServerCli
         <span id={nameId} className="absolute overflow-hidden w-[1px] h-[1px] m-[-1px] p-0 border-0 whitespace-nowrap [clip-path:inset(50%)]">{tx('common:session-panel.name')}</span>
         <span id={indicatorsId} className="[&>*]:absolute [&>*]:top-[5px] [&>*]:right-[5px] [&>*]:box-border [&>*]:rounded-full [&>*]:pointer-events-none [&>*]:[box-shadow:0_0_0_1.5px_var(--dsw-alias-bg-base)]">
           <JobsRunningIndicator client={client} sessionId={sessionId} panelShown={open} />
+          <SubagentsRunningIndicator sessionId={sessionId} panelShown={open} />
         </span>
       </Button>
     </Tooltip>

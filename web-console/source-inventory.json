@@ -560,7 +560,7 @@
       "upstream": "packages/client/ui-session-panel/src/client/SessionPanel.tsx",
       "destination": "web-console/src/app/agent/SessionPanel.tsx",
       "classification": "B",
-      "treatment": "Chat-view floating/docked Session panel aside with dock probe, overlay dismissal, focus return, and Background jobs section, adapted from ui-session-panel SessionPanel.tsx.",
+      "treatment": "Chat-view floating/docked Session panel aside with dock probe, overlay dismissal, focus return, Environment working-directory and Background jobs sections, adapted from ui-session-panel SessionPanel.tsx.",
       "upstream_sha256": "c07b734ed701784c0144e764c191da9a2584a57498c28bbdb9c3e8d14a191ef0",
       "license": "MIT; Copyright (c) 2026 DeepSeek",
       "retained_dependencies": [
@@ -568,11 +568,13 @@
         "../../locale/react",
         "../../presentation/primitives/keyboard-composition",
         "./BackgroundJobs",
+        "./SessionPanelSubagents",
+        "./WorkingDirectory",
         "./session-panel-state",
         "react"
       ],
       "excluded_dependencies": [],
-      "local_sha256": "39bc14310aec4bea20103a4f330a7cc4e16e8ec5874c93345c6ebf4a4cf191aa"
+      "local_sha256": "ec87a7523bd77877081a5b94c8bd1cef208d59f9198c93f60e03005b2b395278"
     },
     {
       "commit": "ca33fd6843b205e279c7ccb6cb73a472c78f5760",
@@ -589,11 +591,12 @@
         "../../presentation/primitives/Tooltip",
         "../../presentation/primitives/icons",
         "./BackgroundJobs",
+        "./SessionPanelSubagents",
         "./session-panel-state",
         "react"
       ],
       "excluded_dependencies": [],
-      "local_sha256": "27efbf7286684768cc58ba4d3478a4c017268127e4d1e09525eeb40e93c844b6"
+      "local_sha256": "aaa50516e1d1e014f55d777f93644224fd70562075bbd42a1c3f25cca2542822"
     },
     {
       "commit": "ddefc45fbc7f8e46dd73185e68295696d1297887",
@@ -733,6 +736,7 @@
         "../../presentation/primitives/clipboard",
         "../../presentation/primitives/icons",
         "../commands/native",
+        "../conversation-preferences",
         "./ObservationSource",
         "./SourceContent",
         "./UsageStats",
@@ -746,7 +750,7 @@
         "Cordis/plugin slots"
       ],
       "commit": "ddefc45fbc7f8e46dd73185e68295696d1297887",
-      "local_sha256": "c94e56309d9ac21ba983ffcfdd44c4672b9ef298a948724652cc5142e4bb0a77"
+      "local_sha256": "0a9288146840576c4f57f5472cf925c9245832ef8205ea1ea671fc76451a8c85"
     },
     {
       "upstream": "packages/client/ui-chat/src/client/chat/StatsPills.tsx",
@@ -762,10 +766,11 @@
         "../../locale/translation",
         "../../presentation/primitives/StatDialog",
         "../../presentation/primitives/icons",
+        "../conversation-preferences",
         "./token-format"
       ],
       "excluded_dependencies": [],
-      "local_sha256": "74eb0d36447ff9252e69b78d9d9ec7f7515448c99976b159f9dd8114a4716ccb"
+      "local_sha256": "16da6ddabdf593ca108a4b8fc3a6947b0bf40ac85aac87801bb94f5833febca1"
     },
     {
       "commit": "687f282e8625c6b8d11ff58211a90524be2e4317",
@@ -990,6 +995,7 @@
         "../../client/session-files",
         "../../locale/react",
         "../../presentation/dockkit/components/DockSurface",
+        "../../presentation/dockkit/components/dockkitCss",
         "../../presentation/dockkit/contract/adapter",
         "../../presentation/dockkit/contract/types",
         "../../presentation/dockkit/engine/controller",
@@ -999,6 +1005,7 @@
         "../../presentation/primitives/Tooltip",
         "../../presentation/primitives/icons",
         "../../presentation/primitives/keyboard-composition",
+        "../../presentation/right-panel/sidebarRightFlash.module.css",
         "../../presentation/right-panel/workbenchCss",
         "../../workspaces/host",
         "../../workspaces/workbench",
@@ -1017,7 +1024,7 @@
         "Harness slot registry",
         "Harness terminal Host and Session store"
       ],
-      "local_sha256": "28d168b273207de53a657784abab2fa3452bde200fa1e875e977148f30643220",
+      "local_sha256": "fe2107075965b1f03c58de48c8e0b024093a4ee71b03cf1e079fed34cb7d557f",
       "additional_sources": [
         {
           "upstream": "packages/client/ui-sidebar-terminal/src/client/TerminalGuide.tsx",
@@ -1122,7 +1129,7 @@
           "treatment": "Files tree, document toolbar and source viewer presentation adapted to the existing native Host and React tab lifetime."
         }
       ],
-      "local_sha256": "105b010514bc13d7ad8f8fffef2896496570c74593d67fde9e32fd05a3514437"
+      "local_sha256": "bca5519046707410df8efbbcfae0c9ca1aa08d839324a77c2b92ccf5161f56af"
     },
     {
       "upstream": "packages/client/ui-sidebar-right/src/client/tabs/guide/GuideTitle.tsx",
@@ -1333,6 +1340,7 @@
         "../../../locale/dictionaries/workbench-excel",
         "../../../locale/react",
         "../../../presentation/markdown/DocumentResources",
+        "../../../presentation/markdown/url-policy",
         "../../../presentation/primitives/LoadingIndicator",
         "../WorkbenchFiles",
         "../documents/GeometryDocument",
@@ -1347,7 +1355,7 @@
         "./resources",
         "react"
       ],
-      "local_sha256": "f91e6f88148bc7764c3e9bfca9aca1caebf156b7ec1afbdd69752e4859e9ac31"
+      "local_sha256": "1c423b67d7bb04098be370c94c8789a604c1814339165994d6318b85a15247b7"
     },
     {
       "upstream": "packages/client/ui-sidebar-documentpreview/src/client/html/basic-document.ts",
@@ -2005,110 +2013,14 @@
       "retained_dependencies": [
         "../../../../../protocol/app-server/v82",
         "../../../locale/react",
+        "../../../presentation/settings/settingsContentCss",
         "../../settings/capability",
         "../../settings/forms/ConfigUnavailable",
         "../../settings/forms/bridge",
-        "../../settings/forms/controls"
-      ],
-      "excluded_dependencies": [
-        "Cordis and dynamic plugin runtime",
-        "Harness Settings schema and source resolver",
-        "Harness backend credential and MCP authority"
-      ],
-      "license": "MIT; Copyright (c) 2026 DeepSeek",
-      "additional_sources": [
-        {
-          "upstream": "packages/client/ui-settings-plugin-inventory/src/client/PluginInventorySettingsTab.module.css",
-          "upstream_sha256": "fcde749f0cc6dba596f52875501d0872d019d558f7ee76b52aafbc813aebad17",
-          "treatment": "inspected presentation pattern; rewritten for native Rust Settings"
-        },
-        {
-          "upstream": "packages/client/ui-settings-plugins/src/client/PluginCard.tsx",
-          "upstream_sha256": "c70e35e3434b661d5e3ee41de45738a73aed6df6728104e2f97264a72ad6fc0b",
-          "treatment": "inspected presentation pattern; rewritten for native Rust Settings"
-        },
-        {
-          "upstream": "packages/client/ui-settings-plugins/src/client/PluginCard.module.css",
-          "upstream_sha256": "69205cfd07b6d2682ad2a7d6e1dc2c84f109adfdb7c406041a83d488f72623f2",
-          "treatment": "inspected presentation pattern; rewritten for native Rust Settings"
-        },
-        {
-          "upstream": "packages/client/ui-settings-plugins/src/client/card-form.ts",
-          "upstream_sha256": "2ca81b1339a4ab4a51399179c1b26eb40382017cd7f92939f759269fa92f2c89",
-          "treatment": "inspected presentation pattern; rewritten for native Rust Settings"
-        },
-        {
-          "upstream": "packages/client/ui-settings-plugins/src/client/fields.tsx",
-          "upstream_sha256": "a1d68a227d2f8bfa4e58c49dd6a1ea78f9000c7bcc9698ebc2188b1cc2d04092",
-          "treatment": "inspected presentation pattern; rewritten for native Rust Settings"
-        },
-        {
-          "upstream": "packages/client/ui-settings-plugins/src/client/fields.module.css",
-          "upstream_sha256": "4992001b68c2f2974fb57253f2ad62474b7330320139df4e5d446a5404856654",
-          "treatment": "inspected presentation pattern; rewritten for native Rust Settings"
-        }
-      ],
-      "commit": "c291e7961a515f6d7af9304e7fd1d257929aef26",
-      "local_sha256": "52869bd2dd5a3eea873a81020eee52094a57dadc2066366b6b0d0359c69959fb"
-    },
-    {
-      "upstream": "packages/client/ui-settings-plugin-inventory/src/client/PluginInventorySettingsTab.tsx",
-      "destination": "web-console/src/app/resources/shared/McpPermissionDetail.tsx",
-      "treatment": "Issue #544: MCP three-mode permission overrides as an independent resource card extracted beside AvailabilityDetail; native MCP identity mutations and UnitForm CAS remain authoritative. Upstream source pin unchanged. Combined App Server v80 imports; upstream pin and licenses retained.",
-      "upstream_sha256": "0437a264aa8a9806fabc5f3691420a01d379782a20417fb5a3abe9defba0a174",
-      "retained_dependencies": [
-        "../../../../../protocol/app-server/v82",
-        "../../../locale/react",
-        "../../settings/forms/ConfigUnavailable",
-        "../../settings/forms/ResourcePermissionFields",
-        "../../settings/forms/bridge",
-        "../../settings/projection",
-        "./AvailabilityDetail"
-      ],
-      "excluded_dependencies": [
-        "Cordis and dynamic plugin runtime",
-        "Harness Settings schema and source resolver",
-        "Harness backend credential and MCP authority"
-      ],
-      "license": "MIT; Copyright (c) 2026 DeepSeek",
-      "additional_sources": [
-        {
-          "upstream": "packages/client/ui-settings-plugin-inventory/src/client/PluginInventorySettingsTab.module.css",
-          "upstream_sha256": "fcde749f0cc6dba596f52875501d0872d019d558f7ee76b52aafbc813aebad17",
-          "treatment": "inspected presentation pattern; rewritten for native Rust Settings"
-        }
-      ],
-      "commit": "c291e7961a515f6d7af9304e7fd1d257929aef26",
-      "local_sha256": "3fc68b24c9d3786ff83413a08555e4a4ac61a4168d6180203120f7000f4852d1"
-    },
-    {
-      "upstream": "packages/client/ui-settings-plugin-inventory/src/client/PluginInventorySettingsTab.tsx",
-      "destination": "web-console/src/app/resources/subagents/AgentEditor.tsx",
-      "treatment": "Independent rustX resource editor with Harness-style section headings, setting rows and a shared save footer. Native source actors own revisions, inheritance and writes. Upstream source pin unchanged. Combined App Server v80 imports; upstream pin and licenses retained.",
-      "upstream_sha256": "0437a264aa8a9806fabc5f3691420a01d379782a20417fb5a3abe9defba0a174",
-      "retained_dependencies": [
-        "../../../../../protocol/app-server/v82",
-        "../../../client/app-server",
-        "../../../locale/react",
-        "../../../presentation/primitives/Button",
-        "../../../presentation/primitives/Switch",
-        "../../../presentation/settings/SettingsPageShell",
-        "../../../presentation/settings/settingsContentCss",
-        "../../../workspaces/host",
-        "../../settings/SettingsFeedback",
-        "../../settings/SettingsScopeMenu",
-        "../../settings/forms/bridge",
-        "../../settings/forms/guard",
-        "../../settings/models/ModelsPage",
+        "../../settings/forms/controls",
         "../../settings/primitives/aria",
-        "../../settings/projection",
-        "../shared/inventory",
-        "./AgentSkillFields",
-        "./AgentToolFields",
-        "./subagentsCss",
-        "@/components/ui/textarea",
-        "@/presentation/primitives/Input",
-        "clsx",
+        "../subagents/ScopedChoices",
+        "../subagents/subagentsCss",
         "react"
       ],
       "excluded_dependencies": [
@@ -2150,7 +2062,114 @@
         }
       ],
       "commit": "c291e7961a515f6d7af9304e7fd1d257929aef26",
-      "local_sha256": "cf9eae31c43d807556a22326abc933d01efe667163544429a7bcfcd5bd3765c7"
+      "local_sha256": "740512043d12a40a0d0e68570e4d6b796ebb9d1ba5c88bd6e48a6f4fdcba1816"
+    },
+    {
+      "upstream": "packages/client/ui-settings-plugin-inventory/src/client/PluginInventorySettingsTab.tsx",
+      "destination": "web-console/src/app/resources/shared/McpPermissionDetail.tsx",
+      "treatment": "Issue #544: MCP three-mode permission overrides as an independent resource card extracted beside AvailabilityDetail; native MCP identity mutations and UnitForm CAS remain authoritative. Upstream source pin unchanged. Combined App Server v80 imports; upstream pin and licenses retained.",
+      "upstream_sha256": "0437a264aa8a9806fabc5f3691420a01d379782a20417fb5a3abe9defba0a174",
+      "retained_dependencies": [
+        "../../../../../protocol/app-server/v82",
+        "../../../locale/react",
+        "../../settings/forms/ConfigUnavailable",
+        "../../settings/forms/ResourcePermissionFields",
+        "../../settings/forms/bridge",
+        "../../settings/projection",
+        "../mcp/mcpCss",
+        "./AvailabilityDetail"
+      ],
+      "excluded_dependencies": [
+        "Cordis and dynamic plugin runtime",
+        "Harness Settings schema and source resolver",
+        "Harness backend credential and MCP authority"
+      ],
+      "license": "MIT; Copyright (c) 2026 DeepSeek",
+      "additional_sources": [
+        {
+          "upstream": "packages/client/ui-settings-plugin-inventory/src/client/PluginInventorySettingsTab.module.css",
+          "upstream_sha256": "fcde749f0cc6dba596f52875501d0872d019d558f7ee76b52aafbc813aebad17",
+          "treatment": "inspected presentation pattern; rewritten for native Rust Settings"
+        }
+      ],
+      "commit": "c291e7961a515f6d7af9304e7fd1d257929aef26",
+      "local_sha256": "dfeebdf9107e3a5b3cad0f52d7e98e4b94920bfefb80df8c52d386306421b98c"
+    },
+    {
+      "upstream": "packages/client/ui-settings-plugin-inventory/src/client/PluginInventorySettingsTab.tsx",
+      "destination": "web-console/src/app/resources/subagents/AgentEditor.tsx",
+      "treatment": "Independent rustX resource editor with Harness-style section headings, setting rows and a shared save footer. Native source actors own revisions, inheritance and writes. Upstream source pin unchanged. Combined App Server v80 imports; upstream pin and licenses retained.",
+      "upstream_sha256": "0437a264aa8a9806fabc5f3691420a01d379782a20417fb5a3abe9defba0a174",
+      "retained_dependencies": [
+        "../../../../../protocol/app-server/v82",
+        "../../../client/app-server",
+        "../../../locale/react",
+        "../../../presentation/catalog/catalogCss",
+        "../../../presentation/primitives/Button",
+        "../../../presentation/primitives/IconPicker",
+        "../../../presentation/primitives/Switch",
+        "../../../presentation/settings/SettingsPageShell",
+        "../../../presentation/settings/settingsContentCss",
+        "../../../workspaces/host",
+        "../../settings/SettingsFeedback",
+        "../../settings/SettingsScopeMenu",
+        "../../settings/forms/bridge",
+        "../../settings/forms/guard",
+        "../../settings/models/ModelsPage",
+        "../../settings/primitives/aria",
+        "../../settings/projection",
+        "../shared/inventory",
+        "../types",
+        "./AgentIcon",
+        "./AgentSkillFields",
+        "./AgentToolFields",
+        "./subagentsCss",
+        "@/components/ui/textarea",
+        "@/presentation/primitives/Input",
+        "clsx",
+        "react",
+        "react-aria-components"
+      ],
+      "excluded_dependencies": [
+        "Cordis and dynamic plugin runtime",
+        "Harness Settings schema and source resolver",
+        "Harness backend credential and MCP authority"
+      ],
+      "license": "MIT; Copyright (c) 2026 DeepSeek",
+      "additional_sources": [
+        {
+          "upstream": "packages/client/ui-settings-plugin-inventory/src/client/PluginInventorySettingsTab.module.css",
+          "upstream_sha256": "fcde749f0cc6dba596f52875501d0872d019d558f7ee76b52aafbc813aebad17",
+          "treatment": "inspected presentation pattern; rewritten for native Rust Settings"
+        },
+        {
+          "upstream": "packages/client/ui-settings-plugins/src/client/PluginCard.tsx",
+          "upstream_sha256": "c70e35e3434b661d5e3ee41de45738a73aed6df6728104e2f97264a72ad6fc0b",
+          "treatment": "inspected presentation pattern; rewritten for native Rust Settings"
+        },
+        {
+          "upstream": "packages/client/ui-settings-plugins/src/client/PluginCard.module.css",
+          "upstream_sha256": "69205cfd07b6d2682ad2a7d6e1dc2c84f109adfdb7c406041a83d488f72623f2",
+          "treatment": "inspected presentation pattern; rewritten for native Rust Settings"
+        },
+        {
+          "upstream": "packages/client/ui-settings-plugins/src/client/card-form.ts",
+          "upstream_sha256": "2ca81b1339a4ab4a51399179c1b26eb40382017cd7f92939f759269fa92f2c89",
+          "treatment": "inspected presentation pattern; rewritten for native Rust Settings"
+        },
+        {
+          "upstream": "packages/client/ui-settings-plugins/src/client/fields.tsx",
+          "upstream_sha256": "a1d68a227d2f8bfa4e58c49dd6a1ea78f9000c7bcc9698ebc2188b1cc2d04092",
+          "treatment": "inspected presentation pattern; rewritten for native Rust Settings"
+        },
+        {
+          "upstream": "packages/client/ui-settings-plugins/src/client/fields.module.css",
+          "upstream_sha256": "4992001b68c2f2974fb57253f2ad62474b7330320139df4e5d446a5404856654",
+          "treatment": "inspected presentation pattern; rewritten for native Rust Settings"
+        }
+      ],
+      "commit": "c291e7961a515f6d7af9304e7fd1d257929aef26",
+      "local_sha256": "ef537c6cdf3970b7fd3c360f34e4f1fb0db26f1bb2afdb711c0ea5a143f37ec9"
     },
     {
       "commit": "22ddee3792402c3e70ec5f86a63c3e3e895a2f60",
@@ -2523,38 +2542,6 @@
       "local_sha256": "d484a3ab1ab6c46def08326cf7cba7464c99f92ab020bbe4c53a6b226914ce6d"
     },
     {
-      "commit": "5badb15009ae1756c3afe0ae0cef1faafc290ccc",
-      "upstream": "packages/client/ui-theme/src/client/FontSizeRow.tsx",
-      "destination": "web-console/src/app/settings/general/ConversationPreferenceRows.tsx",
-      "classification": "B",
-      "treatment": "General settings font stepper, work-detail selector and coding-view switch adapted to browser-owned rustX preferences and existing presentation primitives.",
-      "upstream_sha256": "36dd81c778cf745a61c93ee28c9e3383c71510fcd2862c7fa7ae4bd125d1a3d2",
-      "license": "MIT; Copyright (c) 2026 DeepSeek",
-      "retained_dependencies": [
-        "../../../locale/react",
-        "../../../presentation/primitives/Menu",
-        "../../../presentation/primitives/Switch",
-        "../../../presentation/primitives/icons",
-        "../../conversation-preferences",
-        "./conversationPreferencesCss",
-        "react"
-      ],
-      "excluded_dependencies": [],
-      "additional_sources": [
-        {
-          "upstream": "packages/client/ui-chat/src/client/settings/PreferenceRow.tsx",
-          "upstream_sha256": "f16f2b1103247e918e5831340677dbb78c225a27697ca3025ae65cc2a2559979",
-          "treatment": "Settings row layout and selection interaction."
-        },
-        {
-          "upstream": "packages/client/ui-settings-general/src/client/DeveloperToolsRow.tsx",
-          "upstream_sha256": "826d5a0f4981770dd994a754a8c4fbf29819d3db11080311f7a465d74371446b",
-          "treatment": "Settings row layout and selection interaction."
-        }
-      ],
-      "local_sha256": "343a36b0b4aa8d024faa05ab8aba50be96dffdca905d9c690fc62c5ab747353b"
-    },
-    {
       "upstream": "packages/client/ui-settings-models/src/client/ProviderEditor.tsx",
       "destination": "web-console/src/app/settings/models/ModelFields.tsx",
       "treatment": "Typed native Model and Profile fields extracted from ModelsPage, grouped into a basic form and progressive advanced configuration. No external runtime authority. Main #494 integration: current App Server v54 imports and native auxiliary delivery integration; retained branch presentation and upstream source baseline. Combined App Server v62 integration: preserve optimized presentation with native preview identities, selected-Workspace readiness and structured model capability. Issue #510: mandatory App Server v62 type imports; upstream source pin unchanged. Scheduler UI alignment: mandatory App Server v62 imports and native task navigation; original upstream baseline retained. Workflow data nodes: mandatory App Server v69 generated-protocol imports; retained presentation and upstream baseline unchanged. PR #521 revision: mandatory App Server v69 imports and reviewed presentation corrections; upstream baseline unchanged. Issue #518: mandatory App Server v72 imports and automatic Session configuration commit; upstream source pin unchanged. Combined App Server v80 imports; upstream pin and licenses retained.",
@@ -2684,6 +2671,7 @@
         "./TrajectoryRow",
         "./TrajectoryTimeline",
         "./layout",
+        "./preferences",
         "./search",
         "./timeline",
         "./trajectoryCss",
@@ -2750,7 +2738,7 @@
           "treatment": "Toolbar markup adapted; Actual time stays a visible rustX switch."
         }
       ],
-      "local_sha256": "87fcf28d6c254d8d2c625367f7ffb155414106a06a6505d941edbe223f5ae13f"
+      "local_sha256": "eecba403bd24c7ff68deb78406d04355015c7108379ca388a8e8fd92de56d505"
     },
     {
       "upstream": "packages/client/ui-trajectory/src/client/TrajectoryTable.tsx",
@@ -2832,6 +2820,8 @@
         "./TrajectoryCell",
         "./TrajectoryRow",
         "./layout",
+        "./message-version",
+        "./preferences",
         "./timeline",
         "./trajectoryCss",
         "./useTraceContent",
@@ -2885,7 +2875,7 @@
           "treatment": "Render recorded image results in the shared inline gallery."
         }
       ],
-      "local_sha256": "64ba184d121a5c19f9d913b65d38b94b22acb3d8b7dd77674ad393b7ef49ef7b"
+      "local_sha256": "a4416dc0981dc774ab92e3822c4c983f6033a0738f37ba9f1f1e44f32d075223"
     },
     {
       "commit": "477b4f420553e8a52c2fbccc464d7561b239c443",
@@ -2915,7 +2905,7 @@
           "treatment": "Issue #421 semantic ledger adaptation; exact rustX native ownership replaces Harness runtime relationships."
         }
       ],
-      "local_sha256": "ecd93ea4dfdcf7d96d0cee0e66339412baf854f43333f95721013fefd7ebecf2"
+      "local_sha256": "3a76d30dce39f229bee9dbc853a70195b41bd4e60e8e2fc41ccde6863be8854f"
     },
     {
       "commit": "477b4f420553e8a52c2fbccc464d7561b239c443",
@@ -2926,13 +2916,13 @@
       "classification": "B",
       "license": "MIT; Copyright (c) 2026 DeepSeek",
       "retained_dependencies": [
-        "../../../../protocol/app-server/content-identity",
         "../../../../protocol/app-server/v82",
         "../../locale/react",
         "../../presentation/primitives/icons",
         "../agent/UserMessageVersions",
         "./TrajectoryCell",
         "./layout",
+        "./message-version",
         "./trajectoryCss",
         "./workflow",
         "react"
@@ -2954,7 +2944,7 @@
           "treatment": "Event-cell turn label (full/compact) and active-turn rail adapted onto native Turn/Step/Request controls."
         }
       ],
-      "local_sha256": "5e1a9d422fcf94b5fe6090195b23cbf77973c14a56dd1ccb5a2f470ac3e82251"
+      "local_sha256": "99222a4930bbbf55492222b0ffd55a4e9a65c25dbd64730fc427e779a3461b57"
     },
     {
       "upstream": "packages/client/ui-trajectory/src/client/TrajectoryTimeline.tsx",
@@ -3292,7 +3282,7 @@
           "treatment": "Right-sidebar parity: source chrome, fading tab titles, localized affordances, shortcut keycaps, focus continuity and selected-body retention; native workspace authority remains rustX-owned."
         }
       ],
-      "local_sha256": "dc0399afa2f10b1879d45516537bbf79314ce67032dbd227ea1ef4e30b169846"
+      "local_sha256": "3f9462748fdac9ef82541d6752a7a8e0e7e01cd59840c2dfce1a11290e7f3f0c"
     },
     {
       "upstream": "packages/client/ui-conversation/src/client/locales.ts",
@@ -3322,7 +3312,7 @@
           "treatment": "Task count, stop confirmation, duration and output disclosure wording follows the Harness job menu."
         }
       ],
-      "local_sha256": "5af91dc067e6334cb67ae89ea8a4cfdea1cde567cedf0abc98c3bded1da5805f"
+      "local_sha256": "8158361f39369ccdc4a7da47fbb2f020162e6e5e73aff7d79ab3ad57ab7285fa"
     },
     {
       "upstream": "packages/client/ui-workspace/src/client/locales.ts",
@@ -3339,7 +3329,7 @@
         "dynamic language registration"
       ],
       "additional_sources": [],
-      "local_sha256": "bdb06ae4c5c24813ab34850d88ad83f65990cc2a6759fc1e4fd5d01d1390b98a"
+      "local_sha256": "2d4311ae907e66444f8011ed8c3ec6182907693a8d868684d80b3c3d388e39e6"
     },
     {
       "commit": "22ddee3792402c3e70ec5f86a63c3e3e895a2f60",
@@ -3393,7 +3383,7 @@
           "treatment": "Selected bilingual wording adapted to rustX presentation semantics; no upstream runtime or plugin machinery."
         }
       ],
-      "local_sha256": "f11e6bd56586cfae271f1f6e94fca4c3400a14796ae25d793dd1662c9a1da896"
+      "local_sha256": "e86beb89e3e84ae8a3c729befbd45b6185eb437dc4ffde5f65c953d201b8697f"
     },
     {
       "upstream": "packages/client/ui-sidebar/src/client/locales.ts",
@@ -3470,7 +3460,7 @@
           "treatment": "Selected bilingual wording adapted to rustX presentation semantics; no upstream runtime or plugin machinery."
         }
       ],
-      "local_sha256": "440ce6b61daffd8d4736d27523e3c5312987f8146177615dd9493d070c801eb5"
+      "local_sha256": "dc3a424a7f87e38d775a5c7340f3b1e80f4ba75f5fd9b1d2c0f33a13c8526910"
     },
     {
       "upstream": "packages/client/ui-sidebar-documentpreview/src/client/excel/locales.ts",
@@ -3499,7 +3489,7 @@
         "provisional Session identity, archive, durable browser membership"
       ],
       "retained_dependencies": [],
-      "local_sha256": "bd70ee9778121b946e7a09e8a9dd17a4b88d4e077f4fe6f4cd639f28bf4bff6f",
+      "local_sha256": "82cdc79ab173c3de882fc4d803194cf88d3dfc74df7c96d2e7106e37ebb7b8ef",
       "classification": "B",
       "additional_sources": [
         {
@@ -3790,7 +3780,7 @@
       "excluded_dependencies": [
         "Harness Session store and slot contracts"
       ],
-      "local_sha256": "32addb8354dc2ab049950a5cfc0f18ad1d65b7f711159e13e2fcec55cdd2c652"
+      "local_sha256": "d1b0002bd0c3c6f0634d3c45d1fe68caa15da523718e9e64be1277081d8c3772"
     },
     {
       "commit": "5badb15009ae1756c3afe0ae0cef1faafc290ccc",
@@ -3820,12 +3810,15 @@
       "license": "MIT — Copyright (c) 2026 DeepSeek",
       "retained_dependencies": [
         "../../locale/react",
+        "../primitives/TextShimmer",
         "../primitives/icons",
+        "./flow-motion",
+        "./use-process-scroll",
         "clsx",
         "react"
       ],
       "excluded_dependencies": [],
-      "local_sha256": "57af76ad5294f330d8275c9715a3b7ebfa02f80bb4bdbe5a7c5767d4cc6e9488"
+      "local_sha256": "7b68bd52995a3500b7fb50c34dc430f9007724ab552d4caa49a5aaafd326cb2b"
     },
     {
       "commit": "ddefc45fbc7f8e46dd73185e68295696d1297887",
@@ -3837,6 +3830,7 @@
       "license": "MIT — Copyright (c) 2026 DeepSeek",
       "retained_dependencies": [
         "../../locale/react",
+        "../markdown/CodeBlock",
         "../primitives/DiffBlock",
         "../primitives/DisclosureRow",
         "../primitives/ReadBlock",
@@ -3844,8 +3838,10 @@
         "../primitives/TerminalBlock",
         "../primitives/TextShimmer",
         "../primitives/icons",
+        "./ExitCodeBadge",
         "./ToolDetails",
         "./toolCss",
+        "clsx",
         "react"
       ],
       "excluded_dependencies": [
@@ -3854,7 +3850,7 @@
         "Host/Remote runtime and permission presets",
         "browser Tool lifecycle and interaction settlement"
       ],
-      "local_sha256": "95f9db2309ebf419c7c28c655bcef4d084d87a1a97f89fb1a409685a58f520f2",
+      "local_sha256": "9f61cab2b695637e491cf2889bc27db843b2de0720806619a4486a18e4b9babe",
       "additional_sources": [
         {
           "upstream": "packages/client/ui-tool/src/client/tool/components/ToolRow.tsx",
@@ -4155,7 +4151,7 @@
         "./render.ts",
         "react"
       ],
-      "local_sha256": "bcb9eab53ce4e2e82080701a865b53afb6968043fdbed6c3bbd3a237db018f1a"
+      "local_sha256": "8018cff6d164168b27d83fbf1e23df6a0e00dd1d6909417842bdfbeba1c05d15"
     },
     {
       "upstream": "packages/client/ui-dockkit/src/components/FloatLayer.tsx",
@@ -4260,7 +4256,7 @@
         "@/components/ui/popover",
         "react"
       ],
-      "local_sha256": "82e2a73dc1c8735ec484ae043a3c3ab81c55cf02ded4f8df684af3a48a956199"
+      "local_sha256": "0c10d63c6f862732acfa4978dbf5d524ac2ac3583e73d1f07d1ad86f8b00348d"
     },
     {
       "upstream": "packages/client/ui-dockkit/src/components/TabPanel.tsx",
@@ -4283,7 +4279,7 @@
         "clsx",
         "react"
       ],
-      "local_sha256": "a38261cee879bb9211be105466f0f69a10860b2edf45d25fca020d386c42eff7",
+      "local_sha256": "9eba9d9eed22ec8da47554d02b15a4b137bd8ae816a7208e295a69a5d5a9a317",
       "additional_sources": [
         {
           "upstream": "packages/client/ui-dockkit/src/components/TabPanel.tsx",
@@ -4356,7 +4352,7 @@
         "../engine/geometry.ts",
         "react"
       ],
-      "local_sha256": "4545a435acde3ad8091c7ebde17c89fe1454a6a93af41cd54e7972e10444466f"
+      "local_sha256": "e2113bc409a9aafa4e7a064a871ddce2be8a090f19b1fa3a8f21576410e392c0"
     },
     {
       "upstream": "packages/client/ui-dockkit/src/contract/adapter.ts",
@@ -4578,7 +4574,7 @@
     {
       "upstream": "packages/client/ui-chat/src/client/chat/ChatView.tsx",
       "destination": "web-console/src/presentation/layout/ChatViewport.tsx",
-      "treatment": "Harness ChatView reading surface adapted to finite native history and exact turn anchors. A single pre-paint coordinator applies follow, detached reading, browser-clamp and navigation intent. ResizeObserver flushes pending corrections before paint, including late-frame conversation switches. Logical conversation/replay changes reset reading; same-conversation transport and attachment changes preserve it. Controls, read admission and asynchronous commits remain independently fenced by rustX.",
+      "treatment": "Harness ChatView reading surface adapted to finite native history and exact turn anchors. A single pre-paint coordinator applies follow, detached reading, browser-clamp and navigation intent. ResizeObserver flushes pending corrections before paint, including late-frame conversation switches. Logical conversation/replay changes reset reading; same-conversation transport and attachment changes preserve it. Controls, read admission and asynchronous commits remain independently fenced by rustX. A bounded session-keyed memory retains each detached reading position across the selected-only remount lifecycle; a pending restore parks at the tail until its anchor rows are representable rather than clamping into a false position.",
       "upstream_sha256": "5f6ba885fc60f79cefd212f8b0cb89ceaf72115d971db771fa40c190df89f414",
       "retained_dependencies": [
         "../primitives/icons/index.tsx",
@@ -4592,7 +4588,7 @@
         "Harness attachment identity and storage"
       ],
       "commit": "c291e7961a515f6d7af9304e7fd1d257929aef26",
-      "local_sha256": "4189a66e331f1ab891130fb9c02da65367fae9c41ed31109817fcb871fb1f3c6",
+      "local_sha256": "384854a763227a8bbe2f3f4cf918b22f6370087cd26ced8c35c96659b2cc344b",
       "additional_sources": [
         {
           "upstream": "packages/client/ui-chat/src/client/chat/ChatView.tsx",
@@ -4715,7 +4711,7 @@
         "./markdownTextCss",
         "react"
       ],
-      "local_sha256": "7b3ec8bf59378e91f3245fb7f89e5c416a4b4aa5e5c62b2fa73643fc5d00ee62"
+      "local_sha256": "bda874fcca42d621cfc2cd57e120546fb8acc01baa5bac69bb42ac173abb16ce"
     },
     {
       "upstream": "packages/client/ui-primitives/src/markdown/MarkdownText.tsx",
@@ -4724,6 +4720,7 @@
       "upstream_sha256": "d8c6aa23232aa4a76339c49c02df5888f5530a7a1bbb417ef14a42a1e41d5d94",
       "retained_dependencies": [
         "../../locale/react",
+        "./FileLinks.tsx",
         "./incremental.ts",
         "./markdownTextCss",
         "./parse.ts",
@@ -4737,7 +4734,7 @@
       ],
       "license": "MIT; Copyright (c) 2026 DeepSeek",
       "commit": "c291e7961a515f6d7af9304e7fd1d257929aef26",
-      "local_sha256": "85ea9022e61076835c7cede437f6bed7117febd6a2a197d96fea929aeeee754e"
+      "local_sha256": "3a871d5a87a1389f06ec81c4ff047cc1f46265577df3d3aeb09c30173a923cce"
     },
     {
       "upstream": "packages/client/ui-primitives/src/markdown/cjkFriendlyStrong.ts",
@@ -4899,6 +4896,7 @@
       "treatment": "adapted",
       "upstream_sha256": "3576c16a37846a55f215562d15df9394cf5761fc46eae8f89fdcea8420f09d3d",
       "retained_dependencies": [
+        "../primitives/LinkIcon",
         "./CodeBlock.tsx",
         "./DocumentResources",
         "./FileLinks",
@@ -4918,7 +4916,7 @@
       ],
       "license": "MIT; Copyright (c) 2026 DeepSeek",
       "commit": "c291e7961a515f6d7af9304e7fd1d257929aef26",
-      "local_sha256": "b2807d99e04dcd341ac72fc2d6411c94d72185f7e34755e705920908ed24415f"
+      "local_sha256": "1ab5e1b86fb83108e579fea9bc482ae5f073927c11809a52427fa3bea1f0bc39"
     },
     {
       "upstream": "packages/client/ui-primitives/src/markdown/useViewportHighlighting.ts",
@@ -5030,7 +5028,7 @@
         "Harness provider/permission semantics",
         "ANSI interpreter (native bounded text remains verbatim)"
       ],
-      "local_sha256": "0afb37f576cee422e9f3ea1ced236b820baa2c515433ba8cf8afaeeafebe292a"
+      "local_sha256": "3e14b6a9a011736ea69307704e25e640edb70bbde2942cf8a008a9e8c949941b"
     },
     {
       "upstream": "packages/client/ui-primitives/src/DisclosureRow.tsx",
@@ -5046,7 +5044,7 @@
       "license": "MIT; Copyright (c) 2026 DeepSeek",
       "excluded_dependencies": [],
       "commit": "c291e7961a515f6d7af9304e7fd1d257929aef26",
-      "local_sha256": "0c65f4482d0646507148bc363949f64e57e3d5731f90f9242df28eba53e76e10",
+      "local_sha256": "46b5f5a96b57078c345e8ee361958ae5bc4988d06a016263385af2d657c4270e",
       "additional_sources": [
         {
           "upstream": "packages/client/ui-primitives/src/DisclosureRow.tsx",
@@ -5261,7 +5259,7 @@
         "provisional Session identity, archive, durable browser membership"
       ],
       "commit": "ddefc45fbc7f8e46dd73185e68295696d1297887",
-      "local_sha256": "834786576e1e72abd9025f30cc48f516567ddd49d7a8f069e0b6bb2fe9a2462a",
+      "local_sha256": "f327db462542e21ac790edbbaa1adf36c3dbf952ced3134a64cf4889747e139a",
       "classification": "B",
       "additional_sources": [
         {
@@ -5501,7 +5499,7 @@
         "Harness provider/permission semantics",
         "ANSI interpreter (native bounded text remains verbatim)"
       ],
-      "local_sha256": "a1784d183c358644857a3a8850ecb6dd779216ba94685a2d2663d0a446297460",
+      "local_sha256": "12b3c3924a9a675ee89090e236762807a2b225a5000a2b39bbd2f369551eae97",
       "additional_sources": [
         {
           "upstream": "packages/client/ui-primitives/src/TerminalBlock.tsx",
@@ -5707,7 +5705,7 @@
         "provisional Session identity, archive, durable browser membership"
       ],
       "commit": "ddefc45fbc7f8e46dd73185e68295696d1297887",
-      "local_sha256": "abdb1e5fa3cf68dabbe2e56feb45b84eb76cff617e15df2741f9e9d2db41897c",
+      "local_sha256": "cb336b4e96d566ed638e522388a6cda464f55c82fc1d6f780337dd54d811a131",
       "classification": "A",
       "additional_sources": [
         {
@@ -5924,11 +5922,11 @@
       "retained_dependencies": [
         "../../locale/react",
         "../primitives/Tooltip",
-        "../primitives/icons",
+        "./SidebarIcon",
         "clsx",
         "react"
       ],
-      "local_sha256": "e6a84707ae4d784c48fcbfb61b17ecd6b91ef81996f7c68021678df19617cba9",
+      "local_sha256": "c708095349a8621e5bbd04a035905b3d354f23eb543076f57ca30af6ff6a28a3",
       "classification": "B",
       "additional_sources": [
         {
@@ -5989,7 +5987,7 @@
         "desktop/titlebar/update authority",
         "provisional Session identity, archive, durable browser membership"
       ],
-      "local_sha256": "d42b0d0f4e5960ee54138b877261237bdd7af2805333ff3a4b6c1608b29ea7ce",
+      "local_sha256": "4cb5492adf0db3ded9be1a5ab66dbcc5f0c0d9a12b2f518702b7f5ea81a5019f",
       "retained_dependencies": [],
       "classification": "A",
       "additional_sources": [
@@ -6164,7 +6162,7 @@
         "clsx",
         "react"
       ],
-      "local_sha256": "bffe3111e075a245ca8521d3017aef3fee3e9729432572e045778e7279d0d93a",
+      "local_sha256": "5839f02099f2d3068866523964ca00154b84813863ff715e3b69355835582088",
       "classification": "B",
       "additional_sources": [
         {
@@ -6269,7 +6267,7 @@
         }
       ],
       "commit": "c291e7961a515f6d7af9304e7fd1d257929aef26",
-      "local_sha256": "ed7e88e085cb05d359b13a82d312e4a5253a032ad47905ca81f1ee1c08483483"
+      "local_sha256": "405988fe319095d7bbd4ca46d921f736c8ee36bd1923af4a0303699e5cd18d3a"
     },
     {
       "commit": "ce7073d51254c26cd63b22a60835b8f948deb447",
@@ -6508,6 +6506,7 @@
         "../src/app/trajectory/Trajectory",
         "../src/app/trajectory/TrajectoryCell",
         "../src/app/trajectory/layout",
+        "../src/app/trajectory/preferences",
         "../src/app/trajectory/search",
         "../src/app/trajectory/timeline",
         "../src/bindings/status-labels",
@@ -6536,7 +6535,7 @@
           "upstream_sha256": "8b0a7e2827df55d62aa456570d5fdc012964f94953edf1fbaa95c20b1842f225"
         }
       ],
-      "local_sha256": "6ebc9f320f84feab72c29ac7b377cdf83bd8ee1398c20cf072dbde7416634a85"
+      "local_sha256": "29bc4ecdc6dd59a16b2d7b94027fe556cdc747cb31e99c1fdc87936d92a82d8f"
     },
     {
       "upstream": "packages/client/ui-chat/tests/turn-navigator-fixture.ts",
@@ -6551,6 +6550,58 @@
       ],
       "excluded_dependencies": [],
       "local_sha256": "3e643176fa9896934a1e3522c9de6105c3b64ef28a411187ba645d10e8f03030"
+    },
+    {
+      "commit": "ca33fd6843b205e279c7ccb6cb73a472c78f5760",
+      "upstream": "packages/client/ui-session-panel/src/client/ProjectRow.tsx",
+      "destination": "web-console/src/app/agent/WorkingDirectory.tsx",
+      "classification": "B",
+      "treatment": "Environment working-directory row adapted from ui-session-panel ProjectRow.tsx: canonical per-session cwd read from the catalog row, view summary, or session settings projections; basename with muted truncating parent and focus-revealed tooltip carrying the full path. Cordis slot registration, context menu targets, and Harness projection hooks are excluded; rustX has no directory menu surface.",
+      "upstream_sha256": "f92214c56777d5d08bec55a2e681eddfb54b14c0818770e74c2d0435b3617edc",
+      "license": "MIT; Copyright (c) 2026 DeepSeek",
+      "retained_dependencies": [
+        "../../client/app-server",
+        "../../client/selectors",
+        "../../locale/react",
+        "../../presentation/primitives/Tooltip",
+        "../../presentation/primitives/icons",
+        "./WorkingDirectory.module.css"
+      ],
+      "excluded_dependencies": [
+        "Cordis slot registry and context-menu targets",
+        "Harness session/workspace/host projection hooks",
+        "directory context menu actions"
+      ],
+      "local_sha256": "05abd0ec127059085542ac9eb7dc111064ca062a3a5adaa84b0a7dbf1f33d34e"
+    },
+    {
+      "commit": "ca33fd6843b205e279c7ccb6cb73a472c78f5760",
+      "upstream": "packages/client/ui-session-panel/src/client/ProjectRow.module.css",
+      "destination": "web-console/src/app/agent/WorkingDirectory.module.css",
+      "classification": "B",
+      "treatment": "Session panel working-directory row name/parent truncation geometry and focus ring adapted from ui-session-panel ProjectRow.module.css.",
+      "upstream_sha256": "641ecc7095c1fe4cca4eeee8e5354014ede5bfe3505ae9bdd25020f356583006",
+      "license": "MIT; Copyright (c) 2026 DeepSeek",
+      "retained_dependencies": [],
+      "excluded_dependencies": [],
+      "local_sha256": "c949583838d8b889fadf46c3611610ea06f7558cafbf47f6f0be88fa82c0abcf"
+    },
+    {
+      "destination": "web-console/src/presentation/right-panel/sidebarRightFlash.module.css",
+      "upstream": "packages/client/ui-sidebar-right/src/client/shell/SidebarRight.module.css",
+      "commit": "ca33fd6843b205e279c7ccb6cb73a472c78f5760",
+      "treatment": "Adapted the pane and floating-window flash animations to the rustX workbench container.",
+      "upstream_sha256": "5af5baa73ccc66f0e9f722616c30ebbb1e8d45552283c569f4a2ebd42f83b0e1",
+      "license": "MIT; Copyright (c) 2026 DeepSeek",
+      "excluded_dependencies": [
+        "Cordis/slot registry",
+        "Harness Host/Remote/Session Controller/Workspace Controller",
+        "desktop/titlebar/update authority",
+        "provisional Session identity, archive, durable browser membership"
+      ],
+      "local_sha256": "2e348e5f715170cc8bb1f0ccb9eb886b417c5e340bef8c7b878451a2973b86a9",
+      "retained_dependencies": [],
+      "classification": "B"
     }
   ],
   "inspected_only": [

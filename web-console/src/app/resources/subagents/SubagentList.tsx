@@ -5,10 +5,11 @@ import { catalogCss } from '../../../presentation/catalog/catalogCss';
 import { CardMenu } from '../../../presentation/catalog/CardMenu';
 import type { CatalogView } from '../../../presentation/catalog/CatalogControls';
 import { transferActions } from '../shared/ResourceTransfer';
-import { IconAgentPresetOutline16, IconEditOutline16 } from '../../../presentation/primitives/icons';
+import { IconEditOutline16 } from '../../../presentation/primitives/icons';
 import { ResourceAvailability } from '../shared/ResourceAvailability';
 import { ResourceCard, ResourceGroup } from '../shared/ResourceCards';
 import { extensionEntries } from '../shared/inventory';
+import { AgentIcon } from './AgentIcon';
 
 export function SubagentList({ source, scope, revision, query, group, view, onOpen, onTransfer, transferDisabled, workspaceAvailability, canOverride, onOverride }: {
   canOverride?: (name: string) => boolean; onOverride?: (name: string) => void;
@@ -18,18 +19,20 @@ export function SubagentList({ source, scope, revision, query, group, view, onOp
   source: SourceSettings; scope: SourceScope; revision?: string; query: string; onOpen: (name: string) => void;
 }) {
   const tx = useTranslation();
-  const profiles = new Map(source.agents.map(agent => [`${agent.scope}:${agent.name}`, agent.source.authored]));
+  const documents = new Map(source.agents.map(agent => [`${agent.scope}:${agent.name}`, agent.source]));
   const needle = query.trim().toLocaleLowerCase();
-  const entries = extensionEntries(source, scope, 'agent', 'owned').map(entry => ({
-    ...entry,
-    profile: profiles.get(`${entry.owner}:${entry.name}`),
-  })).filter(({ name, profile }) => `${name} ${profile?.description ?? ''} ${profile?.model?.model ?? ''}`.toLocaleLowerCase().includes(needle));
-  const model = (entry: typeof entries[number]) => entry.profile?.model?.model ?? tx('resources:subagents.inherit-model');
+  const entries = extensionEntries(source, scope, 'agent', 'owned').map(entry => {
+    const document = documents.get(`${entry.owner}:${entry.name}`);
+    return { ...entry, document, profile: document?.authored };
+  }).filter(({ name, profile }) => `${name} ${profile?.description ?? ''} ${profile?.model?.model ?? ''}`.toLocaleLowerCase().includes(needle));
+  const model = (entry: typeof entries[number]) => entry.valid === false ? '—' : entry.profile?.model?.model ?? tx('resources:subagents.inherit-model');
+  const description = (entry: typeof entries[number]) => entry.valid === false ? tx('resources:subagents.invalid-definition')
+    : entry.profile?.description?.trim() || tx('resources:subagents.no-description');
   const availability = (entry: typeof entries[number]) => workspaceAvailability?.(entry.name, entry.valid) ?? (revision && <ResourceAvailability family="agent" source={source}
     scope={scope} name={entry.name} valid={entry.valid} revision={revision} />);
 
   const menu = (entry: typeof entries[number]) => {
-    const authored = source.agents.find(agent => agent.scope === scope && agent.name === entry.name)?.source;
+    const authored = entry.document;
     return <CardMenu label={tx('resources:card.actions', { p0: entry.name })}
       items={[{ id: 'edit', label: tx('resources:card.edit'), icon: <IconEditOutline16 /> },
         ...(canOverride?.(entry.name) ? [{ id: 'override', label: tx('resources:card.override'), icon: <IconEditOutline16 /> }] : []),
@@ -45,7 +48,7 @@ export function SubagentList({ source, scope, revision, query, group, view, onOp
   return <ResourceGroup label={title} count={entries.length} view={view}
     empty={<p role="status">{tx('resources:empty')}</p>}>
     {entries.map(entry => <ResourceCard key={entry.name} name={entry.name} subtitle={model(entry)}
-      icon={<IconAgentPresetOutline16 />} description={entry.profile?.description ?? ''} diagnostic={entry.diagnostics[0]}
+      icon={<AgentIcon icon={entry.profile?.icon} />} description={description(entry)} diagnostic={entry.diagnostics[0]}
       onOpen={() => onOpen(entry.name)} availability={availability(entry)} menu={menu(entry)} />)}
   </ResourceGroup>;
 }

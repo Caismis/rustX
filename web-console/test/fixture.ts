@@ -280,6 +280,9 @@ export class Server {
       }
       case 'server/info': result = { type: 'server_info', capabilities: this.capabilities }; break;
       case 'mcp/draftPrepare': case 'mcp/draftCancel': result = { type: 'mcp_draft_accepted' }; break;
+      case 'workflow/toolCatalog': result = { type: 'workflow_tool_catalog', catalog: { sources: request.params.source ? [{
+        source_id: request.params.source, kind: 'mcp', scope: request.params.expected_scope ?? 'user', state: 'listed', tools: [],
+      }] : [] } }; break;
       case 'session/retryInitialization':
       case 'session/submissionIntent': result = { type: 'submission_intent_accepted' }; break;
       case 'session/summary': result = { type: 'session_summary', summary: this.summary(request.params.session_id) }; break;
