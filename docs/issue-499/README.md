@@ -1678,7 +1678,7 @@ passes with only `rustx` plus `interactive-supervisor`, retaining exactly one
 provider request, one listing and the full tool schema assertions. The repaired
 full TUI suite passed **1200/0**, with one macOS-only skip; typecheck, three gate
 tests, CI-script tests and Linux lane coverage passed. [Repair receipts and the
-expected-negative result](evidence/validation-tui-ci-repair.json) distinguish these
+expected-negative result](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-499/evidence/validation-tui-ci-repair.json) distinguish these
 outcomes. The independent review receipt includes a source-pinned repair addendum.
 A fresh FULL verdict is required on the follow-up head; #1514 cannot verify it.
 
