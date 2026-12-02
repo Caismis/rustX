@@ -89,6 +89,26 @@ class ShardToolCase(unittest.TestCase):
         }))
         self.inventory_dir = self.tmp / "inventory"
 
+    def test_pack_preserves_executable_aliases_without_linking_to_build(self) -> None:
+        target = self.root / "target"
+        target.mkdir()
+        harness = write_harness(target, "test-binary")
+        sibling = target / "alias"
+        os.link(harness, sibling)
+        records = self.tmp / "artifacts.json"
+        records.write_text(json.dumps({
+            "reason": "compiler-artifact", "profile": {"test": True},
+            "target": {"kind": ["test"], "name": "example"}, "executable": str(harness),
+        }))
+        result = self.tool("pack", "--root", str(self.root), "--target-dir", str(target),
+                           "--cargo-json", str(records), "--out", str(self.prepared))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        packed = self.prepared / "target/test-binary"
+        self.assertTrue(packed.samefile(self.prepared / "target/alias"))
+        self.assertFalse(packed.samefile(harness))
+        self.assertEqual(packed.read_bytes(), harness.read_bytes())
+        self.assertTrue(os.access(packed, os.X_OK))
+
     def _lock_sha(self) -> str:
         import hashlib
         return hashlib.sha256(b"lock").hexdigest()

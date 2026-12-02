@@ -297,7 +297,20 @@ def pack(root: Path, target_dir: Path, cargo_json: Path, out: Path) -> int:
     artifact's repo-relative layout so compile-time baked paths
     (CARGO_BIN_EXE_*) still resolve on a shard runner."""
     harness_index: dict[str, str] = {}
-    copied = 0
+    staged: dict[tuple[int, int], Path] = {}
+
+    def stage(source: Path, dest: Path) -> None:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.unlink(missing_ok=True)
+        stat = source.stat()
+        identity = stat.st_dev, stat.st_ino
+        if identity in staged:
+            os.link(staged[identity], dest)
+        else:
+            shutil.copyfile(source, dest)
+            dest.chmod(dest.stat().st_mode | 0o755)
+            staged[identity] = dest
+
     for line in cargo_json.read_text().splitlines():
         line = line.strip()
         if not line:
@@ -323,11 +336,7 @@ def pack(root: Path, target_dir: Path, cargo_json: Path, out: Path) -> int:
             print(f"two harnesses for target {key}", file=sys.stderr)
             return 1
         harness_index[key] = str(rel)
-        dest = out / rel
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_bytes(source.read_bytes())
-        dest.chmod(dest.stat().st_mode | 0o755)
-        copied += 1
+        stage(source, out / rel)
 
     # Real executables the harnesses exec (staged siblings and top-level
     # target/debug binaries), keeping the repo-relative layout.
@@ -343,16 +352,12 @@ def pack(root: Path, target_dir: Path, cargo_json: Path, out: Path) -> int:
             continue
         if candidate.suffix in {".d", ".rlib", ".rmeta"}:
             continue
-        dest = out / rel
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_bytes(candidate.read_bytes())
-        dest.chmod(dest.stat().st_mode | 0o755)
-        copied += 1
+        stage(candidate, out / rel)
 
     (out / "harnesses.json").write_text(
         json.dumps(harness_index, indent=2, sort_keys=True)
     )
-    print(f"packed {copied} file(s), {len(harness_index)} harness(es)")
+    print(f"packed {len(staged)} distinct file(s), {len(harness_index)} harness(es)")
     return 0
 
 

@@ -253,7 +253,8 @@ jobs:
       - uses: ./.github/actions/execution-domain-runtime
       # The rust-boundaries lineage: the same all-feature library, test
       # harness and integration-target dependency graph.
-      - name: Cache Rust dependencies
+      - &boundary-cache
+        name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2
         with:
           shared-key: rust-boundaries
@@ -432,7 +433,8 @@ jobs:
       # the emitted package binaries beside every emitted test harness executable.
       # Including `--test contracts --test provider` builds those binaries against
       # the same ordinary library unit without a second default-feature build.
-      - name: Record compiler budget
+      - &compiler-budget
+        name: Record compiler budget
         run: |
           echo "CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS}"
           nproc
@@ -680,11 +682,7 @@ jobs:
 
       - uses: ./.github/actions/execution-domain-runtime
       # One lineage per lane; see the policy note in the `quality` job.
-      - name: Cache Rust dependencies
-        uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: rust-boundaries
-          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+      - *boundary-cache
 
       - name: Install Python 3.12
         uses: actions/setup-python@v7
@@ -706,11 +704,7 @@ jobs:
 
       # Prepare and stage the emitted package binaries beside the `--test`
       # and `--lib` test harnesses before executing either boundary step.
-      - name: Record compiler budget
-        run: |
-          echo "CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS}"
-          nproc
-          awk '/MemAvailable|MemTotal/ {print}' /proc/meminfo
+      - *compiler-budget
       - name: Compile the boundary harnesses and stage the real executables
         env:
           RUSTX_PREPARED_JSON_OUT: ${{ runner.temp }}/boundaries-artifacts.json
@@ -911,7 +905,8 @@ jobs:
       # The cache key's environment hash covers every rustup toolchain the
       # image happens to preinstall, so image revisions silently change the
       # key. Keep only the pinned toolchain; idempotent and empty-set safe.
-      - name: Normalize preinstalled rustup toolchains
+      - &normalize-rustup
+        name: Normalize preinstalled rustup toolchains
         shell: bash
         run: |
           while read -r line; do
@@ -928,14 +923,16 @@ jobs:
       # lineage; see the policy note in the `quality` job. The macOS lineage
       # shares nothing with any Linux lane: the action's key carries the
       # runner OS, architecture and host triple.
-      - name: Cache Rust dependencies
+      - &macos-rust-cache
+        name: Cache Rust dependencies
         id: rust-cache
         uses: Swatinem/rust-cache@v2
         with:
           shared-key: rust-platform-macos
           save-if: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
 
-      - name: Record native build environment
+      - &macos-build-environment
+        name: Record native build environment
         shell: bash
         run: |
           {
@@ -970,7 +967,8 @@ jobs:
       # Compiling the external targets also builds every real executable
       # against the same all-feature library; staging places them beside each
       # emitted test harness executable.
-      - name: Compile the external boundary targets and stage the real executables
+      - &compile-external-boundaries
+        name: Compile the external boundary targets and stage the real executables
         run: >-
           /usr/bin/time -l python3 test-support/prepare_native_tests.py --
           cargo test --all-features --locked --no-run --timings
@@ -982,7 +980,8 @@ jobs:
           --test cfg3_catalog
           --test cfg3_managed_output
 
-      - name: Run the external boundary targets
+      - &run-external-boundaries
+        name: Run the external boundary targets
         env:
           RUSTX_REQUIRE_PROVIDER_EMULATOR: "1"
         run: >-
@@ -1074,47 +1073,16 @@ jobs:
       # Same key-stability normalization as rust-platform-core: drop every
       # preinstalled rustup toolchain except the pinned one so the runner
       # image's toolchain set cannot perturb the cache key's env hash.
-      - name: Normalize preinstalled rustup toolchains
-        shell: bash
-        run: |
-          while read -r line; do
-            tc="${line%% *}"
-            case "$tc" in
-              1.100.0-*) ;;
-              *) rustup toolchain uninstall "$tc" || true ;;
-            esac
-          done < <(rustup toolchain list)
-          rustc --version --verbose
+      - *normalize-rustup
       # rust-platform-core and rust-platform-boundaries compile the same
       # dependency graph under identical toolchain, features and profile
       # settings, so both lanes share the single `rust-platform-macos`
       # lineage; see the policy note in the `quality` job. The macOS lineage
       # shares nothing with any Linux lane: the action's key carries the
       # runner OS, architecture and host triple.
-      - name: Cache Rust dependencies
-        id: rust-cache
-        uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: rust-platform-macos
-          save-if: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
+      - *macos-rust-cache
 
-      - name: Record native build environment
-        shell: bash
-        run: |
-          {
-            echo '## macOS native build measurement'
-            sw_vers
-            uname -m
-            echo "Logical CPUs: $(sysctl -n hw.logicalcpu)"
-            echo "Memory bytes: $(sysctl -n hw.memsize)"
-            rustc -vV
-            cargo -V
-            echo "Rust cache exact hit: ${{ steps.rust-cache.outputs.cache-hit }}"
-            echo "CARGO_INCREMENTAL=$CARGO_INCREMENTAL"
-            echo "CARGO_PROFILE_DEV_DEBUG=$CARGO_PROFILE_DEV_DEBUG"
-            echo "CARGO_PROFILE_TEST_DEBUG=$CARGO_PROFILE_TEST_DEBUG"
-            echo "CARGO_BUILD_JOBS=$CARGO_BUILD_JOBS"
-          } >> "$GITHUB_STEP_SUMMARY"
+      - *macos-build-environment
 
       # The conformance target and the in-crate boundary suites launch the
       # provider emulator with `uv run`.
@@ -1133,17 +1101,7 @@ jobs:
       # Compiling the external targets first also builds every real executable
       # against the same all-feature library; staging places them beside each
       # emitted integration test harness executable.
-      - name: Compile the external boundary targets and stage the real executables
-        run: >-
-          /usr/bin/time -l python3 test-support/prepare_native_tests.py --
-          cargo test --all-features --locked --no-run --timings
-          --test durable
-          --test process
-          --test subagent
-          --test tools
-          --test conformance
-          --test cfg3_catalog
-          --test cfg3_managed_output
+      - *compile-external-boundaries
 
       # App Server scripted contracts live under the manager's cfg(test) module
       # to reach its private owner gates; their physical test class is still
@@ -1186,18 +1144,7 @@ jobs:
           -- local_runtime::session_runtime_manager::tests::configuration::session_creation::shared_skill_readonly::readonly_shared_user_package_binds_without_opening_cache
           --exact
 
-      - name: Run the external boundary targets
-        env:
-          RUSTX_REQUIRE_PROVIDER_EMULATOR: "1"
-        run: >-
-          /usr/bin/time -l cargo test --all-features --locked
-          --test durable
-          --test process
-          --test subagent
-          --test tools
-          --test conformance
-          --test cfg3_catalog
-          --test cfg3_managed_output
+      - *run-external-boundaries
 
       # Unit and binary tests of the extracted workspace crates: the lanes
       # above select only the root package, so run every member except rustx
@@ -1407,17 +1354,7 @@ jobs:
       # Same key-stability normalization as rust-platform-core: drop every
       # preinstalled rustup toolchain except the pinned one so the runner
       # image's toolchain set cannot perturb the cache key's env hash.
-      - name: Normalize preinstalled rustup toolchains
-        shell: bash
-        run: |
-          while read -r line; do
-            tc="${line%% *}"
-            case "$tc" in
-              1.100.0-*) ;;
-              *) rustup toolchain uninstall "$tc" || true ;;
-            esac
-          done < <(rustup toolchain list)
-          rustc --version --verbose
+      - *normalize-rustup
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: desktop-host
@@ -1481,7 +1418,8 @@ jobs:
       - uses: actions/setup-node@v6
         with:
           node-version: ${{ env.NODE_VERSION }}
-      - name: Install pinned browser toolchain
+      - &browser-toolchain
+        name: Install pinned browser toolchain
         working-directory: web-console
         run: |
           corepack enable
@@ -1672,12 +1610,7 @@ jobs:
       - uses: actions/setup-node@v6
         with:
           node-version: ${{ env.NODE_VERSION }}
-      - name: Install pinned browser toolchain
-        working-directory: web-console
-        run: |
-          corepack enable
-          corepack install
-          pnpm install --frozen-lockfile
+      - *browser-toolchain
       # Browser acceptance also connects the actual remote TUI client to the
       # same server, and drives the development launchers.
       - name: Install the TUI client and development launchers used by browser acceptance
