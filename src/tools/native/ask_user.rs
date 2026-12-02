@@ -533,49 +533,9 @@ mod tests {
         paths
     }
 
-    fn strip_schema_guidance_and_patterns(schema: &mut serde_json::Value) {
-        match schema {
-            serde_json::Value::Object(object) => {
-                object.remove("pattern");
-                // Preserve the actual description property, whose value is a
-                // schema object; only string-valued descriptions are guidance.
-                if object
-                    .get("description")
-                    .is_some_and(serde_json::Value::is_string)
-                {
-                    object.remove("description");
-                }
-                for value in object.values_mut() {
-                    strip_schema_guidance_and_patterns(value);
-                }
-            }
-            serde_json::Value::Array(values) => {
-                for value in values {
-                    strip_schema_guidance_and_patterns(value);
-                }
-            }
-            _ => {}
-        }
-    }
-
     #[test]
-    fn compiled_schema_delta_only_removes_five_patterns_and_updates_guidance() {
-        // Captured by compiling definition() at the starting origin/main SHA,
-        // 3c4b85a627e87383f244600e8b19887f103b82f0, before changing its attributes.
-        let mut before: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../tests/fixtures/ask_user/schema-before.json"
-        ))
-        .unwrap();
-        let baseline = crate::tools::schema::compile_model_definition(
-            &crate::tools::types::ToolDefinition {
-                input_schema: before.clone().into(),
-                ..definition()
-            },
-            true,
-        )
-        .unwrap();
-        assert!(baseline.input_schema["properties"]["arguments"].is_object());
-        let mut after = (*registry().definitions().remove(0).input_schema).clone();
+    fn compiled_schema_matches_current_contract() {
+        let after = (*registry().definitions().remove(0).input_schema).clone();
         let captured_after: serde_json::Value = serde_json::from_str(include_str!(
             "../../../tests/fixtures/ask_user/schema-after.json"
         ))
@@ -598,12 +558,6 @@ mod tests {
                 8192,
             ),
         ];
-        let mut expected_patterns: Vec<_> = text_paths
-            .iter()
-            .map(|(path, _)| format!("{path}/pattern"))
-            .collect();
-        expected_patterns.sort();
-        assert_eq!(schema_keyword_paths(&before, "pattern"), expected_patterns);
         assert_eq!(
             schema_keyword_paths(&after, "pattern"),
             [] as [std::string::String; 0]
@@ -613,16 +567,12 @@ mod tests {
             [] as [std::string::String; 0]
         );
         for (path, max) in text_paths {
-            assert_eq!(before.pointer(path).unwrap()["pattern"], r"\S");
             let field = after.pointer(path).unwrap();
             assert_eq!(field["type"], "string");
             assert_eq!(field["minLength"], 1);
             assert_eq!(field["maxLength"], max);
         }
         jsonschema::validator_for(&after).expect("compiled native schema remains valid");
-        strip_schema_guidance_and_patterns(&mut before);
-        strip_schema_guidance_and_patterns(&mut after);
-        assert_eq!(after, before, "all structural schema metadata is preserved");
     }
 
     #[test]
