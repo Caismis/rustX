@@ -1735,7 +1735,15 @@ impl SqliteConversationStore {
         // bound comes from that turn's own facts and never from the native head.
         // A later turn then cannot move a cut a client already holds.
         let settled = message_turn_end(&connection, &self.conversation_id, ledger_through)?;
-        let next = journal_at(ledger_through + 1)?.filter(|sequence| *sequence > retained);
+        // A message adopted into an Attempt that already started contributes
+        // the facts recorded before its adoption to the omitted entry, not to
+        // this prefix. Every other entry is excluded at its own recorded
+        // frontier, so an entry inside the retained turn keeps the retained
+        // turn's facts.
+        let next = match message_turn_lead(&connection, ledger_through + 1)? {
+            Some(start) if start > retained => Some(start),
+            _ => journal_at(ledger_through + 1)?.filter(|sequence| *sequence > retained),
+        };
         // For a shared adoption, the Ledger cut filters its members while the
         // Journal cut retains the adoption itself.
         let journal = match settled {
@@ -1810,6 +1818,132 @@ impl SqliteConversationStore {
     }
 }
 
+/// The canonical message identity and recorded Journal frontier of one Ledger
+/// position. Both lookups are primary/unique index seeks.
+const MESSAGE_FRONTIER_SQL: &str = "SELECT l.message_id,t.journal_position FROM message_ledger l LEFT JOIN transcript_entries t ON t.ledger_position=l.position WHERE l.position=?1";
+
+/// Direct message facts carry the exact Attempt identity in an indexed
+/// generated column.
+const MESSAGE_ATTEMPT_SQL: &str = "SELECT sequence,attempt_id FROM events INDEXED BY events_message_id_kind_idx WHERE event_message_id=?1 AND conversation_id=?2 AND attempt_id IS NOT NULL ORDER BY sequence ASC LIMIT 1";
+
+const ATTEMPT_FIRST_SQL: &str = concat!(
+    "SELECT MIN(sequence) FROM events INDEXED BY events_attempt_kind_idx WHERE attempt_key = ",
+    crate::sqlite::event_owner_key::attempt_parameter!("?1")
+);
+
+const ATTEMPT_END_SQL: &str = concat!(
+    "SELECT MAX(sequence) FROM events INDEXED BY events_attempt_kind_idx WHERE attempt_key = ",
+    crate::sqlite::event_owner_key::attempt_parameter!("?1"),
+    " AND event_kind IN ('attempt_completed','attempt_cancelled','attempt_timed_out',",
+    "'attempt_limit_exceeded','attempt_failed')"
+);
+
+/// One Ledger entry's canonical identity, recorded Journal frontier, and the
+/// Attempt of its adoption when that frontier event adopted it.
+struct MessageLineage {
+    message: String,
+    frontier: u64,
+    adopted_attempt: Option<String>,
+}
+
+fn message_lineage(
+    connection: &Connection,
+    ledger_position: u64,
+) -> Result<Option<MessageLineage>, ConversationStoreError> {
+    let row: Option<(String, Option<i64>)> = connection
+        .query_row_cached(
+            MESSAGE_FRONTIER_SQL,
+            [seq_to_i64(ledger_position)?],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .map_err(|error| super::sqlite_error(&error, format!("lineage turn identity: {error}")))?;
+    let Some((message, frontier)) = row else {
+        return Ok(None);
+    };
+    let frontier = frontier
+        .map(|value| nonnegative(value, "lineage turn frontier"))
+        .transpose()?
+        .unwrap_or(0);
+    let adopted_attempt = if frontier > 0 {
+        connection
+            .query_row_cached(
+                "SELECT event_kind,attempt_id FROM events WHERE sequence=?1",
+                [seq_to_i64(frontier)?],
+                |row| {
+                    let kind: String = row.get(0)?;
+                    let attempt: Option<String> = row.get(1)?;
+                    Ok((kind == "inbound_turn_adopted")
+                        .then_some(attempt)
+                        .flatten())
+                },
+            )
+            .optional()
+            .map_err(|error| {
+                super::sqlite_error(&error, format!("lineage turn adoption: {error}"))
+            })?
+            .flatten()
+    } else {
+        None
+    };
+    Ok(Some(MessageLineage {
+        message,
+        frontier,
+        adopted_attempt,
+    }))
+}
+
+/// The Attempt that owns `ledger_position`, resolved without scanning the
+/// Journal. A transcript frontier whose event is an adoption names the Attempt
+/// of the whole adopted batch (present for steering, absent for the initial
+/// admission whose Attempt starts afterwards); otherwise the direct
+/// `event_message_id` index identifies the committing message fact.
+fn message_attempt(
+    connection: &Connection,
+    conversation: &ConversationId,
+    ledger_position: u64,
+) -> Result<Option<String>, ConversationStoreError> {
+    let Some(lineage) = message_lineage(connection, ledger_position)? else {
+        return Ok(None);
+    };
+    if lineage.adopted_attempt.is_some() {
+        return Ok(lineage.adopted_attempt);
+    }
+    let direct: Option<(i64, String)> = connection
+        .query_row_cached(
+            MESSAGE_ATTEMPT_SQL,
+            params![lineage.message, conversation.as_str()],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .map_err(|error| {
+            super::sqlite_error(&error, format!("lineage turn message attempt: {error}"))
+        })?;
+    Ok(direct.map(|(_, attempt)| attempt))
+}
+
+/// The first Journal fact of the turn that adopted `ledger_position`, when the
+/// entry was adopted into an Attempt that had already started. A steering
+/// message keeps its batch's Attempt, so facts recorded before its adoption
+/// belong to the omitted entry rather than to the prefix that ends before it.
+fn message_turn_lead(
+    connection: &Connection,
+    ledger_position: u64,
+) -> Result<Option<u64>, ConversationStoreError> {
+    let Some(lineage) = message_lineage(connection, ledger_position)? else {
+        return Ok(None);
+    };
+    let Some(attempt) = lineage.adopted_attempt else {
+        return Ok(None);
+    };
+    let start: Option<u64> = connection
+        .query_row_cached(ATTEMPT_FIRST_SQL, [attempt.as_str()], |row| row.get(0))
+        .map_err(|error| {
+            super::sqlite_error(&error, format!("lineage turn lead start: {error}"))
+        })?;
+    Ok(start.filter(|start| *start < lineage.frontier))
+}
+
 /// The terminal Journal fact of the turn that owns `ledger_position`, when this
 /// store recorded one. A turn still running has no settleable end, so the
 /// caller keeps the message's own frontier and the cut stays fixed.
@@ -1818,32 +1952,14 @@ fn message_turn_end(
     conversation: &ConversationId,
     ledger_position: u64,
 ) -> Result<Option<u64>, ConversationStoreError> {
-    let message: Option<String> = connection
-        .query_row_cached(
-            "SELECT message_id FROM message_ledger WHERE position=?1",
-            [ledger_position],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(|error| super::sqlite_error(&error, format!("lineage turn identity: {error}")))?;
-    let Some(message) = message else {
+    let Some(attempt) = message_attempt(connection, conversation, ledger_position)? else {
         return Ok(None);
     };
     let settled: Option<u64> = connection
-        .query_row_cached(
-            concat!(
-                "SELECT MAX(sequence) FROM events WHERE conversation_id=?2 AND attempt_id=",
-                "(SELECT attempt_id FROM events WHERE conversation_id=?2 AND attempt_id IS NOT NULL",
-                " AND (event_message_id=?1 OR (event_kind='inbound_turn_adopted'",
-                " AND EXISTS(SELECT 1 FROM json_each(event_json,'$.event.message_ids') WHERE value=?1)))",
-                " ORDER BY sequence ASC LIMIT 1)",
-                " AND event_kind IN ('attempt_completed','attempt_cancelled','attempt_timed_out',",
-                "'attempt_limit_exceeded','attempt_failed')"
-            ),
-            params![message, conversation.as_str()],
-            |row| row.get(0),
-        )
-        .map_err(|error| super::sqlite_error(&error, format!("lineage turn settlement: {error}")))?;
+        .query_row_cached(ATTEMPT_END_SQL, [attempt.as_str()], |row| row.get(0))
+        .map_err(|error| {
+            super::sqlite_error(&error, format!("lineage turn settlement: {error}"))
+        })?;
     Ok(settled)
 }
 
