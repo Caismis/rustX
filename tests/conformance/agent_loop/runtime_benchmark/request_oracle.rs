@@ -636,6 +636,19 @@ mod tests {
         );
     }
 
+    fn assert_rejected(scenario: &str, turn: usize, body: &Value) {
+        assert!(
+            std::panic::catch_unwind(|| assert_bodies(
+                scenario,
+                turn,
+                FIXTURE_WORKSPACE,
+                body,
+                body
+            ))
+            .is_err()
+        );
+    }
+
     #[test]
     fn complete_oracle_rejects_broken_tool_envelope_or_flat_arguments() {
         let good_wire = wire("short-small", 0);
@@ -643,81 +656,35 @@ mod tests {
 
         let mut bad_id = good_wire.clone();
         bad_id["tools"][0]["function"]["parameters"]["$id"] = json!("urn:other:envelope");
-        assert!(
-            std::panic::catch_unwind(|| {
-                assert_bodies("short-small", 0, FIXTURE_WORKSPACE, &bad_id, &bad_id)
-            })
-            .is_err()
-        );
+        assert_rejected("short-small", 0, &bad_id);
 
         let mut permissive_outer = good_wire.clone();
         permissive_outer["tools"][0]["function"]["parameters"]["additionalProperties"] =
             json!(true);
-        assert!(
-            std::panic::catch_unwind(|| assert_bodies(
-                "short-small",
-                0,
-                FIXTURE_WORKSPACE,
-                &permissive_outer,
-                &permissive_outer
-            ))
-            .is_err()
-        );
+        assert_rejected("short-small", 0, &permissive_outer);
 
         let mut missing_bash_mode = good_wire;
         missing_bash_mode["tools"][5]["function"]["parameters"]["required"] = json!(["arguments"]);
-        assert!(
-            std::panic::catch_unwind(|| assert_bodies(
-                "short-small",
-                0,
-                FIXTURE_WORKSPACE,
-                &missing_bash_mode,
-                &missing_bash_mode
-            ))
-            .is_err()
-        );
+        assert_rejected("short-small", 0, &missing_bash_mode);
 
         let mut flat_call = wire("tool", 1);
         flat_call["messages"][4]["tool_calls"][0]["function"]["arguments"] =
             json!(format!(r#"{{"path":"{FIXTURE_WORKSPACE}/note.txt"}}"#));
-        assert!(
-            std::panic::catch_unwind(|| {
-                assert_bodies("tool", 1, FIXTURE_WORKSPACE, &flat_call, &flat_call)
-            })
-            .is_err()
-        );
+        assert_rejected("tool", 1, &flat_call);
     }
 
     #[test]
     fn complete_oracle_rejects_missing_conversation_reminder_or_system_prompt_injection() {
         let mut missing_turn0 = wire("short-small", 0);
         missing_turn0["messages"].as_array_mut().unwrap().remove(3);
-        assert!(
-            std::panic::catch_unwind(|| assert_bodies(
-                "short-small",
-                0,
-                FIXTURE_WORKSPACE,
-                &missing_turn0,
-                &missing_turn0
-            ))
-            .is_err()
-        );
+        assert_rejected("short-small", 0, &missing_turn0);
 
         let mut stale_turn1 = wire("short-small", 1);
         stale_turn1["messages"][0]["content"] = json!(format!(
             "{}\n\n{FULL_ACCESS_PERMISSION_REMINDER}",
             stale_turn1["messages"][0]["content"].as_str().unwrap()
         ));
-        assert!(
-            std::panic::catch_unwind(|| assert_bodies(
-                "short-small",
-                1,
-                FIXTURE_WORKSPACE,
-                &stale_turn1,
-                &stale_turn1
-            ))
-            .is_err()
-        );
+        assert_rejected("short-small", 1, &stale_turn1);
 
         let mut empty_prompt = canonical_request_from_fixture("short-small", 0);
         empty_prompt["effective_system_prompt"] = json!("");
@@ -735,12 +702,7 @@ mod tests {
         assert_bodies("short-large", 64, FIXTURE_WORKSPACE, &good, &good);
         let mut bad = good;
         bad["messages"].as_array_mut().unwrap().remove(3);
-        assert!(
-            std::panic::catch_unwind(|| {
-                assert_bodies("short-large", 64, FIXTURE_WORKSPACE, &bad, &bad)
-            })
-            .is_err()
-        );
+        assert_rejected("short-large", 64, &bad);
     }
 
     #[test]
@@ -749,12 +711,7 @@ mod tests {
         assert_bodies("short-large", 64, FIXTURE_WORKSPACE, &good, &good);
         let mut bad = good;
         bad["messages"].as_array_mut().unwrap().swap(3, 5);
-        assert!(
-            std::panic::catch_unwind(|| {
-                assert_bodies("short-large", 64, FIXTURE_WORKSPACE, &bad, &bad)
-            })
-            .is_err()
-        );
+        assert_rejected("short-large", 64, &bad);
     }
 
     #[test]
@@ -793,25 +750,11 @@ mod tests {
         assert_bodies("short-small", 0, FIXTURE_WORKSPACE, &good, &good);
         let mut removed = good.clone();
         removed["tools"].as_array_mut().unwrap().remove(0);
-        assert!(
-            std::panic::catch_unwind(|| {
-                assert_bodies("short-small", 0, FIXTURE_WORKSPACE, &removed, &removed)
-            })
-            .is_err()
-        );
+        assert_rejected("short-small", 0, &removed);
 
         let mut mutated_desc = good;
         mutated_desc["tools"][0]["function"]["description"] = json!("mutated description");
-        assert!(
-            std::panic::catch_unwind(|| assert_bodies(
-                "short-small",
-                0,
-                FIXTURE_WORKSPACE,
-                &mutated_desc,
-                &mutated_desc
-            ))
-            .is_err()
-        );
+        assert_rejected("short-small", 0, &mutated_desc);
     }
 
     #[test]
