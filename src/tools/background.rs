@@ -234,11 +234,6 @@ use crate::tools::workspace::Workspace;
 /// manufactures a cancellation the executor did not prove.
 const BACKGROUND_CANCEL_REASON: CancellationReason = CancellationReason::UserRequested;
 
-/// The absolute bound of the best-effort `BashOutputTail` preview exchange
-/// during async private promotion. The preview is a nicety, never a reason
-/// to stall the ownership commit, so the exchange is capped far below the
-/// transport's default 60 s page-request timeout: a lapsed deadline or
-/// a won cancellation race skips the preview and proceeds to the handoff.
 const PRIVATE_PROMOTION_TAIL_BUDGET: std::time::Duration = std::time::Duration::from_millis(500);
 
 /// The public lifecycle of one background execution.
@@ -649,24 +644,22 @@ impl PrivateBashStage {
         cancellation: &CancellationSignal,
         budget: std::time::Duration,
     ) -> Result<BackgroundDispatchOutcome, BackgroundDispatchError> {
-        // Take the bounded preview while the private stage still owns the
-        // open file. The `BashOutputTail` exchange is best-effort: it runs
-        // on the blocking pool under one absolute deadline and races the
-        // attempt cancellation, and any loss — cancellation, deadline,
-        // unavailable Client — skips the preview without changing the
-        // ownership handoff that follows.
-        let tail_registry = self.registry.clone();
-        let tail_id = self.execution_id.clone();
-        let tail_deadline = std::time::Instant::now() + PRIVATE_PROMOTION_TAIL_BUDGET;
-        let output = tokio::select! {
-            biased;
-            () = cancellation.cancelled() => Err(std::io::Error::new(
-                std::io::ErrorKind::Interrupted,
-                "promotion cancelled before the output preview",
-            )),
-            tail = tokio::task::spawn_blocking(move || {
-                tail_registry.live_output_tail_bounded(&tail_id, Some(tail_deadline))
-            }) => tail.unwrap_or_else(|error| Err(std::io::Error::other(error.to_string()))),
+        // A timeout after sending a request retires the shared data lane. Bound only
+        // the wait for this optional preview and let an in-flight reply drain normally.
+        let registry = self.registry.clone();
+        let id = self.execution_id.clone();
+        let output = if cancellation.is_cancelled() {
+            None
+        } else {
+            let mut read = tokio::task::spawn_blocking(move || registry.live_output_tail(&id));
+            let preview = tokio::select! {
+                biased;
+                () = cancellation.cancelled() => None,
+                result = &mut read => result.ok().and_then(Result::ok),
+                () = tokio::time::sleep(PRIVATE_PROMOTION_TAIL_BUDGET) => None,
+            };
+            read.abort();
+            preview
         };
         let mut outcome = self
             .registry
@@ -688,7 +681,7 @@ impl PrivateBashStage {
                  Use read on the output file for more output.",
                 budget.as_millis(),
             );
-            if let Ok((preview, truncated)) = output {
+            if let Some((preview, truncated)) = output {
                 if truncated {
                     text.push_str("\nEarlier output was omitted from this preview.");
                 }
@@ -1170,18 +1163,6 @@ impl ConversationBackgroundRegistry {
     }
 
     pub(crate) fn live_output_tail(&self, id: &ToolExecutionId) -> std::io::Result<(String, bool)> {
-        self.live_output_tail_bounded(id, None)
-    }
-
-    /// [`Self::live_output_tail`] with the `BashOutputTail` wire exchange
-    /// bounded by one absolute deadline: a lapsed deadline surfaces as
-    /// `io::ErrorKind::TimedOut` instead of an unbounded synchronous wait.
-    /// `None` restores the default transport page-request timeout bound.
-    pub(crate) fn live_output_tail_bounded(
-        &self,
-        id: &ToolExecutionId,
-        deadline: Option<std::time::Instant>,
-    ) -> std::io::Result<(String, bool)> {
         let client_output = {
             let state = self.state();
             state
@@ -1215,15 +1196,10 @@ impl ConversationBackgroundRegistry {
             };
             let endpoint = scope.endpoint()?;
             let key = operation.key_for(&endpoint)?;
-            let request = ProcessRequest::BashOutputTail {
+            return match endpoint.process(&ProcessRequest::BashOutputTail {
                 key,
                 conversation: self.conversation_id.as_str().to_owned(),
-            };
-            let reply = match deadline {
-                Some(deadline) => endpoint.process_until(&request, deadline),
-                None => endpoint.process(&request),
-            }?;
-            return match reply {
+            })? {
                 ProcessReply::BashOutputTail {
                     text, truncated, ..
                 } => Ok((text, truncated)),
@@ -3835,11 +3811,6 @@ mod tests {
         assert!(fixture.mailbox.select_pending_batch().unwrap().is_some());
     }
 
-    /// The promotion preview race is best-effort and cancellation-aware: a
-    /// won attempt cancellation skips the `BashOutputTail` preview entirely
-    /// and the adoption still resolves promptly — the ownership commit
-    /// boundary observes the same cancellation and rolls back, so no Job is
-    /// published and no terminal inbound exists.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn cancelled_attempt_skips_the_tail_preview_and_rolls_back() {
         let fixture = registry("conv_5229248d-eb62-70e9-8cd9-7c339ef1e618");
@@ -3861,115 +3832,6 @@ mod tests {
         assert_eq!(fixture.registry.listing(false, 16).matched, 0);
         assert!(fixture.mailbox.select_pending_batch().unwrap().is_none());
         release.send_replace(true);
-    }
-
-    /// The bounded tail exchange: one absolute deadline covers the wire
-    /// round trip. A lapsed deadline is refused as `TimedOut` before
-    /// dispatch instead of waiting, and the same live tail under a live
-    /// deadline still returns the running command's fragments — the bound
-    /// the async promotion relies on for its best-effort preview.
-    #[cfg(unix)]
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn bounded_live_output_tail_refuses_a_lapsed_deadline_and_tails_under_a_live_one() {
-        let mut fixture = file_registry("conv_a4f701da-4b9e-7f7d-a716-960562cb59f1");
-        let workspace = fixture.registry.resources().workspace.root().to_path_buf();
-        let execution =
-            crate::session_execution_support::ExecutionFixture::with_mount_view(&workspace, None);
-        fixture
-            .registry
-            .resources
-            .workspace
-            .bind_execution_scope(Some(execution.scope.clone()));
-        let signal = crate::runtime::CancellationSignal::new();
-        let cancellation = crate::runtime::ExecutionCancellation::detached(
-            signal.clone(),
-            CancellationReason::UserRequested,
-        );
-        let invocation = ToolInvocation {
-            id: crate::tools::types::ToolInvocationId::Agent {
-                call_id: ToolCallId::new("call-bounded-tail"),
-            },
-            tool_id: ToolId::new("tool-bash"),
-            tool_name: "bash".into(),
-            mode: ToolInvocationMode::Background,
-            arguments: serde_json::json!({"command": "printf 'line-A\\n'; sleep 30"}),
-        };
-        let prepared = fixture
-            .registry
-            .prepare_native_bash(&invocation, ToolEnvironment::new(), &cancellation)
-            .await
-            .expect("the Client registers the command and reserves its live output");
-        let execution_id = prepared.execution_id.clone();
-
-        // A lapsed absolute deadline is refused before anything is sent.
-        let lapsed = tokio::task::spawn_blocking({
-            let registry = fixture.registry.clone();
-            let execution_id = execution_id.clone();
-            move || {
-                registry.live_output_tail_bounded(
-                    &execution_id,
-                    Some(std::time::Instant::now() - std::time::Duration::from_millis(500)),
-                )
-            }
-        })
-        .await
-        .unwrap();
-        assert!(matches!(&lapsed, Err(error) if error.kind() == std::io::ErrorKind::TimedOut));
-
-        let outcome = fixture
-            .registry
-            .commit_dispatch(
-                prepared,
-                &crate::runtime::cancellation::CancellationSignal::new(),
-            )
-            .expect("commit");
-        let BackgroundDispatchOutcome::Accepted { .. } = outcome else {
-            panic!("accepted");
-        };
-        let tail = tokio::time::timeout(TEST_LIVENESS_GUARD, async {
-            loop {
-                let registry = fixture.registry.clone();
-                let execution_id = execution_id.clone();
-                let tail = tokio::task::spawn_blocking(move || {
-                    registry.live_output_tail_bounded(
-                        &execution_id,
-                        Some(std::time::Instant::now() + TEST_LIVENESS_GUARD),
-                    )
-                })
-                .await
-                .unwrap();
-                if matches!(&tail, Ok((text, _)) if text.contains("line-A")) {
-                    break tail;
-                }
-                // A busy lane answers `WouldBlock` — a bounded busy signal,
-                // never a queue — and the best-effort preview skips it.
-                assert!(
-                    tail.as_ref()
-                        .err()
-                        .is_none_or(|error| { error.kind() == std::io::ErrorKind::WouldBlock }),
-                    "unexpected tail failure: {tail:?}"
-                );
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("the running command's fragments are tailed under the live deadline");
-        let (text, truncated) = tail.unwrap();
-        assert!(text.contains("line-A"));
-        assert!(!truncated);
-
-        fixture
-            .registry
-            .cancel(&execution_id)
-            .expect("the job is cancellable");
-        let terminal = tokio::time::timeout(
-            TEST_LIVENESS_GUARD,
-            fixture.registry.wait_until_terminal(&execution_id),
-        )
-        .await
-        .unwrap()
-        .unwrap();
-        assert_eq!(terminal.state, BackgroundLifecycle::Cancelled);
     }
 
     #[tokio::test]
