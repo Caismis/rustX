@@ -48,8 +48,9 @@ use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use crate::model::deadline::ModelTimeoutPolicy;
-use crate::runtime::identity::{AgentId, ConversationId, ProcessUnitId, SubagentId};
+use crate::runtime::identity::{AgentId, ConversationId, SubagentId};
 use crate::runtime::types::{ApprovalMode, CancellationReason};
+use rustx_process_supervisor::identity::ProcessUnitId;
 
 use super::resolver::ResolvedSubagentSpec;
 
@@ -115,7 +116,8 @@ use super::resolver::ResolvedSubagentSpec;
 /// Version 39 combines frozen Skill definitions and live locations with
 /// model-derived compaction budgets; no package file lists or authored context tuning.
 /// Version 40 also freezes shared Auxiliary selection and resource permissions.
-pub(crate) const SUBAGENT_IPC_VERSION: u16 = 40;
+/// Version 41 adds the scoped Session execution descriptors.
+pub(crate) const SUBAGENT_IPC_VERSION: u16 = 41;
 
 /// The hard upper bound of one control frame (`kind + payload`).
 ///
@@ -215,6 +217,8 @@ pub(crate) struct SubagentChildSpec {
     /// parent at creation. The child uses exactly this directory; it never
     /// resolves a default workspace or falls back to its process CWD.
     pub workspace: PathBuf,
+    /// The existing Session admission and the child-side relay descriptors.
+    pub execution: Option<crate::local_runtime::session_runtime_manager::ChildExecutionGrant>,
     /// The name of the already-reserved private incarnation beneath the child's
     /// identity-derived allocation. Never an absolute path or a grouping path.
     pub incarnation: String,
@@ -994,6 +998,7 @@ mod tests {
                         "get_issue",
                         ToolOrigin::Mcp {
                             server_id: McpServerId::new("github"),
+                            source: None,
                         },
                     ))
                     .expect("an MCP definition has an MCP identity"),
@@ -1001,6 +1006,7 @@ mod tests {
                         "get_issue",
                         ToolOrigin::Mcp {
                             server_id: McpServerId::new("github"),
+                            source: None,
                         },
                     ),
                 },
@@ -1190,6 +1196,7 @@ mod tests {
             approval_mode: ApprovalMode::FullAccess,
             model_timeout_policy: ModelTimeoutPolicy::default(),
             tool_deadline_policy: crate::tools::deadline::ToolExecutionDeadlinePolicy::default(),
+            execution: None,
             workspace: PathBuf::from("/tmp/ws"),
             incarnation: "incarnation-test".to_owned(),
             product_root: PathBuf::from("/tmp"),
@@ -1216,7 +1223,7 @@ mod tests {
         old_version["protocolVersion"] = serde_json::json!(30);
         let decoded = serde_json::from_value::<SubagentChildSpec>(old_version).unwrap();
         assert_ne!(decoded.protocol_version, SUBAGENT_IPC_VERSION);
-        assert_eq!(SUBAGENT_IPC_VERSION, 40);
+        assert_eq!(SUBAGENT_IPC_VERSION, 41);
     }
 
     #[test]

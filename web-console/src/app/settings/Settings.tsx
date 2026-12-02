@@ -8,7 +8,6 @@ import { useNavigationGuard } from './forms/guard';
 import { SettingsBackButton, SettingsPageShell, SettingsGroup } from '../../presentation/settings/SettingsPageShell';
 import { SettingsPageSkeleton } from '../../presentation/primitives/Skeleton';
 import { shallowEqual, useSelector } from '@xstate/react';
-import type { SourceScope } from '../../../../protocol/app-server/v82';
 import type { AppServerClient } from '../../client/app-server';
 import { Button } from '../../presentation/primitives/Button';
 import { UnitForm } from './forms/bridge';
@@ -131,7 +130,7 @@ function SettingsPageContent({ client, host, theme = 'system', setTheme, connect
       navigation.send({ type: 'SELECT', page: current });
     }),
   };
-  const scope: SourceScope = settingsTargetScope(activeTarget);
+  const scope = settingsTargetScope(activeTarget);
   // The fresh authoritative observation, and the last one demoted to stale
   // presentation data by a presentation or generation boundary. Rendering the
   // stale value keeps the presentation continuous across a page return; it is

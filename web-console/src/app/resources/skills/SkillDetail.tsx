@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, type ChangeEvent } from 'react';
-import type { SkillDisplay, SkillDisplayWrite, SkillIconMediaType, SkillIconUpload, SourceScope, SourceTarget } from '../../../../../protocol/app-server/v82';
+import type { SkillDisplay, SkillDisplayWrite, SkillIconMediaType, SkillIconUpload, SourceScope, SourceTarget } from '../../../../../protocol/app-server/v83';
 import type { AppServerClient } from '../../../client/app-server';
 import { useTranslation } from '../../../locale/react';
 import { Button } from '../../../presentation/primitives/Button';
@@ -39,8 +39,8 @@ const IMAGE_TYPES: Readonly<Record<string, SkillIconMediaType>> = {
 /** In-page skill detail: native instructions are read-only, while the display
  * metadata (name, short description, icon) stages into the page transaction
  * and commits through the shared page footer. */
-export function SkillDetail({ client, target, name, display, owner, write, onDelete, close, bodyDisabled = false }: {
-  client: AppServerClient; target: SourceTarget; name: string;
+export function SkillDetail({ client, target, executionSession, name, display, owner, write, onDelete, close, bodyDisabled = false }: {
+  client: AppServerClient; target: SourceTarget; executionSession?: string; name: string;
   display?: SkillDisplay | null; owner: SourceScope;
   write?: SkillDisplayWriter;
   onDelete?: () => void; close: () => void; bodyDisabled?: boolean;
@@ -60,7 +60,7 @@ export function SkillDetail({ client, target, name, display, owner, write, onDel
       let offset = '0', revision: string | undefined, text = '';
       const decoder = new TextDecoder();
       do {
-        const { content } = await client.request({ method: 'skills/read', params: { target, name, kind: 'instructions', offset, max_bytes: 65536, expected_revision: revision } }, 'skill_content', undefined, current);
+        const { content } = await client.request({ method: 'skills/read', params: { target, execution_session: executionSession, name, kind: 'instructions', offset, max_bytes: 65536, expected_revision: revision } }, 'skill_content', undefined, current);
         if (!current()) return;
         const bytes = Uint8Array.from(atob(content.data_base64), char => char.charCodeAt(0));
         text += decoder.decode(bytes, { stream: content.next_offset != null });
@@ -74,7 +74,7 @@ export function SkillDetail({ client, target, name, display, owner, write, onDel
       } while (current());
     })().catch(error => { if (current()) setError(String(error)); });
     return () => { alive = false; };
-  }, [client, target, name]);
+  }, [client, target, executionSession, name]);
 
   // After acknowledgement the catalog can still show the pre-save revision.
   // Keep subsequent field edits separate so the matching listing can supply
@@ -157,7 +157,7 @@ export function SkillDetail({ client, target, name, display, owner, write, onDel
             const generation = client.getSnapshot().generation;
             const current = () => client.getSnapshot().generation === generation;
             const { content } = await client.request({ method: 'skills/read', params: {
-              target, name, kind: 'metadata', offset: '0', max_bytes: 1,
+              target, execution_session: executionSession, name, kind: 'metadata', offset: '0', max_bytes: 1,
             } }, 'skill_content', undefined, current);
             if (!current()) throw new Error(tx('resources:scope.unavailable'));
             if (content.skill.display?.revision !== expected_revision) throw new Error(tx('settings:unsaved.save-conflict'));

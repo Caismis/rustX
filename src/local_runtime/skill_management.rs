@@ -1,11 +1,11 @@
 //! Native Skills discovery and paginated instruction reads, without model work.
 use super::configuration::observation::{digest, encode};
 use super::configuration::settings::{SettingsError, SourceTarget};
-use super::session_runtime_manager::SessionRuntimeManager;
+use super::session_runtime_manager::{LocalExecutionEndpoint, SessionRuntimeManager};
 use crate::skills::{SkillCatalogEntry, SkillDiagnostic, SkillProvenance};
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
-use std::path::Path;
+use std::{path::Path, sync::Arc};
 
 mod display;
 mod operations;
@@ -49,7 +49,7 @@ pub struct SkillContent {
 fn descriptor(
     package: &crate::skills::SkillPackage,
     provenance: &SkillProvenance,
-    collection: &Path,
+    authoring_collection: Option<&Path>,
 ) -> Result<Option<SkillDescriptor>, SettingsError> {
     let mut skill = SkillDescriptor {
         catalog: SkillCatalogEntry {
@@ -60,10 +60,11 @@ fn descriptor(
         provenance: provenance.clone(),
         disable_model_invocation: package.disable_model_invocation(),
         enabled_by_default: package.enabled_by_default(),
-        operation_revision: operations::operation_revision(package, collection),
+        operation_revision: authoring_collection
+            .and_then(|collection| operations::operation_revision(package, collection)),
         metadata_revision: digest(&package.definition())
             .map_err(|error| SettingsError::Io(std::io::Error::other(error)))?,
-        display: read_display(package, collection),
+        display: authoring_collection.and_then(|collection| read_display(package, collection)),
     };
     // Leave room for the surrounding array so every projected descriptor can
     // be paged on its own. Only the WebUI preview is shortened.
@@ -90,19 +91,136 @@ fn skill_collection(
     configuration: &super::configuration::UserConfigManager,
     target: &SourceTarget,
     source: crate::skills::SkillSource,
-) -> std::path::PathBuf {
+    bound: bool,
+) -> Option<std::path::PathBuf> {
+    let target = match source {
+        crate::skills::SkillSource::User => &SourceTarget::User,
+        crate::skills::SkillSource::Workspace if bound => return None,
+        crate::skills::SkillSource::Workspace => target,
+    };
+    Some(
+        configuration
+            .resource_root(target)
+            .join(crate::skills::SKILLS_ROOT),
+    )
+}
+
+fn bound_discovery(
+    configuration: &super::configuration::UserConfigManager,
+    endpoint: &LocalExecutionEndpoint,
+) -> crate::skills::SkillDiscovery {
+    crate::skills::SkillDiscovery::with_config(crate::skills::SkillDiscoveryConfig {
+        automatic: crate::skills::automatic_skill_roots(
+            Some(&configuration.sources.home_directory),
+            endpoint.workspace(),
+        ),
+    })
+    .with_cancellation(configuration.resource_io.clone())
+}
+
+fn discover(
+    configuration: &super::configuration::UserConfigManager,
+    target: &SourceTarget,
+    endpoint: Option<&std::sync::Arc<LocalExecutionEndpoint>>,
+) -> Result<crate::skills::SkillDiscoveryOutcome, SettingsError> {
+    if let Some(endpoint) = endpoint {
+        return bound_discovery(configuration, endpoint)
+            .discover_bound(endpoint)
+            .map_err(|_| SettingsError::ExecutionUnavailable);
+    }
+    target.validate()?;
     configuration
-        .resource_root(match source {
-            crate::skills::SkillSource::User => &SourceTarget::User,
-            crate::skills::SkillSource::Workspace => target,
-        })
-        .join(crate::skills::SKILLS_ROOT)
+        .discover_skills(target.workspace())
+        .ok_or(SettingsError::Invalid)
+}
+
+fn verify_selected_skill(
+    configuration: &super::configuration::UserConfigManager,
+    target: &SourceTarget,
+    endpoint: Option<&Arc<LocalExecutionEndpoint>>,
+    captured: &crate::skills::SkillDiscoveryOutcome,
+    name: &str,
+) -> Result<(), SettingsError> {
+    let current = if let Some(endpoint) = endpoint {
+        bound_discovery(configuration, endpoint)
+            .verify_bound(endpoint)
+            .map_err(|_| SettingsError::ExecutionUnavailable)?
+    } else {
+        discover(configuration, target, None)?
+    };
+    let package = captured
+        .packages
+        .iter()
+        .find(|package| package.name() == name)
+        .ok_or(SettingsError::Invalid)?;
+    let provenance = captured
+        .provenance
+        .iter()
+        .find(|provenance| provenance.name == name)
+        .ok_or(SettingsError::Invalid)?;
+    if !current.packages.iter().any(|current| current == package)
+        || !current
+            .provenance
+            .iter()
+            .any(|current| current == provenance)
+    {
+        return Err(SettingsError::Invalid);
+    }
+    Ok(())
+}
+
+fn read_instructions(
+    endpoint: Option<&LocalExecutionEndpoint>,
+    path: &Path,
+    offset: u64,
+    max_bytes: usize,
+) -> Result<(String, Option<u64>, String), SettingsError> {
+    if let Some(endpoint) = endpoint {
+        let deadline =
+            std::time::Instant::now() + rustx_execution_protocol::transport::PAGE_REQUEST_TIMEOUT;
+        let chunk = endpoint
+            .read_workspace_source(path, deadline, |data, relative| {
+                data.read_range_admitted(
+                    relative,
+                    offset,
+                    u32::try_from(max_bytes).expect("bounded page"),
+                    None,
+                    deadline,
+                    || Ok(()),
+                    || (),
+                )
+            })
+            .map_err(|_| SettingsError::ExecutionUnavailable)?;
+        return Ok((
+            base64::engine::general_purpose::STANDARD.encode(chunk.bytes),
+            chunk.next_offset,
+            chunk.metadata.revision,
+        ));
+    }
+    let directory =
+        crate::package_io::PackageDirectory::open(path.parent().ok_or(SettingsError::Invalid)?)
+            .map_err(|_| SettingsError::Invalid)?;
+    let chunk = super::environment::files::read_range(
+        &directory,
+        Path::new(path.file_name().ok_or(SettingsError::Invalid)?),
+        offset,
+        max_bytes,
+        None,
+    )
+    .map_err(SettingsError::Io)?;
+    Ok((
+        chunk.data_base64,
+        chunk.next_offset,
+        chunk.metadata.revision,
+    ))
 }
 
 impl SessionRuntimeManager {
+    #[allow(clippy::too_many_arguments)] // Native wire parameters and physical admission travel together.
     pub(crate) async fn skill_page(
         &self,
         target: SourceTarget,
+        endpoint: Option<Arc<LocalExecutionEndpoint>>,
         offset: usize,
         limit: usize,
         expected: Option<String>,
@@ -117,10 +235,7 @@ impl SessionRuntimeManager {
             let _owner = owner;
             #[cfg(test)]
             native_gate(&configuration.sources.config_path);
-            target.validate()?;
-            let discovered = configuration
-                .discover_skills(target.workspace())
-                .ok_or(SettingsError::Invalid)?;
+            let discovered = discover(&configuration, &target, endpoint.as_ref())?;
             let mut descriptors = Vec::new();
             let mut all_diagnostics = discovered.diagnostics;
             for package in &discovered.packages {
@@ -129,8 +244,13 @@ impl SessionRuntimeManager {
                     .iter()
                     .find(|entry| entry.name == package.name())
                     .ok_or(SettingsError::Invalid)?;
-                let collection = skill_collection(&configuration, &target, package.source());
-                match descriptor(package, provenance, &collection)? {
+                let collection = skill_collection(
+                    &configuration,
+                    &target,
+                    package.source(),
+                    endpoint.is_some(),
+                );
+                match descriptor(package, provenance, collection.as_deref())? {
                     Some(descriptor) => descriptors.push(descriptor),
                     None => all_diagnostics.push(SkillDiagnostic::PackageWarning {
                         source: provenance.source,
@@ -187,6 +307,7 @@ impl SessionRuntimeManager {
     pub(crate) async fn skill_read(
         &self,
         target: SourceTarget,
+        endpoint: Option<Arc<LocalExecutionEndpoint>>,
         name: String,
         kind: SkillContentKind,
         offset: u64,
@@ -203,10 +324,14 @@ impl SessionRuntimeManager {
             let _owner = owner;
             #[cfg(test)]
             native_gate(&configuration.sources.config_path);
-            target.validate()?;
-            let discovered = configuration
-                .discover_skills(target.workspace())
-                .ok_or(SettingsError::Invalid)?;
+            let (discovered, captured) = if let Some(endpoint) = endpoint.as_ref() {
+                let (projected, captured) = bound_discovery(&configuration, endpoint)
+                    .discover_bound_observed(endpoint, &mut None)
+                    .map_err(|_| SettingsError::ExecutionUnavailable)?;
+                (projected, Some(captured))
+            } else {
+                (discover(&configuration, &target, None)?, None)
+            };
             let package = discovered
                 .packages
                 .iter()
@@ -217,29 +342,22 @@ impl SessionRuntimeManager {
                 .iter()
                 .find(|provenance| provenance.name == name)
                 .ok_or(SettingsError::Invalid)?;
-            let collection = skill_collection(&configuration, &target, package.source());
-            let skill =
-                descriptor(package, provenance, &collection)?.ok_or(SettingsError::Invalid)?;
+            let collection = skill_collection(
+                &configuration,
+                &target,
+                package.source(),
+                endpoint.is_some(),
+            );
+            let skill = descriptor(package, provenance, collection.as_deref())?
+                .ok_or(SettingsError::Invalid)?;
             let (data_base64, next_offset, revision) = match kind {
                 SkillContentKind::Instructions => {
-                    let path = package.instruction_source();
-                    let directory = crate::package_io::PackageDirectory::open(
-                        path.parent().ok_or(SettingsError::Invalid)?,
-                    )
-                    .map_err(|_| SettingsError::Invalid)?;
-                    let chunk = super::environment::files::read_range(
-                        &directory,
-                        Path::new(path.file_name().ok_or(SettingsError::Invalid)?),
-                        offset,
-                        max_bytes,
-                        None,
-                    )
-                    .map_err(SettingsError::Io)?;
-                    (
-                        chunk.data_base64,
-                        chunk.next_offset,
-                        chunk.metadata.revision,
-                    )
+                    // User instructions come from their authoritative Host package.
+                    // Workspace instructions use the admitted Client.
+                    let workspace = endpoint
+                        .as_deref()
+                        .filter(|_| package.source() == crate::skills::SkillSource::Workspace);
+                    read_instructions(workspace, package.instruction_source(), offset, max_bytes)?
                 }
                 SkillContentKind::Metadata => {
                     let (bytes, total) = encode(&package.definition(), offset, max_bytes)
@@ -255,17 +373,15 @@ impl SessionRuntimeManager {
                     )
                 }
             };
-            let current = configuration
-                .discover_skills(target.workspace())
-                .ok_or(SettingsError::Invalid)?;
-            if !current.packages.iter().any(|current| current == package)
-                || !current
-                    .provenance
-                    .iter()
-                    .any(|current| current == provenance)
-            {
-                return Err(SettingsError::Invalid);
-            }
+            #[cfg(test)]
+            read_page_gate(&configuration.sources.config_path);
+            verify_selected_skill(
+                &configuration,
+                &target,
+                endpoint.as_ref(),
+                captured.as_ref().unwrap_or(&discovered),
+                &name,
+            )?;
             if let Some(expected) = expected
                 && expected != revision
             {
@@ -311,6 +427,23 @@ pub(crate) fn install_native_gate(path: std::path::PathBuf, gate: NativeGate) {
 #[cfg(test)]
 fn native_gate(path: &Path) {
     let gate = NATIVE_GATES.lock().unwrap().remove(path);
+    if let Some((entered, release)) = gate {
+        let _ = entered.send(());
+        release.recv().unwrap();
+    }
+}
+
+#[cfg(test)]
+static READ_PAGE_GATES: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::BTreeMap<std::path::PathBuf, NativeGate>>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::BTreeMap::new()));
+#[cfg(test)]
+pub(crate) fn install_read_page_gate(path: std::path::PathBuf, gate: NativeGate) {
+    assert!(READ_PAGE_GATES.lock().unwrap().insert(path, gate).is_none());
+}
+#[cfg(test)]
+fn read_page_gate(path: &Path) {
+    let gate = READ_PAGE_GATES.lock().unwrap().remove(path);
     if let Some((entered, release)) = gate {
         let _ = entered.send(());
         release.recv().unwrap();

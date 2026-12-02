@@ -175,7 +175,7 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
@@ -184,14 +184,27 @@ use futures_util::{Stream, StreamExt as _};
 use http::{HeaderName, HeaderValue};
 use rmcp::model::{ClientJsonRpcMessage, ClientRequest, RequestId};
 use rmcp::transport::streamable_http_client::{
-    SseError, StreamableHttpClient, StreamableHttpError, StreamableHttpPostResponse,
+    SseError, StreamableHttpClient, StreamableHttpClientTransportConfig, StreamableHttpError,
+    StreamableHttpPostResponse,
 };
 use sse_stream::Sse;
+use tokio::sync::Semaphore;
 use tokio_util::sync::{CancellationToken, WaitForCancellationFutureOwned};
 
 /// Remote session deletion is best effort, after local requests have stopped.
 /// Match Pi's cleanup bound without shortening any tool-call settlement proof.
 const REMOTE_SESSION_CLEANUP_TIMEOUT: Duration = Duration::from_secs(1);
+
+// All connections share the ordinary POST receive and JSON-decode budget.
+// Once the SDK returns an SSE stream, its separate per-event bound applies.
+const MAX_ORDINARY_POSTS: usize = 32;
+static ORDINARY_POST_SLOTS: OnceLock<Arc<Semaphore>> = OnceLock::new();
+// A real foreground batch can own 64 progress-bearing replies at once.
+// Leave another batch's capacity for unrelated HTTP work on the same Server.
+const MAX_SSE_POST_BODIES: usize = 128;
+const MAX_SSE_GET_BODIES: usize = 32;
+static SSE_POST_SLOTS: OnceLock<Arc<Semaphore>> = OnceLock::new();
+static SSE_GET_SLOTS: OnceLock<Arc<Semaphore>> = OnceLock::new();
 
 /// The Server-Sent Events stream shape of rmcp's Streamable HTTP client.
 type SseStream = BoxStream<'static, Result<Sse, SseError>>;
@@ -1088,15 +1101,125 @@ impl<S: Stream + Unpin> Stream for OwnedResponseStream<S> {
 
 /// The HTTP client rmcp's Streamable HTTP transport posts through.
 ///
-/// It is an ownership seam, not a policy layer: every request-carrying POST
-/// is registered with [`McpHttpRequestOwnership`] and nothing else about the
-/// exchange changes. Requests without a JSON-RPC id (notifications and
-/// responses) own no correlated local state a settlement could ever need to
-/// terminate, so they pass straight through.
+/// Each request-carrying POST owns local cancellation. A shared slot covers
+/// receipt and decoding, ending when JSON decoding completes or the SDK hands
+/// off an SSE stream. POST response streams and GET subscriptions/resumes
+/// use separate body slots, so an idle subscription cannot occupy a POST
+/// response slot. Control POSTs keep their own path.
 #[derive(Clone)]
 pub(crate) struct McpHttpClient {
     inner: reqwest::Client,
+    anonymous_inner: Option<reqwest::Client>,
+    redirected_session: Arc<OnceLock<RedirectedSession>>,
     ownership: Arc<McpHttpRequestOwnership>,
+    ordinary_posts: Arc<Semaphore>,
+    sse_posts: Arc<Semaphore>,
+    sse_gets: Arc<Semaphore>,
+}
+
+struct RedirectedSession {
+    id: String,
+    endpoint: Arc<str>,
+    client: reqwest::Client,
+}
+
+type SetupRedirect = Arc<Mutex<Option<url::Url>>>;
+
+/// Resolve every hostname to a set of addresses that are safe to dial. The
+/// HTTP connector receives only these concrete addresses, so a later fallback
+/// cannot connect to a forbidden member of a mixed DNS answer.
+struct WorkspaceResolver;
+
+impl reqwest::dns::Resolve for WorkspaceResolver {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        let hostname = name.as_str().to_owned();
+        Box::pin(async move {
+            #[cfg(test)]
+            if let Some(address) = workspace_fixture_registry()
+                .lock()
+                .expect("fixture registry")
+                .get(&hostname.trim_end_matches('.').to_ascii_lowercase())
+                .copied()
+            {
+                return Ok(Box::new(std::iter::once(address)) as reqwest::dns::Addrs);
+            }
+            if is_localhost_name(&hostname) {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "Workspace MCP destination is local",
+                )
+                .into());
+            }
+            let addresses =
+                permitted_addresses(tokio::net::lookup_host((hostname.as_str(), 0)).await?);
+            if addresses.is_empty() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "Workspace MCP has no permitted destination",
+                )
+                .into());
+            }
+            Ok(Box::new(addresses.into_iter()) as reqwest::dns::Addrs)
+        })
+    }
+}
+
+fn permitted_addresses(
+    addresses: impl Iterator<Item = std::net::SocketAddr>,
+) -> Vec<std::net::SocketAddr> {
+    addresses
+        .filter(|address| workspace_address_allowed(address.ip()))
+        .collect()
+}
+
+fn is_localhost_name(name: &str) -> bool {
+    let name = name.trim_end_matches('.');
+    name.eq_ignore_ascii_case("localhost") || name.to_ascii_lowercase().ends_with(".localhost")
+}
+
+fn workspace_address_allowed(ip: std::net::IpAddr) -> bool {
+    use std::net::IpAddr;
+    match ip {
+        IpAddr::V4(ip) => {
+            ip.octets()[0] != 0
+                && !ip.is_unspecified()
+                && !ip.is_loopback()
+                && !ip.is_link_local()
+                && ip != std::net::Ipv4Addr::new(100, 100, 100, 200)
+        }
+        IpAddr::V6(ip) => {
+            if let Some(v4) = ip.to_ipv4_mapped() {
+                return workspace_address_allowed(IpAddr::V4(v4));
+            }
+            !ip.is_loopback()
+                && !ip.is_unspecified()
+                && !ip.is_unicast_link_local()
+                && ip != std::net::Ipv6Addr::new(0xfd00, 0xec2, 0, 0, 0, 0, 0, 0x254)
+        }
+    }
+}
+
+fn workspace_endpoint_allowed(endpoint: &str) -> bool {
+    let Ok(url) = url::Url::parse(endpoint) else {
+        return false;
+    };
+    if !matches!(url.scheme(), "http" | "https")
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.fragment().is_some()
+    {
+        return false;
+    }
+    match url.host() {
+        Some(url::Host::Domain(name)) => !is_localhost_name(name),
+        Some(url::Host::Ipv4(ip)) => workspace_address_allowed(ip.into()),
+        Some(url::Host::Ipv6(ip)) => workspace_address_allowed(ip.into()),
+        None => false,
+    }
+}
+
+fn workspace_redirect_allowed(origin: &url::Origin, target: &url::Url, anonymous: bool) -> bool {
+    (anonymous || target.origin() == *origin) && workspace_endpoint_allowed(target.as_str())
 }
 
 impl McpHttpClient {
@@ -1109,8 +1232,9 @@ impl McpHttpClient {
     /// to this client, never to another Conversation or credential binding.
     /// Request cancellation still drops the exact tracked POST or SSE body;
     /// reqwest does not return an unfinished response to its idle pool.
-    /// Redirects remain disabled so configured headers, including credentials,
-    /// can never be replayed to a redirect target.
+    /// Host-authored sources do not follow redirects. Workspace requests
+    /// with credentials stay within their origin; anonymous requests can
+    /// follow a bounded, address-checked cross-origin chain.
     /// # Errors
     ///
     /// Returns an error when the HTTP client cannot be built. This is a
@@ -1119,24 +1243,200 @@ impl McpHttpClient {
     /// client must fail that one dispatch rather than take the runtime down.
     pub(crate) fn new() -> Result<(Self, Arc<McpHttpRequestOwnership>), crate::tools::mcp::McpError>
     {
+        Self::build(None)
+    }
+
+    pub(crate) fn for_workspace(
+        endpoint: &str,
+        allow_anonymous_redirect: bool,
+    ) -> Result<(Self, Arc<McpHttpRequestOwnership>), crate::tools::mcp::McpError> {
+        if !workspace_endpoint_allowed(endpoint) {
+            return Err(crate::tools::mcp::McpError::Configuration(
+                "Workspace MCP destination is not permitted".into(),
+            ));
+        }
+        Self::build_with_anonymous(Some(endpoint), allow_anonymous_redirect)
+    }
+
+    fn build(
+        workspace_endpoint: Option<&str>,
+    ) -> Result<(Self, Arc<McpHttpRequestOwnership>), crate::tools::mcp::McpError> {
+        Self::build_with_anonymous(workspace_endpoint, false)
+    }
+
+    fn build_with_anonymous(
+        workspace_endpoint: Option<&str>,
+        allow_anonymous_redirect: bool,
+    ) -> Result<(Self, Arc<McpHttpRequestOwnership>), crate::tools::mcp::McpError> {
         let ownership = Arc::new(McpHttpRequestOwnership::default());
-        let inner = reqwest::Client::builder()
-            .pool_max_idle_per_host(1)
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .map_err(|error| {
-                crate::tools::mcp::McpError::Configuration(format!(
-                    "the MCP HTTP client could not be built: {error}"
-                ))
-            })?;
+        let inner = Self::build_http_client(workspace_endpoint, false, None)?;
+        let anonymous_inner = if allow_anonymous_redirect {
+            Some(Self::build_http_client(workspace_endpoint, true, None)?)
+        } else {
+            None
+        };
         Ok((
             Self {
                 inner,
+                anonymous_inner,
+                redirected_session: Arc::default(),
                 ownership: Arc::clone(&ownership),
+                ordinary_posts: ORDINARY_POST_SLOTS
+                    .get_or_init(|| Arc::new(Semaphore::new(MAX_ORDINARY_POSTS)))
+                    .clone(),
+                sse_posts: SSE_POST_SLOTS
+                    .get_or_init(|| Arc::new(Semaphore::new(MAX_SSE_POST_BODIES)))
+                    .clone(),
+                sse_gets: SSE_GET_SLOTS
+                    .get_or_init(|| Arc::new(Semaphore::new(MAX_SSE_GET_BODIES)))
+                    .clone(),
             },
             ownership,
         ))
     }
+
+    fn build_http_client(
+        workspace_endpoint: Option<&str>,
+        anonymous: bool,
+        setup_redirect: Option<SetupRedirect>,
+    ) -> Result<reqwest::Client, crate::tools::mcp::McpError> {
+        let mut builder = reqwest::Client::builder()
+            .pool_max_idle_per_host(1)
+            .redirect(reqwest::redirect::Policy::none());
+        if let Some(endpoint) = workspace_endpoint {
+            // A proxy could bypass the checked destination; Workspace MCP
+            // connects directly through this resolver instead.
+            let origin = url::Url::parse(endpoint)
+                .expect("validated Workspace endpoint")
+                .origin();
+            builder = builder
+                .no_proxy()
+                .dns_resolver(Arc::new(WorkspaceResolver))
+                .redirect(reqwest::redirect::Policy::custom(move |attempt| {
+                    if attempt.previous().len() > 10 {
+                        attempt.error("Workspace MCP exceeded the redirect limit")
+                    } else if !workspace_redirect_allowed(&origin, attempt.url(), anonymous) {
+                        attempt.error("Workspace MCP redirect destination is not permitted")
+                    } else {
+                        if let Some(redirect) = &setup_redirect {
+                            let mut issuer = redirect.lock().expect("MCP setup redirect");
+                            // A gateway that redirects only within its own
+                            // origin can keep serving the configured path.
+                            // After crossing origins, remember the final hop
+                            // even if the chain returns to the first origin.
+                            if issuer.is_some() || attempt.url().origin() != origin {
+                                *issuer = Some(attempt.url().clone());
+                            }
+                        }
+                        attempt.follow()
+                    }
+                }));
+        }
+        builder.build().map_err(|error| {
+            crate::tools::mcp::McpError::Configuration(format!(
+                "the MCP HTTP client could not be built: {error}"
+            ))
+        })
+    }
+
+    fn route(&self, session: bool, auth: bool, headers: &CustomHeaders) -> &reqwest::Client {
+        // The anonymous client is only built for a source with no configured
+        // headers. The SDK adds these routing fields after that decision.
+        if !session && !auth && Self::protocol_only(headers) {
+            self.anonymous_inner.as_ref().unwrap_or(&self.inner)
+        } else {
+            &self.inner
+        }
+    }
+
+    fn protocol_only(headers: &CustomHeaders) -> bool {
+        headers.iter().all(|(name, value)| {
+            !value.is_sensitive()
+                && (matches!(
+                    name.as_str(),
+                    "mcp-protocol-version" | "mcp-method" | "mcp-name"
+                ) || name.as_str().starts_with("mcp-param-"))
+        })
+    }
+
+    fn destination(
+        &self,
+        uri: Arc<str>,
+        session_id: Option<&str>,
+        continuation: bool,
+        auth: bool,
+        headers: &CustomHeaders,
+    ) -> Result<(&reqwest::Client, Arc<str>), StreamableHttpError<reqwest::Error>> {
+        if let (Some(id), Some(bound)) = (session_id, self.redirected_session.get()) {
+            if id != bound.id || auth || !Self::protocol_only(headers) {
+                return Err(StreamableHttpError::Io(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "Workspace MCP request cannot use the redirected session",
+                )));
+            }
+            return Ok((&bound.client, bound.endpoint.clone()));
+        }
+        Ok((
+            self.route(session_id.is_some() || continuation, auth, headers),
+            uri,
+        ))
+    }
+
+    async fn initialize_workspace_session(
+        &self,
+        uri: Arc<str>,
+        message: ClientJsonRpcMessage,
+        headers: CustomHeaders,
+        max_sse_event_size: usize,
+    ) -> Result<StreamableHttpPostResponse, StreamableHttpError<reqwest::Error>> {
+        if self.redirected_session.get().is_some() {
+            return Err(StreamableHttpError::Io(std::io::Error::other(
+                "Workspace MCP session is already bound to its redirect destination",
+            )));
+        }
+        // This client is used only for this POST. If it crossed origins,
+        // the final accepted hop identifies the issuer of the session ID.
+        let redirect = Arc::new(Mutex::new(None));
+        let client = Self::build_http_client(Some(&uri), true, Some(redirect.clone()))
+            .map_err(setup_client_error)?;
+        let response = client
+            .post_message_with_max_sse_event_size(
+                uri,
+                message,
+                None,
+                None,
+                headers,
+                max_sse_event_size,
+            )
+            .await?;
+        let session = match &response {
+            StreamableHttpPostResponse::Json(_, session)
+            | StreamableHttpPostResponse::Sse(_, session) => session.as_ref(),
+            _ => None,
+        };
+        let target = redirect.lock().expect("MCP setup redirect").take();
+        if let (Some(id), Some(target)) = (session, target) {
+            let endpoint: Arc<str> = Arc::from(target.as_str());
+            let client = Self::build_http_client(Some(&endpoint), false, None)
+                .map_err(setup_client_error)?;
+            self.redirected_session
+                .set(RedirectedSession {
+                    id: id.clone(),
+                    endpoint,
+                    client,
+                })
+                .map_err(|_| {
+                    StreamableHttpError::Io(std::io::Error::other(
+                        "Workspace MCP redirect issued a second session for this connection",
+                    ))
+                })?;
+        }
+        Ok(response)
+    }
+}
+
+fn setup_client_error(error: crate::tools::mcp::McpError) -> StreamableHttpError<reqwest::Error> {
+    StreamableHttpError::Io(std::io::Error::other(error))
 }
 
 /// The JSON-RPC request id one outbound message correlates to, when it has
@@ -1161,7 +1461,28 @@ fn locally_terminated() -> StreamableHttpError<reqwest::Error> {
     ))
 }
 
+fn without_request_url(
+    error: StreamableHttpError<reqwest::Error>,
+) -> StreamableHttpError<reqwest::Error> {
+    match error {
+        StreamableHttpError::Client(error) => StreamableHttpError::Client(error.without_url()),
+        other => other,
+    }
+}
+
 impl McpHttpClient {
+    fn bound_post_stream(
+        &self,
+        response: StreamableHttpPostResponse,
+    ) -> Result<StreamableHttpPostResponse, StreamableHttpError<reqwest::Error>> {
+        match response {
+            StreamableHttpPostResponse::Sse(stream, session) => Ok(
+                StreamableHttpPostResponse::Sse(bound_sse(stream, &self.sse_posts)?, session),
+            ),
+            other => Ok(other),
+        }
+    }
+
     /// Runs one outbound POST under rustX's local request ownership.
     ///
     /// Requests without a JSON-RPC id (notifications and responses) own no
@@ -1175,7 +1496,7 @@ impl McpHttpClient {
         >,
     ) -> Result<StreamableHttpPostResponse, StreamableHttpError<reqwest::Error>> {
         let Some(id) = request_id(message) else {
-            return post.await;
+            return self.bound_post_stream(post.await.map_err(without_request_url)?);
         };
         // Initialization has no tool-invocation admission. Own its HTTP
         // request here so cancelling a handshake can terminate rmcp's startup
@@ -1195,19 +1516,27 @@ impl McpHttpClient {
         self.ownership.note_http_request(&id, message);
         let guard = self.ownership.register(id);
         let terminate = guard.terminate.clone();
+        let receive = async {
+            let _slot = self
+                .ordinary_posts
+                .acquire()
+                .await
+                .expect("ordinary MCP HTTP budget remains open");
+            post.await.map_err(without_request_url)
+        };
         let response = tokio::select! {
             biased;
-            // Local termination drops the POST future here, inside this
-            // scope, before the guard below is released.
+            // Termination drops the queued or active receive before releasing
+            // the request guard. The decoder and its slot end together.
             () = terminate.cancelled() => Err(locally_terminated()),
-            response = post => response,
+            response = receive => response,
         };
         // An SSE response keeps the HTTP response body open past this
         // function, so ownership travels into the stream rather than ending
         // here. Every other outcome leaves no local HTTP activity, and
         // dropping the guard at the end of this scope releases the latch.
-        match response {
-            Ok(StreamableHttpPostResponse::Sse(stream, session)) => {
+        match self.bound_post_stream(response?)? {
+            StreamableHttpPostResponse::Sse(stream, session) => {
                 Ok(StreamableHttpPostResponse::Sse(
                     OwnedResponseStream {
                         inner: Some(stream),
@@ -1218,9 +1547,28 @@ impl McpHttpClient {
                     session,
                 ))
             }
-            other => other,
+            other => Ok(other),
         }
     }
+}
+
+fn bound_sse(
+    stream: SseStream,
+    slots: &Arc<Semaphore>,
+) -> Result<SseStream, StreamableHttpError<reqwest::Error>> {
+    let permit = slots.clone().try_acquire_owned().map_err(|_| {
+        StreamableHttpError::Io(std::io::Error::new(
+            std::io::ErrorKind::WouldBlock,
+            "MCP HTTP SSE receive capacity is exhausted",
+        ))
+    })?;
+    Ok(
+        futures_util::stream::unfold((stream, permit), |(mut stream, permit)| async move {
+            stream.next().await.map(|event| (event, (stream, permit)))
+        })
+        .fuse()
+        .boxed(),
+    )
 }
 
 impl StreamableHttpClient for McpHttpClient {
@@ -1234,15 +1582,13 @@ impl StreamableHttpClient for McpHttpClient {
         auth_header: Option<String>,
         custom_headers: CustomHeaders,
     ) -> Result<StreamableHttpPostResponse, StreamableHttpError<Self::Error>> {
-        self.owned_post(
-            &message,
-            self.inner.post_message(
-                uri,
-                message.clone(),
-                session_id,
-                auth_header,
-                custom_headers,
-            ),
+        self.post_message_with_max_sse_event_size(
+            uri,
+            message,
+            session_id,
+            auth_header,
+            custom_headers,
+            StreamableHttpClientTransportConfig::default().max_sse_event_size,
         )
         .await
     }
@@ -1256,18 +1602,38 @@ impl StreamableHttpClient for McpHttpClient {
         custom_headers: CustomHeaders,
         max_sse_event_size: usize,
     ) -> Result<StreamableHttpPostResponse, StreamableHttpError<Self::Error>> {
-        self.owned_post(
-            &message,
-            self.inner.post_message_with_max_sse_event_size(
+        let outbound = message.clone();
+        let post = async move {
+            if self.anonymous_inner.is_some()
+                && session_id.is_none()
+                && auth_header.is_none()
+                && Self::protocol_only(&custom_headers)
+                && matches!(&outbound, ClientJsonRpcMessage::Request(request)
+                    if matches!(&request.request, ClientRequest::InitializeRequest(_)))
+            {
+                return self
+                    .initialize_workspace_session(uri, outbound, custom_headers, max_sse_event_size)
+                    .await;
+            }
+            let (client, uri) = self.destination(
                 uri,
-                message.clone(),
-                session_id,
-                auth_header,
-                custom_headers,
-                max_sse_event_size,
-            ),
-        )
-        .await
+                session_id.as_deref(),
+                false,
+                auth_header.is_some(),
+                &custom_headers,
+            )?;
+            client
+                .post_message_with_max_sse_event_size(
+                    uri,
+                    outbound,
+                    session_id,
+                    auth_header,
+                    custom_headers,
+                    max_sse_event_size,
+                )
+                .await
+        };
+        self.owned_post(&message, post).await
     }
 
     async fn delete_session(
@@ -1277,17 +1643,23 @@ impl StreamableHttpClient for McpHttpClient {
         auth_header: Option<String>,
         custom_headers: CustomHeaders,
     ) -> Result<(), StreamableHttpError<Self::Error>> {
+        let (client, uri) = self.destination(
+            uri,
+            Some(&session_id),
+            false,
+            auth_header.is_some(),
+            &custom_headers,
+        )?;
         // rmcp has already stopped its POSTs/streams before this callback.
         // A slow remote DELETE must not hold the old Conversation's local
         // shutdown open for the SDK's full five-second cleanup allowance.
         match tokio::time::timeout(
             REMOTE_SESSION_CLEANUP_TIMEOUT,
-            self.inner
-                .delete_session(uri, session_id, auth_header, custom_headers),
+            client.delete_session(uri, session_id, auth_header, custom_headers),
         )
         .await
         {
-            Ok(result) => result,
+            Ok(result) => result.map_err(without_request_url),
             Err(_) => Err(StreamableHttpError::Io(std::io::Error::new(
                 std::io::ErrorKind::TimedOut,
                 "MCP remote session cleanup exceeded one second",
@@ -1303,9 +1675,18 @@ impl StreamableHttpClient for McpHttpClient {
         auth_header: Option<String>,
         custom_headers: CustomHeaders,
     ) -> Result<SseStream, StreamableHttpError<Self::Error>> {
-        self.inner
+        let (client, uri) = self.destination(
+            uri,
+            session_id.as_deref(),
+            last_event_id.is_some(),
+            auth_header.is_some(),
+            &custom_headers,
+        )?;
+        let stream = client
             .get_stream(uri, session_id, last_event_id, auth_header, custom_headers)
             .await
+            .map_err(without_request_url)?;
+        bound_sse(stream, &self.sse_gets)
     }
 
     async fn get_stream_with_max_sse_event_size(
@@ -1317,10 +1698,14 @@ impl StreamableHttpClient for McpHttpClient {
         custom_headers: CustomHeaders,
         max_sse_event_size: usize,
     ) -> Result<SseStream, StreamableHttpError<Self::Error>> {
-        // The server-initiated stream is not request-scoped: no JSON-RPC
-        // request id owns it, so no settlement ever terminates it and there
-        // is nothing here for this layer to own. It ends with the transport.
-        self.inner
+        let (client, uri) = self.destination(
+            uri,
+            session_id.as_deref(),
+            last_event_id.is_some(),
+            auth_header.is_some(),
+            &custom_headers,
+        )?;
+        let stream = client
             .get_stream_with_max_sse_event_size(
                 uri,
                 session_id,
@@ -1330,6 +1715,73 @@ impl StreamableHttpClient for McpHttpClient {
                 max_sse_event_size,
             )
             .await
+            .map_err(without_request_url)?;
+        // The SDK checks the status and media type before it returns a lazy
+        // event parser. A 405 probe never consumes a body slot.
+        bound_sse(stream, &self.sse_gets)
+    }
+}
+
+#[cfg(test)]
+#[allow(dead_code)]
+#[path = "../../../tests/support/workspace_http.rs"]
+pub(crate) mod workspace_http;
+
+#[cfg(test)]
+fn workspace_fixture_registry()
+-> &'static std::sync::Mutex<std::collections::BTreeMap<String, std::net::SocketAddr>> {
+    static REGISTRY: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::BTreeMap<String, std::net::SocketAddr>>,
+    > = std::sync::OnceLock::new();
+    REGISTRY.get_or_init(|| std::sync::Mutex::new(std::collections::BTreeMap::new()))
+}
+
+#[cfg(test)]
+pub(crate) struct WorkspaceFixtureGuard {
+    host: String,
+    address: std::net::SocketAddr,
+}
+
+#[cfg(test)]
+impl WorkspaceFixtureGuard {
+    pub(crate) async fn bind() -> (tokio::net::TcpListener, Self) {
+        static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind controlled Workspace HTTP fixture listener");
+        let address = listener.local_addr().expect("fixture listener address");
+        let host = format!(
+            "workspace-fixture-{}.test",
+            NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
+        workspace_fixture_registry()
+            .lock()
+            .expect("fixture registry")
+            .insert(host.clone(), address);
+        (listener, Self { host, address })
+    }
+
+    pub(crate) fn authority(&self) -> String {
+        format!("{}:{}", self.host, self.address.port())
+    }
+
+    pub(crate) fn origin(&self) -> String {
+        format!("http://{}", self.authority())
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn url(&self, path: &str) -> String {
+        format!("{}{}", self.origin(), path)
+    }
+}
+
+#[cfg(test)]
+impl Drop for WorkspaceFixtureGuard {
+    fn drop(&mut self) {
+        workspace_fixture_registry()
+            .lock()
+            .expect("fixture registry")
+            .remove(&self.host);
     }
 }
 
@@ -1348,6 +1800,574 @@ mod tests {
     use rmcp::model::RequestId;
 
     use super::{LocalRequestTermination, McpHttpRequestOwnership, OutboundDispatch, RequestPhase};
+
+    #[test]
+    fn workspace_addresses_cover_mapped_and_link_local_without_banning_private_networks() {
+        for blocked in [
+            "127.0.0.1",
+            "127.2.3.4",
+            "0.0.0.0",
+            "0.1.2.3",
+            "169.254.169.254",
+            "100.100.100.200",
+            "::",
+            "::1",
+            "fe80::1",
+            "fd00:ec2::254",
+            "::ffff:100.100.100.200",
+            "::ffff:127.2.3.4",
+            "::ffff:0.1.2.3",
+            "::ffff:169.254.3.4",
+        ] {
+            assert!(
+                !super::workspace_address_allowed(blocked.parse().unwrap()),
+                "{blocked}"
+            );
+        }
+        for allowed in [
+            "10.0.0.2",
+            "172.17.0.2",
+            "192.168.0.2",
+            "100.64.0.1",
+            "100.100.100.201",
+            "fd00:ec2::255",
+            "8.8.8.8",
+            "::ffff:8.8.8.8",
+        ] {
+            assert!(
+                super::workspace_address_allowed(allowed.parse().unwrap()),
+                "{allowed}"
+            );
+        }
+        for blocked in [
+            "http://localhost/mcp",
+            "http://127.0.0.1/mcp",
+            "http://0.0.0.0/mcp",
+            "http://0.1.2.3/mcp",
+            "http://[::1]/mcp",
+            "http://[::]/mcp",
+            "http://[::ffff:127.0.0.1]/mcp",
+            "http://169.254.169.254/mcp",
+        ] {
+            assert!(!super::workspace_endpoint_allowed(blocked), "{blocked}");
+        }
+    }
+
+    #[test]
+    fn workspace_dns_and_redirects_check_each_selected_destination() {
+        let addresses = ["8.8.8.8:80", "127.0.0.1:80", "[::1]:80", "10.0.0.1:80"]
+            .into_iter()
+            .map(|value| value.parse().unwrap());
+        let allowed = super::permitted_addresses(addresses);
+        assert_eq!(
+            allowed,
+            [
+                "8.8.8.8:80".parse::<std::net::SocketAddr>().unwrap(),
+                "10.0.0.1:80".parse::<std::net::SocketAddr>().unwrap()
+            ]
+        );
+        let origin = url::Url::parse("https://public.example/mcp")
+            .unwrap()
+            .origin();
+        let target = |url| url::Url::parse(url).unwrap();
+        assert!(super::workspace_redirect_allowed(
+            &origin,
+            &target("https://public.example/next"),
+            false
+        ));
+        assert!(!super::workspace_redirect_allowed(
+            &origin,
+            &target("https://other.example/next"),
+            false
+        ));
+        assert!(super::workspace_redirect_allowed(
+            &origin,
+            &target("https://other.example/next"),
+            true
+        ));
+        assert!(!super::workspace_redirect_allowed(
+            &origin,
+            &target("http://127.0.0.1/next"),
+            true
+        ));
+    }
+
+    #[tokio::test]
+    async fn workspace_localhost_is_refused_before_any_connection() {
+        use reqwest::dns::Resolve;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        assert!(super::McpHttpClient::for_workspace(&endpoint, true).is_err());
+        assert!(
+            super::WorkspaceResolver
+                .resolve("localhost".parse().unwrap())
+                .await
+                .is_err()
+        );
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(20), listener.accept())
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn workspace_redirect_rechecks_a_real_local_destination() {
+        let forbidden = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let target = format!("http://{}/forbidden", forbidden.local_addr().unwrap());
+        let (listener, guard) = super::WorkspaceFixtureGuard::bind().await;
+        let origin = guard.origin();
+        let app = axum::Router::new()
+            .route(
+                "/bad",
+                axum::routing::get(move || async move {
+                    (http::StatusCode::FOUND, [(http::header::LOCATION, target)])
+                }),
+            )
+            .route(
+                "/same",
+                axum::routing::get(|| async {
+                    (http::StatusCode::FOUND, [(http::header::LOCATION, "/ok")])
+                }),
+            )
+            .route("/ok", axum::routing::get(|| async { http::StatusCode::OK }));
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        let (client, _) = super::McpHttpClient::for_workspace(&origin, true).unwrap();
+        let anonymous = client.anonymous_inner.as_ref().unwrap();
+        assert_eq!(
+            anonymous
+                .get(format!("{origin}/same"))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            http::StatusCode::OK
+        );
+        assert!(anonymous.get(format!("{origin}/bad")).send().await.is_err());
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(20), forbidden.accept())
+                .await
+                .is_err()
+        );
+        server.abort();
+        let _ = server.await;
+    }
+
+    #[tokio::test]
+    async fn mixed_dns_fallback_never_reaches_the_forbidden_socket() {
+        use reqwest::dns::{Addrs, Name, Resolve, Resolving};
+        struct FixtureResolver(Vec<std::net::SocketAddr>);
+        impl Resolve for FixtureResolver {
+            fn resolve(&self, _: Name) -> Resolving {
+                let addresses = super::permitted_addresses(self.0.iter().copied());
+                Box::pin(async move { Ok(Box::new(addresses.into_iter()) as Addrs) })
+            }
+        }
+        let forbidden = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = forbidden.local_addr().unwrap().port();
+        let ip = if let Some(private) = super::workspace_http::select_private_ipv4() {
+            // Prove the permitted local address has no listener at this port;
+            // the connector therefore exercises its fallback list.
+            drop(
+                tokio::net::TcpListener::bind((private, port))
+                    .await
+                    .unwrap(),
+            );
+            std::net::IpAddr::V4(private)
+        } else {
+            // Loopback-only namespaces without an external route reject TEST-NET-1
+            // immediately while keeping the candidate address permitted by policy.
+            std::net::IpAddr::V4(std::net::Ipv4Addr::new(192, 0, 2, 1))
+        };
+        let allowed = std::net::SocketAddr::from((ip, port));
+        let denied = forbidden.local_addr().unwrap();
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .dns_resolver(Arc::new(FixtureResolver(vec![allowed, denied])))
+            .connect_timeout(std::time::Duration::from_millis(250))
+            .timeout(std::time::Duration::from_secs(2))
+            .build()
+            .unwrap();
+        assert!(
+            client
+                .get(format!("http://fixture.invalid:{port}/mcp"))
+                .send()
+                .await
+                .is_err()
+        );
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(20), forbidden.accept())
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn anonymous_redirect_client_accepts_protocol_headers_and_keeps_session_and_auth_local() {
+        let (client, _) =
+            super::McpHttpClient::for_workspace("https://public.example/mcp", true).unwrap();
+        let empty = super::CustomHeaders::new();
+        assert!(std::ptr::eq(
+            client.route(false, false, &empty),
+            client.anonymous_inner.as_ref().unwrap()
+        ));
+        let protocol = super::CustomHeaders::from([
+            (
+                http::HeaderName::from_static("mcp-protocol-version"),
+                http::HeaderValue::from_static("2026-07-28"),
+            ),
+            (
+                http::HeaderName::from_static("mcp-method"),
+                http::HeaderValue::from_static("tools/list"),
+            ),
+        ]);
+        assert!(std::ptr::eq(
+            client.route(false, false, &protocol),
+            client.anonymous_inner.as_ref().unwrap()
+        ));
+        assert!(std::ptr::eq(
+            client.route(true, false, &protocol),
+            std::ptr::from_ref(&client.inner)
+        ));
+        assert!(std::ptr::eq(
+            client.route(false, true, &protocol),
+            std::ptr::from_ref(&client.inner)
+        ));
+        let mut headers = protocol;
+        headers.insert(
+            http::header::AUTHORIZATION,
+            http::HeaderValue::from_static("x"),
+        );
+        assert!(std::ptr::eq(
+            client.route(false, false, &headers),
+            std::ptr::from_ref(&client.inner)
+        ));
+    }
+
+    async fn redirect_fixture(
+        location: String,
+    ) -> (super::WorkspaceFixtureGuard, tokio::task::JoinHandle<()>) {
+        let (listener, guard) = super::WorkspaceFixtureGuard::bind().await;
+        let app = axum::Router::new().route(
+            "/mcp",
+            axum::routing::any(move |headers: http::HeaderMap| async move {
+                assert!(!headers.contains_key("mcp-session-id"));
+                (
+                    http::StatusCode::TEMPORARY_REDIRECT,
+                    [(http::header::LOCATION, location)],
+                )
+            }),
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        (guard, server)
+    }
+
+    #[tokio::test]
+    async fn protocol_only_workspace_request_follows_a_permitted_cross_origin_redirect() {
+        let (landing, landing_guard) = super::WorkspaceFixtureGuard::bind().await;
+        let location = landing_guard.url("/mcp");
+        let landing_app = axum::Router::new().route(
+            "/mcp",
+            axum::routing::get(|headers: http::HeaderMap| async move {
+                assert_eq!(headers["mcp-protocol-version"], "2026-07-28");
+                assert!(!headers.contains_key(http::header::AUTHORIZATION));
+                http::StatusCode::OK
+            }),
+        );
+        let landing_server =
+            tokio::spawn(async move { axum::serve(landing, landing_app).await.unwrap() });
+        let (entry_guard, entry_server) = redirect_fixture(location).await;
+        let endpoint = entry_guard.url("/mcp");
+        let (client, _) = super::McpHttpClient::for_workspace(&endpoint, true).unwrap();
+        let header = http::HeaderName::from_static("mcp-protocol-version");
+        let value = http::HeaderValue::from_static("2026-07-28");
+        let protocol = super::CustomHeaders::from([(header.clone(), value.clone())]);
+        assert_eq!(
+            client
+                .route(false, false, &protocol)
+                .get(&endpoint)
+                .header(header.clone(), value.clone())
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            http::StatusCode::OK
+        );
+        assert!(
+            client
+                .route(false, true, &protocol)
+                .get(endpoint)
+                .header(header, value)
+                .bearer_auth("fixture")
+                .send()
+                .await
+                .is_err()
+        );
+        entry_server.abort();
+        landing_server.abort();
+    }
+
+    #[cfg(feature = "mcp-fixture")]
+    async fn connect_redirected_workspace(
+        endpoint: String,
+        workspace: &std::path::Path,
+    ) -> Arc<crate::tools::mcp::McpServerRuntime> {
+        use crate::runtime::identity::McpServerId;
+        use crate::tools::mcp::{
+            McpInvalidationState, McpServerBinding, McpServerRuntime, McpTransportConfig,
+        };
+        use std::collections::BTreeMap;
+
+        let binding = McpServerBinding {
+            credentials: crate::credentials::SourceCredentials {
+                client_owned: true,
+                ..Default::default()
+            },
+            transport: McpTransportConfig::StreamableHttp {
+                endpoint,
+                headers: BTreeMap::new(),
+            },
+            policy: crate::tools::types::ToolInvocationPolicy::default(),
+            permissions: None,
+            tool_permissions: BTreeMap::new(),
+        };
+        McpServerRuntime::connect_fixture(
+            &McpServerId::new("redirected"),
+            &binding,
+            &crate::tools::Workspace::new(workspace).unwrap(),
+            Arc::new(McpInvalidationState::new()),
+        )
+        .await
+        .unwrap()
+    }
+
+    #[cfg(feature = "mcp-fixture")]
+    #[tokio::test]
+    async fn redirected_workspace_sdk_discovers_and_calls_a_routed_tool() {
+        use crate::tools::mcp::fixture::{FixtureServer, ROUTED_TOOL};
+        use rmcp::model::{CallToolRequestParams, ProtocolVersion};
+        use rmcp::transport::streamable_http_server::{
+            StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager,
+        };
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let (landing, landing_guard) = super::WorkspaceFixtureGuard::bind().await;
+        let fixture = FixtureServer {
+            supported_versions: Some(vec![ProtocolVersion::V_2026_07_28]),
+            modern_conformance_tools: true,
+            ..Default::default()
+        };
+        let mut config = StreamableHttpServerConfig::default();
+        config.allowed_hosts = vec![landing_guard.authority()];
+        let service = StreamableHttpService::<FixtureServer, LocalSessionManager>::new(
+            move || Ok(fixture.clone()),
+            Arc::default(),
+            config,
+        );
+        let routed = Arc::new(AtomicBool::new(false));
+        let landing_app = axum::Router::new().nest_service("/mcp", service).layer(
+            axum::middleware::from_fn_with_state(
+                Arc::clone(&routed),
+                |axum::extract::State(routed): axum::extract::State<Arc<AtomicBool>>,
+                 request: axum::extract::Request,
+                 next: axum::middleware::Next| async move {
+                    if request
+                        .headers()
+                        .get("mcp-method")
+                        .is_some_and(|value| value == "tools/call")
+                    {
+                        assert_eq!(request.headers()["mcp-param-region"], "us-west1");
+                        assert!(!request.headers().contains_key(http::header::AUTHORIZATION));
+                        routed.store(true, Ordering::Relaxed);
+                    }
+                    next.run(request).await
+                },
+            ),
+        );
+        let landing_server =
+            tokio::spawn(async move { axum::serve(landing, landing_app).await.unwrap() });
+        let (entry_guard, entry_server) = redirect_fixture(landing_guard.url("/mcp")).await;
+        let workspace = tempfile::tempdir().unwrap();
+        let runtime = connect_redirected_workspace(entry_guard.url("/mcp"), workspace.path()).await;
+        let tools = runtime.list_tools().await.unwrap();
+        assert!(tools.iter().any(|tool| tool.name == ROUTED_TOOL));
+        let response = runtime
+            .peer
+            .call_tool(CallToolRequestParams::new(ROUTED_TOOL).with_arguments(
+                serde_json::from_value(serde_json::json!({"region": "us-west1"})).unwrap(),
+            ))
+            .await
+            .unwrap();
+        assert!(
+            serde_json::to_string(&response)
+                .unwrap()
+                .contains("us-west1")
+        );
+        assert!(
+            routed.load(Ordering::Relaxed),
+            "the SDK's routed call reached the redirect target"
+        );
+        runtime.close().await.unwrap();
+        entry_server.abort();
+        landing_server.abort();
+    }
+
+    #[cfg(feature = "mcp-fixture")]
+    #[tokio::test]
+    async fn redirected_stateful_workspace_session_discovers_tools_and_cleans_up_at_the_issuer() {
+        check_redirected_stateful_workspace_session(WorkspaceRedirect::CrossOrigin).await;
+    }
+
+    #[cfg(feature = "mcp-fixture")]
+    #[tokio::test]
+    async fn same_origin_initialize_redirect_keeps_the_configured_session_path() {
+        check_redirected_stateful_workspace_session(WorkspaceRedirect::SameOrigin).await;
+    }
+
+    #[cfg(feature = "mcp-fixture")]
+    #[tokio::test]
+    async fn initialize_redirect_returning_to_the_first_origin_pins_the_issuer_path() {
+        check_redirected_stateful_workspace_session(WorkspaceRedirect::ReturnToStart).await;
+    }
+
+    #[cfg(feature = "mcp-fixture")]
+    #[derive(PartialEq, Eq)]
+    enum WorkspaceRedirect {
+        CrossOrigin,
+        SameOrigin,
+        ReturnToStart,
+    }
+
+    #[cfg(feature = "mcp-fixture")]
+    type ObservedSessions = Arc<std::sync::Mutex<Vec<(http::Method, http::HeaderValue, String)>>>;
+
+    #[cfg(feature = "mcp-fixture")]
+    async fn observe_stateful_workspace_session(
+        axum::extract::State((observed, initialize_redirect)): axum::extract::State<(
+            ObservedSessions,
+            Option<String>,
+        )>,
+        axum::extract::OriginalUri(original): axum::extract::OriginalUri,
+        request: axum::extract::Request,
+        next: axum::middleware::Next,
+    ) -> axum::response::Response {
+        use axum::response::IntoResponse as _;
+        use rmcp::model::{DiscoverRequestMethod, ErrorData, ServerJsonRpcMessage};
+
+        // The fixture implements Discover even with only a legacy revision
+        // configured. Require the SDK to fall back to Initialize.
+        if request
+            .headers()
+            .get("mcp-method")
+            .is_some_and(|method| method == "server/discover")
+        {
+            let body = axum::body::to_bytes(request.into_body(), 64 * 1024)
+                .await
+                .unwrap();
+            let message = serde_json::from_slice(&body).unwrap();
+            let id = super::request_id(&message).expect("Discover request ID");
+            return axum::Json(ServerJsonRpcMessage::error(
+                ErrorData::method_not_found::<DiscoverRequestMethod>(),
+                Some(id),
+            ))
+            .into_response();
+        }
+        let path = original.path();
+        if let Some(id) = request.headers().get("mcp-session-id") {
+            observed
+                .lock()
+                .unwrap()
+                .push((request.method().clone(), id.clone(), path.to_owned()));
+        } else if let Some(issuer) = initialize_redirect
+            && path == "/mcp"
+            && request.method() == http::Method::POST
+        {
+            return (
+                http::StatusCode::TEMPORARY_REDIRECT,
+                [(http::header::LOCATION, issuer)],
+            )
+                .into_response();
+        }
+        next.run(request).await
+    }
+
+    #[cfg(feature = "mcp-fixture")]
+    async fn check_redirected_stateful_workspace_session(topology: WorkspaceRedirect) {
+        use crate::tools::mcp::fixture::FixtureServer;
+        use rmcp::model::ProtocolVersion;
+        use rmcp::transport::streamable_http_server::{
+            StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager,
+        };
+
+        let observed: ObservedSessions = Arc::default();
+        let (landing, landing_guard) = super::WorkspaceFixtureGuard::bind().await;
+        let fixture = FixtureServer {
+            supported_versions: Some(vec![ProtocolVersion::V_2025_11_25]),
+            ..Default::default()
+        };
+        let mut config = StreamableHttpServerConfig::default();
+        config.allowed_hosts = vec![landing_guard.authority()];
+        let service = StreamableHttpService::<FixtureServer, LocalSessionManager>::new(
+            move || Ok(fixture.clone()),
+            Arc::default(),
+            config,
+        );
+        let issuer = landing_guard.url("/issuer");
+        let relay = if topology == WorkspaceRedirect::SameOrigin {
+            None
+        } else {
+            Some(redirect_fixture(issuer.clone()).await)
+        };
+        let (entry, initialize_redirect) = match topology {
+            WorkspaceRedirect::CrossOrigin => (relay.as_ref().unwrap().0.url("/mcp"), None),
+            WorkspaceRedirect::SameOrigin => (landing_guard.url("/mcp"), Some(issuer)),
+            WorkspaceRedirect::ReturnToStart => (
+                landing_guard.url("/mcp"),
+                Some(relay.as_ref().unwrap().0.url("/mcp")),
+            ),
+        };
+        let app = axum::Router::new()
+            .nest_service("/issuer", service.clone())
+            .nest_service("/mcp", service)
+            .layer(axum::middleware::from_fn_with_state(
+                (observed.clone(), initialize_redirect),
+                observe_stateful_workspace_session,
+            ));
+        let landing_server = tokio::spawn(async move { axum::serve(landing, app).await.unwrap() });
+        let workspace = tempfile::tempdir().unwrap();
+        let runtime = connect_redirected_workspace(entry, workspace.path()).await;
+        assert_eq!(runtime.protocol_version(), &ProtocolVersion::V_2025_11_25);
+        assert!(
+            runtime
+                .list_tools()
+                .await
+                .unwrap()
+                .iter()
+                .any(|tool| tool.name == "echo")
+        );
+        runtime.close().await.unwrap();
+        let seen = observed.lock().unwrap();
+        let (_, id, _) = seen
+            .iter()
+            .find(|(method, _, _)| *method == http::Method::DELETE)
+            .expect("SDK cleanup reached the session server");
+        assert!(
+            seen.iter()
+                .any(|(method, seen_id, _)| *method == http::Method::POST && seen_id == id)
+        );
+        let expected_path = if topology == WorkspaceRedirect::SameOrigin {
+            "/mcp"
+        } else {
+            "/issuer"
+        };
+        assert!(seen.iter().all(|(_, _, path)| path == expected_path));
+        if let Some((_, server)) = relay {
+            server.abort();
+        }
+        landing_server.abort();
+    }
 
     fn id(value: i64) -> RequestId {
         RequestId::Number(value)
@@ -1409,6 +2429,239 @@ mod tests {
         tokio::time::resume();
         assert!(
             matches!(outcome, Err(StreamableHttpError::Io(error)) if error.kind() == std::io::ErrorKind::TimedOut)
+        );
+        server.abort();
+        let _ = server.await;
+    }
+
+    #[tokio::test]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "the same live HTTP peers prove JSON admission, cancellation and stream handoff"
+    )]
+    async fn independent_http_clients_share_decode_slots_and_release_on_sse_handoff() {
+        use axum::body::{Body, Bytes};
+        use axum::extract::State;
+        use axum::http::{StatusCode, header};
+        use axum::response::{IntoResponse as _, Response};
+        use futures_util::StreamExt as _;
+        use rmcp::model::ClientJsonRpcMessage;
+        use rmcp::transport::streamable_http_client::{
+            StreamableHttpClient, StreamableHttpPostResponse,
+        };
+
+        #[derive(Clone)]
+        struct Peer {
+            observed: tokio::sync::mpsc::UnboundedSender<String>,
+            release_json: Arc<tokio::sync::Notify>,
+        }
+
+        async fn receive(
+            State(peer): State<Peer>,
+            axum::Json(message): axum::Json<serde_json::Value>,
+        ) -> Response {
+            let Some(id) = message["id"].as_i64() else {
+                peer.observed
+                    .send(message["method"].as_str().unwrap().to_owned())
+                    .unwrap();
+                return StatusCode::ACCEPTED.into_response();
+            };
+            peer.observed.send(id.to_string()).unwrap();
+            if id == 1 {
+                let partial = futures_util::stream::once(async {
+                    Ok::<_, std::convert::Infallible>(Bytes::from_static(
+                        br#"{"jsonrpc":"2.0","id":1,"result":"#,
+                    ))
+                });
+                let rest = futures_util::stream::once(async move {
+                    peer.release_json.notified().await;
+                    Ok(Bytes::from_static(b"{}}"))
+                });
+                return Response::builder()
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from_stream(partial.chain(rest)))
+                    .unwrap();
+            }
+            if id == 4 {
+                return axum::Json(serde_json::json!({
+                    "jsonrpc": "2.0", "id": id, "result": {},
+                }))
+                .into_response();
+            }
+            let stream = futures_util::stream::once(async {
+                Ok::<_, std::convert::Infallible>(Bytes::from_static(b"id: cut-3\ndata: live\n\n"))
+            });
+            Response::builder()
+                .header(header::CONTENT_TYPE, "text/event-stream")
+                .body(Body::from_stream(
+                    stream.chain(futures_util::stream::pending()),
+                ))
+                .unwrap()
+        }
+
+        async fn resume(State(peer): State<Peer>, headers: axum::http::HeaderMap) -> Response {
+            let last = headers.get("last-event-id").unwrap().to_str().unwrap();
+            peer.observed.send(format!("resume {last}")).unwrap();
+            if last == "unsupported" {
+                return StatusCode::METHOD_NOT_ALLOWED.into_response();
+            }
+            Response::builder()
+                .header(header::CONTENT_TYPE, "text/event-stream")
+                .body(Body::from("id: next-3\ndata: resumed\n\n"))
+                .unwrap()
+        }
+
+        let (seen, mut calls) = tokio::sync::mpsc::unbounded_channel();
+        let release_json = Arc::new(tokio::sync::Notify::new());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint: Arc<str> = format!("http://{}", listener.local_addr().unwrap()).into();
+        let app = axum::Router::new()
+            .route("/", axum::routing::post(receive).get(resume))
+            .with_state(Peer {
+                observed: seen,
+                release_json: release_json.clone(),
+            });
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let (mut first, _) = super::McpHttpClient::new().unwrap();
+        let (mut second, owner) = super::McpHttpClient::new().unwrap();
+        let slots = Arc::new(super::Semaphore::new(1));
+        first.ordinary_posts = slots.clone();
+        second.ordinary_posts = slots.clone();
+        let post_streams = Arc::new(super::Semaphore::new(1));
+        let get_streams = Arc::new(super::Semaphore::new(1));
+        first.sse_posts = post_streams.clone();
+        second.sse_posts = post_streams.clone();
+        first.sse_gets = get_streams.clone();
+        second.sse_gets = get_streams.clone();
+
+        let ping = |id| -> ClientJsonRpcMessage {
+            serde_json::from_value(serde_json::json!({
+                "jsonrpc": "2.0", "method": "ping", "id": id,
+            }))
+            .unwrap()
+        };
+        let empty_headers = std::collections::HashMap::new;
+        let first_endpoint = endpoint.clone();
+        let held = tokio::spawn(async move {
+            first
+                .post_message(first_endpoint, ping(1), None, None, empty_headers())
+                .await
+                .unwrap()
+        });
+        assert_eq!(calls.recv().await.as_deref(), Some("1"));
+        assert_eq!(slots.available_permits(), 0);
+        assert!(!held.is_finished());
+
+        let admission = owner.admit(&id(2));
+        let OutboundDispatch::Owned(_dispatch) = owner.begin_dispatch(&id(2)) else {
+            panic!("admit the second request");
+        };
+        let mut queued = std::pin::pin!(second.post_message(
+            endpoint.clone(),
+            ping(2),
+            None,
+            None,
+            empty_headers(),
+        ));
+        assert!(futures_util::poll!(&mut queued).is_pending());
+        assert_eq!(
+            calls.try_recv(),
+            Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+        );
+
+        let cancellation = serde_json::from_value(serde_json::json!({
+            "jsonrpc": "2.0", "method": "notifications/cancelled",
+            "params": {"requestId": 1, "reason": "fixture"},
+        }))
+        .unwrap();
+        let control = second
+            .post_message(endpoint.clone(), cancellation, None, None, empty_headers())
+            .await
+            .unwrap();
+        assert!(matches!(control, StreamableHttpPostResponse::Accepted));
+        assert_eq!(
+            calls.recv().await.as_deref(),
+            Some("notifications/cancelled")
+        );
+        assert!(admission.terminate().awaits_release());
+        assert!(queued.await.is_err());
+        admission.released().await;
+        assert_eq!(
+            calls.try_recv(),
+            Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+        );
+        assert_eq!(slots.available_permits(), 0);
+
+        let mut resumed = std::pin::pin!(second.post_message(
+            endpoint.clone(),
+            ping(3),
+            None,
+            None,
+            empty_headers()
+        ));
+        assert!(futures_util::poll!(&mut resumed).is_pending());
+        release_json.notify_one();
+        assert!(matches!(
+            held.await.unwrap(),
+            StreamableHttpPostResponse::Json(..)
+        ));
+        let StreamableHttpPostResponse::Sse(mut response, _) = resumed.await.unwrap() else {
+            panic!("open HTTP response stream");
+        };
+        assert_eq!(calls.recv().await.as_deref(), Some("3"));
+        assert!(response.next().await.unwrap().is_ok());
+        assert_eq!(
+            slots.available_permits(),
+            1,
+            "handoff returns the JSON decode slot"
+        );
+        assert_eq!(post_streams.available_permits(), 0);
+        let get_resume = |last_event_id: &str| {
+            second.get_stream_with_max_sse_event_size(
+                endpoint.clone(),
+                None,
+                Some(last_event_id.to_owned()),
+                None,
+                empty_headers(),
+                64 * 1024,
+            )
+        };
+        let mut resumed = get_resume("cut-3").await.unwrap();
+        assert_eq!(calls.recv().await.as_deref(), Some("resume cut-3"));
+        assert_eq!(get_streams.available_permits(), 0);
+        assert_eq!(post_streams.available_permits(), 0);
+        assert!(
+            matches!(get_resume("cut-3").await, Err(super::StreamableHttpError::Io(error)) if error.kind() == std::io::ErrorKind::WouldBlock)
+        );
+        assert_eq!(calls.recv().await.as_deref(), Some("resume cut-3"));
+        assert!(matches!(
+            get_resume("unsupported").await,
+            Err(super::StreamableHttpError::ServerDoesNotSupportSse)
+        ));
+        assert_eq!(calls.recv().await.as_deref(), Some("resume unsupported"));
+        assert!(
+            matches!(second.post_message(endpoint.clone(), ping(5), None, None, empty_headers()).await,
+                Err(super::StreamableHttpError::Io(error)) if error.kind() == std::io::ErrorKind::WouldBlock)
+        );
+        assert_eq!(calls.recv().await.as_deref(), Some("5"));
+        assert!(matches!(
+            second
+                .post_message(endpoint.clone(), ping(4), None, None, empty_headers())
+                .await
+                .unwrap(),
+            StreamableHttpPostResponse::Json(..)
+        ));
+        assert_eq!(calls.recv().await.as_deref(), Some("4"));
+        drop(response);
+        assert_eq!(post_streams.available_permits(), 1);
+        assert_eq!(get_streams.available_permits(), 0);
+        assert!(resumed.next().await.unwrap().is_ok());
+        assert!(resumed.next().await.is_none());
+        assert!(resumed.next().await.is_none());
+        assert_eq!(get_streams.available_permits(), 1);
+        assert_eq!(
+            calls.try_recv(),
+            Err(tokio::sync::mpsc::error::TryRecvError::Empty)
         );
         server.abort();
         let _ = server.await;
@@ -2040,6 +3293,51 @@ mod tests {
             ownership.outstanding_requests(),
             0,
             "close leaves no request lifecycle state alive"
+        );
+    }
+
+    #[test]
+    fn workspace_http_reexec_proof_rejects_zero_tests_run() {
+        use std::os::unix::process::ExitStatusExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let proof_path = dir.path().join("proof.marker");
+        let empty_output = std::process::Output {
+            status: std::process::ExitStatus::from_raw(0),
+            stdout: b"\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 108 filtered out; finished in 0.00s\n\n".to_vec(),
+            stderr: Vec::new(),
+        };
+        assert!(
+            super::workspace_http::verify_reexec_proof(
+                "target::exact_test",
+                &empty_output,
+                &proof_path
+            )
+            .is_err()
+        );
+
+        std::fs::write(&proof_path, "target::exact_test").unwrap();
+        assert!(
+            super::workspace_http::verify_reexec_proof(
+                "target::exact_test",
+                &empty_output,
+                &proof_path
+            )
+            .is_err()
+        );
+
+        let passed_output = std::process::Output {
+            status: std::process::ExitStatus::from_raw(0),
+            stdout: b"\nrunning 1 test\ntest target::exact_test ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 107 filtered out; finished in 0.10s\n\n".to_vec(),
+            stderr: Vec::new(),
+        };
+        assert!(
+            super::workspace_http::verify_reexec_proof(
+                "target::exact_test",
+                &passed_output,
+                &proof_path
+            )
+            .is_ok()
         );
     }
 

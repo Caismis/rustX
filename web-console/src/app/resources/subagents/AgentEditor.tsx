@@ -2,7 +2,7 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { Tab, TabList, TabPanel, Tabs } from 'react-aria-components';
 import clsx from 'clsx';
-import type { NamedAgentProfileDocument, SourceSettings } from '../../../../../protocol/app-server/v82';
+import type { NamedAgentProfileDocument, SourceSettings } from '../../../../../protocol/app-server/v83';
 import type { AppServerClient } from '../../../client/app-server';
 import { useTranslation } from '../../../locale/react';
 import { catalogCss } from '../../../presentation/catalog/catalogCss';
@@ -33,14 +33,14 @@ export type AgentDraft = NamedAgentProfileDocument & { name?: string };
 interface Props {
   source: SourceSettings; target: SettingsTarget; host?: ProductHostWorkspaces; name?: string;
   models: string[]; profiles: ModelProfiles; initialDraft?: AgentDraft;
-  client?: AppServerClient; discover?: boolean; editable?: boolean;
+  client?: AppServerClient; executionSession?: string; discover?: boolean; editable?: boolean;
   loadMcpTools?: LoadMcpTools;
   onScopeChange?: (target: SettingsTarget, draft: AgentDraft) => void;
   onClose: () => void;
 }
 
 export function AgentEditor({
-  source, target, host, name, models, profiles, initialDraft, client,
+  source, target, host, name, models, profiles, initialDraft, client, executionSession,
   discover = true, editable = true, loadMcpTools, onScopeChange, onClose,
 }: Props) {
   const tx = useTranslation();
@@ -294,6 +294,7 @@ export function AgentEditor({
                       source={source}
                       scope={resourceScope}
                       active={discover}
+                      executionSession={executionSession}
                       value={value.skills ?? []}
                       change={skills => update({ skills })}
                     />

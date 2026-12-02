@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import type { RuntimeClientAgent } from '../../../../protocol/app-server/v82';
+import type { RuntimeClientAgent } from '../../../../protocol/app-server/v83';
 import { useTranslation } from '../../locale/react';
 import { StateDot } from '../../presentation/primitives/StateDot';
 import { Tooltip } from '../../presentation/primitives/Tooltip';

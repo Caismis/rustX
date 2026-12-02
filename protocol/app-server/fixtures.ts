@@ -1,5 +1,5 @@
 // Generated from serialized Rust DTOs.
-import type {ProtocolMessage} from './v82.js';
+import type {ProtocolMessage} from './v83.js';
 export const fixtures = [
   {
     "jsonrpc": "2.0",
@@ -13,6 +13,11 @@ export const fixtures = [
       "tool": "lookup",
       "arguments": {
         "key": "invoice"
+      },
+      "uploadScope": {
+        "callbackIncarnation": "server-incarnation",
+        "connectionIncarnation": "connection-fixture",
+        "subscriptionIncarnation": "subscription-fixture"
       }
     }
   },
@@ -107,6 +112,30 @@ export const fixtures = [
       "settings": {
         "cwd": "/workspace"
       }
+    }
+  },
+  {
+    "jsonrpc": "2.0",
+    "id": "edit-session-inputs",
+    "method": "session/inputsWrite",
+    "params": {
+      "session_id": "ses_00000000-0000-7000-8000-000000000001",
+      "expected_revision": 2,
+      "session_config": {
+        "operation": "replace",
+        "content": "[agent]\nworkflows = []\n"
+      },
+      "session_resources": {
+        "operation": "clear"
+      }
+    }
+  },
+  {
+    "jsonrpc": "2.0",
+    "id": "edit-session-inputs",
+    "result": {
+      "type": "session_inputs_written",
+      "revision": 3
     }
   },
   {
@@ -283,7 +312,7 @@ export const fixtures = [
     "id": "initialize-fixture",
     "method": "initialize",
     "params": {
-      "protocol_version": 82,
+      "protocol_version": 83,
       "client": {
         "name": "fixture-client",
         "version": "1"
@@ -301,7 +330,7 @@ export const fixtures = [
     "result": {
       "type": "initialized",
       "authority_id": "fixture-app-server-authority",
-      "protocol_version": 82,
+      "protocol_version": 83,
       "capabilities": {
         "upload_policy": {
           "max_concurrent_transfers": 2,
@@ -1734,14 +1763,14 @@ export const fixtures = [
           "builtin_tools": [
             {
               "name": "read",
-              "description": "Read a UTF-8 text file, or a supported PDF, DOCX, XLSX, or PPTX document, which is projected to deterministic Markdown text. Resolve relative paths from the execution cwd; absolute paths are used as host filesystem paths. Start at the 1-based offset (default 1). An optional positive limit bounds the returned lines; otherwise Read returns a contiguous prefix of at most 2000 complete lines and 50KB. Use the continuation offset shown in the result to read more.",
+              "description": "Read a UTF-8 text file, or a supported PDF, DOCX, XLSX, or PPTX document, which is projected to deterministic Markdown text. Resolve relative paths from the execution cwd; absolute paths refer to the Client filesystem. Start at the 1-based offset (default 1). An optional positive limit bounds the returned lines; otherwise Read returns a contiguous prefix of at most 2000 complete lines and 50KB. For a saved output locator, byte_offset reads a UTF-8 page starting at a zero-based byte position. Use the continuation shown in the result to read more.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
                   "path": {
                     "type": "string",
-                    "description": "A relative path resolved against the execution cwd, or an absolute\nhost filesystem path."
+                    "description": "A relative path resolved against the execution cwd, or an absolute\npath on the Client filesystem."
                   },
                   "offset": {
                     "type": "integer",
@@ -1754,6 +1783,12 @@ export const fixtures = [
                     "format": "uint64",
                     "minimum": 1,
                     "description": "An optional positive line limit. When omitted, Read continues until\nits complete-line 2000-line or 50KB boundary."
+                  },
+                  "byte_offset": {
+                    "type": "integer",
+                    "format": "uint64",
+                    "minimum": 0,
+                    "description": "A zero-based UTF-8 byte offset for a saved output locator. Leave\nboth line options unset when reading by bytes."
                   }
                 },
                 "required": [
@@ -1766,14 +1801,14 @@ export const fixtures = [
             },
             {
               "name": "read_image",
-              "description": "Read a static PNG image and return the image itself. Maximum encoded size 256 KiB, dimension 4096 pixels, total pixels 4,194,304. Animated PNG and other formats are unsupported. Relative paths resolve from the execution cwd; absolute paths use the host filesystem.",
+              "description": "Read a static PNG image and return the image itself. Maximum encoded size 256 KiB, dimension 4096 pixels, total pixels 4,194,304. Animated PNG and other formats are unsupported. Relative paths resolve from the execution cwd; absolute paths must stay within the Session's admitted Client workspace.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
                   "path": {
                     "type": "string",
-                    "description": "PNG file path. Relative paths resolve from the execution cwd.",
+                    "description": "PNG file path. Relative paths resolve from the execution cwd; absolute\npaths must stay within the Session's admitted Client workspace.",
                     "minLength": 1
                   }
                 },
@@ -1829,14 +1864,14 @@ export const fixtures = [
             },
             {
               "name": "write",
-              "description": "Create or replace a UTF-8 file. Resolve relative paths from the execution cwd; absolute paths are used as host filesystem paths. Missing parent directories are created automatically.",
+              "description": "Create or replace a UTF-8 file through the Session's admitted Execution Client. Resolve relative paths from the execution cwd; absolute paths refer to the Client filesystem. Official global skill directories are read-only. Missing parent directories are created automatically.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
                   "path": {
                     "type": "string",
-                    "description": "A relative path resolved against the execution cwd, or an absolute\nhost filesystem path."
+                    "description": "A relative path resolved against the execution cwd, or an absolute\npath on the Client filesystem."
                   },
                   "content": {
                     "type": "string",
@@ -1854,14 +1889,14 @@ export const fixtures = [
             },
             {
               "name": "edit",
-              "description": "Apply precise text replacements to a UTF-8 file. Resolve relative paths from the execution cwd; absolute paths are used as host filesystem paths. All oldText values match the same original snapshot. Exact matches are preferred, with a cautious Unicode-normalized fallback; ambiguous, overlapping, missing, or no-op edits fail without changing the file.",
+              "description": "Apply precise text replacements to a UTF-8 file through the Session's admitted Execution Client. Resolve relative paths from the execution cwd; absolute paths refer to the Client filesystem. Official global skill directories are read-only. All oldText values match the same original snapshot. Exact matches are preferred, with a cautious Unicode-normalized fallback; ambiguous, overlapping, missing, or no-op edits fail without changing the file.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
                   "path": {
                     "type": "string",
-                    "description": "A relative path resolved against the execution cwd, or an absolute\nhost filesystem path."
+                    "description": "A relative path resolved against the execution cwd, or an absolute\npath on the Client filesystem."
                   },
                   "edits": {
                     "type": "array",
@@ -1875,7 +1910,7 @@ export const fixtures = [
                           "minLength": 1
                         },
                         "newText": {
-                          "description": "The replacement text.",
+                          "description": "The replacement text — validated here, planned and applied by the\nadmitted Execution Client from the invocation arguments.",
                           "type": "string"
                         }
                       },
@@ -1900,7 +1935,7 @@ export const fixtures = [
             },
             {
               "name": "glob",
-              "description": "Find files whose path matches a glob pattern using the in-process traversal. Resolve a relative path from the execution cwd; absolute paths are used as host filesystem paths. The optional limit defaults to 1000 and may be larger. Results are plain text, sorted lexically, relative to the search root, and use POSIX separators. Hidden files, ignore-file behavior, and symlink traversal follow rustX's existing policy.",
+              "description": "Find files whose path matches a glob pattern through the Session's admitted Execution Client. Resolve a relative path from the execution cwd; absolute paths refer to the Client filesystem. The optional limit defaults to 1000 and may be larger. Results are plain text, sorted lexically, relative to the search root, and use POSIX separators. Hidden files, ignore-file behavior, and symlink traversal follow rustX's existing policy.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
@@ -1911,7 +1946,7 @@ export const fixtures = [
                   },
                   "path": {
                     "type": "string",
-                    "description": "An optional relative or absolute directory search root. Omit it to\nsearch the execution cwd."
+                    "description": "An optional relative or absolute directory search root on the Client filesystem. Omit it to search the\nexecution cwd."
                   },
                   "limit": {
                     "type": "integer",
@@ -1930,7 +1965,7 @@ export const fixtures = [
             },
             {
               "name": "grep",
-              "description": "Search UTF-8 text files for matching lines using an in-process search engine. Resolve a relative path from the execution cwd; absolute paths are used as host filesystem paths. The optional limit defaults to 100 and may be larger. Results are plain text; long lines are shortened to 500 characters and bounded results include instructions for continuing or refining the search. Hidden files are included and .gitignore behavior is unchanged.",
+              "description": "Search UTF-8 text files for matching lines through the Session's admitted Execution Client. Resolve a relative path from the execution cwd; absolute paths refer to the Client filesystem. The optional limit defaults to 100 and may be larger. Results are plain text; long lines are shortened to 500 characters and bounded results include instructions for continuing or refining the search. Hidden files are included and .gitignore behavior is unchanged.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
@@ -1941,7 +1976,7 @@ export const fixtures = [
                   },
                   "path": {
                     "type": "string",
-                    "description": "An optional relative or absolute directory/file search root. Omit it\nto search the execution cwd."
+                    "description": "An optional relative or absolute directory/file search root on the Client filesystem. Omit it to search the\nexecution cwd."
                   },
                   "glob": {
                     "type": "string",
@@ -2080,14 +2115,14 @@ export const fixtures = [
           "builtin_tools": [
             {
               "name": "read",
-              "description": "Read a UTF-8 text file, or a supported PDF, DOCX, XLSX, or PPTX document, which is projected to deterministic Markdown text. Resolve relative paths from the execution cwd; absolute paths are used as host filesystem paths. Start at the 1-based offset (default 1). An optional positive limit bounds the returned lines; otherwise Read returns a contiguous prefix of at most 2000 complete lines and 50KB. Use the continuation offset shown in the result to read more.",
+              "description": "Read a UTF-8 text file, or a supported PDF, DOCX, XLSX, or PPTX document, which is projected to deterministic Markdown text. Resolve relative paths from the execution cwd; absolute paths refer to the Client filesystem. Start at the 1-based offset (default 1). An optional positive limit bounds the returned lines; otherwise Read returns a contiguous prefix of at most 2000 complete lines and 50KB. For a saved output locator, byte_offset reads a UTF-8 page starting at a zero-based byte position. Use the continuation shown in the result to read more.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
                   "path": {
                     "type": "string",
-                    "description": "A relative path resolved against the execution cwd, or an absolute\nhost filesystem path."
+                    "description": "A relative path resolved against the execution cwd, or an absolute\npath on the Client filesystem."
                   },
                   "offset": {
                     "type": "integer",
@@ -2100,6 +2135,12 @@ export const fixtures = [
                     "format": "uint64",
                     "minimum": 1,
                     "description": "An optional positive line limit. When omitted, Read continues until\nits complete-line 2000-line or 50KB boundary."
+                  },
+                  "byte_offset": {
+                    "type": "integer",
+                    "format": "uint64",
+                    "minimum": 0,
+                    "description": "A zero-based UTF-8 byte offset for a saved output locator. Leave\nboth line options unset when reading by bytes."
                   }
                 },
                 "required": [
@@ -2112,14 +2153,14 @@ export const fixtures = [
             },
             {
               "name": "read_image",
-              "description": "Read a static PNG image and return the image itself. Maximum encoded size 256 KiB, dimension 4096 pixels, total pixels 4,194,304. Animated PNG and other formats are unsupported. Relative paths resolve from the execution cwd; absolute paths use the host filesystem.",
+              "description": "Read a static PNG image and return the image itself. Maximum encoded size 256 KiB, dimension 4096 pixels, total pixels 4,194,304. Animated PNG and other formats are unsupported. Relative paths resolve from the execution cwd; absolute paths must stay within the Session's admitted Client workspace.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
                   "path": {
                     "type": "string",
-                    "description": "PNG file path. Relative paths resolve from the execution cwd.",
+                    "description": "PNG file path. Relative paths resolve from the execution cwd; absolute\npaths must stay within the Session's admitted Client workspace.",
                     "minLength": 1
                   }
                 },
@@ -2175,14 +2216,14 @@ export const fixtures = [
             },
             {
               "name": "write",
-              "description": "Create or replace a UTF-8 file. Resolve relative paths from the execution cwd; absolute paths are used as host filesystem paths. Missing parent directories are created automatically.",
+              "description": "Create or replace a UTF-8 file through the Session's admitted Execution Client. Resolve relative paths from the execution cwd; absolute paths refer to the Client filesystem. Official global skill directories are read-only. Missing parent directories are created automatically.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
                   "path": {
                     "type": "string",
-                    "description": "A relative path resolved against the execution cwd, or an absolute\nhost filesystem path."
+                    "description": "A relative path resolved against the execution cwd, or an absolute\npath on the Client filesystem."
                   },
                   "content": {
                     "type": "string",
@@ -2200,14 +2241,14 @@ export const fixtures = [
             },
             {
               "name": "edit",
-              "description": "Apply precise text replacements to a UTF-8 file. Resolve relative paths from the execution cwd; absolute paths are used as host filesystem paths. All oldText values match the same original snapshot. Exact matches are preferred, with a cautious Unicode-normalized fallback; ambiguous, overlapping, missing, or no-op edits fail without changing the file.",
+              "description": "Apply precise text replacements to a UTF-8 file through the Session's admitted Execution Client. Resolve relative paths from the execution cwd; absolute paths refer to the Client filesystem. Official global skill directories are read-only. All oldText values match the same original snapshot. Exact matches are preferred, with a cautious Unicode-normalized fallback; ambiguous, overlapping, missing, or no-op edits fail without changing the file.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
                   "path": {
                     "type": "string",
-                    "description": "A relative path resolved against the execution cwd, or an absolute\nhost filesystem path."
+                    "description": "A relative path resolved against the execution cwd, or an absolute\npath on the Client filesystem."
                   },
                   "edits": {
                     "type": "array",
@@ -2221,7 +2262,7 @@ export const fixtures = [
                           "minLength": 1
                         },
                         "newText": {
-                          "description": "The replacement text.",
+                          "description": "The replacement text — validated here, planned and applied by the\nadmitted Execution Client from the invocation arguments.",
                           "type": "string"
                         }
                       },
@@ -2246,7 +2287,7 @@ export const fixtures = [
             },
             {
               "name": "glob",
-              "description": "Find files whose path matches a glob pattern using the in-process traversal. Resolve a relative path from the execution cwd; absolute paths are used as host filesystem paths. The optional limit defaults to 1000 and may be larger. Results are plain text, sorted lexically, relative to the search root, and use POSIX separators. Hidden files, ignore-file behavior, and symlink traversal follow rustX's existing policy.",
+              "description": "Find files whose path matches a glob pattern through the Session's admitted Execution Client. Resolve a relative path from the execution cwd; absolute paths refer to the Client filesystem. The optional limit defaults to 1000 and may be larger. Results are plain text, sorted lexically, relative to the search root, and use POSIX separators. Hidden files, ignore-file behavior, and symlink traversal follow rustX's existing policy.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
@@ -2257,7 +2298,7 @@ export const fixtures = [
                   },
                   "path": {
                     "type": "string",
-                    "description": "An optional relative or absolute directory search root. Omit it to\nsearch the execution cwd."
+                    "description": "An optional relative or absolute directory search root on the Client filesystem. Omit it to search the\nexecution cwd."
                   },
                   "limit": {
                     "type": "integer",
@@ -2276,7 +2317,7 @@ export const fixtures = [
             },
             {
               "name": "grep",
-              "description": "Search UTF-8 text files for matching lines using an in-process search engine. Resolve a relative path from the execution cwd; absolute paths are used as host filesystem paths. The optional limit defaults to 100 and may be larger. Results are plain text; long lines are shortened to 500 characters and bounded results include instructions for continuing or refining the search. Hidden files are included and .gitignore behavior is unchanged.",
+              "description": "Search UTF-8 text files for matching lines through the Session's admitted Execution Client. Resolve a relative path from the execution cwd; absolute paths refer to the Client filesystem. The optional limit defaults to 100 and may be larger. Results are plain text; long lines are shortened to 500 characters and bounded results include instructions for continuing or refining the search. Hidden files are included and .gitignore behavior is unchanged.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
@@ -2287,7 +2328,7 @@ export const fixtures = [
                   },
                   "path": {
                     "type": "string",
-                    "description": "An optional relative or absolute directory/file search root. Omit it\nto search the execution cwd."
+                    "description": "An optional relative or absolute directory/file search root on the Client filesystem. Omit it to search the\nexecution cwd."
                   },
                   "glob": {
                     "type": "string",
@@ -2426,14 +2467,14 @@ export const fixtures = [
           "builtin_tools": [
             {
               "name": "read",
-              "description": "Read a UTF-8 text file, or a supported PDF, DOCX, XLSX, or PPTX document, which is projected to deterministic Markdown text. Resolve relative paths from the execution cwd; absolute paths are used as host filesystem paths. Start at the 1-based offset (default 1). An optional positive limit bounds the returned lines; otherwise Read returns a contiguous prefix of at most 2000 complete lines and 50KB. Use the continuation offset shown in the result to read more.",
+              "description": "Read a UTF-8 text file, or a supported PDF, DOCX, XLSX, or PPTX document, which is projected to deterministic Markdown text. Resolve relative paths from the execution cwd; absolute paths refer to the Client filesystem. Start at the 1-based offset (default 1). An optional positive limit bounds the returned lines; otherwise Read returns a contiguous prefix of at most 2000 complete lines and 50KB. For a saved output locator, byte_offset reads a UTF-8 page starting at a zero-based byte position. Use the continuation shown in the result to read more.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
                   "path": {
                     "type": "string",
-                    "description": "A relative path resolved against the execution cwd, or an absolute\nhost filesystem path."
+                    "description": "A relative path resolved against the execution cwd, or an absolute\npath on the Client filesystem."
                   },
                   "offset": {
                     "type": "integer",
@@ -2446,6 +2487,12 @@ export const fixtures = [
                     "format": "uint64",
                     "minimum": 1,
                     "description": "An optional positive line limit. When omitted, Read continues until\nits complete-line 2000-line or 50KB boundary."
+                  },
+                  "byte_offset": {
+                    "type": "integer",
+                    "format": "uint64",
+                    "minimum": 0,
+                    "description": "A zero-based UTF-8 byte offset for a saved output locator. Leave\nboth line options unset when reading by bytes."
                   }
                 },
                 "required": [
@@ -2458,14 +2505,14 @@ export const fixtures = [
             },
             {
               "name": "read_image",
-              "description": "Read a static PNG image and return the image itself. Maximum encoded size 256 KiB, dimension 4096 pixels, total pixels 4,194,304. Animated PNG and other formats are unsupported. Relative paths resolve from the execution cwd; absolute paths use the host filesystem.",
+              "description": "Read a static PNG image and return the image itself. Maximum encoded size 256 KiB, dimension 4096 pixels, total pixels 4,194,304. Animated PNG and other formats are unsupported. Relative paths resolve from the execution cwd; absolute paths must stay within the Session's admitted Client workspace.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
                   "path": {
                     "type": "string",
-                    "description": "PNG file path. Relative paths resolve from the execution cwd.",
+                    "description": "PNG file path. Relative paths resolve from the execution cwd; absolute\npaths must stay within the Session's admitted Client workspace.",
                     "minLength": 1
                   }
                 },
@@ -2521,14 +2568,14 @@ export const fixtures = [
             },
             {
               "name": "write",
-              "description": "Create or replace a UTF-8 file. Resolve relative paths from the execution cwd; absolute paths are used as host filesystem paths. Missing parent directories are created automatically.",
+              "description": "Create or replace a UTF-8 file through the Session's admitted Execution Client. Resolve relative paths from the execution cwd; absolute paths refer to the Client filesystem. Official global skill directories are read-only. Missing parent directories are created automatically.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
                   "path": {
                     "type": "string",
-                    "description": "A relative path resolved against the execution cwd, or an absolute\nhost filesystem path."
+                    "description": "A relative path resolved against the execution cwd, or an absolute\npath on the Client filesystem."
                   },
                   "content": {
                     "type": "string",
@@ -2546,14 +2593,14 @@ export const fixtures = [
             },
             {
               "name": "edit",
-              "description": "Apply precise text replacements to a UTF-8 file. Resolve relative paths from the execution cwd; absolute paths are used as host filesystem paths. All oldText values match the same original snapshot. Exact matches are preferred, with a cautious Unicode-normalized fallback; ambiguous, overlapping, missing, or no-op edits fail without changing the file.",
+              "description": "Apply precise text replacements to a UTF-8 file through the Session's admitted Execution Client. Resolve relative paths from the execution cwd; absolute paths refer to the Client filesystem. Official global skill directories are read-only. All oldText values match the same original snapshot. Exact matches are preferred, with a cautious Unicode-normalized fallback; ambiguous, overlapping, missing, or no-op edits fail without changing the file.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
                   "path": {
                     "type": "string",
-                    "description": "A relative path resolved against the execution cwd, or an absolute\nhost filesystem path."
+                    "description": "A relative path resolved against the execution cwd, or an absolute\npath on the Client filesystem."
                   },
                   "edits": {
                     "type": "array",
@@ -2567,7 +2614,7 @@ export const fixtures = [
                           "minLength": 1
                         },
                         "newText": {
-                          "description": "The replacement text.",
+                          "description": "The replacement text — validated here, planned and applied by the\nadmitted Execution Client from the invocation arguments.",
                           "type": "string"
                         }
                       },
@@ -2592,7 +2639,7 @@ export const fixtures = [
             },
             {
               "name": "glob",
-              "description": "Find files whose path matches a glob pattern using the in-process traversal. Resolve a relative path from the execution cwd; absolute paths are used as host filesystem paths. The optional limit defaults to 1000 and may be larger. Results are plain text, sorted lexically, relative to the search root, and use POSIX separators. Hidden files, ignore-file behavior, and symlink traversal follow rustX's existing policy.",
+              "description": "Find files whose path matches a glob pattern through the Session's admitted Execution Client. Resolve a relative path from the execution cwd; absolute paths refer to the Client filesystem. The optional limit defaults to 1000 and may be larger. Results are plain text, sorted lexically, relative to the search root, and use POSIX separators. Hidden files, ignore-file behavior, and symlink traversal follow rustX's existing policy.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
@@ -2603,7 +2650,7 @@ export const fixtures = [
                   },
                   "path": {
                     "type": "string",
-                    "description": "An optional relative or absolute directory search root. Omit it to\nsearch the execution cwd."
+                    "description": "An optional relative or absolute directory search root on the Client filesystem. Omit it to search the\nexecution cwd."
                   },
                   "limit": {
                     "type": "integer",
@@ -2622,7 +2669,7 @@ export const fixtures = [
             },
             {
               "name": "grep",
-              "description": "Search UTF-8 text files for matching lines using an in-process search engine. Resolve a relative path from the execution cwd; absolute paths are used as host filesystem paths. The optional limit defaults to 100 and may be larger. Results are plain text; long lines are shortened to 500 characters and bounded results include instructions for continuing or refining the search. Hidden files are included and .gitignore behavior is unchanged.",
+              "description": "Search UTF-8 text files for matching lines through the Session's admitted Execution Client. Resolve a relative path from the execution cwd; absolute paths refer to the Client filesystem. The optional limit defaults to 100 and may be larger. Results are plain text; long lines are shortened to 500 characters and bounded results include instructions for continuing or refining the search. Hidden files are included and .gitignore behavior is unchanged.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
@@ -2633,7 +2680,7 @@ export const fixtures = [
                   },
                   "path": {
                     "type": "string",
-                    "description": "An optional relative or absolute directory/file search root. Omit it\nto search the execution cwd."
+                    "description": "An optional relative or absolute directory/file search root on the Client filesystem. Omit it to search the\nexecution cwd."
                   },
                   "glob": {
                     "type": "string",
@@ -2772,14 +2819,14 @@ export const fixtures = [
           "builtin_tools": [
             {
               "name": "read",
-              "description": "Read a UTF-8 text file, or a supported PDF, DOCX, XLSX, or PPTX document, which is projected to deterministic Markdown text. Resolve relative paths from the execution cwd; absolute paths are used as host filesystem paths. Start at the 1-based offset (default 1). An optional positive limit bounds the returned lines; otherwise Read returns a contiguous prefix of at most 2000 complete lines and 50KB. Use the continuation offset shown in the result to read more.",
+              "description": "Read a UTF-8 text file, or a supported PDF, DOCX, XLSX, or PPTX document, which is projected to deterministic Markdown text. Resolve relative paths from the execution cwd; absolute paths refer to the Client filesystem. Start at the 1-based offset (default 1). An optional positive limit bounds the returned lines; otherwise Read returns a contiguous prefix of at most 2000 complete lines and 50KB. For a saved output locator, byte_offset reads a UTF-8 page starting at a zero-based byte position. Use the continuation shown in the result to read more.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
                   "path": {
                     "type": "string",
-                    "description": "A relative path resolved against the execution cwd, or an absolute\nhost filesystem path."
+                    "description": "A relative path resolved against the execution cwd, or an absolute\npath on the Client filesystem."
                   },
                   "offset": {
                     "type": "integer",
@@ -2792,6 +2839,12 @@ export const fixtures = [
                     "format": "uint64",
                     "minimum": 1,
                     "description": "An optional positive line limit. When omitted, Read continues until\nits complete-line 2000-line or 50KB boundary."
+                  },
+                  "byte_offset": {
+                    "type": "integer",
+                    "format": "uint64",
+                    "minimum": 0,
+                    "description": "A zero-based UTF-8 byte offset for a saved output locator. Leave\nboth line options unset when reading by bytes."
                   }
                 },
                 "required": [
@@ -2804,14 +2857,14 @@ export const fixtures = [
             },
             {
               "name": "read_image",
-              "description": "Read a static PNG image and return the image itself. Maximum encoded size 256 KiB, dimension 4096 pixels, total pixels 4,194,304. Animated PNG and other formats are unsupported. Relative paths resolve from the execution cwd; absolute paths use the host filesystem.",
+              "description": "Read a static PNG image and return the image itself. Maximum encoded size 256 KiB, dimension 4096 pixels, total pixels 4,194,304. Animated PNG and other formats are unsupported. Relative paths resolve from the execution cwd; absolute paths must stay within the Session's admitted Client workspace.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
                   "path": {
                     "type": "string",
-                    "description": "PNG file path. Relative paths resolve from the execution cwd.",
+                    "description": "PNG file path. Relative paths resolve from the execution cwd; absolute\npaths must stay within the Session's admitted Client workspace.",
                     "minLength": 1
                   }
                 },
@@ -2867,14 +2920,14 @@ export const fixtures = [
             },
             {
               "name": "write",
-              "description": "Create or replace a UTF-8 file. Resolve relative paths from the execution cwd; absolute paths are used as host filesystem paths. Missing parent directories are created automatically.",
+              "description": "Create or replace a UTF-8 file through the Session's admitted Execution Client. Resolve relative paths from the execution cwd; absolute paths refer to the Client filesystem. Official global skill directories are read-only. Missing parent directories are created automatically.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
                   "path": {
                     "type": "string",
-                    "description": "A relative path resolved against the execution cwd, or an absolute\nhost filesystem path."
+                    "description": "A relative path resolved against the execution cwd, or an absolute\npath on the Client filesystem."
                   },
                   "content": {
                     "type": "string",
@@ -2892,14 +2945,14 @@ export const fixtures = [
             },
             {
               "name": "edit",
-              "description": "Apply precise text replacements to a UTF-8 file. Resolve relative paths from the execution cwd; absolute paths are used as host filesystem paths. All oldText values match the same original snapshot. Exact matches are preferred, with a cautious Unicode-normalized fallback; ambiguous, overlapping, missing, or no-op edits fail without changing the file.",
+              "description": "Apply precise text replacements to a UTF-8 file through the Session's admitted Execution Client. Resolve relative paths from the execution cwd; absolute paths refer to the Client filesystem. Official global skill directories are read-only. All oldText values match the same original snapshot. Exact matches are preferred, with a cautious Unicode-normalized fallback; ambiguous, overlapping, missing, or no-op edits fail without changing the file.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
                   "path": {
                     "type": "string",
-                    "description": "A relative path resolved against the execution cwd, or an absolute\nhost filesystem path."
+                    "description": "A relative path resolved against the execution cwd, or an absolute\npath on the Client filesystem."
                   },
                   "edits": {
                     "type": "array",
@@ -2913,7 +2966,7 @@ export const fixtures = [
                           "minLength": 1
                         },
                         "newText": {
-                          "description": "The replacement text.",
+                          "description": "The replacement text — validated here, planned and applied by the\nadmitted Execution Client from the invocation arguments.",
                           "type": "string"
                         }
                       },
@@ -2938,7 +2991,7 @@ export const fixtures = [
             },
             {
               "name": "glob",
-              "description": "Find files whose path matches a glob pattern using the in-process traversal. Resolve a relative path from the execution cwd; absolute paths are used as host filesystem paths. The optional limit defaults to 1000 and may be larger. Results are plain text, sorted lexically, relative to the search root, and use POSIX separators. Hidden files, ignore-file behavior, and symlink traversal follow rustX's existing policy.",
+              "description": "Find files whose path matches a glob pattern through the Session's admitted Execution Client. Resolve a relative path from the execution cwd; absolute paths refer to the Client filesystem. The optional limit defaults to 1000 and may be larger. Results are plain text, sorted lexically, relative to the search root, and use POSIX separators. Hidden files, ignore-file behavior, and symlink traversal follow rustX's existing policy.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
@@ -2949,7 +3002,7 @@ export const fixtures = [
                   },
                   "path": {
                     "type": "string",
-                    "description": "An optional relative or absolute directory search root. Omit it to\nsearch the execution cwd."
+                    "description": "An optional relative or absolute directory search root on the Client filesystem. Omit it to search the\nexecution cwd."
                   },
                   "limit": {
                     "type": "integer",
@@ -2968,7 +3021,7 @@ export const fixtures = [
             },
             {
               "name": "grep",
-              "description": "Search UTF-8 text files for matching lines using an in-process search engine. Resolve a relative path from the execution cwd; absolute paths are used as host filesystem paths. The optional limit defaults to 100 and may be larger. Results are plain text; long lines are shortened to 500 characters and bounded results include instructions for continuing or refining the search. Hidden files are included and .gitignore behavior is unchanged.",
+              "description": "Search UTF-8 text files for matching lines through the Session's admitted Execution Client. Resolve a relative path from the execution cwd; absolute paths refer to the Client filesystem. The optional limit defaults to 100 and may be larger. Results are plain text; long lines are shortened to 500 characters and bounded results include instructions for continuing or refining the search. Hidden files are included and .gitignore behavior is unchanged.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
@@ -2979,7 +3032,7 @@ export const fixtures = [
                   },
                   "path": {
                     "type": "string",
-                    "description": "An optional relative or absolute directory/file search root. Omit it\nto search the execution cwd."
+                    "description": "An optional relative or absolute directory/file search root on the Client filesystem. Omit it to search the\nexecution cwd."
                   },
                   "glob": {
                     "type": "string",
@@ -3118,14 +3171,14 @@ export const fixtures = [
           "builtin_tools": [
             {
               "name": "read",
-              "description": "Read a UTF-8 text file, or a supported PDF, DOCX, XLSX, or PPTX document, which is projected to deterministic Markdown text. Resolve relative paths from the execution cwd; absolute paths are used as host filesystem paths. Start at the 1-based offset (default 1). An optional positive limit bounds the returned lines; otherwise Read returns a contiguous prefix of at most 2000 complete lines and 50KB. Use the continuation offset shown in the result to read more.",
+              "description": "Read a UTF-8 text file, or a supported PDF, DOCX, XLSX, or PPTX document, which is projected to deterministic Markdown text. Resolve relative paths from the execution cwd; absolute paths refer to the Client filesystem. Start at the 1-based offset (default 1). An optional positive limit bounds the returned lines; otherwise Read returns a contiguous prefix of at most 2000 complete lines and 50KB. For a saved output locator, byte_offset reads a UTF-8 page starting at a zero-based byte position. Use the continuation shown in the result to read more.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
                   "path": {
                     "type": "string",
-                    "description": "A relative path resolved against the execution cwd, or an absolute\nhost filesystem path."
+                    "description": "A relative path resolved against the execution cwd, or an absolute\npath on the Client filesystem."
                   },
                   "offset": {
                     "type": "integer",
@@ -3138,6 +3191,12 @@ export const fixtures = [
                     "format": "uint64",
                     "minimum": 1,
                     "description": "An optional positive line limit. When omitted, Read continues until\nits complete-line 2000-line or 50KB boundary."
+                  },
+                  "byte_offset": {
+                    "type": "integer",
+                    "format": "uint64",
+                    "minimum": 0,
+                    "description": "A zero-based UTF-8 byte offset for a saved output locator. Leave\nboth line options unset when reading by bytes."
                   }
                 },
                 "required": [
@@ -3150,14 +3209,14 @@ export const fixtures = [
             },
             {
               "name": "read_image",
-              "description": "Read a static PNG image and return the image itself. Maximum encoded size 256 KiB, dimension 4096 pixels, total pixels 4,194,304. Animated PNG and other formats are unsupported. Relative paths resolve from the execution cwd; absolute paths use the host filesystem.",
+              "description": "Read a static PNG image and return the image itself. Maximum encoded size 256 KiB, dimension 4096 pixels, total pixels 4,194,304. Animated PNG and other formats are unsupported. Relative paths resolve from the execution cwd; absolute paths must stay within the Session's admitted Client workspace.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
                   "path": {
                     "type": "string",
-                    "description": "PNG file path. Relative paths resolve from the execution cwd.",
+                    "description": "PNG file path. Relative paths resolve from the execution cwd; absolute\npaths must stay within the Session's admitted Client workspace.",
                     "minLength": 1
                   }
                 },
@@ -3213,14 +3272,14 @@ export const fixtures = [
             },
             {
               "name": "write",
-              "description": "Create or replace a UTF-8 file. Resolve relative paths from the execution cwd; absolute paths are used as host filesystem paths. Missing parent directories are created automatically.",
+              "description": "Create or replace a UTF-8 file through the Session's admitted Execution Client. Resolve relative paths from the execution cwd; absolute paths refer to the Client filesystem. Official global skill directories are read-only. Missing parent directories are created automatically.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
                   "path": {
                     "type": "string",
-                    "description": "A relative path resolved against the execution cwd, or an absolute\nhost filesystem path."
+                    "description": "A relative path resolved against the execution cwd, or an absolute\npath on the Client filesystem."
                   },
                   "content": {
                     "type": "string",
@@ -3238,14 +3297,14 @@ export const fixtures = [
             },
             {
               "name": "edit",
-              "description": "Apply precise text replacements to a UTF-8 file. Resolve relative paths from the execution cwd; absolute paths are used as host filesystem paths. All oldText values match the same original snapshot. Exact matches are preferred, with a cautious Unicode-normalized fallback; ambiguous, overlapping, missing, or no-op edits fail without changing the file.",
+              "description": "Apply precise text replacements to a UTF-8 file through the Session's admitted Execution Client. Resolve relative paths from the execution cwd; absolute paths refer to the Client filesystem. Official global skill directories are read-only. All oldText values match the same original snapshot. Exact matches are preferred, with a cautious Unicode-normalized fallback; ambiguous, overlapping, missing, or no-op edits fail without changing the file.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
                   "path": {
                     "type": "string",
-                    "description": "A relative path resolved against the execution cwd, or an absolute\nhost filesystem path."
+                    "description": "A relative path resolved against the execution cwd, or an absolute\npath on the Client filesystem."
                   },
                   "edits": {
                     "type": "array",
@@ -3259,7 +3318,7 @@ export const fixtures = [
                           "minLength": 1
                         },
                         "newText": {
-                          "description": "The replacement text.",
+                          "description": "The replacement text — validated here, planned and applied by the\nadmitted Execution Client from the invocation arguments.",
                           "type": "string"
                         }
                       },
@@ -3284,7 +3343,7 @@ export const fixtures = [
             },
             {
               "name": "glob",
-              "description": "Find files whose path matches a glob pattern using the in-process traversal. Resolve a relative path from the execution cwd; absolute paths are used as host filesystem paths. The optional limit defaults to 1000 and may be larger. Results are plain text, sorted lexically, relative to the search root, and use POSIX separators. Hidden files, ignore-file behavior, and symlink traversal follow rustX's existing policy.",
+              "description": "Find files whose path matches a glob pattern through the Session's admitted Execution Client. Resolve a relative path from the execution cwd; absolute paths refer to the Client filesystem. The optional limit defaults to 1000 and may be larger. Results are plain text, sorted lexically, relative to the search root, and use POSIX separators. Hidden files, ignore-file behavior, and symlink traversal follow rustX's existing policy.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
@@ -3295,7 +3354,7 @@ export const fixtures = [
                   },
                   "path": {
                     "type": "string",
-                    "description": "An optional relative or absolute directory search root. Omit it to\nsearch the execution cwd."
+                    "description": "An optional relative or absolute directory search root on the Client filesystem. Omit it to search the\nexecution cwd."
                   },
                   "limit": {
                     "type": "integer",
@@ -3314,7 +3373,7 @@ export const fixtures = [
             },
             {
               "name": "grep",
-              "description": "Search UTF-8 text files for matching lines using an in-process search engine. Resolve a relative path from the execution cwd; absolute paths are used as host filesystem paths. The optional limit defaults to 100 and may be larger. Results are plain text; long lines are shortened to 500 characters and bounded results include instructions for continuing or refining the search. Hidden files are included and .gitignore behavior is unchanged.",
+              "description": "Search UTF-8 text files for matching lines through the Session's admitted Execution Client. Resolve a relative path from the execution cwd; absolute paths refer to the Client filesystem. The optional limit defaults to 100 and may be larger. Results are plain text; long lines are shortened to 500 characters and bounded results include instructions for continuing or refining the search. Hidden files are included and .gitignore behavior is unchanged.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
@@ -3325,7 +3384,7 @@ export const fixtures = [
                   },
                   "path": {
                     "type": "string",
-                    "description": "An optional relative or absolute directory/file search root. Omit it\nto search the execution cwd."
+                    "description": "An optional relative or absolute directory/file search root on the Client filesystem. Omit it to search the\nexecution cwd."
                   },
                   "glob": {
                     "type": "string",
@@ -3464,14 +3523,14 @@ export const fixtures = [
           "builtin_tools": [
             {
               "name": "read",
-              "description": "Read a UTF-8 text file, or a supported PDF, DOCX, XLSX, or PPTX document, which is projected to deterministic Markdown text. Resolve relative paths from the execution cwd; absolute paths are used as host filesystem paths. Start at the 1-based offset (default 1). An optional positive limit bounds the returned lines; otherwise Read returns a contiguous prefix of at most 2000 complete lines and 50KB. Use the continuation offset shown in the result to read more.",
+              "description": "Read a UTF-8 text file, or a supported PDF, DOCX, XLSX, or PPTX document, which is projected to deterministic Markdown text. Resolve relative paths from the execution cwd; absolute paths refer to the Client filesystem. Start at the 1-based offset (default 1). An optional positive limit bounds the returned lines; otherwise Read returns a contiguous prefix of at most 2000 complete lines and 50KB. For a saved output locator, byte_offset reads a UTF-8 page starting at a zero-based byte position. Use the continuation shown in the result to read more.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
                   "path": {
                     "type": "string",
-                    "description": "A relative path resolved against the execution cwd, or an absolute\nhost filesystem path."
+                    "description": "A relative path resolved against the execution cwd, or an absolute\npath on the Client filesystem."
                   },
                   "offset": {
                     "type": "integer",
@@ -3484,6 +3543,12 @@ export const fixtures = [
                     "format": "uint64",
                     "minimum": 1,
                     "description": "An optional positive line limit. When omitted, Read continues until\nits complete-line 2000-line or 50KB boundary."
+                  },
+                  "byte_offset": {
+                    "type": "integer",
+                    "format": "uint64",
+                    "minimum": 0,
+                    "description": "A zero-based UTF-8 byte offset for a saved output locator. Leave\nboth line options unset when reading by bytes."
                   }
                 },
                 "required": [
@@ -3496,14 +3561,14 @@ export const fixtures = [
             },
             {
               "name": "read_image",
-              "description": "Read a static PNG image and return the image itself. Maximum encoded size 256 KiB, dimension 4096 pixels, total pixels 4,194,304. Animated PNG and other formats are unsupported. Relative paths resolve from the execution cwd; absolute paths use the host filesystem.",
+              "description": "Read a static PNG image and return the image itself. Maximum encoded size 256 KiB, dimension 4096 pixels, total pixels 4,194,304. Animated PNG and other formats are unsupported. Relative paths resolve from the execution cwd; absolute paths must stay within the Session's admitted Client workspace.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
                   "path": {
                     "type": "string",
-                    "description": "PNG file path. Relative paths resolve from the execution cwd.",
+                    "description": "PNG file path. Relative paths resolve from the execution cwd; absolute\npaths must stay within the Session's admitted Client workspace.",
                     "minLength": 1
                   }
                 },
@@ -3559,14 +3624,14 @@ export const fixtures = [
             },
             {
               "name": "write",
-              "description": "Create or replace a UTF-8 file. Resolve relative paths from the execution cwd; absolute paths are used as host filesystem paths. Missing parent directories are created automatically.",
+              "description": "Create or replace a UTF-8 file through the Session's admitted Execution Client. Resolve relative paths from the execution cwd; absolute paths refer to the Client filesystem. Official global skill directories are read-only. Missing parent directories are created automatically.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
                   "path": {
                     "type": "string",
-                    "description": "A relative path resolved against the execution cwd, or an absolute\nhost filesystem path."
+                    "description": "A relative path resolved against the execution cwd, or an absolute\npath on the Client filesystem."
                   },
                   "content": {
                     "type": "string",
@@ -3584,14 +3649,14 @@ export const fixtures = [
             },
             {
               "name": "edit",
-              "description": "Apply precise text replacements to a UTF-8 file. Resolve relative paths from the execution cwd; absolute paths are used as host filesystem paths. All oldText values match the same original snapshot. Exact matches are preferred, with a cautious Unicode-normalized fallback; ambiguous, overlapping, missing, or no-op edits fail without changing the file.",
+              "description": "Apply precise text replacements to a UTF-8 file through the Session's admitted Execution Client. Resolve relative paths from the execution cwd; absolute paths refer to the Client filesystem. Official global skill directories are read-only. All oldText values match the same original snapshot. Exact matches are preferred, with a cautious Unicode-normalized fallback; ambiguous, overlapping, missing, or no-op edits fail without changing the file.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
                   "path": {
                     "type": "string",
-                    "description": "A relative path resolved against the execution cwd, or an absolute\nhost filesystem path."
+                    "description": "A relative path resolved against the execution cwd, or an absolute\npath on the Client filesystem."
                   },
                   "edits": {
                     "type": "array",
@@ -3605,7 +3670,7 @@ export const fixtures = [
                           "minLength": 1
                         },
                         "newText": {
-                          "description": "The replacement text.",
+                          "description": "The replacement text — validated here, planned and applied by the\nadmitted Execution Client from the invocation arguments.",
                           "type": "string"
                         }
                       },
@@ -3630,7 +3695,7 @@ export const fixtures = [
             },
             {
               "name": "glob",
-              "description": "Find files whose path matches a glob pattern using the in-process traversal. Resolve a relative path from the execution cwd; absolute paths are used as host filesystem paths. The optional limit defaults to 1000 and may be larger. Results are plain text, sorted lexically, relative to the search root, and use POSIX separators. Hidden files, ignore-file behavior, and symlink traversal follow rustX's existing policy.",
+              "description": "Find files whose path matches a glob pattern through the Session's admitted Execution Client. Resolve a relative path from the execution cwd; absolute paths refer to the Client filesystem. The optional limit defaults to 1000 and may be larger. Results are plain text, sorted lexically, relative to the search root, and use POSIX separators. Hidden files, ignore-file behavior, and symlink traversal follow rustX's existing policy.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
@@ -3641,7 +3706,7 @@ export const fixtures = [
                   },
                   "path": {
                     "type": "string",
-                    "description": "An optional relative or absolute directory search root. Omit it to\nsearch the execution cwd."
+                    "description": "An optional relative or absolute directory search root on the Client filesystem. Omit it to search the\nexecution cwd."
                   },
                   "limit": {
                     "type": "integer",
@@ -3660,7 +3725,7 @@ export const fixtures = [
             },
             {
               "name": "grep",
-              "description": "Search UTF-8 text files for matching lines using an in-process search engine. Resolve a relative path from the execution cwd; absolute paths are used as host filesystem paths. The optional limit defaults to 100 and may be larger. Results are plain text; long lines are shortened to 500 characters and bounded results include instructions for continuing or refining the search. Hidden files are included and .gitignore behavior is unchanged.",
+              "description": "Search UTF-8 text files for matching lines through the Session's admitted Execution Client. Resolve a relative path from the execution cwd; absolute paths refer to the Client filesystem. The optional limit defaults to 100 and may be larger. Results are plain text; long lines are shortened to 500 characters and bounded results include instructions for continuing or refining the search. Hidden files are included and .gitignore behavior is unchanged.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
@@ -3671,7 +3736,7 @@ export const fixtures = [
                   },
                   "path": {
                     "type": "string",
-                    "description": "An optional relative or absolute directory/file search root. Omit it\nto search the execution cwd."
+                    "description": "An optional relative or absolute directory/file search root on the Client filesystem. Omit it to search the\nexecution cwd."
                   },
                   "glob": {
                     "type": "string",
@@ -3810,14 +3875,14 @@ export const fixtures = [
           "builtin_tools": [
             {
               "name": "read",
-              "description": "Read a UTF-8 text file, or a supported PDF, DOCX, XLSX, or PPTX document, which is projected to deterministic Markdown text. Resolve relative paths from the execution cwd; absolute paths are used as host filesystem paths. Start at the 1-based offset (default 1). An optional positive limit bounds the returned lines; otherwise Read returns a contiguous prefix of at most 2000 complete lines and 50KB. Use the continuation offset shown in the result to read more.",
+              "description": "Read a UTF-8 text file, or a supported PDF, DOCX, XLSX, or PPTX document, which is projected to deterministic Markdown text. Resolve relative paths from the execution cwd; absolute paths refer to the Client filesystem. Start at the 1-based offset (default 1). An optional positive limit bounds the returned lines; otherwise Read returns a contiguous prefix of at most 2000 complete lines and 50KB. For a saved output locator, byte_offset reads a UTF-8 page starting at a zero-based byte position. Use the continuation shown in the result to read more.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
                   "path": {
                     "type": "string",
-                    "description": "A relative path resolved against the execution cwd, or an absolute\nhost filesystem path."
+                    "description": "A relative path resolved against the execution cwd, or an absolute\npath on the Client filesystem."
                   },
                   "offset": {
                     "type": "integer",
@@ -3830,6 +3895,12 @@ export const fixtures = [
                     "format": "uint64",
                     "minimum": 1,
                     "description": "An optional positive line limit. When omitted, Read continues until\nits complete-line 2000-line or 50KB boundary."
+                  },
+                  "byte_offset": {
+                    "type": "integer",
+                    "format": "uint64",
+                    "minimum": 0,
+                    "description": "A zero-based UTF-8 byte offset for a saved output locator. Leave\nboth line options unset when reading by bytes."
                   }
                 },
                 "required": [
@@ -3842,14 +3913,14 @@ export const fixtures = [
             },
             {
               "name": "read_image",
-              "description": "Read a static PNG image and return the image itself. Maximum encoded size 256 KiB, dimension 4096 pixels, total pixels 4,194,304. Animated PNG and other formats are unsupported. Relative paths resolve from the execution cwd; absolute paths use the host filesystem.",
+              "description": "Read a static PNG image and return the image itself. Maximum encoded size 256 KiB, dimension 4096 pixels, total pixels 4,194,304. Animated PNG and other formats are unsupported. Relative paths resolve from the execution cwd; absolute paths must stay within the Session's admitted Client workspace.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
                   "path": {
                     "type": "string",
-                    "description": "PNG file path. Relative paths resolve from the execution cwd.",
+                    "description": "PNG file path. Relative paths resolve from the execution cwd; absolute\npaths must stay within the Session's admitted Client workspace.",
                     "minLength": 1
                   }
                 },
@@ -3905,14 +3976,14 @@ export const fixtures = [
             },
             {
               "name": "write",
-              "description": "Create or replace a UTF-8 file. Resolve relative paths from the execution cwd; absolute paths are used as host filesystem paths. Missing parent directories are created automatically.",
+              "description": "Create or replace a UTF-8 file through the Session's admitted Execution Client. Resolve relative paths from the execution cwd; absolute paths refer to the Client filesystem. Official global skill directories are read-only. Missing parent directories are created automatically.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
                   "path": {
                     "type": "string",
-                    "description": "A relative path resolved against the execution cwd, or an absolute\nhost filesystem path."
+                    "description": "A relative path resolved against the execution cwd, or an absolute\npath on the Client filesystem."
                   },
                   "content": {
                     "type": "string",
@@ -3930,14 +4001,14 @@ export const fixtures = [
             },
             {
               "name": "edit",
-              "description": "Apply precise text replacements to a UTF-8 file. Resolve relative paths from the execution cwd; absolute paths are used as host filesystem paths. All oldText values match the same original snapshot. Exact matches are preferred, with a cautious Unicode-normalized fallback; ambiguous, overlapping, missing, or no-op edits fail without changing the file.",
+              "description": "Apply precise text replacements to a UTF-8 file through the Session's admitted Execution Client. Resolve relative paths from the execution cwd; absolute paths refer to the Client filesystem. Official global skill directories are read-only. All oldText values match the same original snapshot. Exact matches are preferred, with a cautious Unicode-normalized fallback; ambiguous, overlapping, missing, or no-op edits fail without changing the file.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
                   "path": {
                     "type": "string",
-                    "description": "A relative path resolved against the execution cwd, or an absolute\nhost filesystem path."
+                    "description": "A relative path resolved against the execution cwd, or an absolute\npath on the Client filesystem."
                   },
                   "edits": {
                     "type": "array",
@@ -3951,7 +4022,7 @@ export const fixtures = [
                           "minLength": 1
                         },
                         "newText": {
-                          "description": "The replacement text.",
+                          "description": "The replacement text — validated here, planned and applied by the\nadmitted Execution Client from the invocation arguments.",
                           "type": "string"
                         }
                       },
@@ -3976,7 +4047,7 @@ export const fixtures = [
             },
             {
               "name": "glob",
-              "description": "Find files whose path matches a glob pattern using the in-process traversal. Resolve a relative path from the execution cwd; absolute paths are used as host filesystem paths. The optional limit defaults to 1000 and may be larger. Results are plain text, sorted lexically, relative to the search root, and use POSIX separators. Hidden files, ignore-file behavior, and symlink traversal follow rustX's existing policy.",
+              "description": "Find files whose path matches a glob pattern through the Session's admitted Execution Client. Resolve a relative path from the execution cwd; absolute paths refer to the Client filesystem. The optional limit defaults to 1000 and may be larger. Results are plain text, sorted lexically, relative to the search root, and use POSIX separators. Hidden files, ignore-file behavior, and symlink traversal follow rustX's existing policy.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
@@ -3987,7 +4058,7 @@ export const fixtures = [
                   },
                   "path": {
                     "type": "string",
-                    "description": "An optional relative or absolute directory search root. Omit it to\nsearch the execution cwd."
+                    "description": "An optional relative or absolute directory search root on the Client filesystem. Omit it to search the\nexecution cwd."
                   },
                   "limit": {
                     "type": "integer",
@@ -4006,7 +4077,7 @@ export const fixtures = [
             },
             {
               "name": "grep",
-              "description": "Search UTF-8 text files for matching lines using an in-process search engine. Resolve a relative path from the execution cwd; absolute paths are used as host filesystem paths. The optional limit defaults to 100 and may be larger. Results are plain text; long lines are shortened to 500 characters and bounded results include instructions for continuing or refining the search. Hidden files are included and .gitignore behavior is unchanged.",
+              "description": "Search UTF-8 text files for matching lines through the Session's admitted Execution Client. Resolve a relative path from the execution cwd; absolute paths refer to the Client filesystem. The optional limit defaults to 100 and may be larger. Results are plain text; long lines are shortened to 500 characters and bounded results include instructions for continuing or refining the search. Hidden files are included and .gitignore behavior is unchanged.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
@@ -4017,7 +4088,7 @@ export const fixtures = [
                   },
                   "path": {
                     "type": "string",
-                    "description": "An optional relative or absolute directory/file search root. Omit it\nto search the execution cwd."
+                    "description": "An optional relative or absolute directory/file search root on the Client filesystem. Omit it to search the\nexecution cwd."
                   },
                   "glob": {
                     "type": "string",
@@ -5001,6 +5072,7 @@ export const fixtures = [
     "id": "environment-0",
     "method": "command/exec",
     "params": {
+      "sessionId": "ses_00000000-0000-7000-8000-000000000001",
       "command": [
         "/usr/bin/printf",
         "%s",
@@ -5052,6 +5124,7 @@ export const fixtures = [
     "id": "environment-4",
     "method": "fs/readFile",
     "params": {
+      "sessionId": "ses_00000000-0000-7000-8000-000000000001",
       "path": "/workspace/file",
       "offset": "0",
       "maxBytes": 65536,
@@ -5063,6 +5136,7 @@ export const fixtures = [
     "id": "environment-5",
     "method": "fs/writeFile",
     "params": {
+      "sessionId": "ses_00000000-0000-7000-8000-000000000001",
       "path": "/workspace/file",
       "dataBase64": "aGk=",
       "expectedRevision": "native-revision"
@@ -5073,6 +5147,7 @@ export const fixtures = [
     "id": "environment-6",
     "method": "fs/getMetadata",
     "params": {
+      "sessionId": "ses_00000000-0000-7000-8000-000000000001",
       "path": "/workspace/file"
     }
   },
@@ -5081,6 +5156,7 @@ export const fixtures = [
     "id": "environment-7",
     "method": "fs/readDirectory",
     "params": {
+      "sessionId": "ses_00000000-0000-7000-8000-000000000001",
       "path": "/workspace",
       "offset": 0,
       "limit": 32,
@@ -5092,6 +5168,7 @@ export const fixtures = [
     "id": "environment-8",
     "method": "fs/createDirectory",
     "params": {
+      "sessionId": "ses_00000000-0000-7000-8000-000000000001",
       "path": "/workspace/new",
       "recursive": true
     }
@@ -5101,6 +5178,7 @@ export const fixtures = [
     "id": "environment-9",
     "method": "fs/copy",
     "params": {
+      "sessionId": "ses_00000000-0000-7000-8000-000000000001",
       "sourcePath": "/workspace/file",
       "destinationPath": "/workspace/copy",
       "recursive": false
@@ -5111,6 +5189,7 @@ export const fixtures = [
     "id": "environment-10",
     "method": "fs/remove",
     "params": {
+      "sessionId": "ses_00000000-0000-7000-8000-000000000001",
       "path": "/workspace/file",
       "recursive": false,
       "force": false
@@ -5121,6 +5200,7 @@ export const fixtures = [
     "id": "environment-11",
     "method": "fs/watch",
     "params": {
+      "sessionId": "ses_00000000-0000-7000-8000-000000000001",
       "watchId": "watch-fixture",
       "path": "/workspace"
     }
@@ -5142,6 +5222,7 @@ export const fixtures = [
         "kind": "workspace",
         "directory": "/workspace"
       },
+      "execution_session": "ses_00000000-0000-7000-8000-000000000001",
       "offset": 0,
       "limit": 32,
       "expected_revision": null
@@ -5156,6 +5237,7 @@ export const fixtures = [
         "kind": "workspace",
         "directory": "/workspace"
       },
+      "execution_session": "ses_00000000-0000-7000-8000-000000000001",
       "name": "example",
       "kind": "instructions",
       "offset": "0",
@@ -5172,6 +5254,7 @@ export const fixtures = [
         "kind": "workspace",
         "directory": "/workspace"
       },
+      "execution_session": "ses_00000000-0000-7000-8000-000000000001",
       "id": "example",
       "expected_revision": "source-revision",
       "kind": "resources"

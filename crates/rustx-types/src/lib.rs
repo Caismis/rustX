@@ -88,9 +88,6 @@ pub mod tools {
 
     pub mod native {
         pub mod file_ops;
-        pub mod bash {
-            pub mod text;
-        }
     }
     pub mod output {
         pub mod stdout;
@@ -110,6 +107,7 @@ pub mod skills {
 
     pub mod identity;
     pub mod source;
+    pub mod tree;
 }
 
 pub mod capabilities {
@@ -188,8 +186,6 @@ pub mod runtime {
     pub mod continuation;
     pub mod interaction;
     pub mod monotonic;
-    pub mod process_supervision;
-    pub mod process_wait;
     pub mod subagent;
     pub mod types;
     pub mod workflow;
@@ -209,8 +205,4 @@ pub mod durable {
 }
 pub mod scheduler {
     pub mod calendar;
-}
-
-pub mod workspace_changes {
-    pub mod capture;
 }

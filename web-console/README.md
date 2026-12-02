@@ -74,7 +74,7 @@ that operator-owned integration. Use the launcher for complete local composition
 
 Native authentication admits trusted clients of one user's App Server. WebUI,
 TUI and external clients may share writable attachments to one Conversation.
-The browser sends subprotocols `rustx.app-server.v82` and `rustx-token.<base64url-no-pad(token bytes)>` in its
+The browser sends subprotocols `rustx.app-server.v83` and `rustx-token.<base64url-no-pad(token bytes)>` in its
 WebSocket handshake. No arbitrary authorization header, native URL credential,
 OAuth, tenancy, BFF or production hosting layer is introduced. Use the matching
 App Server transport token, never a provider key. Provider/MCP credentials are
@@ -135,7 +135,7 @@ and never rewrites an unsaved draft's base outside the explicit review workflow.
   come from `snapshot.messages`; current activity comes from `snapshot.attempt`.
   An in-flight message with an already committed ID is suppressed. No Harness
   event model, fake V3 Session log, optimistic conversation or event reducer exists.
-- `src/client/`: one WebSocket, generated `protocol/app-server/v82.ts` unions,
+- `src/client/`: one WebSocket, generated `protocol/app-server/v83.ts` unions,
   correlation IDs, initialize/capabilities, bounded requests, native routing,
   replaceable snapshots, connection/attachment fences and wire observer. Rust DTOs
   remain authoritative. The shared generator normalizes schema `$ref` siblings
@@ -419,7 +419,7 @@ emulator over real HTTP/SSE, with the ordinary App Server and native Tools:
 
 ```sh
 # repository root
-cargo build --bins
+cargo build --workspace --bins
 cd test-support/fake-provider
 uv sync --frozen
 cd ../../web-console
@@ -658,7 +658,7 @@ Host restarts. These are user-operated shells with the Host
 user's filesystem permissions, independent of agent approval policies. Host
 transport/provider secrets are not copied into the shell environment.
 
-Run `cargo build --bins --locked`, `pnpm install --frozen-lockfile` and
+Run `cargo build --workspace --bins --locked`, `pnpm install --frozen-lockfile` and
 `pnpm build:host` after updating. The Product Host launcher supplies the
 `interactive-supervisor` sibling of its selected native binary; an unconfigured
 Host cannot admit terminal execution. The reviewed `node-pty` build
@@ -717,7 +717,7 @@ checked write; a conflict keeps local changes for explicit reconciliation.
 See [the authoring contract](../docs/workflow-authoring.md) and [design, evidence
 and test traceability](../docs/workflow-visual-editor.md).
 
-Existing Workspace row status uses Native v82 Thread status independently of full
+Existing Workspace row status uses Native v83 Thread status independently of full
 transcript attachments. Exact Thread identity and process-local revision order
 snapshots and notifications; reconnect/overflow repairs use pure reads. Runtime
 status, connection availability and native Turn outcomes remain separate.
