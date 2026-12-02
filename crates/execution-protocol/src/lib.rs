@@ -24,6 +24,7 @@ pub mod mcp;
 pub mod mcp_environment;
 pub mod process;
 pub mod save;
+pub mod skills;
 pub mod transport;
 pub mod watch;
 
@@ -39,7 +40,8 @@ pub const EXECUTION_PATH: &str = "/execution/v10";
 /// allocation; raw payload size never relaxes this bound.
 pub const MAX_ENCODED_FRAME_BYTES: usize = 1024 * 1024;
 
-/// Maximum size of one raw content chunk before encoding (64 KiB). Encoding
+/// Maximum size of one ordinary tool raw chunk before encoding (64 KiB).
+/// User Skill transfer uses [`skills::MAX_SKILL_CHUNK_BYTES`] instead. Encoding
 /// expansion still counts against [`MAX_ENCODED_FRAME_BYTES`].
 pub const MAX_RAW_CHUNK_BYTES: usize = 64 * 1024;
 
@@ -487,6 +489,8 @@ pub enum Capability {
     StdioMcp,
     /// Frozen Managed Python resources and Client-local Store preparation.
     ManagedPython,
+    /// Inquiry and bounded synchronization of the Client's global User Skills.
+    UserSkills,
     /// Bounded byte-chunk content transfer and upload staging.
     ContentTransfer,
     /// Client-owned managed output: private allocation, unpublished
@@ -1079,6 +1083,8 @@ pub enum TreeMutation {
 pub enum ClientRequest {
     /// A liveness probe.
     Ping,
+    /// A narrowly scoped inquiry about the Client's official User Skill root.
+    UserSkills(crate::skills::Request),
     /// One managed-process operation request — register, start, query,
     /// ordered output paging, stdin, resize, close, release.
     Process(crate::process::ProcessRequest),
@@ -1410,6 +1416,8 @@ pub enum EditRefusal {
 pub enum ClientReply {
     /// The reply to a `Ping`.
     Pong,
+    /// The result of a Client User Skill inquiry.
+    UserSkills(crate::skills::Reply),
     /// The reply to a `Process` request.
     Process(crate::process::ProcessReply),
     /// A reply from the Client-owned stdio MCP session.
@@ -1705,6 +1713,8 @@ pub enum ReadError {
     SearchNeedsDirectory,
     /// A directory listing has more than [`MAX_DIRECTORY_NAMES`] entries.
     DirectoryEntryLimit,
+    /// A User Skill transfer or its retained cache exceeds a stated bound.
+    SkillTooLarge,
     /// The read could not be completed for another reason.
     Unavailable,
     /// The official User Skill collection could not be safely identified.

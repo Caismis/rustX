@@ -74,7 +74,8 @@ and directory-page readers —
 The implemented Client supports authenticated local and WebSocket binding,
 bounded file queries and tree mutations, conditional writes and edits,
 supervised processes, workspace observation, file watches, Workspace
-Python, managed output, stdio MCP and Managed Python. The authenticated Hello advertises the
+Python, managed output, stdio MCP, Managed Python and bounded User Skill
+synchronization. The authenticated Hello advertises the
 individual services that this Client implements. The Server checks the
 specific capability before dispatch.
 
@@ -1069,7 +1070,9 @@ no second set may exist.
 | Bound | Value |
 | --- | --- |
 | Encoded transport frame (envelope included) | `MAX_ENCODED_FRAME_BYTES` = 1 MiB |
-| Raw content chunk before encoding | `MAX_RAW_CHUNK_BYTES` = 64 KiB |
+| Generic raw content chunk before encoding | `MAX_RAW_CHUNK_BYTES` = 64 KiB |
+| User Skill transfer raw chunk before encoding | `skills::MAX_SKILL_CHUNK_BYTES` = 512 KiB (User Skill transfer only) |
+| User Skill `Entries` batch | `skills::MAX_BATCH_ENTRIES` = 128 entries, `skills::MAX_BATCH_PATH_BYTES` = 32 KiB of path names, `skills::MAX_BATCH_BYTES` = 512 KiB of decoded file payload |
 | Data records per connection | `MAX_DATA_RECORDS_PER_CONNECTION` = 8 |
 | Control records per connection | `MAX_CONTROL_RECORDS_PER_CONNECTION` = 4 |
 | Optional Server → Client save absolute deadline | `OPTIONAL_SAVE_DEADLINE` = 5 s |

@@ -12,9 +12,9 @@ MIRRORS = (
     "http://azure.archive.ubuntu.com/ubuntu/\tpriority:2\n"
 )
 APT_OPTIONS = [
-    "-o", "Acquire::http::Timeout=30",
-    "-o", "Acquire::https::Timeout=30",
-    "-o", "Acquire::Retries=2",
+    "-o", "Acquire::http::Timeout=10",
+    "-o", "Acquire::https::Timeout=10",
+    "-o", "Acquire::Retries=0",
     "-o", "APT::Update::Error-Mode=any",
 ]
 
@@ -40,9 +40,9 @@ def install(packages):
         raise RuntimeError("the GitHub Ubuntu runner's APT mirror list is missing")
     MIRROR_LIST.write_text(MIRRORS)
     disable_microsoft_source()
-    # These are connection/idle deadlines and bounded file retries, not test
-    # retries or a larger job budget. Any index failure must stop installation
-    # rather than use stale metadata from the previous mirror.
+    # These connection/idle deadlines let APT try the next mirror promptly;
+    # there are no additional per-file retries. An index failure stops
+    # installation rather than using stale metadata from the previous mirror.
     subprocess.run(["apt-get", *APT_OPTIONS, "update"], check=True)
     subprocess.run(["apt-get", *APT_OPTIONS, "install", "--yes", *packages], check=True)
 

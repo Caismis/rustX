@@ -1,0 +1,61 @@
+{
+  "scenario": "one User package, 1 MiB SKILL.md and eight 1 MiB regular attachments; fresh separate Client HOME for each pair; warm OS page cache; admitted Unix Client",
+  "scope": "eager User discovery, marker hashing/revalidation, transfer or retain and Client-visible catalog return after Client admission; excludes artifact preparation, process startup and other Session configuration; no fingerprint wait",
+  "profile": "debug, debug info disabled",
+  "absolute_budget_ms": 120000,
+  "samples": [
+    {
+      "run": 1,
+      "phase": "cold",
+      "elapsed_ms": 390.348349,
+      "transferred_bytes": 9437184
+    },
+    {
+      "run": 1,
+      "phase": "hit",
+      "elapsed_ms": 29.384686,
+      "transferred_bytes": 0
+    },
+    {
+      "run": 2,
+      "phase": "cold",
+      "elapsed_ms": 379.259525,
+      "transferred_bytes": 9437184
+    },
+    {
+      "run": 2,
+      "phase": "hit",
+      "elapsed_ms": 28.685774000000002,
+      "transferred_bytes": 0
+    },
+    {
+      "run": 3,
+      "phase": "cold",
+      "elapsed_ms": 399.63272700000005,
+      "transferred_bytes": 9437184
+    },
+    {
+      "run": 3,
+      "phase": "hit",
+      "elapsed_ms": 29.704495,
+      "transferred_bytes": 0
+    }
+  ],
+  "base_revision": "2665278c48c7b06a038858eb984f8fd334cb50a5",
+  "source_state": "Host eager deadline/link/WSS review changes in working tree; current staged Client lifecycle changes",
+  "measured_at_utc": "2026-11-30T07:10:52.187622+00:00",
+  "platform": "Linux x86_64",
+  "measurement_conditions": "Warm OS page cache; no process-start timing; development host workload was not isolated",
+  "summary": {
+    "cold": {
+      "min_ms": 379.259525,
+      "median_ms": 390.348349,
+      "max_ms": 399.63272700000005
+    },
+    "hit": {
+      "min_ms": 28.685774000000002,
+      "median_ms": 29.384686,
+      "max_ms": 29.704495
+    }
+  }
+}

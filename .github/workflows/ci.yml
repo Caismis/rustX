@@ -1177,6 +1177,14 @@ jobs:
         # a skip that excludes nothing fails the lane checker.
         run: '/usr/bin/time -l cargo test -p rustx --lib --bins --all-features --locked -- --skip local_runtime::session_runtime_manager::tests::'
 
+      # The broader Session manager suite stays excluded above. This bind
+      # exercises Darwin mount evidence through the real local Client.
+      - name: Verify read-only shared User Skill binding on macOS
+        run: >-
+          cargo test -p rustx --lib --all-features --locked
+          -- local_runtime::session_runtime_manager::tests::configuration::session_creation::shared_skill_readonly::readonly_shared_user_package_binds_without_opening_cache
+          --exact
+
       - name: Run the external boundary targets
         env:
           RUSTX_REQUIRE_PROVIDER_EMULATOR: "1"

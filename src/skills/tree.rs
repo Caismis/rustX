@@ -48,6 +48,11 @@ impl Client<'_> {
         Ok(self.endpoint.client_user_root()?.join(".agents/skills"))
     }
 
+    pub(super) fn with_deadline(mut self, deadline: Instant) -> Self {
+        self.deadline = self.deadline.min(deadline);
+        self
+    }
+
     pub(super) fn into_observations(self) -> ObservedSkillDirectories {
         self.observations.into_inner()
     }

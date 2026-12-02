@@ -53,9 +53,14 @@ mod mutation;
 mod process;
 mod saves;
 mod search;
+mod skill_transfer;
+mod skill_worker;
+mod skills;
 mod terminal;
 mod tree;
 mod watch;
+
+const CLIENT_TEARDOWN_BUDGET: Duration = Duration::from_secs(4);
 
 // The document decoder's policy constants and the wire's must be the
 // same values — the decoder crate cannot depend on the protocol crate,
@@ -312,6 +317,7 @@ fn run(
             Capability::ManagedOutput,
             Capability::StdioMcp,
             Capability::ManagedPython,
+            Capability::UserSkills,
         ]),
         credential: bootstrap.credential,
     };
@@ -422,13 +428,43 @@ fn recover_pair(
 
 #[allow(clippy::too_many_lines)] // One binding's data/control and MCP ownership lifecycle.
 fn serve_session(
-    mut pair: Pair,
+    pair: Pair,
     root: &PackageDirectory,
     reconnect: impl Fn(Instant) -> Result<Pair, PairFailure>,
     grants: mcp_environment::Grants,
 ) -> Result<(), String> {
+    serve_session_with_cleanup(
+        pair,
+        root,
+        reconnect,
+        grants,
+        Arc::new(Mutex::new(skills::UserSkills::from_environment())),
+        &Arc::new(ClientRevocation::default()),
+        rustx_execution_protocol::DETACHED_CLIENT_RETENTION,
+        rustx_execution_client::workspace_python::cleanup_process_scratch,
+    )
+}
+
+#[allow(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    reason = "one Client binding and lane-recovery lifecycle"
+)]
+fn serve_session_with_cleanup(
+    mut pair: Pair,
+    root: &PackageDirectory,
+    reconnect: impl Fn(Instant) -> Result<Pair, PairFailure>,
+    grants: mcp_environment::Grants,
+    skills: Arc<Mutex<skills::UserSkills>>,
+    revocation: &Arc<ClientRevocation>,
+    recovery_retention: Duration,
+    cleanup_scratch: impl FnOnce() -> io::Result<()>,
+) -> Result<(), String> {
     let admission = pair.admission.clone();
     let saves = Arc::new(Mutex::new(saves::Saves::new(admission.clone())));
+    let mut recovery_cutoff = None;
+    let mut exit_cutoff = None;
+    let mut failed_reset = None;
     let operations = Arc::new(
         process::Operations::new(admission.clone()).map_err(|error| handshake_error(&error))?,
     );
@@ -444,17 +480,20 @@ fn serve_session(
                     mcp: mcp::Sessions::default(),
                     python: managed_python::Catalog::new(&admission.workspace),
                     changes: changes::Changes::default(),
+                    workspace_observation: changes::WorkspaceObservation::default(),
+                    skills: skills.clone(),
+                    skill_lane: Arc::default(),
                     next_ticket: None,
                     mcp_environment: grants,
                     #[cfg(test)]
                     data_hold: None,
                 };
-                let revocation = Arc::new(ClientRevocation::default());
-                let mut recovery_cutoff = None;
+                state.workspace_observation.poll(&operations);
                 let mut watches = Arc::new(watch::Watches::new());
                 loop {
                     let arbitration = Arc::new(mutation::Arbitration::new());
                     let mcp_lane = state.mcp.bind_lane(operations.auxiliary_signal());
+                    state.skill_lane = Arc::default();
                     let shutdown = pair
                         .data
                         .shutdown_handle()
@@ -467,6 +506,8 @@ fn serve_session(
                         watches.clone(),
                         saves.clone(),
                         state.python.cleanup(),
+                        state.skill_lane.clone(),
+                        skills.clone(),
                         mcp_lane.clone(),
                         revocation.clone(),
                     );
@@ -479,25 +520,37 @@ fn serve_session(
                         &watches,
                         &saves,
                         &mut state,
-                        &revocation,
+                        revocation,
                     );
-                    // A detached data lane may reconnect for other Client
-                    // operations, but each stdio MCP group belongs to the
-                    // disconnected transport and must stop immediately.
-                    arbitration.request_revoke();
+                    let cutoff = state.skill_lane.disconnect(&arbitration) + recovery_retention;
                     mcp_lane.cancel();
-                    let now = Instant::now();
-                    let cutoff = now + rustx_execution_protocol::DETACHED_CLIENT_RETENTION;
                     let control_end = control.stop();
                     pair.data.shutdown();
+                    let cutoff = if revocation.started() {
+                        *recovery_cutoff.get_or_insert(cutoff)
+                    } else {
+                        recovery_cutoff = None;
+                        cutoff
+                    };
+                    exit_cutoff = Some(cutoff);
                     if !mcp_lane.settle_by(cutoff) {
                         break Err(String::from("unresolved stdio MCP cleanup"));
                     }
+                    // During terminal revocation the cleanup worker owns the
+                    // Skill registry. Re-pairing must not wait for its I/O.
                     if !revocation.started() {
                         if !watches.shutdown() {
                             break Err(String::from("unresolved watch cleanup"));
                         }
                         watches = Arc::new(watch::Watches::new());
+                        // A recoverable loss discards its private stage while
+                        // preserving catalog leases. Do not admit a replacement
+                        // lane until this physical reset has settled in budget.
+                        let reset = Arc::new(skills::SkillCleanup::default());
+                        if !reset.reset_by(skills.clone(), &revocation.skill_worker, cutoff) {
+                            failed_reset = Some(reset);
+                            break Err(String::from("unresolved User Skill transfer cleanup"));
+                        }
                     }
                     if control_end == ControlEnd::Revoked {
                         break Ok(());
@@ -507,12 +560,6 @@ fn serve_session(
                     {
                         break Err(String::from("execution pair violated the protocol"));
                     }
-                    let cutoff = if revocation.started() {
-                        *recovery_cutoff.get_or_insert(cutoff)
-                    } else {
-                        recovery_cutoff = None;
-                        cutoff
-                    };
                     match recover_pair(&reconnect, &admission, cutoff) {
                         Ok(Some(recovered)) => pair = recovered,
                         Ok(None) => break Ok(()),
@@ -525,13 +572,45 @@ fn serve_session(
         drop(stop);
         result
     });
-    // An unresolved worker is never reported as a clean exit.
+    // Skill teardown and independent outputs must all be attempted before
+    // reporting any failure. Scratch still depends on physical process settlement.
     let operations_settled = operations.shutdown();
-    if !saves.lock().expect("managed output").close() {
+    let skills_settled = if let Some(reset) = failed_reset {
+        // This reset owns the registry until it settles. A terminal close
+        // would duplicate its work or block on the same outstanding I/O.
+        reset.abandon_unowned(skills);
+        false
+    } else if revocation.settled() {
+        // A confirmed receipt already proved Skill settlement within its turn.
+        true
+    } else {
+        let cutoff = if revocation.started() {
+            recovery_cutoff
+                .or(exit_cutoff)
+                .unwrap_or_else(|| Instant::now() + CLIENT_TEARDOWN_BUDGET)
+        } else {
+            // A successful ordinary reset can outlive re-pair's retention
+            // window. Terminal cleanup gets the existing teardown budget.
+            Instant::now() + CLIENT_TEARDOWN_BUDGET
+        };
+        let settled = revocation
+            .skills
+            .close_by(skills.clone(), &revocation.skill_worker, cutoff);
+        if !settled {
+            // Data and control owners are joined. If no worker owns the
+            // registry, leave its verified private stage for next-bind recovery.
+            revocation.skills.abandon_unowned(skills);
+        }
+        settled
+    };
+    let saves_settled = saves.lock().expect("managed output").close();
+    let drained = operations_settled.and_then(|()| cleanup_scratch());
+    if !skills_settled {
+        return Err(String::from("unresolved User Skill transfer cleanup"));
+    }
+    if !saves_settled {
         return Err(String::from("unresolved managed output cleanup"));
     }
-    let drained = operations_settled
-        .and_then(|()| rustx_execution_client::workspace_python::cleanup_process_scratch());
     match (result, drained) {
         (Ok(()), Ok(())) => Ok(()),
         (Err(error), _) => Err(error),
@@ -647,18 +726,22 @@ struct ClientControlWorker {
 
 /// One admitted instance's terminal cut survives authenticated re-pairing.
 #[derive(Default)]
-struct ClientRevocation(AtomicU8);
+struct ClientRevocation {
+    state: AtomicU8,
+    skills: Arc<skills::SkillCleanup>,
+    skill_worker: skill_worker::Worker,
+}
 
 impl ClientRevocation {
     const CLOSING: u8 = 1;
     const SETTLED: u8 = 2;
 
     fn started(&self) -> bool {
-        self.0.load(Ordering::Acquire) >= Self::CLOSING
+        self.state.load(Ordering::Acquire) >= Self::CLOSING
     }
 
     fn settled(&self) -> bool {
-        self.0.load(Ordering::Acquire) == Self::SETTLED
+        self.state.load(Ordering::Acquire) == Self::SETTLED
     }
 }
 
@@ -686,11 +769,12 @@ struct LaneFence {
     arbitration: std::sync::Arc<mutation::Arbitration>,
     data_shutdown: rustx_execution_transport::ChannelShutdown,
     mcp_lane: Arc<mcp::Lane>,
+    skill_lane: Arc<skill_worker::Lane>,
 }
 
 impl Drop for LaneFence {
     fn drop(&mut self) {
-        self.arbitration.request_revoke();
+        self.skill_lane.disconnect(&self.arbitration);
         self.mcp_lane.cancel();
         self.data_shutdown.shutdown();
         // The counted process owner records settlement asynchronously;
@@ -714,26 +798,38 @@ fn settle_revocation(
     watches: &watch::Watches,
     saves: &std::sync::Arc<std::sync::Mutex<saves::Saves>>,
     python: &managed_python::SourceCleanup,
+    skills: &Arc<Mutex<skills::UserSkills>>,
+    revocation: &ClientRevocation,
 ) -> bool {
     // Leave time in the Server's command budget for the physical receipt.
-    let cutoff = std::time::Instant::now() + std::time::Duration::from_secs(4);
+    let cutoff = Instant::now() + CLIENT_TEARDOWN_BUDGET;
     arbitration.request_revoke();
     operations.revoke();
+    // Transfer physical ownership before another teardown drain can exhaust
+    // this turn's budget; the same worker survives an authenticated re-pair.
+    let _ = revocation
+        .skills
+        .start_by(skills.clone(), &revocation.skill_worker, cutoff);
     let grants_settled = arbitration.revoke_by(cutoff);
     let watches_settled = watches.shutdown();
     let remaining = cutoff.saturating_duration_since(std::time::Instant::now());
     let processes_settled = operations.finish_revocation(remaining);
     let python_settled = python.close();
     let saves_settled = saves::Saves::close_by(saves, cutoff);
+    let skills_settled =
+        revocation
+            .skills
+            .close_by(skills.clone(), &revocation.skill_worker, cutoff);
     let settled = grants_settled
         && watches_settled
         && processes_settled.is_ok()
         && python_settled
-        && saves_settled;
+        && saves_settled
+        && skills_settled;
     #[cfg(target_os = "linux")]
     let settled =
         settled && rustx_process_supervisor::client_domain::release_staging(cutoff).is_ok();
-    settled
+    settled && Instant::now() < cutoff
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -745,6 +841,8 @@ fn client_control_worker(
     watches: std::sync::Arc<watch::Watches>,
     saves: std::sync::Arc<std::sync::Mutex<saves::Saves>>,
     python: managed_python::SourceCleanup,
+    skill_lane: Arc<skill_worker::Lane>,
+    skills: Arc<Mutex<skills::UserSkills>>,
     mcp_lane: Arc<mcp::Lane>,
     revocation: Arc<ClientRevocation>,
 ) -> ClientControlWorker {
@@ -761,6 +859,7 @@ fn client_control_worker(
                 arbitration: worker_arbitration.clone(),
                 data_shutdown,
                 mcp_lane,
+                skill_lane,
             };
             let mut sequence = 1_u64;
             let mut receipt: Option<ControlReply> = None;
@@ -819,7 +918,7 @@ fn client_control_worker(
                     ControlRequest::Revoke => {
                         if !revocation.settled() {
                             revocation
-                                .0
+                                .state
                                 .store(ClientRevocation::CLOSING, Ordering::Release);
                             if !settle_revocation(
                                 &worker_arbitration,
@@ -827,11 +926,13 @@ fn client_control_worker(
                                 &watches,
                                 &saves,
                                 &python,
+                                &skills,
+                                &revocation,
                             ) {
                                 return ControlEnd::Detached;
                             }
                             revocation
-                                .0
+                                .state
                                 .store(ClientRevocation::SETTLED, Ordering::Release);
                         }
                         ControlReply::Revoked
@@ -976,6 +1077,9 @@ struct DataState {
     mcp: mcp::Sessions,
     python: managed_python::Catalog,
     changes: changes::Changes,
+    workspace_observation: changes::WorkspaceObservation,
+    skills: Arc<Mutex<skills::UserSkills>>,
+    skill_lane: Arc<skill_worker::Lane>,
     next_ticket: Option<u64>,
     mcp_environment: mcp_environment::Grants,
     #[cfg(test)]
@@ -1021,7 +1125,7 @@ fn serve(
 fn serve_requests(
     channel: &mut RecordChannel,
     root: &PackageDirectory,
-    arbitration: &mutation::Arbitration,
+    arbitration: &Arc<mutation::Arbitration>,
     operations: &Arc<process::Operations>,
     workspace: &Path,
     watches: &watch::Watches,
@@ -1048,6 +1152,12 @@ fn serve_requests(
         }
         let reply = match request {
             ClientRequest::Ping => ClientReply::Pong,
+            ClientRequest::UserSkills(request) => state.skill_lane.dispatch(
+                &revocation.skill_worker,
+                state.skills.clone(),
+                request,
+                arbitration.clone(),
+            )?,
             ClientRequest::WorkspacePythonStatus => {
                 ClientReply::WorkspacePythonStatus(operations.workspace_python_status())
             }
@@ -1223,7 +1333,13 @@ fn serve_requests(
                 },
             },
             ClientRequest::Watch(request) => {
-                ClientReply::Watch(watches.dispatch(root, workspace, request))
+                let mut reply = watches.dispatch(root, workspace, request);
+                if let rustx_execution_protocol::watch::WatchReply::Changed(change) = &mut reply
+                    && change.id.is_configuration()
+                {
+                    change.resync_required |= state.workspace_observation.poll(operations);
+                }
+                ClientReply::Watch(reply)
             }
             ClientRequest::ReadDirectory {
                 relative_path,

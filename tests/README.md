@@ -760,15 +760,17 @@ cancelled run is diagnostic evidence, not a timing baseline.
 
 ## Prerequisites
 
-Linux CI installs its existing native and Office prerequisites through
-`.github/scripts/install_ubuntu_packages.py`. GitHub's Ubuntu image already
-uses `/etc/apt/apt-mirrors.txt`; the installer prioritizes the official HTTPS
-Ubuntu archive and falls back to the runner's Azure Ubuntu mirror, retaining the
-image's suites, components and signing keyrings. Each APT connection/read has a
-30-second idle timeout and each file has at most two retries. An index or
-package failure fails the job; stale indexes never stand in for a failed refresh. Package requirements, sandbox admission, test selection,
-assertions and job/test deadlines are unchanged. The installer is covered by
-the existing `.github/scripts/test_*.py` checks that execute on every CI run.
+Linux CI checks for a loadable libclang 11 or newer that can parse a C
+translation unit using `stdarg.h` without errors. If none is usable, it
+installs `libclang-dev` and checks again. Bindgen receives the selected library
+via `LIBCLANG_PATH`. Other native and Office prerequisites use
+`.github/scripts/install_ubuntu_packages.py`.
+The installer uses the Ubuntu image's `/etc/apt/apt-mirrors.txt` and retains its
+suites, components, and signing keyrings. It tries the official HTTPS Ubuntu
+archive first, then the runner's Azure Ubuntu mirror. APT uses a 10-second
+connection/read idle timeout with zero extra per-file retries. An index or
+package failure fails the job. The `.github/scripts/test_*.py` checks cover
+the installer on every CI run.
 
 Mandatory prerequisites fail closed; only explicitly opt-in tooling may
 skip:

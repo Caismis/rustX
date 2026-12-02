@@ -1704,6 +1704,192 @@ fn assert_outcome_unknown(error: &io::Error) {
 }
 
 #[test]
+fn skill_entry_batch_has_one_ordered_ack_and_invalid_batches_never_dispatch() {
+    use rustx_execution_protocol::skills::{BatchEntry, MAX_BATCH_ENTRIES, Reply, Request};
+    let entries = vec![
+        BatchEntry::Directory {
+            path: "assets".into(),
+        },
+        BatchEntry::File {
+            path: "assets/empty".into(),
+            executable: false,
+            data_base64: String::new(),
+        },
+    ];
+    let (binding, hello) = reserved(BTreeSet::from([
+        Capability::Connection,
+        Capability::UserSkills,
+    ]));
+    let (mut connection, mut peer) = live(&binding, &hello);
+    let observed = entries.clone();
+    let answer = thread::spawn(move || {
+        assert_eq!(
+            read_record::<ClientRequest>(&mut peer).unwrap(),
+            ClientRequest::UserSkills(Request::Entries { entries: observed })
+        );
+        write_record(&mut peer, &ClientReply::UserSkills(Reply::Accepted)).unwrap();
+        assert_eq!(
+            read_record::<ClientRequest>(&mut peer).unwrap(),
+            ClientRequest::Ping
+        );
+        write_record(&mut peer, &ClientReply::Pong).unwrap();
+    });
+    assert_eq!(
+        connection
+            .user_skill_transfer_until(
+                &Request::Entries { entries },
+                Instant::now() + Duration::from_secs(5)
+            )
+            .unwrap(),
+        Reply::Accepted
+    );
+    for entries in [
+        vec![
+            BatchEntry::Directory {
+                path: "assets".into()
+            };
+            MAX_BATCH_ENTRIES + 1
+        ],
+        vec![BatchEntry::Directory {
+            path: "../outside".into(),
+        }],
+        Vec::new(),
+    ] {
+        assert_eq!(
+            connection
+                .user_skill_transfer_until(
+                    &Request::Entries { entries },
+                    Instant::now() + Duration::from_secs(5)
+                )
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidInput
+        );
+    }
+    connection.ping().unwrap();
+    answer.join().unwrap();
+}
+
+#[test]
+fn lost_skill_entry_batch_ack_is_unknown_and_never_replayed() {
+    use rustx_execution_protocol::skills::{BatchEntry, Request};
+    let (binding, hello) = reserved(BTreeSet::from([
+        Capability::Connection,
+        Capability::UserSkills,
+    ]));
+    let (mut connection, mut peer) = live(&binding, &hello);
+    let request = Request::Entries {
+        entries: vec![BatchEntry::File {
+            path: "empty".into(),
+            executable: false,
+            data_base64: String::new(),
+        }],
+    };
+    let expected = request.clone();
+    let answer = thread::spawn(move || {
+        assert_eq!(
+            read_record::<ClientRequest>(&mut peer).unwrap(),
+            ClientRequest::UserSkills(expected)
+        );
+        drop(peer);
+    });
+    let error = connection
+        .user_skill_transfer_until(&request, Instant::now() + Duration::from_secs(5))
+        .unwrap_err();
+    assert_outcome_unknown(&error);
+    answer.join().unwrap();
+    assert_eq!(binding.status().phase, BindingPhase::Detached);
+}
+
+#[test]
+fn skill_chunk_frame_accepts_the_skill_limit_and_rejects_oversized_encoded_data() {
+    use base64::Engine as _;
+    use rustx_execution_protocol::skills::{MAX_SKILL_CHUNK_BYTES, Reply, Request};
+    let (binding, hello) = reserved(BTreeSet::from([
+        Capability::Connection,
+        Capability::UserSkills,
+    ]));
+    let (mut connection, mut peer) = live(&binding, &hello);
+    let expected =
+        base64::engine::general_purpose::STANDARD.encode(vec![b'x'; MAX_SKILL_CHUNK_BYTES]);
+    let checked = expected.clone();
+    let answer = thread::spawn(move || {
+        let request: ClientRequest = read_record(&mut peer).unwrap();
+        assert_eq!(
+            request,
+            ClientRequest::UserSkills(Request::Chunk {
+                offset: DecimalU64::new(0),
+                data_base64: checked
+            })
+        );
+        write_record(&mut peer, &ClientReply::UserSkills(Reply::Accepted)).unwrap();
+        assert_eq!(
+            read_record::<ClientRequest>(&mut peer).unwrap(),
+            ClientRequest::Ping
+        );
+        write_record(&mut peer, &ClientReply::Pong).unwrap();
+    });
+    assert_eq!(
+        connection
+            .user_skill_transfer_until(
+                &Request::Chunk {
+                    offset: DecimalU64::new(0),
+                    data_base64: expected,
+                },
+                Instant::now() + Duration::from_secs(5)
+            )
+            .unwrap(),
+        Reply::Accepted
+    );
+    // Plus one shares the maximum chunk's padded base64 length; the Client
+    // checks that exact decoded boundary. Plus two exceeds this preflight.
+    let oversized =
+        base64::engine::general_purpose::STANDARD.encode(vec![b'x'; MAX_SKILL_CHUNK_BYTES + 2]);
+    assert_eq!(
+        connection
+            .user_skill_transfer_until(
+                &Request::Chunk {
+                    offset: DecimalU64::new(0),
+                    data_base64: oversized,
+                },
+                Instant::now() + Duration::from_secs(5)
+            )
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::InvalidInput
+    );
+    connection.ping().unwrap();
+    assert_eq!(binding.status().phase, BindingPhase::Live);
+    answer.join().unwrap();
+}
+
+#[test]
+fn lost_skill_publish_reply_is_unknown_and_not_replayed() {
+    use rustx_execution_protocol::skills::Request;
+    let (binding, hello) = reserved(BTreeSet::from([
+        Capability::Connection,
+        Capability::UserSkills,
+    ]));
+    let (mut connection, mut peer) = live(&binding, &hello);
+    let received = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let observed = received.clone();
+    let client = thread::spawn(move || {
+        let request: ClientRequest = read_record(&mut peer).unwrap();
+        assert_eq!(request, ClientRequest::UserSkills(Request::Publish));
+        observed.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        // The peer could have published, but the reply is lost.
+        drop(peer);
+    });
+    let error = connection
+        .user_skill_transfer_until(&Request::Publish, Instant::now() + Duration::from_secs(5))
+        .unwrap_err();
+    client.join().unwrap();
+    assert_outcome_unknown(&error);
+    assert_eq!(received.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert_eq!(binding.status().phase, BindingPhase::Detached);
+}
+
+#[test]
 fn a_peer_without_the_write_capability_gets_no_request() {
     let (binding, hello) = reserved(BTreeSet::from([Capability::Connection]));
     let (mut connection, mut peer) = live(&binding, &hello);
