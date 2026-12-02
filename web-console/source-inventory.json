@@ -1340,6 +1340,7 @@
         "../../../locale/dictionaries/workbench-excel",
         "../../../locale/react",
         "../../../presentation/markdown/DocumentResources",
+        "../../../presentation/markdown/url-policy",
         "../../../presentation/primitives/LoadingIndicator",
         "../WorkbenchFiles",
         "../documents/GeometryDocument",
@@ -1354,7 +1355,7 @@
         "./resources",
         "react"
       ],
-      "local_sha256": "2603399bf771af5d40d793f0cc033e45468f994870deae82737fbd184ce5d6dd"
+      "local_sha256": "1c423b67d7bb04098be370c94c8789a604c1814339165994d6318b85a15247b7"
     },
     {
       "upstream": "packages/client/ui-sidebar-documentpreview/src/client/html/basic-document.ts",
@@ -2168,7 +2169,7 @@
         }
       ],
       "commit": "c291e7961a515f6d7af9304e7fd1d257929aef26",
-      "local_sha256": "862fa136d417609cc68bf41cd48dab1c33fb99f83f86aad306da43af0975cf70"
+      "local_sha256": "ef537c6cdf3970b7fd3c360f34e4f1fb0db26f1bb2afdb711c0ea5a143f37ec9"
     },
     {
       "commit": "22ddee3792402c3e70ec5f86a63c3e3e895a2f60",
@@ -3849,7 +3850,7 @@
         "react"
       ],
       "excluded_dependencies": [],
-      "local_sha256": "ccbc1b0f9ccca55f506e36b8e5084aae1014eca0b23f50e4c36cf7b51b038856"
+      "local_sha256": "7b68bd52995a3500b7fb50c34dc430f9007724ab552d4caa49a5aaafd326cb2b"
     },
     {
       "commit": "ddefc45fbc7f8e46dd73185e68295696d1297887",
@@ -3881,7 +3882,7 @@
         "Host/Remote runtime and permission presets",
         "browser Tool lifecycle and interaction settlement"
       ],
-      "local_sha256": "7f31fc9ed455d88083d8b3f33600b302e2621cd6ebea76f024eaf7c000df8e96",
+      "local_sha256": "9f61cab2b695637e491cf2889bc27db843b2de0720806619a4486a18e4b9babe",
       "additional_sources": [
         {
           "upstream": "packages/client/ui-tool/src/client/tool/components/ToolRow.tsx",
@@ -4765,7 +4766,7 @@
       ],
       "license": "MIT; Copyright (c) 2026 DeepSeek",
       "commit": "c291e7961a515f6d7af9304e7fd1d257929aef26",
-      "local_sha256": "a603475af5e6c671b2b6224408afdef2606710be1ea6090e89a3ac235fa94a2c"
+      "local_sha256": "3a871d5a87a1389f06ec81c4ff047cc1f46265577df3d3aeb09c30173a923cce"
     },
     {
       "upstream": "packages/client/ui-primitives/src/markdown/cjkFriendlyStrong.ts",
@@ -4947,7 +4948,7 @@
       ],
       "license": "MIT; Copyright (c) 2026 DeepSeek",
       "commit": "c291e7961a515f6d7af9304e7fd1d257929aef26",
-      "local_sha256": "c68d891e4fccaea58c60404f2646a6f273e1c4461c0c8b1c3240a14d7e463302"
+      "local_sha256": "1ab5e1b86fb83108e579fea9bc482ae5f073927c11809a52427fa3bea1f0bc39"
     },
     {
       "upstream": "packages/client/ui-primitives/src/markdown/useViewportHighlighting.ts",
@@ -5075,7 +5076,7 @@
       "license": "MIT; Copyright (c) 2026 DeepSeek",
       "excluded_dependencies": [],
       "commit": "c291e7961a515f6d7af9304e7fd1d257929aef26",
-      "local_sha256": "0c65f4482d0646507148bc363949f64e57e3d5731f90f9242df28eba53e76e10",
+      "local_sha256": "46b5f5a96b57078c345e8ee361958ae5bc4988d06a016263385af2d657c4270e",
       "additional_sources": [
         {
           "upstream": "packages/client/ui-primitives/src/DisclosureRow.tsx",
@@ -5290,7 +5291,7 @@
         "provisional Session identity, archive, durable browser membership"
       ],
       "commit": "ddefc45fbc7f8e46dd73185e68295696d1297887",
-      "local_sha256": "834786576e1e72abd9025f30cc48f516567ddd49d7a8f069e0b6bb2fe9a2462a",
+      "local_sha256": "f327db462542e21ac790edbbaa1adf36c3dbf952ced3134a64cf4889747e139a",
       "classification": "B",
       "additional_sources": [
         {

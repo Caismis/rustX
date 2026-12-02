@@ -40,7 +40,7 @@ test('subagent icons reuse the offline picker and persist to the owning Workspac
     const create = await newSubagent(surface, 'icon-reviewer');
     const picker = surface.getByRole('button', { name: 'Choose subagent icon', exact: true });
     const search = surface.getByRole('searchbox');
-    const save = create.getByRole('button', { name: 'Save New subagent' });
+    const save = surface.getByRole('button', { name: 'Save', exact: true });
     await picker.click();
     await expect(search).toBeFocused();
     await search.fill('shield-check');
@@ -60,7 +60,7 @@ test('subagent icons reuse the offline picker and persist to the owning Workspac
     await page.setViewportSize({ width: 390, height: 844 });
     await page.emulateMedia({ colorScheme: 'dark' });
     await surface.getByRole('button', { name: 'List view', exact: true }).click();
-    const row = surface.getByRole('row', { name: /icon-reviewer/ });
+    const row = surface.getByRole('listitem', { name: 'icon-reviewer', exact: true });
     await expect(row.locator('svg.iconify--lucide')).toBeVisible();
     await row.getByRole('button', { name: 'icon-reviewer', exact: true }).click();
     await picker.click();
@@ -79,7 +79,7 @@ test('subagent icons reuse the offline picker and persist to the owning Workspac
     await surface.getByRole('button', { name: 'Reset icon' }).click();
     await expect(picker).toBeFocused();
     await expect(picker.locator('svg.iconify--lucide')).toHaveCount(0);
-    await surface.getByRole('button', { name: 'Save Agent icon-reviewer' }).click();
+    await save.click();
     await expect(row.getByRole('button', { name: 'icon-reviewer', exact: true })).toBeVisible();
     await expect(row.locator('svg.iconify--lucide')).toHaveCount(0);
     expect(readFileSync(workspaceProfile, 'utf8')).not.toMatch(/^icon\s*=/m);

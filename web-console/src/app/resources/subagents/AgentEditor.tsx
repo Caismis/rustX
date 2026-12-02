@@ -98,7 +98,12 @@ export function AgentEditor({
     false,
     undefined,
     creating ? () => { discardRef.current(); closeRef.current(); } : undefined,
-    () => saveable,
+    () => {
+      if (!saveable || !form.current) return false;
+      if (form.current.checkValidity()) return true;
+      requestAnimationFrame(() => form.current?.reportValidity());
+      return false;
+    },
   ), [setLocal, creating, saveable]);
 
   const model = value.model ?? undefined;

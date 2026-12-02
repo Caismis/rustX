@@ -25,7 +25,7 @@ export function IconPicker({ value, onChange, disabled, className, label, childr
         {children ?? label}
       </PopoverTrigger>
       <PopoverPopup
-        className="z-10 flex flex-col gap-[8px] w-[400px] max-w-[calc(100vw-24px)] p-[10px] border-0 rounded-[var(--dsw-radius-md)] bg-[var(--dsw-alias-bg-layer-2)] shadow-[var(--dsw-elevation-prominent)] [&>[data-slot=popover-viewport]]:p-0 [&_input]:px-[10px] [&_input]:py-[6px] [&_input]:border-0 [&_input]:rounded-[var(--dsw-radius-sm)] [&_input]:bg-[var(--dsw-alias-bg-layer-1)] [&_input]:[color:var(--dsw-alias-label-primary)] [&_input]:[&_input]:text-[13px]"
+        className="z-10 flex flex-col gap-[8px] w-[400px] max-w-(--available-width) p-[10px] border-0 rounded-[var(--dsw-radius-md)] bg-[var(--dsw-alias-bg-layer-2)] shadow-[var(--dsw-elevation-prominent)] [&>[data-slot=popover-viewport]]:p-0 [&_input]:px-[10px] [&_input]:py-[6px] [&_input]:border-0 [&_input]:rounded-[var(--dsw-radius-sm)] [&_input]:bg-[var(--dsw-alias-bg-layer-1)] [&_input]:[color:var(--dsw-alias-label-primary)] [&_input]:text-[13px]"
         role="group"
         aria-label={tx('workflows:icon.label')}
         positionMethod="fixed"
