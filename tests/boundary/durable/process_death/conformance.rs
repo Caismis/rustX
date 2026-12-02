@@ -3667,6 +3667,91 @@ argv = ["/bin/sh", "-c", """cat >/dev/null && echo ran >> hook-starts && printf 
     }
 }
 
+#[test]
+fn hook_prompt_recovery_preserves_the_input_id_outside_the_inbox() {
+    use crate::durable::hooks::HookSubmissionStatus;
+    use rustx_types::hooks::{HookDecision, HookOutcome};
+    use std::io::Write as _;
+    let key = format!("app-server:{}", child::PROMPT_ID);
+    for (point, expired) in [
+        ("before:hook_dispatch_claim", false),
+        ("before:hook_dispatch_claim", true),
+        ("after:hook_dispatch_claim", false),
+        ("after:hook_result_recorded", false),
+    ] {
+        let lab = Lab::new();
+        let mut document = std::fs::OpenOptions::new()
+            .append(true)
+            .open(lab.root().join("rustx.toml"))
+            .unwrap();
+        writeln!(
+            document,
+            "\n[phase_budget_ms]\nuser_prompt_submit = {}",
+            if expired { 500 } else { 30000 }
+        )
+        .unwrap();
+        document.write_all(br#"
+[[hooks]]
+id = "check-input"
+phase = "user_prompt_submit"
+deadline_ms = 10000
+[hooks.handler]
+type = "command"
+argv = ["/bin/sh","-c","""cat >/dev/null && echo ran >> prompt-starts && printf '%s' '{"version":1,"result":{"decision":"deny","reason":"not accepted"}}'"""]
+"#).unwrap();
+        drop(document);
+        let mut original = lab.spawn(child::HOOK_PROMPT, Some(point));
+        original.wait_reached(point);
+        original.sigkill();
+        assert_eq!(
+            lab.durable().store().hook_submission_status(&key).unwrap(),
+            Some(HookSubmissionStatus::Checking)
+        );
+        if expired {
+            std::thread::sleep(std::time::Duration::from_millis(501));
+        }
+        let mut resumed = lab.spawn(child::RESUME_HOOK_PROMPT, None);
+        resumed.wait_note("prompt-rejected");
+        resumed.sigkill();
+        let durable = lab.durable();
+        let store = durable.store();
+        assert!(matches!(
+            store.hook_submission_status(&key).unwrap(),
+            Some(HookSubmissionStatus::Rejected { .. })
+        ));
+        assert!(store.lookup_inbound(&key).unwrap().is_none());
+        assert_eq!(store.load_pending().unwrap(), []);
+        assert_eq!(
+            durable.count_events(|event| matches!(event, RuntimeEvent::AttemptStarted { .. })),
+            0
+        );
+        let runs = store.read_hook_runs(&key).unwrap();
+        assert_eq!(runs.len(), 1);
+        let expected = if expired {
+            HookOutcome::PhaseBudgetExhausted
+        } else if point == "after:hook_dispatch_claim" {
+            HookOutcome::OutcomeUnknown
+        } else {
+            HookOutcome::Returned {
+                reply: HookDecision::Deny {
+                    reason: "not accepted".into(),
+                },
+            }
+        };
+        assert_eq!(runs[0].outcome.as_ref(), Some(&expected));
+        let marker =
+            std::fs::read_to_string(lab.workspace().join("prompt-starts")).unwrap_or_default();
+        assert_eq!(
+            marker,
+            if matches!(expected, HookOutcome::Returned { .. }) {
+                "ran\n"
+            } else {
+                ""
+            }
+        );
+    }
+}
+
 fn configure_stop_continuation(lab: &Lab) {
     use std::io::Write as _;
     let mut config = std::fs::OpenOptions::new()

@@ -1445,9 +1445,12 @@ impl ConversationRuntime {
                 .lock()
                 .expect("recovery owner"),
         );
-        if !submissions.is_empty() {
+        if !submissions.is_empty()
+            && let Ok(lease) = self.inner.lifecycle.try_enter_running()
+        {
             let runtime = self.clone();
             tokio::spawn(async move {
+                let _lease = lease;
                 if let Err(error) = runtime.resume_hook_submissions(submissions).await {
                     tracing::error!(%error,"pending hook submission recovery failed");
                 }

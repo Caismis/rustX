@@ -69,6 +69,9 @@ impl ConversationRuntime {
             return Ok(());
         };
         for (key, request) in work {
+            if !self.inner.lifecycle.is_running() {
+                return Err(InboundAdmissionError::Shutdown);
+            }
             let valid = match &request.action {
                 HookInputAction::StartOrSteer { target } => self.input_target() == *target,
                 HookInputAction::Edit { expected } => store

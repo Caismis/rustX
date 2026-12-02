@@ -178,6 +178,9 @@ pub(crate) const TODO_STATUS_TURN: &str = "todo_status_turn";
 /// be observed without a new inbound request creating work.
 pub(crate) const RESUME_IDLE: &str = "resume_idle";
 pub(crate) const RESUME_STOP_SETTLED: &str = "resume_stop_settled";
+pub(crate) const HOOK_PROMPT: &str = "hook_prompt";
+pub(crate) const RESUME_HOOK_PROMPT: &str = "resume_hook_prompt";
+pub(crate) const PROMPT_ID: &str = "0199c989-03a0-7000-8000-000000000632";
 pub(crate) const RESUME_STOP_CANCEL: &str = "resume_stop_cancel";
 pub(crate) const RESUME_STOP_STEER: &str = "resume_stop_steer";
 
@@ -1888,6 +1891,9 @@ async fn scenario_body(root: &Path, scenario: &str) {
             note("auxiliary-reopen:idle:shutdown-ok");
             park_owning(child).await;
         }
+        HOOK_PROMPT | RESUME_HOOK_PROMPT => {
+            hook_prompt_recovery(root, scenario == RESUME_HOOK_PROMPT).await;
+        }
         RESUME_STOP_CANCEL | RESUME_STOP_STEER => {
             recovered_stop_competitor(root, scenario == RESUME_STOP_CANCEL).await;
         }
@@ -2036,6 +2042,36 @@ async fn compose_workflow_emulator_child(
     let observer = client
         .then(|| event_recorder::bind(&core, Arc::clone(&log), false).expect("bind observer"));
     (core.into_headless(), observer, log)
+}
+
+async fn hook_prompt_recovery(root: &Path, reopen: bool) {
+    use crate::durable::hooks::HookSubmissionStatus;
+    let child = Child::require(root, vec![short_text_turn()], false, true).await;
+    let runtime = child.runtime();
+    if !reopen {
+        let content = user_text("rejected human input");
+        let _result = runtime
+            .vet_turn_input(PROMPT_ID, &content, None, true)
+            .await;
+    }
+    let key = format!("app-server:{PROMPT_ID}");
+    let store = runtime.store();
+    tokio::time::timeout(std::time::Duration::from_secs(25), async {
+        loop {
+            if matches!(
+                store.hook_submission_status(&key).unwrap(),
+                Some(HookSubmissionStatus::Rejected { .. })
+            ) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("recovered input gate reaches a durable decision");
+    assert!(runtime.lookup_input(PROMPT_ID).unwrap().is_none());
+    note("prompt-rejected");
+    park_owning(child).await;
 }
 
 async fn recovered_stop_competitor(root: &Path, cancel: bool) {
