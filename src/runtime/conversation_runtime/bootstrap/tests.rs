@@ -1067,7 +1067,7 @@ async fn construction_rejects_a_registry_for_another_conversation() {
         ))
         .expect("in-memory store"),
     );
-    let (_subagents, config) = subagent_runtime_config_with_registry(
+    let (_subagents, config, _) = subagent_runtime_config_with_registry(
         &dir,
         "conv_efeaf863-95c1-73d9-8623-5a766b1967be",
         store,
@@ -1101,7 +1101,7 @@ async fn construction_rejects_a_registry_for_another_parent_agent() {
         ))
         .expect("in-memory store"),
     );
-    let (_subagents, config) = subagent_runtime_config_with_registry(
+    let (_subagents, config, _) = subagent_runtime_config_with_registry(
         &dir,
         "conv_efeaf863-95c1-73d9-8623-5a766b1967be",
         store,
@@ -1144,7 +1144,7 @@ async fn construction_rejects_a_child_role_holding_a_subagent_registry() {
             )),
         },
     ] {
-        let (_subagents, mut config) = subagent_runtime_config_with_registry(
+        let (_subagents, mut config, _) = subagent_runtime_config_with_registry(
             &dir,
             "conv_efeaf863-95c1-73d9-8623-5a766b1967be",
             store.clone(),
@@ -1167,7 +1167,7 @@ async fn construction_rejects_a_child_role_holding_a_subagent_registry() {
     // A `SubagentChild` keeps its registry: a middle runtime is both the
     // child of its parent and the parent of deeper children (nested
     // delegation), so construction must accept the combination.
-    let (_subagents, mut config) = subagent_runtime_config_with_registry(
+    let (_subagents, mut config, _) = subagent_runtime_config_with_registry(
         &dir,
         "conv_efeaf863-95c1-73d9-8623-5a766b1967be",
         store.clone(),
@@ -1198,7 +1198,7 @@ async fn construction_rejects_a_non_pristine_registry_with_committed_children() 
         ))
         .expect("in-memory store"),
     );
-    let (subagents, config) = subagent_runtime_config_with_registry(
+    let (subagents, config, _) = subagent_runtime_config_with_registry(
         &dir,
         "conv_3e98d554-da03-7c85-899c-22164a246018",
         store.clone(),
@@ -1284,7 +1284,7 @@ async fn construction_accepts_a_matching_pristine_registry() {
         ))
         .expect("in-memory store"),
     );
-    let (_subagents, config) = subagent_runtime_config_with_registry(
+    let (_subagents, config, _) = subagent_runtime_config_with_registry(
         &dir,
         "conv_77a234cd-423d-7899-862c-728e8960bb43",
         store,
@@ -1323,7 +1323,7 @@ async fn a_standalone_subagent_commit_winning_the_transfer_race_rejects_construc
         ))
         .expect("in-memory store"),
     );
-    let (subagents, config) = subagent_runtime_config_with_registry(
+    let (subagents, config, _) = subagent_runtime_config_with_registry(
         &dir,
         "conv_ef4deea7-17ce-7f7c-8a2f-8b1cdf561c4b",
         store.clone(),
@@ -1473,7 +1473,7 @@ async fn a_runtime_claim_winning_first_refuses_the_later_standalone_commit() {
         ))
         .expect("in-memory store"),
     );
-    let (subagents, config) = subagent_runtime_config_with_registry(
+    let (subagents, config, _) = subagent_runtime_config_with_registry(
         &dir,
         "conv_21809a09-ae58-7275-8747-47667d792339",
         store.clone(),

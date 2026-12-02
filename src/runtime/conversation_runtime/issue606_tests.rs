@@ -343,7 +343,7 @@ async fn child_config(
     // `conversation_id` must be a canonical `conv_<uuidv7>` tail fragment.
     let id = ConversationId::new(format!("conv_{conversation_id}").as_str());
     let store = child_store(dir, &id);
-    let (_registry, mut config) = test_support::subagent_runtime_config_with_registry(
+    let (_registry, mut config, _) = test_support::subagent_runtime_config_with_registry(
         dir,
         id.as_ref(),
         store,
