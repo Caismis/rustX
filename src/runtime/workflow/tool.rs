@@ -324,6 +324,7 @@ impl WorkflowRuntime {
                 );
                 native_context.stdout_capture = stdout;
                 native_context.bound_mutation = prepared.mutation_target.clone();
+                native_context.registered_origin = Some(&prepared.origin);
                 let requester = services
                     .lifecycle
                     .native_interaction_coordinator()

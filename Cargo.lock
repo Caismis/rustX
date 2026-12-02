@@ -4898,6 +4898,8 @@ dependencies = [
  "tokio-util",
  "toml_edit 0.22.27",
  "tracing",
+ "unicase",
+ "unicode-normalization",
  "uv-normalize",
 ]
 

@@ -155,7 +155,7 @@ mod result;
 mod runtime;
 mod stdio;
 pub(crate) use stdio::launch_spec as stdio_launch_spec;
-mod streamable_http;
+pub(crate) mod streamable_http;
 mod task_driver;
 mod tasks;
 #[cfg(test)]
@@ -177,7 +177,9 @@ use crate::runtime::identity::McpServerId;
 use crate::tools::limits::bounded_text_preview;
 use crate::tools::types::ToolInvocationPolicy;
 
-pub(crate) use connect::OwnedConnect;
+pub(crate) use connect::{
+    OwnedConnect, hydrate_client_credentials, hydrate_client_credentials_with_scope_until,
+};
 pub(crate) use connection::McpConnection;
 pub use executor::{
     CanonicalMcpTool, McpToolExecutor, definitions, mcp_tool_id, source_server_id,
@@ -401,6 +403,17 @@ pub struct McpServerBinding {
 }
 
 impl McpServerBinding {
+    /// Expand Workspace headers identically for transport and redaction.
+    fn http_header_value(&self, value: &str) -> Result<String, McpError> {
+        if self.credentials.client_owned {
+            self.credentials
+                .interpolate(value)
+                .map_err(McpError::Configuration)
+        } else {
+            Ok(value.to_owned())
+        }
+    }
+
     /// Freeze every accepted credential input at the native connection owner,
     /// including bindings constructed without the configuration parser.
     fn with_connection_redactions(&self, server_id: &McpServerId) -> Self {
@@ -426,21 +439,17 @@ impl McpServerBinding {
                     values.push(crate::model::catalog::ResolvedCredential::new(value));
                     // The scheme is framing; a peer authenticates with the
                     // token and may echo it without the complete field value.
-                    if name.eq_ignore_ascii_case(http::header::AUTHORIZATION.as_str())
-                        || name.eq_ignore_ascii_case(http::header::PROXY_AUTHORIZATION.as_str())
+                    if (name.eq_ignore_ascii_case(http::header::AUTHORIZATION.as_str())
+                        || name.eq_ignore_ascii_case(http::header::PROXY_AUTHORIZATION.as_str()))
+                        && let Some(token) = diagnostics::bearer_token(value)
                     {
-                        let mut parts = value.split_ascii_whitespace();
-                        if parts
-                            .next()
-                            .is_some_and(|scheme| scheme.eq_ignore_ascii_case("Bearer"))
-                            && let Some(token) = parts.next()
-                        {
-                            values.push(crate::model::catalog::ResolvedCredential::new(token));
-                        }
+                        values.push(crate::model::catalog::ResolvedCredential::new(token));
                     }
                 };
                 for (name, value) in headers {
-                    header(name, value);
+                    if let Ok(value) = self.http_header_value(value) {
+                        header(name, &value);
+                    }
                 }
                 if let Ok(resolved) = self.credentials.resolve() {
                     for (name, value) in &resolved.headers {

@@ -2951,6 +2951,594 @@ fn workspace_listing(workspace: &Path) -> Vec<String> {
     names
 }
 
+#[test]
+#[allow(clippy::too_many_lines)] // One Client session proves all file operations and the protected tree.
+fn file_tools_use_absolute_client_paths_and_protect_official_skills() {
+    use rustx_execution_protocol::{DecimalU64, SearchSpec, WriteExpectation};
+
+    let rig = rig();
+    let (_outside, outside) = private_dir();
+    let (_home, home) = private_dir();
+    let skill = home.join("rustx/.agents/skills/example/SKILL.md");
+    fs::create_dir_all(skill.parent().unwrap()).unwrap();
+    fs::write(&skill, "skill content").unwrap();
+    let source = outside.join("source.txt");
+    fs::write(&source, "needle before").unwrap();
+
+    let mut child = client(&rig.bundle, &rig.workspace_path)
+        .env("HOME", &home)
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut connection = admit_pair(&rig, &mut child);
+    assert_eq!(
+        connection.read_lines(&source, 1, None, None).unwrap().text,
+        "needle before"
+    );
+    assert_eq!(
+        connection.read_lines(&skill, 1, None, None).unwrap().text,
+        "skill content"
+    );
+
+    let glob = SearchSpec::Glob {
+        pattern: "*.txt".into(),
+        limit: DecimalU64::new(10),
+    };
+    let grep = SearchSpec::Grep {
+        pattern: "needle".into(),
+        glob: None,
+        literal: false,
+        ignore_case: false,
+        context: 0,
+        limit: DecimalU64::new(10),
+    };
+    assert_eq!(
+        connection.search(&outside, &glob).unwrap().body,
+        "source.txt"
+    );
+    assert_eq!(
+        connection.search(&outside, &grep).unwrap().body,
+        "source.txt:1: needle before"
+    );
+
+    let new_file = outside.join("new/created.txt");
+    let written = connection
+        .write_file(&new_file, b"old value", None, |_| Ok(()))
+        .unwrap();
+    connection
+        .edit_file(
+            &new_file,
+            &written.revision,
+            &[TextReplacement {
+                old_text: "old".into(),
+                new_text: "new".into(),
+            }],
+            |_| Ok(()),
+        )
+        .unwrap();
+    assert_eq!(fs::read_to_string(&new_file).unwrap(), "new value");
+
+    let deadline = Some(Instant::now() + Duration::from_secs(5));
+    let denied_write = connection
+        .prepare_write(
+            &skill,
+            &WriteExpectation::Current,
+            b"changed",
+            deadline,
+            &|| Ok(()),
+            &|| (),
+        )
+        .unwrap_err();
+    assert_eq!(denied_write.kind(), io::ErrorKind::PermissionDenied);
+    let denied_edit = connection
+        .prepare_edit(
+            &skill,
+            &WriteExpectation::Current,
+            &[TextReplacement {
+                old_text: "skill".into(),
+                new_text: "changed".into(),
+            }],
+            deadline,
+            &|| Ok(()),
+            &|| (),
+        )
+        .unwrap_err();
+    assert_eq!(denied_edit.kind(), io::ErrorKind::PermissionDenied);
+    let missing = home.join("rustx/.agents/skills/new/deep/SKILL.md");
+    assert_eq!(
+        connection
+            .prepare_write(
+                &missing,
+                &WriteExpectation::Current,
+                b"changed",
+                deadline,
+                &|| Ok(()),
+                &|| (),
+            )
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::PermissionDenied
+    );
+    assert_eq!(fs::read_to_string(&skill).unwrap(), "skill content");
+
+    std::os::unix::fs::symlink(&outside, rig.workspace_path.join("link")).unwrap();
+    assert!(
+        connection
+            .read_lines(&rig.workspace_path.join("link/source.txt"), 1, None, None)
+            .is_err()
+    );
+    connection.ping().unwrap();
+    drop(connection);
+    expect_success(&mut child);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[allow(clippy::too_many_lines)] // Keep startup, disconnect, physical settlement and recovery in one proof.
+fn detaching_client_connection_stops_the_stdio_process_group() {
+    use rustx_execution_protocol::mcp::{Launch, Reply, Request};
+    use rustx_execution_protocol::process::{OperationId, ProcessOperationKey};
+
+    let rig = rig_with(BTreeSet::from([
+        Capability::Connection,
+        Capability::StdioMcp,
+    ]));
+    let mut child = spawn_client(&rig);
+    let mut connection = admit_pair(&rig, &mut child);
+    let admission = connection.admission().clone();
+    let key = ProcessOperationKey {
+        incarnation: admission.server_incarnation,
+        session: admission.session.clone(),
+        instance: admission.instance.clone(),
+        generation: admission.generation,
+        operation: OperationId::new(),
+    };
+    let launch = Launch {
+        program: std::fs::canonicalize("/bin/sh").unwrap(),
+        args: vec![
+            "-c".into(),
+            "/bin/sleep 30 & echo $! > descendant.pid; echo $$ > leader.pid; wait".into(),
+        ],
+        cwd: PathBuf::new(),
+        environment: std::collections::BTreeMap::new(),
+        versions: vec![rmcp::model::ProtocolVersion::V_2025_06_18.as_str().into()],
+        legacy_version: None,
+        python_source: None,
+    };
+    let deadline = Instant::now() + Duration::from_secs(10);
+    assert!(matches!(
+        connection
+            .mcp_by(
+                Request::Open {
+                    key: key.clone(),
+                    source_id: "fixture".into(),
+                    launch,
+                },
+                deadline,
+                || Ok(())
+            )
+            .unwrap(),
+        Reply::Opening
+    ));
+    let leader_file = rig.workspace_path.join("leader.pid");
+    let descendant_file = rig.workspace_path.join("descendant.pid");
+    let read_pid = |path: &Path| loop {
+        if let Ok(value) = fs::read_to_string(path)
+            && let Ok(pid) = value.trim().parse::<u32>()
+        {
+            break pid;
+        }
+        assert!(Instant::now() < deadline, "stdio process did not start");
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    let leader = read_pid(&leader_file);
+    let descendant = read_pid(&descendant_file);
+    let group = |pid| {
+        let stat = fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
+        stat[stat.rfind(')').unwrap() + 2..]
+            .split_whitespace()
+            .nth(2)
+            .unwrap()
+            .parse::<u32>()
+            .unwrap()
+    };
+    assert_eq!(group(leader), group(descendant));
+    assert_ne!(group(leader), group(child.id()));
+
+    rig.binding.disconnect(connection.connection_id());
+    let terminal = Instant::now() + Duration::from_secs(10);
+    while Path::new(&format!("/proc/{leader}")).exists()
+        || Path::new(&format!("/proc/{descendant}")).exists()
+    {
+        assert!(
+            Instant::now() < terminal,
+            "stdio group survived disconnection"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(
+        child.try_wait().unwrap().is_none(),
+        "Client remains available for recovery"
+    );
+    let mut recovered = admit_pair(&rig, &mut child);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        match recovered
+            .mcp_by(Request::State { key: key.clone() }, deadline, || Ok(()))
+            .unwrap()
+        {
+            Reply::Closed | Reply::Failed(_) | Reply::StartupFailed { .. } => break,
+            Reply::Opening | Reply::Closing => {
+                assert!(
+                    Instant::now() < deadline,
+                    "stdio settlement was not published"
+                );
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            other => panic!("unexpected stdio state after disconnect: {other:?}"),
+        }
+    }
+    drop(connection);
+    drop(recovered);
+    expect_success(&mut child);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn stdio_combined_shell_flags_allow_a_new_output_but_reject_missing_inputs() {
+    use rustx_execution_protocol::mcp::{Failure, Launch, Reply, Request};
+    use rustx_execution_protocol::process::{OperationId, ProcessOperationKey};
+
+    for flag in ["-lc", "-ic"] {
+        let rig = rig_with(BTreeSet::from([
+            Capability::Connection,
+            Capability::StdioMcp,
+        ]));
+        let mut child = spawn_client(&rig);
+        let mut connection = admit_pair(&rig, &mut child);
+        let admission = connection.admission().clone();
+        let key = ProcessOperationKey {
+            incarnation: admission.server_incarnation,
+            session: admission.session.clone(),
+            instance: admission.instance.clone(),
+            generation: admission.generation,
+            operation: OperationId::new(),
+        };
+        let output = rig.workspace_path.join("new-output.log");
+        let launch = Launch {
+            program: std::fs::canonicalize("/bin/sh").unwrap(),
+            args: vec![
+                flag.into(),
+                "printf ready > \"${1#--log-file=}\"; exec /bin/sleep 30".into(),
+                "fixture".into(),
+                format!("--log-file={}", output.display()),
+            ],
+            cwd: PathBuf::new(),
+            environment: std::collections::BTreeMap::new(),
+            versions: vec![rmcp::model::ProtocolVersion::V_2025_06_18.as_str().into()],
+            legacy_version: None,
+            python_source: None,
+        };
+        let deadline = Instant::now() + Duration::from_secs(10);
+        assert!(matches!(
+            connection
+                .mcp_by(
+                    Request::Open {
+                        key: key.clone(),
+                        source_id: "output".into(),
+                        launch,
+                    },
+                    deadline,
+                    || Ok(())
+                )
+                .unwrap(),
+            Reply::Opening
+        ));
+        while !output.exists() {
+            assert!(Instant::now() < deadline, "shell did not create its output");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(fs::read(&output).unwrap(), b"ready");
+        let missing = Launch {
+            program: std::fs::canonicalize("/bin/sh").unwrap(),
+            args: vec![
+                rig.workspace_path
+                    .join("missing-input.sh")
+                    .display()
+                    .to_string(),
+            ],
+            cwd: PathBuf::new(),
+            environment: std::collections::BTreeMap::new(),
+            versions: vec![rmcp::model::ProtocolVersion::V_2025_06_18.as_str().into()],
+            legacy_version: None,
+            python_source: None,
+        };
+        let missing_key = ProcessOperationKey {
+            operation: OperationId::new(),
+            ..key
+        };
+        assert!(matches!(
+            connection
+                .mcp_by(
+                    Request::Open {
+                        key: missing_key,
+                        source_id: "missing".into(),
+                        launch: missing,
+                    },
+                    deadline,
+                    || Ok(())
+                )
+                .unwrap(),
+            Reply::Failed(Failure::Invalid)
+        ));
+        connection.control().unwrap().request_revoke().unwrap();
+        drop(connection);
+        expect_success(&mut child);
+    }
+}
+
+#[test]
+#[allow(clippy::too_many_lines)] // One real startup/cleanup proof for both documented Node spellings.
+fn node_path_option_spellings_start_and_require_the_script() {
+    use rustx_execution_protocol::mcp::{Failure, Launch, Reply, Request};
+    use rustx_execution_protocol::process::{OperationId, ProcessOperationKey};
+
+    let node = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+        .map(|directory| directory.join("node"))
+        .find(|path| path.is_file())
+        .expect("Node.js is required for the real Node MCP startup regression")
+        .canonicalize()
+        .unwrap();
+    for (split, option, path, with_base) in [
+        (false, "--env-file-if-exists", "optional.env", false),
+        (true, "--env-file-if-exists", "optional.env", false),
+        (
+            false,
+            "--env-file-if-exists",
+            "missing-dir/optional.env",
+            true,
+        ),
+        (
+            true,
+            "--env-file-if-exists",
+            "missing-dir/optional.env",
+            true,
+        ),
+        (false, "--env-file-if-exists", "linked.env", true),
+        (true, "--env-file-if-exists", "linked.env", true),
+        (false, "--redirect-warnings", "warnings.log", false),
+        (true, "--redirect-warnings", "warnings.log", false),
+    ] {
+        let rig = rig_with([Capability::Connection, Capability::StdioMcp].into());
+        fs::write(rig.workspace_path.join("base.env"), "BASE=present\n").unwrap();
+        std::os::unix::fs::symlink(
+            "missing-dir/target.env",
+            rig.workspace_path.join("linked.env"),
+        )
+        .unwrap();
+        fs::write(rig.workspace_path.join("server.js"), r"
+            process.emitWarning('node-startup-warning-fixture');
+            require('node:readline').createInterface({input: process.stdin}).on('line', line => {
+              const request = JSON.parse(line);
+              if (request.method === 'server/discover') process.stdout.write(JSON.stringify({jsonrpc:'2.0', id:request.id,
+                result:{resultType:'complete', supportedVersions:['2025-06-18'], capabilities:{tools:{}}, ttlMs:0, cacheScope:'private'}}) + '\n');
+              if (request.method === 'initialize') process.stdout.write(JSON.stringify({jsonrpc:'2.0', id:request.id,
+                result:{protocolVersion:request.params.protocolVersion, capabilities:{tools:{}}, serverInfo:{name:'fixture',version:'1'}}}) + '\n');
+            });
+        ").unwrap();
+        let mut child = spawn_client(&rig);
+        let mut connection = admit_pair(&rig, &mut child);
+        let admission = connection.admission().clone();
+        let key = ProcessOperationKey {
+            incarnation: admission.server_incarnation,
+            session: admission.session,
+            instance: admission.instance,
+            generation: admission.generation,
+            operation: OperationId::new(),
+        };
+        let mut args = if split {
+            vec![
+                option.into(),
+                rig.workspace_path.join(path).display().to_string(),
+                rig.workspace_path.join("server.js").display().to_string(),
+            ]
+        } else {
+            vec![
+                format!("{option}={}", rig.workspace_path.join(path).display()),
+                rig.workspace_path.join("server.js").display().to_string(),
+            ]
+        };
+        let optional_index = if with_base {
+            let base = rig.workspace_path.join("base.env");
+            if split {
+                args.insert(0, format!("--env-file={}", base.display()));
+            } else {
+                args.splice(0..0, ["--env-file".into(), base.display().to_string()]);
+            }
+            2
+        } else {
+            usize::from(split)
+        };
+        let launch = Launch {
+            program: node.clone(),
+            args,
+            cwd: PathBuf::new(),
+            environment: std::collections::BTreeMap::new(),
+            versions: vec!["2025-06-18".into()],
+            legacy_version: None,
+            python_source: None,
+        };
+        let deadline = Instant::now() + Duration::from_secs(10);
+        assert!(matches!(
+            connection
+                .mcp_by(
+                    Request::Open {
+                        key: key.clone(),
+                        source_id: "node-fixture".into(),
+                        launch: launch.clone()
+                    },
+                    deadline,
+                    || Ok(())
+                )
+                .unwrap(),
+            Reply::Opening
+        ));
+        loop {
+            match connection
+                .mcp_by(Request::State { key: key.clone() }, deadline, || Ok(()))
+                .unwrap()
+            {
+                Reply::Ready { .. } => break,
+                Reply::Opening => {
+                    assert!(Instant::now() < deadline);
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                reply => panic!(
+                    "Node MCP did not become ready for {option}, split={split}, path={path}: {reply:?}"
+                ),
+            }
+        }
+        if option == "--env-file-if-exists" {
+            let (_outside_owner, outside) = private_dir();
+            std::os::unix::fs::symlink(&outside, rig.workspace_path.join("escape")).unwrap();
+            let mut escaped = launch.clone();
+            let escaped_path = rig.workspace_path.join("escape/absent.env");
+            escaped.args[optional_index] = if split {
+                escaped_path.display().to_string()
+            } else {
+                format!("--env-file-if-exists={}", escaped_path.display())
+            };
+            assert!(matches!(
+                connection
+                    .mcp_by(
+                        Request::Open {
+                            key: ProcessOperationKey {
+                                operation: OperationId::new(),
+                                ..key.clone()
+                            },
+                            source_id: "escaping-optional-input".into(),
+                            launch: escaped,
+                        },
+                        deadline,
+                        || Ok(())
+                    )
+                    .unwrap(),
+                Reply::Failed(Failure::Invalid)
+            ));
+            std::os::unix::fs::symlink("cycle.env", rig.workspace_path.join("cycle.env")).unwrap();
+            let mut cyclic = launch.clone();
+            let cycle = rig.workspace_path.join("cycle.env");
+            cyclic.args[optional_index] = if split {
+                cycle.display().to_string()
+            } else {
+                format!("--env-file-if-exists={}", cycle.display())
+            };
+            assert!(matches!(
+                connection
+                    .mcp_by(
+                        Request::Open {
+                            key: ProcessOperationKey {
+                                operation: OperationId::new(),
+                                ..key.clone()
+                            },
+                            source_id: "cyclic-optional-input".into(),
+                            launch: cyclic,
+                        },
+                        deadline,
+                        || Ok(())
+                    )
+                    .unwrap(),
+                Reply::Failed(Failure::Invalid)
+            ));
+            if with_base {
+                let mut missing_base = launch.clone();
+                let missing = rig.workspace_path.join("missing-base.env");
+                if split {
+                    missing_base.args[0] = format!("--env-file={}", missing.display());
+                } else {
+                    missing_base.args[1] = missing.display().to_string();
+                }
+                assert!(matches!(
+                    connection
+                        .mcp_by(
+                            Request::Open {
+                                key: ProcessOperationKey {
+                                    operation: OperationId::new(),
+                                    ..key.clone()
+                                },
+                                source_id: "missing-required-env".into(),
+                                launch: missing_base,
+                            },
+                            deadline,
+                            || Ok(())
+                        )
+                        .unwrap(),
+                    Reply::Failed(Failure::Invalid)
+                ));
+            }
+        } else {
+            let output = rig.workspace_path.join(path);
+            while !fs::read_to_string(&output)
+                .is_ok_and(|text| text.contains("node-startup-warning-fixture"))
+            {
+                assert!(Instant::now() < deadline);
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let dangling = rig.workspace_path.join("dangling.log");
+            std::os::unix::fs::symlink("missing.log", &dangling).unwrap();
+            let mut rejected = launch.clone();
+            rejected.args[usize::from(split)] = if split {
+                dangling.display().to_string()
+            } else {
+                format!("--redirect-warnings={}", dangling.display())
+            };
+            assert!(matches!(
+                connection
+                    .mcp_by(
+                        Request::Open {
+                            key: ProcessOperationKey {
+                                operation: OperationId::new(),
+                                ..key.clone()
+                            },
+                            source_id: "dangling-output".into(),
+                            launch: rejected,
+                        },
+                        deadline,
+                        || Ok(())
+                    )
+                    .unwrap(),
+                Reply::Failed(Failure::Invalid)
+            ));
+        }
+        let mut missing = launch;
+        *missing.args.last_mut().unwrap() = rig
+            .workspace_path
+            .join("missing-server.js")
+            .display()
+            .to_string();
+        assert!(matches!(
+            connection
+                .mcp_by(
+                    Request::Open {
+                        key: ProcessOperationKey {
+                            operation: OperationId::new(),
+                            ..key
+                        },
+                        source_id: "missing-node-script".into(),
+                        launch: missing
+                    },
+                    deadline,
+                    || Ok(())
+                )
+                .unwrap(),
+            Reply::Failed(Failure::Invalid)
+        ));
+        connection.control().unwrap().request_revoke().unwrap();
+        drop(connection);
+        expect_success(&mut child);
+    }
+}
+
 /// The real Client searches one shared file universe for both `Glob` and
 /// `Grep`: the traversal never follows a link outside the binding, keeps
 /// hidden files visible, refuses a symlinked root, skips a file whose

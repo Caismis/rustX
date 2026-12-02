@@ -4,9 +4,9 @@ use std::{
     collections::HashMap,
     future::Future,
     io::{self, Write},
-    path::Component,
-    sync::{Arc, Mutex},
-    time::Duration,
+    path::{Component, Path},
+    sync::{Arc, Condvar, Mutex},
+    time::{Duration, Instant},
 };
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -49,6 +49,81 @@ const STARTUP_STDERR_BUDGET: Duration = Duration::from_millis(250);
 #[derive(Default)]
 pub(crate) struct Sessions {
     entries: HashMap<OperationId, Entry>,
+    lane: Arc<Lane>,
+}
+
+/// This owner never takes the data-lane Sessions lock or performs path admission.
+#[derive(Default)]
+pub(crate) struct Lane {
+    signal: ProcessSignal,
+    state: Mutex<LaneState>,
+    settled: Condvar,
+}
+
+#[derive(Default)]
+struct LaneState {
+    closed: bool,
+    live: usize,
+    failed: bool,
+}
+
+struct LaneTask {
+    lane: Arc<Lane>,
+    proven: bool,
+}
+
+impl Lane {
+    fn new(signal: ProcessSignal) -> Self {
+        Self {
+            signal,
+            ..Self::default()
+        }
+    }
+
+    fn admit(self: &Arc<Self>) -> Option<(ProcessSignal, LaneTask)> {
+        let mut state = self.state.lock().expect("stdio MCP lane");
+        if state.closed {
+            return None;
+        }
+        state.live += 1;
+        Some((
+            self.signal.child(),
+            LaneTask {
+                lane: self.clone(),
+                proven: true,
+            },
+        ))
+    }
+
+    pub(crate) fn cancel(&self) {
+        let mut state = self.state.lock().expect("stdio MCP lane");
+        state.closed = true;
+        self.signal.cancel();
+    }
+
+    pub(crate) fn settle_by(&self, cutoff: Instant) -> bool {
+        let mut state = self.state.lock().expect("stdio MCP lane");
+        while state.live > 0 {
+            let now = Instant::now();
+            if now >= cutoff {
+                return false;
+            }
+            (state, _) = self
+                .settled
+                .wait_timeout(state, cutoff - now)
+                .expect("stdio MCP lane");
+        }
+        !state.failed
+    }
+}
+
+impl Drop for LaneTask {
+    fn drop(&mut self) {
+        let mut state = self.lane.state.lock().expect("stdio MCP lane");
+        state.live -= 1;
+        state.failed |= !self.proven;
+        self.lane.settled.notify_all();
+    }
 }
 
 enum Entry {
@@ -80,6 +155,11 @@ enum Status {
 }
 
 impl Sessions {
+    pub(crate) fn bind_lane(&mut self, signal: ProcessSignal) -> Arc<Lane> {
+        self.lane = Arc::new(Lane::new(signal));
+        self.lane.clone()
+    }
+
     pub(crate) fn exchange(
         &mut self,
         request: Request,
@@ -174,7 +254,9 @@ impl Sessions {
         };
         let (outgoing, requests) = mpsc::channel(MAX_PENDING_SENDS);
         let (replies, incoming) = mpsc::channel(1);
-        let signal = operations.auxiliary_signal();
+        let Some((signal, lane_task)) = self.lane.admit() else {
+            return Reply::Failed(Failure::Unavailable);
+        };
         let status = Arc::new(Mutex::new(Status::Opening));
         self.entries.insert(
             id,
@@ -191,7 +273,7 @@ impl Sessions {
         );
         if !operations.start_auxiliary_owned(move |worker| async move {
             run(
-                spec, lifecycle, info, signal, status, requests, replies, worker,
+                spec, lifecycle, info, signal, status, requests, replies, worker, lane_task,
             )
             .await;
         }) {
@@ -205,6 +287,12 @@ impl Sessions {
             return Reply::Failed(Failure::Unavailable);
         }
         Reply::Opening
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        self.signal.cancel();
     }
 }
 
@@ -380,6 +468,14 @@ fn launch_parameters(
         }
         return Some((python.prepared_launch(source, operations)?, lifecycle, info));
     }
+    // Classify the authored interpreter spelling on both sides, even when
+    // the Client pins that executable through a Workspace symlink.
+    let args = client_arguments(
+        operations.workspace_root(),
+        operations.workspace(),
+        &launch.program,
+        launch.args,
+    )?;
     let program = client_program(
         operations.workspace_root(),
         operations.workspace(),
@@ -390,7 +486,7 @@ fn launch_parameters(
         InteractiveProcessSpec {
             cwd,
             program,
-            args: launch.args,
+            args,
             environment: launch.environment.into_iter().collect(),
         },
         lifecycle,
@@ -411,6 +507,9 @@ fn client_program(
     if bytes.is_empty()
         || bytes.contains(&0)
         || program
+            .to_str()
+            .is_some_and(rustx_execution_protocol::mcp::foreign_stdio_path)
+        || program
             .components()
             .any(|part| part == Component::ParentDir)
     {
@@ -418,7 +517,10 @@ fn client_program(
     }
     let relative = if program.is_absolute() {
         let Ok(path) = program.strip_prefix(workspace) else {
-            return Some(program);
+            return std::fs::metadata(&program)
+                .ok()?
+                .is_file()
+                .then_some(program);
         };
         path.to_path_buf()
     } else if bytes.contains(&b'/') || program.starts_with(".") {
@@ -438,6 +540,171 @@ fn client_program(
         .metadata
         .is_file
         .then(|| workspace.join(resolved.relative_path))
+}
+
+/// Check each path according to its input or output role.
+fn client_arguments(
+    root: &rustx_confined_fs::PackageDirectory,
+    workspace: &std::path::Path,
+    program: &std::path::Path,
+    args: Vec<String>,
+) -> Option<Vec<String>> {
+    use rustx_execution_protocol::{EntryKind, mcp::StdioPathKind};
+
+    for arg in rustx_execution_protocol::mcp::stdio_argument_paths(program, &args) {
+        let arg = arg.ok()?;
+        let path = Path::new(arg.value);
+        let existing = || existing_argument(root, workspace, path).ok();
+        let admitted = match arg.kind {
+            StdioPathKind::Input => existing()?.is_some(),
+            StdioPathKind::Directory => existing()? == Some(EntryKind::Directory),
+            StdioPathKind::CommonJs => commonjs_input_exists(root, workspace, path, existing()?)?,
+            StdioPathKind::OptionalInput => optional_argument_is_admitted(root, workspace, path),
+            StdioPathKind::WritableLeaf => {
+                existing()?.is_some() || writable_parent(root, workspace, path)
+            }
+        };
+        if !admitted {
+            return None;
+        }
+    }
+    Some(args)
+}
+
+/// Distinguish a missing operand from one that cannot be admitted.
+fn existing_argument(
+    root: &rustx_confined_fs::PackageDirectory,
+    workspace: &Path,
+    path: &Path,
+) -> io::Result<Option<rustx_execution_protocol::EntryKind>> {
+    use rustx_execution_protocol::EntryKind;
+
+    if !path.is_absolute() || path.components().any(|part| part == Component::ParentDir) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let classify = |is_file, is_directory| {
+        if is_file {
+            EntryKind::RegularFile
+        } else if is_directory {
+            EntryKind::Directory
+        } else {
+            EntryKind::Other
+        }
+    };
+    if path == workspace {
+        root.verify()?;
+        return Ok(Some(EntryKind::Directory));
+    }
+    if let Ok(relative) = path.strip_prefix(workspace) {
+        if let Some(entry) = root.resolve_resource(workspace, relative)?.entry {
+            return Ok(Some(classify(
+                entry.metadata.is_file,
+                entry.metadata.is_directory,
+            )));
+        }
+        return match std::fs::symlink_metadata(path) {
+            Ok(_) => Err(io::ErrorKind::PermissionDenied.into()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        };
+    }
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => {
+            let metadata = std::fs::metadata(path)?;
+            Ok(Some(classify(metadata.is_file(), metadata.is_dir())))
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+fn optional_argument_is_admitted(
+    root: &rustx_confined_fs::PackageDirectory,
+    workspace: &Path,
+    path: &Path,
+) -> bool {
+    if !path.is_absolute() || path.components().any(|part| part == Component::ParentDir) {
+        return false;
+    }
+    if path == workspace {
+        return root.verify().is_ok();
+    }
+    let Ok(relative) = path.strip_prefix(workspace) else {
+        return existing_argument(root, workspace, path).is_ok();
+    };
+    // Only a component actually reached by confined resolution may be absent.
+    // External or cyclic links have no confined unresolved component.
+    root.resolve_resource(workspace, relative)
+        .is_ok_and(|resolution| {
+            resolution.entry.is_some()
+                || resolution.unresolved_path.is_some_and(|unresolved| {
+                    root.entry_metadata(&unresolved)
+                        .is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+                })
+        })
+}
+
+fn commonjs_input_exists(
+    root: &rustx_confined_fs::PackageDirectory,
+    workspace: &Path,
+    path: &Path,
+    exact: Option<rustx_execution_protocol::EntryKind>,
+) -> Option<bool> {
+    use rustx_execution_protocol::EntryKind;
+
+    if exact == Some(EntryKind::RegularFile) {
+        return Some(true);
+    }
+    // Match the file candidates Node tries before directory resolution. The
+    // interpreter still owns package.json, index files and module execution.
+    for extension in [".js", ".json", ".node"] {
+        let mut candidate = path.as_os_str().to_owned();
+        candidate.push(extension);
+        if existing_argument(root, workspace, Path::new(&candidate)).ok()?
+            == Some(EntryKind::RegularFile)
+        {
+            return Some(true);
+        }
+    }
+    Some(exact == Some(EntryKind::Directory))
+}
+
+fn writable_parent(
+    root: &rustx_confined_fs::PackageDirectory,
+    workspace: &std::path::Path,
+    path: &std::path::Path,
+) -> bool {
+    let Some(parent) = path.parent() else {
+        return false;
+    };
+    let parent = if let Ok(relative) = parent.strip_prefix(workspace) {
+        if relative.as_os_str().is_empty() {
+            if root.verify().is_err() {
+                return false;
+            }
+            workspace.to_path_buf()
+        } else {
+            let Some(entry) = root
+                .resolve_resource(workspace, relative)
+                .ok()
+                .and_then(|result| result.entry)
+            else {
+                return false;
+            };
+            if !entry.metadata.is_directory {
+                return false;
+            }
+            workspace.join(entry.relative_path)
+        }
+    } else {
+        parent.to_path_buf()
+    };
+    std::fs::metadata(&parent).is_ok_and(|metadata| metadata.is_dir())
+        && nix::unistd::access(
+            &parent,
+            nix::unistd::AccessFlags::W_OK | nix::unistd::AccessFlags::X_OK,
+        )
+        .is_ok()
 }
 
 struct Negotiator(ClientInfo);
@@ -488,11 +755,14 @@ async fn run(
     requests: mpsc::Receiver<ClientJsonRpcMessage>,
     replies: mpsc::Sender<Vec<u8>>,
     mut worker: WorkerGuard,
+    mut lane_task: LaneTask,
 ) {
     worker.physical_settlement(false);
+    lane_task.proven = false;
     let Ok(mut process) = SupervisedInteractiveProcess::spawn_cancellable(spec, signal.clone())
     else {
         worker.physical_settlement(true);
+        lane_task.proven = true;
         *status.lock().expect("stdio MCP status") = Status::Settled {
             failure: Some(Failure::Unavailable),
             startup_stderr: None,
@@ -530,6 +800,8 @@ async fn run(
     process.request_shutdown();
     let proven = process.wait_for_settlement().await.is_ok();
     worker.physical_settlement(proven);
+    lane_task.proven = proven;
+    drop(lane_task);
     // Optional diagnostic capture carries no physical worker responsibility.
     drop(worker);
     let startup_stderr = if proven && startup_failed {
@@ -682,9 +954,91 @@ mod launch_tests {
     use std::os::unix::fs::symlink;
     use std::path::{Path, PathBuf};
 
-    use super::client_program;
+    use super::{client_arguments, client_program};
 
     #[test]
+    fn client_accepts_named_shell_options_and_url_inputs() {
+        let temp = tempfile::tempdir().unwrap();
+        let workspace = temp.path().canonicalize().unwrap();
+        let root = rustx_confined_fs::PackageDirectory::open(&workspace).unwrap();
+        let script = workspace.join("server.sh");
+        std::fs::write(&script, "exit 0").unwrap();
+        let args = vec![
+            "-O".into(),
+            "extglob".into(),
+            script.into_os_string().into_string().unwrap(),
+        ];
+        assert_eq!(
+            client_arguments(&root, &workspace, Path::new("/bin/bash"), args.clone()),
+            Some(args)
+        );
+        let python_args = vec![
+            "--check-hash-based-pycs".into(),
+            "always".into(),
+            workspace.join("server.py").display().to_string(),
+        ];
+        assert!(
+            client_arguments(&root, &workspace, Path::new("python3"), python_args.clone())
+                .is_none()
+        );
+        std::fs::write(workspace.join("server.py"), "pass").unwrap();
+        assert_eq!(
+            client_arguments(&root, &workspace, Path::new("python3"), python_args.clone()),
+            Some(python_args)
+        );
+        for args in [
+            vec!["server.py".into()],
+            vec!["--".into(), "server.py".into()],
+            vec!["-u".into(), "server.py".into()],
+        ] {
+            assert!(client_arguments(&root, &workspace, Path::new("python3"), args).is_none());
+        }
+        let ambiguous = vec!["--unknown".into(), "opaque".into(), "server.py".into()];
+        assert_eq!(
+            client_arguments(&root, &workspace, Path::new("python3"), ambiguous.clone()),
+            Some(ambiguous)
+        );
+        let urls = vec![
+            "--input".into(),
+            "https://example.test/feed".into(),
+            "--input=https://example.test/two".into(),
+        ];
+        assert_eq!(
+            client_arguments(&root, &workspace, Path::new("feed"), urls.clone()),
+            Some(urls)
+        );
+    }
+
+    #[test]
+    fn generic_input_options_preserve_presets_but_check_explicit_paths() {
+        let temp = tempfile::tempdir().unwrap();
+        let workspace = temp.path().canonicalize().unwrap();
+        let root = rustx_confined_fs::PackageDirectory::open(&workspace).unwrap();
+        let presets = vec![
+            "--config=production".into(),
+            "--input".into(),
+            "production".into(),
+        ];
+        assert_eq!(
+            client_arguments(&root, &workspace, Path::new("fixture"), presets.clone()),
+            Some(presets)
+        );
+        let input = workspace.join("input.json");
+        let args = vec![
+            "--config=production".into(),
+            "--input".into(),
+            input.display().to_string(),
+        ];
+        assert!(client_arguments(&root, &workspace, Path::new("fixture"), args.clone()).is_none());
+        std::fs::write(input, "fixture").unwrap();
+        assert_eq!(
+            client_arguments(&root, &workspace, Path::new("fixture"), args.clone()),
+            Some(args)
+        );
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)] // One Client-side path and interpreter admission matrix.
     fn path_valued_programs_stay_in_the_client_workspace() {
         let temporary = tempfile::tempdir().unwrap();
         let base = temporary.path().canonicalize().unwrap();
@@ -708,5 +1062,113 @@ mod launch_tests {
         assert_eq!(resolve(workspace.join("../external")), None);
         assert_eq!(resolve("/bin/sh".into()), Some("/bin/sh".into()));
         assert_eq!(resolve("sh".into()), Some("sh".into()));
+        assert_eq!(resolve(base.join("missing")), None);
+        let args = vec![format!("--config={}", commands.join("peer").display())];
+        assert_eq!(
+            client_arguments(&root, &workspace, Path::new("fixture"), args.clone()),
+            Some(args)
+        );
+        assert!(
+            client_arguments(
+                &root,
+                &workspace,
+                Path::new("python3"),
+                vec![base.join("missing.py").display().to_string()]
+            )
+            .is_none()
+        );
+        assert!(
+            client_arguments(
+                &root,
+                &workspace,
+                Path::new("fixture"),
+                vec![base.join("missing.py").display().to_string()]
+            )
+            .is_some()
+        );
+        assert!(
+            client_arguments(
+                &root,
+                &workspace,
+                Path::new("fixture"),
+                vec!["./relative.py".into()]
+            )
+            .is_none()
+        );
+        assert!(
+            client_arguments(
+                &root,
+                &workspace,
+                Path::new("/bin/sh"),
+                vec!["-c".into(), "printf 'x/y'".into()]
+            )
+            .is_some()
+        );
+        for program in ["/bin/sh", "/usr/bin/env"] {
+            for flag in ["-lc", "-ic"] {
+                let args = if program.ends_with("env") {
+                    vec!["bash".into(), flag.into(), "exec /some/server.py".into()]
+                } else {
+                    vec![flag.into(), "exec /some/server.py".into()]
+                };
+                assert_eq!(
+                    client_arguments(&root, &workspace, Path::new(program), args.clone()),
+                    Some(args)
+                );
+            }
+        }
+        for path in [commands.join("new.log"), base.join("new.log")] {
+            let args = vec![format!("--log-file={}", path.display())];
+            assert_eq!(
+                client_arguments(&root, &workspace, Path::new("fixture"), args.clone()),
+                Some(args)
+            );
+        }
+        let missing_parent = base.join("absent/new.log");
+        assert!(
+            client_arguments(
+                &root,
+                &workspace,
+                Path::new("fixture"),
+                vec![format!("--log-file={}", missing_parent.display())]
+            )
+            .is_none()
+        );
+        assert!(
+            client_arguments(
+                &root,
+                &workspace,
+                Path::new("fixture"),
+                vec![format!("--config={}", base.join("missing.toml").display())]
+            )
+            .is_none()
+        );
+        assert!(
+            client_arguments(
+                &root,
+                &workspace,
+                Path::new("fixture"),
+                vec!["--input".into(), base.join("missing").display().to_string()]
+            )
+            .is_none()
+        );
+        assert!(
+            client_arguments(
+                &root,
+                &workspace,
+                Path::new("python3"),
+                vec!["-m".into(), "package.server".into()]
+            )
+            .is_some()
+        );
+        assert!(
+            client_arguments(
+                &root,
+                &workspace,
+                Path::new("/usr/bin/env"),
+                vec!["python3".into(), "-c".into(), "print('x/y')".into()]
+            )
+            .is_some()
+        );
     }
 }

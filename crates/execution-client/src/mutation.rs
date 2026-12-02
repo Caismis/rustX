@@ -12,7 +12,7 @@
 //! reported as `CommitUnknown`, never as a pre-commit denial.
 
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use rustx_confined_fs::{CommitUnknown, Expectation, PackageDirectory, WriteTarget};
@@ -328,6 +328,384 @@ pub(super) struct Writes {
     payload_bytes: usize,
     /// The per-ticket publish arbitration shared with the control lane.
     arbitration: std::sync::Arc<Arbitration>,
+    policy: Option<FileWritePolicy>,
+}
+
+/// Client-owned official global skill locations. The lexical check covers a
+/// not-yet-created tree; the descriptor check also catches alternate names
+/// or mounts of an existing tree.
+pub(super) struct FileWritePolicy {
+    workspace: PathBuf,
+    protected_roots: Vec<PathBuf>,
+}
+
+impl FileWritePolicy {
+    pub(super) fn for_workspace(workspace: &Path) -> Self {
+        let mut protected_roots = Vec::new();
+        if let Some(user_root) = crate::client_user_root() {
+            protected_roots.push(user_root.join(".agents/skills"));
+        }
+        if let Some(home) = crate::client_home_directory() {
+            let authored = home.join("rustx/.agents/skills");
+            if !protected_roots.contains(&authored) {
+                protected_roots.push(authored);
+            }
+        }
+        Self {
+            workspace: workspace.to_path_buf(),
+            protected_roots,
+        }
+    }
+
+    fn permits(
+        &self,
+        path: &Path,
+        parent: &PackageDirectory,
+        missing: &[std::ffi::OsString],
+        leaf: &std::ffi::OsStr,
+    ) -> Result<bool, ReadError> {
+        if self.protected_roots.is_empty() {
+            return Err(ReadError::SkillCollectionUnavailable);
+        }
+        let absolute = if path.is_absolute() {
+            path.to_path_buf()
+        } else {
+            self.workspace.join(path)
+        };
+        for protected in &self.protected_roots {
+            // A missing ancestor must not be replaced by a regular file:
+            // that would prevent the official collection from being created.
+            if absolute.starts_with(protected) || protected.starts_with(&absolute) {
+                return Ok(false);
+            }
+            // Resolve the official location only to identify what must be
+            // protected, including an aliased User root. File operations
+            // themselves still traverse their requested path without links.
+            let mut existing = protected.as_path();
+            let resolved = loop {
+                match existing.canonicalize() {
+                    Ok(resolved) => break resolved,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                        // A present dangling link is not an absent directory;
+                        // its target may later name a protected location.
+                        match std::fs::symlink_metadata(existing) {
+                            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                            _ => return Err(ReadError::SkillCollectionUnavailable),
+                        }
+                        existing = existing
+                            .parent()
+                            .ok_or(ReadError::SkillCollectionUnavailable)?;
+                    }
+                    Err(_) => return Err(ReadError::SkillCollectionUnavailable),
+                }
+            };
+            let protected_tail = protected
+                .strip_prefix(existing)
+                .map_err(|_| ReadError::SkillCollectionUnavailable)?;
+            if !protected_tail.as_os_str().is_empty() {
+                let Ok(directory) = PackageDirectory::open(&resolved) else {
+                    return Err(ReadError::SkillCollectionUnavailable);
+                };
+                let protected_stat = rustix::fs::fstat(directory.descriptor())
+                    .map_err(|_| ReadError::SkillCollectionUnavailable)?;
+                let target_stat = rustix::fs::fstat(parent.descriptor())
+                    .map_err(|_| ReadError::SkillCollectionUnavailable)?;
+                let target_tail: PathBuf = missing
+                    .iter()
+                    .map(std::ffi::OsString::as_os_str)
+                    .chain(std::iter::once(leaf))
+                    .collect();
+                // With the same physical parent, either tail can name an
+                // ancestor of the other even when the collection is absent.
+                if (protected_stat.st_dev, protected_stat.st_ino)
+                    == (target_stat.st_dev, target_stat.st_ino)
+                    && missing_tails_overlap(protected_tail, &target_tail)
+                {
+                    return Ok(false);
+                }
+                continue;
+            }
+            if absolute.starts_with(&resolved) || resolved.starts_with(&absolute) {
+                return Ok(false);
+            }
+            match PackageDirectory::open(&resolved) {
+                Ok(directory) => {
+                    let descriptor = std::fs::File::from(
+                        directory
+                            .descriptor()
+                            .try_clone()
+                            .map_err(|_| ReadError::SkillCollectionUnavailable)?,
+                    );
+                    if parent
+                        .contains(&descriptor)
+                        .map_err(|_| ReadError::SkillCollectionUnavailable)?
+                    {
+                        return Ok(false);
+                    }
+                    if !require_mount_separation(&resolved, &descriptor, parent, mounts_separate)? {
+                        return Ok(false);
+                    }
+                    directory
+                        .verify()
+                        .map_err(|_| ReadError::SkillCollectionUnavailable)?;
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+                    if !separated_from_unreadable_collection(
+                        &self.workspace,
+                        &absolute,
+                        &resolved,
+                        parent,
+                    )? {
+                        return Ok(false);
+                    }
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotADirectory => {
+                    if !separated_from_regular_collection(&resolved, parent, missing, leaf)? {
+                        return Ok(false);
+                    }
+                }
+                Err(_) => return Err(ReadError::SkillCollectionUnavailable),
+            }
+        }
+        Ok(true)
+    }
+}
+
+fn missing_tails_overlap(protected: &Path, target: &Path) -> bool {
+    #[cfg(not(target_os = "macos"))]
+    {
+        protected.starts_with(target) || target.starts_with(protected)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos_missing_tails_overlap(protected, target)
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn macos_missing_tails_overlap(protected: &Path, target: &Path) -> bool {
+    use unicode_normalization::UnicodeNormalization as _;
+
+    // APFS compares canonical normalization variants and (by default) case.
+    // Use canonical caseless matching, plus HFS+'s legacy ignorable characters:
+    // https://developer.apple.com/library/archive/documentation/FileManagement/Conceptual/APFS_Guide/FAQ/FAQ.html
+    // https://github.com/apple-oss-distributions/hfs/blob/main/core/UCStringCompareData.h
+    // This reservation is conservative across volume variants/Unicode versions;
+    // it does not claim filesystem identity or apply compatibility normalization.
+    let fold = |name: &str| -> String {
+        let decomposed: String = name
+            .nfd()
+            .filter(|character| {
+                !matches!(
+                    character,
+                    '\u{200c}'..='\u{200f}'
+                        | '\u{202a}'..='\u{202e}'
+                        | '\u{206a}'..='\u{206f}'
+                        | '\u{feff}'
+                )
+            })
+            .collect();
+        unicase::UniCase::unicode(decomposed)
+            .to_folded_case()
+            .nfd()
+            .collect()
+    };
+    protected
+        .components()
+        .zip(target.components())
+        .all(
+            |(a, b)| match (a.as_os_str().to_str(), b.as_os_str().to_str()) {
+                (Some(a), Some(b)) => fold(a) == fold(b),
+                // APFS requires valid UTF-8. An unrepresentable component does not
+                // provide evidence that a missing reserved path is separate.
+                _ => true,
+            },
+        )
+}
+
+fn mounts_separate(
+    #[cfg_attr(target_os = "linux", allow(unused_variables))] path: &Path,
+    #[cfg_attr(not(target_os = "linux"), allow(unused_variables))] protected_file: &std::fs::File,
+    #[cfg_attr(not(target_os = "linux"), allow(unused_variables))] target: &PackageDirectory,
+) -> Option<bool> {
+    #[cfg(target_os = "linux")]
+    {
+        let target = std::fs::File::from(target.descriptor().try_clone().ok()?);
+        rustx_confined_fs::NestedMounts::separates_directories(protected_file, &target)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        rustx_confined_fs::NestedMounts::inspect(path)
+            .map(|mounts| mounts.has_no_mount_below(path))
+            .filter(|separate| *separate)
+    }
+}
+
+/// Descriptor ancestry covers writes in the same mount. A nested mount in
+/// the collection or a separate view of its filesystem can obscure that
+/// ancestry, so those cases need more evidence before a write can proceed.
+fn require_mount_separation(
+    protected: &Path,
+    protected_file: &std::fs::File,
+    target: &PackageDirectory,
+    inspect_mounts: impl FnOnce(&Path, &std::fs::File, &PackageDirectory) -> Option<bool>,
+) -> Result<bool, ReadError> {
+    let separate = inspect_mounts(protected, protected_file, target)
+        .ok_or(ReadError::SkillCollectionUnavailable)?;
+    target
+        .verify()
+        .map_err(|_| ReadError::SkillCollectionUnavailable)?;
+    Ok(separate)
+}
+
+/// A positively identified regular file at the collection leaf has no
+/// descendants. Protect that same physical entry through alternate spellings.
+fn separated_from_regular_collection(
+    protected: &Path,
+    target: &PackageDirectory,
+    missing: &[std::ffi::OsString],
+    leaf: &std::ffi::OsStr,
+) -> Result<bool, ReadError> {
+    let unavailable = |_| ReadError::SkillCollectionUnavailable;
+    let directory = PackageDirectory::open(
+        protected
+            .parent()
+            .ok_or(ReadError::SkillCollectionUnavailable)?,
+    )
+    .map_err(unavailable)?;
+    let name = Path::new(
+        protected
+            .file_name()
+            .ok_or(ReadError::SkillCollectionUnavailable)?,
+    );
+    let before = directory.entry_metadata(name).map_err(unavailable)?;
+    if !before.is_file {
+        return Err(ReadError::SkillCollectionUnavailable);
+    }
+    if missing.is_empty() {
+        match target.entry_metadata(Path::new(leaf)) {
+            Ok(actual) if actual.identity == before.identity => return Ok(false),
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return Err(ReadError::SkillCollectionUnavailable),
+        }
+    }
+    if directory.entry_metadata(name).map_err(unavailable)? != before {
+        return Err(ReadError::SkillCollectionUnavailable);
+    }
+    Ok(true)
+}
+
+/// Pin a known but unreadable collection with an `O_PATH` descriptor on Linux.
+/// Only a target physically within the Workspace may use this proof.
+#[cfg(target_os = "linux")]
+fn separated_from_unreadable_collection(
+    workspace: &Path,
+    absolute: &Path,
+    protected: &Path,
+    target: &PackageDirectory,
+) -> Result<bool, ReadError> {
+    separated_from_unreadable_collection_with_mounts(
+        workspace,
+        absolute,
+        protected,
+        target,
+        mounts_separate,
+    )
+}
+
+#[cfg(target_os = "linux")]
+fn separated_from_unreadable_collection_with_mounts(
+    workspace: &Path,
+    absolute: &Path,
+    protected: &Path,
+    target: &PackageDirectory,
+    inspect_mounts: impl FnOnce(&Path, &std::fs::File, &PackageDirectory) -> Option<bool>,
+) -> Result<bool, ReadError> {
+    use rustix::fs::{AtFlags, Mode, OFlags, fstat, openat};
+
+    if !absolute.starts_with(workspace) {
+        return Err(ReadError::SkillCollectionUnavailable);
+    }
+    let protected_parent = PackageDirectory::open(
+        protected
+            .parent()
+            .ok_or(ReadError::SkillCollectionUnavailable)?,
+    )
+    .map_err(|_| ReadError::SkillCollectionUnavailable)?;
+    let name = protected
+        .file_name()
+        .ok_or(ReadError::SkillCollectionUnavailable)?;
+    let protected_fd = openat(
+        protected_parent.descriptor(),
+        name,
+        OFlags::PATH | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .map_err(|_| ReadError::SkillCollectionUnavailable)?;
+    protected_parent
+        .verify()
+        .map_err(|_| ReadError::SkillCollectionUnavailable)?;
+    let pinned = fstat(&protected_fd).map_err(|_| ReadError::SkillCollectionUnavailable)?;
+    let current = rustix::fs::statat(
+        protected_parent.descriptor(),
+        name,
+        AtFlags::SYMLINK_NOFOLLOW,
+    )
+    .map_err(|_| ReadError::SkillCollectionUnavailable)?;
+    if (pinned.st_dev, pinned.st_ino) != (current.st_dev, current.st_ino) {
+        return Err(ReadError::SkillCollectionUnavailable);
+    }
+    let protected_file = std::fs::File::from(protected_fd);
+    if target
+        .contains(&protected_file)
+        .map_err(|_| ReadError::SkillCollectionUnavailable)?
+    {
+        return Ok(false);
+    }
+    let workspace_dir =
+        PackageDirectory::open(workspace).map_err(|_| ReadError::SkillCollectionUnavailable)?;
+    let workspace_fd = std::fs::File::from(
+        workspace_dir
+            .descriptor()
+            .try_clone()
+            .map_err(|_| ReadError::SkillCollectionUnavailable)?,
+    );
+    if !target
+        .contains(&workspace_fd)
+        .map_err(|_| ReadError::SkillCollectionUnavailable)?
+    {
+        return Err(ReadError::SkillCollectionUnavailable);
+    }
+    if !require_mount_separation(protected, &protected_file, target, inspect_mounts)? {
+        return Ok(false);
+    }
+    let after = rustix::fs::statat(
+        protected_parent.descriptor(),
+        name,
+        AtFlags::SYMLINK_NOFOLLOW,
+    )
+    .map_err(|_| ReadError::SkillCollectionUnavailable)?;
+    if (pinned.st_dev, pinned.st_ino) != (after.st_dev, after.st_ino) {
+        return Err(ReadError::SkillCollectionUnavailable);
+    }
+    protected_parent
+        .verify()
+        .map_err(|_| ReadError::SkillCollectionUnavailable)?;
+    workspace_dir
+        .verify()
+        .map_err(|_| ReadError::SkillCollectionUnavailable)?;
+    Ok(true)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn separated_from_unreadable_collection(
+    _workspace: &Path,
+    _absolute: &Path,
+    _protected: &Path,
+    _target: &PackageDirectory,
+) -> Result<bool, ReadError> {
+    Err(ReadError::SkillCollectionUnavailable)
 }
 
 /// One live ticketed preparation: the retained target plus the planned
@@ -341,12 +719,16 @@ struct Preparation {
 }
 
 impl Writes {
-    pub(super) fn new(arbitration: std::sync::Arc<Arbitration>) -> Self {
+    pub(super) fn new(
+        arbitration: std::sync::Arc<Arbitration>,
+        policy: Option<FileWritePolicy>,
+    ) -> Self {
         Self {
             next: 1,
             prepared: std::collections::BTreeMap::new(),
             payload_bytes: 0,
             arbitration,
+            policy,
         }
     }
 
@@ -364,23 +746,53 @@ impl Writes {
     /// interior names are carried for the commit's staged subtree;
     /// nothing physical is created.
     fn retain(
+        &self,
         root: &PackageDirectory,
         relative_path: &Path,
         expectation: &WriteExpectation,
     ) -> Result<WriteTarget, ReadError> {
         // A write names one file leaf; unlike the query operations an
         // empty path is invalid — the workspace root is never a target.
-        if relative_path.as_os_str().is_empty() || crate::relative_entry(relative_path).is_err() {
+        use std::os::unix::ffi::OsStrExt;
+        let raw = relative_path.as_os_str().as_bytes();
+        if raw.is_empty()
+            || raw.contains(&0)
+            || raw
+                .split(|byte| *byte == b'/')
+                .any(|part| part == b"." || part == b"..")
+        {
             return Err(ReadError::Invalid);
         }
-        let Some(leaf) = relative_path.file_name() else {
+        root.verify().map_err(|error| crate::read_error(&error))?;
+        let absolute_root;
+        let (root, path) = if relative_path.is_absolute() {
+            absolute_root = PackageDirectory::open(Path::new("/"))
+                .map_err(|error| crate::read_error(&error))?;
+            (
+                &absolute_root,
+                relative_path
+                    .strip_prefix("/")
+                    .map_err(|_| ReadError::Invalid)?,
+            )
+        } else {
+            (root, relative_path)
+        };
+        if path.as_os_str().is_empty() || crate::relative_entry(path).is_err() {
+            return Err(ReadError::Invalid);
+        }
+        let Some(leaf) = path.file_name() else {
             return Err(ReadError::Invalid);
         };
         let (parent, missing) =
-            match root.descend_deepest(relative_path.parent().unwrap_or_else(|| Path::new(""))) {
+            match root.descend_deepest(path.parent().unwrap_or_else(|| Path::new(""))) {
                 Ok(found) => found,
                 Err(source) => return Err(crate::read_error(&source)),
             };
+        if let Some(policy) = &self.policy
+            && !policy.permits(relative_path, &parent, &missing, leaf)?
+        {
+            return Err(ReadError::Denied);
+        }
         let expected = match expectation {
             WriteExpectation::Current => Expectation::Current,
             WriteExpectation::Absent => Expectation::Absent,
@@ -446,7 +858,7 @@ impl Writes {
             Ok(bytes) if bytes.len() <= MAX_RAW_CHUNK_BYTES => bytes,
             _ => return error(ReadError::Invalid),
         };
-        let target = match Self::retain(root, relative_path, expectation) {
+        let target = match self.retain(root, relative_path, expectation) {
             Ok(target) => target,
             Err(kind) => return error(kind),
         };
@@ -473,7 +885,7 @@ impl Writes {
         if expected == 0 || expected > MAX_WRITE_BYTES {
             return error(ReadError::Invalid);
         }
-        let target = match Self::retain(root, relative_path, expectation) {
+        let target = match self.retain(root, relative_path, expectation) {
             Ok(target) => target,
             Err(kind) => return error(kind),
         };
@@ -541,7 +953,7 @@ impl Writes {
         {
             return error(ReadError::Invalid);
         }
-        let target = match Self::retain(root, relative_path, expectation) {
+        let target = match self.retain(root, relative_path, expectation) {
             Ok(target) => target,
             Err(kind) => return error(kind),
         };
@@ -760,9 +1172,672 @@ mod tests {
     }
 
     #[test]
+    fn skill_write_policy_checks_physical_directory_identity_and_missing_paths() {
+        let (dir, workspace) = fixture();
+        let base = dir.path().canonicalize().unwrap();
+        let protected = base.join("official/skills");
+        fs::create_dir_all(protected.join("package")).unwrap();
+        let policy = FileWritePolicy {
+            workspace: base.clone(),
+            protected_roots: vec![protected.clone()],
+        };
+        let parent = PackageDirectory::open(&protected.join("package")).unwrap();
+        // A different logical path cannot hide the protected directory's
+        // identity in the retained descriptor chain.
+        let leaf = std::ffi::OsStr::new("file");
+        assert!(
+            !policy
+                .permits(Path::new("/alternate/package/file"), &parent, &[], leaf)
+                .unwrap()
+        );
+        assert!(
+            !policy
+                .permits(Path::new("official/skills/new/file"), &workspace, &[], leaf)
+                .unwrap()
+        );
+        assert!(
+            !policy
+                .permits(Path::new("official"), &workspace, &[], leaf)
+                .unwrap()
+        );
+        assert!(
+            policy
+                .permits(Path::new("ordinary/file"), &workspace, &[], leaf)
+                .unwrap()
+        );
+    }
+
+    #[test]
+    fn writes_cannot_replace_an_ancestor_of_a_missing_skill_collection() {
+        let (dir, root) = fixture();
+        let base = dir.path().canonicalize().unwrap();
+        let policy = FileWritePolicy {
+            workspace: base.clone(),
+            protected_roots: vec![base.join("user/rustx/.agents/skills")],
+        };
+        let mut writes = Writes::new(std::sync::Arc::new(Arbitration::new()), Some(policy));
+        assert_eq!(
+            writes.prepare(
+                &root,
+                Path::new("user/rustx"),
+                &WriteExpectation::Current,
+                &encode(b"blocked")
+            ),
+            ClientReply::Error {
+                kind: ReadError::Denied
+            }
+        );
+        assert!(!base.join("user").exists());
+    }
+
+    #[test]
+    fn macos_missing_tail_comparison_reserves_canonical_caseless_aliases() {
+        for (protected, target) in [
+            ("rustx/.agents/skills", "RustX"),
+            ("rustx/.agents/skills", "RUSTX/.AGENTS/SKILLS/pkg/SKILL.md"),
+            ("rustx/.agents/skills", "ruſtx/.agents/skills"),
+            ("rustx/.agents/skills", "rustx/.agents/s\u{212a}ills"),
+            ("café/.agents/skills", "CAFE\u{301}/.agents/skills"),
+            ("cafe\u{301}/.agents/skills", "CAFÉ/.agents/skills/pkg"),
+            ("Straße/.agents/skills", "STRASSE/.agents/skills"),
+        ] {
+            assert!(
+                macos_missing_tails_overlap(Path::new(protected), Path::new(target)),
+                "{protected:?} must reserve {target:?}"
+            );
+        }
+        // HFS+ ignores this exact legacy set even though some APFS variants
+        // distinguish these names. Reserve the aliases on either volume.
+        for character in ('\u{200c}'..='\u{200f}')
+            .chain('\u{202a}'..='\u{202e}')
+            .chain('\u{206a}'..='\u{206f}')
+            .chain(std::iter::once('\u{feff}'))
+        {
+            assert!(macos_missing_tails_overlap(
+                Path::new("rustx/.agents/skills"),
+                Path::new(&format!("ru{character}stx/.agents/skills")),
+            ));
+        }
+    }
+
+    #[test]
+    fn macos_missing_tail_comparison_separates_unrelated_unicode_names() {
+        for target in [
+            "引言.md",
+            "café.md",
+            "📄.md",
+            "rustx/引言.md",
+            "rustx/.agents/笔记.md",
+            "RUSTX/.agents/skills-backup/引言.md",
+            "rustx/.agents/skílls",
+            "ｒｕｓｔｘ/.agents/skills",
+        ] {
+            assert!(
+                !macos_missing_tails_overlap(Path::new("rustx/.agents/skills"), Path::new(target)),
+                "{target:?} is separate from the missing collection"
+            );
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn alternate_case_cannot_claim_missing_official_skill_paths() {
+        let (dir, root) = fixture();
+        let base = dir.path().canonicalize().unwrap();
+        let policy = FileWritePolicy {
+            workspace: base.clone(),
+            protected_roots: vec![base.join("rustx/.agents/skills")],
+        };
+        let mut writes = Writes::new(std::sync::Arc::new(Arbitration::new()), Some(policy));
+        for path in [
+            "RustX",
+            "rustx/.AGENTS/SKILLS",
+            "RUSTX/.agents/SKILLS/pkg/SKILL.md",
+            "ruſtx/.agents/skills",
+            "rustx/.agents/s\u{212a}ills",
+            "ru\u{200d}stx/.agents/skills",
+        ] {
+            assert_eq!(
+                writes.prepare(
+                    &root,
+                    Path::new(path),
+                    &WriteExpectation::Absent,
+                    &encode(b"blocked"),
+                ),
+                ClientReply::Error {
+                    kind: ReadError::Denied,
+                },
+            );
+        }
+        for path in [
+            "引言.md",
+            "café.md",
+            "📄.md",
+            "rustx/引言.md",
+            "RUSTX/.agents/skills-backup/guide.md",
+        ] {
+            assert!(matches!(
+                writes.prepare(
+                    &root,
+                    Path::new(path),
+                    &WriteExpectation::Absent,
+                    &encode(b"allowed"),
+                ),
+                ClientReply::WritePrepared { .. }
+            ));
+        }
+    }
+
+    #[test]
+    fn aliased_official_collection_is_protected_at_its_physical_location() {
+        let (dir, _root) = fixture();
+        let base = dir.path().canonicalize().unwrap();
+        let real = base.join("real-skills");
+        fs::create_dir_all(real.join("package")).unwrap();
+        let alias = base.join("official-skills");
+        std::os::unix::fs::symlink(&real, &alias).unwrap();
+        let policy = FileWritePolicy {
+            workspace: base,
+            protected_roots: vec![alias],
+        };
+        let parent = PackageDirectory::open(&real.join("package")).unwrap();
+        assert!(
+            !policy
+                .permits(
+                    &real.join("package/SKILL.md"),
+                    &parent,
+                    &[],
+                    std::ffi::OsStr::new("SKILL.md")
+                )
+                .unwrap()
+        );
+    }
+
+    #[test]
+    fn missing_official_ancestors_are_protected_through_an_alternate_mount() {
+        let (dir, parent) = fixture();
+        let base = dir.path().canonicalize().unwrap();
+        let policy = FileWritePolicy {
+            workspace: base.clone(),
+            protected_roots: vec![base.join("rustx/.agents/skills")],
+        };
+        // The retained parent is the real directory that an alternate mount
+        // would name; only the request's logical spelling differs.
+        assert!(
+            !policy
+                .permits(
+                    Path::new("/alternate/rustx"),
+                    &parent,
+                    &[],
+                    std::ffi::OsStr::new("rustx")
+                )
+                .unwrap()
+        );
+        assert!(
+            !policy
+                .permits(
+                    Path::new("/alternate/rustx/.agents"),
+                    &parent,
+                    &["rustx".into()],
+                    std::ffi::OsStr::new(".agents")
+                )
+                .unwrap()
+        );
+        assert!(
+            policy
+                .permits(
+                    Path::new("/alternate/other"),
+                    &parent,
+                    &[],
+                    std::ffi::OsStr::new("other")
+                )
+                .unwrap()
+        );
+    }
+
+    #[test]
+    fn missing_skill_descendants_are_protected_through_an_aliased_user_root() {
+        let (dir, _root) = fixture();
+        let base = dir.path().canonicalize().unwrap();
+        let home = base.join("home");
+        let physical = base.join("user-root");
+        fs::create_dir(&home).unwrap();
+        fs::create_dir(&physical).unwrap();
+        std::os::unix::fs::symlink(&physical, home.join("rustx")).unwrap();
+        let policy = FileWritePolicy {
+            workspace: base,
+            protected_roots: vec![home.join("rustx/.agents/skills")],
+        };
+        let parent = PackageDirectory::open(&physical).unwrap();
+        let leaf = std::ffi::OsStr::new("SKILL.md");
+        let protected_tail = [".agents".into(), "skills".into(), "package".into()];
+        assert!(
+            !policy
+                .permits(
+                    &physical.join(".agents/skills/package/SKILL.md"),
+                    &parent,
+                    &protected_tail,
+                    leaf,
+                )
+                .unwrap()
+        );
+        let sibling_tail = [".agents".into(), "skills-backup".into(), "package".into()];
+        assert!(
+            policy
+                .permits(
+                    &physical.join(".agents/skills-backup/package/SKILL.md"),
+                    &parent,
+                    &sibling_tail,
+                    leaf,
+                )
+                .unwrap()
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    struct RestorePermissions {
+        path: PathBuf,
+        original: fs::Permissions,
+    }
+
+    #[cfg(target_os = "linux")]
+    impl RestorePermissions {
+        fn deny(path: &Path) -> Self {
+            use std::os::unix::fs::PermissionsExt as _;
+            let original = fs::metadata(path).unwrap().permissions();
+            let guard = Self {
+                path: path.to_owned(),
+                original,
+            };
+            fs::set_permissions(path, fs::Permissions::from_mode(0o0)).unwrap();
+            assert_eq!(
+                PackageDirectory::open(path).err().unwrap().kind(),
+                std::io::ErrorKind::PermissionDenied,
+                "the test must run without privilege that bypasses permissions"
+            );
+            guard
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    impl Drop for RestorePermissions {
+        fn drop(&mut self) {
+            let _ = fs::set_permissions(&self.path, self.original.clone());
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn unreadable_skill_collection_does_not_block_proven_unrelated_write_or_edit() {
+        let (dir, _) = fixture();
+        let base = dir.path().canonicalize().unwrap();
+        let workspace_path = base.join("workspace");
+        let protected = base.join("user/rustx/.agents/skills");
+        fs::create_dir_all(&workspace_path).unwrap();
+        fs::create_dir_all(&protected).unwrap();
+        fs::write(protected.join("secret"), b"protected").unwrap();
+        let protected_alias = PackageDirectory::open(&protected).unwrap();
+        let workspace = PackageDirectory::open(&workspace_path).unwrap();
+        let policy = FileWritePolicy {
+            workspace: workspace_path.clone(),
+            protected_roots: vec![protected.clone()],
+        };
+        let _guard = RestorePermissions::deny(&protected);
+        // A retained alternate spelling of the same protected directory must
+        // be denied despite being lexically inside the Workspace.
+        assert!(
+            !policy
+                .permits(
+                    Path::new("alternate/secret"),
+                    &protected_alias,
+                    &[],
+                    std::ffi::OsStr::new("secret")
+                )
+                .unwrap()
+        );
+        let mut writes = Writes::new(std::sync::Arc::new(Arbitration::new()), Some(policy));
+        let ClientReply::WritePrepared { ticket, .. } = writes.prepare(
+            &workspace,
+            Path::new("ordinary.txt"),
+            &WriteExpectation::Absent,
+            &encode(b"before edit"),
+        ) else {
+            panic!("unrelated Workspace write must be admitted");
+        };
+        assert!(matches!(writes.commit(ticket), ClientReply::Written { .. }));
+        let ClientReply::EditPrepared { ticket, .. } = writes.prepare_edit(
+            &workspace,
+            Path::new("ordinary.txt"),
+            &WriteExpectation::Current,
+            &[TextReplacement {
+                old_text: "before".into(),
+                new_text: "after".into(),
+            }],
+        ) else {
+            panic!("unrelated Workspace edit must be admitted");
+        };
+        assert!(matches!(writes.commit(ticket), ClientReply::Written { .. }));
+        assert_eq!(
+            fs::read(workspace_path.join("ordinary.txt")).unwrap(),
+            b"after edit"
+        );
+        assert_eq!(
+            writes.prepare(
+                &workspace,
+                &protected.join("secret"),
+                &WriteExpectation::Current,
+                &encode(b"bad")
+            ),
+            ClientReply::Error {
+                kind: ReadError::Denied
+            }
+        );
+        assert_eq!(
+            writes.prepare_edit(
+                &workspace,
+                &protected.join("secret"),
+                &WriteExpectation::Current,
+                &[TextReplacement {
+                    old_text: "protected".into(),
+                    new_text: "bad".into()
+                }]
+            ),
+            ClientReply::Error {
+                kind: ReadError::Denied
+            }
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn inaccessible_ancestor_and_target_outside_workspace_report_collection_failure() {
+        let (dir, _) = fixture();
+        let base = dir.path().canonicalize().unwrap();
+        let workspace_path = base.join("workspace");
+        let agents = base.join("user/rustx/.agents");
+        let protected = agents.join("skills");
+        fs::create_dir_all(&workspace_path).unwrap();
+        fs::create_dir_all(&protected).unwrap();
+        let workspace = PackageDirectory::open(&workspace_path).unwrap();
+        let policy = FileWritePolicy {
+            workspace: workspace_path.clone(),
+            protected_roots: vec![protected.clone()],
+        };
+        let guard = RestorePermissions::deny(&agents);
+        let mut writes = Writes::new(std::sync::Arc::new(Arbitration::new()), Some(policy));
+        assert_eq!(
+            writes.prepare(
+                &workspace,
+                Path::new("unrelated"),
+                &WriteExpectation::Absent,
+                &encode(b"x")
+            ),
+            ClientReply::Error {
+                kind: ReadError::SkillCollectionUnavailable
+            }
+        );
+        assert_eq!(
+            writes.prepare(
+                &workspace,
+                &protected.join("secret"),
+                &WriteExpectation::Current,
+                &encode(b"bad")
+            ),
+            ClientReply::Error {
+                kind: ReadError::Denied
+            }
+        );
+        drop(guard);
+
+        let _guard = RestorePermissions::deny(&protected);
+        let policy = FileWritePolicy {
+            workspace: workspace_path,
+            protected_roots: vec![protected],
+        };
+        let proc = PackageDirectory::open(Path::new("/proc")).unwrap();
+        assert_eq!(
+            policy.permits(
+                Path::new("/proc/unrelated"),
+                &proc,
+                &[],
+                std::ffi::OsStr::new("unrelated")
+            ),
+            Err(ReadError::SkillCollectionUnavailable)
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires Linux unshare, mount, and unprivileged user namespaces"]
+    fn mounted_workspaces_with_read_only_skill_assets_allow_ordinary_mutations() {
+        const CHILD: &str = "RUSTX_MOUNT_SEPARATION_TEST_ROOT";
+        let Some(base) = std::env::var_os(CHILD).map(PathBuf::from) else {
+            let root = tempfile::tempdir().unwrap();
+            let base = root.path().canonicalize().unwrap();
+            for name in [
+                "backing-workspace",
+                "workspace",
+                "separate-workspace",
+                "assets",
+                "skills/package/assets",
+                "skills/package/data",
+            ] {
+                fs::create_dir_all(base.join(name)).unwrap();
+            }
+            fs::write(base.join("assets/reference.txt"), b"protected").unwrap();
+            let result = std::process::Command::new("unshare")
+                .args(["-Urm", "--propagation", "private", "--", "sh", "-ec"])
+                .arg(r#"
+                    mount --bind "$1/backing-workspace" "$1/workspace"
+                    mount -t tmpfs -o size=1m tmpfs "$1/separate-workspace"
+                    mount --bind "$1/assets" "$1/skills/package/assets"
+                    mount -o remount,bind,ro "$1/skills/package/assets"
+                    mount -t tmpfs -o ro,size=1m tmpfs "$1/skills/package/data"
+                    exec "$2" --exact mutation::tests::mounted_workspaces_with_read_only_skill_assets_allow_ordinary_mutations --ignored --nocapture
+                "#)
+                .arg("mount-separation-test")
+                .arg(&base)
+                .arg(std::env::current_exe().unwrap())
+                .env(CHILD, &base)
+                .output().unwrap();
+            assert!(
+                result.status.success(),
+                "namespace test failed: {}\n{}",
+                String::from_utf8_lossy(&result.stdout),
+                String::from_utf8_lossy(&result.stderr)
+            );
+            return;
+        };
+        let protected = base.join("skills");
+        for name in ["workspace", "separate-workspace"] {
+            let workspace_path = base.join(name);
+            let workspace = PackageDirectory::open(&workspace_path).unwrap();
+            let policy = FileWritePolicy {
+                workspace: workspace_path.clone(),
+                protected_roots: vec![protected.clone()],
+            };
+            let mut writes = Writes::new(std::sync::Arc::new(Arbitration::new()), Some(policy));
+            assert_ordinary_write_and_edit(&mut writes, &workspace, &workspace_path);
+            assert_eq!(
+                writes.prepare(
+                    &workspace,
+                    &protected.join("package/assets/reference.txt"),
+                    &WriteExpectation::Current,
+                    &encode(b"unchanged")
+                ),
+                ClientReply::Error {
+                    kind: ReadError::Denied
+                }
+            );
+        }
+        assert_eq!(
+            fs::read(protected.join("package/assets/reference.txt")).unwrap(),
+            b"protected"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    fn assert_ordinary_write_and_edit(
+        writes: &mut Writes,
+        workspace: &PackageDirectory,
+        path: &Path,
+    ) {
+        let ClientReply::WritePrepared { ticket, .. } = writes.prepare(
+            workspace,
+            Path::new("ordinary.txt"),
+            &WriteExpectation::Absent,
+            &encode(b"before edit"),
+        ) else {
+            panic!("disjoint mounted Workspace write must be admitted");
+        };
+        assert!(matches!(writes.commit(ticket), ClientReply::Written { .. }));
+        let ClientReply::EditPrepared { ticket, .. } = writes.prepare_edit(
+            workspace,
+            Path::new("ordinary.txt"),
+            &WriteExpectation::Current,
+            &[TextReplacement {
+                old_text: "before".into(),
+                new_text: "after".into(),
+            }],
+        ) else {
+            panic!("disjoint mounted Workspace edit must be admitted");
+        };
+        assert!(matches!(writes.commit(ticket), ClientReply::Written { .. }));
+        assert_eq!(fs::read(path.join("ordinary.txt")).unwrap(), b"after edit");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn readable_collection_requires_mount_evidence_and_allows_separate_filesystems() {
+        let (dir, workspace) = fixture();
+        let protected = dir.path().canonicalize().unwrap().join("skills");
+        fs::create_dir(&protected).unwrap();
+        let collection = fs::File::open(&protected).unwrap();
+        assert_eq!(
+            require_mount_separation(&protected, &collection, &workspace, |_, _, _| None),
+            Err(ReadError::SkillCollectionUnavailable)
+        );
+        assert_eq!(
+            require_mount_separation(&protected, &collection, &workspace, |_, _, _| Some(false)),
+            Ok(false)
+        );
+        assert_eq!(
+            require_mount_separation(&protected, &collection, &workspace, mounts_separate),
+            Ok(true)
+        );
+        let separate = PackageDirectory::open(Path::new("/proc")).unwrap();
+        assert_ne!(
+            rustix::fs::fstat(&collection).unwrap().st_dev,
+            rustix::fs::fstat(separate.descriptor()).unwrap().st_dev,
+        );
+        assert_eq!(
+            require_mount_separation(&protected, &collection, &separate, mounts_separate),
+            Ok(true)
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn unreadable_collection_requires_positive_mount_separation() {
+        let (dir, _) = fixture();
+        let base = dir.path().canonicalize().unwrap();
+        let workspace = base.join("workspace");
+        let protected = base.join("user/rustx/.agents/skills");
+        fs::create_dir_all(&workspace).unwrap();
+        fs::create_dir_all(&protected).unwrap();
+        let file = workspace.join("ordinary.txt");
+        fs::write(&file, b"unchanged").unwrap();
+        let target = PackageDirectory::open(&workspace).unwrap();
+        let _guard = RestorePermissions::deny(&protected);
+        let prove = |evidence| {
+            separated_from_unreadable_collection_with_mounts(
+                &workspace,
+                &file,
+                &protected,
+                &target,
+                |root, _, _| {
+                    assert_eq!(root, protected);
+                    evidence
+                },
+            )
+        };
+        assert_eq!(prove(Some(true)), Ok(true));
+        assert_eq!(prove(Some(false)), Ok(false));
+        assert_eq!(prove(None), Err(ReadError::SkillCollectionUnavailable));
+        assert_eq!(fs::read(&file).unwrap(), b"unchanged");
+    }
+
+    #[test]
+    fn dangling_official_alias_reports_collection_unavailable() {
+        let (dir, workspace) = fixture();
+        let base = dir.path().canonicalize().unwrap();
+        let alias = base.join("user-root");
+        std::os::unix::fs::symlink("missing", &alias).unwrap();
+        let policy = FileWritePolicy {
+            workspace: base,
+            protected_roots: vec![alias.join(".agents/skills")],
+        };
+        assert_eq!(
+            policy.permits(
+                Path::new("ordinary"),
+                &workspace,
+                &[],
+                std::ffi::OsStr::new("ordinary")
+            ),
+            Err(ReadError::SkillCollectionUnavailable)
+        );
+    }
+
+    #[test]
+    fn regular_collection_leaf_remains_separate_but_intermediate_file_is_unavailable() {
+        let (dir, workspace) = fixture();
+        let base = dir.path().canonicalize().unwrap();
+        let collection = base.join("skills");
+        fs::write(&collection, b"not a directory").unwrap();
+        let policy = FileWritePolicy {
+            workspace: base.clone(),
+            protected_roots: vec![collection.clone()],
+        };
+        assert!(
+            policy
+                .permits(
+                    Path::new("ordinary"),
+                    &workspace,
+                    &[],
+                    std::ffi::OsStr::new("ordinary")
+                )
+                .unwrap()
+        );
+        fs::hard_link(&collection, base.join("alias")).unwrap();
+        assert!(
+            !policy
+                .permits(
+                    Path::new("alias"),
+                    &workspace,
+                    &[],
+                    std::ffi::OsStr::new("alias")
+                )
+                .unwrap()
+        );
+        let obstructed = FileWritePolicy {
+            workspace: base,
+            protected_roots: vec![collection.join(".agents/skills")],
+        };
+        assert_eq!(
+            obstructed.permits(
+                Path::new("ordinary"),
+                &workspace,
+                &[],
+                std::ffi::OsStr::new("ordinary")
+            ),
+            Err(ReadError::SkillCollectionUnavailable)
+        );
+    }
+
+    #[test]
     fn a_prepared_write_commits_and_the_same_ticket_never_commits_twice() {
         let (dir, root) = fixture();
-        let mut writes = Writes::new(std::sync::Arc::new(Arbitration::new()));
+        let mut writes = Writes::new(std::sync::Arc::new(Arbitration::new()), None);
         fs::write(dir.path().join("file"), b"before").unwrap();
         let original = root.entry_metadata(std::path::Path::new("file")).unwrap();
 
@@ -808,7 +1883,7 @@ mod tests {
     #[test]
     fn abort_after_clean_commit_refusal_settles_only_the_consumed_ticket() {
         let (dir, root) = fixture();
-        let mut writes = Writes::new(std::sync::Arc::new(Arbitration::new()));
+        let mut writes = Writes::new(std::sync::Arc::new(Arbitration::new()), None);
         let prepare = |writes: &mut Writes, leaf| {
             let ClientReply::WritePrepared { ticket, .. } = writes.prepare(
                 &root,
@@ -859,7 +1934,7 @@ mod tests {
     #[test]
     fn a_foreign_or_stale_ticket_leaves_the_live_preparation_intact() {
         let (dir, root) = fixture();
-        let mut writes = Writes::new(std::sync::Arc::new(Arbitration::new()));
+        let mut writes = Writes::new(std::sync::Arc::new(Arbitration::new()), None);
         let ClientReply::WritePrepared { ticket, .. } = writes.prepare(
             &root,
             std::path::Path::new("file"),
@@ -897,7 +1972,7 @@ mod tests {
     #[test]
     fn concurrent_approvals_share_the_bounded_ticket_budget() {
         let (_dir, root) = fixture();
-        let mut writes = Writes::new(std::sync::Arc::new(Arbitration::new()));
+        let mut writes = Writes::new(std::sync::Arc::new(Arbitration::new()), None);
         // Multiple preparations stay live independently — approvals are
         // no longer serialized through one outstanding slot.
         let mut tickets = Vec::new();
@@ -935,7 +2010,7 @@ mod tests {
     #[test]
     fn a_leaf_replaced_between_prepare_and_commit_is_rejected_at_the_target() {
         let (dir, root) = fixture();
-        let mut writes = Writes::new(std::sync::Arc::new(Arbitration::new()));
+        let mut writes = Writes::new(std::sync::Arc::new(Arbitration::new()), None);
         fs::write(dir.path().join("file"), b"before").unwrap();
         let original = root.entry_metadata(std::path::Path::new("file")).unwrap();
         let ClientReply::WritePrepared { ticket, .. } = writes.prepare(
@@ -966,7 +2041,7 @@ mod tests {
     fn dropping_the_owner_never_publishes_and_leaves_no_stage() {
         let (dir, root) = fixture();
         {
-            let mut writes = Writes::new(std::sync::Arc::new(Arbitration::new()));
+            let mut writes = Writes::new(std::sync::Arc::new(Arbitration::new()), None);
             let ClientReply::WritePrepared { .. } = writes.prepare(
                 &root,
                 std::path::Path::new("file"),
@@ -989,7 +2064,7 @@ mod tests {
         let (dir, root) = fixture();
         fs::create_dir(dir.path().join("dir")).unwrap();
         fs::write(dir.path().join("dir").join("file"), b"before").unwrap();
-        let mut writes = Writes::new(std::sync::Arc::new(Arbitration::new()));
+        let mut writes = Writes::new(std::sync::Arc::new(Arbitration::new()), None);
         // `components()` would silently elide the interior `.` — the raw
         // spelling is what the gate must refuse.
         let reply = writes.prepare(
@@ -1030,7 +2105,7 @@ mod tests {
     #[test]
     fn oversized_or_malformed_payloads_are_refused_before_staging() {
         let (dir, root) = fixture();
-        let mut writes = Writes::new(std::sync::Arc::new(Arbitration::new()));
+        let mut writes = Writes::new(std::sync::Arc::new(Arbitration::new()), None);
         for encoded in [
             // Valid base64 that decodes past the decoded cap.
             encode(&vec![b'x'; MAX_RAW_CHUNK_BYTES + 1]),
@@ -1064,7 +2139,7 @@ mod tests {
     fn a_cancelled_commit_publishes_nothing_and_leaves_no_stage() {
         let (dir, root) = fixture();
         let arbitration = std::sync::Arc::new(Arbitration::new());
-        let mut writes = Writes::new(arbitration.clone());
+        let mut writes = Writes::new(arbitration.clone(), None);
         fs::write(dir.path().join("competitor"), b"untouched").unwrap();
 
         let ClientReply::WritePrepared { ticket, .. } = writes.prepare(
@@ -1113,7 +2188,7 @@ mod tests {
     fn a_revocation_fences_a_commit_at_the_gate_itself() {
         let (dir, root) = fixture();
         let arbitration = std::sync::Arc::new(Arbitration::new());
-        let mut writes = Writes::new(arbitration.clone());
+        let mut writes = Writes::new(arbitration.clone(), None);
         let ClientReply::WritePrepared { ticket, .. } = writes.prepare(
             &root,
             std::path::Path::new("file"),
@@ -1311,7 +2386,7 @@ mod tests {
     #[test]
     fn an_incomplete_commit_refuses_without_disturbing_the_ticket() {
         let (dir, root) = fixture();
-        let mut writes = Writes::new(std::sync::Arc::new(Arbitration::new()));
+        let mut writes = Writes::new(std::sync::Arc::new(Arbitration::new()), None);
         let ClientReply::WritePrepared { ticket, .. } = writes.begin(
             &root,
             std::path::Path::new("file"),

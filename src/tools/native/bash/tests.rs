@@ -124,6 +124,7 @@ async fn run_with_control(
         tool_output: &tool_output,
         environment: &ToolEnvironment::new(),
         questionnaire_requester: None,
+        registered_origin: None,
         todos: None,
         subagent: None,
         bound_mutation: None,

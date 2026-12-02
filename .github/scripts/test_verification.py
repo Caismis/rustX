@@ -462,7 +462,7 @@ class Workflow(unittest.TestCase):
         self.assertIn("VERIFICATION_PROFILE: fast\n", jobs["rust-platform-core"])
         for job in ("rust-contracts", "rust-boundaries", "rust-platform-boundaries"):
             self.assertIn("VERIFICATION_PROFILE: full", jobs[job])
-        self.assertIn('CARGO_BUILD_JOBS: "4"', jobs["rust-contracts"])
+        self.assertIn('CARGO_BUILD_JOBS: "2"', jobs["rust-contracts"])
         # rust-boundaries is back to -j2: -j4 crashed its runner mid-compile
         # on three of four fresh first attempts (see ci.yml).
         self.assertIn('CARGO_BUILD_JOBS: "2"', jobs["rust-boundaries"])

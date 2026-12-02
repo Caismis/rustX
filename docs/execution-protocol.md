@@ -1138,9 +1138,78 @@ preview and complete-output path, including empty items. A result exceeding
 the preview limit retains the exact Client locator if publication succeeds,
 or an unavailable continuation with the business result intact.
 
+### Bound Session resource policy
+
+Revision 10 carries the Client's normalized absolute User root in the data
+Hello. The Client resolves its locally configured home and product-root aliases
+to a physical spelling. The Python Store still uses the Client's own data home.
+Recovery pins the reported root to the admitted Client instance. A local sibling,
+remote Client and short-lived container each report the root in their own
+filesystem namespace. The Server publishes bound Skill locations under
+the Client-visible collection and Managed Python User locations under
+`<client-user-root>/.agents/tools`. It reads authoritative User Skill
+metadata from its own standing tree. Bound User Skill addresses retain a
+collection-relative name until projection, so a non-UTF-8 Host ancestor cannot
+invalidate a representable Client address.
+
+Read, Write, Edit, Grep and Glob accept Client absolute paths and
+Workspace-relative paths. The Client retains directory descriptors, rejects
+links and escaping relative components, and denies file-tool writes inside
+the official User Skill tree. Bash continues to use the Workspace as its
+working directory and home. Bash may write to a shared standing root.
+Ordinary management file APIs retain their Workspace scope.
+
+A Workspace-authored HTTP MCP connection uses the Server's direct transport.
+Its resolver checks each candidate socket address, including mapped IPv4,
+and only supplies allowed candidates to the dialer. Literal IPs and redirect
+destinations undergo the same policy. Loopback, unspecified, link-local and
+metadata destinations are rejected. Private network addresses can be valid.
+The metadata exclusions include the documented [EC2 IPv6 endpoint](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/instancedata-data-retrieval.html)
+and [Alibaba ECS endpoint](https://www.alibabacloud.com/help/en/ecs/user-guide/view-instance-metadata/).
+Requests carrying service headers, credentials, session IDs or SSE continuation
+IDs remain within their granted origin across redirects. When an anonymous
+legacy Initialize request crosses origins before establishing a session,
+subsequent requests and cleanup start at the endpoint that issued the session ID.
+Shadowing a User service selects the Workspace service's credentials.
+
+The automatic installed Web/TUI sibling uses a minimal environment and supports
+Workspace HTTP services with literal headers. Services requiring a scoped
+credential use a separately operator-started Client, its operator-provided
+environment, and `--mcp-env SERVICE ORIGIN NAME` for each authorized name.
+The Client returns only the names requested by the selected source and granted
+for its exact service and destination origin; other names, services and origins
+are refused. These grants do not use the Host credential snapshot, and the
+automatic sibling does not forward ambient Host credentials. Native absolute
+file reads run as the Client user, and Bash retains the broader filesystem
+access described above; this credential boundary does not add a file-tool jail.
+
+Workspace stdio resolves path operands against the configuration directory
+and checks the executable, cwd and path arguments on the Client before launch.
+Use an absolute path or a relative path starting with `./` or `../` for
+generic file arguments, including values written as `--option=PATH`.
+Interpreter scripts must be explicitly path-qualified, and their files must
+exist. Unqualified operands in known script positions are rejected before
+launch; bare operands following an unknown option remain opaque. Generic option
+values such as `--config=production` remain literal. Use an explicit spelling
+such as `--config=./server-options.toml` to declare an input file that must exist.
+Supported launcher contracts such as `env --chdir` and Bash `--rcfile` also
+accept bare paths. Other bare arguments, Node loader specifiers, URLs, literal
+option values and inline interpreter programs are passed unchanged.
+Path-qualified Node preloads also allow CommonJS file extension lookup. The
+Client checks the directory passed to `env --chdir` before launch.
+A generic output operand may name a new leaf under an existing writable
+Client directory. A relative Host configuration path without a Client
+Workspace base fails admission.
+
+Release packaging checks both the Workspace MCP environment contract and the
+official User Skill sync contract before building a versioned archive. The
+two changes share this gate on the execution-boundary integration branch.
+
 ### Client-owned stdio MCP
 
 The Server admits the configured source and freezes its credential resolution.
+Each Client stdio service owns a supervised process group. Transport detachment
+cancels the group and its descendants, including during the recovery window.
 An `Open` names one operation and its canonical source identity on the
 exact authenticated Session binding, then supplies the selected Client
 program, Workspace-relative cwd, explicit environment and allowed protocol

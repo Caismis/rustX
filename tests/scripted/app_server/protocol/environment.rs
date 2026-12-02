@@ -2156,6 +2156,7 @@ async fn read_page_in_session(
         tool_output: tool_runtime.tool_output(),
         environment: tool_runtime.environment(),
         questionnaire_requester: None,
+        registered_origin: None,
         todos: None,
         subagent: None,
         bound_mutation: None,

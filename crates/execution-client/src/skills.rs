@@ -1157,6 +1157,7 @@ mod tests {
                         rustx_execution_protocol::Reject::Revoked
                     }))
                 },
+                crate::mcp_environment::Grants::default(),
                 skills,
                 &revocation,
                 if matches!(scenario, SessionCleanupCase::TerminalUnstarted) {

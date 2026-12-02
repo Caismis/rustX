@@ -192,6 +192,7 @@ mod tests {
                 pair,
                 &root,
                 |_| panic!("a replacement cannot precede the admitted request's settlement"),
+                crate::mcp_environment::Grants::default(),
                 Arc::new(Mutex::new(skills)),
                 &Arc::new(crate::ClientRevocation::default()),
                 Duration::from_millis(150),

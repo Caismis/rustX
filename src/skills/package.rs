@@ -121,6 +121,7 @@ pub struct SkillPackage {
     version_id: SkillVersionId,
     definition: Frontmatter,
     location: String,
+    offered_source: PathBuf,
     instruction_source: PathBuf,
     source: SkillSource,
     marker_revision: Option<FileMetadata>,
@@ -199,13 +200,18 @@ impl SkillPackage {
         self.definition.allowed_tools.as_deref()
     }
 
-    /// The model-visible host path of this package's `SKILL.md`.
+    /// The model-visible path of this package's `SKILL.md`.
     ///
     /// This is the one published address: the catalog projects it verbatim,
     /// and the model hands it straight back to Read and Bash.
     #[must_use]
     pub fn location(&self) -> &str {
         &self.location
+    }
+
+    /// Instruction path as offered by the source collection, before publication.
+    pub(crate) fn offered_source(&self) -> &Path {
+        &self.offered_source
     }
 
     /// The resolved regular file captured during discovery.
@@ -661,6 +667,10 @@ impl SkillDiscovery {
         roots.sort();
         roots.dedup();
         outcome.roots = roots;
+        if let Some(client) = client {
+            let visible = client.user_skill_collection()?;
+            outcome.publish_user_paths(&visible, |relative| Ok(visible.join(relative)))?;
+        }
         Ok(outcome)
     }
 }
@@ -937,6 +947,7 @@ fn collect_automatic_source(
         let result = match inspected {
             Ok((header, revision)) => discover_package(
                 location_for_tools,
+                &file,
                 &canonical,
                 &fallback_name,
                 source,
@@ -993,6 +1004,7 @@ fn collect_automatic_source(
 /// Parses, validates, and hashes one Skill instruction file.
 fn discover_package(
     path: &Path,
+    offered: &Path,
     canonical: &Path,
     directory_name: &str,
     source: SkillSource,
@@ -1037,6 +1049,7 @@ fn discover_package(
             version_id,
             definition: frontmatter,
             location,
+            offered_source: offered.to_owned(),
             instruction_source: canonical.to_path_buf(),
             source,
             marker_revision: None,
@@ -1466,6 +1479,39 @@ mod frontmatter_tests {
                 ..
             }]
         ));
+    }
+
+    #[test]
+    fn bound_user_locations_publish_the_client_collection_and_retain_the_host_reader() {
+        let (_temp, base, workspace) = workspace_fixture();
+        let host = base.join("private-user/skills");
+        let visible = Path::new("/client-home/rustx/.agents/skills");
+        write_skill(&host, "guide", "Host guide", "");
+        write_skill(&host, "shared", "Global version", "");
+        let project = workspace.root().join(".agents/skills");
+        write_skill(&project, "shared", "Workspace version", "");
+        let mut outcome = SkillDiscovery::with_config(automatic(&[
+            (SkillSource::User, host.clone()),
+            (SkillSource::Workspace, project),
+        ]))
+        .discover();
+        outcome
+            .publish_user_paths(visible, |relative| Ok(visible.join(relative)))
+            .unwrap();
+        let guide = &outcome.packages[0];
+        assert_eq!(Path::new(guide.location()), visible.join("guide/SKILL.md"));
+        assert_eq!(guide.instruction_source(), host.join("guide/SKILL.md"));
+        let provenance = &outcome.provenance[1];
+        assert_eq!(provenance.source, SkillSource::Workspace);
+        assert_eq!(
+            Path::new(&provenance.shadowed[0].location),
+            visible.join("shared/SKILL.md")
+        );
+        assert_eq!(
+            outcome.diagnostics[0].severity(),
+            SkillDiagnosticSeverity::Warning
+        );
+        assert!(outcome.roots.iter().any(|root| root.root == visible));
     }
 
     #[test]
