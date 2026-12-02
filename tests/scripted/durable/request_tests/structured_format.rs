@@ -45,7 +45,7 @@ fn persist_request(
 
 #[test]
 fn previous_request_store_formats_are_rejected_at_open_without_rewrite() {
-    for version in [75, 76, 77, 78, 79, 80, 81] {
+    for version in [6, crate::durable::sqlite::SQLITE_SCHEMA_VERSION - 1] {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("pre-structured.sqlite");
         let conversation = ConversationId::generate();

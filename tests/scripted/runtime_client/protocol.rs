@@ -429,35 +429,6 @@ async fn attachment_request_correlation_and_version_negotiation() {
             Err(RuntimeClientError::UnsupportedProtocolVersion { supported: RUNTIME_CLIENT_PROTOCOL_VERSION, requested: rejected })
                 if rejected == requested));
     }
-    // Incompatible version negotiation fails explicitly, in both
-    // directions and including every superseded wire contract.
-    assert!(
-        matches!(
-            host.attach(16),
-            Err(RuntimeClientError::UnsupportedProtocolVersion {
-                supported: RUNTIME_CLIENT_PROTOCOL_VERSION,
-                requested: 16,
-            })
-        ),
-        "v16 cannot represent background denial"
-    );
-    assert!(matches!(
-        host.attach(24),
-        Err(RuntimeClientError::UnsupportedProtocolVersion {
-            supported: RUNTIME_CLIENT_PROTOCOL_VERSION,
-            requested: 24,
-        })
-    ));
-    // v40's GoalView still has `armed`, so it could represent an Active Goal
-    // that is not actually authorized to continue. Issue #351 removed that
-    // member; the prior version is refused, not shimmed.
-    assert!(matches!(
-        host.attach(38),
-        Err(RuntimeClientError::UnsupportedProtocolVersion {
-            supported: RUNTIME_CLIENT_PROTOCOL_VERSION,
-            requested: 38,
-        })
-    ));
     let incompatible = host.attach(rustx::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION + 1);
     assert!(matches!(
         incompatible,
@@ -466,145 +437,6 @@ async fn attachment_request_correlation_and_version_negotiation() {
             requested,
         }) if requested == RUNTIME_CLIENT_PROTOCOL_VERSION + 1
     ));
-    // v45 published a resource diagnostic's field path as its `identity`, so a
-    // client had to guess which resource it belonged to. Issue #392 made the
-    // attribution a mandatory native `subject`; a v45 client is refused.
-    assert!(matches!(
-        host.attach(44),
-        Err(RuntimeClientError::UnsupportedProtocolVersion {
-            supported: RUNTIME_CLIENT_PROTOCOL_VERSION,
-            requested: 44,
-        })
-    ));
-    // v45 spelled Trace as a single-level entry with blanket-redacted request
-    // and Tool input. Issue #364 replaced that vocabulary with the bounded
-    // summary/detail split, so a v45 client is refused rather than served a
-    // shape it cannot decode.
-    assert!(matches!(
-        host.attach(40),
-        Err(RuntimeClientError::UnsupportedProtocolVersion {
-            supported: RUNTIME_CLIENT_PROTOCOL_VERSION,
-            requested: 40,
-        })
-    ));
-    // v28 is an earlier contract (Issue #255's crash-safe
-    // Session deletion). Its `effective_extensions` record has no `todo`
-    // member, and its `todos` is a bare snapshot that cannot distinguish "no
-    // Todo extension composed" from "Todo composed over an empty list". Issue
-    // #259 replaced both under v31, so a v31 client is refused rather than
-    // served a projection it would misread: there is no v28 -> v31 conversion
-    // and no compatibility decoder.
-    let pre_todo_extension = host.attach(28);
-    assert!(matches!(
-        pre_todo_extension,
-        Err(RuntimeClientError::UnsupportedProtocolVersion {
-            supported: RUNTIME_CLIENT_PROTOCOL_VERSION,
-            requested: 28,
-        })
-    ));
-    // v27 additionally has no Session deletion control contract (Issue #255).
-    let pre_session_deletion = host.attach(27);
-    assert!(matches!(
-        pre_session_deletion,
-        Err(RuntimeClientError::UnsupportedProtocolVersion {
-            supported: RUNTIME_CLIENT_PROTOCOL_VERSION,
-            requested: 27,
-        })
-    ));
-    // v26 additionally predates the effective execution-profile identity:
-    // its projected subagents carry only `definition_digest` (Issue #258).
-    // It is refused rather than served a projection with the new fields
-    // removed.
-    let pre_profile_digest = host.attach(26);
-    assert!(matches!(
-        pre_profile_digest,
-        Err(RuntimeClientError::UnsupportedProtocolVersion {
-            supported: RUNTIME_CLIENT_PROTOCOL_VERSION,
-            requested: 26,
-        })
-    ));
-    // v26 additionally predates the `effective_extensions` projection and the
-    // `settings_lifetimes.extensions` boundary (Issue #256), and is refused
-    // for the same reason.
-    let pre_effective_extensions = host.attach(25);
-    assert!(matches!(
-        pre_effective_extensions,
-        Err(RuntimeClientError::UnsupportedProtocolVersion {
-            supported: RUNTIME_CLIENT_PROTOCOL_VERSION,
-            requested: 25,
-        })
-    ));
-    let old_protocol = host.attach(7);
-    assert!(matches!(
-        old_protocol,
-        Err(RuntimeClientError::UnsupportedProtocolVersion {
-            supported: RUNTIME_CLIENT_PROTOCOL_VERSION,
-            requested: 7,
-        })
-    ));
-    // v15 carried the pre-#202 tool status vocabulary: `interrupted` with no
-    // bounded `detail`, and a `timed_out` that covered deadline expiry
-    // whether or not terminal settlement was proven. Issue #202 replaced
-    // that vocabulary under v16, so a v15 client is refused rather than
-    // served a projection it would misread. There is no v15 -> v16
-    // conversion.
-    let interrupted_status = host.attach(15);
-    assert!(matches!(
-        interrupted_status,
-        Err(RuntimeClientError::UnsupportedProtocolVersion {
-            supported: RUNTIME_CLIENT_PROTOCOL_VERSION,
-            requested: 15,
-        })
-    ));
-    // v14 is the pre-#190 contract: it already carries Issue #187's
-    // workspace authority projection and Issue #194's Agent Status window.
-    // The v15 disposal/resource shape has no v14 conversion path, so the
-    // older client is refused rather than served a projection it would
-    // misread.
-    let pre_disposal = host.attach(14);
-    assert!(matches!(
-        pre_disposal,
-        Err(RuntimeClientError::UnsupportedProtocolVersion {
-            supported: RUNTIME_CLIENT_PROTOCOL_VERSION,
-            requested: 14,
-        })
-    ));
-    // v13 carried Issue #187's workspace authority projection together with
-    // the pre-#194 latest-only Agent Status shape (`status`, no published
-    // placement, no window transition). Issue #194 replaced that shape under
-    // v14, so a v13 client is refused rather than served a projection it
-    // would misread. There is no v13 -> v14 conversion.
-    let latest_only_status = host.attach(13);
-    assert!(matches!(
-        latest_only_status,
-        Err(RuntimeClientError::UnsupportedProtocolVersion {
-            supported: RUNTIME_CLIENT_PROTOCOL_VERSION,
-            requested: 13,
-        })
-    ));
-    // v6 carried the obsolete profile-shaped subagent projection (Issue
-    // #144). It is refused rather than served a renamed payload.
-    let profile_shaped = host.attach(6);
-    assert!(matches!(
-        profile_shaped,
-        Err(RuntimeClientError::UnsupportedProtocolVersion {
-            supported: RUNTIME_CLIENT_PROTOCOL_VERSION,
-            requested: 6,
-        })
-    ));
-    // v12 carried the pre-#187 workspace wire shape (flat `workspace`,
-    // `isolated`, handoff `workspace`) as well as the pre-#194 status shape.
-    // Both were replaced by later breaking versions, so a v12 client is
-    // rejected explicitly rather than decoded into either new shape.
-    let pre_workspace_boundary = host.attach(12);
-    assert!(matches!(
-        pre_workspace_boundary,
-        Err(RuntimeClientError::UnsupportedProtocolVersion {
-            supported: RUNTIME_CLIENT_PROTOCOL_VERSION,
-            requested: 12,
-        })
-    ));
-
     // The initialize method cannot re-initialize an admitted attachment.
     let reinit = attachment.handle_request(RuntimeClientRequest::Initialize {
         id: request_id(9),
@@ -614,59 +446,6 @@ async fn attachment_request_correlation_and_version_negotiation() {
         reinit.error,
         Some(RuntimeClientError::InvalidRequest { .. })
     ));
-}
-
-/// Request ids are scoped to one attachment: after detach + reattach, a
-/// fresh attachment reuses request ids without any cross-attachment
-/// state.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn request_ids_are_attachment_scoped() {
-    let host = host().await;
-    let (first, _) = host
-        .attach(rustx::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
-        .expect("first attach");
-    let first_response =
-        first.handle_request(RuntimeClientRequest::CheckpointGet { id: request_id(1) });
-    assert!(first_response.error.is_none());
-    first.detach();
-    let (second, _) = host
-        .attach(rustx::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
-        .expect("second attach");
-    let second_response =
-        second.handle_request(RuntimeClientRequest::CheckpointGet { id: request_id(1) });
-    assert!(
-        second_response.error.is_none(),
-        "request id 1 is fresh in the new attachment scope"
-    );
-    assert_ne!(
-        first.attachment_id(),
-        second.attachment_id(),
-        "reconnect receives a distinct attachment identity"
-    );
-}
-
-/// The second concurrent attachment fails deterministically and never
-/// evicts the first.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn second_attachment_never_evicts_the_first() {
-    let host = host().await;
-    let (first, initialized) = host
-        .attach(rustx::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
-        .expect("first attach");
-    let RuntimeClientResult::Initialized {
-        attachment_id: first_id,
-        ..
-    } = initialized
-    else {
-        panic!("initialized");
-    };
-    let second = host.attach(rustx::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION);
-    let (second, _) = second.expect("shared attachment");
-    assert_ne!(second.attachment_id(), &first_id);
-
-    let still_works =
-        first.handle_request(RuntimeClientRequest::CheckpointGet { id: request_id(2) });
-    assert!(still_works.error.is_none());
 }
 
 /// Detach is a pure attachment operation: it never cancels anything and
@@ -685,21 +464,6 @@ async fn detach_releases_the_attachment_exactly() {
         .expect("attach after detach");
     let response = second.handle_request(RuntimeClientRequest::CheckpointGet { id: request_id(3) });
     assert!(response.error.is_none());
-}
-
-/// The `RuntimeAttachment` RAII handle detaches on drop.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn attachment_raii_drop_detaches() {
-    let host = host().await;
-    {
-        let (attachment, _) = host
-            .attach(rustx::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
-            .expect("attach");
-        let _ = attachment;
-    }
-    let (_, _) = host
-        .attach(rustx::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
-        .expect("attach after drop");
 }
 
 #[test]

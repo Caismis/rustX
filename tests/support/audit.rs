@@ -17,6 +17,50 @@ use rustx::message::types::{
 
 use crate::scripted_suites::common::DurableExecutionAudit;
 
+use rustx::message::types::AssistantContentBlock;
+use rustx::model::ModelInputMessage;
+
+pub(crate) fn assistant_texts(audit: &DurableExecutionAudit) -> Vec<String> {
+    audit
+        .messages()
+        .iter()
+        .filter_map(|message| match message {
+            MessageBlock::Assistant(assistant) => Some(
+                assistant
+                    .content
+                    .iter()
+                    .filter_map(|block| match block {
+                        AssistantContentBlock::Text(text) => Some(text.text.clone()),
+                        _ => None,
+                    })
+                    .collect::<String>(),
+            ),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Every message the model was ever asked to reason over, across all physical
+/// requests: the reconstruction projection a later turn actually receives.
+pub(crate) fn reconstructed_request_text(model: &super::fake::FakeModel) -> String {
+    model
+        .requests()
+        .iter()
+        .flat_map(|request| request.messages.iter())
+        .map(|message| match message {
+            ModelInputMessage::Canonical(block) => {
+                serde_json::to_string(block).expect("canonical message serializes")
+            }
+            ModelInputMessage::RequestOnly(context) => {
+                serde_json::to_string(context).expect("request-only context serializes")
+            }
+            ModelInputMessage::Derived(context) => {
+                serde_json::to_string(context).expect("derived context serializes")
+            }
+        })
+        .collect()
+}
+
 /// One permission reminder is an admitted Runtime User fact in canonical history.
 pub(crate) fn assert_permission_reminder(messages: &[MessageBlock]) -> &UserMessageBlock {
     let reminders = messages

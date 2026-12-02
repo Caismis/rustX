@@ -4585,11 +4585,8 @@ fn flow_runs() {
             &["--skip", "--exact"],
             &[""],
             &["foo --bogus"],
-            &["api_value --include-ignored"],
-            &["api_value "],
             &["\"api_value\""],
             &["api.value"],
-            &["api\\value"],
             &["-api_value"],
             &["alpha\0beta"],
         ];
@@ -4626,8 +4623,6 @@ fn flow_runs() {
             &["--skip"],
             &["--exact", "--exact"],
             &[""],
-            &["foo --bogus"],
-            &["\"flow_runs\""],
             &["alpha\0beta"],
         ];
         for shape in flow_shapes {

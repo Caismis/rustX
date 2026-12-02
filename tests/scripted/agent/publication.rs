@@ -22,6 +22,7 @@
 
 use super::super::{common, support};
 use rustx::durable::PublicationStore;
+use support::context_runtime;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -69,20 +70,6 @@ fn request(conversation: &str, model: &Arc<FakeModel>) -> AgentExecutionRequest 
         initial_turn_trigger: rustx::agent::InitialTurnTrigger::Continuation,
         model: support::attempt_model(model.clone(), "fake-model"),
     }
-}
-
-fn context_runtime(model: &Arc<FakeModel>) -> rustx::context::ContextRuntime {
-    use rustx::context::{ContextRuntime, DefaultTokenEstimator};
-    let estimator: Arc<dyn rustx::context::TokenEstimator> = Arc::new(DefaultTokenEstimator);
-    let snapshot = support::attempt_model(model.clone(), "fake-model");
-    ContextRuntime::for_attempt(
-        estimator,
-        Some(rustx::context::AgentStatusEngine::default()),
-        &snapshot,
-        rustx::model::ModelTimeoutPolicy::default(),
-        support::default_monotonic_clock(),
-    )
-    .expect("valid context runtime")
 }
 
 /// The outcome of one scripted publication run.

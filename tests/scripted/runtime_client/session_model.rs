@@ -18,6 +18,7 @@
 //!   did this request go to" is answered by which handle recorded it.
 
 use super::super::{common, support};
+use support::runtime_client_conformance::one_turn_stop;
 
 use std::sync::Arc;
 
@@ -181,20 +182,6 @@ fn text(value: &str) -> Vec<UserContentBlock> {
     vec![UserContentBlock::Text(TextBlock {
         text: value.to_owned(),
     })]
-}
-
-fn one_turn_stop() -> Vec<FakeStep> {
-    vec![
-        FakeStep::Emit(ModelEvent::Started),
-        FakeStep::Emit(ModelEvent::TextDelta {
-            block_index: ContentBlockIndex::new(0),
-            text: "done".to_owned(),
-        }),
-        FakeStep::Emit(ModelEvent::Completed {
-            finish_reason: ModelFinishReason::Stop,
-            usage: None,
-        }),
-    ]
 }
 
 /// A schema-valid Summary response with the goal retained as fixture evidence.

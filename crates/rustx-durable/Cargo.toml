@@ -42,9 +42,8 @@ rustx-identity = { path = "../rustx-identity", features = ["test-fixtures"] }
 [features]
 # Deterministic in-process seams the monolith's own test suite drives through
 # the durable boundary (injection hooks, envelope-native-batch reads).
-test-hooks = ["test-fixtures"]
+test-hooks = ["rustx-types/test-fixtures"]
 issue-387-profile = ["rustx-types/issue-387-profile"]
-test-fixtures = ["rustx-types/test-fixtures", "rustx-identity/test-fixtures"]
 
 [lints]
 workspace = true
