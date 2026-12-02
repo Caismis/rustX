@@ -292,14 +292,16 @@ impl McpServerRuntime {
                  that can settle it",
             );
         };
+        let Some(requester_identity) = identity.requester(&self.server_id) else {
+            return unsupported("the MCP invocation has no registry-resolved tool origin");
+        };
         let facts = crate::runtime::interaction::QuestionnaireFacts {
             invocation_id: identity.invocation_id.clone(),
             // The canonical, provider-independent identity of the MCP tool
-            // that asked. It is built from the registry-resolved invocation
-            // and this runtime's own server identity — never from an rmcp
-            // value and never from a display string — so every Runtime Client
-            // can tell the human exactly which MCP server is asking.
-            requester: identity.requester(&self.server_id),
+            // that asked. Registry-owned invocations carry their exact
+            // resolved origin; standalone adapters use their own server
+            // identity. Neither takes identity from an rmcp value.
+            requester: requester_identity,
             // The requester stamps the owning turn it was bound to; the
             // adapter has no turn of its own, exactly as `ask_user` does not.
             questionnaire: plan.questionnaire().clone(),
@@ -703,10 +705,9 @@ impl McpRoundOutcome {
 /// The canonical rustX identity of the invocation one MCP call serves.
 ///
 /// It is deliberately the **registry-resolved** identity, borrowed from the
-/// admitted [`ToolInvocation`], rather than anything the adapter derives for
-/// itself. Combined with this runtime's own `McpServerId` it produces the
-/// provider-independent [`InteractionRequester`](crate::events::InteractionRequester)
-/// that an MCP-originated Questionnaire carries all the way to the human.
+/// admitted [`ToolInvocation`] and its frozen registry origin, rather than
+/// anything the adapter derives from the peer. Only a standalone executor
+/// without a registry uses its own server identity for the requester.
 pub(crate) struct McpCallIdentity<'a> {
     /// Caller-neutral invocation correlation.
     pub(super) invocation_id: &'a crate::tools::types::ToolInvocationId,
@@ -716,18 +717,31 @@ pub(crate) struct McpCallIdentity<'a> {
     pub(super) tool_name: &'a str,
     /// Live directory epoch verified for the exact frozen declaration.
     pub(super) catalog_epoch: Option<u64>,
+    /// The exact origin frozen by registry preflight for this execution.
+    pub(super) origin: Option<&'a crate::tools::types::ToolOrigin>,
+    /// A direct standalone adapter has no registry registration.
+    pub(super) standalone: bool,
 }
 
 impl McpCallIdentity<'_> {
     /// The canonical requester facts of an MCP-originated interaction.
-    pub(super) fn requester(&self, server_id: &McpServerId) -> crate::events::InteractionRequester {
-        crate::events::InteractionRequester {
+    pub(super) fn requester(
+        &self,
+        server_id: &McpServerId,
+    ) -> Option<crate::events::InteractionRequester> {
+        let origin = match self.origin {
+            Some(origin) => origin.clone(),
+            None if self.standalone => crate::tools::types::ToolOrigin::Mcp {
+                server_id: server_id.clone(),
+                source: None,
+            },
+            None => return None,
+        };
+        Some(crate::events::InteractionRequester {
             tool_id: self.tool_id.clone(),
             tool_name: self.tool_name.to_owned(),
-            origin: crate::tools::types::ToolOrigin::Mcp {
-                server_id: server_id.clone(),
-            },
-        }
+            origin,
+        })
     }
 }
 
@@ -737,4 +751,55 @@ enum MrtrRoundSettlement {
     Continue(mrtr::McpContinuation),
     /// The invocation reached its one terminal result without another round.
     Terminal(ToolExecutionResult),
+}
+
+#[cfg(test)]
+mod identity_tests {
+    use super::*;
+    use crate::tools::types::{ToolInvocationId, ToolOrigin};
+
+    #[test]
+    fn requester_preserves_registered_origin_and_requires_it_for_owned_invocations() {
+        let invocation_id = ToolInvocationId::Agent {
+            call_id: crate::runtime::identity::ToolCallId::new("call"),
+        };
+        let tool_id = crate::runtime::identity::ToolId::new("registered-tool");
+        let server = McpServerId::new("transport-server");
+        for origin in [
+            ToolOrigin::Mcp {
+                server_id: McpServerId::new("authored-server"),
+                source: Some("workspace".into()),
+            },
+            ToolOrigin::ManagedPython {
+                package: "python-package".into(),
+            },
+        ] {
+            let identity = McpCallIdentity {
+                invocation_id: &invocation_id,
+                tool_id: &tool_id,
+                tool_name: "registered-name",
+                catalog_epoch: None,
+                origin: Some(&origin),
+                standalone: false,
+            };
+            assert_eq!(identity.requester(&server).unwrap().origin, origin);
+        }
+        let mut identity = McpCallIdentity {
+            invocation_id: &invocation_id,
+            tool_id: &tool_id,
+            tool_name: "registered-name",
+            catalog_epoch: None,
+            origin: None,
+            standalone: false,
+        };
+        assert!(identity.requester(&server).is_none());
+        identity.standalone = true;
+        assert_eq!(
+            identity.requester(&server).unwrap().origin,
+            ToolOrigin::Mcp {
+                server_id: server,
+                source: None
+            }
+        );
+    }
 }

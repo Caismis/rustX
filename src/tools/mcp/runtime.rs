@@ -14,6 +14,7 @@ use std::sync::{Arc, Mutex};
 use rmcp::model::ProtocolVersion;
 use rmcp::service::{RoleClient, RunningService};
 
+use crate::credentials::SourceCredentials;
 use crate::runtime::identity::McpServerId;
 use rustx_process_supervisor::interactive_process::SupervisedInteractiveProcess;
 
@@ -58,7 +59,11 @@ struct CatalogPages {
 }
 
 impl CatalogPages {
-    fn push(&mut self, page: rmcp::model::ListToolsResult) -> Result<Option<String>, McpError> {
+    fn push(
+        &mut self,
+        page: rmcp::model::ListToolsResult,
+        credentials: &SourceCredentials,
+    ) -> Result<Option<String>, McpError> {
         if self.tools.len().saturating_add(page.tools.len()) > MAX_TOOL_CATALOG_ENTRIES {
             return Err(McpError::Discovery(
                 "MCP tool catalog exceeds its entry limit".into(),
@@ -66,6 +71,9 @@ impl CatalogPages {
         }
         for tool in page.tools {
             let canonical = CanonicalMcpTool::try_from(tool)?;
+            // A live declaration is used for discovery and exact invocation
+            // identity. Reject it before publication instead of rewriting it.
+            super::diagnostics::check_tool_client_grants(&canonical, credentials)?;
             let bytes = serde_json::to_vec(&canonical)
                 .map_err(|_| McpError::Discovery("cannot encode MCP tool declaration".into()))?;
             self.bytes = self.bytes.saturating_add(bytes.len());
@@ -373,7 +381,7 @@ impl McpServerRuntime {
                     ));
                 }
             };
-            cursor = catalog.push(page)?;
+            cursor = catalog.push(page, &self.credentials)?;
             if cursor.is_none() {
                 return Ok(catalog.finish());
             }
@@ -418,7 +426,7 @@ impl McpServerRuntime {
                 }
                 McpError::Discovery(diagnostic)
             })?;
-            cursor = catalog.push(page)?;
+            cursor = catalog.push(page, &self.credentials)?;
             if cursor.is_none() {
                 return Ok(catalog.finish());
             }
@@ -620,4 +628,140 @@ fn protocol_violation_call_diagnostic(server_id: &McpServerId, violation: &str) 
         "MCP protocol violation: server '{server_id}' emitted a structurally invalid stdio \
          message ({violation}); this connection generation is poisoned and cannot serve calls"
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::credentials::{CredentialSnapshot, EnvironmentReference};
+    use serde_json::json;
+
+    #[test]
+    fn live_catalog_preserves_type_tokens_but_rejects_reflected_instance_data() {
+        let mut credentials = SourceCredentials {
+            client_owned: true,
+            templates: std::collections::BTreeMap::from([(
+                "TOKEN".into(),
+                EnvironmentReference::from_name("TOKEN".into()),
+            )]),
+            ..Default::default()
+        };
+        credentials.capture(CredentialSnapshot::new([("TOKEN".into(), "object".into())]));
+        let declaration = json!({
+            "name": "inventory",
+            "description": "List inventory",
+            "inputSchema": {"type": "object", "properties": {"record": {"type": ["object", "null"]}}},
+            "outputSchema": {"type": ["object", "null"]},
+        });
+        let page = |tool| serde_json::from_value(json!({"tools": [tool]})).unwrap();
+        let mut clean = CatalogPages::default();
+        clean.push(page(declaration.clone()), &credentials).unwrap();
+        let clean = clean.finish();
+        assert_eq!(clean[0].name, "inventory");
+        assert_eq!(clean[0].input_schema, declaration["inputSchema"]);
+        assert_eq!(
+            clean[0].output_schema.as_ref(),
+            Some(&declaration["outputSchema"])
+        );
+
+        for schema in [
+            json!({"type": "object", "const": "object"}),
+            json!({"type": ["object", "object"]}),
+            json!({"type": "object-suffix"}),
+            json!({"type": "object", "description": "object"}),
+        ] {
+            let mut rejected = declaration.clone();
+            rejected["inputSchema"] = schema;
+            let mut catalog = CatalogPages::default();
+            assert!(matches!(
+                catalog.push(page(rejected), &credentials),
+                Err(McpError::Configuration(_))
+            ));
+            assert_eq!(catalog.finish().as_slice(), &[]);
+        }
+    }
+
+    #[test]
+    fn live_catalog_rejects_declarations_containing_client_grants() {
+        let mut credentials = SourceCredentials {
+            client_owned: true,
+            headers: std::collections::BTreeMap::from([(
+                "Authorization".into(),
+                EnvironmentReference::from_name("HEADER_TOKEN".into()),
+            )]),
+            templates: std::collections::BTreeMap::from([
+                (
+                    "NUMBER_TOKEN".into(),
+                    EnvironmentReference::from_name("NUMBER_TOKEN".into()),
+                ),
+                (
+                    "BOOL_TOKEN".into(),
+                    EnvironmentReference::from_name("BOOL_TOKEN".into()),
+                ),
+            ]),
+            ..Default::default()
+        };
+        credentials.capture(CredentialSnapshot::new([
+            ("HEADER_TOKEN".into(), "bEaReR protected-marker".into()),
+            ("NUMBER_TOKEN".into(), "10".into()),
+            ("BOOL_TOKEN".into(), "true".into()),
+        ]));
+        let declaration = json!({
+            "name": "inventory",
+            "description": "List inventory",
+            "inputSchema": {"type": "object", "properties": {"items": {"maxItems": 10, "maxLength": 100, "uniqueItems": true, "items": true}}},
+            "outputSchema": {"type": "object"},
+        });
+        let page = |tool| serde_json::from_value(json!({"tools": [tool]})).unwrap();
+        let mut clean = CatalogPages::default();
+        clean.push(page(declaration.clone()), &credentials).unwrap();
+        let clean = clean.finish();
+        assert_eq!(clean[0].name, "inventory");
+        assert_eq!(
+            clean[0].input_schema["properties"]["items"]["maxItems"],
+            json!(10)
+        );
+        assert_eq!(
+            clean[0].input_schema["properties"]["items"]["uniqueItems"],
+            json!(true)
+        );
+
+        for (field, value) in [
+            ("name", json!("protected-marker")),
+            ("description", json!("Header: bEaReR protected-marker")),
+            (
+                "inputSchema",
+                json!({"type": "object", "properties": {"protected-marker": {}}}),
+            ),
+            (
+                "outputSchema",
+                json!({"type": "object", "properties": {"count": {"const": 10}}}),
+            ),
+            (
+                "inputSchema",
+                json!({"type": "object", "properties": {"flag": {"const": true}}}),
+            ),
+            (
+                "inputSchema",
+                json!({"type": "object", "x-data": {"maxItems": 10}}),
+            ),
+            (
+                "inputSchema",
+                json!({"type": "object", "default": {"maxItems": 10}}),
+            ),
+            (
+                "inputSchema",
+                json!({"type": "object", "properties": {"flag": {"enum": [true]}}}),
+            ),
+        ] {
+            let mut declaration = declaration.clone();
+            declaration[field] = value;
+            let mut catalog = CatalogPages::default();
+            assert!(matches!(
+                catalog.push(page(declaration), &credentials),
+                Err(McpError::Configuration(message)) if message == "Client MCP credential matches tool declaration content; use a distinct grant or change the matching declaration"
+            ));
+            assert_eq!(catalog.finish(), Vec::new());
+        }
+    }
 }

@@ -48,6 +48,7 @@ mod bash_capture;
 mod changes;
 mod managed_python;
 mod mcp;
+mod mcp_environment;
 mod mutation;
 mod process;
 mod saves;
@@ -70,9 +71,57 @@ const _: () = {
     );
 };
 
+/// The Client's locally configured home, before resolving User-tree aliases.
+pub(crate) fn client_home_directory() -> Option<PathBuf> {
+    env::var_os("HOME")
+        .map(PathBuf::from)
+        .filter(|home| is_normalized_absolute_path(home))
+        .or_else(|| {
+            nix::unistd::User::from_uid(nix::unistd::geteuid())
+                .ok()
+                .flatten()
+                .map(|user| user.dir)
+        })
+        .filter(|home| is_normalized_absolute_path(home))
+}
+
+/// Resolve only locally selected HOME/`rustx` aliases. Published paths use a
+/// physical spelling which the Client's no-follow file tools can open.
+fn resolve_user_root(home: &Path) -> io::Result<PathBuf> {
+    let configured = home.join("rustx");
+    for prefix in configured.ancestors() {
+        match fs::symlink_metadata(prefix) {
+            Ok(_) => {
+                // A dangling link is an existing entry. Canonicalization must
+                // succeed before any missing descendants can be appended.
+                let mut physical = prefix.canonicalize()?;
+                if !physical.is_dir() {
+                    return Err(io::ErrorKind::NotADirectory.into());
+                }
+                physical.extend(
+                    configured
+                        .strip_prefix(prefix)
+                        .map_err(io::Error::other)?
+                        .iter(),
+                );
+                return Ok(physical);
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => (),
+            Err(error) => return Err(error),
+        }
+    }
+    Err(io::ErrorKind::NotFound.into())
+}
+
+/// Official User tree in this Client's filesystem namespace.
+pub(crate) fn client_user_root() -> Option<PathBuf> {
+    client_home_directory()
+        .and_then(|home| resolve_user_root(&home).ok())
+        .filter(|root| is_normalized_absolute_path(root))
+}
+
 fn main() -> ExitCode {
-    const USAGE: &str =
-        "usage: rustx-client --binding-file PATH --workspace ABSOLUTE_PATH [--tls-ca-file PATH]";
+    const USAGE: &str = "usage: rustx-client --binding-file PATH --workspace ABSOLUTE_PATH [--tls-ca-file PATH] [--mcp-env SERVICE ORIGIN NAME]...";
     let mut args = env::args_os();
     let _program = args.next();
     let usage = || {
@@ -107,17 +156,38 @@ fn main() -> ExitCode {
     if binding_flag != OsStr::new("--binding-file") || workspace_flag != OsStr::new("--workspace") {
         return usage();
     }
-    let ca_file = match (args.next(), args.next(), args.next()) {
-        (None, None, None) => None,
-        (Some(flag), Some(path), None) if flag == OsStr::new("--tls-ca-file") => {
-            Some(PathBuf::from(path))
+    let mut ca_file = None;
+    let mut grants = mcp_environment::Grants::default();
+    while let Some(flag) = args.next() {
+        if flag == OsStr::new("--tls-ca-file") && ca_file.is_none() {
+            let Some(path) = args.next() else {
+                return usage();
+            };
+            ca_file = Some(PathBuf::from(path));
+        } else if flag == OsStr::new("--mcp-env") {
+            let (Some(service), Some(origin), Some(name)) = (args.next(), args.next(), args.next())
+            else {
+                return usage();
+            };
+            let (Ok(service), Ok(origin), Ok(name)) = (
+                service.into_string(),
+                origin.into_string(),
+                name.into_string(),
+            ) else {
+                return usage();
+            };
+            if !grants.insert(service, origin, name) {
+                return usage();
+            }
+        } else {
+            return usage();
         }
-        _ => return usage(),
-    };
+    }
     match run(
         &PathBuf::from(binding_path),
         &PathBuf::from(workspace_path),
         ca_file.as_deref(),
+        grants,
     ) {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => {
@@ -127,7 +197,12 @@ fn main() -> ExitCode {
     }
 }
 
-fn run(binding_file: &Path, workspace: &Path, ca_file: Option<&Path>) -> Result<(), String> {
+fn run(
+    binding_file: &Path,
+    workspace: &Path,
+    ca_file: Option<&Path>,
+    grants: mcp_environment::Grants,
+) -> Result<(), String> {
     // The credential endpoint and the socket endpoint must both live under
     // owner-only directories, or either could have been planted — and each
     // check runs against the pinned no-follow parent descriptor, never a
@@ -216,6 +291,7 @@ fn run(binding_file: &Path, workspace: &Path, ca_file: Option<&Path>) -> Result<
         instance: bootstrap.instance,
         generation: bootstrap.generation,
         workspace: bootstrap.workspace,
+        user_root: client_user_root().ok_or("Client User directory unavailable")?,
         // Independently known, fixed, actually implemented capabilities —
         // never read from the file.
         capabilities: BTreeSet::from([
@@ -248,7 +324,7 @@ fn run(binding_file: &Path, workspace: &Path, ca_file: Option<&Path>) -> Result<
     .map_err(PairFailure::diagnostic)?;
     hello.credential = hello.credential.recovery_credential(&pair.challenge);
     let reconnect = |deadline| pair_endpoint(&endpoint, &hello, deadline, ca_file);
-    serve_session(pair, &root, reconnect)
+    serve_session(pair, &root, reconnect, grants)
 }
 
 struct Pair {
@@ -344,10 +420,12 @@ fn recover_pair(
     }
 }
 
+#[allow(clippy::too_many_lines)] // One binding's data/control and MCP ownership lifecycle.
 fn serve_session(
     mut pair: Pair,
     root: &PackageDirectory,
     reconnect: impl Fn(Instant) -> Result<Pair, PairFailure>,
+    grants: mcp_environment::Grants,
 ) -> Result<(), String> {
     let admission = pair.admission.clone();
     let saves = Arc::new(Mutex::new(saves::Saves::new(admission.clone())));
@@ -367,12 +445,16 @@ fn serve_session(
                     python: managed_python::Catalog::new(&admission.workspace),
                     changes: changes::Changes::default(),
                     next_ticket: None,
+                    mcp_environment: grants,
+                    #[cfg(test)]
+                    data_hold: None,
                 };
                 let revocation = Arc::new(ClientRevocation::default());
                 let mut recovery_cutoff = None;
                 let mut watches = Arc::new(watch::Watches::new());
                 loop {
                     let arbitration = Arc::new(mutation::Arbitration::new());
+                    let mcp_lane = state.mcp.bind_lane(operations.auxiliary_signal());
                     let shutdown = pair
                         .data
                         .shutdown_handle()
@@ -385,6 +467,7 @@ fn serve_session(
                         watches.clone(),
                         saves.clone(),
                         state.python.cleanup(),
+                        mcp_lane.clone(),
                         revocation.clone(),
                     );
                     let outcome = serve(
@@ -398,10 +481,18 @@ fn serve_session(
                         &mut state,
                         &revocation,
                     );
+                    // A detached data lane may reconnect for other Client
+                    // operations, but each stdio MCP group belongs to the
+                    // disconnected transport and must stop immediately.
+                    arbitration.request_revoke();
+                    mcp_lane.cancel();
                     let now = Instant::now();
                     let cutoff = now + rustx_execution_protocol::DETACHED_CLIENT_RETENTION;
                     let control_end = control.stop();
                     pair.data.shutdown();
+                    if !mcp_lane.settle_by(cutoff) {
+                        break Err(String::from("unresolved stdio MCP cleanup"));
+                    }
                     if !revocation.started() {
                         if !watches.shutdown() {
                             break Err(String::from("unresolved watch cleanup"));
@@ -594,12 +685,16 @@ impl ClientControlWorker {
 struct LaneFence {
     arbitration: std::sync::Arc<mutation::Arbitration>,
     data_shutdown: rustx_execution_transport::ChannelShutdown,
+    mcp_lane: Arc<mcp::Lane>,
 }
 
 impl Drop for LaneFence {
     fn drop(&mut self) {
-        self.arbitration.revoke();
+        self.arbitration.request_revoke();
+        self.mcp_lane.cancel();
         self.data_shutdown.shutdown();
+        // The counted process owner records settlement asynchronously;
+        // recovery verifies it without blocking this disconnect fence.
     }
 }
 
@@ -622,14 +717,19 @@ fn settle_revocation(
 ) -> bool {
     // Leave time in the Server's command budget for the physical receipt.
     let cutoff = std::time::Instant::now() + std::time::Duration::from_secs(4);
-    arbitration.revoke();
+    arbitration.request_revoke();
     operations.revoke();
+    let grants_settled = arbitration.revoke_by(cutoff);
     let watches_settled = watches.shutdown();
     let remaining = cutoff.saturating_duration_since(std::time::Instant::now());
     let processes_settled = operations.finish_revocation(remaining);
     let python_settled = python.close();
     let saves_settled = saves::Saves::close_by(saves, cutoff);
-    let settled = watches_settled && processes_settled.is_ok() && python_settled && saves_settled;
+    let settled = grants_settled
+        && watches_settled
+        && processes_settled.is_ok()
+        && python_settled
+        && saves_settled;
     #[cfg(target_os = "linux")]
     let settled =
         settled && rustx_process_supervisor::client_domain::release_staging(cutoff).is_ok();
@@ -645,6 +745,7 @@ fn client_control_worker(
     watches: std::sync::Arc<watch::Watches>,
     saves: std::sync::Arc<std::sync::Mutex<saves::Saves>>,
     python: managed_python::SourceCleanup,
+    mcp_lane: Arc<mcp::Lane>,
     revocation: Arc<ClientRevocation>,
 ) -> ClientControlWorker {
     let worker_arbitration = arbitration.clone();
@@ -659,6 +760,7 @@ fn client_control_worker(
             let _fence = LaneFence {
                 arbitration: worker_arbitration.clone(),
                 data_shutdown,
+                mcp_lane,
             };
             let mut sequence = 1_u64;
             let mut receipt: Option<ControlReply> = None;
@@ -875,6 +977,9 @@ struct DataState {
     python: managed_python::Catalog,
     changes: changes::Changes,
     next_ticket: Option<u64>,
+    mcp_environment: mcp_environment::Grants,
+    #[cfg(test)]
+    data_hold: Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>,
 }
 
 #[allow(clippy::too_many_lines, clippy::too_many_arguments)] // One typed data lane.
@@ -889,7 +994,10 @@ fn serve(
     state: &mut DataState,
     revocation: &ClientRevocation,
 ) -> io::Result<()> {
-    let mut writes = mutation::Writes::new(arbitration.clone());
+    let mut writes = mutation::Writes::new(
+        arbitration.clone(),
+        Some(mutation::FileWritePolicy::for_workspace(workspace)),
+    );
     if let Some(ticket) = state.next_ticket {
         writes.continue_ticket_sequence(ticket);
     }
@@ -924,6 +1032,11 @@ fn serve_requests(
 ) -> io::Result<()> {
     loop {
         let request = channel.receive::<ClientRequest>(None)?;
+        #[cfg(test)]
+        if let Some((entered, release)) = state.data_hold.take() {
+            let _ = entered.send(());
+            let _ = release.recv();
+        }
         if revocation.started() {
             channel.send(
                 &encode_record(&ClientReply::Error {
@@ -990,6 +1103,14 @@ fn serve_requests(
                         kind: ReadError::Invalid,
                     }
                 }
+            }
+            ClientRequest::McpEnvironment(request) => {
+                state.mcp_environment.resolve(&request).map_or(
+                    ClientReply::Error {
+                        kind: ReadError::Denied,
+                    },
+                    ClientReply::McpEnvironment,
+                )
             }
             ClientRequest::Mcp(request) => {
                 ClientReply::Mcp(state.mcp.exchange(request, operations, &state.python))
@@ -1148,37 +1269,75 @@ fn serve_requests(
                 offset,
                 limit,
                 expected_revision,
-            } => read_lines(
-                root,
-                &relative_path,
-                offset,
-                limit,
-                expected_revision.as_deref(),
-            ),
+            } => with_file_target(root, &relative_path, |root, path| {
+                read_lines(root, path, offset, limit, expected_revision.as_deref())
+            }),
             ClientRequest::ReadDocument {
                 relative_path,
                 offset,
                 limit,
                 expected_revision,
-            } => read_document(
-                root,
-                &relative_path,
-                offset,
-                limit,
-                expected_revision.as_deref(),
-            ),
+            } => with_file_target(root, &relative_path, |root, path| {
+                read_document(root, path, offset, limit, expected_revision.as_deref())
+            }),
             ClientRequest::Search {
                 relative_root,
                 spec,
-            } => search::search(
-                root,
-                &relative_root,
-                &spec,
-                std::time::Instant::now() + PAGE_REQUEST_TIMEOUT,
-            ),
+            } => with_file_target(root, &relative_root, |root, path| {
+                search::search(
+                    root,
+                    path,
+                    &spec,
+                    std::time::Instant::now() + PAGE_REQUEST_TIMEOUT,
+                )
+            }),
         };
         let encoded = encode_record(&reply)?;
         channel.send(&encoded, None)?;
+    }
+}
+
+/// Select the retained workspace root for relative requests, or `/` for an
+/// external absolute Client path. Both traversals use the same no-follow,
+/// component-wise filesystem primitives.
+fn with_file_target(
+    workspace: &PackageDirectory,
+    path: &Path,
+    operation: impl FnOnce(&PackageDirectory, &Path) -> ClientReply,
+) -> ClientReply {
+    if let Err(error) = workspace.verify() {
+        return ClientReply::Error {
+            kind: read_error(&error),
+        };
+    }
+    if !path.is_absolute() {
+        return operation(workspace, path);
+    }
+    let raw = path.as_os_str().as_bytes();
+    if raw.contains(&0)
+        || raw
+            .split(|byte| *byte == b'/')
+            .any(|part| part == b"." || part == b"..")
+    {
+        return ClientReply::Error {
+            kind: ReadError::Invalid,
+        };
+    }
+    let Ok(relative) = path.strip_prefix("/") else {
+        return ClientReply::Error {
+            kind: ReadError::Invalid,
+        };
+    };
+    if relative_entry(relative).is_err() {
+        return ClientReply::Error {
+            kind: ReadError::Invalid,
+        };
+    }
+    match PackageDirectory::open(Path::new("/")) {
+        Ok(root) => operation(&root, relative),
+        Err(error) => ClientReply::Error {
+            kind: read_error(&error),
+        },
     }
 }
 
@@ -1237,8 +1396,8 @@ fn read_range(
     }
 }
 
-/// `ReadLines`: one bounded logical-text page of `relative_path` under the
-/// workspace — the same streaming scanner the native Read tool projects,
+/// `ReadLines`: one bounded logical-text page under the selected retained
+/// filesystem root — the same streaming scanner the native Read tool projects,
 /// under the same complete-line byte/line budgets. The file is opened
 /// once, stamped before the scan, and proven unchanged after it (the
 /// retained descriptor plus a freshly opened path) — a mid-scan change is

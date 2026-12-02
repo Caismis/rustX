@@ -1250,6 +1250,7 @@ impl AgentExecution<'_> {
             &environment,
         );
         context.bound_mutation = prepared.mutation_target.clone();
+        context.registered_origin = Some(&prepared.origin);
         let context = match self.lifecycle.native_questionnaire_requester(
             self.request.attempt_id.clone(),
             execution_cancellation,

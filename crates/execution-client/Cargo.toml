@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.100"
 license = "MIT"
-description = "The physical rustX Execution Client. This layer implements exactly one authenticated local binding and typed liveness, bounded revision-checked range reads, logical-text pages, whitelisted document pages, ticketed conditional writes, bounded workspace search, and managed process operations of its workspace, and the bound Workspace Python environment."
+description = "The physical rustX Execution Client. This layer implements an authenticated binding, bounded reads and searches, ticketed conditional writes, managed workspace processes, and the bound Workspace Python environment."
 publish = false
 
 [[bin]]
@@ -49,6 +49,10 @@ globset = "0.4.19"
 grep-regex = "0.1.14"
 grep-searcher = "0.1.17"
 
+[target.'cfg(target_os = "macos")'.dependencies]
+unicase = "2.9.0"
+unicode-normalization = "0.1.25"
+
 [dev-dependencies]
 rustx-execution-server = { path = "../execution-server" }
 # The physical-START hold seam for in-crate race tests — enabled for
@@ -56,6 +60,8 @@ rustx-execution-server = { path = "../execution-server" }
 rustx-process-supervisor = { path = "../process-supervisor", features = ["test-support"] }
 rustx-execution-transport = { path = "../execution-transport" }
 tempfile = "3.27.0"
+unicase = "2.9.0"
+unicode-normalization = "0.1.25"
 
 [lints.rust]
 unsafe_code = "deny"

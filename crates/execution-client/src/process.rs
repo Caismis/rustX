@@ -2678,6 +2678,170 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::too_many_lines)] // A real process group must settle while the data request is still held.
+    fn lost_control_settles_stdio_mcp_without_waiting_for_blocked_data_dispatch() {
+        use nix::sys::signal::kill;
+        use nix::unistd::Pid;
+        use rustx_execution_protocol::mcp::{Failure, Launch, Reply, Request};
+        use rustx_execution_protocol::transport::{read_record, write_record};
+        use rustx_execution_protocol::{ClientRequest, ControlPoll, ControlTurn};
+        use rustx_execution_transport::RecordChannel;
+        use std::os::unix::net::UnixStream;
+        use std::time::Instant;
+
+        assert!(
+            rustx_process_supervisor::invocation::interactive_supervisor_binary().is_file(),
+            "prepare native test siblings"
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = dir.path().canonicalize().unwrap();
+        let ops = Arc::new(Operations::new(admission(&workspace)).unwrap());
+        let key = fresh_key(&ops.admission);
+        let python = crate::managed_python::Catalog::new(&workspace);
+        let mut sessions = crate::mcp::Sessions::default();
+        let lane = sessions.bind_lane(ops.auxiliary_signal());
+        let pids = workspace.join("mcp-pids");
+        let launch = Launch {
+            program: PathBuf::from("/bin/sh"),
+            args: vec![
+                "-c".into(),
+                r#"printf '%s\n' $$ > "${1#--log-file=}"; /bin/sleep 30 & printf '%s\n' $! >> "${1#--log-file=}"; wait"#.into(),
+                "fixture".into(), format!("--log-file={}", pids.display()),
+            ],
+            cwd: PathBuf::new(), environment: BTreeMap::new(),
+            versions: vec![rmcp::model::ProtocolVersion::V_2025_06_18.as_str().into()],
+            legacy_version: None, python_source: None,
+        };
+        assert_eq!(
+            sessions
+                .exchange(
+                    Request::Open {
+                        key: key.clone(),
+                        source_id: "lane-group".into(),
+                        launch: launch.clone(),
+                    },
+                    &ops,
+                    &python
+                )
+                .reply,
+            Reply::Opening
+        );
+        let cutoff = Instant::now() + Duration::from_secs(5);
+        let identities = loop {
+            let recorded: Vec<i32> = std::fs::read_to_string(&pids)
+                .unwrap_or_default()
+                .lines()
+                .filter_map(|pid| pid.parse().ok())
+                .collect();
+            if recorded.len() == 2 {
+                break recorded;
+            }
+            assert!(Instant::now() < cutoff, "stdio group did not start");
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        let (control, mut server_control) = UnixStream::pair().unwrap();
+        let (data, mut server_data) = UnixStream::pair().unwrap();
+        server_control
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let data = RecordChannel::unix(data);
+        let arbitration = Arc::new(crate::mutation::Arbitration::new());
+        let watches = Arc::new(crate::watch::Watches::new());
+        let saves = Arc::new(Mutex::new(crate::saves::Saves::new(ops.admission.clone())));
+        let revocation = Arc::new(crate::ClientRevocation::default());
+        let worker = crate::client_control_worker(
+            RecordChannel::unix(control),
+            arbitration.clone(),
+            data.shutdown_handle().unwrap(),
+            ops.clone(),
+            watches.clone(),
+            saves.clone(),
+            python.cleanup(),
+            lane.clone(),
+            revocation.clone(),
+        );
+        let (entered, started) = std::sync::mpsc::channel();
+        let (release, held) = std::sync::mpsc::channel();
+        let (complete, completed) = std::sync::mpsc::channel();
+        let data_worker = std::thread::spawn({
+            let ops = ops.clone();
+            move || {
+                let root = PackageDirectory::open(&workspace).unwrap();
+                let mut state = crate::DataState {
+                    mcp: sessions,
+                    python,
+                    changes: crate::changes::Changes::default(),
+                    next_ticket: None,
+                    mcp_environment: crate::mcp_environment::Grants::default(),
+                    data_hold: Some((entered, held)),
+                };
+                let mut data = data;
+                let outcome = crate::serve(
+                    &mut data,
+                    &root,
+                    &arbitration,
+                    &ops,
+                    &workspace,
+                    &watches,
+                    &saves,
+                    &mut state,
+                    &revocation,
+                );
+                let refused = state
+                    .mcp
+                    .exchange(
+                        Request::Open {
+                            key: fresh_key(&ops.admission),
+                            source_id: "too-late".into(),
+                            launch,
+                        },
+                        &ops,
+                        &state.python,
+                    )
+                    .reply;
+                complete.send((outcome.is_err(), refused)).unwrap();
+            }
+        });
+        let poll: ControlPoll = read_record(&mut server_control).unwrap();
+        write_record(
+            &mut server_control,
+            &ControlTurn {
+                sequence: poll.sequence,
+                health: poll.health,
+                request: None,
+            },
+        )
+        .unwrap();
+        write_record(&mut server_data, &ClientRequest::Ping).unwrap();
+        started.recv_timeout(Duration::from_secs(5)).unwrap();
+        drop(server_control);
+        let physically_settled = lane.settle_by(Instant::now() + Duration::from_secs(5));
+        let gone_while_data_held = identities
+            .iter()
+            .all(|pid| kill(Pid::from_raw(*pid), None).is_err());
+        let data_still_held = matches!(
+            completed.try_recv(),
+            Err(std::sync::mpsc::TryRecvError::Empty)
+        );
+        let ordinary_loss = !ops.revoke.is_cancelled();
+        release.send(()).unwrap();
+        let (data_failed, refused) = completed.recv_timeout(Duration::from_secs(5)).unwrap();
+        data_worker.join().unwrap();
+        worker.stop();
+        ops.shutdown().unwrap();
+        assert!(
+            physically_settled && gone_while_data_held,
+            "the admitted MCP process group must be killed and verified before data resumes"
+        );
+        assert!(
+            data_still_held && ordinary_loss,
+            "transport loss must not depend on data or terminal revoke"
+        );
+        assert!(data_failed);
+        assert_eq!(refused, Reply::Failed(Failure::Unavailable));
+    }
+
+    #[test]
     fn python_source_capture_keeps_revocation_open_before_first_chunk() {
         use rustx_execution_protocol::mcp::{
             PythonSourceReply, PythonSourceRequest, PythonSourceScope,
@@ -2740,6 +2904,7 @@ mod tests {
                 operations.admission.clone(),
             ))),
             cleanup.clone(),
+            Arc::default(),
             Arc::default(),
         );
         let respond = |server: &mut UnixStream, poll: ControlPoll, request| {
@@ -4140,6 +4305,7 @@ mod tests {
                 Arc::new(Mutex::new(crate::saves::Saves::new(ops.admission.clone()))),
                 crate::managed_python::SourceCleanup::default(),
                 Arc::default(),
+                Arc::default(),
             );
             server
                 .set_read_timeout(Some(Duration::from_secs(5)))
@@ -4309,6 +4475,7 @@ mod tests {
             Arc::new(Mutex::new(crate::saves::Saves::new(ops.admission.clone()))),
             crate::managed_python::SourceCleanup::default(),
             Arc::default(),
+            Arc::default(),
         );
         server
             .set_read_timeout(Some(Duration::from_secs(5)))
@@ -4438,6 +4605,7 @@ mod tests {
             Arc::new(crate::watch::Watches::new()),
             Arc::new(Mutex::new(crate::saves::Saves::new(ops.admission.clone()))),
             crate::managed_python::SourceCleanup::default(),
+            Arc::default(),
             Arc::default(),
         );
         control_server

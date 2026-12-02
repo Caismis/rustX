@@ -318,9 +318,14 @@ impl McpServerRuntime {
                  that can settle it",
             ));
         };
+        let Some(requester_identity) = identity.requester(&self.server_id) else {
+            return Err(unsupported(
+                "the MCP invocation has no registry-resolved tool origin",
+            ));
+        };
         let facts = crate::runtime::interaction::QuestionnaireFacts {
             invocation_id: identity.invocation_id.clone(),
-            requester: identity.requester(&self.server_id),
+            requester: requester_identity,
             questionnaire: plan.questionnaire().clone(),
         };
         let response = match requester.request_questionnaire(facts).await {
