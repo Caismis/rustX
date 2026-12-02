@@ -208,24 +208,19 @@ pub(super) fn source(
     (store, cut)
 }
 
-#[allow(clippy::type_complexity)]
-pub(super) fn link_summary_generation(
+fn start_summary_request(
     store: &SqliteConversationStore,
-    checkpoint_id: &str,
-) -> (AuxiliaryCallId, RequestId, u64) {
+    operation_id: String,
+    input_fingerprint: &str,
+    invocation_fingerprint: &str,
+) -> (AuxiliaryCallId, RequestId) {
     use crate::model::auxiliary::{
         AuxiliaryAttribution, AuxiliaryBusinessSource, AuxiliaryCallStart, AuxiliaryFingerprint,
         AuxiliaryInputEvidence, AuxiliaryRequestStart,
     };
     use crate::runtime::identity::CompactionOperationId;
 
-    let mut candidate = crate::scripted_suites::support::context::checkpoint_fixture(
-        store,
-        checkpoint_id,
-        1,
-        "Linked Summary generation",
-    );
-    let operation_id = CompactionOperationId::new(format!("operation:{checkpoint_id}"));
+    let operation_id = CompactionOperationId::new(operation_id);
     let call_id = AuxiliaryCallId::generate();
     let request_id =
         RequestId::generate_auxiliary(&crate::runtime::identity::SystemUuidV7Generator).unwrap();
@@ -259,8 +254,12 @@ pub(super) fn link_summary_generation(
                 input: AuxiliaryInputEvidence::Historical {
                     cut: store.compaction_resource_cut().unwrap(),
                 },
-                semantic_input_fingerprint: AuxiliaryFingerprint::new("a".repeat(64)).unwrap(),
-                invocation_fingerprint: AuxiliaryFingerprint::new("b".repeat(64)).unwrap(),
+                semantic_input_fingerprint: AuxiliaryFingerprint::new(input_fingerprint.repeat(64))
+                    .unwrap(),
+                invocation_fingerprint: AuxiliaryFingerprint::new(
+                    invocation_fingerprint.repeat(64),
+                )
+                .unwrap(),
                 selected_message_ids: store
                     .load_canonical()
                     .unwrap()
@@ -284,6 +283,22 @@ pub(super) fn link_summary_generation(
             Utc::now(),
         )
         .unwrap();
+    (call_id, request_id)
+}
+
+#[allow(clippy::type_complexity)]
+pub(super) fn link_summary_generation(
+    store: &SqliteConversationStore,
+    checkpoint_id: &str,
+) -> (AuxiliaryCallId, RequestId, u64) {
+    let mut candidate = crate::scripted_suites::support::context::checkpoint_fixture(
+        store,
+        checkpoint_id,
+        1,
+        "Linked Summary generation",
+    );
+    let (call_id, request_id) =
+        start_summary_request(store, format!("operation:{checkpoint_id}"), "a", "b");
     super::archive_tests::settle_auxiliary(store, call_id.clone(), request_id.clone(), true);
     let through = store.auxiliary_audit_cut().unwrap().journal;
     candidate.summary_generation = Some(crate::context::checkpoint::SummaryGenerationRef {
@@ -308,71 +323,8 @@ pub(super) fn historical_summary_audit_fixture(
     store: &SqliteConversationStore,
     failed: bool,
 ) -> (AuxiliaryCallId, RequestId, u64, LineageReadCut) {
-    use crate::model::auxiliary::{
-        AuxiliaryAttribution, AuxiliaryBusinessSource, AuxiliaryCallStart, AuxiliaryFingerprint,
-        AuxiliaryInputEvidence, AuxiliaryRequestStart,
-    };
-    use crate::runtime::identity::CompactionOperationId;
-
-    let operation_id = CompactionOperationId::new("operation:summary-open-link");
-    let call_id = AuxiliaryCallId::generate();
-    let request_id =
-        RequestId::generate_auxiliary(&crate::runtime::identity::SystemUuidV7Generator).unwrap();
-    store
-        .append_event(RuntimeEventEnvelope {
-            tool_occurrence: None,
-            observation: None,
-            schema_version: EVENT_SCHEMA_VERSION,
-            event_id: EventId::new(""),
-            sequence: 0,
-            conversation_id: store.conversation_id().clone(),
-            attempt_id: None,
-            turn_id: None,
-            timestamp: Utc::now(),
-            event: RuntimeEvent::CompactionStarted {
-                operation_id: operation_id.clone(),
-                mode: crate::context::operation::CompactionMode::Blocking,
-            },
-        })
-        .unwrap();
-    store
-        .commit_auxiliary_call_start(
-            &AuxiliaryCallStart {
-                call_id: call_id.clone(),
-                purpose: crate::model::auxiliary::AuxiliaryAttribution::new("summary").unwrap(),
-                trigger: AuxiliaryAttribution::new("automatic").unwrap(),
-                business_source: AuxiliaryBusinessSource::Compaction {
-                    preceding_call: None,
-                    operation_id: operation_id.clone(),
-                },
-                input: AuxiliaryInputEvidence::Historical {
-                    cut: store.compaction_resource_cut().unwrap(),
-                },
-                semantic_input_fingerprint: AuxiliaryFingerprint::new("c".repeat(64)).unwrap(),
-                invocation_fingerprint: AuxiliaryFingerprint::new("d".repeat(64)).unwrap(),
-                selected_message_ids: store
-                    .load_canonical()
-                    .unwrap()
-                    .iter()
-                    .take(32)
-                    .map(|message| message.id().clone())
-                    .collect(),
-            },
-            Utc::now(),
-        )
-        .unwrap();
-    store
-        .commit_auxiliary_request_start(
-            &AuxiliaryRequestStart {
-                invocation: crate::model::auxiliary::fixture_invocation_identity(),
-                call_id: call_id.clone(),
-                ordinal: 0,
-                request_id: request_id.clone(),
-                model: "fixture/summary-model".into(),
-            },
-            Utc::now(),
-        )
-        .unwrap();
+    let (call_id, request_id) =
+        start_summary_request(store, "operation:summary-open-link".to_owned(), "c", "d");
     if failed {
         super::archive_tests::settle_auxiliary(store, call_id.clone(), request_id.clone(), false);
     }
