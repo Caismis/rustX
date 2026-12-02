@@ -26,7 +26,6 @@ use crate::capabilities::selection::AgentToolSelection;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -120,12 +119,6 @@ impl SubagentExecutionDeadline {
     #[must_use]
     pub const fn as_millis(self) -> u64 {
         self.0
-    }
-
-    /// The validated standard-library duration.
-    #[must_use]
-    pub const fn as_duration(self) -> Duration {
-        Duration::from_millis(self.0)
     }
 }
 
@@ -691,8 +684,6 @@ impl AsRef<str> for NamedAgentDefinitionDigest {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
     use super::{
         AgentCatalog, MAX_SUBAGENT_EXECUTION_DEADLINE_MS, NamedAgentDefinition,
         NamedAgentDefinitionError, SubagentExecutionDeadline, SubagentExecutionDeadlineError,
@@ -1019,7 +1010,6 @@ mod tests {
         ));
         let deadline = SubagentExecutionDeadline::from_millis(30_000).expect("valid deadline");
         assert_eq!(deadline.as_millis(), 30_000);
-        assert_eq!(deadline.as_duration(), Duration::from_secs(30));
         assert_eq!(
             serde_json::to_value(deadline).expect("serialize deadline"),
             serde_json::json!(30_000)
