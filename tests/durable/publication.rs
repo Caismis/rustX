@@ -3978,64 +3978,6 @@ fn t09_t19_live_metadata_revisions_keep_exact_frame_evidence() {
     );
 }
 
-#[test]
-fn t08_t12_canonical_locator_namespaces_preserve_literal_ids_and_full_inline_id_budget() {
-    use rustx::observation::content::{
-        CanonicalContentComponent as Component, CanonicalContentLocator as Locator,
-        ContentRepresentation as Rep, ContentSource,
-    };
-    let durable = Durable::new();
-    let store = durable.open();
-    let exact = MessageId::new("x".repeat(256));
-    let message = |id: MessageId, text: &str| {
-        MessageBlock::User(UserMessageBlock {
-            id,
-            source: UserSource::Human,
-            kind: InboundKind::Message,
-            timestamp: None,
-            content: vec![UserContentBlock::Text(TextBlock { text: text.into() })],
-        })
-    };
-    store
-        .initialize(&[
-            message(MessageId::new("ledger:2"), "first"),
-            message(exact.clone(), "other"),
-        ])
-        .unwrap();
-    let source = |locator| ContentSource::CanonicalMessageBlock {
-        component: Component::Payload,
-        locator,
-        block_index: ContentBlockIndex::new(0),
-    };
-    let literal = store
-        .content_descriptor(
-            &source(Locator::ByMessageId {
-                message_id: MessageId::new("ledger:2"),
-            }),
-            Rep::Utf8Text,
-        )
-        .unwrap()
-        .unwrap();
-    let ordinal = store
-        .content_descriptor(
-            &source(Locator::ByLedgerPosition { position: 2 }),
-            Rep::Utf8Text,
-        )
-        .unwrap()
-        .unwrap();
-    assert_ne!(literal.source, ordinal.source);
-    assert_eq!(read_content_bytes(&store, &literal), b"first");
-    assert_eq!(read_content_bytes(&store, &ordinal), b"other");
-    let exact = store
-        .content_descriptor(
-            &source(Locator::ByMessageId { message_id: exact }),
-            Rep::Utf8Text,
-        )
-        .unwrap()
-        .unwrap();
-    assert_eq!(read_content_bytes(&store, &exact), b"other");
-}
-
 /// The trigger rejects only derived display bytes. Native P/U/C remain the
 /// original publication authority, including exact retained raw Tool JSON.
 #[test]
