@@ -552,7 +552,7 @@ it('overlapping snapshot supersedes paging and unchanged pending detail without 
 });
 
 it('421: Web consumes the generated bounded Tool vocabulary through the actual client', async () => {
-  const { fixtures } = await import('../../protocol/app-server/fixtures');
+  const { fixtures } = await import('../../protocol/app-server/test-support/fixtures');
   const fixture = fixtures.find(value => 'id' in value && value.id === 'trace-tool-summary');
   if (!fixture || !('result' in fixture) || !fixture.result || fixture.result.type !== 'trace') throw new Error('missing native Tool fixture');
   const page = JSON.parse(JSON.stringify(fixture.result.page));

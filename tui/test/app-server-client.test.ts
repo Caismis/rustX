@@ -2,7 +2,7 @@ import {summaryFor} from '../../protocol/app-server/testing.ts';
 import { METHOD_POLICY, requestEffect, requestLane } from "../../protocol/app-server/method-policy.ts";
 import { jobReceipt, domainReceipt } from './support/fixtures.ts';
 import { checkpoint } from "./support/fixtures.ts";
-import { fixtures as uploadFixtures } from "../../protocol/app-server/fixtures.ts";
+import { fixtures as uploadFixtures } from "../../protocol/app-server/test-support/fixtures.ts";
 const uploadPolicy = uploadFixtures.find(row => "result" in row && row.result?.type === "initialized")!;
 const nativeUploadPolicy = "result" in uploadPolicy && uploadPolicy.result?.type === "initialized" ? uploadPolicy.result.capabilities.upload_policy : (() => { throw new Error("missing policy") })();
 /**

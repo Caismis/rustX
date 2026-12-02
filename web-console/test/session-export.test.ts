@@ -39,7 +39,7 @@ describe('native Session export consumer', () => {
 
 describe('generated native preparation failures through the Web client', () => {
   it('keeps descendant/artifact diagnostics, coalesces failures and never starts a download', async () => {
-    const { fixtures } = await import('../../protocol/app-server/fixtures');
+    const { fixtures } = await import('../../protocol/app-server/test-support/fixtures');
     const { Server } = await import('./fixture');
     const server = new Server();
     await server.connect();
