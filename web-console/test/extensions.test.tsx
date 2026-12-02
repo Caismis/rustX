@@ -149,7 +149,7 @@ it('authored Workspace MCP tool and permission cards do not show inherited crede
  </>, { source, context: source });
  expect(screen.queryByText(/Re-enter these credentials/)).toBeNull();
 });
-it('AvailabilityDetail keeps the exact picker open when unchecking the last tool and resets on Discard', async () => {
+it('AvailabilityDetail keeps the exact picker open when unchecking the last tool and resets when the page draft is discarded', async () => {
  const source = cfg3Source();
  source.user.authored = { agent: { tools: { sources: { notes: ['read_note'] } } } };
  const tools = [toolChoice('read_note', 'Read note'), toolChoice('search_notes', 'Search notes')];
@@ -158,8 +158,10 @@ it('AvailabilityDetail keeps the exact picker open when unchecking the last tool
  });
  fireEvent.click(screen.getByRole('checkbox', { name: 'read_note' }));
  expect(screen.getByRole('checkbox', { name: 'search_notes' })).toBeTruthy();
- fireEvent.click(screen.getByRole('button', { name: 'Discard' }));
- expect((screen.getByRole('checkbox', { name: 'read_note' }) as HTMLInputElement).checked).toBe(true);
+ // Availability autosaves on its own unit, so the page footer owns the one
+ // discard gesture that abandons its draft and resets editor-local state.
+ fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+ expect(screen.getByRole('checkbox', { name: 'read_note' }).getAttribute('aria-checked')).toBe('true');
 
  cleanup();
  const empty = cfg3Source();
@@ -168,6 +170,6 @@ it('AvailabilityDetail keeps the exact picker open when unchecking the last tool
  });
  await chooseOption('Selection', 'Selected tools');
  fireEvent.click(screen.getByRole('checkbox', { name: 'read_note' }));
- fireEvent.click(screen.getByRole('button', { name: 'Discard' }));
+ fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
  expect(screen.queryByRole('checkbox', { name: 'read_note' })).toBeNull();
 });

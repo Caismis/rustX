@@ -2542,38 +2542,6 @@
       "local_sha256": "d484a3ab1ab6c46def08326cf7cba7464c99f92ab020bbe4c53a6b226914ce6d"
     },
     {
-      "commit": "5badb15009ae1756c3afe0ae0cef1faafc290ccc",
-      "upstream": "packages/client/ui-theme/src/client/FontSizeRow.tsx",
-      "destination": "web-console/src/app/settings/general/ConversationPreferenceRows.tsx",
-      "classification": "B",
-      "treatment": "General settings font stepper, work-detail selector and coding-view switch adapted to browser-owned rustX preferences and existing presentation primitives.",
-      "upstream_sha256": "36dd81c778cf745a61c93ee28c9e3383c71510fcd2862c7fa7ae4bd125d1a3d2",
-      "license": "MIT; Copyright (c) 2026 DeepSeek",
-      "retained_dependencies": [
-        "../../../locale/react",
-        "../../../presentation/primitives/Menu",
-        "../../../presentation/primitives/Switch",
-        "../../../presentation/primitives/icons",
-        "../../conversation-preferences",
-        "./conversationPreferencesCss",
-        "react"
-      ],
-      "excluded_dependencies": [],
-      "additional_sources": [
-        {
-          "upstream": "packages/client/ui-chat/src/client/settings/PreferenceRow.tsx",
-          "upstream_sha256": "f16f2b1103247e918e5831340677dbb78c225a27697ca3025ae65cc2a2559979",
-          "treatment": "Settings row layout and selection interaction."
-        },
-        {
-          "upstream": "packages/client/ui-settings-general/src/client/DeveloperToolsRow.tsx",
-          "upstream_sha256": "826d5a0f4981770dd994a754a8c4fbf29819d3db11080311f7a465d74371446b",
-          "treatment": "Settings row layout and selection interaction."
-        }
-      ],
-      "local_sha256": "36d281929f686bffcbaef80415d643f72788ea4b53b19c20148fb99822c4fb04"
-    },
-    {
       "upstream": "packages/client/ui-settings-models/src/client/ProviderEditor.tsx",
       "destination": "web-console/src/app/settings/models/ModelFields.tsx",
       "treatment": "Typed native Model and Profile fields extracted from ModelsPage, grouped into a basic form and progressive advanced configuration. No external runtime authority. Main #494 integration: current App Server v54 imports and native auxiliary delivery integration; retained branch presentation and upstream source baseline. Combined App Server v62 integration: preserve optimized presentation with native preview identities, selected-Workspace readiness and structured model capability. Issue #510: mandatory App Server v62 type imports; upstream source pin unchanged. Scheduler UI alignment: mandatory App Server v62 imports and native task navigation; original upstream baseline retained. Workflow data nodes: mandatory App Server v69 generated-protocol imports; retained presentation and upstream baseline unchanged. PR #521 revision: mandatory App Server v69 imports and reviewed presentation corrections; upstream baseline unchanged. Issue #518: mandatory App Server v72 imports and automatic Session configuration commit; upstream source pin unchanged. Combined App Server v80 imports; upstream pin and licenses retained.",

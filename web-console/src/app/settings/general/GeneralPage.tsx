@@ -1,4 +1,7 @@
-import { useConversationPreferences, TRANSCRIPT_MODES, type TranscriptMode } from '../../conversation-preferences';
+import {
+  useConversationPreferences, TRANSCRIPT_MODES, COLLAPSE_TIMINGS, FOLDED_REPLIES, PERFORMANCE_USAGE_MODES,
+  type TranscriptMode, type CollapseTiming, type FoldedReplies, type PerformanceUsageMode,
+} from '../../conversation-preferences';
 import { useInteractiveHtml } from '../../components/workbench-documents/html/preferences';
 import { localeController } from '../../../locale/controller';
 import { useTranslation } from '../../../locale/react';
@@ -57,6 +60,20 @@ export function GeneralPage({ theme, setTheme }: { theme: Theme; setTheme?: (the
         control={<Choice hideLabel label={tx('settings:general-page.work-details')} value={preferences.transcriptMode}
           options={TRANSCRIPT_MODES.map(mode => [mode, tx(`settings:general-page.${mode}`)] as const)}
           onChange={(transcriptMode: TranscriptMode) => preferenceStore.update({ transcriptMode })} />} />
+      <SettingsRow label={tx('settings:general-page.collapse-timing')} description={tx('settings:general-page.collapse-timing-description')}
+        control={<Choice hideLabel label={tx('settings:general-page.collapse-timing')} value={preferences.collapseTiming}
+          options={COLLAPSE_TIMINGS.map(timing => [timing, tx(timing === 'next-input' ? 'settings:general-page.collapse-next-input' : 'settings:general-page.collapse-completion')] as const)}
+          onChange={(collapseTiming: CollapseTiming) => preferenceStore.update({ collapseTiming })} />} />
+      {/* Nothing is folded in Fully expanded, so the folded-reply choice has no
+          effect there and is not offered. */}
+      {preferences.transcriptMode !== 'verbose' && <SettingsRow label={tx('settings:general-page.folded-replies')} description={tx('settings:general-page.folded-replies-description')}
+        control={<Choice hideLabel label={tx('settings:general-page.folded-replies')} value={preferences.foldedReplies}
+          options={FOLDED_REPLIES.map(mode => [mode, tx(mode === 'final' ? 'settings:general-page.folded-replies-final' : 'settings:general-page.folded-replies-all')] as const)}
+          onChange={(foldedReplies: FoldedReplies) => preferenceStore.update({ foldedReplies })} />} />}
+      <SettingsRow label={tx('settings:general-page.performance-usage')} description={tx('settings:general-page.performance-usage-description')}
+        control={<Choice hideLabel label={tx('settings:general-page.performance-usage')} value={preferences.performanceUsage}
+          options={PERFORMANCE_USAGE_MODES.map(mode => [mode, tx(mode === 'compact' ? 'settings:general-page.performance-compact' : 'settings:general-page.performance-detailed')] as const)}
+          onChange={(performanceUsage: PerformanceUsageMode) => preferenceStore.update({ performanceUsage })} />} />
       <SettingsRow label={tx('settings:general-page.coding-view')} description={tx('settings:general-page.coding-description')}
         control={<Switch label={tx('settings:general-page.coding-view')} checked={preferences.codingView} onChange={codingView => preferenceStore.update({ codingView })} />} />
       <SettingsRow label={tx('artifacts:workbench.html-interactive')} description={tx('artifacts:workbench.html-description')}

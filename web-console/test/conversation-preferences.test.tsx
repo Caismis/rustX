@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, expect, it } from 'vitest';
 import { ConversationPreferenceStore, conversationPreferences, CONVERSATION_PREFERENCE_KEY } from '../src/app/conversation-preferences';
 import { GeneralPage } from '../src/app/settings/general/GeneralPage';
-import { renderEditor } from './settings-harness';
+import { renderEditor, chooseOption } from './settings-harness';
 import { AgentTranscript } from '../src/app/agent/AgentTranscript';
 import { snapshot } from './fixture';
 import type { RuntimeClientTranscriptEntry, TurnProcessView } from '../../protocol/app-server/v82';
@@ -23,15 +23,11 @@ it('validates stored preferences and applies settings even when browser storage 
 it('General edits conversation preferences, bounds the font stepper and persists the selection', async () => {
   await renderEditor(<GeneralPage theme="dark"/>);
   fireEvent.click(screen.getByRole('button', {name:'Increase font size'}));
-  fireEvent.click(screen.getByRole('button', {name:/When to Collapse Work Details/}));
-  fireEvent.click(await screen.findByRole('menuitem', {name:'On next message'}));
-  fireEvent.click(screen.getByRole('button', {name:/Replies After Collapse/}));
-  fireEvent.click(await screen.findByRole('menuitem', {name:'Final answer only'}));
-  fireEvent.click(screen.getByRole('button', {name:/Performance & usage/}));
-  fireEvent.click(await screen.findByRole('menuitem', {name:'Compact'}));
-  fireEvent.click(screen.getByRole('button', {name:/Work details/}));
-  fireEvent.click(await screen.findByRole('menuitem', {name:'Fully expanded'}));
-  expect(screen.queryByRole('button', {name:/Replies After Collapse/})).toBeNull();
+  await chooseOption('When to Collapse Work Details', 'On next message');
+  await chooseOption('Replies After Collapse', 'Final answer only');
+  await chooseOption('Performance & usage', 'Compact');
+  await chooseOption('Work details', 'Fully expanded');
+  expect(screen.queryByRole('combobox', {name:/Replies After Collapse/})).toBeNull();
   fireEvent.click(screen.getByRole('switch', {name:'Show coding view'}));
   // General preferences apply the moment each control is used; no save exists.
   expect(new ConversationPreferenceStore().getSnapshot()).toEqual({
