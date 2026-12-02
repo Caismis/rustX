@@ -173,9 +173,9 @@ function FileDiffBody({ hunks, path, split, wrap, truncated }: {
   const hasDeletions = useMemo(() => patches.some(patch => patch.rows.some(row => row.kind === 'del')), [patches]);
   const effectiveSplit = split && hasAdditions && hasDeletions;
   return <div className={`${css.body} ${effectiveSplit ? '' : css.bodyUnified} ${wrap ? css.wrap : ''}`} data-review-view={effectiveSplit ? 'split' : 'unified'} data-review-wrap={wrap || undefined}>
-    {!patches.length && !truncated && <p className={css.note}>{tx('artifacts:changes.unchanged')}</p>}
-    {truncated && <p className={css.note}>{tx('artifacts:changes.truncated')}</p>}
-    {truncatedByLimit && <p className={css.note}>{tx('artifacts:changes.truncated-lines', { count: String(MAX_RENDERED_LINES) })}</p>}
+    {!patches.length && !truncated && <p className={css.diffNote}>{tx('artifacts:changes.unchanged')}</p>}
+    {truncated && <p className={css.diffNote}>{tx('artifacts:changes.truncated')}</p>}
+    {truncatedByLimit && <p className={css.diffNote}>{tx('artifacts:changes.truncated-lines', { count: String(MAX_RENDERED_LINES) })}</p>}
     {effectiveSplit && !wrap
       ? <SplitColumns patches={patches} highlights={highlights}/>
       : patches.map((patch, position) => (
@@ -213,15 +213,15 @@ function FileDiffBody({ hunks, path, split, wrap, truncated }: {
 function PreviewCopy({ text }: { text: string }) {
   const tx = useTranslation();
   const { copied, onCopy } = useCopyFeedback(text);
-  return <Button size="sm" className={css.copy} disabled={!text} onClick={onCopy}>
+  return <Button size="sm" className={css.copyButton} disabled={!text} onClick={onCopy}>
     {copied ? tx('artifacts:changes.copied') : tx('artifacts:changes.copy')}
   </Button>;
 }
 
 function FileCounts({ file }: { file: ChangesReviewRequest['summary']['files'][number] }) {
   const tx = useTranslation();
-  if (file.binary) return <span className={css.label}>{tx('artifacts:changes.binary')}</span>;
-  if (file.oversized) return <span className={css.label}>{tx('artifacts:changes.oversized')}</span>;
+  if (file.binary) return <span className={css.fileLabel}>{tx('artifacts:changes.binary')}</span>;
+  if (file.oversized) return <span className={css.fileLabel}>{tx('artifacts:changes.oversized')}</span>;
   return <>
     <span className={css.added}>+{GROUPED.format(file.added)}</span>
     <span className={css.deleted}>-{GROUPED.format(file.deleted)}</span>
