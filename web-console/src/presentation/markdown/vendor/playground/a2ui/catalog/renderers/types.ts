@@ -16,7 +16,12 @@ type ValueSetter<T> = "value" extends keyof T
  * component's `onAction` event (when the model bound one).
  */
 export type Props<K extends keyof Definitions> = Out<K> &
-  ValueSetter<Out<K>> & { action?: () => void };
+  ValueSetter<Out<K>> & {
+    /** The component's `onAction` event, when the model bound one. */
+    action?: () => void;
+    /** Whether `action` exists but cannot reach the session right now. */
+    actionBlocked?: boolean;
+  };
 
 export type RendererProps<K extends keyof Definitions> = { props: Props<K> };
 

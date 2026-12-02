@@ -15,12 +15,38 @@ import css from './ExpressCard.module.css';
 
 const inlineTarget = 'chat';
 const openLink = '__rustx_open_https_link';
+/** Components whose standard press opens an `href` before it sends a session event. */
+const linkComponents = new Set(['Button', 'Pressable', 'LinkCard', 'EntityCard', 'CarouselMediaItem']);
+
+/** The URL of an `openUrl` function call, which navigates instead of sending an event. */
+function openUrl(value: unknown): string | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const call = (value as Record<string, unknown>).functionCall;
+  if (!call || typeof call !== 'object' || (call as Record<string, unknown>)['@call'] !== 'openUrl') return undefined;
+  const args = (call as Record<string, unknown>).args;
+  const url = args && typeof args === 'object' && !Array.isArray(args) ? (args as Record<string, unknown>).url : undefined;
+  return typeof url === 'string' ? url : undefined;
+}
 
 function guard(value: unknown, depth = 0): unknown {
   if (depth > 96) throw new Error('Playground surface nesting limit exceeded');
   if (Array.isArray(value)) return value.map(item => guard(item, depth + 1));
   if (value === null || typeof value !== 'object') return value;
   const record = value as Record<string, unknown>;
+  // A direct openUrl action is navigation, not a session event. Give link
+  // components the href their standard press opens, so the link stays
+  // available in read-only transcripts and while the message streams. A copy
+  // or a form submit owns the press first, so those keep their own action.
+  if (typeof record.component === 'string' && linkComponents.has(record.component)
+    && httpsUrl(record.href) === undefined && record.submit !== true
+    && !(typeof record.copy === 'string' && record.copy !== '')) {
+    const url = httpsUrl(openUrl(record.onClick));
+    if (url !== undefined) {
+      const rest: Record<string, unknown> = { ...record };
+      delete rest.onClick;
+      return guard({ ...rest, href: url }, depth);
+    }
+  }
   const action = record.functionCall;
   if (action && typeof action === 'object' && '@call' in action && action['@call'] === 'openUrl') {
     const args = 'args' in action && action.args && typeof action.args === 'object' ? action.args as Record<string, unknown> : {};
@@ -73,11 +99,13 @@ export default function PlaygroundExpress({ source, tree, streaming }: {
     transport: 'tool',
     theme: cossTheme,
     forwardEvent: async ({ name, userMessage, context }) => {
-      if (activation.current?.isTrusted && !streaming) {
+      // Navigation stays in the browser whatever the session state; only an
+      // event that reaches the agent needs a live, non-streaming message.
+      if (activation.current?.isTrusted) {
         if (name === openLink) {
           const url = httpsUrl(context && typeof context === 'object' ? context.url : undefined);
           if (url) window.open(url, '_blank', 'noopener,noreferrer');
-        } else if (send) {
+        } else if (send && !streaming) {
           const trimmedName = typeof name === 'string' ? name.trim() : '';
           const message = typeof userMessage === 'string' ? userMessage.trim() : '';
           const payload = context && typeof context === 'object' && !Array.isArray(context) && Object.keys(context).length > 0

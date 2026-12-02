@@ -742,6 +742,7 @@ export const domainRenderers: RendererMap<DomainKeys> = {
               <Button
                 size="sm"
                 className="h-8 px-4 text-[12.5px]"
+                disabled={props.actionBlocked}
                 onClick={() => props.action?.()}
               >
                 {props.actionLabel ?? tx("playground:rsvp")}

@@ -466,6 +466,62 @@ for (let batch = 1; batch <= 8; batch++) {
   });
 }
 
+test('disables Playground actions when the transcript cannot send events', async ({ page }) => {
+  const fixture = await startDogfood('web_a2ui_catalog_gallery_3');
+  let passed = false;
+  try {
+    const errors: string[] = [];
+    page.on('pageerror', error => errors.push(error.message));
+    await stubPlaygroundAssets(page);
+    await routeWorkspaceHost(page, fixture);
+    await page.goto('/');
+    await expect(page).toHaveTitle('rustX');
+    await connectRemote(page, fixture.endpoint, fixture.token);
+    await openEmptySession(page, fixture, 'Workspace A');
+    const composer = page.getByRole('textbox', { name: 'Message', exact: true });
+    await composer.fill('Show Playground gallery');
+    await page.getByRole('button', { name: 'Send', exact: true }).click();
+    const response = page.getByLabel('Canonical conversation', { exact: true }).getByRole('article', { name: 'Assistant response' });
+    await expect(response.getByText('Catalog preview ends here.', { exact: true })).toHaveCount(1);
+    await expect(response.locator('[data-a2ui-catalog="playground"]')).toHaveCount(16, { timeout: 25000 });
+
+    const rsvp = response.locator('[data-a2-type="EventCard"] button');
+    const create = response.locator('[data-a2-type="EmptyState"] button');
+    const subscribe = response.locator('[data-a2-type="Form"] button');
+    const email = response.locator('[data-a2-type="Form"] input');
+    await expect(rsvp).toBeEnabled();
+    await expect(create).toBeEnabled();
+    await expect(subscribe).toBeEnabled();
+    await email.fill('reader@example.test');
+    await expect(email).toHaveValue('reader@example.test');
+
+    // A session command disables the live transcript, so no event sender remains.
+    await composer.fill('/tools');
+    await expect(page.getByRole('listbox', { name: 'Commands' }).getByRole('option').first()).toBeVisible();
+    await composer.press('Enter');
+    const dialog = page.getByRole('dialog', { name: '/tools', exact: true });
+    await expect(dialog).toBeVisible();
+    await expect(rsvp).toBeDisabled();
+    await expect(create).toBeDisabled();
+    // A submit button sends its form's event, so it waits with it.
+    await expect(subscribe).toBeDisabled();
+    // Local form state is not an event: the field stays enabled and keeps its value.
+    await expect(email).toBeEnabled();
+    await expect(email).toHaveValue('reader@example.test');
+
+    await dialog.getByRole('button', { name: 'Close dialog' }).click();
+    await expect(dialog).toHaveCount(0);
+    await expect(rsvp).toBeEnabled();
+    await expect(create).toBeEnabled();
+    await expect(subscribe).toBeEnabled();
+    await expect(email).toHaveValue('reader@example.test');
+    expect(errors).toEqual([]);
+    passed = true;
+  } finally {
+    await stopDogfoodPage(page, fixture, passed);
+  }
+});
+
 test('uses the Playground interactions for weather, diagrams, tables, and form controls', async ({ page }, info) => {
   const fixture = await startDogfood('web_a2ui_catalog_interactions');
   let passed = false;

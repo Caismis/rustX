@@ -83,6 +83,7 @@ export const feedbackRenderers: RendererMap<
           size="sm"
           variant="secondary"
           className="self-center"
+          disabled={props.actionBlocked}
           onClick={() => props.action?.()}
         >
           {props.actionLabel}
@@ -143,7 +144,7 @@ export const feedbackRenderers: RendererMap<
         </p>
       ) : null}
       {props.actionLabel && props.action ? (
-        <Button size="sm" className="mt-2" onClick={() => props.action?.()}>
+        <Button size="sm" className="mt-2" disabled={props.actionBlocked} onClick={() => props.action?.()}>
           {props.actionLabel}
         </Button>
       ) : null}

@@ -280,7 +280,7 @@ export const cossOwn: Partial<RendererMap<Own>> = {
       <AlertDescription className="flex flex-col items-start gap-3">
         {props.text}
         {props.actionLabel && props.action ? (
-          <Button size="sm" variant="outline" onClick={props.action}>
+          <Button size="sm" variant="outline" disabled={props.actionBlocked} onClick={props.action}>
             {props.actionLabel}
           </Button>
         ) : null}
