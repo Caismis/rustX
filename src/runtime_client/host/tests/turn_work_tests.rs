@@ -104,23 +104,6 @@ struct TurnWork {
     full_payload_bytes: usize,
 }
 
-fn captured_wire_value<T: serde::Serialize + schemars::JsonSchema>(value: &T) -> serde_json::Value {
-    struct Wire<'a, T>(&'a T, Arc<crate::observation::structural_json::plan::Plan>);
-    impl<T: serde::Serialize> serde::Serialize for Wire<'_, T> {
-        fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-            crate::observation::structural_json::serialize_wire(self.0, &self.1, serializer)
-        }
-    }
-    let schema = crate::observation::structural_json::root::<T>();
-    let encoded = Wire(value, schema);
-    let bytes = rustx_types::observation::bounded::bounded_bytes(
-        &encoded,
-        crate::observation::bounded::CHECKPOINT_TARGET_BYTES,
-    )
-    .unwrap();
-    serde_json::from_slice(&bytes).unwrap()
-}
-
 fn count_delivered(work: &mut TurnWork, events: &[RuntimeClientProtocolEvent]) {
     for event in events {
         work.transitions += 1;
@@ -190,8 +173,6 @@ async fn measure_turns(tool: bool) -> TurnWork {
         .attach(crate::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
         .unwrap();
     let initial = fixture.host.checkpoint().unwrap();
-    let mut captured = Vec::new();
-    let capture = std::env::var_os("RUSTX_N1_CAPTURE");
     let subscription = attachment.subscribe_events(initial.cursor).unwrap();
     let mut work = TurnWork::default();
     let mut initial_signals = 0;
@@ -221,15 +202,6 @@ async fn measure_turns(tool: bool) -> TurnWork {
             events.push(event);
         }
         count_delivered(&mut work, &events);
-        if capture.is_some() {
-            for event in &events {
-                captured.push(serde_json::json!({
-                    "cursor":event.cursor.to_string(),
-                    "event":captured_wire_value(event.event.as_ref()),
-                    "full":captured_wire_value(complete_transition(&event.event)),
-                }));
-            }
-        }
     }
     for (scope, measured) in query_work::take_shared() {
         work.sql.insert(scope, measured);
@@ -240,16 +212,6 @@ async fn measure_turns(tool: bool) -> TurnWork {
     work.records = encoded.records;
     work.encoded_bytes = encoded.bytes;
     assert_eq!(adapter.requests().len(), turns * if tool { 2 } else { 1 });
-    if let Some(path) = capture {
-        use std::io::Write;
-        let value = serde_json::json!({"kind":if tool {"tool"} else {"text"},"initial":captured_wire_value(&initial),"events":captured});
-        let mut file = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(path)
-            .unwrap();
-        writeln!(file, "{value}").unwrap();
-    }
     fixture.runtime.shutdown().await.unwrap();
     work
 }
