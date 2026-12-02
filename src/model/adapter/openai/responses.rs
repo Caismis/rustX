@@ -2431,47 +2431,10 @@ mod tests {
         ModelToolDefinition, ToolCancellationPhase, ToolExecutionResult, ToolExecutionStatus,
         ToolResultContent,
     };
-    use serde_json::json;
 
     #[test]
     fn responses_preserves_the_nested_questionnaire_schema() {
-        let schema = json!({
-            "type": "object",
-            "additionalProperties": false,
-            "required": ["questions"],
-            "properties": {
-                "questions": {
-                    "type": "array",
-                    "minItems": 1,
-                    "maxItems": 4,
-                    "items": {
-                        "type": "object",
-                        "additionalProperties": false,
-                        "required": ["question", "header", "options"],
-                        "properties": {
-                            "question": {"type": "string", "maxLength": 4096},
-                            "header": {"type": "string", "maxLength": 16},
-                            "options": {
-                                "type": "array",
-                                "minItems": 2,
-                                "maxItems": 4,
-                                "items": {
-                                    "type": "object",
-                                    "additionalProperties": false,
-                                    "required": ["label", "description"],
-                                    "properties": {
-                                        "label": {"type": "string", "maxLength": 60},
-                                        "description": {"type": "string", "maxLength": 1024},
-                                        "preview": {"type": "string", "maxLength": 8192}
-                                    }
-                                }
-                            },
-                            "multi_select": {"type": "boolean"}
-                        }
-                    }
-                }
-            }
-        });
+        let schema = crate::model::adapter::nested_questionnaire_schema();
         let encoded = serde_json::to_value(translate_tools(&[ModelToolDefinition {
             id: crate::runtime::identity::ToolId::new("tool-ask-user"),
             name: "ask_user".to_owned(),

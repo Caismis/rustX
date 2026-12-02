@@ -35,3 +35,44 @@ pub use rustx_types::model::adapter::{
 pub use traits::ModelAdapter;
 
 pub(crate) use rustx_types::model::adapter::response_budget;
+
+#[cfg(test)]
+fn nested_questionnaire_schema() -> serde_json::Value {
+    serde_json::json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["questions"],
+        "properties": {
+            "questions": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 4,
+                "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["question", "header", "options"],
+                    "properties": {
+                        "question": {"type": "string", "maxLength": 4096},
+                        "header": {"type": "string", "maxLength": 16},
+                        "options": {
+                            "type": "array",
+                            "minItems": 2,
+                            "maxItems": 4,
+                            "items": {
+                                "type": "object",
+                                "additionalProperties": false,
+                                "required": ["label", "description"],
+                                "properties": {
+                                    "label": {"type": "string", "maxLength": 60},
+                                    "description": {"type": "string", "maxLength": 1024},
+                                    "preview": {"type": "string", "maxLength": 8192}
+                                }
+                            }
+                        },
+                        "multi_select": {"type": "boolean"}
+                    }
+                }
+            }
+        }
+    })
+}
