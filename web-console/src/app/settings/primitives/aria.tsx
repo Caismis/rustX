@@ -14,11 +14,10 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { Tabs as CossTabs, TabsContent, TabsList, TabsTab } from '@/components/ui/tabs';
-import { GridList, GridListItem, Heading } from 'react-aria-components';
+import { Heading } from 'react-aria-components';
 import { IconTrashOutline16 } from '../../../presentation/primitives/icons';
 import { Button } from '../../../presentation/primitives/Button';
 import { Input } from '../../../presentation/primitives/Input';
-import { Menu } from '../../../presentation/primitives/Menu';
 import { Switch } from '../../../presentation/primitives/Switch';
 import { settingsWorkflowCss } from '../../../presentation/settings/settingsWorkflowCss';
 import { settingsContentCss } from '../../../presentation/settings/settingsContentCss';
@@ -66,49 +65,6 @@ export function Search({ label, value, onChange, placeholder }: {
   return <div className={settingsWorkflowCss.search}>
     <Input value={value} onChange={event => onChange(event.currentTarget.value)} placeholder={placeholder} aria-label={label} type="search" />
   </div>;
-}
-
-/** One row of a resource list. Identity and the native facts about it are
- * separate fields on purpose: a list never collapses kind, ownership, validity,
- * preparation and availability into one badge. */
-export interface ResourceRow {
-  readonly id: string;
-  readonly name: string;
-  /** The native facts, each rendered as its own element. */
-  readonly facts: ReactNode;
-  readonly detail?: ReactNode;
-  /** Contextual actions. Each submits through the same native mutation
-   * identity and transaction owner as its page's primary editor. */
-  readonly actions?: readonly RowAction[];
-}
-export interface RowAction { readonly id: string; readonly label: string; readonly danger?: boolean; readonly run: () => void }
-
-/** A resource list with pointer and keyboard parity. */
-export function ResourceList({ label, rows, selected, onOpen, empty }: {
-  label: string; rows: readonly ResourceRow[]; selected?: string;
-  onOpen: (id: string) => void; empty?: ReactNode;
-}) {
-  const tx = useTranslation();
-  if (!rows.length) return <p className={settingsWorkflowCss.empty}>{empty ?? tx('settings:copy.no-matching-definitions-in-this-native-projection')}</p>;
-  return <GridList className={settingsWorkflowCss.list} aria-label={label} selectionMode="single"
-    selectedKeys={selected ? [selected] : []} onAction={key => onOpen(String(key))}>
-    {rows.map(row => <GridListItem key={row.id} id={row.id} className={settingsWorkflowCss.row} textValue={row.name} aria-label={row.name}>
-      <div className={settingsWorkflowCss.rowTop}>
-        <span className={settingsWorkflowCss.rowName}>{row.name}</span>
-        {!!row.actions?.length && <RowActions label={tx('settings:aria.actions-for-value', { p0: row.name })} actions={row.actions} />}
-      </div>
-      <span className={settingsWorkflowCss.rowFacts}>{row.facts}</span>
-      {row.detail}
-    </GridListItem>)}
-  </GridList>;
-}
-
-/** The contextual action menu of one resource. */
-export function RowActions({ label, actions }: { label: string; actions: readonly RowAction[] }) {
-  const [open, setOpen] = useState(false);
-  return <Menu open={open} anchor={<Button aria-label={label} variant="ghost" size="sm" onClick={() => setOpen(true)}>⋯</Button>} onClose={() => setOpen(false)}
-    onSelect={id => { setOpen(false); actions.find(action => action.id === id)?.run(); }}
-    items={actions.map(action => ({ id: action.id, label: action.label, danger: action.danger }))} />;
 }
 
 /** An advanced or secondary section. Progressive disclosure is how Settings

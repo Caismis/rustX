@@ -4,9 +4,9 @@
 medium and final tessellations, exact native equivalence and browser scope.
 
 The first-real-mesh revision passes 4,403 Web/Host tests and 41 installed-Chrome
-production functional cases. [Current phase records](first-mesh-browser-samples.json),
-[orthographic coarse first model](cad-first-mesh-orthographic.png) and
-[three arrow controls](geometry-arrow-controls.png) record that policy. The
+production functional cases. [Current phase records](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-516/first-mesh-browser-samples.json),
+[orthographic coarse first model](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-516/cad-first-mesh-orthographic.png) and
+[three arrow controls](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-516/geometry-arrow-controls.png) record that policy. The
 installed Chrome lane is separate from pinned-container CI and large-model
 performance acceptance.
 
@@ -129,10 +129,10 @@ the existing owners.
 The images below are diagnostic production-sidebar captures from the pinned
 Linux browser; no screenshot-comparator threshold or reference was changed.
 
-![Production document sidebar and occurrence properties](interaction-structure.png)
+![Production document sidebar and occurrence properties](https://raw.githubusercontent.com/Caismis/rustX/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-516/interaction-structure.png)
 
-[Curved mesh silhouettes](interaction-silhouette.png) ·
-[Chinese dark Workbench](interaction-structure-zh-dark.png)
+[Curved mesh silhouettes](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-516/interaction-silhouette.png) ·
+[Chinese dark Workbench](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-516/interaction-structure-zh-dark.png)
 
 Earlier captures remain with their historical measurement reports.
 

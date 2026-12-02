@@ -104,7 +104,7 @@ work should target retained cut/metadata ownership and actual page maintenance,
 not another quota value. Keep PR #485 Draft; this report is not a merge gate.
 
 The [archive](https://drive.google.com/file/d/1Pm-q9oRDza2AWTzQ6wQNJ4dTx7y_ka1l/view?usp=drivesdk "Original file: docs/pi-durable-cost-model/evidence/process-cache-20261110/evidence.tar.xz") and
-[manifest](evidence/process-cache-20261110/manifest.json) preserve every accepted
+[manifest](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/pi-durable-cost-model/evidence/process-cache-20261110/manifest.json) preserve every accepted
 and failed product, diagnostic helper, native backup, preliminary source and
 check log, excluding product binaries, dependency trees, credentials and live
 runtime/workspace roots. Helpers retain historical absolute paths; no portable

@@ -93,7 +93,7 @@ P50/P95/maximum **31.6/41.8/115.1 ms**, and pan **33.1/33.4/1,166.0 ms**. Origin
 full-geometry submissions still occur when settled; these results do not meet the
 strict first-frame or maximum-interaction gate. P95 is not substituted for maximum.
 
-[Raw observations and tested source hashes](review-ci-repairs-samples.json) retain
+[Raw observations and tested source hashes](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-516/review-ci-repairs-samples.json) retain
 the complete browser sample arrays, algorithm diagnostics and source identity.
 These captures cannot be directly compared to the old CI's different machine
 and browser as an end-to-end speedup claim. The pushed revision requires its own

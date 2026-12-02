@@ -82,9 +82,9 @@ pool, disk cache, configuration flag or second Session adoption path is added.
 
 These are deterministic behavior tests, separate from the timing fixture. The
 complete production-fix run and its source identity are recorded in
-[readiness-ownership-validation.json](evidence/readiness-ownership-validation.json).
+[readiness-ownership-validation.json](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-499/evidence/readiness-ownership-validation.json).
 Earlier review-fix execution results remain in
-[review-fix-validation.json](evidence/review-fix-validation.json):
+[review-fix-validation.json](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-499/evidence/review-fix-validation.json):
 
 | Invariant | Tests |
 | --- | --- |
@@ -122,7 +122,7 @@ Earlier review-fix execution results remain in
 | WebUI/TUI distinguish Connecting, cached catalog and Prepared | `web-console/test/mcp-page.test.tsx`, `web-console/test/settings-workflows.test.tsx`, `tui/test/status.test.ts`, `web-console/test/e2e/mcp-startup.spec.ts` |
 
 The typed startup presentation was checked in the pinned Chromium container at
-[1440px](evidence/mcp-startup-1440.png) and [390px](evidence/mcp-startup-390.png).
+[1440px](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-499/evidence/mcp-startup-1440.png) and [390px](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-499/evidence/mcp-startup-390.png).
 The public MCP list shows Connecting and cached-catalog provenance; the narrow
 layout wraps the complete status without claiming readiness.
 
@@ -146,7 +146,7 @@ The measured implementation revision is
 The existing `head-*` filenames, source digest and binary hashes identify that
 revision; they do not describe the current working tree. All original performance
 JSON/manifests and `validation.json` remain unchanged.
-[measurement-revision.json](evidence/measurement-revision.json) records this
+[measurement-revision.json](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-499/evidence/measurement-revision.json) records this
 association and the preserved file hashes. No benchmark rerun accompanies the
 review fixes. To reproduce the recorded experiment, check out the measured
 implementation revision before applying the commands below; a later checkout
@@ -247,12 +247,12 @@ initializer lifecycle tests above.
 The unchanged #498 fixture's SHA-256 is
 `545f007a604873966721bc6c5720a62b655dc7abd4b3108cf9014759ad7e6e0c`.
 Machine-readable evidence and environment/command manifests live in
-[evidence](evidence). The original measurements and validation results are
+[evidence](https://github.com/Caismis/rustX/tree/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-499/evidence). The original measurements and validation results are
 retained alongside the separate review-fix validation record.
 
 ## Historical measured results
 
-Baseline is `00978bbe3072b211efe835950f7f99666e1cc02d`; the measured implementation is `f7053216aee9ba9155c5b893413e60ec14397fe0`. The tables use `f7053216` for that historical implementation, not the current head. All values below are milliseconds from one controlled run per scenario; the complete source, model-request, network-count and unchanged #498 matrices are in [evidence](evidence).
+Baseline is `00978bbe3072b211efe835950f7f99666e1cc02d`; the measured implementation is `f7053216aee9ba9155c5b893413e60ec14397fe0`. The tables use `f7053216` for that historical implementation, not the current head. All values below are milliseconds from one controlled run per scenario; the complete source, model-request, network-count and unchanged #498 matrices are in [evidence](https://github.com/Caismis/rustX/tree/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-499/evidence).
 
 | Discovery | Sources | Cold first model, baseline → f7053216 | Warm first model, baseline → f7053216 |
 | --- | ---: | ---: | ---: |
@@ -333,7 +333,7 @@ container. This is recorded as a complete run plus a successful focused rerun,
 not a fully green 405-case run on that measured source. No deadline was changed.
 Earlier Web PTY and native dependency/network failures, their unchanged reruns,
 local Node/CI version differences, Linux-only scope and log hashes are retained
-in [validation.json](evidence/validation.json).
+in [validation.json](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-499/evidence/validation.json).
 
 ## Review fixes and current validation
 
@@ -346,7 +346,7 @@ metadata into live authority or restart completed startup discovery.
 
 The commands, results and source identity for revision
 `f988efd2029ef55528a802902ab5a2b30d0337fc` belong to
-[review-fix-validation.json](evidence/review-fix-validation.json). At that revision,
+[review-fix-validation.json](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-499/evidence/review-fix-validation.json). At that revision,
 the focused library checks passed 11/11 and the gated process checks passed 3/3. Clippy with all targets/features and denied warnings, format
 checking, and 20/20 repeated issue459 runs also passed. The complete native suite
 at `f988efd2` passed 5,442 tests across 20 target results, with zero failures and
@@ -360,7 +360,7 @@ returned load or observed `tools/list` request alone does not prove that the
 catalog hint has been published. Production code is unchanged. The focused
 `mcp_readiness` checks passed 7/7; formatting, Clippy with all targets/features
 and denied warnings, and the final diff check passed.
-[warm-seed-synchronization.json](evidence/warm-seed-synchronization.json) records
+[warm-seed-synchronization.json](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-499/evidence/warm-seed-synchronization.json) records
 these checks and the new test source identity separately. The full CI result for the
 latest head will be linked in PR metadata. The local 5,442-test result remains
 evidence for `f988efd2`.
@@ -379,7 +379,7 @@ ignored tests. Focused readiness tests passed 8/8, headless adoption and cached
 selection checks passed 2/2, and gated process tests passed 4/4. Formatting,
 Clippy with all targets/features and denied warnings, Linux lane coverage, and
 whitespace checks passed. These results and that source identity belong
-to [readiness-ownership-validation.json](evidence/readiness-ownership-validation.json).
+to [readiness-ownership-validation.json](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-499/evidence/readiness-ownership-validation.json).
 The exact-head FULL CI result will be recorded in PR metadata; macOS and Windows were
 not run locally. None of the historical timing results above measure this
 follow-up.
@@ -394,6 +394,6 @@ lease and quiescence assertions remain unchanged. The ownership and resident
 resource checks passed 2/2, formatting and Clippy with all targets/features and
 denied warnings passed, and independent review approved the change. Production
 code is unchanged from `0f575af793`; the 5,444-test local result above remains
-attributed to that revision. [ownership-settlement-validation.json](evidence/ownership-settlement-validation.json)
+attributed to that revision. [ownership-settlement-validation.json](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-499/evidence/ownership-settlement-validation.json)
 records this follow-up's source identity, focused checks and triggering CI log.
 The final-head FULL CI verdict will be recorded in PR metadata.

@@ -55,8 +55,8 @@ cover the development fixture, not only the geometry component. First display,
 frame distributions, long tasks and two-model load remain in the raw samples.
 No unrelated build or unit suite ran during either performance capture.
 
-[Raw before/after samples](performance-followup-samples.json) and
-[environment/source/fixture digests](performance-followup-environment.json)
+[Raw before/after samples](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-516/performance-followup-samples.json) and
+[environment/source/fixture digests](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-516/performance-followup-environment.json)
 identify the compared inputs. Both captures use the 735,000-vertex STL and
 96-part STEP assembly, with the same retained source-copy and two-pane checks.
 

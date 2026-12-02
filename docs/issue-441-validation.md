@@ -832,7 +832,7 @@ produced only baseline, so no dark allowance was inferred. A second predetermine
 contexts**, all stable. Light baseline/variant counts: **27/3**. Dark: **59/1**.
 The fresh variant pixel tuples match the hosted failure artifacts exactly.
 
-[Committed complete evidence](evidence/issue-441-composer-rasterizer.json) records
+[Committed complete evidence](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/evidence/issue-441-composer-rasterizer.json) records
 every context's final stable PNG/RGBA hash, capture count, fingerprint hash and
 variant's raw pixel tuples. Full fingerprints are losslessly compacted: node
 style/before/after indices refer to `computedStyleBase` plus one delta table row.

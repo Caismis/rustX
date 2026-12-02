@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { it } from "node:test";
 
-import { fixtures } from "../../protocol/app-server/fixtures.ts";
+import { fixtures } from "../../protocol/app-server/test-support/fixtures.ts";
 import { AppServerClient, UncertainOutcomeError } from "../src/app-server/client.ts";
 import { StdioTransport } from "../src/app-server/stdio-transport.ts";
 import { TransportClosedError } from "../src/app-server/transport.ts";

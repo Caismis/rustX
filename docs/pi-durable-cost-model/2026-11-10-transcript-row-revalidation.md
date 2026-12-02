@@ -55,7 +55,7 @@ Every accepted native product retains close/reopen checks and three reload/unloa
 
 ## Allocation evidence changes the next action
 
-One separate diagnostic product per build uses the existing 64 KiB Poisson sampler and replacement tcmalloc, with six acknowledged phases. All raw headers are re-summed; independent corrected totals match symbolized integer weights within rounding. The [heap audit](evidence/row-owner-20261110/heap-audit.json) preserves complete raw/symbolized evidence and allocator properties. These allocation origins are not a partition of ordinary GNU PSS or a unique-object census.
+One separate diagnostic product per build uses the existing 64 KiB Poisson sampler and replacement tcmalloc, with six acknowledged phases. All raw headers are re-summed; independent corrected totals match symbolized integer weights within rounding. The [heap audit](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/pi-durable-cost-model/evidence/row-owner-20261110/heap-audit.json) preserves complete raw/symbolized evidence and allocator properties. These allocation origins are not a partition of ordinary GNU PSS or a unique-object census.
 
 | Diagnostic unit, 128x8 | Baseline MiB | Candidate MiB |
 |---|---:|---:|
@@ -111,6 +111,6 @@ Retained fixture checks: Python compilation, all 48 runtime-controller tests, fo
 
 **Reject the presentation-reuse production change; accept the fixture corrections. Broader optimization remains active.** The current evidence identifies SQLite's active working set and retained observation/cut ownership as substantial history-growth workstreams. It does not justify claiming those costs eliminated, deleting historical query indexes, restoring sparse Statistics replay or shortening replay to manufacture a result.
 
-The [archive](https://drive.google.com/file/d/1MgL5rbo0YZDxnaVXtPcCkVgTP46V5CRb/view?usp=drivesdk "Original file: docs/pi-durable-cost-model/evidence/row-owner-20261110/evidence.tar.xz") and [manifest](evidence/row-owner-20261110/manifest.json) preserve accepted and failed products, exact builds, fixture revisions, candidate patch, checks, backups and complete diagnostic profiles. Helpers retain historical absolute paths; this is inspectable evidence, not a claimed portable replay bundle. Keep #485 Draft. Exact-final-HEAD remote CI is reported separately after push; do not wait for it or merge as part of this work.
+The [archive](https://drive.google.com/file/d/1MgL5rbo0YZDxnaVXtPcCkVgTP46V5CRb/view?usp=drivesdk "Original file: docs/pi-durable-cost-model/evidence/row-owner-20261110/evidence.tar.xz") and [manifest](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/pi-durable-cost-model/evidence/row-owner-20261110/manifest.json) preserve accepted and failed products, exact builds, fixture revisions, candidate patch, checks, backups and complete diagnostic profiles. Helpers retain historical absolute paths; this is inspectable evidence, not a claimed portable replay bundle. Keep #485 Draft. Exact-final-HEAD remote CI is reported separately after push; do not wait for it or merge as part of this work.
 
 Detailed evidence links open the containing Drive bundle. See [download and checksum instructions](../performance-evidence/README.md) for original member paths and byte-level verification.

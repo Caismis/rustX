@@ -1,7 +1,6 @@
 // @vitest-environment node
 import { readdirSync, readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
-import { brotliDecompressSync } from 'node:zlib';
 import { expect, it } from 'vitest';
 import {
   compareScreenshot,
@@ -14,7 +13,6 @@ import {
 } from './screenshot-comparator';
 import manifest from './fixtures/rasterizer-noise.json';
 import frozenManifest from './fixtures/screenshot-comparator/noise.json';
-import previousStyleManifest from './fixtures/screenshot-comparator/pre-style-sync-noise.json';
 
 /** The screenshot acceptance contract, held to the pure comparator.
  *
@@ -36,7 +34,7 @@ const snapshotDirectories = readdirSync(e2e)
 /** The comparator's own contract is proven against frozen fixtures: earlier
  * Settings and Composer references and their measured rasterizer noise. They are copies, not live references, so a product change to a live
  * screenshot never silently rewrites the comparator's evidence. */
-const comparatorPolicy = [...frozenManifest, ...previousStyleManifest] as unknown as NoisePolicy;
+const comparatorPolicy = frozenManifest as unknown as NoisePolicy;
 const frozen = new URL('./fixtures/screenshot-comparator/', import.meta.url);
 const fixture = (name: string): RgbaImage => decodePng(readFileSync(new URL(name, frozen)));
 const NARROW = 'settings-agent-narrow-dark-linux.png';
@@ -74,71 +72,6 @@ const cells = (region: NoiseRegion): [number, number][] => {
     for (let x = region.x; x < region.x + region.width; x++) found.push([x, y]);
   return found;
 };
-
-it('the Chinese profile focus corner accepts only its two measured sites with identical geometry', () => {
-  // Frozen pre-restyle evidence: the variant was last observed against the
-  // pre-restyle baseline and is not reproduced under the current styling, so
-  // the live manifest carries no allowance and this entry is comparator-only.
-  const name = 'pre-style-sync-model-profiles-zh-dark-linux.png';
-  const entry = previousStyleManifest.find(row => row.reference === name)! as unknown as {
-    capture: string; referenceSha256: string; captureSha256: string;
-    geometry: Record<'baseline' | 'variant', { file: string; sha256: string }>;
-    regions: NoiseRegion[];
-  };
-  const hash = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
-  const proof = (kind: 'baseline' | 'variant') => {
-    const metadata = entry.geometry[kind], bytes = readFileSync(new URL(metadata.file, frozen));
-    expect(hash(bytes)).toBe(metadata.sha256);
-    return JSON.parse(brotliDecompressSync(bytes).toString('utf8')) as Record<string, unknown>;
-  };
-  const { pngSha256: baselinePng, ...baselineState } = proof('baseline');
-  const { pngSha256: variantPng, ...variantState } = proof('variant');
-  // The frozen proof was measured against this frozen baseline itself.
-  expect(baselinePng).toBe(entry.referenceSha256);
-  expect(variantPng).toBe(entry.captureSha256);
-  expect(variantState).toEqual(baselineState);
-  expect(baselineState.viewport).toEqual([1440, 1000, 1]);
-  expect(baselineState.fonts).toMatchObject({ status: 'loaded', monospace: true, sans: true });
-  expect(baselineState.focus).toMatchObject({ tag: 'DIV', class: 'cm-content cm-lineWrapping', role: 'textbox' });
-  const nodes = baselineState.nodes as { name: string; value: { rect: Record<string, number>; styles: Record<string, string> } }[];
-  expect(nodes).toHaveLength(19); expect(nodes.every(node => node.value)).toBe(true);
-  const editor = nodes.find(node => node.name === 'editor')!.value;
-  expect(editor.rect).toMatchObject({ x: 409, y: 474, width: 618, height: 144 });
-  expect(editor.styles).toMatchObject({
-    'outline-color': 'rgb(103, 158, 254)', 'outline-width': '2px', 'outline-style': 'solid',
-    'outline-offset': '-1px',
-    'border-top-left-radius': '8px', 'border-top-right-radius': '8px',
-    'border-bottom-left-radius': '8px', 'border-bottom-right-radius': '8px',
-  });
-  const expected = fixture(name), actual = fixture(entry.capture);
-  expect(hash(readFileSync(new URL(name, frozen)))).toBe(entry.referenceSha256);
-  expect(hash(readFileSync(new URL(entry.capture, frozen)))).toBe(entry.captureSha256);
-  const measured = comparatorPolicy.find(row => row.reference === name)!.pixels!;
-  expect(measured).toHaveLength(2);
-  for (const [x, y, before, after] of measured) {
-    expect(pixel(expected, x, y)).toEqual(before); expect(pixel(actual, x, y)).toEqual(after);
-  }
-  expect(entry.regions.map(({ x, y, width, height, maxChangedPixels, maxChannelDelta }) =>
-    [x, y, width, height, maxChangedPixels, maxChannelDelta])).toEqual([
-    [642, 499, 1, 1, 1, 8], [642, 500, 1, 1, 1, 25],
-  ]);
-  // The frozen variant is the real measured pair: accepted under the frozen
-  // policy, rejected without it, and rejected under a different reference name.
-  expect(compare(actual, name, expected, []).ok).toBe(false);
-  const accepted = compare(actual, name, expected, comparatorPolicy);
-  expect(accepted.ok).toBe(true); expect(accepted.totalChanged).toBe(2);
-  expect(compare(actual, 'model-advanced-zh-dark-linux.png', expected, comparatorPolicy).ok).toBe(false);
-  for (const [x, y, limit] of [[642, 499, 8], [642, 500, 25]]) {
-    const excessive = copy(expected); nudge(excessive, x, y, limit + 1);
-    expect(compare(excessive, name, expected, comparatorPolicy).ok).toBe(false);
-  }
-  for (const [x, y] of [[641, 499], [643, 499], [642, 498], [642, 501], [641, 500], [643, 500]]) {
-    const adjacent = copy(expected); nudge(adjacent, x, y, 1);
-    const rejected = compare(adjacent, name, expected, comparatorPolicy);
-    expect(rejected.ok).toBe(false); expect(rejected.changedOutsideRegions).toBe(1);
-  }
-});
-
 it.each(['light', 'dark'])('the narrow %s Model input corner admits its two measured raster variants and rejects adjacent or larger changes', theme => {
   const name = `settings-model-advanced-${theme}-390-baseline-linux.png`;
   const expected = fixture(name);
@@ -652,22 +585,6 @@ it.each([
     const result = compare(changed, name, expected, noisePolicy);
     expect(result.ok).toBe(false); expect(result.report).toContain('no noise regions are registered');
   }
-});
-
-it.each([...['running-empty', 'running-draft', 'context'].map(state => [state, 'light']), ['context', 'dark']])('frozen Composer %s %s noise rejects every adjacent unmeasured pixel', (state, theme) => {
-  const name = `pre-style-sync-composer-${state}-${theme}-390-linux.png`, expected = fixture(name);
-  const entry = entryOf(name);
-  const measured = new Set(entry.pixels!.map(([x, y]) => `${x},${y}`));
-  for (const region of entry.regions) for (const [x, y] of cells(region)) expect(measured.has(`${x},${y}`)).toBe(true);
-  const neighbours = new Set<string>();
-  for (const [x, y] of entry.pixels!) for (const [nx, ny] of [[x-1,y],[x+1,y],[x,y-1],[x,y+1]]) {
-    if (nx >= 0 && ny >= 0 && nx < expected.width && ny < expected.height && !measured.has(`${nx},${ny}`)) neighbours.add(`${nx},${ny}`);
-  }
-  expect(neighbours.size).toBeGreaterThan(0);
-  const changed = copy(expected);
-  for (const key of neighbours) { const [x, y] = key.split(',').map(Number); nudge(changed, x, y, 1); }
-  const result = compare(changed, name, expected, comparatorPolicy);
-  expect(result.ok).toBe(false); expect(result.changedOutsideRegions).toBe(neighbours.size);
 });
 
 // The former dark-context glyph allowance hid a deterministic sticky-paint

@@ -1210,7 +1210,7 @@ Generated client-neutral artifacts are in `protocol/app-server/`:
 - `fixtures.json`: serialized Rust messages, including nulls, string/numeric
   request IDs, timestamps, exact domains above 2^53 and lossless Questionnaire
   numeric encodings.
-- `fixtures.ts`: those exact messages consumed with `satisfies ProtocolMessage[]`.
+- `host-upload-fixtures.json` contains serialized Rust host upload requests.
 
 Install once with `pnpm install --frozen-lockfile` in that directory. The single
 generation command is:
@@ -1220,9 +1220,10 @@ cd protocol/app-server
 pnpm generate
 ```
 
-`pnpm check` regenerates and fails on artifact drift; `pnpm typecheck` checks the
-Rust-produced client fixtures. CI runs both. Rust conformance tests round-trip
-the wire messages and validate them against the generated schema.
+`pnpm check` regenerates and fails on artifact drift. `pnpm typecheck` checks the
+Rust-produced JSON literals against `ProtocolMessage[]` and `HostUploadEnvelope[]`
+in temporary TypeScript files. CI runs both. Rust conformance tests round-trip the
+wire messages and validate them against the generated schema.
 Questionnaire `FiniteNumber` uses canonical hexadecimal binary64 strings and
 `ExactInteger` uses canonical decimal strings, preserving values beyond JS's
 safe integer range. They are not generated as JavaScript numbers. Their custom

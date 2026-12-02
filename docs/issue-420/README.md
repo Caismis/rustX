@@ -163,10 +163,10 @@ The jsdom lane reports snapshots 209→0, commits 419→210, automatic writes
 
 [Before browser metrics](evidence/before/metrics.json),
 [after browser metrics](evidence/after/metrics.json),
-[before recording](evidence/before/video.webm),
-[after recording](evidence/after/video.webm),
-[before trace](evidence/before/trace.zip),
-[after trace](evidence/after/trace.zip) and final screenshots are retained with
+[before recording](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-420/evidence/before/video.webm),
+[after recording](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-420/evidence/after/video.webm),
+[before trace](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-420/evidence/before/trace.zip),
+[after trace](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-420/evidence/after/trace.zip) and final screenshots are retained with
 [SHA-256 digests](evidence/sha256.json). Recordings show the same fixed response;
 counter assertions, rather than appearance alone, establish correctness.
 

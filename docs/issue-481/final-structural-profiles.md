@@ -92,7 +92,7 @@ retained; none are subtracted from formal measurements.
 
 These lifecycle deltas run from before initialization through cleanup; absolute
 self CPU including earlier startup is separately exposed in the formal
-[lifecycle details](evidence/final-lifecycle-details.json). Formal phase deltas
+[lifecycle details](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-481/evidence/final-lifecycle-details.json). Formal phase deltas
 retain verification, checkpoint/close, reopen, cleanup, provider startup/control
 and controller completion. Evidence serialization/output follows the final
 product counters and is included in complete controller wall instead.
