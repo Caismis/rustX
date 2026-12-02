@@ -10,7 +10,16 @@ test('explicit native delivery, safe shared viewers, actual original-byte downlo
   const fixture = await startDogfood('web_file_delivery');
   let passed = false;
   const errors: string[] = []; page.on('pageerror', error => errors.push(error.message));
-  await page.route('https://example.org/tracker', route => route.fulfill({ status: 204 }));
+  let remoteImages = 0;
+  let relativeImages = 0;
+  await page.route('https://example.org/tracker', route => {
+    remoteImages++;
+    return route.fulfill({ contentType: 'image/png', body: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+kRuoAAAAASUVORK5CYII=', 'base64') });
+  });
+  await page.route('**/relative-delivery-image.png', route => {
+    relativeImages++;
+    return route.abort();
+  });
   const wire = await wireProbe(page);
   let deliveryRead: any;
   page.on('request', request => { if (request.url().endsWith('/product-host/file-read')) deliveryRead = request.postDataJSON().read; });
@@ -89,7 +98,11 @@ test('explicit native delivery, safe shared viewers, actual original-byte downlo
     expect(await page.evaluate(() => (window as any).PWNED)).toBeUndefined();
     await expect(panel.locator('script,iframe,object')).toHaveCount(0);
     await expect(panel.locator('img')).toHaveCount(1);
-    await expect(panel.getByRole('img', { name: 'blocked' })).toHaveAttribute('src', 'https://example.org/tracker');
+    const illustration = panel.getByRole('img', { name: 'Remote illustration' });
+    await expect.poll(() => illustration.evaluate(image => (image as HTMLImageElement).naturalWidth)).toBe(1);
+    await expect(panel.getByText('Local illustration', { exact: true })).toBeVisible();
+    expect(remoteImages).toBeGreaterThan(0);
+    expect(relativeImages).toBe(0);
     await download(panel.getByRole('button', { name: 'Download artifact', exact: true }), '报告 file.md', original);
     expect(deliveryRead).toBeDefined();
     const admission = await page.evaluate(({ endpoint, token, read, cwd }) => new Promise<{ deliveryAccess?: boolean; removedMethod?: number; copiedTarget?: string; ownDelivery?: any }>((resolve, reject) => {
