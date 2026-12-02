@@ -65,7 +65,7 @@ export function ToolCard({ tool, children, inspect, onOpenAgent, onOpenPath, onE
       <DisclosureRow rowClassName={toolCss.row} leadingClassName={toolCss.leading} titleClassName={toolCss.titleCls} chevronClassName={toolCss.chevron}
         running={tool.state === 'running'}
         icon={tool.icon ?? <Icon size={14}/>}
-        title={tool.title} open={open && expandable} expandable={expandable} expandOnRowClick={tool.variant !== 'image' || !showPathLink} keepContentWhenOpen onToggle={toggle}
+        title={tool.title} open={open && expandable} expandable={expandable} expandOnRowClick={tool.variant !== 'image' || !showPathLink} hasInteractiveSummary={!!summary && (showPathLink || !!linkHref)} keepContentWhenOpen onToggle={toggle}
         collapsedContent={<>{summary && <><span className={toolCss.sep} data-shimmer-decoration aria-hidden/>
           {showPathLink ? <button type="button" className={toolCss.fileLink} title={tool.path}
             onClick={event => { event.stopPropagation(); onOpenPath(); }} onKeyDown={summaryLinkKeyDown}><TextShimmer>{summary}</TextShimmer></button>

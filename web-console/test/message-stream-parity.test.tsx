@@ -34,9 +34,11 @@ it('ToolCard renders inline diff stats and clickable file link while keeping row
   fireEvent.click(link);
   expect(onOpenPath).toHaveBeenCalledTimes(1);
   const row = ui.container.querySelector('[data-disclosure-row]') as HTMLElement;
-  expect(row.getAttribute('aria-expanded')).toBe('false');
+  const toggle = screen.getByRole('button', { name: 'edit', exact: true });
+  expect(link.parentElement?.closest('button, [role="button"]')).toBeNull();
+  expect(toggle.getAttribute('aria-expanded')).toBe('false');
   fireEvent.click(row);
-  expect(row.getAttribute('aria-expanded')).toBe('true');
+  expect(toggle.getAttribute('aria-expanded')).toBe('true');
 });
 
 it('ToolCard renders ExitCodeBadge on non-zero bash exit while keeping command description', () => {

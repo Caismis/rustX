@@ -134,9 +134,9 @@ export function StepGroup({ id, counts, open, onToggle, onReveal, hidden = false
         <TextShimmer className="min-w-0 overflow-hidden text-ellipsis whitespace-nowrap">{fullTitle}</TextShimmer>
       </TextShimmer>
     </button>
-    <div ref={body} id={bodyId} data-step-process-body
+    <div ref={body} id={bodyId} data-step-process-body tabIndex={open && !direct ? 0 : undefined}
       data-scroll-up={edges.canScrollUp || undefined} data-scroll-down={edges.canScrollDown || undefined}
-      className={clsx('max-h-[min(400px,50vh)] overflow-y-auto overscroll-behavior-y-auto [scrollbar-gutter:stable] [--dsh-chat-flow-gap:4px]', direct && 'max-h-none! overflow-visible! [scrollbar-gutter:auto]!', !direct && open && edges.canScrollUp && edges.canScrollDown ? '[mask-image:linear-gradient(to_bottom,transparent_0,#000_24px,#000_calc(100%-24px),transparent_100%)]' : !direct && open && edges.canScrollUp ? '[mask-image:linear-gradient(to_bottom,transparent_0,#000_24px,#000_100%)]' : !direct && open && edges.canScrollDown ? '[mask-image:linear-gradient(to_bottom,#000_0,#000_calc(100%-24px),transparent_100%)]' : undefined)}
+      className={clsx('max-h-[min(400px,50vh)] overflow-y-auto [&[hidden]]:overflow-clip overscroll-behavior-y-auto [scrollbar-gutter:stable] [--dsh-chat-flow-gap:4px]', direct && 'max-h-none! overflow-visible! [scrollbar-gutter:auto]!', !direct && open && edges.canScrollUp && edges.canScrollDown ? '[mask-image:linear-gradient(to_bottom,transparent_0,#000_24px,#000_calc(100%-24px),transparent_100%)]' : !direct && open && edges.canScrollUp ? '[mask-image:linear-gradient(to_bottom,transparent_0,#000_24px,#000_100%)]' : !direct && open && edges.canScrollDown ? '[mask-image:linear-gradient(to_bottom,#000_0,#000_calc(100%-24px),transparent_100%)]' : undefined)}
       {...events}>
       <div ref={content} className="flex flex-col [&>*]:shrink-0 [&>:not([hidden]):not(:empty)~:not([hidden]):not(:empty)]:mt-[var(--dsh-chat-flow-gap,4px)]" data-step-process-content>{children}</div>
     </div>
