@@ -485,10 +485,12 @@ test('disables Playground actions when the transcript cannot send events', async
     await expect(response.getByText('Catalog preview ends here.', { exact: true })).toHaveCount(1);
     await expect(response.locator('[data-a2ui-catalog="playground"]')).toHaveCount(16, { timeout: 25000 });
 
-    const rsvp = response.locator('[data-a2-type="EventCard"] button');
-    const create = response.locator('[data-a2-type="EmptyState"] button');
-    const subscribe = response.locator('[data-a2-type="Form"] button');
-    const email = response.locator('[data-a2-type="Form"] input');
+    // The modal excludes the transcript from the accessibility tree while it is open.
+    const card = page.locator('[data-assistant-message]');
+    const rsvp = card.locator('[data-a2-type="EventCard"] button');
+    const create = card.locator('[data-a2-type="EmptyState"] button');
+    const subscribe = card.locator('[data-a2-type="Form"] button');
+    const email = card.locator('[data-a2-type="Form"] input');
     await expect(rsvp).toBeEnabled();
     await expect(create).toBeEnabled();
     await expect(subscribe).toBeEnabled();
