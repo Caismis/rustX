@@ -9,6 +9,7 @@ import type { Request1, WorkflowToolSource } from '../../protocol/app-server/v83
 import { BaseTransport } from '../../tui/src/app-server/transport.ts';
 import { workspaceHandler } from '../host/http';
 import { LocalWorkspaceHost } from '../host/workspaces';
+import { ResourceSurface } from '../src/app/resources/ResourceSurface';
 import { createWorkflowPort } from '../src/app/workflows/port';
 import { ToolCatalogProvider, useToolCatalog } from '../src/app/workflows/ui/editor/toolCatalog';
 import type { AppServerClient } from '../src/client/app-server';
@@ -146,7 +147,6 @@ it('uses one Host request and native connection for eight sources and retires th
 it('serializes Workspace and inherited MCP tool reads and cancels them when the Subagent editor closes', async () => {
   const sources = toolSources(index => index === 0 ? 'workspace' : 'user');
   await withToolTransport(sources, async ({ root, endpoint, authorityId, http, rtl, listings, requests, active, peak }) => {
-    const { ResourceSurface } = await import('../src/app/resources/ResourceSurface');
     const { fireEvent, render, waitFor, within } = rtl;
     const subject = cfg3Client();
     subject.publish({ endpoint, authorityId, authorityRevision: 1 });

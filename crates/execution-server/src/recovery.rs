@@ -264,7 +264,10 @@ impl RecoveryFence {
                 }
                 Err(io::Error::new(
                     io::ErrorKind::WouldBlock,
-                    "previous Session execution domain requires physical settlement",
+                    format!(
+                        "previous Session execution domain requires physical settlement (Session {})",
+                        session.as_str()
+                    ),
                 ))
             }
         }

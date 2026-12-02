@@ -275,7 +275,9 @@ pub enum SpecRefusal {
     #[error("invalid Agent Bash Conversation identity")]
     InvalidConversation,
     /// The Client could not reserve the live capture.
-    #[error("live Bash output storage unavailable")]
+    #[error(
+        "live Bash output storage unavailable; check Client storage and the binding's limit of {MAX_BASH_CAPTURES} retained output files"
+    )]
     BashCaptureUnavailable,
     /// The registration kind does not authorize the requested program.
     #[error("program is not authorized for this registration kind")]

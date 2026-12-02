@@ -847,8 +847,11 @@ pub(crate) async fn delete_revoke_does_not_pin_residency_or_forget_failure() {
     };
     assert_eq!(record.session_id, session);
     assert_eq!(
-        detail.as_deref(),
-        Some("previous Session execution domain requires physical settlement")
+        detail,
+        Some(format!(
+            "previous Session execution domain requires physical settlement (Session {})",
+            session.as_str()
+        ))
     );
     assert!(
         fixture
