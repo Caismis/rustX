@@ -844,6 +844,7 @@ fn clone_and_fork_carry_the_seed_projection_into_the_visibility_commit() {
         .publish_session(
             &fork_empty,
             SessionNodeOrigin::Fork {
+                source_journal_through: 0,
                 source_session: session.clone(),
                 source_node: node.clone(),
                 source_surface_revision: revision,
@@ -1071,6 +1072,7 @@ fn tree_and_history_projections_are_bounded_and_continuable() {
             &prepared,
             source_node.clone(),
             SessionNodeOrigin::Fork {
+                source_journal_through: 0,
                 source_session: source_session.clone(),
                 source_node: source_node.clone(),
                 source_surface_revision: revision,

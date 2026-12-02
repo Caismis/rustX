@@ -92,7 +92,13 @@ pub fn read_at(
         &projections,
         read_cut.journal,
     )?;
+    let source_journal_through = if ledger.0 == read_cut.ledger_through {
+        read_cut.journal
+    } else {
+        super::canonical::historical_prefix_journal(connection, conversation, ledger.0)?
+    };
     Ok(LineageReadCut {
+        source_journal_through,
         auxiliary_audits,
         projections,
         raw_tool_arguments,

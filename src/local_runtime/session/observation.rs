@@ -336,6 +336,7 @@ mod tests {
                     parent: Some(source_node.clone()),
                     conversation_id,
                     origin: SessionNodeOrigin::Fork {
+                        source_journal_through: 0,
                         source_session: session_id.clone(),
                         source_node: source_node.clone(),
                         source_surface_revision: SurfaceRevision::INITIAL,

@@ -39,6 +39,7 @@ struct Link {
     /// Canonical positions at or below this count were seeded into this node,
     /// so it owns no journal facts for them.
     retained: u64,
+    source_journal_through: Option<u64>,
 }
 
 /// One source-owned read segment, oldest ancestor first, selected node last.
@@ -49,6 +50,7 @@ struct Segment {
     /// Inclusive upper canonical position this node contributes to the viewed
     /// prefix; `u64::MAX` marks the selected node's own unbounded suffix.
     bound: u64,
+    journal_through: u64,
 }
 
 fn open_store(
@@ -67,7 +69,7 @@ fn preceding_request(segments: &[Segment]) -> Result<Option<Arc<LineageRequest>>
     for segment in segments.iter().rev() {
         let store = open_store(&segment.access)?;
         let cut = store
-            .observation_prefix_cut(segment.bound)
+            .observation_fork_cut(segment.bound, segment.journal_through)
             .map_err(SessionError::Store)?;
         let through = cut.read.journal;
         let activation_at = |journal| {
@@ -184,7 +186,7 @@ impl SessionController {
                     ref source_session, ref source_node, ..
                 } if *source_session == current.0 && observed.parent.as_ref() == Some(source_node)
             );
-            let (retained, parent) = if fork {
+            let (retained, source_journal_through, parent) = if fork {
                 let read = catalog.read_origin(&current.0, &current.1)?;
                 let CanonicalContentLocator::ByLedgerPosition { position } = read.source_locator
                 else {
@@ -200,6 +202,7 @@ impl SessionController {
                         .ok_or_else(|| SessionError::Catalog {
                             detail: "Fork origin precedes the first native ledger position".into(),
                         })?,
+                    Some(read.source_journal_through),
                     Some((read.source_session, read.source_node)),
                 )
             } else {
@@ -216,12 +219,13 @@ impl SessionController {
                 .map_err(|error| SessionError::Catalog {
                     detail: error.to_string(),
                 })??;
-                (retained, None)
+                (retained, None, None)
             };
             links.push(Link {
                 session: current.0.clone(),
                 node: current.1.clone(),
                 retained,
+                source_journal_through,
             });
             match parent {
                 Some(parent) => current = parent,
@@ -250,29 +254,49 @@ impl SessionController {
             bounds[index] = running;
             running = running.min(links[index].retained);
         }
-        let mut plan = Vec::new();
+        let mut segments = Vec::with_capacity(links.len());
         for index in (1..links.len()).rev() {
-            if bounds[index] > links[index].retained {
-                plan.push((
-                    links[index].session.clone(),
-                    links[index].node.clone(),
-                    bounds[index],
-                ));
+            let link = &links[index];
+            let bound = bounds[index];
+            if bound < link.retained {
+                continue;
+            }
+            let child = &links[index - 1];
+            let mut journal_through = child.source_journal_through.expect("fork edge");
+            let access = self.acquire_read(&link.session, Some(&link.node)).await?;
+            let access = if bound < child.retained {
+                let (access, historical) = tokio::task::spawn_blocking(move || {
+                    let cut = open_store(&access)?
+                        .observation_prefix_cut(bound)
+                        .map_err(SessionError::Store)?;
+                    Ok::<_, SessionError>((access, cut.read.journal))
+                })
+                .await
+                .map_err(|error| SessionError::Catalog {
+                    detail: error.to_string(),
+                })??;
+                journal_through = journal_through.min(historical);
+                access
+            } else {
+                access
+            };
+            if bound > link.retained || journal_through > 0 {
+                segments.push(Segment {
+                    session: link.session.clone(),
+                    node: link.node.clone(),
+                    access,
+                    bound,
+                    journal_through,
+                });
             }
         }
-        plan.push((session.clone(), node.clone(), u64::MAX));
-        let mut segments = Vec::with_capacity(plan.len());
-        for (segment_session, segment_node, bound) in plan {
-            let access = self
-                .acquire_read(&segment_session, Some(&segment_node))
-                .await?;
-            segments.push(Segment {
-                session: segment_session,
-                node: segment_node,
-                access,
-                bound,
-            });
-        }
+        segments.push(Segment {
+            session: session.clone(),
+            node: node.clone(),
+            access: self.acquire_read(session, Some(node)).await?,
+            bound: u64::MAX,
+            journal_through: u64::MAX,
+        });
         Ok(segments)
     }
 
@@ -355,7 +379,7 @@ impl SessionController {
                         ancestor = open_store(&segment.access)?
                             .with_lineage_request(preceding_request(&segments[..slot - 1])?);
                         let native = ancestor
-                            .observation_prefix_cut(segment.bound)
+                            .observation_fork_cut(segment.bound, segment.journal_through)
                             .map_err(SessionError::Store)?;
                         ancestor_projection = TraceProjection::at_cut(&ancestor, &native)
                             .map_err(SessionError::Store)?;
@@ -433,7 +457,7 @@ impl SessionController {
                     .as_ref()
                     .ok_or(RuntimeClientError::ReadCutExpired)?;
                 let current = store
-                    .observation_prefix_cut(source.ledger_through)
+                    .observation_fork_cut(source.ledger_through, source.read.journal)
                     .map_err(RuntimeClientError::observation_store_error)?;
                 if presented_prefix(source) != presented_prefix(&current) {
                     return Err(RuntimeClientError::ReadCutExpired);
@@ -496,7 +520,7 @@ impl SessionController {
                 let store = open_store(&segment.access)?
                     .with_lineage_request(preceding_request(&segments[..slot - 1])?);
                 let native = store
-                    .observation_prefix_cut(segment.bound)
+                    .observation_fork_cut(segment.bound, segment.journal_through)
                     .map_err(SessionError::Store)?;
                 let cut = history_cut(&native);
                 Ok(Self::read_at_lineage_prefix(&store, &cut, |cut| {
@@ -551,7 +575,7 @@ impl SessionController {
         tokio::task::spawn_blocking(move || {
             let store = open_store(&segment.access)?;
             let upper = store
-                .observation_prefix_cut(segment.bound)
+                .observation_fork_cut(segment.bound, segment.journal_through)
                 .map_err(SessionError::Store)?;
             // The mutable epoch is refreshed per read and is never part of the
             // stable prefix identity; every data frontier must match exactly.

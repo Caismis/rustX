@@ -268,6 +268,8 @@ impl From<InheritedTurnOutcome> for TurnProcessOutcome {
 /// may retain a newer outcome; later source activity cannot change captured (R, C).
 #[derive(Debug, Clone, PartialEq)]
 pub struct LineageReadCut {
+    /// Source-owned Journal bound captured with the selected structural prefix.
+    pub source_journal_through: u64,
     pub raw_tool_arguments: Vec<super::CanonicalRawToolArguments>,
     /// Only auxiliary Calls explicitly named by retained checkpoints.
     pub auxiliary_audits: Vec<AuxiliaryAuditSnapshot>,

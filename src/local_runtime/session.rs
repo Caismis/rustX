@@ -126,7 +126,7 @@ pub use rustx_types::local_runtime::session::create_profile;
 /// Version 15 persists execution ownership generations at the active-node visibility commit.
 /// Version 21 combines shared Auxiliary policy and resource permissions with
 /// model-derived compaction and source-identity preservation.
-pub const SESSION_CATALOG_SCHEMA_VERSION: u32 = 21;
+pub const SESSION_CATALOG_SCHEMA_VERSION: u32 = 22;
 
 /// The largest display name a Session may carry.
 pub const SESSION_NAME_LIMIT: usize = 120;
@@ -195,6 +195,8 @@ pub enum SessionNodeOrigin {
         source_node: SessionNodeId,
         /// Selected structural source revision R, not an execution timestamp.
         source_surface_revision: SurfaceRevision,
+        /// Inclusive Journal position in the immediate source Conversation.
+        source_journal_through: u64,
         /// Exact selected source message; `side` determines the retained prefix.
         source_message: MessageId,
         /// Exact immutable canonical location, captured by the Fork owner before publication.
@@ -718,6 +720,7 @@ impl SessionCatalog {
             source_node,
             source_surface_revision,
             source_locator,
+            source_journal_through,
             side,
             ..
         } = &node.origin
@@ -737,6 +740,7 @@ impl SessionCatalog {
             source_node: source_node.clone(),
             source_surface_revision: *source_surface_revision,
             source_locator: source_locator.clone(),
+            source_journal_through: *source_journal_through,
             side: *side,
         })
     }

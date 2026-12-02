@@ -648,6 +648,40 @@ fn t14_t20_atomic_canonical_batch_owns_one_finite_shared_observation_proof() {
 }
 
 #[test]
+fn lineage_prefix_cut_freezes_journal_only_activity_before_first_message() {
+    let store = store();
+    store.initialize(&[]).unwrap();
+    let before = store.read_lineage_cut(SurfaceRevision::new(0)).unwrap();
+    let first = response_start(&store, "no-message");
+    response_complete(&store, &first);
+    let after = store.read_lineage_cut(SurfaceRevision::new(0)).unwrap();
+    assert_eq!(before.read_cut.ledger_through, 0);
+    assert_eq!(after.read_cut.ledger_through, 0);
+    assert!(after.source_journal_through > before.source_journal_through);
+
+    let omitted = response_start(&store, "omitted");
+    let accepted = store.accept_inbound(draft("new prompt")).unwrap();
+    let adopted = store
+        .adopt_pending_batch(accepted.sequence, Some(omitted))
+        .unwrap();
+    let message = adopted.items[0].message.id.clone();
+    let historical = store
+        .read_message_lineage_cut(store.load_head().unwrap().revision, &message, false)
+        .unwrap();
+    assert_eq!(
+        historical.source_journal_through,
+        after.source_journal_through
+    );
+    for frozen in [before, after] {
+        let cut = store
+            .observation_fork_cut(0, frozen.source_journal_through)
+            .unwrap();
+        assert_eq!(cut.read.journal, frozen.read_cut.journal);
+        assert_eq!(cut.read.ledger_through, 0);
+    }
+}
+
+#[test]
 fn lineage_prefix_cut_retains_the_last_turn_settlement_and_never_moves() {
     let store = store();
     store.initialize(&[]).unwrap();
