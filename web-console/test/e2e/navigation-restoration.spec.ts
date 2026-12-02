@@ -98,6 +98,9 @@ test('opening a dozen existing sessions and returning to the first keeps the con
     await routeWorkspaceHost(page, fixture);
     await page.goto('/');
     await connectRemote(page, fixture.endpoint, fixture.token);
+    const showMore = page.getByRole('button', { name: /^Show \d+ more sessions$/ });
+    await showMore.click();
+    await showMore.click();
     for (const i of [...ids.keys(), 0]) {
       await page.locator(`button[data-session-id="${ids[i]}"]`).click();
       await expect(page.locator('#session-view')).toHaveAttribute('data-shell-route', 'session');

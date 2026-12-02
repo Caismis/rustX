@@ -145,7 +145,7 @@ test('CFG3 committed write and reconciliation response loss reconstructs native 
     await page.getByRole('button', { name: 'Settings', exact: true }).click();
     expect(await selectedSettingsPage(page)).toBe('Advanced');
     await openMcp();
-    await mcp.getByRole('button', { name: 'MCP loss-fixture', exact: true }).click();
+    await editMcpConnection(mcp, 'loss-fixture');
     // The abandoned draft stayed abandoned: the committed command is what
     // the editor shows now.
     await expect(mcp.getByLabel('Command', { exact: true })).toHaveValue('inert-fixture');
