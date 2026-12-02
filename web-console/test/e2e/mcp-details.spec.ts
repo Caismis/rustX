@@ -18,7 +18,7 @@ for (const width of [1440, 390]) test(`MCP server cards and exact tool access at
     await page.getByRole('button', { name: 'Dark', exact: true }).click();
   }
   const surface = await openResourceModule(page, 'mcp', 'Global');
-  const back = surface.getByRole('button', { name: '← MCP servers', exact: true });
+  const back = surface.getByRole('button', { name: 'MCP servers', exact: true });
   expect(await listRequests(page)).toEqual([]);
 
   await editMcpConnection(surface, 'notes');
@@ -32,8 +32,8 @@ for (const width of [1440, 390]) test(`MCP server cards and exact tool access at
   await expect(surface.getByRole('status').filter({ hasText: /loading.*tools/i })).toBeVisible();
   await expect.poll(() => listRequests(page)).toMatchObject([{ target: { kind: 'user' }, source: 'notes', expected_scope: 'user' }]);
   await page.evaluate(() => (window as unknown as { rustxReleaseTools: () => void }).rustxReleaseTools());
-  await expect(surface.getByText('Read the selected note.', { exact: true })).toBeVisible();
-  await expect(surface.getByText('Find notes that match a text query.', { exact: true })).toBeVisible();
+  await expect(surface.getByRole('tabpanel', { name: 'Tools' }).getByText('Read the selected note.', { exact: true })).toBeVisible();
+  await expect(surface.getByRole('tabpanel', { name: 'Tools' }).getByText('Find notes that match a text query.', { exact: true })).toBeVisible();
   expect(await surface.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true);
   await page.screenshot({ path: `/tmp/rustx-mcp-tools-${width}.png` });
 
@@ -43,7 +43,7 @@ for (const width of [1440, 390]) test(`MCP server cards and exact tool access at
   const readNote = selection.getByRole('checkbox', { name: 'read_note', exact: true });
   await readNote.check();
   await page.screenshot({ path: `/tmp/rustx-mcp-permissions-${width}.png` });
-  await selection.getByRole('button', { name: /save/i }).click();
+  await surface.getByRole('button', { name: 'Save', exact: true }).click();
   await expect.poll(async () => (await nativeRequests(page)).flatMap(request =>
     request.method === 'configuration/sourceWrite' ? [request.params] : [])).toMatchObject([{
     target: { kind: 'user' },
@@ -51,7 +51,7 @@ for (const width of [1440, 390]) test(`MCP server cards and exact tool access at
   }]);
   await expect(readNote).toBeChecked();
   await tools.click();
-  await expect(surface.getByText('Read the selected note.', { exact: true })).toBeVisible();
+  await expect(surface.getByRole('tabpanel', { name: 'Tools' }).getByText('Read the selected note.', { exact: true })).toBeVisible();
   expect(await listRequests(page)).toHaveLength(1);
   await back.click();
   await surface.getByRole('button', { name: 'Permissions notes', exact: true }).click();
@@ -59,7 +59,7 @@ for (const width of [1440, 390]) test(`MCP server cards and exact tool access at
   await expect(selection.getByRole('checkbox', { name: 'read_note', exact: true })).toBeChecked();
   const approval = surface.getByRole('form', { name: 'Permissions', exact: true });
   await choose(approval, 'Plan', 'Ask');
-  await approval.getByRole('button', { name: 'Save approval rules' }).click();
+  await surface.getByRole('button', { name: 'Save', exact: true }).click();
   await expect.poll(async () => (await nativeRequests(page)).flatMap(request =>
     request.method === 'configuration/sourceWrite' && request.params.mutation.kind === 'mcp' ? [request.params.mutation] : [])).toMatchObject([{
     kind: 'mcp', id: 'notes', authored: { definition: { command: 'notes-fixture', permissions: { plan: 'ask', automatic: 'default', full_access: 'default' } } },
@@ -72,16 +72,16 @@ test('MCP tools distinguish an empty server from a failed listing and retry only
   const surface = await openResourceModule(page, 'mcp', 'Global');
   await surface.getByRole('button', { name: 'MCP empty', exact: true }).click();
   await expect(surface.getByText(/no tools/i)).toBeVisible();
-  await surface.getByRole('button', { name: '← MCP servers', exact: true }).click();
+  await surface.getByRole('button', { name: 'MCP servers', exact: true }).click();
   await surface.getByRole('button', { name: 'MCP retry', exact: true }).click();
   await surface.getByRole('button', { name: /retry/i }).click();
-  await expect(surface.getByText('Read the selected note.', { exact: true })).toBeVisible();
+  await expect(surface.getByRole('tabpanel', { name: 'Tools' }).getByText('Read the selected note.', { exact: true })).toBeVisible();
   expect((await listRequests(page)).map(request => request.source)).toEqual(['empty', 'retry', 'retry']);
   await surface.getByRole('tab', { name: 'Permissions', exact: true }).click();
   const selection = surface.getByRole('form', { name: 'Tools: retry' });
   await choose(selection, 'Selection', 'Selected tools');
   await expect(selection.getByRole('checkbox', { name: 'read_note', exact: true })).not.toBeChecked();
-  await expect(selection.getByRole('button', { name: 'Save tool availability' })).toBeDisabled();
+  await expect(selection.getByRole('button', { name: 'Save tool availability' })).toHaveCount(0);
   expect((await nativeRequests(page)).filter(request => request.method === 'configuration/sourceWrite')).toEqual([]);
 });
 
@@ -96,24 +96,23 @@ test('MCP tool rules survive reopening, rebase after server edits, and restore i
   const permissions = surface.getByRole('tab', { name: 'Permissions', exact: true });
   const tool = surface.getByRole('form', { name: /read_note/ });
   const policy = tool.getByRole('combobox', { name: 'Tool approval', exact: true });
-  const save = tool.getByRole('button', { name: /save/i });
+  const save = surface.getByRole('button', { name: 'Save', exact: true });
   const writes = async () => (await nativeRequests(page)).flatMap(request =>
     request.method === 'configuration/sourceWrite' ? [request.params] : []);
 
   await expect(policy).toHaveValue('inherit');
   await policy.selectOption('allow');
   expect(await writes()).toHaveLength(0);
+  await save.click();
+  await expect.poll(writes).toHaveLength(1);
+  await expect(save).toBeDisabled();
+
   await permissions.click();
   const defaults = surface.getByRole('form', { name: 'Permissions', exact: true });
   await choose(defaults, 'Plan', 'Ask');
-  await defaults.getByRole('button', { name: 'Save approval rules', exact: true }).click();
-  await expect.poll(writes).toHaveLength(1);
-
-  await tools.click();
-  await expect(policy).toHaveValue('allow');
-  await tool.getByRole('button', { name: 'Use latest setting' }).click();
   await save.click();
   await expect.poll(writes).toHaveLength(2);
+
   const lostSibling = { permissions: { plan: 'deny', automatic: 'deny', full_access: 'deny' } };
   const authored = {
     definition: {
@@ -125,7 +124,9 @@ test('MCP tool rules survive reopening, rebase after server edits, and restore i
   };
   expect((await writes())[1]).toMatchObject({ target: { kind: 'user' }, mutation: { kind: 'mcp', id: 'notes', authored } });
   await expect(save).toBeDisabled();
-  await surface.getByRole('button', { name: '← MCP servers', exact: true }).click();
+  await tools.click();
+  await expect(policy).toHaveValue('allow');
+  await surface.getByRole('button', { name: 'MCP servers', exact: true }).click();
   await surface.getByRole('button', { name: 'MCP notes', exact: true }).click();
   await expect(policy).toHaveValue('allow');
   await page.screenshot({ path: info.outputPath('tool-approvals-desktop.png') });
@@ -149,7 +150,7 @@ test('MCP tool rules survive reopening, rebase after server edits, and restore i
   const search = surface.getByRole('tabpanel', { name: 'Tools' }).getByRole('searchbox');
   await search.fill('text query');
   await expect(tool).toBeHidden();
-  await expect(surface.getByText('Find notes that match a text query.', { exact: true })).toBeVisible();
+  await expect(surface.getByRole('tabpanel', { name: 'Tools' }).getByText('Find notes that match a text query.', { exact: true })).toBeVisible();
   await search.clear();
   await expect(policy).toHaveValue('inherit');
   const advanced = tool.locator('details');
@@ -164,6 +165,25 @@ test('MCP tool rules survive reopening, rebase after server edits, and restore i
       read_note: { permissions: { plan: 'default', automatic: 'ask', full_access: 'allow' } },
     } } },
   });
+  // A change made elsewhere keeps the tool draft; only the explicit review
+  // gesture rebases it onto the current document revision.
+  await page.evaluate(() => (window as unknown as { rustxEditMcpElsewhere: () => void }).rustxEditMcpElsewhere());
+  await policy.selectOption('allow');
+  const beforeConflict = (await writes()).length;
+  await save.click();
+  await expect(page.getByText(/was not saved because it changed elsewhere/).first()).toBeVisible();
+  await expect(policy).toHaveValue('allow');
+  expect((await writes()).length).toBe(beforeConflict + 1);
+  await tool.getByRole('button', { name: 'Use latest setting', exact: true }).click();
+  await save.click();
+  await expect.poll(async () => (await writes()).length).toBe(beforeConflict + 2);
+  expect((await writes()).at(-1)?.mutation).toMatchObject({
+    kind: 'mcp', id: 'notes', authored: { definition: { tools: {
+      read_note: { permissions: { plan: 'allow', automatic: 'allow', full_access: 'allow' } },
+    } } },
+  });
+  await expect(save).toBeDisabled();
+
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(tool).toBeVisible();
   expect(await surface.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true);

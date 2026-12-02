@@ -35,6 +35,7 @@ test('MCP module shares compact typography and fits a narrow page',async({page})
  await page.goto(fixture);await openSettingsPage(page,'General');
  const mcp=await openResourceModule(page,'mcp','Global');
  await mcp.getByRole('button',{name:'MCP exa',exact:true}).click();
+ await mcp.getByRole('tab',{name:'Connection',exact:true}).click();
  await expect(mcp.locator('h3')).toHaveCSS('font-size','20px');
  await expect(mcp.getByRole('button',{name:'Form',exact:true})).toHaveAttribute('aria-pressed','true');
  await mcp.getByRole('button',{name:'JSON',exact:true}).click();

@@ -438,7 +438,7 @@ test('skill directories copy, move and delete from their exact scopes', async ({
     await expect(deleteDialog).toContainText('Workspace A');
     await deleteDialog.getByRole('button', {name: 'Delete', exact: true}).click();
     await expect(workspaceCopy).toHaveCount(0);
-    expect(existsSync(workspaceCopyPath)).toBe(false);
+    await expect.poll(() => existsSync(workspaceCopyPath)).toBe(false);
     await expect(page.locator('vite-error-overlay')).toHaveCount(0);
     expect(errors).toEqual([]);
   } finally { await fixture.stop(false); }

@@ -146,6 +146,10 @@ if (variant.get('scenario') === 'mcp-details') {
     notes.definition.permissions = { plan: 'deny', automatic: 'ask', full_access: 'allow' };
     notes.definition.tools = { previous_tool: { permissions: { plan: 'deny', automatic: 'deny', full_access: 'deny' } } };
     notes.retained_env = ['NOTES_TOKEN'];
+    let externalRevision = 0;
+    (window as unknown as { rustxEditMcpElsewhere: () => void }).rustxEditMcpElsewhere = () => {
+      source.user_mcp.revision = `mcp-external-${++externalRevision}`;
+    };
   }
   source.user.authored!.agent = { tools: { sources: { notes: ['previous_tool'] } } };
   const tools = [
@@ -179,7 +183,9 @@ if (variant.get('scenario') === 'mcp-details') {
       source.user.revision += '+';
     } else if (mutation.kind === 'mcp' && mutation.authored) {
       if (variant.has('tool-rules') && request.params.expected_revision !== source.user_mcp.revision) {
-        throw new Error('Expected the current MCP document revision');
+        throw new RpcFailure({ code: -32000, message: 'Conflict', data: {
+          kind: 'source_conflict', scope: 'user', expected: request.params.expected_revision, actual: source.user_mcp.revision,
+        } });
       }
       const { definition, retained_env = [], retained_headers = [] } = mutation.authored;
       source.user_mcp.authored![mutation.id] = { definition, retained_env, retained_headers };

@@ -126,6 +126,7 @@ for (const width of [1440, 390]) test(`MCP compact creation form, reference JSON
   await expect(page.getByRole('listitem',{name:'browser-compact'})).toBeVisible();
   await page.getByRole('button',{name:'MCP browser-compact',exact:true}).click();
   await expect(page.getByRole('region',{name:'MCP servers',exact:true}).getByText('Global',{exact:true}).first()).toBeVisible();
+  await page.getByRole('tab',{name:'Connection',exact:true}).click();
   await page.getByRole('button',{name:'JSON',exact:true}).click();
   const json=page.getByLabel('Complete configuration',{exact:true});
   const completeEditor=page.locator('[data-json-editor]').filter({has:json});
