@@ -144,16 +144,6 @@ export function Bool<T>({ form, name, label }: { form: TypedUnitForm<T>; name: F
     <Toggle label={label} checked={!!value} onChange={change} />}</Bound>;
 }
 
-/** A three-state boolean: on, off, or no authored value at all. Absent is
- * never collapsed into `false`. */
-export function TriBool<T>({ form, name, label }: { form: TypedUnitForm<T>; name: FieldPath<T>; label: string }) {
-  const tx = useTranslation();
-  return <Bound<T, boolean | null | undefined> form={form} name={name}>{(value, change) =>
-    <Choice label={label} value={value === undefined || value === null ? '' : String(value)}
-      options={[['', tx('settings:copy.native-default')], ['true', tx('settings:copy.on')], ['false', tx('settings:copy.off')]]}
-      onChange={next => change(next === '' ? undefined : next === 'true')} />}</Bound>;
-}
-
 /** A list of identities. An empty list is an authored empty list and is never
  * presented as an absent value. */
 export function Strings<T>({ form, name, label }: { form: TypedUnitForm<T>; name: FieldPath<T>; label: string }) {
