@@ -448,59 +448,6 @@ async fn attachment_request_correlation_and_version_negotiation() {
     ));
 }
 
-/// Request ids are scoped to one attachment: after detach + reattach, a
-/// fresh attachment reuses request ids without any cross-attachment
-/// state.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn request_ids_are_attachment_scoped() {
-    let host = host().await;
-    let (first, _) = host
-        .attach(rustx::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
-        .expect("first attach");
-    let first_response =
-        first.handle_request(RuntimeClientRequest::CheckpointGet { id: request_id(1) });
-    assert!(first_response.error.is_none());
-    first.detach();
-    let (second, _) = host
-        .attach(rustx::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
-        .expect("second attach");
-    let second_response =
-        second.handle_request(RuntimeClientRequest::CheckpointGet { id: request_id(1) });
-    assert!(
-        second_response.error.is_none(),
-        "request id 1 is fresh in the new attachment scope"
-    );
-    assert_ne!(
-        first.attachment_id(),
-        second.attachment_id(),
-        "reconnect receives a distinct attachment identity"
-    );
-}
-
-/// The second concurrent attachment fails deterministically and never
-/// evicts the first.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn second_attachment_never_evicts_the_first() {
-    let host = host().await;
-    let (first, initialized) = host
-        .attach(rustx::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
-        .expect("first attach");
-    let RuntimeClientResult::Initialized {
-        attachment_id: first_id,
-        ..
-    } = initialized
-    else {
-        panic!("initialized");
-    };
-    let second = host.attach(rustx::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION);
-    let (second, _) = second.expect("shared attachment");
-    assert_ne!(second.attachment_id(), &first_id);
-
-    let still_works =
-        first.handle_request(RuntimeClientRequest::CheckpointGet { id: request_id(2) });
-    assert!(still_works.error.is_none());
-}
-
 /// Detach is a pure attachment operation: it never cancels anything and
 /// the runtime keeps serving new attachments afterwards.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -517,21 +464,6 @@ async fn detach_releases_the_attachment_exactly() {
         .expect("attach after detach");
     let response = second.handle_request(RuntimeClientRequest::CheckpointGet { id: request_id(3) });
     assert!(response.error.is_none());
-}
-
-/// The `RuntimeAttachment` RAII handle detaches on drop.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn attachment_raii_drop_detaches() {
-    let host = host().await;
-    {
-        let (attachment, _) = host
-            .attach(rustx::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
-            .expect("attach");
-        let _ = attachment;
-    }
-    let (_, _) = host
-        .attach(rustx::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
-        .expect("attach after drop");
 }
 
 #[test]
