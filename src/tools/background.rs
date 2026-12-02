@@ -3311,6 +3311,32 @@ mod tests {
         }
     }
 
+    #[test]
+    fn native_bash_terminal_notice_contains_combined_output_and_exit_status() {
+        let result = ToolExecutionResult {
+            content: vec![ToolResultContent::Json {
+                value: serde_json::json!({ "combined": "first\nsecond", "stderr": "second" }),
+            }],
+            exit_code: Some(12),
+            ..success()
+        };
+        let message = super::terminal_inbound_message(
+            &ToolExecutionId::new("exec_01900000-0000-7000-8000-000000000009"),
+            "bash",
+            true,
+            BackgroundLifecycle::Failed,
+            &result,
+            chrono::Utc::now(),
+        );
+        let [crate::message::types::UserContentBlock::Text(block)] = &message.content[..] else {
+            panic!("expected the bash terminal notification to contain one text block");
+        };
+        assert_eq!(
+            block.text.split_once("\n\nResult:\n").unwrap().1,
+            "first\nsecond\n[exit code: 12]"
+        );
+    }
+
     struct RecordingProgress;
 
     impl crate::tools::executor::ProgressReporter for RecordingProgress {
