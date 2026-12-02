@@ -144,15 +144,15 @@ function ResourcePage({ module, visible, client, host, authority, associations, 
   const boundDirectory = bound?.cwd;
   const probeSession = target.kind === 'user' ? executionSession?.id : boundSession;
   const boundTarget = boundDirectory ? { kind: 'workspace' as const, directory: boundDirectory } : undefined;
+  const candidateId = sessionCandidate?.id;
+  const candidateCwd = sessionCandidate?.cwd;
   useEffect(() => {
-    if (!visible || module !== 'mcp' || !sessionCandidate || transport.connection !== 'connected') return;
+    if (!visible || module !== 'mcp' || !candidateId || !candidateCwd || transport.connection !== 'connected') return;
     const hostAuthority = authority.capture();
     const before = client.getSnapshot();
     const registration = hostAuthority?.catalog.workspaces.find(row => row.id === workspaceId);
     if (!registration || !sameEndpoint(before.endpoint, hostAuthority?.scope.endpoint)) return;
     let currentRead = true;
-    const candidateId = sessionCandidate.id;
-    const candidateCwd = sessionCandidate.cwd;
     const current = () => {
       const live = client.getSnapshot();
       const association = associations.getSnapshot().entries.get(candidateId);
@@ -172,7 +172,7 @@ function ResourcePage({ module, visible, client, host, authority, associations, 
       if (current()) setBoundObservation({ key: boundKey, error: String(error) });
     });
     return () => { currentRead = false; controller.abort(); };
-  }, [associations, authority, boundKey, client, module, sessionCandidate, transport.connection, visible, workspaceId]);
+  }, [associations, authority, boundKey, candidateId, candidateCwd, client, module, transport.connection, visible, workspaceId]);
   const probes = useMcpProbes(client, host, target, observation, visible && available && module === 'mcp' && !mcpFocus,
     associations, probeSession, boundTarget && { target: boundTarget, document: boundSource?.source });
   const scope = target.kind;

@@ -82,6 +82,10 @@ it('uses the selected Client MCP revision and ignores a late document from the f
     const ui = render(surface('mcp', first));
     await waitFor(() => expect(subject.request.mock.calls.some(([op]) =>
       op.method === 'mcp/sourceRead' && op.params.execution_session === first.id)).toBe(true));
+    const workspaceReads = () => subject.request.mock.calls.filter(([op]) => op.method === 'mcp/sourceRead').length;
+    const before = workspaceReads();
+    ui.rerender(surface('mcp', { ...first, updated_at: '2026-01-02T00:00:00Z' }));
+    expect(workspaceReads()).toBe(before);
     ui.rerender(surface('mcp', second));
     const row = await screen.findByRole('listitem', { name: 'client-server' });
     fireEvent.click(within(row).getByRole('button', { name: 'Test connection client-server' }));
