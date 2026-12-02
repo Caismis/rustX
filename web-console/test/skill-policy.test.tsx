@@ -80,13 +80,19 @@ it.each(['own catalog', 'early Save', 'external catalog'] as const)(
     const save = () => screen.getByRole<HTMLButtonElement>('button', { name: 'Save' });
     fireEvent.change(description(), { target: { value: 'First edit' } });
     if (timing !== 'external catalog') {
-      vi.stubGlobal('Image', class { decode() { return Promise.resolve(); } });
+      let onDecode!: () => void;
+      const decoded = new Promise<void>(resolve => { onDecode = resolve; });
+      vi.stubGlobal('Image', class { async decode() { onDecode(); } });
       try {
         const file = new File(['<svg/>'], 'first.svg', { type: 'image/svg+xml' });
-        fireEvent.change(screen.getByLabelText('Upload image', { selector: 'input' }), { target: { files: [file] } });
-        await screen.findByText(file.name);
+        await act(async () => {
+          fireEvent.change(screen.getByLabelText('Upload image', { selector: 'input' }), { target: { files: [file] } });
+          await decoded;
+        });
+        expect(screen.getByText(file.name)).toBeTruthy();
       } finally { vi.unstubAllGlobals(); }
     }
+    await waitFor(() => expect(save().disabled).toBe(false));
     fireEvent.click(save());
     // The refresh this waits on is the catalog refetch the write acknowledges
     // through a React effect chain; a loaded CI runner can spend more than the
