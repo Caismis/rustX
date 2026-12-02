@@ -677,6 +677,17 @@ before invocation. Configuration reload applies to later admissions. Existing
 obligations keep their recorded target. The Hooks sidebar lists configuration
 and authorization status. Conversation Trace contains the execution evidence.
 
+Grant digests are lowercase SHA-256 of the compact JSON bytes emitted by
+the native typed serializer. For a command, hash the array containing the
+Client’s `InspectHookCommand` target, the rule’s Workspace-scope boolean
+and the complete authored rule. For MCP, hash the array containing the
+canonical Workspace path, server ID, Client-owned and Workspace-source
+booleans, effective server document, rule scope boolean and rule document,
+in that order. Hash the exact negotiated `CanonicalMcpTool` separately for
+`tool_contract_digest`. Environment and header references keep their authored
+names in the digest. A replaced executable, changed rule or changed tool
+contract requires reviewing the new identity before granting it.
+
 ## Exact overlay matrix
 
 User is lower priority than Workspace. These are explicit typed replacement
