@@ -29,7 +29,6 @@ import {
   UncertainOutcomeError,
   isDeliveryCancelled,
   isResyncRequired,
-  isStaleAttachment,
   isUncertainOutcome,
 } from "../src/app-server/client.ts";
 import { TransportClosedError } from "../src/app-server/transport.ts";
@@ -396,9 +395,8 @@ describe("Session routing and stale fencing", () => {
       message: "stale",
       data: { kind: "stale_runtime" },
     });
-    assert.ok(isStaleAttachment(staleAttachment));
-    assert.ok(isStaleAttachment(staleRuntime));
-    assert.ok(!isStaleAttachment(new Error("something else")));
+    assert.equal(staleAttachment.kind, "stale_attachment");
+    assert.equal(staleRuntime.kind, "stale_runtime");
   });
 });
 
