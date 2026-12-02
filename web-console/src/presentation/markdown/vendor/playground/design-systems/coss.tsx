@@ -16,8 +16,9 @@ import {
   Minus,
   TriangleAlert,
 } from "lucide-react";
-import { useGenerativeUIAccessibility } from "@copilotkit/react-core/v2/generative-ui";
-import { asArray } from "../a2ui/catalog/renderers/format";
+import { standardUI, useGenerativeUIAccessibility } from "@copilotkit/react-core/v2/generative-ui";
+import { asArray, httpsUrl } from "../a2ui/catalog/renderers/format";
+import { MarkdownText } from "../../../MarkdownText";
 import type { RendererMap } from "../a2ui/catalog/renderers/types";
 import { Alert, AlertDescription, AlertTitle } from "../components/ui/alert";
 import { Badge } from "../components/ui/badge";
@@ -113,6 +114,33 @@ function CossButton(p: StandardProps) {
   );
 }
 
+type StandardRenderer = (p: StandardProps) => ReactNode;
+
+/** Keep CopilotKit's standard image leaves, but hand them only explicit remote
+ * HTTPS image sources. Their rendering API takes the resolved props, so this
+ * is the common policy boundary for catalog components we do not render. */
+function imageSafeStandard(name: string): StandardRenderer {
+  const Base = standardUI.components.get(name)?.component as unknown as StandardRenderer;
+  return (props) => {
+    if (name === "ImageGrid") {
+      const images = asArray<Record<string, unknown>>(props.images).flatMap((image) => {
+        const url = httpsUrl(image?.url);
+        return url ? [{ ...image, url }] : [];
+      });
+      return images.length === 0 ? null : <Base {...props} images={images} />;
+    }
+    if (name === "Video") {
+      // Only the poster is an image; the video source keeps its own policy.
+      return <Base {...props} posterUrl={httpsUrl(props.posterUrl)} />;
+    }
+    if (name === "LinkCard" || name === "EntityCard") {
+      return <Base {...props} image={httpsUrl(props.image)} />;
+    }
+    const url = httpsUrl(props.url);
+    return url === undefined ? null : <Base {...props} url={url} />;
+  };
+}
+
 export const cossStandard: Record<string, (p: StandardProps) => ReactNode> = {
   Badge: CossBadge,
   Button: CossButton,
@@ -121,6 +149,16 @@ export const cossStandard: Record<string, (p: StandardProps) => ReactNode> = {
       orientation={p.axis === "vertical" ? "vertical" : "horizontal"}
     />
   ),
+  Image: imageSafeStandard("Image"),
+  ImageGrid: imageSafeStandard("ImageGrid"),
+  CarouselMediaItem: imageSafeStandard("CarouselMediaItem"),
+  LinkCard: imageSafeStandard("LinkCard"),
+  EntityCard: imageSafeStandard("EntityCard"),
+  Video: imageSafeStandard("Video"),
+  // The standard Markdown leaf renders images through Streamdown's permissive
+  // harden defaults; route it through the transcript renderer that shares the
+  // explicit-HTTPS image policy with prose.
+  Markdown: (p) => <MarkdownText text={typeof p.text === "string" ? p.text : ""} streaming={p.streaming === true} />,
 };
 
 type Own =

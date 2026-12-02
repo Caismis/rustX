@@ -5,6 +5,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { highlight } from "sugar-high";
 import { Check, Copy, Quote as QuoteIcon } from "lucide-react";
 import { cn } from "../../../lib/utils";
+import { httpsUrl } from "./format";
 import type { RendererMap } from "./types";
 
 function youtubeId(url: string) {
@@ -143,7 +144,10 @@ export const contentRenderers: RendererMap<
   ),
 
   ImageGallery: ({ props }) => {
-    const images = Array.isArray(props.images) ? props.images : [];
+    const images = (Array.isArray(props.images) ? props.images : []).flatMap((img) => {
+      const url = httpsUrl(img?.url);
+      return url ? [{ ...img, url }] : [];
+    });
     const cols = Math.min(4, Math.max(2, props.columns ?? 3));
     return (
       <div

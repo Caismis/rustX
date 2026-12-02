@@ -17,12 +17,12 @@ for (const step of [1, 3, 11]) it(`settles awkward chunks into identical rich ou
   const once = render(<MarkdownText text={document} />);
   expect(live.container.innerHTML).toBe(once.container.innerHTML);
 });
-it('never executes HTML or unsafe links while image URLs load directly', () => {
-  const { container } = render(<MarkdownText text={'<script>alert(1)</script>\n\n[x](javascript:alert%281%29) ![local](/etc/passwd)\n\n$\\href{javascript:alert(1)}{bad}$'} />);
+it('never executes HTML or unsafe links while only explicit HTTPS images load', () => {
+  const { container } = render(<MarkdownText text={'<script>alert(1)</script>\n\n[x](javascript:alert%281%29) ![local](/etc/passwd) ![remote](https://images.example.invalid/remote.png)\n\n$\\href{javascript:alert(1)}{bad}$'} />);
   expect(container.querySelector('script,iframe')).toBeNull();
-  expect(container.querySelector('img')?.getAttribute('src')).toBe('/etc/passwd');
+  expect([...container.querySelectorAll('img')].map(image => image.getAttribute('src'))).toEqual(['https://images.example.invalid/remote.png']);
   expect(container.querySelector('[href^="javascript:"]')).toBeNull();
-  expect(container.querySelector('img')?.getAttribute('alt')).toBe('local');
+  expect(container.textContent).toContain('local');
 });
 
 it('retains one current open-code node, with no historical AST chain per chunk', async () => {

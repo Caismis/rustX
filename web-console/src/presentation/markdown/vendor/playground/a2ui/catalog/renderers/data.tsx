@@ -62,7 +62,7 @@ import {
   TooltipTrigger,
 } from "../../../components/ui/tooltip";
 import { cn } from "../../../lib/utils";
-import { asArray, formatNumber } from "./format";
+import { asArray, formatNumber, httpsUrl } from "./format";
 import type { RendererMap } from "./types";
 
 /* ---------------------------------------------------------------- tones */
@@ -812,7 +812,7 @@ export const dataRenderers: RendererMap<DataKeys> = {
     const name = str(props.name) || "Unknown";
     const size = props.size ?? "md";
     const hue = hueOf(name);
-    const image = typeof props.image === "string" ? props.image : undefined;
+    const image = httpsUrl(props.image);
     return (
       <div className="a2-enter flex min-w-0 items-center gap-2.5">
         <Avatar
@@ -885,7 +885,7 @@ export const dataRenderers: RendererMap<DataKeys> = {
             {shown.map((p, i) => {
               const name = str(p.name) || "Guest";
               const hue = hueOf(name);
-              const image = typeof p.image === "string" ? p.image : undefined;
+              const image = httpsUrl(p.image);
               return (
                 <Tooltip key={`${name}-${i}`}>
                   <TooltipTrigger

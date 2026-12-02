@@ -168,8 +168,8 @@ class StreamingRenderer {
  * `labels` forwards localized fence and footnote chrome — pass a
  * reference-stable object (memoized per locale revision), because a new
  * identity discards the streaming render cache mid-message.
- * Raw HTML stays literal, links are protocol-allowlisted, and image URLs load
- * directly.
+ * Raw HTML stays literal, links are protocol-allowlisted, and only explicit
+ * remote HTTPS image URLs load directly.
  */
 export const MarkdownText = memo(function MarkdownText({ text, streaming = false, labels: suppliedLabels, fileMentions: suppliedFileMentions, variant = 'normal' }: {
   text: string

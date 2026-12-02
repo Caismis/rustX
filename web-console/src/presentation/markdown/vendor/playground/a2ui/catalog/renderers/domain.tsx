@@ -34,7 +34,7 @@ import { Button } from "../../../components/ui/button";
 import { Checkbox } from "../../../components/ui/checkbox";
 import { Separator } from "../../../components/ui/separator";
 import { cn } from "../../../lib/utils";
-import { asArray } from "./format";
+import { asArray, httpsUrl } from "./format";
 import type { RendererMap } from "./types";
 
 /* ───────────────────────────── helpers ───────────────────────────── */
@@ -150,14 +150,15 @@ function Img({
 }) {
   // Keyed to the URL that failed, so a new src still loads.
   const [failedSrc, setFailedSrc] = useState<string>();
-  if (!src || failedSrc === src) return null;
+  const safeSrc = httpsUrl(src);
+  if (!safeSrc || failedSrc === safeSrc) return null;
   // eslint-disable-next-line @next/next/no-img-element
   return (
     <img
-      src={src}
+      src={safeSrc}
       alt={alt}
       loading="lazy"
-      onError={() => setFailedSrc(src)}
+      onError={() => setFailedSrc(safeSrc)}
       className={cn("block size-full object-cover", className)}
     />
   );
@@ -381,6 +382,7 @@ export const domainRenderers: RendererMap<DomainKeys> = {
 
   ProfileCard: ({ props }) => {
     const tx = useTranslation();
+    const avatar = httpsUrl(props.avatar);
     const tags = asArray<string>(props.tags).filter(
       (t) => typeof t === "string",
     );
@@ -416,8 +418,8 @@ export const domainRenderers: RendererMap<DomainKeys> = {
         <div className="px-4 pb-4">
           <div className="-mt-8 flex items-end justify-between gap-3">
             <Avatar className="size-16 ring-4 ring-[var(--a2-surface)]">
-              {props.avatar ? (
-                <AvatarImage src={props.avatar} alt={props.name ?? ""} />
+              {avatar ? (
+                <AvatarImage src={avatar} alt={props.name ?? ""} />
               ) : null}
               <AvatarFallback className="bg-violet-500/20 text-[18px] font-semibold text-violet-800 dark:text-violet-200">
                 {initials(props.name)}
