@@ -351,24 +351,9 @@ impl SessionController {
         // Blocking preparation outlives a cancelled async caller. Transfer the
         // allocator guard into that work and retain it through publication.
         let preparation = self.acquire_preparation().await;
-        // The real controller snapshots (clones) the whole Catalog document
-        // before preparation. Instrument that clone so the stage profile does
-        // not bypass it and later claim catalog cloning was measured.
         let snapshot = {
             let catalog = self.catalog.lock().await;
-            #[cfg(test)]
-            {
-                crate::local_runtime::session::create_profile::timed(
-                    |times: &mut crate::local_runtime::session::create_profile::StageTimes| {
-                        &mut times.catalog_snapshot_ns
-                    },
-                    || (*catalog).clone(),
-                )
-            }
-            #[cfg(not(test))]
-            {
-                (*catalog).clone()
-            }
+            (*catalog).clone()
         };
         #[cfg(test)]
         let gate = self
