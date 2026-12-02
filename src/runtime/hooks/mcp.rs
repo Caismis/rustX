@@ -20,14 +20,17 @@ impl McpHook {
         bindings: Option<&HookBindings>,
         config: &CurrentRuntimeConfig,
         rule: &HookRule,
-    ) -> Option<Self> {
-        let transport = super::mcp_authority(config, rule)?;
+    ) -> Result<Self, super::CatalogStatus> {
+        use super::CatalogStatus::{HandlerUnavailable, TargetChanged};
+        let transport = super::mcp_authority(config, rule).ok_or(TargetChanged)?;
         let HookHandler::McpTool { server, tool, .. } = &rule.handler else {
-            return None;
+            return Err(HandlerUnavailable);
         };
-        let binding = bindings?.resolve(server)?;
-        let contract = binding.hook_contract(tool)?;
-        let document = config.mcp_servers.get(server)?;
+        let binding = bindings
+            .and_then(|bindings| bindings.resolve(server))
+            .ok_or(HandlerUnavailable)?;
+        let contract = binding.hook_contract(tool).ok_or(HandlerUnavailable)?;
+        let document = config.mcp_servers.get(server).ok_or(HandlerUnavailable)?;
         if rule.workspace || document.client_owned || document.workspace_source {
             let digest = fingerprint(&contract);
             if !config.hook_grants.iter().any(|g| {
@@ -36,10 +39,10 @@ impl McpHook {
                     && g.execution_digest == transport
                     && g.tool_contract_digest.as_deref() == Some(digest.as_str())
             }) {
-                return None;
+                return Err(TargetChanged);
             }
         }
-        Some(Self {
+        Ok(Self {
             binding,
             contract,
             transport,

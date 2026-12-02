@@ -695,6 +695,8 @@ async fn plan_write_refuses_when_authorized_plan_target_is_replaced_before_execu
     );
 }
 
+const OBSERVER_BUDGET_MS: u64 = 5_000;
+
 fn mixed_hook_rules() -> crate::local_runtime::authoring::RuntimeLayer {
     let rule = |id: &str, phase: &str, command: &str| serde_json::json!({"id":id,"phase":phase,"deadline_ms":10000,"handler":{"type":"command","argv":["/bin/sh","-c",command]}});
     let mut veto = rule(
@@ -708,7 +710,35 @@ fn mixed_hook_rules() -> crate::local_runtime::authoring::RuntimeLayer {
         "post_tool_use",
         r#"cat >> observed && printf '%s' '{"version":1,"result":{"decision":"observe"}}'"#,
     );
-    serde_json::from_value(serde_json::json!({"hooks":[veto,post]})).unwrap()
+    serde_json::from_value(serde_json::json!({"hooks":[veto,post],"phase_budget_ms":{"post_tool_use":OBSERVER_BUDGET_MS}})).unwrap()
+}
+
+fn slow_sibling_batch(calls: &[ToolCall; 2]) -> (ToolRegistry, tokio::task::JoinHandle<()>) {
+    let mut registry = ToolRegistry::new();
+    let (reported, mut parked) = watch::channel(false);
+    let release = Arc::new(tokio::sync::Notify::new());
+    registry
+        .register(
+            InstantTool::definition(calls[0].tool_id.as_str(), &calls[0].name),
+            Arc::new(InstantTool),
+        )
+        .unwrap();
+    registry
+        .register(
+            InstantTool::definition(calls[1].tool_id.as_str(), &calls[1].name),
+            Arc::new(ParkedProgressTool {
+                reported,
+                release: release.clone(),
+            }),
+        )
+        .unwrap();
+    let worker = tokio::spawn(async move {
+        parked.wait_for(|parked| *parked).await.unwrap();
+        // The business executor alone outlives the whole observer budget.
+        tokio::time::sleep(std::time::Duration::from_millis(OBSERVER_BUDGET_MS + 1)).await;
+        release.notify_one();
+    });
+    (registry, worker)
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -743,15 +773,7 @@ async fn hook_veto_and_observer_share_the_native_sibling_result_batch() {
             tools.workspace().root().into(),
         ),
     ));
-    let mut registry = ToolRegistry::new();
-    for call in &calls {
-        registry
-            .register(
-                InstantTool::definition(call.tool_id.as_str(), &call.name),
-                Arc::new(InstantTool),
-            )
-            .unwrap();
-    }
+    let (registry, release) = slow_sibling_batch(&calls);
     let lease = capability_lease(registry, &tools).await.into_lease();
     let cancel = AgentCancellation::new(CancellationReason::UserRequested);
     let execution = AgentExecution::new(
@@ -765,6 +787,7 @@ async fn hook_veto_and_observer_share_the_native_sibling_result_batch() {
     )
     .unwrap();
     let result = execution.run().await;
+    release.await.unwrap();
     assert!(
         result.durable_failure.is_none(),
         "{:?}",

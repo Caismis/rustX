@@ -82,7 +82,7 @@ impl ClientInner {
             .expect("writable runtime")
             .vet_turn_input(id, content, expected, queued)
             .await
-            .map_err(input_admission_error)
+            .map_err(|error| admit_turn_error(error, expected.is_some()))
     }
     pub(crate) fn discard_vetted_input(
         &self,

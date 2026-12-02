@@ -454,6 +454,8 @@ impl<'a> AgentExecution<'a> {
             let mailbox = self.tool_runtime.mailbox();
             if self.queued_stop() {
                 crate::runtime::process_death::reach("before:queued_hook_model_arbitration");
+                #[cfg(test)]
+                self.pause_before_start_arbitration();
             }
             let guard = self.queued_stop().then(|| {
                 mailbox

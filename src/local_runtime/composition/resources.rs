@@ -445,7 +445,7 @@ mod tests {
         let server = McpServerId::new("private");
         let source = ToolSourceId::Mcp(server.clone());
         let mut config: CurrentRuntimeConfig = serde_json::from_value(json!({
-            "mcp_servers":{"private":{"command":"audit","args":["run"]}},
+            "mcpServers":{"private":{"command":"audit","args":["run"]}},
             "hooks":[{"id":"audit","phase":"stop","deadline_ms":1000,"handler":{
                 "type":"mcp_tool","server":"private","tool":"decision","arguments":{}
             }}]
@@ -484,10 +484,10 @@ mod tests {
             ("args", json!(["other"])),
             ("cwd", json!("other")),
             ("env", json!({"X":"other"})),
-            ("sensitive_env", json!({"X":"$REPLACEMENT"})),
+            ("sensitiveEnv", json!({"X":"$REPLACEMENT"})),
             ("url", json!("https://other.example")),
             ("headers", json!({"X":"other"})),
-            ("sensitive_headers", json!({"X":"$REPLACEMENT"})),
+            ("sensitiveHeaders", json!({"X":"$REPLACEMENT"})),
         ] {
             let mut changed = serde_json::to_value(&original).unwrap();
             changed[key] = value;

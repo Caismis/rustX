@@ -212,22 +212,7 @@ impl LifecycleHooks {
                 }
             }
             (HookHandler::McpTool { server, .. }, _) => {
-                if !policy.mcp_servers.contains_key(server) && !rule.workspace {
-                    return Some(json!({"unavailable":true}));
-                }
-                let Some(transport) = super::mcp_authority(policy, rule) else {
-                    self.note_authorization(rule, policy, super::CatalogStatus::TargetChanged);
-                    tracing::warn!(rule=%scoped,"MCP hook lacks a matching transport grant");
-                    return None;
-                };
-                if let Some(mcp) = super::mcp::McpHook::resolve(self.bindings.get(), policy, rule) {
-                    self.note_authorization(rule, policy, super::CatalogStatus::Active);
-                    mcp.target()
-                } else if phase == HookPhase::SessionStart {
-                    json!({"transport":transport,"await_catalog":true})
-                } else {
-                    json!({"unavailable":true})
-                }
+                return self.freeze_mcp_target(policy, rule, server, phase);
             }
             (HookHandler::Command { .. }, None) if phase == HookPhase::SessionStart => {
                 json!({"await_binding":true,"grant_digest":grant.map(|g|g.execution_digest.clone()),"workspace":self.workspace})
@@ -235,6 +220,53 @@ impl LifecycleHooks {
             _ => json!({"unavailable":true}),
         };
         Some(target)
+    }
+
+    fn freeze_mcp_target(
+        &self,
+        policy: &CurrentRuntimeConfig,
+        rule: &HookRule,
+        server: &crate::runtime::identity::McpServerId,
+        phase: HookPhase,
+    ) -> Option<Value> {
+        let scoped = scoped_id(rule);
+        if !policy.mcp_servers.contains_key(server) && !rule.workspace {
+            return Some(json!({"unavailable":true}));
+        }
+        let Some(transport) = super::mcp_authority(policy, rule) else {
+            self.note_authorization(rule, policy, super::CatalogStatus::TargetChanged);
+            tracing::warn!(rule=%scoped,"MCP hook lacks a matching transport grant");
+            return None;
+        };
+        Some(
+            match super::mcp::McpHook::resolve(self.bindings.get(), policy, rule) {
+                Ok(mcp) => {
+                    self.note_authorization(rule, policy, super::CatalogStatus::Active);
+                    mcp.target()
+                }
+                Err(super::CatalogStatus::TargetChanged) => {
+                    self.note_authorization(rule, policy, super::CatalogStatus::TargetChanged);
+                    tracing::warn!(rule=%scoped, "MCP hook tool contract differs from its User grant");
+                    return None;
+                }
+                Err(_) if phase == HookPhase::SessionStart => {
+                    let contract = policy
+                        .hook_grants
+                        .iter()
+                        .find(|grant| {
+                            grant.workspace == self.workspace
+                                && grant.rule_id == rule.id
+                                && grant.execution_digest == transport
+                        })
+                        .and_then(|grant| grant.tool_contract_digest.as_ref());
+                    json!({"transport":transport,"await_catalog":true,"contract":contract})
+                }
+                Err(status) => {
+                    self.note_authorization(rule, policy, status);
+                    json!({"unavailable":true})
+                }
+            },
+        )
     }
 
     pub(crate) async fn freeze(
@@ -276,9 +308,12 @@ impl LifecycleHooks {
                 if let Some(tool) = &input.tool_id {
                     event["tool_id"] = json!(tool);
                 }
-                if serde_json::to_vec(&event).map_or(true, |bytes| {
-                    bytes.len() > rustx_execution_protocol::process::MAX_PROCESS_DATA_BYTES
-                }) {
+                if rustx_bounded_json::encode_capped_bytes(
+                    &event,
+                    rustx_execution_protocol::process::MAX_PROCESS_DATA_BYTES,
+                )
+                .is_err()
+                {
                     event = json!({"omitted":"input_size"});
                 }
                 rules.push(FrozenHook {
@@ -340,7 +375,7 @@ impl LifecycleHooks {
                 })
         });
         if let HookHandler::McpTool { arguments, .. } = &authored.handler {
-            let Some(mcp) = super::mcp::McpHook::resolve(self.bindings.get(), &policy, authored)
+            let Ok(mcp) = super::mcp::McpHook::resolve(self.bindings.get(), &policy, authored)
             else {
                 return fail("MCP hook lacks an authorized current tool contract");
             };
@@ -348,7 +383,9 @@ impl LifecycleHooks {
             if target != rule.target
                 && !(phase == HookPhase::SessionStart
                     && rule.target["await_catalog"] == true
-                    && target["transport"] == rule.target["transport"])
+                    && target["transport"] == rule.target["transport"]
+                    && (rule.target["contract"].is_null()
+                        || rule.target["contract"] == target["contract"]))
             {
                 return fail("frozen MCP target changed");
             }

@@ -205,8 +205,21 @@ mod tests {
     use crate::scripted_suites::common::{capability_lease, tool_runtime_with_store_and_execution};
     use std::sync::Arc;
 
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Winner {
+        Continuation,
+        Cancel,
+        Human,
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn stop_command_commits_one_runtime_context_and_one_extra_request_on_the_same_attempt() {
+    async fn hook_stop_queued_decision_obeys_model_start_arbitration() {
+        for winner in [Winner::Continuation, Winner::Cancel, Winner::Human] {
+            check_stop_winner(winner).await;
+        }
+    }
+
+    async fn check_stop_winner(winner: Winner) {
         let scripts = vec![
             workflow_output_turn(&[], Some("first")),
             workflow_output_turn(&[], Some("second")),
@@ -235,7 +248,7 @@ mod tests {
             .await
             .into_lease();
         let cancellation = AgentCancellation::new(CancellationReason::UserRequested);
-        let execution = AgentExecution::new(
+        let mut execution = AgentExecution::new(
             request,
             lease,
             &cancellation,
@@ -245,13 +258,50 @@ mod tests {
             crate::agent::AttemptLifecycle::inert(),
         )
         .unwrap();
+        let (pause, control, _) = super::super::test_sync::StartBoundaryPause::install(true, false);
+        execution.install_start_boundary_pause(pause);
+        let mut control = control.unwrap();
+        let signal = cancellation.clone();
+        let mailbox = tools.mailbox();
+        let worker = async move {
+            control.await_park(1).await;
+            control.release();
+            control.await_park(2).await;
+            match winner {
+                Winner::Continuation => {}
+                Winner::Cancel => signal.cancel(),
+                Winner::Human => {
+                    let message = crate::scripted_suites::support::fake::inbound_message(
+                        "steer",
+                        "take the other path",
+                        crate::message::UserSource::Human,
+                    );
+                    mailbox.enqueue(message).unwrap();
+                }
+            }
+            control.release();
+            if winner == Winner::Human {
+                control.await_park(3).await;
+                control.release();
+            }
+        };
+        let task = tokio::spawn(worker);
         let result = execution.run().await;
+        task.await.unwrap();
         assert!(
             result.durable_failure.is_none(),
             "{:?}",
             result.durable_failure
         );
-        assert_eq!(adapter.request_count(), 2);
+        assert_eq!(
+            adapter.request_count(),
+            if winner == Winner::Cancel { 1 } else { 2 }
+        );
+        assert_eq!(store.conversation_id(), tools.conversation_id());
+        assert_stop_journal(&store, winner);
+    }
+
+    fn assert_stop_journal(store: &SqliteConversationStore, winner: Winner) {
         let events = store.read_events(None, 128).unwrap();
         assert_eq!(
             events
@@ -265,11 +315,19 @@ mod tests {
             events
                 .events
                 .iter()
-                .filter(|event| matches!(event.event, RuntimeEvent::AttemptCompleted { .. }))
+                .filter(|event| matches!(
+                    event.event,
+                    RuntimeEvent::AttemptCompleted { .. } | RuntimeEvent::AttemptCancelled { .. }
+                ))
                 .count(),
             1
         );
-        assert_eq!(store.load_canonical().unwrap().iter().filter(|msg|matches!(msg,crate::message::types::MessageBlock::User(u) if u.kind==crate::message::types::InboundKind::Context(crate::message::types::ContextKind::HookContinuation))).count(),1);
-        assert_eq!(store.conversation_id(), tools.conversation_id());
+        assert_eq!(store.load_canonical().unwrap().iter().filter(|msg|matches!(msg,crate::message::types::MessageBlock::User(u) if u.kind==crate::message::types::InboundKind::Context(crate::message::types::ContextKind::HookContinuation))).count(),usize::from(winner == Winner::Continuation));
+        let disposition = match winner {
+            Winner::Continuation => rustx_types::hooks::HookDisposition::Applied,
+            Winner::Cancel => rustx_types::hooks::HookDisposition::DisplacedByCancellation,
+            Winner::Human => rustx_types::hooks::HookDisposition::DisplacedBySteering,
+        };
+        assert_eq!(events.events.iter().filter(|e|matches!(&e.event,RuntimeEvent::HookRunSettled{disposition:recorded,..} if *recorded==disposition)).count(),1);
     }
 }

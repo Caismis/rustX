@@ -3667,16 +3667,13 @@ argv = ["/bin/sh", "-c", """cat >/dev/null && echo ran >> hook-starts && printf 
     }
 }
 
-#[test]
-fn hook_stop_crash_resumes_the_same_attempt_without_a_new_human_turn() {
+fn configure_stop_continuation(lab: &Lab) {
     use std::io::Write as _;
-    for point in ["after:settle_model_turn", "after:hook_continuation_queued"] {
-        let lab = Lab::new();
-        let mut config = std::fs::OpenOptions::new()
-            .append(true)
-            .open(lab.root().join("rustx.toml"))
-            .unwrap();
-        config.write_all(br#"
+    let mut config = std::fs::OpenOptions::new()
+        .append(true)
+        .open(lab.root().join("rustx.toml"))
+        .unwrap();
+    config.write_all(br#"
 [[hooks]]
 id = "extra-step"
 phase = "stop"
@@ -3685,7 +3682,13 @@ deadline_ms = 10000
 type = "command"
 argv = ["/bin/sh","-c","""cat >/dev/null && echo ran >> stop-starts && printf '%s' '{"version":1,"result":{"decision":"continue_once","reason":"verify"}}'"""]
 "#).unwrap();
-        drop(config);
+}
+
+#[test]
+fn hook_stop_crash_resumes_the_same_attempt_without_a_new_human_turn() {
+    for point in ["after:settle_model_turn", "after:hook_continuation_queued"] {
+        let lab = Lab::new();
+        configure_stop_continuation(&lab);
         let mut original = lab.spawn(child::TEXT_TURN, Some(point));
         original.wait_reached(point);
         original.sigkill();
@@ -3716,6 +3719,61 @@ argv = ["/bin/sh","-c","""cat >/dev/null && echo ran >> stop-starts && printf '%
             durable.count_events(|e| matches!(e, RuntimeEvent::ModelRequestStarted { .. })),
             2
         );
+        assert_eq!(
+            std::fs::read_to_string(lab.workspace().join("stop-starts")).unwrap(),
+            "ran\n"
+        );
+    }
+}
+
+#[test]
+fn hook_stop_reopened_queued_continuation_yields_to_cancellation_and_human_steering() {
+    use rustx_types::hooks::HookDisposition;
+    for (scenario, disposition, starts) in [
+        (
+            child::RESUME_STOP_CANCEL,
+            HookDisposition::DisplacedByCancellation,
+            1,
+        ),
+        (
+            child::RESUME_STOP_STEER,
+            HookDisposition::DisplacedBySteering,
+            2,
+        ),
+    ] {
+        let lab = Lab::new();
+        configure_stop_continuation(&lab);
+        let point = "after:hook_continuation_queued";
+        let mut original = lab.spawn(child::TEXT_TURN, Some(point));
+        original.wait_reached(point);
+        original.sigkill();
+        let mut recovered = lab.spawn(scenario, None);
+        recovered.wait_note("stop-settled");
+        recovered.sigkill();
+        let durable = lab.durable();
+        assert_eq!(
+            durable.count_events(|e| matches!(e, RuntimeEvent::AttemptStarted { .. })),
+            1
+        );
+        assert_eq!(
+            durable.count_events(|e| matches!(e, RuntimeEvent::ModelRequestStarted { .. })),
+            starts
+        );
+        assert_eq!(
+            durable.count_events(|e| matches!(
+                e,
+                RuntimeEvent::AttemptCompleted { .. } | RuntimeEvent::AttemptCancelled { .. }
+            )),
+            1
+        );
+        assert_eq!(
+            durable.count_events(
+                |e| matches!(e,RuntimeEvent::HookRunSettled{disposition:d,..} if *d==disposition)
+            ),
+            1
+        );
+        assert!(!durable.canonical().iter().any(|m|matches!(m,MessageBlock::User(u) if
+            u.kind==crate::message::types::InboundKind::Context(crate::message::types::ContextKind::HookContinuation))));
         assert_eq!(
             std::fs::read_to_string(lab.workspace().join("stop-starts")).unwrap(),
             "ran\n"

@@ -53,10 +53,32 @@ impl HookJournal<'_> {
             EVENT_SCHEMA_VERSION, RuntimeEvent, RuntimeEventEnvelope,
         };
         use rustx_types::runtime::identity::{AttemptId, EventId, TurnId};
-        let (phase,attempt,turn,frozen,outcome,evidence): (String,Option<String>,Option<String>,String,Option<String>,Option<String>) = tx.query_row(
-            "SELECT phase,attempt_id,turn_id,frozen,outcome,evidence FROM hook_occurrences JOIN hook_runs USING(occurrence_key) WHERE occurrence_key=?1 AND ordinal=?2",
-            params![key,ordinal], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?))
-        ).map_err(sql)?;
+        let (phase, attempt, turn, frozen, outcome, evidence): (
+            String,
+            Option<String>,
+            Option<String>,
+            String,
+            Option<String>,
+            Option<String>,
+        ) = tx
+            .query_row(
+                "SELECT phase, attempt_id, turn_id, frozen, outcome, evidence
+                 FROM hook_occurrences
+                 JOIN hook_runs USING(occurrence_key)
+                 WHERE occurrence_key=?1 AND ordinal=?2",
+                params![key, ordinal],
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                    ))
+                },
+            )
+            .map_err(sql)?;
         let rule: FrozenHook = decode(&frozen)?;
         let run_id =
             blake3::hash(encode(&(self.conversation_id.as_str(), key, ordinal))?.as_bytes())
@@ -126,9 +148,10 @@ impl HookJournal<'_> {
         // caller must settle that owner before recording a live terminal here.
         let changed = tx
             .execute(
-                "UPDATE hook_runs SET state=3, claim_epoch=claim_epoch+1,
-            outcome=CASE WHEN state=1 THEN ?3 ELSE outcome END, disposition=?4
-            WHERE occurrence_key=?1 AND ordinal=?2 AND state<3",
+                "UPDATE hook_runs
+                 SET state=3, claim_epoch=claim_epoch+1, outcome=CASE WHEN state=1 THEN ?3 ELSE
+                 outcome END, disposition=?4
+                 WHERE occurrence_key=?1 AND ordinal=?2 AND state<3",
                 params![
                     key,
                     ordinal,
@@ -151,8 +174,10 @@ impl HookJournal<'_> {
     ) -> Result<(), Error> {
         let count = tx
             .execute(
-                "UPDATE hook_runs SET state=3,disposition=?5 WHERE occurrence_key=?1 AND ordinal=?2
-             AND owner_id=?3 AND claim_epoch=?4 AND state=2",
+                "UPDATE hook_runs
+                 SET state=3, disposition=?5
+                 WHERE occurrence_key=?1 AND ordinal=?2 AND owner_id=?3 AND claim_epoch=?4 AND
+                 state=2",
                 params![
                     fence.occurrence_key,
                     fence.ordinal,
@@ -278,7 +303,14 @@ impl HookJournal<'_> {
         else {
             return Ok(());
         };
-        let mut stmt=tx.prepare_cached("SELECT ordinal,state,owner_id,claim_epoch FROM hook_runs WHERE occurrence_key=?1 AND state<3 ORDER BY ordinal").map_err(sql)?;
+        let mut stmt = tx
+            .prepare_cached(
+                "SELECT ordinal, state, owner_id, claim_epoch
+                 FROM hook_runs
+                 WHERE occurrence_key=?1 AND state<3
+                 ORDER BY ordinal",
+            )
+            .map_err(sql)?;
         let rows = stmt
             .query_map([&boundary.key], |r| {
                 Ok((
@@ -319,9 +351,11 @@ impl HookJournal<'_> {
     ) -> Result<(), Error> {
         let mut stmt = tx
             .prepare_cached(
-                "SELECT o.occurrence_key,r.ordinal,o.phase,r.state FROM hook_occurrences o INDEXED BY hook_occurrence_attempt
-             CROSS JOIN hook_runs r USING(occurrence_key) WHERE o.attempt_id=?1 AND r.state<3
-             AND o.phase IN (?2,?3)",
+                "SELECT o.occurrence_key, r.ordinal, o.phase, r.state
+                 FROM hook_occurrences o INDEXED BY hook_occurrence_attempt
+                 CROSS
+                 JOIN hook_runs r USING(occurrence_key)
+                 WHERE o.attempt_id=?1 AND r.state<3 AND o.phase IN (?2, ?3)",
             )
             .map_err(sql)?;
         let mut rows = stmt

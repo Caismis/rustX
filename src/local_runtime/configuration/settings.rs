@@ -797,7 +797,7 @@ fn apply(document: &mut RuntimeLayer, mutation: ConfigMutation) -> Result<(), Se
     Ok(())
 }
 /// Private serialization is the only place authored literal credentials are emitted.
-fn encode(document: RuntimeLayer) -> Result<Vec<u8>, SettingsError> {
+fn encode(mut document: RuntimeLayer) -> Result<Vec<u8>, SettingsError> {
     #[derive(Serialize)]
     struct PrivateProvider {
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -816,7 +816,9 @@ fn encode(document: RuntimeLayer) -> Result<Vec<u8>, SettingsError> {
     super::semantics::source_semantics(&document).map_err(|_| SettingsError::Invalid)?;
     // Encoding stays inside native authority, so the authored environment keeps
     // its literal values here; only the wire projection redacts them.
-    let document = document.project(
+    let hooks = document.hooks.take();
+    let grants = document.hook_grants.take();
+    let mut document = document.project(
         |provider| PrivateProvider {
             display_name: provider.display_name,
             icon: provider.icon,
@@ -830,6 +832,8 @@ fn encode(document: RuntimeLayer) -> Result<Vec<u8>, SettingsError> {
         },
         |environment| environment,
     );
+    document.hooks = hooks;
+    document.hook_grants = grants;
     crate::toml_authoring::write(&document)
         .map(String::into_bytes)
         .map_err(|_| SettingsError::Invalid)
@@ -1197,11 +1201,30 @@ impl UserConfigManager {
                 .as_deref()
                 .unwrap_or_default();
             let grants = user.hook_grants.as_deref().unwrap_or_default();
+            let user_mcp = (selected.is_none()
+                && rules.iter().any(|rule| {
+                    matches!(
+                        rule.handler,
+                        crate::runtime::hooks::HookHandler::McpTool { .. }
+                    )
+                }))
+            .then(|| {
+                super::super::mcp_resources::load(&self.resource_root(&SourceTarget::User), None)
+            });
             let rows = rules
                 .iter()
                 .map(|rule| {
                     rule.validate().map_err(|_| SettingsError::Invalid)?;
-                    Ok(rule.catalog(target, grants))
+                    let mut row = rule.catalog(target, grants);
+                    if let (
+                        Some(catalog),
+                        crate::runtime::hooks::HookHandler::McpTool { server, .. },
+                    ) = (&user_mcp, &rule.handler)
+                        && !catalog.definitions.get(server).is_some_and(Result::is_ok)
+                    {
+                        row.status = crate::runtime::hooks::CatalogStatus::HandlerUnavailable;
+                    }
+                    Ok(row)
                 })
                 .collect::<Result<Vec<_>, SettingsError>>()?;
             Ok((rows, crate::runtime::hooks::lifecycle::fingerprint(&grants)))
@@ -1980,5 +2003,21 @@ headers = { Authorization = "private-original" }
             mcp_candidate(None, id, Some(retained)),
             Err(SettingsError::Invalid)
         ));
+    }
+    #[test]
+    fn hook_documents_survive_private_settings_writes_and_stay_out_of_the_wire_view() {
+        let layer: RuntimeLayer = serde_json::from_value(serde_json::json!({
+            "hooks":[{"id":"gate","phase":"pre_tool_use","deadline_ms":1000,"handler":{
+                "type":"command","argv":["check"],"env":{"CHECK":"private-test-value"}
+            }}],
+            "hook_grants":[{"workspace":"/fixture","rule_id":"gate","execution_digest":"e".repeat(64)}]
+        })).unwrap();
+        let encoded = encode(layer.clone()).unwrap();
+        let stored: RuntimeLayer = crate::toml_authoring::parse(&encoded).unwrap();
+        assert_eq!(stored.hooks, layer.hooks);
+        assert_eq!(stored.hook_grants, layer.hook_grants);
+        let public = serde_json::to_value(redact(layer)).unwrap();
+        assert!(public.get("hooks").is_none());
+        assert!(public.get("hook_grants").is_none());
     }
 }

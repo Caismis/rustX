@@ -178,6 +178,8 @@ pub(crate) const TODO_STATUS_TURN: &str = "todo_status_turn";
 /// be observed without a new inbound request creating work.
 pub(crate) const RESUME_IDLE: &str = "resume_idle";
 pub(crate) const RESUME_STOP_SETTLED: &str = "resume_stop_settled";
+pub(crate) const RESUME_STOP_CANCEL: &str = "resume_stop_cancel";
+pub(crate) const RESUME_STOP_STEER: &str = "resume_stop_steer";
 
 /// A text payload larger than the coalescer's default byte threshold, so the
 /// publication plane provably stages and releases frames *before* the stream
@@ -1886,6 +1888,9 @@ async fn scenario_body(root: &Path, scenario: &str) {
             note("auxiliary-reopen:idle:shutdown-ok");
             park_owning(child).await;
         }
+        RESUME_STOP_CANCEL | RESUME_STOP_STEER => {
+            recovered_stop_competitor(root, scenario == RESUME_STOP_CANCEL).await;
+        }
         RESUME_IDLE | RESUME_STOP_SETTLED => {
             // Nothing is submitted here. A recovery-permitted continuation,
             // when an independent durable answer obligation allows one, is
@@ -2031,6 +2036,52 @@ async fn compose_workflow_emulator_child(
     let observer = client
         .then(|| event_recorder::bind(&core, Arc::clone(&log), false).expect("bind observer"));
     (core.into_headless(), observer, log)
+}
+
+async fn recovered_stop_competitor(root: &Path, cancel: bool) {
+    use crate::agent::execution::test_sync::StartBoundaryPause;
+    let (pause, before, _) = StartBoundaryPause::install(true, false);
+    let mut before = before.unwrap();
+    let child = Child::compose_lineage(
+        root,
+        vec![short_text_turn()],
+        false,
+        true,
+        None,
+        Some(Box::new(|runtime| {
+            runtime
+                .coordinator_probe()
+                .lock()
+                .unwrap()
+                .get_or_insert_with(Default::default)
+                .start_boundary_pause = Some(pause);
+        })),
+    )
+    .await
+    .unwrap();
+    before.await_park(1).await;
+    let runtime = child.runtime();
+    let attempt = runtime.input_target().expect("surviving Stop Attempt");
+    if cancel {
+        runtime.cancel_current_attempt(&attempt).unwrap();
+    } else {
+        runtime
+            .start_or_steer_vetted(
+                user_text("intervening human"),
+                Some(&attempt),
+                "recovered-steer",
+                None,
+            )
+            .unwrap();
+    }
+    before.release();
+    if !cancel {
+        before.await_park(2).await;
+        before.release();
+    }
+    runtime.attempt_settlement(0).await;
+    note("stop-settled");
+    park_owning(child).await;
 }
 
 /// The model watch proves recovery admitted an attempt. The exit gate proves

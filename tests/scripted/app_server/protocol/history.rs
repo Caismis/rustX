@@ -3,6 +3,8 @@
 //! branch and fork.
 #![allow(clippy::large_futures)] // bounded fixture futures; no recursive or unbounded stack growth
 use super::*;
+#[path = "hook_lineage.rs"]
+mod hook_lineage;
 use crate::durable::CanonicalStore;
 use crate::durable::ConversationInboundCapability;
 use crate::durable::JournalStore;
@@ -807,7 +809,9 @@ async fn completed_response_cut_is_shared_by_branch_and_fork_and_distinct_from_r
         rejected(&connection, Method::SessionBranch { session_id: source.id.clone(), node_id: source.active_node.clone(), surface_revision: crate::conversation::SurfaceRevision::new(revision.get() + 1), boundary: CanonicalContentLocator::ByMessageId {message_id:MessageId::new("assistant-b")}, side: LineageSide::After }).await;
         rejected(&connection, Method::SessionBranch { session_id: source.id.clone(), node_id: source.active_node.clone(), surface_revision: revision, boundary: CanonicalContentLocator::ByMessageId {message_id:MessageId::new("user-b")}, side: LineageSide::After }).await;
         assert_eq!(store.load_canonical().unwrap(), original);
-        drop(destination); drop(retry); drop(store); f.close().await;
+        drop(destination); drop(retry);
+        hook_lineage::same_head_and_intermediate_cuts(&controller, &connection, source, &store).await;
+        drop(store); f.close().await;
     })).await;
 }
 

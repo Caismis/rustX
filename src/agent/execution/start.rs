@@ -157,14 +157,8 @@ impl AgentExecution<'_> {
         #[cfg(test)]
         let _profile = attribution::Timer::new(attribution::Phase::Start);
         #[cfg(test)]
-        if let Some(pause) = self
-            .pauses
-            .start_boundary_pause
-            .lock()
-            .expect("start boundary pause lock")
-            .as_ref()
-        {
-            pause.park_before_start_arbitration();
+        if !self.queued_stop() {
+            self.pause_before_start_arbitration();
         }
         let store = std::sync::Arc::clone(&self.store);
         let arbitration = self.cancellation.arbitrate_model_turn_start(|| {

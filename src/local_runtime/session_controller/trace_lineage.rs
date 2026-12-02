@@ -179,12 +179,24 @@ impl SessionController {
                 });
             }
             let catalog = self.catalog.lock().await;
-            let observed = catalog.observe_node(&current.0, &current.1)?;
+            let observed = match catalog.observe_node(&current.0, &current.1) {
+                Ok(observed) => observed,
+                Err(SessionError::UnknownSession { .. } | SessionError::UnknownNode { .. })
+                    if current.0 != *session && !links.is_empty() =>
+                {
+                    // A separately owned source can be deleted. Its composed cursors
+                    // expire together so no surviving slot can alias a different node.
+                    links.truncate(1);
+                    break;
+                }
+                Err(error) => return Err(error),
+            };
             let fork = matches!(
                 observed.origin,
                 crate::local_runtime::session::observation::SessionNodeOriginObservation::Fork {
                     ref source_session, ref source_node, ..
-                } if *source_session == current.0 && observed.parent.as_ref() == Some(source_node)
+                } if (*source_session == current.0 && observed.parent.as_ref() == Some(source_node))
+                    || (*source_session != current.0 && observed.parent.is_none())
             );
             let (retained, source_journal_through, parent) = if fork {
                 let read = catalog.read_origin(&current.0, &current.1)?;
@@ -339,7 +351,10 @@ impl SessionController {
             let catalog = self.catalog.lock().await;
             catalog.lineage(id, node)?.0
         };
-        let segments = if selected.parent.is_some() {
+        let segments = if matches!(
+            selected.origin,
+            super::super::session::SessionNodeOrigin::Fork { .. }
+        ) {
             self.lineage_segments(id, &selected.id).await?
         } else {
             Vec::new()

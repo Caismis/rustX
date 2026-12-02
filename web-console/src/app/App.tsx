@@ -409,7 +409,7 @@ export function AppSurface({ client, workspaceHost, workspaceAuthority, connecti
         { id: 'workflows', label: tx('workflows:nav.label'), icon: <SidebarIcon name="workflow"/>, select: () => shell.send({ type: 'WORKFLOWS' }) },
         { id: 'subagents', label: tx('resources:subagents.nav'), icon: <SidebarIcon name="bot"/>, select: () => shell.send({type:'RESOURCES',module:'subagents'}) },
         { id: 'mcp', label: tx('resources:mcp.title'), icon: <McpIcon size={18}/>, select: () => shell.send({type:'RESOURCES',module:'mcp'}) },
-        { id: 'hooks', label: tx('resources:hooks.title'), icon: <SidebarIcon name="braces"/>, select: () => shell.send({type:'RESOURCES',module:'hooks'}) },
+        { id: 'hooks', label: tx('resources:hooks.title'), icon: <SidebarIcon name="webhook"/>, select: () => shell.send({type:'RESOURCES',module:'hooks'}) },
         { id: 'skills', label: tx('resources:skills.title'), icon: <SidebarIcon name="braces"/>, select: () => shell.send({type:'RESOURCES',module:'skills'}) },
         { id: 'schedules', label: tx('sidebar:navigation.schedules'), icon: <SidebarIcon name="clock"/>, select: () => shell.send({ type: 'SCHEDULES' }) },
       ]}

@@ -44,8 +44,28 @@ pub(super) fn reserve(
         return Err(Error::InvalidReference("invalid hook occurrence".into()));
     }
     let digest = blake3::hash(encode(plan)?.as_bytes()).to_hex().to_string();
-    let inserted = tx.execute("INSERT INTO hook_occurrences(occurrence_key,attempt_id,phase,phase_budget_ms,budget_started_at_utc,plan_digest,turn_id,budget_clock_owner,budget_clock_tick,last_wall_utc) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?5) ON CONFLICT(occurrence_key) DO NOTHING",
-        params![plan.key,plan.attempt_id.as_ref().map(AttemptId::as_str),encode(&plan.phase)?,plan.phase_budget_ms,runnable_at.map(|t|t.timestamp_millis()),digest,plan.turn_id.as_ref().map(rustx_types::runtime::identity::TurnId::as_str),clock.owner,clock.tick()]).map_err(sql)?;
+    let inserted = tx
+        .execute(
+            "INSERT INTO hook_occurrences(occurrence_key, attempt_id, phase, phase_budget_ms,
+                 budget_started_at_utc, plan_digest, turn_id, budget_clock_owner,
+                 budget_clock_tick, last_wall_utc)
+                 VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?5)
+                 ON CONFLICT(occurrence_key) DO NOTHING",
+            params![
+                plan.key,
+                plan.attempt_id.as_ref().map(AttemptId::as_str),
+                encode(&plan.phase)?,
+                plan.phase_budget_ms,
+                runnable_at.map(|t| t.timestamp_millis()),
+                digest,
+                plan.turn_id
+                    .as_ref()
+                    .map(rustx_types::runtime::identity::TurnId::as_str),
+                clock.owner,
+                clock.tick()
+            ],
+        )
+        .map_err(sql)?;
     if inserted == 0 {
         let identical: bool = tx
             .query_row(
@@ -66,8 +86,19 @@ pub(super) fn reserve(
         if rule.scoped_rule_id.is_empty() || rule.deadline_ms == 0 {
             return Err(Error::InvalidReference("invalid frozen hook rule".into()));
         }
-        tx.execute("INSERT INTO hook_runs(occurrence_key,ordinal,scoped_rule_id,tool_call_id,frozen) VALUES(?1,?2,?3,?4,?5)",
-            params![plan.key,ordinal,rule.scoped_rule_id,rule.tool_call_id.as_ref().map_or("", |id|id.as_str()),encode(rule)?]).map_err(sql)?;
+        tx.execute(
+            "INSERT INTO hook_runs(occurrence_key, ordinal, scoped_rule_id, tool_call_id,
+                 frozen)
+                 VALUES(?1, ?2, ?3, ?4, ?5)",
+            params![
+                plan.key,
+                ordinal,
+                rule.scoped_rule_id,
+                rule.tool_call_id.as_ref().map_or("", |id| id.as_str()),
+                encode(rule)?
+            ],
+        )
+        .map_err(sql)?;
     }
     Ok(())
 }
@@ -104,7 +135,14 @@ impl SqliteConversationStore {
             return Ok(());
         }
         if status == Status::Checking && displaced {
-            let mut statement=tx.prepare_cached("SELECT ordinal FROM hook_runs WHERE occurrence_key=?1 AND state<3 ORDER BY ordinal").map_err(sql)?;
+            let mut statement = tx
+                .prepare_cached(
+                    "SELECT ordinal
+                 FROM hook_runs
+                 WHERE occurrence_key=?1 AND state<3
+                 ORDER BY ordinal",
+                )
+                .map_err(sql)?;
             let pending = statement
                 .query_map([key], |row| row.get::<_, usize>(0))
                 .map_err(sql)?
@@ -189,23 +227,63 @@ impl HookStore for SqliteConversationStore {
         gates: &[(HookFence, HookDisposition)],
         reason: &str,
     ) -> Result<crate::hooks::StopBoundary, Error> {
+        use crate::hooks::StopBoundaryState;
+        use rustx_types::hooks::HookDecision;
+
         crate::process_death::reach("before:hook_continuation_queued");
-        let result=self.hook_write(|tx|{
-            let frontier=super::recovery_frontier::read(tx)?;
-            if frontier.stop_boundary.as_ref()!=Some(boundary) || boundary.state!=crate::hooks::StopBoundaryState::PendingHooks {
-                return Err(Error::InvalidReference("Stop boundary lost its owner".into()));
+
+        let result = self.hook_write(|tx| {
+            let frontier = super::recovery_frontier::read(tx)?;
+            if frontier.stop_boundary.as_ref() != Some(boundary)
+                || boundary.state != StopBoundaryState::PendingHooks
+            {
+                return Err(Error::InvalidReference(
+                    "Stop boundary lost its owner".into(),
+                ));
             }
-            let mut continuation=false;
-            for (fence,disposition) in gates {
-                let result:String=tx.query_row("SELECT outcome FROM hook_runs WHERE occurrence_key=?1 AND ordinal=?2 AND state=2 AND owner_id=?3 AND claim_epoch=?4",params![fence.occurrence_key,fence.ordinal,fence.owner_id,fence.claim_epoch],|r|r.get(0)).map_err(sql)?;
-                if matches!(decode::<HookOutcome>(&result)?,HookOutcome::Returned{reply:rustx_types::hooks::HookDecision::ContinueOnce{reason:ref saved}} if saved==reason) {
-                    continuation=true;
-                } else {self.hook_journal().apply(tx,fence,*disposition)?;}
+            let mut found = false;
+            for (fence, disposition) in gates {
+                if fence.occurrence_key != boundary.key {
+                    return Err(Error::InvalidReference(
+                        "Stop receipt belongs to another boundary".into(),
+                    ));
+                }
+                let saved: String = tx
+                    .query_row(
+                        "SELECT outcome FROM hook_runs WHERE occurrence_key=?1 AND ordinal=?2
+                     AND state=2 AND owner_id=?3 AND claim_epoch=?4",
+                        params![
+                            boundary.key,
+                            fence.ordinal,
+                            fence.owner_id,
+                            fence.claim_epoch
+                        ],
+                        |row| row.get(0),
+                    )
+                    .map_err(sql)?;
+                match decode(&saved)? {
+                    HookOutcome::Returned {
+                        reply: HookDecision::ContinueOnce { reason: proposed },
+                    } => {
+                        if found || proposed != reason {
+                            return Err(Error::InvalidReference(
+                                "conflicting Stop continuation".into(),
+                            ));
+                        }
+                        found = true;
+                    }
+                    _ => self.hook_journal().apply(tx, fence, *disposition)?,
+                }
             }
-            let mut next=boundary.clone();
-            if !continuation {return Err(storage("missing recorded continuation"));}
-            next.state=crate::hooks::StopBoundaryState::ContinuationQueued{reason:reason.into()};
-            self.hook_journal().stop_transition(tx,&boundary.attempt_id,Some(next.clone()))?;
+            if !found {
+                return Err(storage("missing recorded continuation"));
+            }
+            let mut next = boundary.clone();
+            next.state = StopBoundaryState::ContinuationQueued {
+                reason: reason.into(),
+            };
+            self.hook_journal()
+                .stop_transition(tx, &boundary.attempt_id, Some(next.clone()))?;
             Ok(next)
         })?;
         crate::process_death::reach("after:hook_continuation_queued");
@@ -221,14 +299,36 @@ impl HookStore for SqliteConversationStore {
         if plan.phase != HookPhase::UserPromptSubmit || submission.correlation.is_empty() {
             return Err(Error::InvalidReference("invalid hook submission".into()));
         }
-        self.hook_write(|tx|{
-            let existing:Option<String>=tx.query_row("SELECT submission FROM hook_submissions WHERE correlation=?1",[&submission.correlation],|r|r.get(0)).optional().map_err(sql)?;
-            if let Some(existing)=existing {
-                if existing!=encode(submission)? { return Err(Error::CorrelationConflict{correlation:submission.correlation.clone()}); }
+        self.hook_write(|tx| {
+            let existing: Option<String> = tx
+                .query_row(
+                    "SELECT submission FROM hook_submissions WHERE correlation=?1",
+                    [&submission.correlation],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(sql)?;
+            if let Some(existing) = existing {
+                if existing != encode(submission)? {
+                    return Err(Error::CorrelationConflict {
+                        correlation: submission.correlation.clone(),
+                    });
+                }
                 return Ok(false);
             }
-            reserve(tx,plan,Some(now),&self.conn.hook_clock)?;
-            tx.execute("INSERT INTO hook_submissions(correlation,occurrence_key,submission,status,gates) VALUES(?1,?2,?3,?4,'[]')",params![submission.correlation,plan.key,encode(submission)?,encode(&HookSubmissionStatus::Checking)?]).map_err(sql)?;
+            reserve(tx, plan, Some(now), &self.conn.hook_clock)?;
+            tx.execute(
+                "INSERT INTO hook_submissions(correlation, occurrence_key, submission, status,
+                 gates)
+                 VALUES(?1, ?2, ?3, ?4, '[]')",
+                params![
+                    submission.correlation,
+                    plan.key,
+                    encode(submission)?,
+                    encode(&HookSubmissionStatus::Checking)?
+                ],
+            )
+            .map_err(sql)?;
             Ok(true)
         })
     }
@@ -240,13 +340,32 @@ impl HookStore for SqliteConversationStore {
         gates: &[(HookFence, HookDisposition)],
     ) -> Result<(), Error> {
         use crate::hooks::HookSubmissionStatus as Status;
-        self.hook_write(|tx|{
-            let status=reason.map_or(Status::Authorized,|reason|Status::Rejected {reason:reason.into()});
-            let count=tx.execute("UPDATE hook_submissions SET gates=?2,status=?3 WHERE occurrence_key=?1 AND status=?4",
-                params![key,encode(&gates)?,encode(&status)?,encode(&Status::Checking)?]).map_err(sql)?;
-            if count!=1 {return Err(Error::TransactionInvalid("submission decision already settled".into()));}
+        self.hook_write(|tx| {
+            let status = reason.map_or(Status::Authorized, |reason| Status::Rejected {
+                reason: reason.into(),
+            });
+            let count = tx
+                .execute(
+                    "UPDATE hook_submissions
+                 SET gates=?2, status=?3
+                 WHERE occurrence_key=?1 AND status=?4",
+                    params![
+                        key,
+                        encode(&gates)?,
+                        encode(&status)?,
+                        encode(&Status::Checking)?
+                    ],
+                )
+                .map_err(sql)?;
+            if count != 1 {
+                return Err(Error::TransactionInvalid(
+                    "submission decision already settled".into(),
+                ));
+            }
             if reason.is_some() {
-                for (fence,receipt) in gates {self.hook_journal().apply(tx,fence,*receipt)?;}
+                for (fence, receipt) in gates {
+                    self.hook_journal().apply(tx, fence, *receipt)?;
+                }
             }
             Ok(())
         })
@@ -274,7 +393,14 @@ impl HookStore for SqliteConversationStore {
     fn unfinished_submissions(&self) -> Result<Vec<(String, crate::hooks::HookSubmission)>, Error> {
         use crate::hooks::HookSubmissionStatus as Status;
         let conn = self.lock()?;
-        let mut stmt=conn.prepare_cached("SELECT occurrence_key,submission FROM hook_submissions WHERE status IN (?1,?2) ORDER BY occurrence_key").map_err(sql)?;
+        let mut stmt = conn
+            .prepare_cached(
+                "SELECT occurrence_key, submission
+                 FROM hook_submissions
+                 WHERE status IN (?1, ?2)
+                 ORDER BY occurrence_key",
+            )
+            .map_err(sql)?;
         stmt.query_map(
             params![encode(&Status::Checking)?, encode(&Status::Authorized)?],
             |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
@@ -297,9 +423,20 @@ impl HookStore for SqliteConversationStore {
 
     fn start_hook_budget(&self, key: &str, now: DateTime<Utc>) -> Result<(), Error> {
         self.hook_write(|tx| {
-            tx.execute("UPDATE hook_occurrences SET budget_started_at_utc=?2,budget_clock_owner=?3,budget_clock_tick=?4,last_wall_utc=?2 WHERE occurrence_key=?1 AND budget_started_at_utc IS NULL",
-                params![key,now.timestamp_millis(),self.conn.hook_clock.owner,self.conn.hook_clock.tick()]).map_err(sql)?;
-            Budget::read(tx,key)?;
+            tx.execute(
+                "UPDATE hook_occurrences
+                 SET budget_started_at_utc=?2, budget_clock_owner=?3, budget_clock_tick=?4,
+                 last_wall_utc=?2
+                 WHERE occurrence_key=?1 AND budget_started_at_utc IS NULL",
+                params![
+                    key,
+                    now.timestamp_millis(),
+                    self.conn.hook_clock.owner,
+                    self.conn.hook_clock.tick()
+                ],
+            )
+            .map_err(sql)?;
+            Budget::read(tx, key)?;
             Ok(())
         })
     }
@@ -316,33 +453,91 @@ impl HookStore for SqliteConversationStore {
             return Err(Error::InvalidReference("empty hook owner".into()));
         }
         crate::process_death::reach("before:hook_dispatch_claim");
-        let result=self.hook_write(|tx| {
-            let (state,frozen):(u8,String)=tx.query_row("SELECT state,frozen FROM hook_runs WHERE occurrence_key=?1 AND ordinal=?2",params![key,ordinal],|r|Ok((r.get(0)?,r.get(1)?))).map_err(sql)?;
-            if state!=0 {return Ok(HookClaimResult::AlreadyClaimed);}
-            let budget=Budget::read(tx,key)?;
-            let remaining=budget.charge(tx,key,&self.conn.hook_clock,now.timestamp_millis(),monotonic_elapsed_ms)?;
+        let result = self.hook_write(|tx| {
+            let (state, frozen): (u8, String) = tx
+                .query_row(
+                    "SELECT state,frozen FROM hook_runs WHERE occurrence_key=?1 AND ordinal=?2",
+                    params![key, ordinal],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .map_err(sql)?;
+            if state != 0 {
+                return Ok(HookClaimResult::AlreadyClaimed);
+            }
+            let budget = Budget::read(tx, key)?;
+            let remaining = budget.charge(
+                tx,
+                key,
+                &self.conn.hook_clock,
+                now.timestamp_millis(),
+                monotonic_elapsed_ms,
+            )?;
             if remaining == 0 {
-                let phase:String=tx.query_row("SELECT phase FROM hook_occurrences WHERE occurrence_key=?1",[key],|r|r.get(0)).map_err(sql)?;
-                let mut statement=tx.prepare_cached("SELECT ordinal FROM hook_runs WHERE occurrence_key=?1 AND state=0 ORDER BY ordinal").map_err(sql)?;
-                let pending=statement.query_map([key],|r|r.get::<_,usize>(0)).map_err(sql)?.collect::<Result<Vec<_>,_>>().map_err(sql)?;
+                let phase: String = tx
+                    .query_row(
+                        "SELECT phase FROM hook_occurrences WHERE occurrence_key=?1",
+                        [key],
+                        |r| r.get(0),
+                    )
+                    .map_err(sql)?;
+                let mut statement = tx
+                    .prepare_cached(
+                        "SELECT ordinal
+                 FROM hook_runs
+                 WHERE occurrence_key=?1 AND state=0
+                 ORDER BY ordinal",
+                    )
+                    .map_err(sql)?;
+                let pending = statement
+                    .query_map([key], |r| r.get::<_, usize>(0))
+                    .map_err(sql)?
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(sql)?;
                 drop(statement);
-                let stop=decode::<HookPhase>(&phase)?==HookPhase::Stop;
+                let stop = decode::<HookPhase>(&phase)? == HookPhase::Stop;
                 for item in pending {
-                    let skipped=stop && item>ordinal;
-                    let disposition=if skipped {HookDisposition::SkippedAfterPriorFailure}else{HookDisposition::PhaseBudgetExhausted};
-                    let exhausted=(!skipped).then(||encode(&HookOutcome::PhaseBudgetExhausted)).transpose()?;
-                    tx.execute("UPDATE hook_runs SET state=3,outcome=?3,disposition=?4 WHERE occurrence_key=?1 AND ordinal=?2 AND state=0",
-                        params![key,item,exhausted,encode(&disposition)?]).map_err(sql)?;
-                    self.hook_journal().append_hook_fact(tx,key,item,Some(disposition))?;
+                    let skipped = stop && item > ordinal;
+                    let disposition = if skipped {
+                        HookDisposition::SkippedAfterPriorFailure
+                    } else {
+                        HookDisposition::PhaseBudgetExhausted
+                    };
+                    let exhausted = (!skipped)
+                        .then(|| encode(&HookOutcome::PhaseBudgetExhausted))
+                        .transpose()?;
+                    tx.execute(
+                        "UPDATE hook_runs
+                 SET state=3, outcome=?3, disposition=?4
+                 WHERE occurrence_key=?1 AND ordinal=?2 AND state=0",
+                        params![key, item, exhausted, encode(&disposition)?],
+                    )
+                    .map_err(sql)?;
+                    self.hook_journal()
+                        .append_hook_fact(tx, key, item, Some(disposition))?;
                 }
                 return Ok(HookClaimResult::BudgetExhausted);
             }
             let rule: FrozenHook = decode(&frozen)?;
-            let epoch = tx.query_row("UPDATE hook_runs SET state=1,owner_id=?3,claim_epoch=claim_epoch+1 WHERE occurrence_key=?1 AND ordinal=?2 AND state=0 RETURNING claim_epoch", params![key,ordinal,owner], |r| r.get(0)).map_err(sql)?;
-            self.hook_journal().append_hook_fact(tx,key,ordinal,None)?;
+            let epoch = tx
+                .query_row(
+                    "UPDATE hook_runs
+                 SET state=1, owner_id=?3, claim_epoch=claim_epoch+1
+                 WHERE occurrence_key=?1 AND ordinal=?2 AND state=0
+                 RETURNING claim_epoch",
+                    params![key, ordinal, owner],
+                    |r| r.get(0),
+                )
+                .map_err(sql)?;
+            self.hook_journal()
+                .append_hook_fact(tx, key, ordinal, None)?;
             Ok(HookClaimResult::Claimed(HookClaim {
                 deadline_ms: remaining.min(rule.deadline_ms),
-                fence: HookFence { occurrence_key:key.into(), ordinal,owner_id:owner.into(),claim_epoch:epoch },
+                fence: HookFence {
+                    occurrence_key: key.into(),
+                    ordinal,
+                    owner_id: owner.into(),
+                    claim_epoch: epoch,
+                },
             }))
         })?;
         crate::process_death::reach("after:hook_dispatch_claim");
@@ -358,10 +553,32 @@ impl HookStore for SqliteConversationStore {
     ) -> Result<(), Error> {
         crate::process_death::reach("before:hook_result_recorded");
         self.hook_write(|tx| {
-            let count = tx.execute("UPDATE hook_runs SET state=2,outcome=?5,evidence=?6 WHERE occurrence_key=?1 AND ordinal=?2 AND owner_id=?3 AND claim_epoch=?4 AND state=1",
-                params![fence.occurrence_key,fence.ordinal,fence.owner_id,fence.claim_epoch,encode(outcome)?,evidence.map(encode).transpose()?]).map_err(sql)?;
-            if count != 1 { return Err(Error::InvalidReference("stale hook claim".into())); }
-            Budget::read(tx,&fence.occurrence_key)?.charge(tx,&fence.occurrence_key,&self.conn.hook_clock,Utc::now().timestamp_millis(),elapsed_ms)?;
+            let count = tx
+                .execute(
+                    "UPDATE hook_runs
+                 SET state=2, outcome=?5, evidence=?6
+                 WHERE occurrence_key=?1 AND ordinal=?2 AND owner_id=?3 AND claim_epoch=?4 AND
+                 state=1",
+                    params![
+                        fence.occurrence_key,
+                        fence.ordinal,
+                        fence.owner_id,
+                        fence.claim_epoch,
+                        encode(outcome)?,
+                        evidence.map(encode).transpose()?
+                    ],
+                )
+                .map_err(sql)?;
+            if count != 1 {
+                return Err(Error::InvalidReference("stale hook claim".into()));
+            }
+            Budget::read(tx, &fence.occurrence_key)?.charge(
+                tx,
+                &fence.occurrence_key,
+                &self.conn.hook_clock,
+                Utc::now().timestamp_millis(),
+                elapsed_ms,
+            )?;
             Ok(())
         })?;
         crate::process_death::reach("after:hook_result_recorded");
@@ -390,12 +607,30 @@ impl HookStore for SqliteConversationStore {
 
     fn recover_hook_owner(&self, key: &str, owner: &str) -> Result<(), Error> {
         self.hook_write(|tx| {
-            let phase:String=tx.query_row("SELECT phase FROM hook_occurrences WHERE occurrence_key=?1",[key],|row|row.get(0)).map_err(sql)?;
-            if matches!(decode::<HookPhase>(&phase)?,HookPhase::PreToolUse|HookPhase::PostToolUse) || owner.is_empty() {
-                return Err(Error::InvalidReference("recovery cannot take a tool hook dispatch claim".into()));
+            let phase: String = tx
+                .query_row(
+                    "SELECT phase FROM hook_occurrences WHERE occurrence_key=?1",
+                    [key],
+                    |row| row.get(0),
+                )
+                .map_err(sql)?;
+            if matches!(
+                decode::<HookPhase>(&phase)?,
+                HookPhase::PreToolUse | HookPhase::PostToolUse
+            ) || owner.is_empty()
+            {
+                return Err(Error::InvalidReference(
+                    "recovery cannot take a tool hook dispatch claim".into(),
+                ));
             }
-            tx.execute("UPDATE hook_runs SET outcome=CASE WHEN state=1 THEN ?3 ELSE outcome END, state=2,claim_epoch=claim_epoch+1,owner_id=?2
-                WHERE occurrence_key=?1 AND state IN (1,2)",params![key,owner,encode(&HookOutcome::OutcomeUnknown)?]).map_err(sql)?;
+            tx.execute(
+                "UPDATE hook_runs
+                 SET outcome=CASE WHEN state=1 THEN ?3 ELSE outcome END, state=2,
+                 claim_epoch=claim_epoch+1, owner_id=?2
+                 WHERE occurrence_key=?1 AND state IN (1, 2)",
+                params![key, owner, encode(&HookOutcome::OutcomeUnknown)?],
+            )
+            .map_err(sql)?;
             Ok(())
         })
     }
@@ -408,10 +643,16 @@ impl HookStore for SqliteConversationStore {
 
     fn read_hook_occurrence(&self, key: &str) -> Result<Option<HookOccurrence>, Error> {
         let connection = self.lock()?;
-        let header:Option<(String,Option<String>,Option<String>,u64)>=connection.query_row(
-            "SELECT phase,attempt_id,turn_id,phase_budget_ms FROM hook_occurrences WHERE occurrence_key=?1",
-            [key],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))
-        ).optional().map_err(sql)?;
+        let header: Option<(String, Option<String>, Option<String>, u64)> = connection
+            .query_row(
+                "SELECT phase, attempt_id, turn_id, phase_budget_ms
+                 FROM hook_occurrences
+                 WHERE occurrence_key=?1",
+                [key],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .optional()
+            .map_err(sql)?;
         let Some((phase, attempt, turn, phase_budget_ms)) = header else {
             return Ok(None);
         };
@@ -435,7 +676,14 @@ impl HookStore for SqliteConversationStore {
 
     fn read_hook_runs(&self, key: &str) -> Result<Vec<HookRun>, Error> {
         let connection = self.lock()?;
-        let mut stmt = connection.prepare_cached("SELECT frozen,state,outcome,disposition,owner_id,claim_epoch,ordinal FROM hook_runs WHERE occurrence_key=?1 ORDER BY ordinal").map_err(sql)?;
+        let mut stmt = connection
+            .prepare_cached(
+                "SELECT frozen, state, outcome, disposition, owner_id, claim_epoch, ordinal
+                 FROM hook_runs
+                 WHERE occurrence_key=?1
+                 ORDER BY ordinal",
+            )
+            .map_err(sql)?;
         let mut rows = stmt.query([key]).map_err(sql)?;
         let mut runs = vec![];
         while let Some(row) = rows.next().map_err(sql)? {

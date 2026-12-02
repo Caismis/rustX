@@ -822,3 +822,7 @@ bounded field reads. A fork persists its immediate source's Journal ceiling.
 List, detail and field reads use that source's Journal coordinates together
 with the inherited Ledger prefix. This preserves a rejected submission between
 two forks at the same message position.
+
+A fork that creates an independent Session uses the same source
+boundary as an in-Session branch. If a separately owned source is deleted,
+its composed cursors expire. The destination can still read its own records.

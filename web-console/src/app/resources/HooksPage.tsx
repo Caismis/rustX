@@ -45,7 +45,7 @@ export function HooksPage({ client, session }: Props) {
         {(['user', 'workspace'] as const).map(value => <button type="button" key={value}
           className={scope === value ? `${catalogCss.tab} ${catalogCss.tabActive}` : catalogCss.tab}
           aria-pressed={scope === value} onClick={() => setScope(value)}>
-          {tx(value === 'user' ? 'resources:scope.global' : 'resources:scope.workspace')}
+          {tx(value === 'user' ? 'resources:hooks.user' : 'resources:scope.workspace')}
         </button>)}
       </div>
       {scope === 'workspace' && directory && <span title={directory} className="truncate">{directory}</span>}
@@ -58,7 +58,7 @@ export function HooksPage({ client, session }: Props) {
           <th scope="col" key={column} className="px-2 py-3">{tx(`resources:hooks.${column}`)}</th>)}
       </tr></thead><tbody>{data.rules.map(rule => <tr key={rule.id} className="border-t">
         <th scope="row" className="px-2 py-3">{rule.id}</th><td>{rule.phase}</td><td>{rule.handler}</td>
-        <td>{rule.tool_id ?? '—'}</td><td>{tx(rule.source === 'user' ? 'resources:scope.global' : 'resources:scope.workspace')}</td>
+        <td>{rule.tool_id ?? '—'}</td><td>{tx(rule.source === 'user' ? 'resources:hooks.user' : 'resources:scope.workspace')}</td>
         <td>{tx(`resources:hooks.${rule.status}`)}</td>
       </tr>)}</tbody></table></div>}
   </section>;

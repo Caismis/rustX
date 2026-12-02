@@ -26,7 +26,7 @@ use crate::tools::mcp::{McpServerBinding, McpServerBindings, McpTransportConfig}
 use crate::tools::types::ToolInvocationPolicy;
 
 /// The only current runtime configuration schema version this runtime accepts.
-/// Version 13 combines shared Auxiliary selection, resource permissions and automatic compaction.
+/// Version 14 adds scoped lifecycle hooks, phase budgets and Workspace grants.
 pub const CURRENT_RUNTIME_SCHEMA_VERSION: u32 = 14;
 
 /// Resolved policies and Root profile within one published configuration.

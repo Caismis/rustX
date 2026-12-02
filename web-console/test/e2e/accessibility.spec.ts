@@ -134,6 +134,14 @@ for (const width of [390, 820, 1280, 1600]) test(`one product keyboard and edito
     const leave = page.getByRole('button', { name: 'Discard and leave', exact: true });
     if (await leave.isVisible()) await leave.click();
     const mcp=page.getByRole('region',{name:'MCP servers',exact:true});
+    const rail = page.getByRole('navigation', { name: 'Primary navigation' });
+    const hooksLink = rail.getByRole('button', { name: 'Hooks', exact: true });
+    await tabTo(hooksLink); await page.keyboard.press('Enter');
+    await expect(hooksLink).toHaveAttribute('aria-current', 'page');
+    const hooks = page.getByRole('region', { name: 'Hooks', exact: true });
+    await tabTo(hooks.getByRole('button', { name: 'User', exact: true })); await page.keyboard.press('Enter');
+    await expect(hooks.getByText('No hooks configured in this scope.')).toBeVisible();
+    await tabTo(rail.getByRole('button', { name: 'MCP servers', exact: true })); await page.keyboard.press('Enter');
     await tabTo(mcp.getByRole('tab',{selected:true}));await page.keyboard.press('End');
     await tabTo(mcp.getByRole('button', { name: '＋ New MCP server', exact: true })); await page.keyboard.press('Enter');
     await tabTo(mcp.getByLabel('Name', { exact: true })); await page.keyboard.type('keyboard-draft');

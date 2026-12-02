@@ -483,17 +483,38 @@ impl CommandOperation {
 mod tests {
     use super::*;
     use rustx_types::hooks::HookDecision;
+    use std::os::unix::fs::PermissionsExt as _;
 
     #[tokio::test(flavor = "multi_thread")]
     async fn client_hook_receives_one_json_value_and_settles_without_a_tool_call() {
         let root = tempfile::tempdir().unwrap();
         let workspace = root.path().join("workspace");
         std::fs::create_dir(&workspace).unwrap();
-        let execution = crate::session_execution_support::ExecutionFixture::new(&workspace);
+        let private = (cfg!(target_os = "linux")
+            && std::env::var_os("RUSTX_MOUNT_VIEW_PROOF").is_some())
+        .then(|| tempfile::tempdir().unwrap());
+        let physical = private
+            .as_ref()
+            .map_or(workspace.as_path(), tempfile::TempDir::path);
+        let execution = crate::session_execution_support::ExecutionFixture::with_mount_view(
+            &workspace,
+            private.as_ref().map(tempfile::TempDir::path),
+        );
         let program =
             r#"cat > hook-input && printf '%s' '{"version":1,"result":{"decision":"allow"}}'"#;
+        if private.is_some() {
+            std::fs::write(workspace.join("check-hook"), "#!/bin/sh\ntouch server-ran").unwrap();
+            std::fs::set_permissions(
+                workspace.join("check-hook"),
+                std::fs::Permissions::from_mode(0o700),
+            )
+            .unwrap();
+        }
+        let executable = physical.join("check-hook");
+        std::fs::write(&executable, format!("#!/bin/sh\n{program}")).unwrap();
+        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
         let handler = HookHandler::Command {
-            argv: vec!["/bin/sh".into(), "-c".into(), program.into()],
+            argv: vec!["./check-hook".into()],
             cwd: None,
             env: std::collections::BTreeMap::default(),
             sensitive_env: std::collections::BTreeMap::default(),
@@ -523,6 +544,10 @@ mod tests {
                 reply: HookDecision::Allow
             }
         );
-        assert_eq!(std::fs::read(workspace.join("hook-input")).unwrap(), event);
+        assert_eq!(std::fs::read(physical.join("hook-input")).unwrap(), event);
+        if private.is_some() {
+            assert!(!workspace.join("server-ran").exists());
+            assert!(!workspace.join("hook-input").exists());
+        }
     }
 }

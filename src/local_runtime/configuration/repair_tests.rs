@@ -222,7 +222,7 @@ fn the_issue_example_converges_to_its_documented_result() {
     assert_eq!(
         plan.changes,
         vec![
-            ConfigRepairChange::UpdatedSchemaVersion { from: 8, to: 13 },
+            ConfigRepairChange::UpdatedSchemaVersion { from: 8, to: 14 },
             // Issue #544: the whole obsolete native_tools overlay is unknown.
             removed(""),
             removed("agent.plugins.todo"),
@@ -446,7 +446,7 @@ fn explicit_schema_versions_are_normalized_and_omission_is_preserved() {
         let text = format!("schema_version = {from} # authored\n");
         assert_eq!(
             changes(&text),
-            vec![ConfigRepairChange::UpdatedSchemaVersion { from, to: 13 }]
+            vec![ConfigRepairChange::UpdatedSchemaVersion { from, to: 14 }]
         );
         assert_eq!(candidate(&text), "schema_version = 14 # authored\n");
     }
@@ -3312,7 +3312,7 @@ fn a_repair_growing_past_the_bound_is_unresolved_without_a_backup() {
     assert_eq!(receipt.status, ConfigRepairStatus::Unresolved);
     assert_eq!(
         receipt.changes,
-        [ConfigRepairChange::UpdatedSchemaVersion { from: 9, to: 13 }]
+        [ConfigRepairChange::UpdatedSchemaVersion { from: 9, to: 14 }]
     );
     assert!(!receipt.backup_available);
     assert!(receipt.after_revision.is_none());

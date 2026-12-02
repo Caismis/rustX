@@ -441,6 +441,11 @@
       "description": "The declared source of one provider credential.\n\nThe syntax is exactly two forms and is never extended implicitly: a\nliteral string, or `$ENV_VAR`.",
       "type": "string"
     },
+    "EnvironmentReference": {
+      "description": "A validated reference, written as `$ENV_VAR` only in declared secret fields.",
+      "pattern": "^\\$[A-Za-z_][A-Za-z0-9_]*$",
+      "type": "string"
+    },
     "ExecutionPermissionMode": {
       "description": "The runtime-wide execution-permission mode.\n\nModes are built into Rust and are not extensible through TOML presets.\nChanging mode never changes Tool Registry membership, model-facing names,\ntool Schema, MCP discovery, or capability selection.",
       "oneOf": [
@@ -470,6 +475,116 @@
           "type": "boolean"
         }
       },
+      "type": "object"
+    },
+    "HookHandler": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "argv": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "cwd": {
+              "type": [
+                "string"
+              ]
+            },
+            "env": {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "type": "object"
+            },
+            "sensitive_env": {
+              "additionalProperties": {
+                "$ref": "#/$defs/EnvironmentReference"
+              },
+              "type": "object"
+            },
+            "type": {
+              "const": "command",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "argv"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "arguments": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "server": {
+              "$ref": "#/$defs/McpServerId"
+            },
+            "tool": {
+              "type": "string"
+            },
+            "type": {
+              "const": "mcp_tool",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "server",
+            "tool",
+            "arguments"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "HookPhase": {
+      "enum": [
+        "session_start",
+        "user_prompt_submit",
+        "pre_tool_use",
+        "post_tool_use",
+        "stop"
+      ],
+      "type": "string"
+    },
+    "HookRule": {
+      "additionalProperties": false,
+      "properties": {
+        "deadline_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "handler": {
+          "$ref": "#/$defs/HookHandler"
+        },
+        "id": {
+          "type": "string"
+        },
+        "phase": {
+          "$ref": "#/$defs/HookPhase"
+        },
+        "tool_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ToolId"
+            }
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "phase",
+        "handler",
+        "deadline_ms"
+      ],
       "type": "object"
     },
     "IdleLiveness": {
@@ -507,6 +622,10 @@
           "type": "object"
         }
       ]
+    },
+    "McpServerId": {
+      "description": "Identifies an MCP server bound to the runtime.",
+      "type": "string"
     },
     "McpStartupPolicyLayer": {
       "additionalProperties": false,
@@ -925,6 +1044,10 @@
       },
       "type": "object"
     },
+    "ToolId": {
+      "description": "Identifies a tool definition in the capability set.",
+      "type": "string"
+    },
     "ToolsLayer": {
       "additionalProperties": false,
       "properties": {
@@ -950,6 +1073,31 @@
     "WorkflowId": {
       "description": "The configured workflow identity.\n\nThis is both the catalog key and the eventual model-facing Tool name. It\nis deliberately not repeated inside YAML.",
       "type": "string"
+    },
+    "WorkspaceHookGrant": {
+      "additionalProperties": false,
+      "properties": {
+        "execution_digest": {
+          "type": "string"
+        },
+        "rule_id": {
+          "type": "string"
+        },
+        "tool_contract_digest": {
+          "type": [
+            "string"
+          ]
+        },
+        "workspace": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "workspace",
+        "rule_id",
+        "execution_digest"
+      ],
+      "type": "object"
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -992,6 +1140,22 @@
         "object"
       ]
     },
+    "hook_grants": {
+      "items": {
+        "$ref": "#/$defs/WorkspaceHookGrant"
+      },
+      "type": [
+        "array"
+      ]
+    },
+    "hooks": {
+      "items": {
+        "$ref": "#/$defs/HookRule"
+      },
+      "type": [
+        "array"
+      ]
+    },
     "mcp_startup_policy": {
       "anyOf": [
         {
@@ -1009,6 +1173,39 @@
     "models": {
       "additionalProperties": {
         "$ref": "#/$defs/Model"
+      },
+      "type": [
+        "object"
+      ]
+    },
+    "phase_budget_ms": {
+      "additionalProperties": false,
+      "properties": {
+        "post_tool_use": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "pre_tool_use": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "session_start": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "stop": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "user_prompt_submit": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
       },
       "type": [
         "object"
