@@ -16,8 +16,8 @@ use rustx::model::event::ModelEvent;
 use rustx::model::finish::ModelFinishReason;
 use rustx::runtime::identity::ToolId;
 use rustx::runtime_client::{
-    RuntimeClientEvent, RuntimeClientHost, RuntimeClientProtocolEvent,
-    RuntimeClientRequest, RuntimeClientResult,
+    RuntimeClientEvent, RuntimeClientHost, RuntimeClientProtocolEvent, RuntimeClientRequest,
+    RuntimeClientResult,
 };
 use rustx::tools::executor::ToolRegistry;
 use rustx::tools::types::{ToolExecutionPolicy, ToolOrigin, ToolReplayPolicy};
