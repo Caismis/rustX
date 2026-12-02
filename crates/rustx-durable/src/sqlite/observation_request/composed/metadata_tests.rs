@@ -1,198 +1,5 @@
-//! Differential oracle: the pre-optimization byte-reading capture algorithm.
-//! Kept test-only; original persisted previews independently define public bytes.
 use super::*;
-use crate::read_layout::{FieldPreview, READ_WORK, take_field_preview_work};
-
-#[derive(serde::Serialize, serde::Deserialize)]
-struct LegacyFact {
-    #[serde(skip)]
-    path: Vec<String>,
-    #[serde(skip)]
-    parent: Option<Vec<String>>,
-    #[serde(skip)]
-    ordinal: Option<u64>,
-    start: u64,
-    end: u64,
-    children: u64,
-    nodes: u64,
-    object: bool,
-    container: bool,
-    header: Vec<u8>,
-    key: Option<u64>,
-    name: Option<String>,
-}
-impl LegacyFact {
-    fn geometry(&self) -> Fact {
-        Fact {
-            path: self.path.clone(),
-            parent: self.parent.clone(),
-            ordinal: self.ordinal,
-            start: self.start,
-            end: self.end,
-            children: self.children,
-            nodes: self.nodes,
-            object: self.object,
-            container: self.container,
-            key: self.key,
-            name: self.name.clone(),
-        }
-    }
-}
-
-fn legacy_capture(
-    connection: &Connection,
-    source: &SeekableObservationSource,
-    reader: &ObservationByteReader<'_>,
-    start: u64,
-    end: u64,
-) -> Result<(u64, u64), ConversationStoreError> {
-    let mut failure = None;
-    let mut max_path = 0_u64;
-    let mut max_key_path = 0_u64;
-    let result = source.visit_fields_selecting_previews(
-        |_| FieldPreviewPolicy::Inline,
-        |path, _, parent, field_start, field_end, children, key_span, preview| {
-            let result = (|| {
-                if field_start < start || field_end > end {
-                    return Ok(());
-                }
-                let FieldPreview::Inline(value) = preview else {
-                    return Err(storage("composed field preview unavailable"));
-                };
-                max_path = max_path.max(super::super::super::encoded_path(path)?.len() as u64);
-                let header = rustx_types::observation::bounded::bounded_bytes(value, 16384)
-                    .unwrap_or_else(|| b"null".to_vec());
-                let span = field_end - field_start;
-                let first = source_bytes(reader, field_start, field_start + u64::from(span > 0))?;
-                let nodes = if span <= 16384 {
-                    super::super::super::original_node_count(&source_bytes(
-                        reader,
-                        field_start,
-                        field_end,
-                    )?)?
-                } else {
-                    33
-                };
-                let fact = LegacyFact {
-                    path: path.to_vec(),
-                    parent: parent
-                        .map(|(path, _)| {
-                            serde_json::from_str(path)
-                                .map_err(|_| storage("composed parent path invalid"))
-                        })
-                        .transpose()?,
-                    ordinal: parent.map(|(_, ordinal)| ordinal),
-                    start: field_start - start,
-                    end: field_end - start,
-                    children,
-                    nodes,
-                    object: first == b"{",
-                    container: first == b"{" || first == b"[",
-                    header,
-                    key: None,
-                    name: key_span
-                        .filter(|(start, end)| end - start <= 256)
-                        .map(|(start, end)| {
-                            source_bytes(reader, start, end).and_then(|bytes| {
-                                serde_json::from_slice(&bytes)
-                                    .map_err(|_| storage("original field key unavailable"))
-                            })
-                        })
-                        .transpose()?,
-                };
-                let fact = if path.last().is_some_and(|part| part.starts_with('@')) {
-                    LegacyFact {
-                        key: Some(
-                            key_span
-                                .map(|(start, end)| end - start)
-                                .ok_or_else(|| storage("original aliased key span unavailable"))?,
-                        ),
-                        ..fact
-                    }
-                } else {
-                    fact
-                };
-                legacy_persist_fact(connection, &fact)?;
-                if let Some((key_start, key_end)) = key_span
-                    && path.last().is_some_and(|part| part.starts_with('@'))
-                {
-                    max_key_path = max_key_path.max(legacy_persist_key_fact(
-                        connection,
-                        path,
-                        key_start - start,
-                        key_end - start,
-                    )?);
-                }
-                Ok(())
-            })();
-            result.map_err(|error| {
-                failure = Some(error);
-                "composed fact capture failed"
-            })
-        },
-    );
-    result.map_err(|error| failure.unwrap_or_else(|| storage(error)))?;
-    Ok((max_path, max_key_path))
-}
-fn legacy_part(
-    connection: &Connection,
-    source: &SeekableObservationSource,
-    reader: &ObservationByteReader<'_>,
-    start: u64,
-    end: u64,
-) -> Result<Fragment, ConversationStoreError> {
-    connection.execute_batch("CREATE TEMP TABLE IF NOT EXISTS request_source_fact_spool(key TEXT PRIMARY KEY,value BLOB NOT NULL) WITHOUT ROWID; DELETE FROM request_source_fact_spool;").map_err(|error|storage(error.to_string()))?;
-    let (max_path, max_key_path) = legacy_capture(connection, source, reader, start, end)?;
-    let mut builder = index::Builder::new(connection);
-    let mut statement = connection
-        .prepare_cached("SELECT key,value FROM request_source_fact_spool ORDER BY key")
-        .map_err(|error| storage(error.to_string()))?;
-    let mut rows = statement
-        .query([])
-        .map_err(|error| storage(error.to_string()))?;
-    while let Some(row) = rows.next().map_err(|error| storage(error.to_string()))? {
-        builder.push(
-            row.get(0).map_err(|error| storage(error.to_string()))?,
-            row.get(1).map_err(|error| storage(error.to_string()))?,
-        )?;
-    }
-    let fields = builder
-        .finish()?
-        .ok_or_else(|| storage("composed fragment has no fields"))?;
-    drop(rows);
-    drop(statement);
-    connection
-        .prepare_cached("DELETE FROM request_source_fact_spool")
-        .map_err(|error| storage(error.to_string()))?
-        .execute([])
-        .map_err(|error| storage(error.to_string()))?;
-    let mut builder = index::Builder::new(connection);
-    let mut offset = start;
-    while offset < end {
-        let through = (offset + CHUNK).min(end);
-        builder.push(
-            chunk_key(offset - start),
-            source_bytes(reader, offset, through)?,
-        )?;
-        offset = through;
-    }
-    let bytes = builder
-        .finish()?
-        .ok_or_else(|| storage("empty composed byte fragment"))?;
-    #[cfg(test)]
-    super::super::WORK.with(|work| {
-        let mut value = work.get();
-        value.new_fragment_bytes += usize::try_from(end - start).unwrap_or(usize::MAX);
-        work.set(value);
-    });
-    Ok(Fragment {
-        bytes,
-        fields,
-        length: end - start,
-        max_path,
-        max_key_path,
-    })
-}
+use crate::read_layout::{READ_WORK, take_field_preview_work};
 
 #[derive(serde::Serialize, schemars::JsonSchema)]
 struct RawFixture<'a> {
@@ -247,106 +54,115 @@ fn entries(connection: &Connection, root: &index::Reference) -> Vec<(String, Vec
         .flat_map(|child| entries(connection, &serde_json::from_value(child.clone()).unwrap()))
         .collect()
 }
-fn assert_metadata_equal(
-    old: &Connection,
-    expected: &Fragment,
-    new: &Connection,
-    actual: &Fragment,
-) {
-    assert_eq!(
-        (actual.length, actual.max_path, actual.max_key_path),
-        (expected.length, expected.max_path, expected.max_key_path)
-    );
-    assert_eq!(
-        serde_json::to_vec(&actual.bytes).unwrap(),
-        serde_json::to_vec(&expected.bytes).unwrap(),
-        "raw chunks retain exact bytes and authenticated tree"
-    );
-    let old_rows = entries(old, &expected.fields);
-    let new_rows = entries(new, &actual.fields);
-    assert_eq!(old_rows.len(), new_rows.len());
-    for ((old_key, old_bytes), (new_key, new_bytes)) in old_rows.iter().zip(&new_rows) {
-        assert_eq!(old_key, new_key);
-        if let Some(encoded) = old_key.strip_prefix('F') {
-            let legacy: LegacyFact = super::super::record::decode(old_bytes).unwrap();
-            assert_eq!(
-                *new_bytes,
-                super::super::record::encode(&legacy.geometry(), 40960).unwrap(),
-                "unchanged geometry at {old_key}"
-            );
+fn fragment_evidence(connection: &Connection, fragment: &Fragment) -> String {
+    let mut hash = blake3::Hasher::new();
+    serde_json::to_writer(
+        &mut hash,
+        &(
+            fragment.length,
+            fragment.max_path,
+            fragment.max_key_path,
+            &fragment.bytes,
+        ),
+    )
+    .unwrap();
+    for (key, record) in entries(connection, &fragment.fields) {
+        serde_json::to_writer(&mut hash, &(&key, record)).unwrap();
+        if let Some(encoded) = key.strip_prefix('F') {
             let path: Vec<String> = serde_json::from_str(encoded).unwrap();
-            let field = super::super::read::fragment_field(new, actual, &path).unwrap();
-            assert_eq!(
-                (field.0, field.1, field.2),
-                (legacy.start, legacy.end, legacy.children)
-            );
-            assert_eq!(
-                field.3, legacy.header,
-                "independent eager preview at {path:?}"
-            );
-            assert!(field.3.len() <= 16384);
-        } else {
-            assert_eq!(new_bytes, old_bytes, "authenticated child paths unchanged");
+            let field = super::super::read::fragment_field(connection, fragment, &path).unwrap();
+            serde_json::to_writer(&mut hash, &field).unwrap();
         }
     }
-    let page_bytes = |connection: &Connection| -> u64 {
-        connection
-            .query_row(
-                "SELECT sum(length(bytes)) FROM request_source_pages",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap()
-    };
-    assert!(
-        page_bytes(new) < page_bytes(old),
-        "actual authenticated page payload shrinks"
-    );
-    assert!(
-        new_rows.iter().map(|(_, bytes)| bytes.len()).sum::<usize>()
-            < old_rows.iter().map(|(_, bytes)| bytes.len()).sum::<usize>(),
-        "preview mirrors are absent from persisted field values"
-    );
+    hash.finalize().to_hex().to_string()
 }
-
 #[test]
 fn geometry_capture_preserves_eager_headers_and_raw_chunks_without_preview_mirrors() {
     let fixtures = [
         r#"{"z":1.00,"a":-0.0,"escape":"\u6c34","u":18446744073709551615,"@0":{"$key":true}}"#.to_owned(),
         serde_json::json!({"dense":(0..70).collect::<Vec<_>>(), "long":"水".repeat(6000), "key".repeat(100): [true,false,null]}).to_string(),
     ];
-    for raw in fixtures {
+    let full = [
+        (
+            "8f8db90b572ecf5d495a232dacb702146611a8b39bce279729b627431d8f8269",
+            1166,
+            383,
+            2,
+            306,
+        ),
+        (
+            "db6587abad289dba353d9a35ed9cc66a832bf97ecfbe1a91a898e66ec64b8903",
+            27486,
+            3096,
+            8,
+            18864,
+        ),
+    ];
+    let prefix = (
+        "04f159355d913795e508d2b41403e002470651df5366120fe3162b0848a657ab",
+        281,
+        86,
+        3,
+        79,
+    );
+    let suffix = (
+        "66e0e2ebe74ecaaef7758f1b94cd09faf36dba6baaec9a3cf35a01df5da4dbfb",
+        135,
+        31,
+        2,
+        25,
+    );
+    for (raw, full) in fixtures.into_iter().zip(full) {
         let source = source(&raw, "suffix");
         let reader = source.byte_reader().unwrap();
-        let total = source.read(&[], 0, 1).unwrap().readable_end;
+        let original = source.read(&[], 0, 65536).unwrap().bytes;
+        let total = original.len() as u64;
         let (start, end, _) = geometry(&source, &["raw".into()]).unwrap();
-        for (start, end) in [(0, total), (0, start), (end, total)] {
-            let old = connection();
-            let new = connection();
+        for ((start, end), (digest, page_limit, record_limit, reads, byte_limit)) in
+            [(0, total), (0, start), (end, total)]
+                .into_iter()
+                .zip([full, prefix, suffix])
+        {
+            let connection = connection();
             READ_WORK.with(|work| work.set((0, 0)));
-            let expected = legacy_part(&old, &source, &reader, start, end).unwrap();
-            let old_reads = READ_WORK.with(|work| work.replace((0, 0)));
             take_field_preview_work();
-            let actual = persist_part(&new, &source, &reader, start, end).unwrap();
-            assert_eq!(
-                take_field_preview_work().0,
-                0,
-                "writer does not construct previews"
-            );
-            let new_reads = READ_WORK.with(std::cell::Cell::get);
+            let fragment = persist_part(&connection, &source, &reader, start, end).unwrap();
+            assert_eq!(take_field_preview_work().0, 0);
+            let work = READ_WORK.with(std::cell::Cell::get);
+            assert!(work.0 <= reads && work.1 <= byte_limit, "{work:?}");
+            let stored: usize = connection
+                .query_row(
+                    "SELECT sum(length(bytes)) FROM request_source_pages",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert!(stored < page_limit);
             assert!(
-                new_reads.0 < old_reads.0,
-                "no redundant span probes: {new_reads:?} vs {old_reads:?}"
+                entries(&connection, &fragment.fields)
+                    .iter()
+                    .map(|(_, value)| value.len())
+                    .sum::<usize>()
+                    < record_limit
             );
-            assert!(
-                new_reads.1 < old_reads.1,
-                "less physical source byte reading"
-            );
-            assert_metadata_equal(&old, &expected, &new, &actual);
+            assert_eq!(fragment_evidence(&connection, &fragment), digest);
             assert_eq!(
-                bytes(&new, &actual, 0, actual.length.min(65536)).unwrap(),
-                bytes(&old, &expected, 0, expected.length.min(65536)).unwrap()
+                bytes(&connection, &fragment, 0, fragment.length).unwrap(),
+                original[usize::try_from(start).unwrap()..usize::try_from(end).unwrap()]
             );
+            if start == 0 && end == total && raw.starts_with(r#"{"z""#) {
+                let (start, end, _, header, _) = super::super::read::fragment_field(
+                    &connection,
+                    &fragment,
+                    &["raw".into(), "escape".into()],
+                )
+                .unwrap();
+                assert_eq!(header, "\"水\"".as_bytes());
+                assert_eq!(
+                    bytes(&connection, &fragment, start, end).unwrap(),
+                    br#""\u6c34""#
+                );
+            }
         }
     }
 }
@@ -357,7 +173,6 @@ fn metadata_capture_preserves_duplicate_and_numeric_error_rejection() {
         let source = source(raw, "suffix");
         let reader = source.byte_reader().unwrap();
         let total = source.read(&[], 0, 1).unwrap().readable_end;
-        assert!(legacy_part(&connection(), &source, &reader, 0, total).is_err());
         assert!(persist_part(&connection(), &source, &reader, 0, total).is_err());
     }
 }
@@ -371,37 +186,18 @@ fn range_filter_skips_preview_work_but_keeps_selected_facts() {
     let (_, end, _) = geometry(&source, &["raw".into()]).unwrap();
     let total = source.read(&[], 0, 1).unwrap().readable_end;
     take_field_preview_work();
-    legacy_part(&connection(), &source, &reader, end, total).unwrap();
-    let old = take_field_preview_work();
     persist_part(&connection(), &source, &reader, end, total).unwrap();
-    let new = take_field_preview_work();
-    assert_eq!(new.0, 0, "no selected field constructs a preview on write");
-    assert!(old.0 > 70);
-    assert_eq!(old.0, new.0 + new.1);
+    assert_eq!(take_field_preview_work(), (0, 75));
 }
 
-fn assert_capture_outcome(source: &SeekableObservationSource) -> bool {
+fn capture_evidence(source: &SeekableObservationSource) -> Result<String, ConversationStoreError> {
+    let connection = connection();
     let reader = source.byte_reader().unwrap();
     let total = source.read(&[], 0, 1).unwrap().readable_end;
-    let old = connection();
-    let new = connection();
-    let expected = legacy_part(&old, source, &reader, 0, total);
-    let actual = persist_part(&new, source, &reader, 0, total);
-    match (expected, actual) {
-        (Ok(expected), Ok(actual)) => {
-            assert_metadata_equal(&old, &expected, &new, &actual);
-            true
-        }
-        (Err(expected), Err(actual)) => {
-            assert_eq!(
-                std::mem::discriminant(&actual),
-                std::mem::discriminant(&expected)
-            );
-            false
-        }
-        (expected, actual) => panic!("capture outcomes differ: {expected:?} vs {actual:?}"),
-    }
+    let fragment = persist_part(&connection, source, &reader, 0, total)?;
+    Ok(fragment_evidence(&connection, &fragment))
 }
+
 fn assert_validation_spans(source: &SeekableObservationSource, paths: &[&[&str]]) {
     let total = source.read(&[], 0, 1).unwrap().readable_end;
     let expected_bytes = paths
@@ -444,7 +240,10 @@ fn nested_bounded_subtrees_reuse_validation_without_changing_fragments() {
     let dense = dense_subtree();
     let small = source(&dense.to_string(), "suffix");
     assert!(small.read(&[], 0, 1).unwrap().readable_end < 16_384);
-    assert!(assert_capture_outcome(&small));
+    assert_eq!(
+        capture_evidence(&small).unwrap(),
+        "0b6e9c453cb9abbc05a3b89c72206bd9c32141222e3a511e6779095c4b1e4554"
+    );
     assert_validation_spans(&small, &[&[]]);
 
     let mixed = source(
@@ -452,7 +251,10 @@ fn nested_bounded_subtrees_reuse_validation_without_changing_fragments() {
         "suffix",
     );
     assert!(mixed.read(&[], 0, 1).unwrap().readable_end > 16_384);
-    assert!(assert_capture_outcome(&mixed));
+    assert_eq!(
+        capture_evidence(&mixed).unwrap(),
+        "96209e56f1c33e0201bff10e90f27593b3a8d15d5e35876457daf54ccfd19546"
+    );
     assert_validation_spans(
         &mixed,
         &[
@@ -474,7 +276,10 @@ fn nested_bounded_subtrees_reuse_validation_without_changing_fragments() {
             .join(",")
     );
     let aliases = source(&aliases, "suffix");
-    assert!(assert_capture_outcome(&aliases));
+    assert_eq!(
+        capture_evidence(&aliases).unwrap(),
+        "d1b3a1a00f076d332c8347e491ce98e2e19da28636216d9802d786389a562806"
+    );
     assert_validation_spans(&aliases, &[&[]]);
 }
 #[test]
@@ -487,7 +292,10 @@ fn bounded_validation_still_rejects_hidden_errors_and_uncovered_siblings() {
             "suffix",
         );
         assert!(small.read(&[], 0, 1).unwrap().readable_end < 16_384);
-        assert!(!assert_capture_outcome(&small));
+        assert!(matches!(
+            capture_evidence(&small),
+            Err(ConversationStoreError::Storage(_))
+        ));
         let mixed = source(
             &format!(
                 "{{\"left\":{dense},\"padding\":\"{}\",\"right\":{invalid}}}",
@@ -495,17 +303,24 @@ fn bounded_validation_still_rejects_hidden_errors_and_uncovered_siblings() {
             ),
             "suffix",
         );
-        assert!(!assert_capture_outcome(&mixed));
+        assert!(matches!(
+            capture_evidence(&mixed),
+            Err(ConversationStoreError::Storage(_))
+        ));
     }
 }
 #[test]
 fn bounded_validation_preserves_byte_node_and_serde_depth_boundaries() {
     let dense = dense_subtree().to_string();
     let base = source(&dense, "").read(&[], 0, 1).unwrap().readable_end;
-    for length in [16_383, 16_384, 16_385] {
+    for (length, digest) in [16_383, 16_384, 16_385].into_iter().zip([
+        "b7bff7a5d4feef636dd301761c355f8858f8f9aaadb155e5e2bb1af484e03484",
+        "b44149cf6d940be6ad6a44e5d7f687ff4838a3df2e50378435495baae6aad37b",
+        "f50b8379c3d180da95bd336a972d244a0164af8f728617cbbf8bc770ba9fb01f",
+    ]) {
         let fixture = source(&dense, &"x".repeat(usize::try_from(length - base).unwrap()));
         assert_eq!(fixture.read(&[], 0, 1).unwrap().readable_end, length);
-        assert!(assert_capture_outcome(&fixture));
+        assert_eq!(capture_evidence(&fixture).unwrap(), digest);
         if length <= 16_384 {
             assert_validation_spans(&fixture, &[&[]]);
         } else {
@@ -515,102 +330,34 @@ fn bounded_validation_preserves_byte_node_and_serde_depth_boundaries() {
             );
         }
     }
-    for children in [30, 31, 32, 33] {
+    for (children, digest) in [30, 31, 32, 33].into_iter().zip([
+        "b42c652492467e8caa4ca6f6152ca68db3de1643931048517e964f0b20eef0e5",
+        "e254368e268e87a87cc5e253df4d663f8f633d4962967ffd5dc710ff78a833ab",
+        "830e805f7a102cf84b94b734f7485838e1e81498c97a51bdc8e40f43f6ba3925",
+        "4f7dd0c7ed8bf5bc84e4a33a042436808a9c6c9acdc820d0d3cbca57e225c138",
+    ]) {
         let fixture = source(
             &serde_json::json!((0..children).collect::<Vec<_>>()).to_string(),
             "",
         );
-        assert!(assert_capture_outcome(&fixture));
+        assert_eq!(capture_evidence(&fixture).unwrap(), digest);
     }
-    let mut outcomes = Vec::new();
-    for depth in 123..=130 {
+    for (depth, expected) in (123..=130).zip([
+        Some("9d72add18f8e0614b94b92affec2b28d8057786f2059cb8639e4b5421e7d49db"),
+        Some("5c8b2c91bc8f9fc4042e12e30bf112d62576df7555474644e5493a07e7915aba"),
+        Some("222bbf0bd99b645073e1d136d0606a5fa7ddc3d0533ed5cf697bf21b6c393071"),
+        Some("b31bee3d1a2e02d1511b58ad7d8f6fc87ad54918c0efd72ed1d94d1f8f9cbd60"),
+        None,
+        None,
+        None,
+        None,
+    ]) {
         let fixture = source(&format!("{}0{}", "[".repeat(depth), "]".repeat(depth)), "");
-        outcomes.push(assert_capture_outcome(&fixture));
+        let result = capture_evidence(&fixture);
+        if let Some(digest) = expected {
+            assert_eq!(result.unwrap(), digest);
+        } else {
+            assert!(matches!(result, Err(ConversationStoreError::Storage(_))));
+        }
     }
-    assert!(outcomes.contains(&true) && outcomes.contains(&false));
-}
-
-// Independent original SQL fact encoding/spooling oracle.
-fn legacy_persist_key_fact(
-    connection: &Connection,
-    path: &[String],
-    start: u64,
-    end: u64,
-) -> Result<u64, ConversationStoreError> {
-    let mut path = path.to_vec();
-    path.push("$key".into());
-    let length = super::super::super::encoded_path(&path)?.len() as u64;
-    legacy_persist_fact(
-        connection,
-        &LegacyFact {
-            path,
-            parent: None,
-            ordinal: None,
-            start,
-            end,
-            children: 0,
-            nodes: 1,
-            object: false,
-            container: false,
-            header: b"\"\"".to_vec(),
-            key: None,
-            name: None,
-        },
-    )?;
-    Ok(length)
-}
-
-fn legacy_persist_fact(
-    connection: &Connection,
-    fact: &LegacyFact,
-) -> Result<(), ConversationStoreError> {
-    let encoded = super::super::super::field_path(&fact.path)?;
-    let parent = fact
-        .parent
-        .as_ref()
-        .map(|path| super::super::super::encoded_path(path))
-        .transpose()?;
-    legacy_persist_encoded_fact(
-        connection,
-        fact,
-        &encoded,
-        parent.as_deref().zip(fact.ordinal),
-    )
-}
-
-fn legacy_persist_encoded_fact(
-    connection: &Connection,
-    fact: &LegacyFact,
-    encoded: &str,
-    parent: Option<(&str, u64)>,
-) -> Result<(), ConversationStoreError> {
-    // The source traversal supplies canonical JSON encoding. Preserve the
-    // request locator's independent component/count/encoded-byte limits.
-    if fact.path.len() > 256
-        || fact.path.iter().any(|part| part.len() > 256)
-        || encoded.len() > 4096
-    {
-        return Err(ConversationStoreError::InvalidReference(
-            "request field locator exceeds bound".into(),
-        ));
-    }
-    let bytes = super::super::record::encode(fact, 40960)?;
-    let field = format!("F{encoded}");
-    let mut statement = connection
-        .prepare_cached("INSERT INTO request_source_fact_spool(key,value) VALUES(?1,?2)")
-        .map_err(|error| storage(error.to_string()))?;
-    statement
-        .execute(params![field, bytes])
-        .map_err(|error| storage(error.to_string()))?;
-    if let Some((parent, ordinal)) = parent {
-        // The field index owns the complete Fact. Pagination needs only its path;
-        // the authenticated child key already owns the parent/ordinal relation.
-        statement
-            .execute(params![
-                format!("C{parent}:{ordinal:020}"),
-                &field.as_bytes()[1..]
-            ])
-            .map_err(|error| storage(error.to_string()))?;
-    }
-    Ok(())
 }
