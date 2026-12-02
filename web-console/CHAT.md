@@ -693,7 +693,7 @@ validated by the native receipt collection owner before turn admission.
 
 ## A2UI Express
 
-Assistant replies can include an Express surface between `<a2ui>` and `</a2ui>` on their own lines or in an `a2ui` code fence. Each block owns its data model. Reopening a rendered message initializes its values from the source. The chat draws a dotted blueprint as components arrive, then scans in the finished surface between the surrounding paragraphs. The blueprint admits no actions. History opens without a replay, and reduced-motion mode shows the blueprint without animation. For Playground surfaces the Web UI uses the official Express compiler and the upstream shadcn/ui renderer. The 121-entry browser catalog, renderer sources, and gallery tests are pinned together. [Playground port](src/presentation/markdown/vendor/playground/README.md)
+Assistant replies can include an Express surface in a top-level block between `<a2ui>` and `</a2ui>` on their own lines. A fenced block renders as a surface only when its whole content is wrapped in those two lines; the fence language alone, including `a2ui`, leaves it as code. Each block owns its data model. Reopening a rendered message initializes its values from the source. The chat draws a dotted blueprint as components arrive, then scans in the finished surface between the surrounding paragraphs. The blueprint admits no actions. History opens without a replay, and reduced-motion mode shows the blueprint without animation. For Playground surfaces the Web UI uses the official Express compiler and the vendored Playground renderers, whose UI primitives and palette are pinned from coss UI. The 121-entry browser catalog, renderer sources, and gallery tests are pinned together. [Playground port](src/presentation/markdown/vendor/playground/README.md)
 
 | Area | Supported in chat |
 | --- | --- |
@@ -708,6 +708,7 @@ Assistant replies can include an Express surface between `<a2ui>` and `</a2ui>` 
 Each block defines a chat surface with `root`. Use `surface("name")` to select the full Playground catalog explicitly. `Svg` draws catalog shapes directly. `HtmlView` can render SVG markup inside a scriptless iframe with inline assets. Viewport events and renderer RPC are excluded from the inline transport. [Express technical specification](https://github.com/a2ui-project/a2ui/blob/main/specification/proposals/express/a2ui_express.md) · [Published Playground catalog](https://a2ui.open.bot/catalog.json)
 
 ```a2ui
+<a2ui>
 $/items = [{name: "Alpha", price: 12.5}, {name: "Beta", price: 24}]
 root = List(_template($/items, item))
 item = Row([
@@ -716,6 +717,7 @@ item = Row([
   Text(formatCurrency($price, "USD")),
   Button(Text("Details"), action=Event("details", userMessage=formatString("Tell me more about ${name}")))
 ])
+</a2ui>
 ```
 
 The rustX display catalog adds three components for arrays of row objects.
@@ -727,6 +729,7 @@ The rustX display catalog adds three components for arrays of row objects.
 | `BarChart` | Rows, x key, numeric y key or array of y keys, title |
 
 ```a2ui
+<a2ui>
 $/sales = [{month: "January", units: -2}, {month: "February", units: 3}, {month: "March", units: 10}]
 root = Card(Column([
   Slider("February units", 0, 10, $/sales/1/units),
@@ -734,4 +737,5 @@ root = Card(Column([
   LineChart($/sales, "month", "units", "Trend"),
   BarChart($/sales, "month", "units", "Monthly totals")
 ]))
+</a2ui>
 ```

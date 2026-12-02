@@ -63,10 +63,59 @@ it('renders a fenced sample only when it explicitly wraps the A2UI surface', () 
   const sample = render(<AssistantMarkdown text={'```A2UI\nroot = Text("Sample")\n```'}/>);
   expect(sample.container.querySelector('pre')?.textContent).toContain('root = Text("Sample")');
   expect(sample.queryByText('Sample')).toBeNull();
-  const live = render(<AssistantMarkdown text={'```xml\n<a2ui>\nroot = Text("Inline view")\n</a2ui>\n```'}/>);
-  expect(live.getByText('Inline view')).toBeTruthy();
-  expect(live.container.querySelector('pre')).toBeNull();
+  for (const language of ['xml', 'a2ui']) {
+    const live = render(<AssistantMarkdown text={`\`\`\`${language}\n<a2ui>\nroot = Text("Inline view")\n</a2ui>\n\`\`\``}/>);
+    expect(live.getByText('Inline view')).toBeTruthy();
+    expect(live.container.querySelector('pre')).toBeNull();
+    live.unmount();
+  }
 });
+
+it('keeps literal wrapper lines in multiline code spans and HTML comments as prose', () => {
+  const literals = [
+    'Use `code\n<a2ui>\nmore` in prose.\n\nAfter.',
+    'Before.\n\n<!--\n<a2ui>\nroot = Text("Hidden")\n</a2ui>\n-->\n\nAfter.',
+  ];
+  for (const text of literals) for (const streaming of [false, true]) {
+    const view = render(<AssistantMarkdown text={text} streaming={streaming}/>);
+    expect(view.container.querySelector('[data-a2ui-express], [data-a2ui-invalid]')).toBeNull();
+    expect(view.queryByRole('status')).toBeNull();
+    expect(view.container.textContent).toContain('<a2ui>');
+    expect(view.container.textContent).toContain('After.');
+    view.unmount();
+  }
+});
+
+it('keeps literal wrappers while streaming and still extracts a later surface', () => {
+  const prefix = 'Use `code\n<a2ui>\nmore` in prose.\n\n<!--\n<a2ui>\nroot = Text("Hidden")\n</a2ui>\n-->\n\n';
+  const view = render(<AssistantMarkdown text={prefix} streaming/>);
+  expect(view.container.querySelector('[data-a2ui-express], [data-a2ui-invalid]')).toBeNull();
+  expect(view.queryByRole('status')).toBeNull();
+  view.rerender(<AssistantMarkdown text={`${prefix}<a2ui>\nroot = Text("Real surface")\n</a2ui>`} streaming/>);
+  expect(view.getAllByText('Real surface')).toHaveLength(1);
+  expect(view.container.querySelectorAll('[data-a2ui-express]')).toHaveLength(1);
+});
+
+it('starts a surface on a wrapper line that directly follows prose', () => {
+  const view = render(<AssistantMarkdown text={'Detail:\n<a2ui>\nroot = Text("Attached")\n</a2ui>\n\nAfter.'}/>);
+  expect(view.getByText('Attached')).toBeTruthy();
+  expect(view.container.querySelector('p')?.textContent).toBe('Detail:');
+  expect(view.container.textContent).toContain('After.');
+});
+
+it('retains a bound control edit across an unrelated append past 64 inline views', () => {
+  const surfaces = Array.from({ length: 65 }, (_, index) => `<a2ui>\n$/value = false\nroot = CheckBox("Toggle ${index}", value=$/value)\n</a2ui>`).join('\n\n');
+  const text = `${surfaces}\n\nTail.`;
+  const view = render(<AssistantMarkdown text={text}/>);
+  const boxes = view.getAllByRole('checkbox') as HTMLInputElement[];
+  expect(boxes).toHaveLength(65);
+  fireEvent.click(boxes[0]);
+  expect(boxes[0].checked).toBe(true);
+  view.rerender(<AssistantMarkdown text={`${text}\n\nMore.`}/>);
+  const appended = view.getAllByRole('checkbox') as HTMLInputElement[];
+  expect(appended[0].checked).toBe(true);
+  expect(appended[64].checked).toBe(false);
+}, 30000);
 
 it('resolves references, images and footnotes across an inline view', () => {
   const card = '<a2ui>\nroot = Text("Card")\n</a2ui>';
