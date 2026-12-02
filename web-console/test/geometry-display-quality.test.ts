@@ -32,7 +32,10 @@ it('keeps the intact original while surface preparation is pending or times out,
     prepared.finishPreviews(); quality.refresh();
     quality.draw(scene, true, camera(), 480, 480, () => expect(mesh.geometry).toBe(original));
     quality.draw(scene, false, camera(), 480, 480, () => expect(mesh.geometry).toBe(original));
-    expect(positions.array).toEqual(before); expect(disposed).not.toHaveBeenCalled();
+    const after = positions.array;
+    expect(after.length).toBe(before.length);
+    expect(after.every((value, index) => Object.is(value, before[index]))).toBe(true);
+    expect(disposed).not.toHaveBeenCalled();
   } finally { quality.dispose(); disposeScene([prepared.scene]); line.geometry.dispose(); line.material.dispose(); }
 });
 it.each(['perspective', 'orthographic'] as const)('uses a complete surface only within the %s pixel error budget and releases it once', projection => {
