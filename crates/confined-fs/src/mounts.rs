@@ -213,7 +213,7 @@ impl MountInventory {
                 id,
                 parent,
                 device: (device.0.parse().ok()?, device.1.parse().ok()?),
-                root: decode_mount_root(fields[3])?,
+                root: decode_mount_root(fields[3], fields[separator + 1])?,
                 point: decode_mount_point(fields[4])?,
             });
         }
@@ -463,17 +463,23 @@ fn add_darwin_mount(mounts: &mut Vec<PathBuf>, root: &Path, mount: PathBuf) {
     }
 }
 
-fn decode_mount_root(encoded: &[u8]) -> Option<MountRoot> {
+#[cfg(target_os = "linux")]
+fn decode_mount_root(encoded: &[u8], filesystem: &[u8]) -> Option<MountRoot> {
     if let Some(path) = decode_mount_point(encoded) {
         return Some(MountRoot::Path(path));
     }
     // Namespace filesystems report a `kind:[id]` handle instead of a path.
     // Anything else keeps the whole table unverifiable.
+    if filesystem != b"nsfs" {
+        return None;
+    }
     let encoded = std::str::from_utf8(encoded).ok()?;
     let (kind, id) = encoded.split_once(':')?;
     let id = id.strip_prefix('[')?.strip_suffix(']')?;
     (!kind.is_empty()
-        && !kind.contains('\\')
+        && kind
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte == b'_')
         && !id.is_empty()
         && id.bytes().all(|byte| byte.is_ascii_digit()))
     .then_some(MountRoot::Opaque)
@@ -753,7 +759,8 @@ mod tests {
             b"11 10 invalid / /skills rw - ext4 disk rw\n",
             b"11 10 8:1 / /skills rw - ext4 disk\n",
             b"11 10 8:1 / /skills rw - ext4 disk rw\n11 10 8:1 / /other rw - ext4 disk rw\n",
-            b"11 10 8:1 net:[x /skills rw - nsfs nsfs rw\n".as_slice(),
+            b"11 10 8:1 net:[123] /skills rw - ext4 disk rw\n",
+            b"11 10 8:1 net:[x /skills rw - nsfs nsfs rw\n",
             b"11 10 8:1 net:[] /skills rw - nsfs nsfs rw\n".as_slice(),
             b"11 10 8:1 [4026533709] /skills rw - nsfs nsfs rw\n".as_slice(),
         ] {
