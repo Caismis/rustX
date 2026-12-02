@@ -730,8 +730,27 @@ async fn completed_response_cut_is_shared_by_branch_and_fork_and_distinct_from_r
             for again_fork in [false, true] {
                 let method = if again_fork { Method::SessionFork { session_id: child_id.clone(), node_id: Some(child_node.clone()), surface_revision: tail.surface_revision, boundary: Some(tail.closing_locator.clone()), side: LineageSide::After } }
                     else { Method::SessionBranch { session_id: child_id.clone(), node_id: child_node.clone(), surface_revision: tail.surface_revision, boundary: tail.closing_locator.clone(), side: LineageSide::After } };
-                let MethodResult::SessionTransition { editor, .. } = call(&connection, 4200, method).await else { panic!("inherited continuation") };
+                let MethodResult::SessionTransition { session: grandchild, editor, .. } = call(&connection, 4200, method).await else { panic!("inherited continuation") };
                 assert!(editor.is_none());
+                if !fork && !again_fork {
+                    let mut before = None;
+                    let mut seen = std::collections::BTreeSet::new();
+                    loop {
+                        let MethodResult::SessionTraceHistory { page, .. } = call(&connection, 4202, Method::SessionTraceHistory {
+                            session_id: grandchild.id.clone(), node_id: Some(grandchild.active_node.clone()), before, limit: 1,
+                        }).await else { panic!("grandchild trace page") };
+                        assert!(page.records.len() <= 1);
+                        for record in &page.records {
+                            assert!(seen.insert(record.id.clone()), "older pages must advance");
+                            let cut = &page.record_cuts[&record.id];
+                            assert_eq!(cut.conversation_id, grandchild.active_conversation_id);
+                            assert_eq!(cut.source_cut.as_ref().unwrap().read.conversation_id, source.active_conversation_id);
+                        }
+                        before = page.next_cursor;
+                        if before.is_none() { break; }
+                    }
+                    assert!(seen.len() >= 4, "the grandchild retains both original turns");
+                }
             }
             let MethodResult::SessionTransition { session: retry, editor: Some(input), .. } = call(&connection, 4201, Method::SessionBranch { session_id: child_id.clone(), node_id: child_node.clone(), surface_revision: tail.surface_revision, boundary: tail.retry_locator.clone().unwrap(), side: LineageSide::Before }).await else { panic!("inherited retry") };
             let input=read_editor(&connection,input).await;
