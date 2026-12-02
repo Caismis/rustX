@@ -1,6 +1,6 @@
 use super::*;
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, PartialEq, serde::Serialize)]
 struct Evidence {
     path: Vec<String>,
     encoded: String,
@@ -11,10 +11,7 @@ struct Evidence {
     key: Option<(u64, u64)>,
     preview: Value,
 }
-fn evidence(
-    source: &SeekableObservationSource,
-    legacy: bool,
-) -> Result<Vec<Evidence>, &'static str> {
+fn evidence(source: &SeekableObservationSource) -> Result<Vec<Evidence>, &'static str> {
     let mut fields = Vec::new();
     let visit = |path: &[String],
                  encoded: &str,
@@ -36,11 +33,7 @@ fn evidence(
         });
         Ok(())
     };
-    if legacy {
-        source.visit_fields_legacy(visit)?;
-    } else {
-        source.visit_fields(visit)?;
-    }
+    source.visit_fields(visit)?;
     Ok(fields)
 }
 fn deep_fixture() -> SeekableObservationSource {
@@ -71,10 +64,14 @@ fn deep_fixture() -> SeekableObservationSource {
 fn t08_t14_t19_t20_mutable_field_paths_reuse_prefixes_with_exact_legacy_evidence() {
     let source = deep_fixture();
     PATH_WORK.with(|work| work.set((0, 0)));
-    let actual = evidence(&source, false).unwrap();
+    let actual = evidence(&source).unwrap();
     let (encoded, reused) = PATH_WORK.with(std::cell::Cell::get);
-    let expected = evidence(&source, true).unwrap();
-    assert_eq!(actual, expected);
+    assert_eq!(
+        blake3::hash(&serde_json::to_vec(&actual).unwrap())
+            .to_hex()
+            .as_str(),
+        "61089760491e868359fabd4580db0761b8e47ae0d7da0047b394522da54865e8"
+    );
     assert!(actual.iter().any(|field| field.path.len() > 40));
     assert!(
         actual
@@ -113,16 +110,17 @@ fn path_boundary_source(last_bytes: usize) -> SeekableObservationSource {
 #[test]
 fn t08_t19_t20_incremental_field_path_encoding_keeps_the_exact_3600_byte_boundary() {
     let source = path_boundary_source(230);
-    let actual = evidence(&source, false).unwrap();
-    assert_eq!(actual, evidence(&source, true).unwrap());
+    let actual = evidence(&source).unwrap();
+    assert_eq!(
+        blake3::hash(&serde_json::to_vec(&actual).unwrap())
+            .to_hex()
+            .as_str(),
+        "7e9e546e4f983acdc5be77cb6d9e1cdfbfc55942c8e372c691e228ba33c527c9"
+    );
     assert_eq!(actual.last().unwrap().encoded.len(), 3600);
     let source = path_boundary_source(231);
     assert_eq!(
-        evidence(&source, false).unwrap_err(),
-        "native layout path exceeds bound"
-    );
-    assert_eq!(
-        evidence(&source, true).unwrap_err(),
+        evidence(&source).unwrap_err(),
         "native layout path exceeds bound"
     );
     assert_eq!(append_field_path("[]", ""), Ok("[\"\"]".into()));
