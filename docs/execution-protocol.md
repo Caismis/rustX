@@ -1413,6 +1413,13 @@ envelope.
   content or an old sequence whose evidence was released is refused. The
   Client holds at most four unreleased operations per Session within the
   generation's shared live-and-retired identity budget.
+  Lifecycle hook commands use `InspectHookCommand` to obtain the Client's
+  executable and directory identities without registering an operation. The
+  Server freezes those identities with the authored argv and environment. A
+  subsequent `Register` uses `HookArgv` on the same admitted binding. The
+  Client rechecks the target before launch and clears the environment before
+  applying explicit bindings. The existing ordered stdin, output page and
+  settlement exchanges carry the hook event and reply.
   Native Agent Bash uses a separate `RegisterAgentBash` message and
   negotiates `AgentBash` on the same authenticated binding. Ordinary
   `Register` refuses a shell spec. The shell spec freezes the command,

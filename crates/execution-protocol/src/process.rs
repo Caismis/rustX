@@ -141,12 +141,34 @@ pub struct ProcessOperationKey {
     pub operation: OperationId,
 }
 
+/// Execution Client evidence for a command target before a hook may claim START.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HookCommandTarget {
+    pub workspace: PathBuf,
+    pub cwd: PathBuf,
+    pub executable: PathBuf,
+    pub executable_device: DecimalU64,
+    pub executable_inode: DecimalU64,
+    pub executable_changed_seconds: i64,
+    pub executable_changed_nanos: i64,
+    pub workspace_device: DecimalU64,
+    pub workspace_inode: DecimalU64,
+    pub cwd_device: DecimalU64,
+    pub cwd_inode: DecimalU64,
+}
+
 /// What the process executes. Shell commands require Agent Bash registration.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub enum ProcessProgram {
     /// An argv vector executed directly — no shell interpretation.
     Argv(Vec<String>),
+    /// Direct argv with the exact Client target frozen by hook admission.
+    HookArgv {
+        argv: Vec<String>,
+        target: Box<HookCommandTarget>,
+    },
     /// A command interpreted by the supervised, non-interactive Bash shell.
     Shell {
         /// The command interpreted by Bash.
@@ -166,6 +188,7 @@ impl fmt::Debug for ProcessProgram {
                 "kind",
                 &match self {
                     Self::Argv(_) => "argv",
+                    Self::HookArgv { .. } => "hook_argv",
                     Self::Shell { .. } => "shell",
                 },
             )
@@ -177,7 +200,9 @@ impl fmt::Debug for ProcessProgram {
 impl ProcessProgram {
     fn encoded_len(&self) -> usize {
         match self {
-            Self::Argv(argv) => argv.iter().map(String::len).sum::<usize>() + argv.len(),
+            Self::Argv(argv) | Self::HookArgv { argv, .. } => {
+                argv.iter().map(String::len).sum::<usize>() + argv.len()
+            }
             Self::Shell { command, .. } => command.len(),
         }
     }
@@ -331,8 +356,35 @@ impl ProcessSpec {
         let mut hash = Sha256::new();
         Self::field(&mut hash, 1, self.cwd.as_os_str().as_encoded_bytes());
         match &self.program {
-            ProcessProgram::Argv(argv) => {
-                Self::field(&mut hash, 2, b"argv");
+            ProcessProgram::Argv(argv) | ProcessProgram::HookArgv { argv, .. } => {
+                if let ProcessProgram::HookArgv { target, .. } = &self.program {
+                    Self::field(&mut hash, 2, b"hook-argv");
+                    for path in [&target.workspace, &target.cwd, &target.executable] {
+                        Self::field(&mut hash, 18, path.as_os_str().as_encoded_bytes());
+                    }
+                    for n in [
+                        target.executable_device,
+                        target.executable_inode,
+                        target.workspace_device,
+                        target.workspace_inode,
+                        target.cwd_device,
+                        target.cwd_inode,
+                    ] {
+                        Self::field(&mut hash, 19, &n.get().to_le_bytes());
+                    }
+                    Self::field(
+                        &mut hash,
+                        20,
+                        &target.executable_changed_seconds.to_le_bytes(),
+                    );
+                    Self::field(
+                        &mut hash,
+                        21,
+                        &target.executable_changed_nanos.to_le_bytes(),
+                    );
+                } else {
+                    Self::field(&mut hash, 2, b"argv");
+                }
                 Self::field(
                     &mut hash,
                     3,
@@ -410,7 +462,7 @@ impl ProcessSpec {
         if self.cwd.is_absolute() || !normalized {
             return Err(SpecRefusal::InvalidCwd);
         }
-        if let ProcessProgram::Argv(argv) = &self.program {
+        if let ProcessProgram::Argv(argv) | ProcessProgram::HookArgv { argv, .. } = &self.program {
             if argv.len() > MAX_PROCESS_ARGS {
                 return Err(SpecRefusal::TooManyArgs);
             }
@@ -432,7 +484,7 @@ impl ProcessSpec {
             return Err(SpecRefusal::OutputCapTooLarge);
         }
         if self.timeout_ms > MAX_PROCESS_TIMEOUT_MS
-            || (self.timeout_ms == 0 && matches!(self.program, ProcessProgram::Argv(_)))
+            || (self.timeout_ms == 0 && !matches!(self.program, ProcessProgram::Shell { .. }))
         {
             return Err(SpecRefusal::InvalidTimeout);
         }
@@ -445,7 +497,7 @@ impl ProcessSpec {
             return Err(SpecRefusal::InvalidPty);
         }
         match &self.program {
-            ProcessProgram::Argv(argv) => {
+            ProcessProgram::Argv(argv) | ProcessProgram::HookArgv { argv, .. } => {
                 if argv.first().is_none_or(String::is_empty)
                     || argv.iter().any(|arg| arg.contains('\0'))
                 {
@@ -611,6 +663,12 @@ pub enum BashCaptureState {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub enum ProcessRequest {
+    /// Resolve the effective executable and cwd without registering or starting a process.
+    InspectHookCommand {
+        key: ProcessOperationKey,
+        cwd: PathBuf,
+        executable: PathBuf,
+    },
     /// Allocate an operation record under `key`. A replay presenting the
     /// identical complete key and spec fingerprint attaches the existing
     /// record — never spawns a second job; a key with a different
@@ -739,7 +797,8 @@ impl ProcessRequest {
     #[must_use]
     pub fn key(&self) -> &ProcessOperationKey {
         match self {
-            Self::Register { key, .. }
+            Self::InspectHookCommand { key, .. }
+            | Self::Register { key, .. }
             | Self::RegisterAgentBash { key, .. }
             | Self::DiscardBashOutput { key }
             | Self::BashCapture { key }
@@ -779,6 +838,10 @@ pub enum InputOutcome {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub enum ProcessReply {
+    HookCommandTarget {
+        key: ProcessOperationKey,
+        target: Box<HookCommandTarget>,
+    },
     /// The operation is registered — fresh allocation or replay attach.
     Registered {
         /// The exact supplied key.
@@ -893,7 +956,8 @@ impl ProcessReply {
     #[must_use]
     pub fn key(&self) -> &ProcessOperationKey {
         match self {
-            Self::Registered { key }
+            Self::HookCommandTarget { key, .. }
+            | Self::Registered { key }
             | Self::Conflict { key }
             | Self::Unknown { key }
             | Self::State { key, .. }

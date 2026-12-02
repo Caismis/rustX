@@ -38,6 +38,20 @@ pub(super) fn validate(request: &ProcessRequest, reply: &ProcessReply) -> Result
     validate_settlement(reply)?;
     match (request, reply) {
         (
+            ProcessRequest::InspectHookCommand { .. },
+            ProcessReply::HookCommandTarget { target, .. },
+        ) if target.workspace.is_absolute()
+            && target.cwd.starts_with(&target.workspace)
+            && target.executable.is_absolute() =>
+        {
+            Ok(())
+        }
+
+        (
+            ProcessRequest::InspectHookCommand { .. },
+            ProcessReply::Refused { .. } | ProcessReply::Unknown { .. },
+        )
+        | (
             ProcessRequest::Register { .. } | ProcessRequest::RegisterAgentBash { .. },
             ProcessReply::Registered { .. }
             | ProcessReply::Conflict { .. }
