@@ -30,6 +30,7 @@
 use super::super::{common, support};
 use rustx::durable::RequestStore;
 use support::model::{FixtureModel, ScriptedAdapterFactory, fixture_session_model};
+use support::user;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -727,18 +728,6 @@ fn controller_enqueue_a_and_b(
             ))
             .expect("enqueue runtime B");
         release.send(true).expect("release turn 1");
-    })
-}
-
-fn user(id: &str, text: &str) -> MessageBlock {
-    MessageBlock::User(UserMessageBlock {
-        id: MessageId::new(id),
-        content: vec![UserContentBlock::Text(TextBlock {
-            text: text.to_owned(),
-        })],
-        source: UserSource::Human,
-        kind: InboundKind::Message,
-        timestamp: None,
     })
 }
 

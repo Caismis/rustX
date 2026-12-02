@@ -7,6 +7,7 @@
 //! tests; this file proves the public contract end to end.
 
 use super::super::{common, support};
+use support::runtime_client_conformance::one_turn_stop;
 
 use std::sync::Arc;
 
@@ -94,20 +95,6 @@ async fn receive_until(
     })
     .await
     .expect("the observation stream must not stall")
-}
-
-fn one_turn_stop() -> Vec<FakeStep> {
-    vec![
-        FakeStep::Emit(ModelEvent::Started),
-        FakeStep::Emit(ModelEvent::TextDelta {
-            block_index: ContentBlockIndex::new(0),
-            text: "done".to_owned(),
-        }),
-        FakeStep::Emit(ModelEvent::Completed {
-            finish_reason: ModelFinishReason::Stop,
-            usage: None,
-        }),
-    ]
 }
 
 fn scripted(id: &str, tool_id: &str, name: &str, arguments: serde_json::Value) -> ScriptedCall {

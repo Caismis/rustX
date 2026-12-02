@@ -23,6 +23,9 @@
 //! All synchronization is scripted; no test depends on elapsed time.
 
 use super::super::{common, support};
+use support::audit::assistant_texts;
+use support::audit::reconstructed_request_text;
+use support::context_runtime as runtime;
 
 use std::sync::Arc;
 
@@ -33,15 +36,14 @@ use rustx::context::{
 use rustx::events::types::{AttemptFailure, AttemptOutcome, RuntimeEvent};
 use rustx::message::content::TextBlock;
 use rustx::message::types::{
-    AssistantContentBlock, ContentBlockIndex, MessageBlock, ToolMessageBlock, UserContentBlock,
-    UserMessageBlock, UserSource,
+    ContentBlockIndex, MessageBlock, ToolMessageBlock, UserContentBlock, UserMessageBlock,
+    UserSource,
 };
 use rustx::model::error::ContextOverflowReport;
 use rustx::model::event::ModelEvent;
 use rustx::model::finish::ModelFinishReason;
 use rustx::model::{
-    MalformedToolProposalSource, ModelError, ModelErrorKind, ModelInputMessage,
-    ModelRetryDisposition,
+    MalformedToolProposalSource, ModelError, ModelErrorKind, ModelRetryDisposition,
 };
 use rustx::runtime::identity::{AgentId, AttemptId, ConversationId, MessageId};
 use rustx::runtime::types::CancellationReason;
@@ -80,20 +82,6 @@ fn request(model: &Arc<FakeModel>) -> AgentExecutionRequest {
         initial_turn_trigger: rustx::agent::InitialTurnTrigger::Continuation,
         model: support::attempt_model(model.clone(), "fake-model"),
     }
-}
-
-fn runtime(model: &Arc<FakeModel>) -> rustx::context::ContextRuntime {
-    use rustx::context::{ContextRuntime, DefaultTokenEstimator};
-    let estimator: Arc<dyn rustx::context::TokenEstimator> = Arc::new(DefaultTokenEstimator);
-    let snapshot = support::attempt_model(model.clone(), "fake-model");
-    ContextRuntime::for_attempt(
-        estimator,
-        Some(rustx::context::AgentStatusEngine::default()),
-        &snapshot,
-        rustx::model::ModelTimeoutPolicy::default(),
-        support::default_monotonic_clock(),
-    )
-    .expect("valid context runtime")
 }
 
 /// A context runtime whose window is small enough that one compaction
@@ -286,26 +274,6 @@ fn write_tool_definition() -> rustx::tools::types::ToolDefinition {
 // Assertions
 // ---------------------------------------------------------------------------
 
-fn assistant_texts(audit: &common::DurableExecutionAudit) -> Vec<String> {
-    audit
-        .messages()
-        .iter()
-        .filter_map(|message| match message {
-            MessageBlock::Assistant(assistant) => Some(
-                assistant
-                    .content
-                    .iter()
-                    .filter_map(|block| match block {
-                        AssistantContentBlock::Text(text) => Some(text.text.clone()),
-                        _ => None,
-                    })
-                    .collect::<String>(),
-            ),
-            _ => None,
-        })
-        .collect()
-}
-
 fn tool_messages(audit: &common::DurableExecutionAudit) -> Vec<&ToolMessageBlock> {
     audit
         .messages()
@@ -330,28 +298,6 @@ fn canonical_text(audit: &common::DurableExecutionAudit) -> String {
         .messages()
         .iter()
         .map(|message| serde_json::to_string(message).expect("canonical message serializes"))
-        .collect()
-}
-
-/// Every message the model was ever asked to reason over, across all
-/// physical requests, as one haystack. This is the reconstruction projection
-/// a later turn actually receives.
-fn reconstructed_request_text(model: &Arc<FakeModel>) -> String {
-    model
-        .requests()
-        .iter()
-        .flat_map(|request| request.messages.iter())
-        .map(|message| match message {
-            ModelInputMessage::Canonical(block) => {
-                serde_json::to_string(block).expect("canonical message serializes")
-            }
-            ModelInputMessage::RequestOnly(context) => {
-                serde_json::to_string(context).expect("request-only context serializes")
-            }
-            ModelInputMessage::Derived(context) => {
-                serde_json::to_string(context).expect("derived context serializes")
-            }
-        })
         .collect()
 }
 
