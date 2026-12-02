@@ -26,7 +26,8 @@ use crate::model::adapter::openai::mapping::{
 use crate::model::adapter::proposal::{accept_tool_call, resolve_tool_identity};
 use crate::model::adapter::validation::{PreparedModelRequest, ValidatedTools, prepare_request};
 use crate::model::adapter::{
-    ModelAdapter, ModelStream, ModelStreamItem, ModelStreamProgress, model_stream_of_failure,
+    ModelAdapter, ModelStream, ModelStreamItem, ModelStreamProgress, cancelled_error,
+    invalid_request, is_terminal, model_stream_of_failure, provider_error, unsupported,
 };
 use crate::model::catalog::ResponsesStorageMode;
 use crate::model::error::{ModelError, ModelErrorKind, is_context_window_error};
@@ -271,27 +272,6 @@ fn extend_events(pending: &mut VecDeque<ModelStreamItem>, events: Vec<ModelEvent
 
 fn is_done_marker(error: &OpenAIError) -> bool {
     matches!(error, OpenAIError::JSONDeserialize(_, content) if content == "[DONE]")
-}
-
-fn is_terminal(event: &ModelStreamItem) -> bool {
-    matches!(
-        event,
-        ModelStreamItem::Event(ModelEvent::Completed { .. } | ModelEvent::Failed { .. })
-    )
-}
-
-fn cancelled_error() -> ModelError {
-    ModelError {
-        kind: ModelErrorKind::Cancelled,
-        message: "model invocation cancelled".to_owned(),
-        retry_disposition: crate::model::error::ModelRetryDisposition::Never,
-        retry_after_ms: None,
-        provider_code: None,
-        context_overflow: None,
-        malformed_tool_proposal: None,
-        timeout_phase: None,
-        generation: None,
-    }
 }
 
 enum ResponsesPhase {
@@ -2195,20 +2175,6 @@ fn optional_u32_field(value: &serde_json::Value, field: &str) -> Result<Option<u
         })
 }
 
-fn provider_error(message: String) -> ModelError {
-    ModelError {
-        kind: ModelErrorKind::ProviderError,
-        message,
-        retry_disposition: crate::model::error::ModelRetryDisposition::Never,
-        retry_after_ms: None,
-        provider_code: None,
-        context_overflow: None,
-        malformed_tool_proposal: None,
-        timeout_phase: None,
-        generation: None,
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ResponsesNativeFormat {
     None,
@@ -2388,35 +2354,6 @@ mod native_format_rejection_tests {
             responses_stream_error(&event, ResponsesNativeFormat::Format).kind,
             ModelErrorKind::RateLimit
         );
-    }
-}
-
-fn invalid_request(message: &str) -> ModelError {
-    ModelError {
-        kind: ModelErrorKind::InvalidRequest,
-        message: message.to_owned(),
-        retry_disposition: crate::model::error::ModelRetryDisposition::Never,
-        retry_after_ms: None,
-        provider_code: None,
-        context_overflow: None,
-        malformed_tool_proposal: None,
-        timeout_phase: None,
-        generation: None,
-    }
-}
-
-fn unsupported(message: impl Into<String>) -> ModelError {
-    let message = message.into();
-    ModelError {
-        kind: ModelErrorKind::Unsupported,
-        message,
-        retry_disposition: crate::model::error::ModelRetryDisposition::Never,
-        retry_after_ms: None,
-        provider_code: None,
-        context_overflow: None,
-        malformed_tool_proposal: None,
-        timeout_phase: None,
-        generation: None,
     }
 }
 

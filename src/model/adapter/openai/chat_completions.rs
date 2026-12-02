@@ -31,7 +31,8 @@ use crate::model::adapter::openai::qwen_xml::{self, QwenReservedEnvelope};
 use crate::model::adapter::proposal::{accept_tool_call_arguments, resolve_tool_identity};
 use crate::model::adapter::validation::{PreparedModelRequest, ValidatedTools, prepare_request};
 use crate::model::adapter::{
-    ModelAdapter, ModelStream, ModelStreamItem, ModelStreamProgress, model_stream_of_failure,
+    ModelAdapter, ModelStream, ModelStreamItem, ModelStreamProgress, cancelled_error,
+    invalid_request, is_terminal, model_stream_of_failure, provider_error, unsupported,
 };
 use crate::model::catalog::{
     ChatMaxTokensField, ChatReasoningReplay, ChatStreamUsage, ChatToolProtocol,
@@ -253,29 +254,8 @@ fn is_done_marker(error: &OpenAIError) -> bool {
     matches!(error, OpenAIError::JSONDeserialize(_, content) if content == "[DONE]")
 }
 
-fn is_terminal(event: &ModelStreamItem) -> bool {
-    matches!(
-        event,
-        ModelStreamItem::Event(ModelEvent::Completed { .. } | ModelEvent::Failed { .. })
-    )
-}
-
 fn failed(error: ModelError) -> ModelStreamItem {
     ModelStreamItem::Event(ModelEvent::Failed { error })
-}
-
-fn cancelled_error() -> ModelError {
-    ModelError {
-        kind: ModelErrorKind::Cancelled,
-        message: "model invocation cancelled".to_owned(),
-        retry_disposition: crate::model::error::ModelRetryDisposition::Never,
-        retry_after_ms: None,
-        provider_code: None,
-        context_overflow: None,
-        malformed_tool_proposal: None,
-        timeout_phase: None,
-        generation: None,
-    }
 }
 
 /// Phase machine driving one adapter invocation.
@@ -1302,20 +1282,6 @@ impl ChatStreamNormalizer {
     }
 }
 
-fn provider_error(message: String) -> ModelError {
-    ModelError {
-        kind: ModelErrorKind::ProviderError,
-        message,
-        retry_disposition: crate::model::error::ModelRetryDisposition::Never,
-        retry_after_ms: None,
-        provider_code: None,
-        context_overflow: None,
-        malformed_tool_proposal: None,
-        timeout_phase: None,
-        generation: None,
-    }
-}
-
 fn non_null_value(value: &serde_json::Value) -> bool {
     !value.is_null()
 }
@@ -2248,35 +2214,6 @@ fn chat_image_part<'a>(
             url: super::image_data_url(image, images).map_err(|error| unsupported(&error))?,
         },
     })
-}
-
-fn unsupported(message: impl Into<String>) -> ModelError {
-    let message = message.into();
-    ModelError {
-        kind: ModelErrorKind::Unsupported,
-        message,
-        retry_disposition: crate::model::error::ModelRetryDisposition::Never,
-        retry_after_ms: None,
-        provider_code: None,
-        context_overflow: None,
-        malformed_tool_proposal: None,
-        timeout_phase: None,
-        generation: None,
-    }
-}
-
-fn invalid_request(message: &str) -> ModelError {
-    ModelError {
-        kind: ModelErrorKind::InvalidRequest,
-        message: message.to_owned(),
-        retry_disposition: crate::model::error::ModelRetryDisposition::Never,
-        retry_after_ms: None,
-        provider_code: None,
-        context_overflow: None,
-        malformed_tool_proposal: None,
-        timeout_phase: None,
-        generation: None,
-    }
 }
 
 #[cfg(test)]
