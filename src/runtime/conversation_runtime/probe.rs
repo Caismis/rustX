@@ -466,7 +466,7 @@ pub(crate) async fn runtime_with_recovered_registry_for_test(
     ConversationRuntime,
     crate::runtime::subagent::SubagentRegistry,
 ) {
-    let (_, mut config) = super::test_support::subagent_runtime_config_with_registry(
+    let (_, mut config, _) = super::test_support::subagent_runtime_config_with_registry(
         dir,
         conversation.as_str(),
         store.clone(),

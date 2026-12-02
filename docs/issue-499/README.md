@@ -1020,7 +1020,7 @@ definitions alone are not a verification verdict.
 
 ## Reproducible measurement workload
 
-The reproducible ignored fixture is
+The ignored fixture in [revision 2c562944d](https://github.com/Caismis/rustX/tree/2c562944d49c0bd7a35b59200fbd000b96883b72) is
 `capabilities::coordinator::startup_performance_tests::model::bounded_live_startup_timing`:
 
 ```sh
@@ -1057,7 +1057,7 @@ claim that the scripted model called the Tool. Failed sources contribute no tool
 
 Compare the same workload against archived main
 `00978bbe3072b211efe835950f7f99666e1cc02d` using
-[adapt-baseline.py](adapt-baseline.py). The adapter changes only the absent initial
+[adapt-baseline.py at that revision](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-499/adapt-baseline.py). The adapter changes only the absent initial
 preparation API seam and test module hook, records copied/installed hashes, and
 does not change baseline production semantics. Both revisions must use the same
 fixture bytes, toolchain, environment and timing boundary.

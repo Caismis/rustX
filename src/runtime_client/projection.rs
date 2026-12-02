@@ -566,12 +566,6 @@ pub(crate) struct PublicationDraft {
 pub(crate) struct PublicationEncodingProfile {
     pub records: u64,
     pub bytes: usize,
-    pub seed_us: u128,
-    pub content_metadata_max: usize,
-    pub capture_us: u128,
-    pub fit_us: u128,
-    pub probe_us: u128,
-    pub encode_us: u128,
 }
 
 pub(crate) struct EncodedPublication {

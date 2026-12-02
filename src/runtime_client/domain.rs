@@ -231,17 +231,6 @@ impl<T: Serialize + schemars::JsonSchema> SourceValue<T> {
             .as_ref()
             .map_err(|error| *error)
     }
-    pub(crate) fn page(
-        &self,
-        path: &[String],
-        offset: u64,
-        limit: usize,
-    ) -> Result<
-        rustx_durable::read_layout::ObservationPage,
-        rustx_durable::read_layout::ObservationReadError,
-    > {
-        self.indexed()?.page(path, offset, limit)
-    }
     pub(crate) fn header(
         &self,
         path: &[String],
@@ -306,78 +295,38 @@ fn source_page<T: Serialize + schemars::JsonSchema>(
     limit: usize,
     singleton: bool,
 ) -> Result<super::checkpoint::CheckpointPage, RuntimeClientError> {
-    use super::checkpoint::CheckpointPage;
-    use crate::observation::cut::{CheckpointKey, CheckpointPageItem, CollectionFrontier};
+    use crate::observation::cut::CheckpointPageItem;
     if limit == 0 || limit > 32 || domain.len() > 256 {
         return Err(invalid());
     }
-    let mut collections = Vec::new();
-    let (total, items, next_offset) = if singleton {
-        if offset > 1 {
-            return Err(invalid());
-        }
-        let value = source.header(path).map_err(source_error)?;
-        let items = if offset == 0 {
-            vec![CheckpointPageItem {
-                body_complete: None,
-                key: None,
-                offset: 0,
-                identity: domain.into(),
-                deferred: value.is_none(),
-                value,
-                content: Vec::new(),
-            }]
-        } else {
-            Vec::new()
-        };
-        (1, items, None)
+    if !singleton {
+        return indexed_page(
+            source.indexed().map_err(source_error)?,
+            cut,
+            domain,
+            path,
+            offset,
+            limit,
+        );
+    }
+    if offset > 1 {
+        return Err(invalid());
+    }
+    let value = source.header(path).map_err(source_error)?;
+    let items = if offset == 0 {
+        vec![CheckpointPageItem {
+            body_complete: None,
+            key: None,
+            offset: 0,
+            identity: domain.into(),
+            deferred: value.is_none(),
+            value,
+            content: Vec::new(),
+        }]
     } else {
-        let page = source.page(path, offset, limit).map_err(source_error)?;
-        let items = page
-            .fields
-            .into_iter()
-            .map(|field| {
-                if field.children > 0 {
-                    collections.push(CollectionFrontier {
-                        domain: format!("{domain}.{}", field.ordinal),
-                        revision: cut.revision,
-                        total: field.children,
-                        loaded: 0,
-                        next_offset: Some(0),
-                    });
-                }
-                let key = field
-                    .key_bytes
-                    .filter(|_| !field.key_complete)
-                    .map(|encoded_bytes| CheckpointKey {
-                        path: vec!["$key".into()],
-                        preview: field.key.clone().unwrap_or_default(),
-                        encoded_bytes,
-                    });
-                CheckpointPageItem {
-                    body_complete: None,
-                    key,
-                    offset: field.ordinal,
-                    identity: field
-                        .key
-                        .unwrap_or_else(|| format!("{domain}:{}", field.ordinal)),
-                    deferred: field.value.is_none(),
-                    value: field.value,
-                    content: Vec::new(),
-                }
-            })
-            .collect();
-        (page.total, items, page.next_offset)
+        Vec::new()
     };
-    Ok(CheckpointPage {
-        collections,
-        cursor: super::types::RuntimeClientCursor::new(cut.revision),
-        read_cut: cut.clone(),
-        domain: domain.into(),
-        total,
-        items,
-        next_offset,
-    })
+    Ok(bounded_page(cut, domain, 1, items, None, Vec::new()))
 }
 
 fn ordinal(part: &str) -> Result<u64, RuntimeClientError> {
@@ -959,7 +908,11 @@ mod tests {
         });
         let source = Arc::new(SourceValue::new(Arc::clone(&native)));
         assert!(source.header(&[]).unwrap().is_none());
-        let first = source.page(&["values".into()], 0, 32).unwrap();
+        let first = source
+            .indexed()
+            .unwrap()
+            .page(&["values".into()], 0, 32)
+            .unwrap();
         assert_eq!((first.total, first.next_offset), (73, Some(32)));
         assert!(first.fields[0].value.is_none());
         assert!(first.fields[1..].iter().all(|field| field.value.is_some()));
@@ -975,7 +928,11 @@ mod tests {
             "later reads and pages reuse the immutable index"
         );
         rustx_durable::read_layout::READ_WORK.with(|work| assert_eq!(work.get(), (1, 65_536)));
-        let tail = source.page(&["values".into()], 64, 32).unwrap();
+        let tail = source
+            .indexed()
+            .unwrap()
+            .page(&["values".into()], 64, 32)
+            .unwrap();
         assert_eq!((tail.fields.len(), tail.next_offset), (9, None));
         assert!(source.read(&selected, first.readable_end + 1, 1).is_err());
         assert_eq!(encodings.load(Ordering::SeqCst), 1);

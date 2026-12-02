@@ -152,7 +152,7 @@ review fixes. To reproduce the recorded experiment, check out the measured
 implementation revision before applying the commands below; a later checkout
 produces a different experiment.
 
-[adapt-baseline.py](adapt-baseline.py) installs the same new HTTP
+[adapt-baseline.py at the measured revision](https://github.com/Caismis/rustX/blob/f7053216aee9ba9155c5b893413e60ec14397fe0/docs/issue-499/adapt-baseline.py) installs the same new HTTP
 measurement fixture with only the absent API seams adapted: baseline eager
 preparation, zero cache probes, no Connecting counters/watch or late-readiness
 publication, and baseline cleanup. It does not change baseline product behavior.

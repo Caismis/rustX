@@ -60,18 +60,18 @@ impl ContinuationBoundaryPause {
     }
 }
 
-/// A test-only control point after a transient `ModelRetryScheduled`
-/// event is durably committed and after the retry's absolute monotonic
-/// deadline is captured, before the backoff wait begins. Cancellation can
-/// therefore be placed between those two linearization points without
-/// relying on elapsed wall-clock time.
+pub(crate) use CountedPause as GenerationAnomalyPause;
+pub(crate) use CountedPause as ModelStreamItemPause;
+pub(crate) use CountedPause as RetryBackoffPause;
+
+/// Counts arrivals and waits at each one until the test releases it.
 #[derive(Debug)]
-pub(crate) struct RetryBackoffPause {
+pub(crate) struct CountedPause {
     reached: watch::Sender<u32>,
     release: mpsc::Receiver<()>,
 }
 
-impl RetryBackoffPause {
+impl CountedPause {
     /// Creates the pause and its observation/release handles.
     #[must_use]
     #[cfg(target_os = "linux")]
@@ -88,77 +88,7 @@ impl RetryBackoffPause {
         )
     }
 
-    /// Increments the scheduled-retry count and waits for the
-    /// deterministic test controller to release this backoff.
-    pub(super) fn park(&self) {
-        self.reached.send_modify(|count| *count += 1);
-        let _ = self.release.recv();
-    }
-}
-
-/// A test-only control point after one provider stream item has completed all
-/// Agent-Loop processing. It is used to synchronize exact readiness cuts
-/// between provider stream items, publication flushes, and request deadlines.
-#[derive(Debug)]
-pub(crate) struct ModelStreamItemPause {
-    reached: watch::Sender<u32>,
-    release: mpsc::Receiver<()>,
-}
-
-impl ModelStreamItemPause {
-    /// Creates the pause and its observation/release handles.
-    #[must_use]
-    #[cfg(target_os = "linux")]
-    pub(crate) fn install() -> (Self, watch::Receiver<u32>, mpsc::Sender<()>) {
-        let (reached, reached_rx) = watch::channel(0);
-        let (release_tx, release_rx) = mpsc::channel();
-        (
-            Self {
-                reached,
-                release: release_rx,
-            },
-            reached_rx,
-            release_tx,
-        )
-    }
-
-    /// Announces that one event has been fully processed, then waits for
-    /// the test to release the next provider wait.
-    pub(super) fn park(&self) {
-        self.reached.send_modify(|count| *count += 1);
-        let _ = self.release.recv();
-    }
-}
-
-/// A test-only control point after one rejected physical generation is
-/// durably settled and before the logical model step decides whether a
-/// corrective generation is authorized. Cancellation can therefore be
-/// placed exactly between those two linearization points.
-#[derive(Debug)]
-pub(crate) struct GenerationAnomalyPause {
-    reached: watch::Sender<u32>,
-    release: mpsc::Receiver<()>,
-}
-
-impl GenerationAnomalyPause {
-    /// Creates the pause and its observation/release handles.
-    #[must_use]
-    #[cfg(target_os = "linux")]
-    pub(crate) fn install() -> (Self, watch::Receiver<u32>, mpsc::Sender<()>) {
-        let (reached, reached_rx) = watch::channel(0);
-        let (release_tx, release_rx) = mpsc::channel();
-        (
-            Self {
-                reached,
-                release: release_rx,
-            },
-            reached_rx,
-            release_tx,
-        )
-    }
-
-    /// Announces one settled rejected generation, then waits for the
-    /// test to release the recovery decision.
+    /// Records an arrival and waits for its release.
     pub(super) fn park(&self) {
         self.reached.send_modify(|count| *count += 1);
         let _ = self.release.recv();
@@ -206,16 +136,18 @@ impl ModelArbitrationPause {
     }
 }
 
-/// A test-only control point after one `ToolExecutionStarted` fact and
-/// before the next sibling is announced. The test can request attempt or
-/// runtime cancellation while the exact start frontier is parked.
+pub(crate) use ReachedPause as ToolCancellationSettlementPause;
+pub(crate) use ReachedPause as ToolPhysicalSettlementPause;
+pub(crate) use ReachedPause as ToolStartPause;
+
+/// Signals arrival and waits until the test releases it.
 #[derive(Debug)]
-pub(crate) struct ToolStartPause {
+pub(crate) struct ReachedPause {
     reached: watch::Sender<bool>,
     release: mpsc::Receiver<()>,
 }
 
-impl ToolStartPause {
+impl ReachedPause {
     /// Creates the pause and its observation/release handles.
     #[must_use]
     pub(crate) fn install() -> (Self, watch::Receiver<bool>, mpsc::Sender<()>) {
@@ -231,8 +163,7 @@ impl ToolStartPause {
         )
     }
 
-    /// Signals the first announced tool start and blocks the loop until
-    /// the test releases the frontier.
+    /// Signals arrival and waits for release.
     pub(super) fn park(&self) {
         self.reached.send_replace(true);
         let _ = self.release.recv();
@@ -267,78 +198,6 @@ impl ToolDeadlineArmedSignal {
     /// Publishes the absolute hard deadline of the call being started.
     pub(super) fn armed(&self, deadline_millis: u64) {
         self.armed.send_replace(Some(deadline_millis));
-    }
-}
-
-/// A test-only control point after the foreground cancellation branch
-/// won its physical-result arbitration and before the Agent Loop awaits
-/// the deliberately late physical future. The test can therefore prove
-/// that cancellation settled first, then release the physical operation
-/// and verify that its result cannot replace the canonical cancellation.
-#[derive(Debug)]
-pub(crate) struct ToolCancellationSettlementPause {
-    reached: watch::Sender<bool>,
-    release: mpsc::Receiver<()>,
-}
-
-impl ToolCancellationSettlementPause {
-    /// Creates the pause and its observation/release handles.
-    #[must_use]
-    #[cfg(target_os = "linux")]
-    pub(crate) fn install() -> (Self, watch::Receiver<bool>, mpsc::Sender<()>) {
-        let (reached, reached_rx) = watch::channel(false);
-        let (release_tx, release_rx) = mpsc::channel();
-        (
-            Self {
-                reached,
-                release: release_rx,
-            },
-            reached_rx,
-            release_tx,
-        )
-    }
-
-    /// Announces that cancellation won the Agent Loop arbitration, then
-    /// waits for the test to release the late physical future.
-    pub(super) fn park(&self) {
-        self.reached.send_replace(true);
-        let _ = self.release.recv();
-    }
-}
-
-/// A test-only control point after the physical-result branch wins the
-/// foreground settlement arbitration and before post-arbitration result
-/// normalization. The controller can request a later attempt
-/// cancellation at that exact point and prove it cannot rewrite the
-/// physical winner's cancellation reason.
-#[derive(Debug)]
-pub(crate) struct ToolPhysicalSettlementPause {
-    reached: watch::Sender<bool>,
-    release: mpsc::Receiver<()>,
-}
-
-impl ToolPhysicalSettlementPause {
-    /// Creates the pause and its observation/release handles.
-    #[cfg(target_os = "linux")]
-    #[must_use]
-    pub(crate) fn install() -> (Self, watch::Receiver<bool>, mpsc::Sender<()>) {
-        let (reached, reached_rx) = watch::channel(false);
-        let (release_tx, release_rx) = mpsc::channel();
-        (
-            Self {
-                reached,
-                release: release_rx,
-            },
-            reached_rx,
-            release_tx,
-        )
-    }
-
-    /// Announces that the physical result won and waits for the test to
-    /// release post-arbitration settlement.
-    pub(super) fn park(&self) {
-        self.reached.send_replace(true);
-        let _ = self.release.recv();
     }
 }
 

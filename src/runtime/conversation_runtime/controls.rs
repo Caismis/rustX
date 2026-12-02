@@ -237,28 +237,6 @@ impl ConversationRuntime {
         self.inner.tool_runtime.background().snapshot(execution_id)
     }
 
-    /// Requests cancellation of one background execution through the
-    /// authoritative registry. Acceptance and eventual settlement remain
-    /// distinct.
-    #[must_use]
-    pub fn background_cancel(
-        &self,
-        execution_id: &ToolExecutionId,
-    ) -> Option<BackgroundExecutionSnapshot> {
-        let reason = if matches!(
-            self.inner.lifecycle.state(),
-            ConversationLifecycleState::Draining | ConversationLifecycleState::Quiescent
-        ) {
-            CancellationReason::RuntimeShutdown
-        } else {
-            CancellationReason::UserRequested
-        };
-        self.inner
-            .tool_runtime
-            .background()
-            .cancel_with_reason(execution_id, reason)
-    }
-
     /// Commit bounded Job cancellation intent without cloning result or command presentation.
     pub(crate) fn background_cancel_intent(
         &self,

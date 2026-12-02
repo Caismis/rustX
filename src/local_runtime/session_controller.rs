@@ -317,23 +317,9 @@ impl SessionController {
         &self,
         settings: SessionPersistentState,
     ) -> Result<SessionTransitionResult, SessionError> {
-        self.create_session_with_binding(settings, Vec::new(), None, |_| {})
+        self.create_session_for(settings, Vec::new(), None, None, || Ok(()), |_| {})
             .await
     }
-
-    /// Install the captured process authority before publishing listable identity.
-    /// No await separates installation, publication and pre-visibility rollback.
-    pub(crate) async fn create_session_with_binding(
-        &self,
-        settings: SessionPersistentState,
-        dynamic_tools: Vec<crate::tools::host::HostToolDefinition>,
-        binding: Option<super::configuration::AdmittedSessionConfig>,
-        published: impl FnOnce(&SessionTransitionResult),
-    ) -> Result<SessionTransitionResult, SessionError> {
-        self.create_session_for(settings, dynamic_tools, binding, None, || Ok(()), published)
-            .await
-    }
-
     pub(crate) async fn create_session_for(
         &self,
         settings: SessionPersistentState,
@@ -351,24 +337,9 @@ impl SessionController {
         // Blocking preparation outlives a cancelled async caller. Transfer the
         // allocator guard into that work and retain it through publication.
         let preparation = self.acquire_preparation().await;
-        // The real controller snapshots (clones) the whole Catalog document
-        // before preparation. Instrument that clone so the stage profile does
-        // not bypass it and later claim catalog cloning was measured.
         let snapshot = {
             let catalog = self.catalog.lock().await;
-            #[cfg(test)]
-            {
-                crate::local_runtime::session::create_profile::timed(
-                    |times: &mut crate::local_runtime::session::create_profile::StageTimes| {
-                        &mut times.catalog_snapshot_ns
-                    },
-                    || (*catalog).clone(),
-                )
-            }
-            #[cfg(not(test))]
-            {
-                (*catalog).clone()
-            }
+            (*catalog).clone()
         };
         #[cfg(test)]
         let gate = self

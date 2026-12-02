@@ -26,7 +26,8 @@ use crate::model::adapter::openai::mapping::{
 use crate::model::adapter::proposal::{accept_tool_call, resolve_tool_identity};
 use crate::model::adapter::validation::{PreparedModelRequest, ValidatedTools, prepare_request};
 use crate::model::adapter::{
-    ModelAdapter, ModelStream, ModelStreamItem, ModelStreamProgress, model_stream_of_failure,
+    ModelAdapter, ModelStream, ModelStreamItem, ModelStreamProgress, cancelled_error,
+    invalid_request, is_terminal, model_stream_of_failure, provider_error, unsupported,
 };
 use crate::model::catalog::ResponsesStorageMode;
 use crate::model::error::{ModelError, ModelErrorKind, is_context_window_error};
@@ -271,27 +272,6 @@ fn extend_events(pending: &mut VecDeque<ModelStreamItem>, events: Vec<ModelEvent
 
 fn is_done_marker(error: &OpenAIError) -> bool {
     matches!(error, OpenAIError::JSONDeserialize(_, content) if content == "[DONE]")
-}
-
-fn is_terminal(event: &ModelStreamItem) -> bool {
-    matches!(
-        event,
-        ModelStreamItem::Event(ModelEvent::Completed { .. } | ModelEvent::Failed { .. })
-    )
-}
-
-fn cancelled_error() -> ModelError {
-    ModelError {
-        kind: ModelErrorKind::Cancelled,
-        message: "model invocation cancelled".to_owned(),
-        retry_disposition: crate::model::error::ModelRetryDisposition::Never,
-        retry_after_ms: None,
-        provider_code: None,
-        context_overflow: None,
-        malformed_tool_proposal: None,
-        timeout_phase: None,
-        generation: None,
-    }
 }
 
 enum ResponsesPhase {
@@ -2195,20 +2175,6 @@ fn optional_u32_field(value: &serde_json::Value, field: &str) -> Result<Option<u
         })
 }
 
-fn provider_error(message: String) -> ModelError {
-    ModelError {
-        kind: ModelErrorKind::ProviderError,
-        message,
-        retry_disposition: crate::model::error::ModelRetryDisposition::Never,
-        retry_after_ms: None,
-        provider_code: None,
-        context_overflow: None,
-        malformed_tool_proposal: None,
-        timeout_phase: None,
-        generation: None,
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ResponsesNativeFormat {
     None,
@@ -2391,35 +2357,6 @@ mod native_format_rejection_tests {
     }
 }
 
-fn invalid_request(message: &str) -> ModelError {
-    ModelError {
-        kind: ModelErrorKind::InvalidRequest,
-        message: message.to_owned(),
-        retry_disposition: crate::model::error::ModelRetryDisposition::Never,
-        retry_after_ms: None,
-        provider_code: None,
-        context_overflow: None,
-        malformed_tool_proposal: None,
-        timeout_phase: None,
-        generation: None,
-    }
-}
-
-fn unsupported(message: impl Into<String>) -> ModelError {
-    let message = message.into();
-    ModelError {
-        kind: ModelErrorKind::Unsupported,
-        message,
-        retry_disposition: crate::model::error::ModelRetryDisposition::Never,
-        retry_after_ms: None,
-        provider_code: None,
-        context_overflow: None,
-        malformed_tool_proposal: None,
-        timeout_phase: None,
-        generation: None,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::{translate_tool_result, translate_tools};
@@ -2431,47 +2368,10 @@ mod tests {
         ModelToolDefinition, ToolCancellationPhase, ToolExecutionResult, ToolExecutionStatus,
         ToolResultContent,
     };
-    use serde_json::json;
 
     #[test]
     fn responses_preserves_the_nested_questionnaire_schema() {
-        let schema = json!({
-            "type": "object",
-            "additionalProperties": false,
-            "required": ["questions"],
-            "properties": {
-                "questions": {
-                    "type": "array",
-                    "minItems": 1,
-                    "maxItems": 4,
-                    "items": {
-                        "type": "object",
-                        "additionalProperties": false,
-                        "required": ["question", "header", "options"],
-                        "properties": {
-                            "question": {"type": "string", "maxLength": 4096},
-                            "header": {"type": "string", "maxLength": 16},
-                            "options": {
-                                "type": "array",
-                                "minItems": 2,
-                                "maxItems": 4,
-                                "items": {
-                                    "type": "object",
-                                    "additionalProperties": false,
-                                    "required": ["label", "description"],
-                                    "properties": {
-                                        "label": {"type": "string", "maxLength": 60},
-                                        "description": {"type": "string", "maxLength": 1024},
-                                        "preview": {"type": "string", "maxLength": 8192}
-                                    }
-                                }
-                            },
-                            "multi_select": {"type": "boolean"}
-                        }
-                    }
-                }
-            }
-        });
+        let schema = crate::model::adapter::nested_questionnaire_schema();
         let encoded = serde_json::to_value(translate_tools(&[ModelToolDefinition {
             id: crate::runtime::identity::ToolId::new("tool-ask-user"),
             name: "ask_user".to_owned(),

@@ -1,7 +1,6 @@
 use crate::durable::CanonicalStore;
 use crate::durable::ConversationInboundCapability;
 use crate::durable::JournalStore;
-use crate::runtime::conversation_runtime::ConversationRole;
 use crate::runtime::conversation_runtime::test_support::*;
 
 /// The headless full turn: a conversation runtime with zero Runtime
@@ -732,94 +731,15 @@ async fn automatic_compaction_keeps_attempt_pinned_resources_after_external_edit
 /// deadline winner is provably the construction-time hard deadline and
 /// no wall clock is involved. The settlement waiter is registered
 /// before the advance, so the winner cannot settle unobserved.
-#[allow(clippy::too_many_lines)] // one linear deterministic scenario
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn admitted_attempt_executes_under_the_frozen_tool_deadline_policy() {
     let (tool, mut started, _observed) = CauseProbeTool::new();
     let (registry, script) = cause_probe_registry_and_script(Arc::new(tool));
     let dir = tempfile::tempdir().expect("temp dir");
     let conversation_id = ConversationId::new("conv_35fc42a3-4f04-7145-8c5b-1a37fc603ef5");
-    let workspace = dir.path().join("workspace");
-    std::fs::create_dir_all(&workspace).expect("workspace");
-    let tool_runtime = crate::tools::runtime::ConversationToolRuntime::from_config(
-        conversation_id.clone(),
-        crate::tools::runtime::ConversationRuntimeConfig::new(
-            &workspace,
-            dir.path().join("artifacts"),
-        )
-        .with_extensions(crate::extensions::NativeAgentExtensions::with_agent_status(
-            crate::context::AgentStatusConfig::default(),
-        )),
-    )
-    .expect("tool runtime");
-    let coordinator = crate::capabilities::CapabilityCoordinator::new(
-        crate::capabilities::CapabilityCoordinatorConfig {
-            source_demand: crate::capabilities::source::ToolSourceDemand::default(),
-            conversation_id,
-            workspace: tool_runtime.workspace().clone(),
-            agent_activation: {
-                let mut activation = fixture_activation(&tool_runtime);
-                activation.profile.tools.builtin = registry
-                    .definitions()
-                    .into_iter()
-                    .filter(|tool| tool.origin.source().is_none())
-                    .map(|tool| tool.name.clone())
-                    .collect();
-                activation
-            },
-            base_tool_registry: Arc::new(registry),
-            extension_tools: tool_runtime.extension_tool_plane(),
-            skill_discovery: crate::skills::SkillDiscoveryConfig::default(),
-            mcp_servers: std::collections::BTreeMap::new(),
-            base_environment: tool_runtime.environment().clone(),
-            environment_store_root: dir.path().join("skill-env"),
-        },
-    )
-    .expect("coordinator");
-    let candidate = coordinator.prepare_candidate().await.expect("prepare");
-    coordinator.commit(candidate).expect("commit");
-    let model = Arc::new(FakeModel::new(vec![script, one_turn_script()]));
-    let adapter: Arc<dyn ModelAdapter> = model.clone();
-    let clock = Arc::new(crate::runtime::ManualMonotonicClock::new());
-    let config = RuntimeConversationConfig {
-        explicit_model: true,
-        agent_id: AgentId::new("agent-a"),
-        model: scripted_session_model(adapter),
-        approval_mode: ApprovalMode::FullAccess,
-        model_timeout_policy: crate::model::ModelTimeoutPolicy::default(),
-        tool_deadline_policy: crate::tools::deadline::ToolExecutionDeadlinePolicy::new(
-            std::time::Duration::from_secs(10),
-            None,
-        ),
-        context: ConversationContextConfig {
-            status_clock: std::sync::Arc::new(crate::context::SystemClock),
-
-            estimator: Arc::new(DefaultTokenEstimator),
-            status_engine: Some(AgentStatusEngine::default()),
-        },
-        tool_runtime,
-        resources: test_resources(&coordinator),
-        capability: coordinator,
-        clock: None,
-        initial_messages: Vec::new(),
-        subagents: None,
-        role: ConversationRole::Root,
-    };
-    let runtime = ConversationRuntime::with_test_monotonic_clock(
-        config,
-        clock.clone() as Arc<dyn crate::runtime::MonotonicClock>,
-    )
-    .expect("runtime composition");
-    runtime.activate();
-    runtime
-        .submit_inbound(text_content("start the foreground tool"))
-        .expect("accepted");
-    within_liveness_guard(
-        "the foreground tool to start at its executor-start frontier",
-        started.wait_for(|is_started| *is_started),
-    )
-    .await
-    .expect("start channel stays open");
+    let (runtime, clock) =
+        started_foreground_deadline_fixture(&dir, conversation_id, registry, script, &mut started)
+            .await;
 
     let settled = runtime.settlement_signal().notified();
     tokio::pin!(settled);

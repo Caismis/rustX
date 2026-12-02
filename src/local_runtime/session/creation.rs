@@ -14,8 +14,6 @@ use super::SessionPersistentState;
 use super::artifacts;
 #[cfg(test)]
 use super::catalog_commit::CatalogWriteFault;
-#[cfg(test)]
-use super::create_profile;
 use super::observation;
 use super::uploads;
 use crate::durable::CanonicalStore;
@@ -385,10 +383,7 @@ impl SessionCatalog {
                 // the linearization point; a consumed identity simply selects
                 // the next candidate rather than overwriting the prior
                 // reservation.
-                let reservation = profile_stage!(
-                    |times: &mut create_profile::StageTimes| &mut times.reserve_ns,
-                    self.product.reserve_conversation(&conversation_id)
-                );
+                let reservation = self.product.reserve_conversation(&conversation_id);
                 match reservation {
                     Ok(_reservation) => return Ok((session_id, node_id, conversation_id)),
                     Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
@@ -476,13 +471,11 @@ pub(super) fn initialize_database(
         })?;
     // The identity was already reserved by the allocation owner; this only
     // materializes its private allocation directory.
-    profile_stage!(
-        |times: &mut create_profile::StageTimes| &mut times.allocation_dir_ns,
-        SessionCatalog::create_conversation_allocation(product, parent)
-    )
-    .map_err(|error| SessionError::Io {
-        path: parent.to_path_buf(),
-        detail: error.to_string(),
+    SessionCatalog::create_conversation_allocation(product, parent).map_err(|error| {
+        SessionError::Io {
+            path: parent.to_path_buf(),
+            detail: error.to_string(),
+        }
     })?;
     #[cfg(test)]
     if take_database_initialization_fault() {
@@ -502,18 +495,14 @@ pub(super) fn initialize_database(
         .transpose()?;
     let seed = materialized.as_ref().unwrap_or(seed);
     crate::runtime::local_storage::logical_operations::record_sqlite_store_open_request();
-    let store = profile_stage!(
-        |times: &mut create_profile::StageTimes| &mut times.sqlite_bootstrap_ns,
-        SqliteConversationStore::open(conversation_id.clone(), path)
-    )
-    .map_err(SessionError::Store)?;
+    let store = SqliteConversationStore::open(conversation_id.clone(), path)
+        .map_err(SessionError::Store)?;
     // LineageSeed contains canonical meaning, Surface history and immutable response provenance.
     // Execution-recovery residue, including a pending unresolved-output
     // carryover source, belongs exclusively to the source conversation and is
     // initialized as NULL in this new destination store.
-    profile_stage!(
-        |times: &mut create_profile::StageTimes| &mut times.lineage_initialize_ns,
-        store.with_lifecycle(access).initialize_lineage(seed)
-    )
-    .map_err(SessionError::Store)
+    store
+        .with_lifecycle(access)
+        .initialize_lineage(seed)
+        .map_err(SessionError::Store)
 }

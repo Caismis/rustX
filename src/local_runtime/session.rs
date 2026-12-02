@@ -48,25 +48,6 @@ use crate::message::types::{MessageBlock, UserContentBlock, UserMessageBlock};
 use crate::model::session::SessionModelConfig;
 use crate::runtime::identity::{ConversationId, MessageId};
 
-/// Time one create-pipeline stage when the test-only profiler is enabled, and
-/// evaluate the body directly in every other build. The stage selector is only
-/// consumed by the test expansion, so no production path carries timing state.
-#[cfg(test)]
-macro_rules! profile_stage {
-    ($select:expr, $body:expr) => {
-        create_profile::timed($select, || $body)
-    };
-}
-#[cfg(not(test))]
-macro_rules! profile_stage {
-    ($select:expr, $body:expr) => {
-        $body
-    };
-}
-
-#[cfg(test)]
-pub use rustx_types::local_runtime::session::create_profile;
-
 /// The persisted native session-catalog schema.
 ///
 /// Version 5 reserves node allocations exclusively for Conversation-private
