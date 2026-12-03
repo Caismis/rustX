@@ -32,6 +32,7 @@ async fn transient_select_failure_recovers_and_admits_once() {
     store.arm_fail_select_times(1);
     let admission = runtime
         .submit_inbound(text_content("item"))
+        .await
         .expect("accepted");
     assert_eq!(admission.inbound_sequence.get(), 1);
 
@@ -96,6 +97,7 @@ async fn persistent_select_failure_enters_durability_failed() {
     store.arm_fail_select_times(2);
     let admission = runtime
         .submit_inbound(text_content("item"))
+        .await
         .expect("accepted");
     assert_eq!(admission.inbound_sequence.get(), 1);
 
@@ -123,7 +125,7 @@ async fn persistent_select_failure_enters_durability_failed() {
         "no attempt was admitted through a failed selection"
     );
     assert!(matches!(
-        runtime.submit_inbound(text_content("late")),
+        runtime.submit_inbound(text_content("late")).await,
         Err(InboundAdmissionError::DurabilityFailed { .. })
     ));
 }
@@ -164,6 +166,7 @@ async fn select_then_adopt_failures_get_independent_bounded_retries() {
     store.arm_fail_adopt_times(1);
     let admission = runtime
         .submit_inbound(text_content("item"))
+        .await
         .expect("accepted");
     assert_eq!(admission.inbound_sequence.get(), 1);
 
@@ -253,6 +256,7 @@ async fn alternating_select_adopt_failures_exhaust_one_admission_cycle() {
     ]);
     runtime
         .submit_inbound(text_content("item"))
+        .await
         .expect("accepted");
 
     let failure = tokio::time::timeout(std::time::Duration::from_secs(5), async {
@@ -318,7 +322,7 @@ async fn alternating_select_adopt_failures_exhaust_one_admission_cycle() {
         "the failed admission cycle never reaches the model"
     );
     assert!(matches!(
-        runtime.submit_inbound(text_content("late")),
+        runtime.submit_inbound(text_content("late")).await,
         Err(InboundAdmissionError::DurabilityFailed { .. })
     ));
     // Failure closes semantic admission immediately. Durable presentation
@@ -375,6 +379,7 @@ async fn persistent_adopt_failure_enters_durability_failed() {
     store.arm_fail_adopt_times(2);
     let admission = runtime
         .submit_inbound(text_content("item"))
+        .await
         .expect("accepted");
     assert_eq!(admission.inbound_sequence.get(), 1);
 
@@ -404,7 +409,7 @@ async fn persistent_adopt_failure_enters_durability_failed() {
         "no attempt was admitted through a failed adoption"
     );
     assert!(matches!(
-        runtime.submit_inbound(text_content("late")),
+        runtime.submit_inbound(text_content("late")).await,
         Err(InboundAdmissionError::DurabilityFailed { .. })
     ));
 }
@@ -447,6 +452,7 @@ async fn active_attempt_durable_failure_degrades_the_runtime() {
     ]);
     let admission = runtime
         .submit_inbound(text_content("item"))
+        .await
         .expect("accepted");
     assert_eq!(admission.inbound_sequence.get(), 1);
 
@@ -477,7 +483,7 @@ async fn active_attempt_durable_failure_degrades_the_runtime() {
     // No false healthy progress: new durable work is refused typed and
     // no further attempt is admitted.
     assert!(matches!(
-        runtime.submit_inbound(text_content("late")),
+        runtime.submit_inbound(text_content("late")).await,
         Err(InboundAdmissionError::DurabilityFailed { .. })
     ));
     assert!(
@@ -558,6 +564,7 @@ async fn assert_terminal_commit_failure(atomic: bool) {
     store.arm_fail_next_terminal_event();
     let admission = runtime
         .submit_inbound(text_content("terminal fault"))
+        .await
         .expect("accepted");
     // Wait for any degradation, then assert its owner. A changed operation
     // must fail immediately instead of silently waiting for an impossible
@@ -643,7 +650,7 @@ async fn assert_terminal_commit_failure(atomic: bool) {
     );
     assert!(!runtime.has_current_attempt());
     assert!(matches!(
-        runtime.submit_inbound(text_content("late")),
+        runtime.submit_inbound(text_content("late")).await,
         Err(InboundAdmissionError::DurabilityFailed { .. })
     ));
 }
@@ -686,6 +693,7 @@ async fn exhausted_subagent_publication_degrades_the_owning_runtime() {
     let _admission_release = admission_gate.arm_scoped();
     runtime
         .submit_inbound(text_content("hold admission worker"))
+        .await
         .expect("hold inbound");
     within_liveness_guard(
         "subagent runtime admission worker gate",
@@ -909,7 +917,7 @@ async fn exhausted_subagent_publication_degrades_the_owning_runtime() {
         "no false terminal inbound was committed"
     );
     assert!(matches!(
-        runtime.submit_inbound(text_content("late")),
+        runtime.submit_inbound(text_content("late")).await,
         Err(InboundAdmissionError::DurabilityFailed { .. })
     ));
 
@@ -956,6 +964,7 @@ async fn a_durability_failed_runtime_rejects_new_subagent_ownership() {
     let _admission_release = admission_gate.arm_scoped();
     runtime
         .submit_inbound(text_content("hold admission worker"))
+        .await
         .expect("hold inbound");
     within_liveness_guard(
         "subagent runtime admission worker gate",
@@ -1918,7 +1927,7 @@ async fn exhausted_background_publication_degrades_the_owning_runtime() {
         "no false durable terminal inbound committed"
     );
     assert!(matches!(
-        runtime.submit_inbound(text_content("late")),
+        runtime.submit_inbound(text_content("late")).await,
         Err(InboundAdmissionError::DurabilityFailed { .. })
     ));
 
@@ -1974,6 +1983,7 @@ async fn every_reader_of_the_durability_failure_observes_the_single_authoritativ
     admission_gate.arm();
     runtime
         .submit_inbound(text_content("hold admission worker"))
+        .await
         .expect("hold inbound");
     within_liveness_guard(
         "subagent runtime admission worker gate",
@@ -2081,7 +2091,7 @@ async fn every_reader_of_the_durability_failure_observes_the_single_authoritativ
     );
 
     // The coordinator's fail-closed rejections read the same fact.
-    match runtime.submit_inbound(text_content("late")) {
+    match runtime.submit_inbound(text_content("late")).await {
         Err(InboundAdmissionError::DurabilityFailed { message }) => {
             assert_eq!(message, failure.diagnostic);
         }
@@ -2347,6 +2357,7 @@ async fn durability_failure_never_abandons_a_live_provider_turn() {
     runtime.activate();
     runtime
         .submit_inbound(text_content("park the provider"))
+        .await
         .expect("accepted");
     // The provider has emitted Started and the Agent Loop now owns its
     // open stream, but the next provider/cancellation arbitration is
@@ -2819,6 +2830,7 @@ async fn abandoned_publication_never_precedes_the_last_failure_callback() {
     assert!(
         runtime
             .submit_inbound(text_content("after shutdown"))
+            .await
             .is_err(),
         "a stale inbound handle is refused after the drain decided"
     );

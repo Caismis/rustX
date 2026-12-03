@@ -57,6 +57,8 @@ pub(crate) mod observation;
 /// so the durable crate's own gate call sites and the monolith's share a
 /// single control connection per process.
 pub(crate) use rustx_durable::process_death;
+pub mod hooks;
+pub(crate) mod process_output;
 /// Durable startup recovery (Issue #12, M9a): the reconstruct → classify →
 /// reconcile → resume pipeline the conversation runtime owns. Recovery policy
 /// lives here, above the durable store and below nothing: no client, no

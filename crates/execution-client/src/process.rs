@@ -616,9 +616,44 @@ impl Operations {
         }
     }
 
+    fn inspect_hook_command(
+        &self,
+        key: ProcessOperationKey,
+        cwd: &std::path::Path,
+        executable: &std::path::Path,
+    ) -> ProcessReply {
+        if !self.own_key(&key) || self.revoke.is_cancelled() {
+            return ProcessReply::Unknown { key };
+        }
+        let Ok(directory) = self.root.descend(cwd) else {
+            return ProcessReply::Refused {
+                key,
+                reason: SpecRefusal::InvalidCwd,
+            };
+        };
+        let target = directory.verify().and_then(|()| {
+            hook_command_target(&self.workspace, &self.workspace.join(cwd), executable)
+        });
+        match target {
+            Ok(target) => ProcessReply::HookCommandTarget {
+                key,
+                target: Box::new(target),
+            },
+            Err(_) => ProcessReply::Refused {
+                key,
+                reason: SpecRefusal::InvalidArgv,
+            },
+        }
+    }
+
     /// The data-lane dispatch: one request, one honest reply.
     pub(crate) fn dispatch(self: &Arc<Self>, request: ProcessRequest) -> ProcessReply {
         match request {
+            ProcessRequest::InspectHookCommand {
+                key,
+                cwd,
+                executable,
+            } => self.inspect_hook_command(key, &cwd, &executable),
             ProcessRequest::Register {
                 key,
                 spec,
@@ -1543,6 +1578,41 @@ fn is_runtime_owned_git_key(key: &str) -> bool {
 /// baseline (PATH, HOME = workspace, UTF-8 locale) plus the spec's
 /// authorized non-baseline overrides and the deterministic Git
 /// execution guards — never a Server host value.
+fn hook_command_target(
+    workspace: &std::path::Path,
+    cwd: &std::path::Path,
+    executable: &std::path::Path,
+) -> std::io::Result<rustx_execution_protocol::process::HookCommandTarget> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let workspace = workspace.canonicalize()?;
+    let cwd = cwd.canonicalize()?;
+    if !cwd.starts_with(&workspace) || executable.as_os_str().is_empty() {
+        return Err(std::io::Error::other("invalid hook command location"));
+    }
+    let executable = cwd.join(executable).canonicalize()?;
+    let file = executable.metadata()?;
+    if !file.is_file() || file.permissions().mode() & 0o111 == 0 {
+        return Err(std::io::Error::other(
+            "hook target is not an executable file",
+        ));
+    }
+    let directory = cwd.metadata()?;
+    let root = workspace.metadata()?;
+    Ok(rustx_execution_protocol::process::HookCommandTarget {
+        cwd,
+        workspace,
+        executable,
+        executable_device: file.dev().into(),
+        executable_inode: file.ino().into(),
+        executable_changed_seconds: file.ctime(),
+        executable_changed_nanos: file.ctime_nsec(),
+        cwd_device: directory.dev().into(),
+        cwd_inode: directory.ino().into(),
+        workspace_device: root.dev().into(),
+        workspace_inode: root.ino().into(),
+    })
+}
+
 fn command_environment(workspace: &Path, spec: &ProcessSpec) -> Vec<(String, String)> {
     const GIT_GUARDS: &[(&str, &str)] = &[
         ("GIT_CONFIG_COUNT", "5"),
@@ -1560,6 +1630,13 @@ fn command_environment(workspace: &Path, spec: &ProcessSpec) -> Vec<(String, Str
         ("GIT_EDITOR", "true"),
         ("GIT_CONFIG_PARAMETERS", ""),
     ];
+    if matches!(spec.program, ProcessProgram::HookArgv { .. }) {
+        return spec
+            .env
+            .iter()
+            .filter_map(|(name, value)| value.as_ref().map(|value| (name.clone(), value.clone())))
+            .collect();
+    }
     let mut entries = vec![
         ("PATH".to_owned(), "/usr/local/bin:/usr/bin:/bin".to_owned()),
         ("HOME".to_owned(), workspace.display().to_string()),
@@ -1673,6 +1750,23 @@ async fn run_operation(
     };
     let (command, argv) = match &spec.program {
         ProcessProgram::Argv(argv) => (argv.join(" "), Some(argv.clone())),
+        ProcessProgram::HookArgv { argv, target } => {
+            let verified =
+                hook_command_target(&workspace, &cwd_path, std::path::Path::new(&argv[0]));
+            if verified.as_ref().ok() != Some(target.as_ref())
+                || identity != (target.cwd_device.get(), target.cwd_inode.get())
+            {
+                settle_outcome(&inner, &key, SettledDisposition::Failed, None, true);
+                return;
+            }
+            let Some(program) = target.executable.to_str() else {
+                settle_outcome(&inner, &key, SettledDisposition::Failed, None, true);
+                return;
+            };
+            let mut argv = argv.clone();
+            program.clone_into(&mut argv[0]);
+            ("lifecycle hook".into(), Some(argv))
+        }
         ProcessProgram::Shell { command, .. } => (command.clone(), None),
     };
     let mut environment = command_environment(&workspace, &spec);
@@ -1694,6 +1788,17 @@ async fn run_operation(
         argv,
         stdin_socket: listener.as_ref().map(|_| input_socket.clone()),
         terminal: terminal.as_ref().map(|terminal| terminal.path.clone()),
+        hook_executable: match &spec.program {
+            ProcessProgram::HookArgv { target, .. } => Some(
+                rustx_process_supervisor::invocation::HookExecutableIdentity {
+                    device: target.executable_device.get(),
+                    inode: target.executable_inode.get(),
+                    changed_seconds: target.executable_changed_seconds,
+                    changed_nanos: target.executable_changed_nanos,
+                },
+            ),
+            _ => None,
+        },
         cwd_identity: identity,
     };
     // Pre-START cancellation under the same grant decides: a revoked or
@@ -2418,6 +2523,49 @@ mod tests {
         ));
         assert_eq!(ops.cancel(&foreign), ProcessCancelDisposition::Unknown);
         assert!(ops.shutdown().is_ok());
+    }
+
+    #[test]
+    fn hook_target_inspection_is_read_only_and_replacement_cannot_start() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let program = root.path().join("hook");
+        let script = b"#!/bin/sh\nprintf launched > marker\n";
+        std::fs::write(&program, script).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let admission = admission(root.path());
+        let ops = Arc::new(Operations::new(admission.clone()).unwrap());
+        let key = fresh_key(&admission);
+        let reply = ops.dispatch(ProcessRequest::InspectHookCommand {
+            key: key.clone(),
+            cwd: PathBuf::new(),
+            executable: PathBuf::from("hook"),
+        });
+        let ProcessReply::HookCommandTarget { target, .. } = reply else {
+            panic!("Client target expected")
+        };
+        assert!(matches!(
+            ops.dispatch(ProcessRequest::Query { key: key.clone() }),
+            ProcessReply::Unknown { .. }
+        ));
+        let mut spec = spec(&["hook"]);
+        spec.program = ProcessProgram::HookArgv {
+            argv: vec!["hook".into()],
+            target,
+        };
+        assert!(matches!(
+            register(&ops, &key, &spec),
+            ProcessReply::Registered { .. }
+        ));
+        let replacement = root.path().join("replacement");
+        std::fs::write(&replacement, script).unwrap();
+        std::fs::set_permissions(&replacement, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::rename(&replacement, &program).unwrap();
+        ops.dispatch(ProcessRequest::Start { key: key.clone() });
+        let outcome = await_settled(&ops, &key);
+        assert!(outcome.physical_settlement_proven);
+        assert_eq!(outcome.disposition, SettledDisposition::Failed);
+        assert!(!root.path().join("marker").exists());
     }
 
     #[test]

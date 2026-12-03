@@ -26,8 +26,8 @@ use crate::tools::mcp::{McpServerBinding, McpServerBindings, McpTransportConfig}
 use crate::tools::types::ToolInvocationPolicy;
 
 /// The only current runtime configuration schema version this runtime accepts.
-/// Version 13 combines shared Auxiliary selection, resource permissions and automatic compaction.
-pub const CURRENT_RUNTIME_SCHEMA_VERSION: u32 = 13;
+/// Version 14 adds scoped lifecycle hooks, phase budgets and Workspace grants.
+pub const CURRENT_RUNTIME_SCHEMA_VERSION: u32 = 14;
 
 /// Resolved policies and Root profile within one published configuration.
 ///
@@ -42,6 +42,14 @@ pub const CURRENT_RUNTIME_SCHEMA_VERSION: u32 = 13;
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[derive(schemars::JsonSchema)]
 pub struct CurrentRuntimeConfig {
+    #[serde(skip)]
+    pub(crate) hook_workspace: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hooks: Vec<crate::runtime::hooks::HookRule>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hook_grants: Vec<crate::runtime::hooks::WorkspaceHookGrant>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub phase_budget_ms: BTreeMap<rustx_types::hooks::HookPhase, u64>,
     /// The runtime configuration schema version.
     #[serde(default = "default_schema_version")]
     pub schema_version: u32,
@@ -427,6 +435,10 @@ impl CurrentRuntimeConfig {
             },
             model_timeout_policy: ModelTimeoutPolicyDocument::default(),
             tool_deadline_policy: ToolDeadlinePolicyDocument::default(),
+            hook_workspace: None,
+            hooks: Vec::new(),
+            hook_grants: Vec::new(),
+            phase_budget_ms: BTreeMap::new(),
             mcp_startup_policy: McpStartupPolicyDocument::default(),
             mcp_servers: BTreeMap::default(),
             environment: BTreeMap::default(),

@@ -194,6 +194,7 @@ pub trait ConversationStore:
     InboxStore
     + CanonicalStore
     + RequestStore
+    + crate::hooks::HookStore
     + JournalStore
     + PublicationStore
     + ProjectionStore

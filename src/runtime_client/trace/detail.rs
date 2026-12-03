@@ -144,6 +144,7 @@ impl TraceProjection<'_> {
             E::SubagentOwnershipCommitted { .. } => detail.kind = TraceKind::Subagent,
             E::WorkflowStarted { .. } => detail.kind = TraceKind::Workflow,
             E::InteractionRequested { .. } => detail.kind = TraceKind::Interaction,
+            E::HookRunStarted { .. } | E::HookRunSettled { .. } => detail.kind = TraceKind::Hook,
             E::ConfigurationApplied { .. } => detail.kind = TraceKind::Configuration,
             _ => unreachable!("allowlisted anchors only"),
         }

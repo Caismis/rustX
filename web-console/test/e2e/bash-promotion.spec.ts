@@ -57,6 +57,15 @@ test('default foreground Bash promotes the original process after 120 seconds an
     expect(elapsedMs).toBeGreaterThanOrEqual(120_000);
     expect(elapsedMs).toBeLessThan(130_000);
     await expect(page.getByText('The shell is continuing in the background.', { exact: true })).toBeVisible();
+    // The promotion receipt is mandatory. Its bounded tail read can finish
+    // without a preview, while the same job retains its complete live output.
+    const observed = await fixture.control('requests');
+    const toolReply = observed.requests[1].body.messages.find(
+      (message: { role: string; tool_call_id?: string }) => message.role === 'tool' && message.tool_call_id === 'promotion-bash',
+    )?.content;
+    expect(toolReply).toEqual(expect.stringContaining('moved to background job'));
+    const preview = toolReply.includes('\n\nOutput so far:\n');
+    if (preview) expect(toolReply).toContain(`before pid=${pid}`);
     const turn = page.locator('[data-turn-process][aria-expanded]').first();
     if (await turn.getAttribute('aria-expanded') === 'false') await turn.click();
     const call = page.locator('[data-tool-name="bash"][data-tool-call-id]').first();
@@ -64,14 +73,18 @@ test('default foreground Bash promotes the original process after 120 seconds an
     if (await step.count()) await step.click();
     await expect(call.getByLabel('Tool status', { exact: true })).toHaveText('Moved to background');
     await call.getByRole('button', { expanded: false }).click();
-    await expect(call.locator('[data-terminal][data-background]').getByText(`before pid=${pid}`, { exact: true })).toBeVisible();
+    const cardPreview = call.locator('[data-terminal][data-background]').getByText(`before pid=${pid}`, { exact: true });
+    if (preview) await expect(cardPreview).toBeVisible();
+    else await expect(cardPreview).toHaveCount(0);
     await expect(call.locator('[data-terminal] [data-state]')).toHaveCount(0);
     await expect(call.locator('code')).toHaveText(/\.output$/);
     await page.screenshot({ path: test.info().outputPath('bash-promotion.png') });
     await call.getByRole('button', { name: 'Inspect', exact: true }).click();
     await expect(page.getByRole('tab', { name: 'Trajectory', exact: true })).toHaveAttribute('aria-selected', 'true');
     await page.getByRole('tab', { name: 'Result', exact: true }).click();
-    await expect(page.getByText(`before pid=${pid}`, { exact: true })).toBeVisible();
+    const tracePreview = page.getByText(`before pid=${pid}`, { exact: true });
+    if (preview) await expect(tracePreview).toBeVisible();
+    else await expect(tracePreview).toHaveCount(0);
     await page.getByRole('tab', { name: 'Chat', exact: true }).click();
     await send('Continue while the shell runs');
     await expect(page.getByText('Chat continued while the shell ran.', { exact: true })).toBeVisible();

@@ -423,6 +423,11 @@ pub enum PreToolDecision {
 
 /// The required typed pre-tool policy seam of one attempt.
 pub trait PreToolPolicy: Send + Sync {
+    /// A native refusal that must precede any external lifecycle handler.
+    fn deterministic_denial(&self, _view: &PreToolView<'_>) -> Option<String> {
+        None
+    }
+
     /// Evaluates one already-preflighted invocation.
     ///
     /// `cancellation` is the per-slot authorization signal so Automatic-mode
@@ -474,36 +479,46 @@ impl ConfiguredApprovalPolicy {
     }
 }
 
+impl ConfiguredApprovalPolicy {
+    fn classify(&self, view: &PreToolView<'_>) -> crate::runtime::permission::PermissionDecision {
+        let bash_command = view
+            .arguments
+            .get("command")
+            .and_then(|value| value.as_str())
+            .filter(|_| view.tool_name == "bash");
+        let hints = ClassificationHints {
+            workspace_root: view.workspace_root,
+            // Use the native-owner bound target only. Do not re-resolve
+            // from arguments here: authorize and execute must share one
+            // held mutation target.
+            mutation_target: view.mutation_target,
+            bash_command,
+        };
+        let (kind, bash) = classify_tool_kind(view.tool_id, view.tool_name, view.origin, &hints);
+        let facts = PermissionFacts {
+            mode: self.mode,
+            kind,
+            resource: view.resource_permission,
+            elevation_reason: view.elevation_reason.and_then(ElevationReason::new),
+            bash,
+        };
+        evaluate_permission(&facts)
+    }
+}
+
 impl PreToolPolicy for ConfiguredApprovalPolicy {
+    fn deterministic_denial(&self, view: &PreToolView<'_>) -> Option<String> {
+        let decision = self.classify(view);
+        (decision.kind == PermissionDecisionKind::Deny).then_some(decision.reason)
+    }
+
     fn evaluate<'a>(
         &'a self,
         view: &'a PreToolView<'a>,
         cancellation: &'a ExecutionCancellation,
     ) -> BoxFuture<'a, Result<PreToolDecision, LifecycleError>> {
         Box::pin(async move {
-            let bash_command = view
-                .arguments
-                .get("command")
-                .and_then(|value| value.as_str())
-                .filter(|_| view.tool_name == "bash");
-            let hints = ClassificationHints {
-                workspace_root: view.workspace_root,
-                // Use the native-owner bound target only. Do not re-resolve
-                // from arguments here: authorize and execute must share one
-                // held mutation target.
-                mutation_target: view.mutation_target,
-                bash_command,
-            };
-            let (kind, bash) =
-                classify_tool_kind(view.tool_id, view.tool_name, view.origin, &hints);
-            let facts = PermissionFacts {
-                mode: self.mode,
-                kind,
-                resource: view.resource_permission,
-                elevation_reason: view.elevation_reason.and_then(ElevationReason::new),
-                bash,
-            };
-            let decision = evaluate_permission(&facts);
+            let decision = self.classify(view);
             Ok(match decision.kind {
                 PermissionDecisionKind::Allow => PreToolDecision::Allow,
                 PermissionDecisionKind::Deny => PreToolDecision::Deny {

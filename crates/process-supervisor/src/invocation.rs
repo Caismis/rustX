@@ -19,7 +19,17 @@ pub struct ProgramInvocation {
     pub argv: Option<Vec<String>>,
     pub stdin_socket: Option<PathBuf>,
     pub terminal: Option<PathBuf>,
+    /// Executable metadata verified by the Client before granting a hook START.
+    pub hook_executable: Option<HookExecutableIdentity>,
     pub cwd_identity: (u64, u64),
+}
+
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+pub struct HookExecutableIdentity {
+    pub device: u64,
+    pub inode: u64,
+    pub changed_seconds: i64,
+    pub changed_nanos: i64,
 }
 
 /// The environment variable carrying the serialized [`ProgramInvocation`].

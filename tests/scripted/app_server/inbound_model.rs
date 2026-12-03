@@ -13,6 +13,7 @@ async fn clients_cannot_manufacture_canonical_upload_facts() {
             managed
                 .client()
                 .submit_inbound(vec![UserContentBlock::UploadedFile(reference)])
+                .await
                 .is_err()
         );
         assert_eq!(f.provider.request_bodies(), [] as [std::string::String; 0]);

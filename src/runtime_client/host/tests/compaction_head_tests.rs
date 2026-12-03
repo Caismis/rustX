@@ -222,6 +222,7 @@ async fn completed_turn(fixture: &HostFixture, subscription: &EventSubscription)
         .submit_inbound(submit_content(
             &"original turn and its retained facts before compaction; ".repeat(32),
         ))
+        .await
         .unwrap();
     receive_until(subscription, |event| {
         matches!(

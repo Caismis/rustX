@@ -136,6 +136,7 @@ async fn unchanged_catalog_keeps_named_agent_controls_without_a_workflow() {
 
         runtime
             .submit_inbound(input("request-B: unchanged Agent controls"))
+            .await
             .unwrap();
         fixture.gates[1].wait_entered().await;
         let requests = fixture.provider.request_bodies();
@@ -171,6 +172,7 @@ async fn active_attempt_keeps_agent_controls_and_next_attempt_gets_live_schema()
         let before = *publications.borrow();
         runtime
             .submit_inbound(input("request-A: held Agent-enabled Attempt"))
+            .await
             .unwrap();
         fixture.gates[0].wait_entered().await;
         let admitted = runtime.configuration_cut().admitted_attempt.unwrap();
@@ -208,6 +210,7 @@ async fn active_attempt_keeps_agent_controls_and_next_attempt_gets_live_schema()
         assert_agent_controls(&runtime.runtime_resources());
         runtime
             .submit_inbound(input("request-B: automatically reconciled Agent controls"))
+            .await
             .unwrap();
         fixture.gates[1].wait_entered().await;
         let requests = fixture.provider.request_bodies();

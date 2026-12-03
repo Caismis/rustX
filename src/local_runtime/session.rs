@@ -107,7 +107,7 @@ use crate::runtime::identity::{ConversationId, MessageId};
 /// Version 15 persists execution ownership generations at the active-node visibility commit.
 /// Version 21 combines shared Auxiliary policy and resource permissions with
 /// model-derived compaction and source-identity preservation.
-pub const SESSION_CATALOG_SCHEMA_VERSION: u32 = 21;
+pub const SESSION_CATALOG_SCHEMA_VERSION: u32 = 22;
 
 /// The largest display name a Session may carry.
 pub const SESSION_NAME_LIMIT: usize = 120;
@@ -172,6 +172,8 @@ pub enum SessionNodeOrigin {
         source_node: SessionNodeId,
         /// Selected structural source revision R, not an execution timestamp.
         source_surface_revision: SurfaceRevision,
+        /// Inclusive Journal position in the immediate source Conversation.
+        source_journal_through: u64,
         /// Exact selected source message; `side` determines the retained prefix.
         source_message: MessageId,
         /// Exact immutable canonical location, captured by the Fork owner before publication.
@@ -194,6 +196,9 @@ pub enum LineageSide {
 /// One node in the native Session graph.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct SessionNode {
+    /// This newly-created root has a durable first-activation gate.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) start_hooks: bool,
     pub name: Option<String>,
     pub archived: bool,
     pub dynamic_tools: Vec<crate::tools::host::HostToolDefinition>,
@@ -482,6 +487,7 @@ mod title;
 pub use catalog_commit::CatalogCommitError;
 #[cfg(test)]
 use catalog_commit::CatalogWriteFault;
+pub(crate) use catalog_commit::PlannedCatalog;
 use catalog_commit::{validate_document, validate_id};
 #[cfg(test)]
 pub(crate) use creation::fail_next_database_initializations;
@@ -709,6 +715,7 @@ impl SessionCatalog {
             source_node,
             source_surface_revision,
             source_locator,
+            source_journal_through,
             side,
             ..
         } = &node.origin
@@ -728,6 +735,7 @@ impl SessionCatalog {
             source_node: source_node.clone(),
             source_surface_revision: *source_surface_revision,
             source_locator: source_locator.clone(),
+            source_journal_through: *source_journal_through,
             side: *side,
         })
     }

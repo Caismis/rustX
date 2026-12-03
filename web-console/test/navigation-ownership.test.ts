@@ -18,6 +18,15 @@ async function fixture() {
 }
 const idle = (actor: ShellNavigationActor) => waitFor(actor, snapshot => snapshot.matches('idle'));
 const mutations = (server: Server) => server.requests.filter(row => ['thread/resume', 'session/detach', 'session/switchNode', 'inbound/queue'].includes(row.request.method)).map(row => row.request);
+it('opens the Hooks catalog without attaching or mutating a Session', async () => {
+  const f = await fixture();
+  const original = f.server.client.target('A'), before = mutations(f.server);
+  f.actor.send({ type: 'RESOURCES', module: 'hooks' });
+  await idle(f.actor);
+  expect(f.actor.getSnapshot().context.route).toEqual({ kind: 'hooks' });
+  expect(f.server.client.target('A')).toBe(original);
+  expect(mutations(f.server)).toEqual(before);
+});
 it('opens the original task node directly from the task page without first activating the Session default node', async () => {
   const f = await fixture(), original = f.server.client.target('A');
   const history = snapshot('task-origin'); f.server.nodeSnapshots.set('task-node', history);
@@ -305,7 +314,7 @@ it.each(['cancel', 'newer Session', 'new authority'] as const)('same-generation 
 });
 
 
-it.each(['subagents', 'mcp', 'skills'] as const)('a committed Home keeps its saved hint through repeated offline %s returns without native execution', async module => {
+it.each(['subagents', 'mcp', 'skills', 'hooks'] as const)('a committed Home keeps its saved hint through repeated offline %s returns without native execution', async module => {
   const f = await fixture();
   f.actor.send({ type: 'OPEN', destination: { kind: 'session', sessionId: 'B', sidebar: false } });
   await f.server.client.disconnect();
@@ -324,7 +333,7 @@ it.each(['subagents', 'mcp', 'skills'] as const)('a committed Home keeps its sav
   expect(f.server.requests.slice(before)).toEqual([]);
 });
 
-it.each(['subagents', 'mcp', 'skills'] as const)('a cold selection stays ephemeral across repeated %s/Home returns until Native admits it', async module => {
+it.each(['subagents', 'mcp', 'skills', 'hooks'] as const)('a cold selection stays ephemeral across repeated %s/Home returns until Native admits it', async module => {
   const f = await fixture(); await f.server.client.listSessions(); f.server.held.add('thread/resume');
   f.actor.send({ type: 'OPEN', destination: { kind: 'session', sessionId: 'C', sidebar: false } });
   const pending = await f.server.waitFor('thread/resume', 3);

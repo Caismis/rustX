@@ -364,6 +364,7 @@ mod drain;
 mod durability;
 mod foreground;
 mod history;
+mod hook_input;
 #[cfg(test)]
 mod issue606_tests;
 mod model_selection;
@@ -785,6 +786,7 @@ pub(crate) enum AttemptProvenance {
     GoalContinuation(crate::goal::GoalRef),
     /// Ordinary recovery answer obligation with no autonomous Goal authority.
     RecoveredContinuation,
+    RecoveredStop(AttemptId),
     /// Already-adopted Goal work: recovery retained the exact post-accounting
     /// reference from durable history. Admission consumes no additional round.
     RecoveredGoalContinuation(crate::goal::GoalRef),
@@ -984,6 +986,7 @@ impl CoordinatorState {
 
 /// The shared state of one conversation runtime.
 pub(crate) struct RuntimeInner {
+    recovered_submissions: Mutex<Vec<(String, crate::durable::hooks::HookSubmission)>>,
     activity: activity::TaskActivity,
     configuration_owner: Arc<()>,
     /// The first configuration commit this allocation published but could

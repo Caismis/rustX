@@ -303,6 +303,18 @@ impl SqliteConversationStore {
                 item.message.kind != rustx_types::message::types::InboundKind::QueuedMessage
             });
         }
+        if let Some(attempt) = &attempt_id
+            && items
+                .iter()
+                .any(|item| item.message.source == rustx_types::message::types::UserSource::Human)
+        {
+            self.hook_journal().retire_stop(
+                transaction,
+                attempt,
+                rustx_types::hooks::HookDisposition::DisplacedBySteering,
+                false,
+            )?;
+        }
         for item in &mut items {
             let block = crate::canonical_block(&item.message);
             let expected_visible = !matches!(
@@ -452,6 +464,23 @@ impl SqliteConversationStore {
                 "model settlement has the wrong tool/inbox boundary".into(),
             ));
         }
+        if let Some(hooks) = settlement.pre_tool_hooks {
+            if !has_tools
+                || hooks.phase != rustx_types::hooks::HookPhase::PreToolUse
+                || hooks.attempt_id.as_ref() != Some(&settlement.start.attempt_id)
+                || hooks.turn_id.as_ref() != Some(&settlement.start.turn_id)
+            {
+                return Err(ConversationStoreError::InvalidReference(
+                    "pre-tool hooks have a different model turn".into(),
+                ));
+            }
+            super::hooks::reserve(
+                &transaction,
+                hooks,
+                Some(chrono::Utc::now()),
+                &self.conn.hook_clock,
+            )?;
+        }
         let mut provider = persist_event_tx_with_requests(
             &self.conn.event_guard,
             &mut requests,
@@ -528,8 +557,8 @@ impl SqliteConversationStore {
                 let pending: bool = transaction
                     .query_row_cached(
                         "SELECT EXISTS(SELECT 1 FROM pending_inbound
-                         WHERE json_extract(message_json, '$.kind') IS NOT 'queued_message')",
-                        [],
+                         WHERE json_extract(message_json, '$.kind') IS NOT 'queued_message' AND (?1=0 OR json_extract(message_json,'$.source')='human'))",
+                        [settlement.stop_hooks.is_some()],
                         |row| row.get(0),
                     )
                     .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
@@ -538,26 +567,60 @@ impl SqliteConversationStore {
                         "empty model boundary has pending steering input".into(),
                     ));
                 }
-                #[cfg(any(test, feature = "test-hooks"))]
-                {
-                    self.terminal_event_attempts
-                        .fetch_add(1, super::Ordering::SeqCst);
-                    if Self::consume(&self.fail_terminal_event_remaining) {
-                        return Err(storage("fault injected: final model terminal commit"));
+                if let Some(plan) = settlement.stop_hooks {
+                    if plan.phase != rustx_types::hooks::HookPhase::Stop
+                        || plan.attempt_id.as_ref() != Some(&stream.start.attempt_id)
+                        || plan.turn_id.as_ref() != Some(&stream.start.turn_id)
+                    {
+                        return Err(ConversationStoreError::InvalidReference(
+                            "Stop plan belongs to a different completed turn".into(),
+                        ));
                     }
+                    super::hooks::reserve(
+                        &transaction,
+                        plan,
+                        Some(chrono::Utc::now()),
+                        &self.conn.hook_clock,
+                    )?;
+                    let frontier = super::recovery_frontier::read(&transaction)?;
+                    if frontier.stop_boundary.is_some() {
+                        return Err(storage("stop continuation already reserved or spent"));
+                    }
+                    let stop = crate::hooks::StopBoundary {
+                        attempt_id: stream.start.attempt_id.clone(),
+                        turn_id: stream.start.turn_id.clone(),
+                        key: plan.key.clone(),
+                        finish_reason: finish_reason.clone(),
+                        state: crate::hooks::StopBoundaryState::PendingHooks,
+                    };
+                    self.hook_journal().stop_transition(
+                        &transaction,
+                        &stream.start.attempt_id,
+                        Some(stop),
+                    )?;
+                    (None, None)
+                } else {
+                    #[cfg(any(test, feature = "test-hooks"))]
+                    {
+                        self.terminal_event_attempts
+                            .fetch_add(1, super::Ordering::SeqCst);
+                        if Self::consume(&self.fail_terminal_event_remaining) {
+                            return Err(storage("fault injected: final model terminal commit"));
+                        }
+                    }
+                    let terminal = persist_event_tx_with_requests(
+                        &self.conn.event_guard,
+                        &mut native_request::Validation::new(&transaction),
+                        &self.conversation_id,
+                        boundary.attempt_completed,
+                        false,
+                        None,
+                        None,
+                        previous_members.as_ref(),
+                    )?;
+                    terminal_facts = Some(terminal.facts);
+                    (None, Some(terminal.event))
                 }
-                let terminal = persist_event_tx_with_requests(
-                    &self.conn.event_guard,
-                    &mut native_request::Validation::new(&transaction),
-                    &self.conversation_id,
-                    boundary.attempt_completed,
-                    false,
-                    None,
-                    None,
-                    previous_members.as_ref(),
-                )?;
-                terminal_facts = Some(terminal.facts);
-                (None, Some(terminal.event))
             };
             Some(CommittedModelTurnBoundary {
                 turn_completed,
@@ -618,7 +681,7 @@ fn install_model_settlement_observation(
                     .as_ref()
                     .and_then(|adopted| adopted.adoption.as_ref())
             })
-            .expect("committed model boundary owns its final event")
+            .unwrap_or(&boundary.turn_completed)
             .sequence
     });
     Arc::make_mut(&mut canonical_receipt.observation).native_release_sequence = Some(last);
@@ -666,6 +729,10 @@ fn install_model_settlement_observation(
             ModelTurnBoundaryEvents::Completed {
                 turn: (&boundary.turn_completed, turn_facts),
                 attempt: (attempt, terminal_facts),
+            }
+        } else if boundary.adopted.is_none() {
+            ModelTurnBoundaryEvents::PendingHooks {
+                turn: (&boundary.turn_completed, turn_facts),
             }
         } else {
             ModelTurnBoundaryEvents::Adopted {

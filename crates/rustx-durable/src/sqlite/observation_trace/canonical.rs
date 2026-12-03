@@ -202,6 +202,9 @@ fn context_kind(message: &MessageBlock) -> Option<TraceContextKind> {
             Some(TraceContextKind::NativeEnvironment)
         }
         InboundKind::Context(ContextKind::GoalStatus(_)) => Some(TraceContextKind::GoalStatus),
+        InboundKind::Context(ContextKind::HookContinuation) => {
+            Some(TraceContextKind::HookContinuation)
+        }
         InboundKind::Context(ContextKind::RuntimeToolObservation) => {
             Some(TraceContextKind::RuntimeToolObservation)
         }

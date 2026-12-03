@@ -1081,6 +1081,18 @@ impl AgentExecution<'_> {
         &mut self,
         mut accepted: AcceptedContext,
     ) -> Result<Vec<MessageBlock>, Terminal> {
+        if let Some(crate::durable::hooks::StopBoundary {
+            state: crate::durable::hooks::StopBoundaryState::ContinuationQueued { reason, .. },
+            ..
+        }) = &self.stop_boundary
+        {
+            accepted.add_hook_continuation(reason).map_err(|e| {
+                Self::context_failure_terminal(&ContextError::new(
+                    ContextErrorKind::Internal,
+                    e.to_string(),
+                ))
+            })?;
+        }
         self.context_generation_serial = self
             .context_generation_serial
             .checked_add(1)

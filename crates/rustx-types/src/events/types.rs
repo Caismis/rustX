@@ -267,6 +267,21 @@ impl PartialEq for RuntimeEventEnvelope {
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 #[strum(serialize_all = "snake_case")]
 pub enum RuntimeEvent {
+    /// The native owner reserved dispatch. Backend execution may still be unconfirmed.
+    HookRunStarted {
+        run: crate::hooks::HookRunIdentity,
+        input: serde_json::Value,
+    },
+    /// Native Stop recovery transition, committed alongside its decision and applied receipts.
+    HookStopBoundary {
+        boundary: Option<Box<crate::hooks::StopBoundary>>,
+    },
+    HookRunSettled {
+        evidence: Option<Box<crate::hooks::HookEvidence>>,
+        run: crate::hooks::HookRunIdentity,
+        outcome: Option<crate::hooks::HookOutcome>,
+        disposition: crate::hooks::HookDisposition,
+    },
     /// Observational Goal facts; never replayed as Goal state.
     Goal { fact: crate::goal::GoalFact },
     /// Execution evidence without invented canonical model framing.

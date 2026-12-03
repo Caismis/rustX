@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useSelector } from '@xstate/react';
 import clsx from 'clsx';
-import type { SkillDescriptor, SourceMutation, SourceScope, SourceSettings, WorkspaceCatalogAuthority } from '../../../../protocol/app-server/v83';
+import type { SkillDescriptor, SourceMutation, SourceScope, SourceSettings, WorkspaceCatalogAuthority } from '../../../../protocol/app-server/v84';
 import { withWorkflowOperation } from '../../../../protocol/app-server/workflow-documents';
 import { bindResourceTransfer } from '../../workspaces/resource-transfer';
 import { mcpConnectionIdentity } from '../../bindings/mcp';
@@ -36,7 +36,7 @@ import { SubagentList } from './subagents/SubagentList';
 import type { LoadMcpTools, McpFocus, ResourceModule } from './types';
 
 interface Props {
-  module: ResourceModule; visible: boolean; client: AppServerClient; host: ProductHostWorkspaces;
+  module: Exclude<ResourceModule, 'hooks'>; visible: boolean; client: AppServerClient; host: ProductHostWorkspaces;
   authority: WorkspaceAuthority; associations: WorkspaceAssociations; initialWorkspace?: string;
   executionSession?: { id: string; cwd: string };
 }

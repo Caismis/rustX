@@ -11,7 +11,7 @@
 //! | Source | Watched |
 //! | --- | --- |
 //! | User document | its directory, non-recursively, for that one file |
-//! | User resources and guidance | `~/rustx/.agents` for `mcp.toml` and its guidance files, and its `agents`, `tools` and `workflows`, recursively |
+//! | User resources and guidance | `~/rustx/.agents` for `mcp.toml` and its guidance files, and its `agents`, `hooks`, `tools` and `workflows`, recursively |
 //! | Workspace document and root guidance | each known Workspace root, non-recursively, for `rustx.toml` and `AGENTS.md` |
 //! | Workspace resources | each known Workspace's `.agents`, as for the User |
 //! | Skills | User and Workspace collections and grouping directories, non-recursively |
@@ -1010,6 +1010,47 @@ mod tests {
             user: user.clone(),
             workspaces: workspaces.to_vec(),
             inputs: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn hook_directory_creation_removal_and_file_edits_route_to_their_scope() {
+        let temporary = tempfile::tempdir().unwrap();
+        let user = roots(&temporary.path().canonicalize().unwrap());
+        let workspace = temporary.path().join("workspace");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let workspace = workspace.canonicalize().unwrap();
+        for (root, target) in [
+            (user.resources.clone(), SourceTarget::User),
+            (
+                workspace.join(".agents"),
+                SourceTarget::Workspace {
+                    directory: workspace.clone(),
+                },
+            ),
+        ] {
+            let hooks = root.join("hooks");
+            // Notifications carry the same pathname for create and remove.
+            assert_eq!(
+                route(&hooks, &user, std::slice::from_ref(&workspace)),
+                vec![target.clone()]
+            );
+            std::fs::create_dir_all(&hooks).unwrap();
+            assert_eq!(
+                route(
+                    &hooks.join("gate.toml"),
+                    &user,
+                    std::slice::from_ref(&workspace)
+                ),
+                vec![target.clone()]
+            );
+            let plan = watch_plan(&known(&user, std::slice::from_ref(&workspace)));
+            assert_eq!(plan.watches.get(&hooks), Some(&RecursiveMode::Recursive));
+            std::fs::remove_dir(&hooks).unwrap();
+            assert_eq!(
+                route(&hooks, &user, std::slice::from_ref(&workspace)),
+                vec![target]
+            );
         }
     }
 

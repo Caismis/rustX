@@ -373,7 +373,8 @@ pub trait OwnershipLock: std::fmt::Debug + Send + Sync {
 /// Version 115 adds authenticated Compaction prefix coverage, invocation evidence,
 /// and independent asynchronous operation facts to the bounded native layout.
 /// Version 116 indexes foreground compaction independently of proactive work.
-pub const SQLITE_SCHEMA_VERSION: i64 = 116;
+/// Version 117 records fenced lifecycle hook obligations and their outcomes.
+pub const SQLITE_SCHEMA_VERSION: i64 = 117;
 
 /// One operation in a deterministic admission fault script.
 #[cfg(any(test, feature = "test-hooks"))]
@@ -508,6 +509,7 @@ impl std::fmt::Debug for SqliteConversationStore {
 }
 
 pub struct ConnectionOwner {
+    hook_clock: hooks::HookClock,
     available: Mutex<ConnectionSlot>,
     wake: Condvar,
     poisoned: AtomicBool,
@@ -1296,6 +1298,7 @@ pub mod canonical;
 pub mod compaction_resources;
 #[cfg(not(any(test, feature = "test-hooks")))]
 mod compaction_resources;
+mod hooks;
 #[cfg(any(test, feature = "test-hooks"))]
 pub mod inbox;
 #[cfg(not(any(test, feature = "test-hooks")))]

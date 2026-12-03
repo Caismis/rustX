@@ -457,7 +457,7 @@ async fn bound_credential_rotation_preserves_the_admitted_attempt_and_closes_aft
         let mut settlement = SettlementReceiptWait::capture(&runtime);
         assert_eq!(mcp.control.lists.load(Ordering::SeqCst), 1);
 
-        runtime.submit_inbound(input("request-A: use the original MCP binding")).unwrap();
+        runtime.submit_inbound(input("request-A: use the original MCP binding")).await.unwrap();
         fixture.gates[0].wait_entered().await;
         let admitted = runtime.configuration_cut().admitted_attempt.unwrap();
         write_binding(NEW_CREDENTIAL);
@@ -481,7 +481,7 @@ async fn bound_credential_rotation_preserves_the_admitted_attempt_and_closes_aft
         assert_eq!(*mcp.control.credentials.lock().unwrap(), [OLD_CREDENTIAL]);
         assert!(closed.borrow().is_empty(), "the independent old execution lease still owns close");
 
-        runtime.submit_inbound(input("request-B: use the rotated MCP binding")).unwrap();
+        runtime.submit_inbound(input("request-B: use the rotated MCP binding")).await.unwrap();
         fixture.gates[1].wait_entered().await;
         fixture.gates[1].release();
         settlement.wait().await;
@@ -523,6 +523,7 @@ async fn live_schema_recovery_preserves_whole_attempt_and_commits_authored_inten
         let before = *publications.borrow();
         runtime
             .submit_inbound(input("request-A: frozen multi-step Attempt"))
+            .await
             .unwrap();
         fixture.gates[0].wait_entered().await;
         let admitted = runtime.configuration_cut().admitted_attempt.unwrap();
@@ -627,6 +628,7 @@ async fn live_schema_recovery_preserves_whole_attempt_and_commits_authored_inten
 
         runtime
             .submit_inbound(input("request-B: committed authored intent"))
+            .await
             .unwrap();
         fixture.gates[1].wait_entered().await;
         let requests = fixture.provider.request_bodies();
@@ -705,6 +707,7 @@ async fn idle_runtime_catalog_publishes_before_the_next_attempt_without_input() 
         assert_eq!(mcp.control.calls.load(Ordering::SeqCst), 1);
         runtime
             .submit_inbound(input("request-B: first request after live update"))
+            .await
             .unwrap();
         fixture.gates[1].wait_entered().await;
         assert_eq!(
@@ -943,6 +946,7 @@ async fn first_submission_joins_unarmed_early_preparation_with_one_native_budget
     let runtime = fixture.manager.configuration_runtime(&session.id).unwrap();
     runtime
         .submit_inbound(input("request-B: first submission after preparation"))
+        .await
         .unwrap();
     fixture.gates[1].wait_entered().await;
     assert_eq!(fixture.provider.request_bodies().len(), 1);
@@ -1848,7 +1852,9 @@ async fn live_catalog_busy_frontier_defers_existing_admission_without_parking_co
         runtime.install_admission_gate(admission.clone());
         let submitting = runtime.clone();
         let submit = tokio::task::spawn_blocking(move || {
-            submitting.submit_inbound(input("request-B: pending before catalog publication"))
+            tokio::runtime::Handle::current().block_on(
+                submitting.submit_inbound(input("request-B: pending before catalog publication")),
+            )
         });
         super::super::gate_entered(&admission).await;
         let frontier = Arc::new(Gate::default());
@@ -1931,6 +1937,7 @@ async fn shutdown_retires_successful_refresh_queued_behind_an_active_attempt() {
         let runtime = fixture.manager.configuration_runtime(&session.id).unwrap();
         runtime
             .submit_inbound(input("request-B: active while refresh completes"))
+            .await
             .unwrap();
         fixture.gates[1].wait_entered().await;
         let admitted = runtime.configuration_cut().admitted_attempt.unwrap();
@@ -2048,6 +2055,7 @@ async fn pending_success_publishes_without_erasing_newer_explicit_refresh_failur
         let runtime = fixture.manager.configuration_runtime(&session.id).unwrap();
         runtime
             .submit_inbound(input("request-B: hold the publication cut"))
+            .await
             .unwrap();
         fixture.gates[1].wait_entered().await;
         let mut settlement = SettlementReceiptWait::capture(&runtime);
@@ -2126,6 +2134,7 @@ async fn public_reconcile_retries_retained_failure_after_older_success_publicati
         };
         runtime
             .submit_inbound(input("request-B: hold the public refresh publication cut"))
+            .await
             .unwrap();
         fixture.gates[1].wait_entered().await;
         let admitted = runtime.configuration_cut().admitted_attempt.unwrap();
@@ -2342,6 +2351,7 @@ async fn completed_recovery_rebases_over_todo_adoption_and_sibling_replacement()
         );
         runtime
             .submit_inbound(input("request-B: rebased complete source inventory"))
+            .await
             .unwrap();
         fixture.gates[1].wait_entered().await;
         let requests = fixture.provider.request_bodies();

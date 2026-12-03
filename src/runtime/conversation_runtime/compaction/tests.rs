@@ -58,7 +58,7 @@ async fn manual_compaction_commits_and_restores_the_idle_conversation() {
     let notification = settled.notified();
     tokio::pin!(notification);
     notification.as_mut().enable();
-    runtime.submit_inbound(history).expect("accepted");
+    runtime.submit_inbound(history).await.expect("accepted");
     notification.await;
     assert!(runtime.coordinator_ledger().is_some());
     let canonical_before = runtime.inner.store.load_canonical().unwrap();
@@ -351,6 +351,7 @@ async fn manual_compaction_lost_commit_ack_publishes_the_original_receipt_after_
     runtime.activate();
     runtime
         .submit_inbound(text_content(&"important original fact ".repeat(512)))
+        .await
         .unwrap();
     await_settled_ledger(&runtime, 0).await;
     host.projection_settled().await;
@@ -566,6 +567,7 @@ async fn empty_manual_compaction_skips_and_keeps_future_admission_available() {
     );
     runtime
         .submit_inbound(text_content("works after rejected compaction"))
+        .await
         .expect("accepted after failure");
     let _ = await_settled_ledger(&runtime, 0).await;
     assert!(!runtime.has_current_attempt());
@@ -597,6 +599,7 @@ async fn manual_compaction_rejects_a_running_attempt_without_cancelling_it() {
     runtime.activate();
     runtime
         .submit_inbound(text_content("keep this attempt running"))
+        .await
         .expect("accepted");
     let mut parked = model.parked();
     within_liveness_guard("manual compaction busy model park", async {

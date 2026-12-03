@@ -688,6 +688,9 @@ pub enum NativeObservationTransition {
 /// input. Its fixed shape never substitutes a capped list for growing history.
 #[derive(Debug, Clone)]
 pub enum ModelTurnObservationBoundary {
+    PendingHooks {
+        turn: Box<ObservationEventWitness>,
+    },
     Completed {
         turn: Box<ObservationEventWitness>,
         attempt: Box<ObservationEventWitness>,

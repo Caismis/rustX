@@ -1046,6 +1046,9 @@ impl ConversationRuntime {
             return Ok(StagedOutcome::Committed);
         };
         let approval_mode = configuration.config.approval_mode;
+        if let Some(hooks) = &self.inner.tool_runtime.hooks {
+            hooks.publish(configuration.config.clone());
+        }
         let resources = Arc::new(
             state
                 .config

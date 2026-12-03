@@ -1288,6 +1288,7 @@ impl UserConfigManager {
             Err(
                 SettingsError::Conflict { .. }
                 | SettingsError::Invalid
+                | SettingsError::InvalidHookSource { .. }
                 | SettingsError::InvalidWorkflow(_)
                 | SettingsError::TransferRejected(_),
             ) => {

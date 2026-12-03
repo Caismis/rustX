@@ -93,6 +93,21 @@ pub(super) fn capture(
         &root.join("mcp.toml"),
         rustx_bounded_file::MAX_RESOURCE_BYTES,
     )?;
+    let hooks = root.join("hooks");
+    match super::files(root, &hooks, "toml") {
+        Ok(files) => {
+            include(&mut hash, &files)?;
+            for file in files {
+                include_source(
+                    &mut hash,
+                    root,
+                    &file,
+                    rustx_bounded_file::MAX_RESOURCE_BYTES,
+                )?;
+            }
+        }
+        Err(error) => include(&mut hash, &error.to_string())?,
+    }
     crate::package_io::check_cancelled(signal).map_err(|error| error.to_string())?;
     Ok(format!("accepted-{:x}", hash.finalize()))
 }

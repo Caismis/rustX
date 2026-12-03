@@ -58,6 +58,7 @@ pub enum SummarySourceKind {
 /// The kind of a projected context, without its potentially large payload.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SummaryContextKind {
+    HookContinuation,
     NativeEnvironment,
     GoalStatus,
     RuntimeToolObservation,
@@ -90,6 +91,7 @@ impl From<&InboundKind> for SummarySourceKind {
 impl From<&ContextKind> for SummaryContextKind {
     fn from(kind: &ContextKind) -> Self {
         match kind {
+            ContextKind::HookContinuation => Self::HookContinuation,
             ContextKind::NativeEnvironment => Self::NativeEnvironment,
             ContextKind::GoalStatus(_) => Self::GoalStatus,
             ContextKind::RuntimeToolObservation => Self::RuntimeToolObservation,

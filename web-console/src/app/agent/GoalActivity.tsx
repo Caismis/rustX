@@ -5,7 +5,7 @@ import { toolCard } from '../../bindings/tools';
 import { recordedToolDetails } from '../../bindings/recorded-tool-details';
 import type { Translate } from '../../locale/translation';
 import { useTranslation } from '../../locale/react';
-import type { ForegroundToolExecution } from '../../../../protocol/app-server/v83';
+import type { ForegroundToolExecution } from '../../../../protocol/app-server/v84';
 
 /** Historical execution evidence only. The Goal dock owns current state. */
 export function goalActivityLabel(tx: Translate, tool: ForegroundToolExecution): string | undefined {

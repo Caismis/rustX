@@ -123,6 +123,8 @@ pub(crate) const ANCHORS: &[&str] = &[
     "workflow_started",
     "interaction_requested",
     "configuration_applied",
+    "hook_run_started",
+    "hook_run_settled",
 ];
 
 /// Most canonical messages projected for one adopted inbound turn.

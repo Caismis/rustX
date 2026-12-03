@@ -656,6 +656,7 @@ pub(super) async fn measure(mode: &str) {
             .submit_inbound(vec![UserContentBlock::Text(TextBlock {
                 text: format!("benchmark turn {turn:04}"),
             })])
+            .await
             .unwrap();
         let accepted_us = began.elapsed().as_micros();
         if case == "cancel" {

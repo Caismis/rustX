@@ -977,10 +977,11 @@ impl CanonicalStore for SqliteConversationStore {
         process_death::reach_event("after:canonical", &persisted.event.event);
         Ok((persisted.event, receipt))
     }
-    fn append_canonical_batch_with_events(
+    fn commit_tool_result_batch(
         &self,
         messages: &[MessageBlock],
         events: &[RuntimeEventEnvelope],
+        hooks: crate::hooks::ToolBatchHooks<'_>,
     ) -> Result<(Vec<RuntimeEventEnvelope>, Vec<TranscriptCommitReceipt>), ConversationStoreError>
     {
         if messages.len() != events.len() {
@@ -1052,6 +1053,8 @@ impl CanonicalStore for SqliteConversationStore {
         for event in &mut persisted {
             event.observation.clone_from(&shared);
         }
+        self.hook_journal()
+            .commit_batch(&transaction, messages, hooks, &self.conn.hook_clock)?;
         process_death::reach("before:append_canonical_batch");
         transaction.commit().map_err(|error| {
             crate::sqlite::sqlite_error(&error, format!("canonical event batch commit: {error}"))
@@ -1715,91 +1718,23 @@ impl SqliteConversationStore {
         if ledger_through > actual.ledger_through {
             return Err(storage("lineage prefix beyond native Ledger"));
         }
-        let journal_at = |position| -> Result<Option<u64>, ConversationStoreError> {
-            connection
-                .query_row_cached(
-                    "SELECT journal_position FROM transcript_entries WHERE ledger_position=?1",
-                    [position],
-                    |row| row.get(0),
-                )
-                .optional()
-                .map_err(|error| {
-                    super::sqlite_error(&error, format!("lineage prefix provenance: {error}"))
-                })
-        };
-        // A canonical entry can exist without a Journal event. Its recorded
-        // frontier is zero, which is distinct from a missing transcript row.
-        let retained = journal_at(ledger_through)?
-            .ok_or_else(|| storage("lineage prefix journal provenance unavailable"))?;
-        // The owning turn's settlement follows its last Ledger message, so the
-        // bound comes from that turn's own facts and never from the native head.
-        // A later turn then cannot move a cut a client already holds.
-        let settled = message_turn_end(&connection, &self.conversation_id, ledger_through)?;
-        // A message adopted into an Attempt that already started contributes
-        // the facts recorded before its adoption to the omitted entry, not to
-        // this prefix. Every other entry is excluded at its own recorded
-        // frontier, so an entry inside the retained turn keeps the retained
-        // turn's facts.
-        let next = match message_turn_lead(&connection, ledger_through + 1)? {
-            Some(start) if start > retained => Some(start),
-            _ => journal_at(ledger_through + 1)?.filter(|sequence| *sequence > retained),
-        };
-        // For a shared adoption, the Ledger cut filters its members while the
-        // Journal cut retains the adoption itself.
-        let journal = match settled {
-            Some(settled) => next.map_or(settled.max(retained), |excluded| {
-                settled.max(retained).min(excluded.saturating_sub(1))
-            }),
-            None => next.map_or(retained, |excluded| {
-                retained.max(excluded.saturating_sub(1))
-            }),
-        };
-        // The transcript frontier is the last retained entry at or below the
-        // Ledger bound, and the retained count is that entry's prefix count.
-        // A committed prefix owns no Pending input, so it carries the empty
-        // Pending frontier; presentation pins the mutable-body epoch.
-        let transcript: Option<i64> = connection
-            .query_row_cached(
-                "SELECT MAX(native_transcript) FROM message_ledger WHERE position<=?1",
-                [seq_to_i64(ledger_through)?],
-                |row| row.get(0),
-            )
-            .map_err(|error| {
-                super::sqlite_error(&error, format!("lineage prefix transcript: {error}"))
-            })?;
-        let transcript = transcript
-            .map(|value| nonnegative(value, "lineage prefix transcript"))
-            .transpose()?
-            .unwrap_or(0);
-        let transcript_total: i64 = connection
-            .query_row_cached(
-                "SELECT COUNT(*) FROM transcript_entries WHERE position>0 AND position<=?1",
-                [seq_to_i64(transcript)?],
-                |row| row.get(0),
-            )
-            .map_err(|error| {
-                super::sqlite_error(&error, format!("lineage prefix transcript count: {error}"))
-            })?;
-        let transcript_total = nonnegative(transcript_total, "lineage prefix transcript count")?;
-        let surface_revision = SurfaceRevision::new(ledger_through);
-        let read = crate::reading::ConversationReadCut {
-            conversation_id: actual.read.conversation_id.clone(),
-            journal,
-            transcript,
-            mutation_revision: actual.read.mutation_revision,
-            ledger_through,
-            surface_revision,
-            transcript_total,
-            pending_through: 0,
-            pending_total: 0,
-        };
-        Ok(crate::observation::ObservationReadCut {
-            read,
-            ledger_through,
-            transcript_total,
-            surface_revision,
-            inherited_through: actual.inherited_through,
-        })
+        let journal =
+            historical_prefix_journal(&connection, &self.conversation_id, ledger_through)?;
+        prefix_cut(&connection, &actual, ledger_through, journal)
+    }
+
+    /// Reconstruct a fork edge captured in this Conversation's Journal coordinate space.
+    pub fn observation_fork_cut(
+        &self,
+        ledger_through: u64,
+        journal_through: u64,
+    ) -> Result<crate::observation::ObservationReadCut, ConversationStoreError> {
+        let connection = self.lock()?;
+        let actual = observation::cut(&connection, &self.conversation_id)?;
+        if ledger_through > actual.ledger_through || journal_through > actual.read.journal {
+            return Err(storage("fork cut beyond native history"));
+        }
+        prefix_cut(&connection, &actual, ledger_through, journal_through)
     }
 
     #[cfg(any(test, feature = "test-hooks"))]
@@ -1816,6 +1751,115 @@ impl SqliteConversationStore {
             && actual.opening_preview == expected.opening_preview
             && actual.todos == expected.todos)
     }
+}
+
+pub(super) fn historical_prefix_journal(
+    connection: &Connection,
+    conversation_id: &ConversationId,
+    ledger_through: u64,
+) -> Result<u64, ConversationStoreError> {
+    let journal_at = |position| -> Result<Option<u64>, ConversationStoreError> {
+        connection
+            .query_row_cached(
+                "SELECT journal_position FROM transcript_entries WHERE ledger_position=?1",
+                [position],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|error| {
+                super::sqlite_error(&error, format!("lineage prefix provenance: {error}"))
+            })
+    };
+    // A canonical entry can exist without a Journal event. Its recorded
+    // frontier is zero, which is distinct from a missing transcript row.
+    let retained = if ledger_through == 0 {
+        0
+    } else {
+        journal_at(ledger_through)?
+            .ok_or_else(|| storage("lineage prefix journal provenance unavailable"))?
+    };
+    // The owning turn's settlement follows its last Ledger message, so the
+    // bound comes from that turn's own facts and never from the native head.
+    // A later turn then cannot move a cut a client already holds.
+    let settled = if ledger_through == 0 {
+        None
+    } else {
+        message_turn_end(connection, conversation_id, ledger_through)?
+    };
+    // A message adopted into an Attempt that already started contributes
+    // the facts recorded before its adoption to the omitted entry, not to
+    // this prefix. Every other entry is excluded at its own recorded
+    // frontier, so an entry inside the retained turn keeps the retained
+    // turn's facts.
+    let next = match message_turn_lead(connection, ledger_through + 1)? {
+        Some(start) if start > retained => Some(start),
+        _ => journal_at(ledger_through + 1)?.filter(|sequence| *sequence > retained),
+    };
+    // For a shared adoption, the Ledger cut filters its members while the
+    // Journal cut retains the adoption itself.
+    let journal = match settled {
+        Some(settled) => next.map_or(settled.max(retained), |excluded| {
+            settled.max(retained).min(excluded.saturating_sub(1))
+        }),
+        None => next.map_or(retained, |excluded| {
+            retained.max(excluded.saturating_sub(1))
+        }),
+    };
+    Ok(journal)
+}
+
+fn prefix_cut(
+    connection: &Connection,
+    actual: &crate::observation::ObservationReadCut,
+    ledger_through: u64,
+    journal: u64,
+) -> Result<crate::observation::ObservationReadCut, ConversationStoreError> {
+    // The transcript frontier is the last retained entry at or below the
+    // Ledger bound, and the retained count is that entry's prefix count.
+    // A committed prefix owns no Pending input, so it carries the empty
+    // Pending frontier; presentation pins the mutable-body epoch.
+    let transcript: Option<i64> = connection
+        .query_row_cached(
+            "SELECT MAX(native_transcript) FROM message_ledger WHERE position<=?1",
+            [seq_to_i64(ledger_through)?],
+            |row| row.get(0),
+        )
+        .map_err(|error| {
+            super::sqlite_error(&error, format!("lineage prefix transcript: {error}"))
+        })?;
+    let transcript = transcript
+        .map(|value| nonnegative(value, "lineage prefix transcript"))
+        .transpose()?
+        .unwrap_or(0);
+    let transcript_total: i64 = connection
+        .query_row_cached(
+            "SELECT COUNT(*) FROM transcript_entries WHERE position>0 AND position<=?1",
+            [seq_to_i64(transcript)?],
+            |row| row.get(0),
+        )
+        .map_err(|error| {
+            super::sqlite_error(&error, format!("lineage prefix transcript count: {error}"))
+        })?;
+    let transcript_total = nonnegative(transcript_total, "lineage prefix transcript count")?;
+    let surface_revision = SurfaceRevision::new(ledger_through);
+    let read = crate::reading::ConversationReadCut {
+        conversation_id: actual.read.conversation_id.clone(),
+        journal,
+        transcript,
+        mutation_revision: actual.read.mutation_revision,
+        ledger_through,
+        surface_revision,
+        transcript_total,
+        pending_through: 0,
+        pending_total: 0,
+    };
+    Ok(crate::observation::ObservationReadCut {
+        read,
+        ledger_through,
+        transcript_total,
+        surface_revision,
+        inherited_through: actual.inherited_through,
+    })
 }
 
 /// The canonical message identity and recorded Journal frontier of one Ledger

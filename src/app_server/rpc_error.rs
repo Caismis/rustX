@@ -236,6 +236,19 @@ pub(super) fn source_error(
     error: crate::local_runtime::configuration::settings::SettingsError,
 ) -> RpcError {
     use crate::local_runtime::configuration::settings::SettingsError;
+    let error = match error {
+        SettingsError::InvalidHookSource {
+            source_file,
+            reason,
+        } => {
+            let message = source_file.map_or_else(
+                || reason.clone(),
+                |path| format!("{}: {reason}", path.display()),
+            );
+            return rpc_error(-32602, &message, Some(ErrorData::InvalidParams));
+        }
+        error => error,
+    };
     domain(match error {
         SettingsError::Conflict {
             scope,
@@ -246,7 +259,9 @@ pub(super) fn source_error(
             expected,
             actual,
         },
-        SettingsError::Invalid => ErrorData::InvalidParams,
+        SettingsError::Invalid | SettingsError::InvalidHookSource { .. } => {
+            ErrorData::InvalidParams
+        }
         SettingsError::ExecutionUnavailable => ErrorData::ExecutionUnavailable,
         SettingsError::InvalidWorkflow(diagnostic) => ErrorData::WorkflowInvalid { diagnostic },
         SettingsError::TransferRejected(reason) => ErrorData::ResourceTransferRejected { reason },

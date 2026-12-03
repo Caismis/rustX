@@ -109,6 +109,7 @@ fn kind(message: &MessageBlock) -> (&'static str, &'static str, usize) {
                     "context/native_environment"
                 }
                 InboundKind::Context(ContextKind::GoalStatus(_)) => "context/goal_status",
+                InboundKind::Context(ContextKind::HookContinuation) => "context/hook_continuation",
                 InboundKind::Context(ContextKind::RuntimeToolObservation) => {
                     "context/runtime_tool_observation"
                 }

@@ -236,7 +236,7 @@ async fn session_claim_excludes_other_nodes_through_loading_loaded_and_unloading
         let a = loading.await.unwrap().unwrap();
         let b = f.load(1).await.unwrap().unwrap();
         let live_b = b.inspect_runtime().unwrap();
-        b.client().submit_inbound(input("request-B")).unwrap();
+        b.client().submit_inbound(input("request-B")).await.unwrap();
         f.gates[1].wait_entered().await;
         assert_eq!(
             f.manager
@@ -327,7 +327,7 @@ async fn retained_client_and_identity_cannot_keep_unloaded_allocation_alive() {
         ));
         // Both the production client and identity remain alive across real deletion.
         assert_eq!(
-            client.submit_inbound(input("stale")).unwrap_err(),
+            client.submit_inbound(input("stale")).await.unwrap_err(),
             RuntimeManagerError::StaleIncarnation
         );
         assert_eq!(

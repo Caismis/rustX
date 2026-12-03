@@ -84,6 +84,7 @@ pub mod background_facts;
 pub mod compaction_coverage;
 pub mod context_resources;
 pub mod contribution;
+pub mod hooks;
 pub mod inbound;
 pub mod inbox;
 pub mod lineage_remap;

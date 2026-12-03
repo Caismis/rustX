@@ -341,6 +341,7 @@ impl SessionController {
                     source_node: node.id.clone(),
                     source_surface_revision: revision,
                     source_message: message.clone(),
+                    source_journal_through: source.source_journal_through,
                     source_locator,
                     side,
                 },

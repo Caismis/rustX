@@ -411,6 +411,19 @@ impl AgentExecution<'_> {
         *self.pauses.compaction_admission.lock().unwrap() = Some(gate);
     }
 
+    #[cfg(test)]
+    pub(super) fn pause_before_start_arbitration(&self) {
+        if let Some(pause) = self
+            .pauses
+            .start_boundary_pause
+            .lock()
+            .expect("start boundary pause lock")
+            .as_ref()
+        {
+            pause.park_before_start_arbitration();
+        }
+    }
+
     /// Installs the test-only start-boundary pause (Issue #12, M9b
     /// deterministic race tests).
     #[cfg(test)]

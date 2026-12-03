@@ -172,6 +172,11 @@ fn user_lane_of(
             UserSource::Runtime,
             ContextKind::RuntimeToolObservation,
         ),
+        ContextContributorIdentity::Native(NativeContextContributor::HookContinuation) => (
+            UserContextLane::TaskData,
+            UserSource::Runtime,
+            ContextKind::HookContinuation,
+        ),
         ContextContributorIdentity::Native(_) => (
             UserContextLane::TaskData,
             UserSource::Runtime,
@@ -311,7 +316,35 @@ impl AcceptedContext {
         &mut self,
         text: &str,
     ) -> Result<(), ContextAssemblyError> {
-        let entry = permission_reminder_entry(text)?;
+        self.append_native_entry(
+            permission_reminder_entry(text)?,
+            NativeContextContributor::PermissionReminder,
+        )
+    }
+
+    pub(crate) fn add_hook_continuation(
+        &mut self,
+        reason: &str,
+    ) -> Result<(), ContextAssemblyError> {
+        let owner = NativeContextContributor::HookContinuation;
+        let entry = contribution_entry(
+            &ContextContributorIdentity::Native(owner),
+            ContextProposal::UserMessage(UserMessageProposal {
+                content: vec![UserContentBlock::Text(crate::message::content::TextBlock {
+                    text: reason.into(),
+                })],
+            }),
+            ContributionPhase::RequestTime,
+            0,
+        )?;
+        self.append_native_entry(entry, owner)
+    }
+
+    fn append_native_entry(
+        &mut self,
+        entry: ContributionEntry,
+        native: NativeContextContributor,
+    ) -> Result<(), ContextAssemblyError> {
         let bytes = self
             .user_messages
             .iter()
@@ -335,9 +368,7 @@ impl AcceptedContext {
             .iter()
             .any(|generation| generation.identity == owner)
         {
-            self.generation.contributors.push(native_generation(
-                NativeContextContributor::PermissionReminder,
-            ));
+            self.generation.contributors.push(native_generation(native));
             self.generation
                 .contributors
                 .sort_by(|left, right| left.identity.cmp(&right.identity));

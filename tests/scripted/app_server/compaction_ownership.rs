@@ -126,7 +126,8 @@ async fn auxiliary_failure_orders_coordinator_mutation(
         } else {
             let live = live.clone();
             tokio::task::spawn_blocking(move || {
-                live.submit_inbound(input("ordered inbound"))
+                tokio::runtime::Handle::current()
+                    .block_on(live.submit_inbound(input("ordered inbound")))
                     .map(|_| ())
                     .map_err(|e| format!("{e:?}"))
             })
@@ -388,6 +389,7 @@ async fn complete_history_turn(runtime: &ConversationRuntime) {
     // tiny summary with the fixture's identical response and making no progress.
     runtime
         .submit_inbound(input(&"important history for a real Summary ".repeat(1024)))
+        .await
         .unwrap();
     notification.await;
     loop {

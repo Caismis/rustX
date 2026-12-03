@@ -977,6 +977,7 @@ pub fn create_schema(connection: &mut Connection) -> Result<(), ConversationStor
     super::schedule::create_schema(connection)?;
     super::scheduled_workflow::create_schema(connection)?;
     super::workflow_snapshot::create_schema(connection)?;
+    super::hooks::create_schema(connection)?;
     request_owner_shape::create_schema(connection)?;
     projection::create_auxiliary_lineage_schema(connection)?;
     connection
@@ -1316,6 +1317,7 @@ impl SqliteConversationStore {
         Ok(Self::from_connection_owner(
             conversation_id,
             Arc::new(ConnectionOwner {
+                hook_clock: crate::sqlite::hooks::HookClock::default(),
                 available: Mutex::new(ConnectionSlot::new(connection)),
                 manifest: manifest::Owner::uninstalled(),
                 append_validation: append_validation::Owner::uninstalled(),
@@ -1378,6 +1380,7 @@ impl SqliteConversationStore {
         Ok(Self::from_connection_owner(
             conversation_id,
             Arc::new(ConnectionOwner {
+                hook_clock: crate::sqlite::hooks::HookClock::default(),
                 available: Mutex::new(ConnectionSlot::new(connection)),
                 manifest,
                 append_validation,

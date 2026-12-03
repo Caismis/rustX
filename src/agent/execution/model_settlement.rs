@@ -8,6 +8,8 @@ impl AgentExecution<'_> {
     pub(super) fn commit_model_output(
         &mut self,
         block: MessageBlock,
+        pre_tool_hooks: Option<&crate::durable::hooks::HookOccurrence>,
+        stop_hooks: Option<&crate::durable::hooks::HookOccurrence>,
     ) -> Result<Option<bool>, CanonicalCommitError> {
         let prepared = self.conversation.prepare_owned_commit(block)?;
         let block = prepared.message();
@@ -43,6 +45,13 @@ impl AgentExecution<'_> {
                         error.to_string(),
                     ))
                 })?;
+                let batch = batch.filter(|batch| {
+                    stop_hooks.is_none()
+                        || batch
+                            .items()
+                            .iter()
+                            .any(|item| item.message().source == crate::message::UserSource::Human)
+                });
                 if let Some(batch) = &batch {
                     for item in batch.items() {
                         self.conversation
@@ -68,6 +77,8 @@ impl AgentExecution<'_> {
                 .take_terminal_frames();
             self.store
                 .settle_model_turn(ModelTurnSettlement {
+                    pre_tool_hooks,
+                    stop_hooks,
                     start: &start,
                     provider: completion,
                     frames: &frames,
@@ -107,10 +118,7 @@ impl AgentExecution<'_> {
                 .publish_adoption(adopted);
             assert!(self.install_adopted_boundary(adopted));
             Ok(Some(true))
-        } else {
-            let terminal = boundary
-                .attempt_completed
-                .expect("empty boundary committed terminal");
+        } else if let Some(terminal) = boundary.attempt_completed {
             self.precommitted_terminal = Some(terminal.event.clone());
             debug_assert!(!self.terminal_emitted);
             self.terminal_emitted = true;
@@ -118,6 +126,8 @@ impl AgentExecution<'_> {
             // so a later acceptance cannot overtake this native boundary.
             self.record_persisted_event(terminal);
             Ok(Some(false))
+        } else {
+            Ok(Some(true))
         }
     }
 }

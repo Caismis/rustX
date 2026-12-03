@@ -171,10 +171,12 @@ async fn foreground_tools_project_with_stable_identities() {
         release_a.send_replace(true);
     });
 
-    attachment.handle_request(RuntimeClientRequest::SubmitInbound {
-        id: rustx::runtime_client::RequestId::new(1),
-        content: text("run tools"),
-    });
+    attachment
+        .handle_request_async(RuntimeClientRequest::SubmitInbound {
+            id: rustx::runtime_client::RequestId::new(1),
+            content: text("run tools"),
+        })
+        .await;
     let events = receive_until(&subscription, |event| {
         event
             .event
@@ -293,10 +295,12 @@ async fn streaming_repair_from_a_mid_stream_snapshot() {
     let subscription = attachment
         .subscribe_events(rustx::runtime_client::RuntimeClientCursor::new(0))
         .expect("subscribe");
-    attachment.handle_request(RuntimeClientRequest::SubmitInbound {
-        id: rustx::runtime_client::RequestId::new(1),
-        content: text("go"),
-    });
+    attachment
+        .handle_request_async(RuntimeClientRequest::SubmitInbound {
+            id: rustx::runtime_client::RequestId::new(1),
+            content: text("go"),
+        })
+        .await;
     receive_until(&subscription, |event| {
         event.event.facts().iter().any(|fact| matches!(fact, RuntimeClientEvent::BlockContentAdvanced { kind, .. } if kind == "text"))
     })
@@ -441,10 +445,12 @@ async fn stalled_subscriber_resyncs_explicitly_and_never_buffers() {
     let stalled = attachment
         .subscribe_events(rustx::runtime_client::RuntimeClientCursor::new(0))
         .expect("subscribe");
-    attachment.handle_request(RuntimeClientRequest::SubmitInbound {
-        id: rustx::runtime_client::RequestId::new(1),
-        content: text("go"),
-    });
+    attachment
+        .handle_request_async(RuntimeClientRequest::SubmitInbound {
+            id: rustx::runtime_client::RequestId::new(1),
+            content: text("go"),
+        })
+        .await;
     // Barrier, not a sleep: the model parked, so every publication of the
     // admission burst has happened and no further one can.
     parked
@@ -594,10 +600,12 @@ async fn agent_status_shares_one_composition() {
     let subscription = attachment
         .subscribe_events(rustx::runtime_client::RuntimeClientCursor::new(0))
         .expect("subscribe");
-    attachment.handle_request(RuntimeClientRequest::SubmitInbound {
-        id: rustx::runtime_client::RequestId::new(1),
-        content: text("go"),
-    });
+    attachment
+        .handle_request_async(RuntimeClientRequest::SubmitInbound {
+            id: rustx::runtime_client::RequestId::new(1),
+            content: text("go"),
+        })
+        .await;
     let mut events = receive_until(&subscription, |event| {
         event
             .event
@@ -863,10 +871,12 @@ async fn disabled_time_and_background_with_no_actionable_todos_emit_no_status() 
     let subscription = attachment
         .subscribe_events(rustx::runtime_client::RuntimeClientCursor::new(0))
         .expect("subscribe");
-    attachment.handle_request(RuntimeClientRequest::SubmitInbound {
-        id: rustx::runtime_client::RequestId::new(1),
-        content: text("go"),
-    });
+    attachment
+        .handle_request_async(RuntimeClientRequest::SubmitInbound {
+            id: rustx::runtime_client::RequestId::new(1),
+            content: text("go"),
+        })
+        .await;
     let events = receive_until(&subscription, |event| {
         event
             .event
@@ -953,10 +963,12 @@ async fn agent_status_is_composed_exactly_once_per_request() {
     let subscription = attachment
         .subscribe_events(rustx::runtime_client::RuntimeClientCursor::new(0))
         .expect("subscribe");
-    attachment.handle_request(RuntimeClientRequest::SubmitInbound {
-        id: rustx::runtime_client::RequestId::new(1),
-        content: text("go"),
-    });
+    attachment
+        .handle_request_async(RuntimeClientRequest::SubmitInbound {
+            id: rustx::runtime_client::RequestId::new(1),
+            content: text("go"),
+        })
+        .await;
     let events = receive_until(&subscription, |event| {
         event
             .event

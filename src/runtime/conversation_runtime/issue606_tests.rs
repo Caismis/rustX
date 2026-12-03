@@ -162,6 +162,7 @@ async fn manual_tail_fences_admission_then_the_worker_reaps_and_admits() {
     fixture
         .runtime
         .submit_inbound(test_support::text_content("post-compaction inbound"))
+        .await
         .expect("inbound queued");
     let settlement = fixture.runtime.attempt_settlement(0).await;
     assert!(settlement.ordinal >= 1);
@@ -204,6 +205,7 @@ async fn concurrent_reapers_claim_one_join_handle() {
     // the task finishes; the barrier holds it inside `Reap::Work`.
     runtime
         .submit_inbound(test_support::text_content("trigger a reaper pass"))
+        .await
         .expect("inbound queued");
     joining_gate.wait_entered_async().await;
     assert!(
@@ -525,6 +527,7 @@ async fn attempt_task_panic_publishes_a_failed_settlement_for_terminal_waiters()
     runtime.activate();
     runtime
         .submit_inbound(test_support::text_content("panic the attempt"))
+        .await
         .expect("inbound accepted");
     // The model reaching the park proves the attempt task is live and holds
     // the slot: the stream only parks inside the running invocation.
@@ -603,7 +606,9 @@ async fn in_lock_panic_recovers_to_failed_admission_and_still_drains() {
     // committed `DurabilityFailed` fact instead of hanging on the lock.
     // `submit_inbound` is synchronous on the coordinator lock: the
     // recovered guard answers immediately instead of panicking or hanging.
-    let rejected = runtime.submit_inbound(test_support::text_content("post-poison inbound"));
+    let rejected = runtime
+        .submit_inbound(test_support::text_content("post-poison inbound"))
+        .await;
     assert!(
         rejected.is_err(),
         "a poisoned coordinator admits no new business work"
@@ -646,6 +651,7 @@ async fn lock_panic_during_a_live_attempt_preserves_cancellation_and_settlement_
         .submit_inbound(test_support::text_content(
             "hold the attempt on a cancel barrier",
         ))
+        .await
         .expect("inbound accepted");
     // The real model request is parked on the cancellation-only barrier:
     // only the preserved owner's cancellation can move it.
@@ -665,7 +671,9 @@ async fn lock_panic_during_a_live_attempt_preserves_cancellation_and_settlement_
     .join()
     .expect_err("the injected panic poisoned the coordinator lock");
     // Business admission converges to failed.
-    let rejected = runtime.submit_inbound(test_support::text_content("post-poison inbound"));
+    let rejected = runtime
+        .submit_inbound(test_support::text_content("post-poison inbound"))
+        .await;
     assert!(
         rejected.is_err(),
         "a poisoned coordinator admits no new business work"
@@ -916,6 +924,7 @@ async fn joining_manual_tail_fences_every_admission_until_the_join_publishes() {
     let admitted_before = runtime.inner.lock_state().foreground.admitted_attempts;
     runtime
         .submit_inbound(test_support::text_content("held behind Joining"))
+        .await
         .expect("inbound queued");
     runtime.inner.admit_next_attempt();
     assert_eq!(
@@ -1714,6 +1723,7 @@ async fn the_title_publication_tail_blocks_the_drain_after_the_call_settles() {
     runtime.activate();
     runtime
         .submit_inbound(test_support::text_content("hello"))
+        .await
         .expect("inbound queued");
     // The real path reached the post-Call / pre-publication seam.
     gate.wait_entered_async().await;

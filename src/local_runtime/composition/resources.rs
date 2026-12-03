@@ -225,6 +225,13 @@ pub(in crate::local_runtime) fn admitted_source_demand(
                 .then_some(source.clone())
             }),
     );
+    live_mcp.extend(config.hooks.iter().filter_map(|rule| {
+        let crate::runtime::hooks::HookHandler::McpTool { server, .. } = &rule.handler else {
+            return None;
+        };
+        crate::runtime::hooks::mcp_authority(config, rule)?;
+        Some(crate::capabilities::ToolSourceId::Mcp(server.clone()))
+    }));
     sources.extend(live_mcp.iter().cloned());
     let mut demand = crate::capabilities::source::ToolSourceDemand::new(sources, python);
     demand.live_mcp = live_mcp;
@@ -426,6 +433,69 @@ mod tests {
             )]
             .into()
         );
+    }
+
+    #[test]
+    fn hook_only_mcp_demand_is_fenced_by_the_complete_transport_and_separate_from_model_selection()
+    {
+        use crate::runtime::hooks::{WorkspaceHookGrant, mcp_execution_digest};
+        use crate::runtime::identity::McpServerId;
+        use serde_json::json;
+        let workspace = PathBuf::from("/workspace");
+        let server = McpServerId::new("private");
+        let source = ToolSourceId::Mcp(server.clone());
+        let mut config: CurrentRuntimeConfig = serde_json::from_value(json!({
+            "mcpServers":{"private":{"command":"audit","args":["run"]}},
+            "hooks":[{"id":"audit","phase":"stop","deadline_ms":1000,"handler":{
+                "type":"mcp_tool","server":"private","tool":"decision","arguments":{}
+            }}]
+        }))
+        .unwrap();
+        config.hook_workspace = Some(workspace.clone());
+        config.hooks[0].workspace = true;
+        let demand = |config: &CurrentRuntimeConfig| {
+            admitted_source_demand(
+                config,
+                &AgentCatalog::empty(),
+                &WorkflowCatalog::empty(),
+                crate::runtime::resources::ManagedPythonCatalog::default(),
+            )
+        };
+        let original = config.mcp_servers[&server].clone();
+        assert!(demand(&config).live_mcp.is_empty());
+        config.hook_grants.push(WorkspaceHookGrant {
+            workspace: workspace.clone(),
+            rule_id: "audit".into(),
+            execution_digest: mcp_execution_digest(
+                &workspace,
+                &server,
+                &original,
+                &config.hooks[0],
+            ),
+            tool_contract_digest: Some("a".repeat(64)),
+        });
+        assert!(demand(&config).live_mcp.contains(&source));
+        assert_eq!(
+            config.agent.tools.selectors(),
+            [] as [AgentToolSelection; 0]
+        );
+        for (key, value) in [
+            ("command", json!("replacement")),
+            ("args", json!(["other"])),
+            ("cwd", json!("other")),
+            ("env", json!({"X":"other"})),
+            ("sensitiveEnv", json!({"X":"$REPLACEMENT"})),
+            ("url", json!("https://other.example")),
+            ("headers", json!({"X":"other"})),
+            ("sensitiveHeaders", json!({"X":"$REPLACEMENT"})),
+        ] {
+            let mut changed = serde_json::to_value(&original).unwrap();
+            changed[key] = value;
+            config
+                .mcp_servers
+                .insert(server.clone(), serde_json::from_value(changed).unwrap());
+            assert!(!demand(&config).sources.contains(&source), "{key}");
+        }
     }
 
     #[test]

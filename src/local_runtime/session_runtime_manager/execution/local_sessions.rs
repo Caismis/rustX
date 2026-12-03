@@ -58,6 +58,9 @@ impl PendingClient {
         &self.client.endpoint
     }
 
+    pub fn hook_scope(&self) -> super::SessionExecutionScope {
+        super::SessionExecutionScope::for_client(self.session.clone(), self.endpoint().clone())
+    }
     pub fn admit(&self) -> Result<(), SessionError> {
         if self.grant.is_cancelled()
             || self
