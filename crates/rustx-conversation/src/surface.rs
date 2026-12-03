@@ -181,45 +181,23 @@ impl std::error::Error for SurfaceError {}
 /// part of the normal cost.
 #[derive(Debug, Default)]
 pub struct SurfaceAccess {
-    current_head_reads: AtomicU64,
     history_enumerations: AtomicU64,
-    history_steps: AtomicU64,
 }
 
 impl SurfaceAccess {
-    /// The number of current-head reads.
-    #[must_use]
-    pub fn current_head_reads(&self) -> u64 {
-        self.current_head_reads.load(Ordering::Relaxed)
-    }
-
     /// The number of explicit historical operation-log reads.
     #[must_use]
     pub fn history_enumerations(&self) -> u64 {
         self.history_enumerations.load(Ordering::Relaxed)
     }
 
-    /// The number of historical operations visited by diagnostic reads.
-    #[must_use]
-    pub fn history_steps(&self) -> u64 {
-        self.history_steps.load(Ordering::Relaxed)
-    }
-
-    /// Resets all counters. Test/diagnostic use only.
+    /// Resets the history read count.
     pub fn reset(&self) {
-        self.current_head_reads.store(0, Ordering::Relaxed);
         self.history_enumerations.store(0, Ordering::Relaxed);
-        self.history_steps.store(0, Ordering::Relaxed);
     }
 
-    fn current_head_read(&self) {
-        self.current_head_reads.fetch_add(1, Ordering::Relaxed);
-    }
-
-    fn history_read(&self, steps: usize) {
+    fn history_read(&self) {
         self.history_enumerations.fetch_add(1, Ordering::Relaxed);
-        self.history_steps
-            .fetch_add(steps as u64, Ordering::Relaxed);
     }
 }
 
@@ -240,7 +218,7 @@ pub struct ConversationSurface {
     history_base_len: usize,
     /// The installed durable projection activation, cached as head metadata.
     compaction_generation: u64,
-    /// Read instrumentation for current-head versus historical access.
+    /// Read instrumentation for historical access.
     access: Arc<SurfaceAccess>,
 }
 
@@ -273,10 +251,6 @@ impl ConversationSurface {
             access: Arc::new(SurfaceAccess::default()),
         }
     }
-
-    fn mark_current_head_read(&self) {
-        self.access.current_head_read();
-    }
 }
 
 impl ConversationSurface {
@@ -289,7 +263,6 @@ impl ConversationSurface {
     /// The current revision.
     #[must_use]
     pub fn revision(&self) -> SurfaceRevision {
-        self.mark_current_head_read();
         self.revision
     }
 
@@ -302,7 +275,6 @@ impl ConversationSurface {
     /// Captures the current identity/order and head metadata in one read.
     #[must_use]
     pub fn head(&self) -> ConversationSurfaceHead {
-        self.mark_current_head_read();
         ConversationSurfaceHead {
             revision: self.revision,
             compaction_generation: self.compaction_generation,
@@ -313,14 +285,12 @@ impl ConversationSurface {
     /// The current active ordered message identities.
     #[must_use]
     pub fn active(&self) -> Vec<MessageId> {
-        self.mark_current_head_read();
         self.active.ids()
     }
 
     /// Share the exact canonical selection without revisiting old bodies.
     #[must_use]
     pub fn selection(&self) -> CanonicalSelection {
-        self.mark_current_head_read();
         self.active.clone()
     }
 
@@ -339,7 +309,6 @@ impl ConversationSurface {
     /// The active position of one message identity, when it is active.
     #[must_use]
     pub fn position_of(&self, message_id: &MessageId) -> Option<usize> {
-        self.mark_current_head_read();
         self.active.position(message_id)
     }
 
@@ -353,7 +322,6 @@ impl ConversationSurface {
     /// It is supplied by the durable compiler and is never incremented by canonical appends.
     #[must_use]
     pub fn compaction_generation(&self) -> u64 {
-        self.mark_current_head_read();
         self.compaction_generation
     }
 
@@ -418,7 +386,7 @@ impl ConversationSurface {
             .checked_sub(self.history_base_revision.get())
             .ok_or(SurfaceError::UnknownRevision(revision))?;
         let upto = usize::try_from(offset).map_err(|_| SurfaceError::UnknownRevision(revision))?;
-        self.access.history_read(upto);
+        self.access.history_read();
         Ok(self
             .active
             .iter()
@@ -432,8 +400,7 @@ impl ConversationSurface {
     /// own result rather than retaining a second history in the hot state.
     #[must_use]
     pub fn ops(&self) -> Vec<SurfaceOp> {
-        self.access
-            .history_read(self.active.len() - self.history_base_len);
+        self.access.history_read();
         self.active
             .iter()
             .skip(self.history_base_len)

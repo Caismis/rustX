@@ -343,7 +343,7 @@ async fn child_config(
     // `conversation_id` must be a canonical `conv_<uuidv7>` tail fragment.
     let id = ConversationId::new(format!("conv_{conversation_id}").as_str());
     let store = child_store(dir, &id);
-    let (_registry, mut config) = test_support::subagent_runtime_config_with_registry(
+    let (_registry, mut config, _) = test_support::subagent_runtime_config_with_registry(
         dir,
         id.as_ref(),
         store,
@@ -705,160 +705,18 @@ async fn lock_panic_during_a_live_attempt_preserves_cancellation_and_settlement_
 /// owner: releasing the post-Claim barrier must still reach a durable
 /// Completed settlement. Under the previous `Weak`-only executor the same
 /// sequence could not settle — the Weak died with the last external
-/// handle.
 #[allow(clippy::too_many_lines, clippy::items_after_statements)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_admitted_scheduled_task_owns_the_runtime_until_settlement() {
-    use crate::runtime::workflow::scheduled::{
-        ScheduledWorkflowPreparation, lifecycle::ScheduledWorkflowState,
-    };
-    use crate::runtime::workflow::{WorkflowCatalog, WorkflowProgram};
-    use crate::scheduler::{
-        ScheduleAdmission, ScheduleBinding, ScheduleCommand, ScheduleCommandAuthority,
-        ScheduleCommandResult, ScheduleMutation, ScheduleTiming,
-    };
-    use std::collections::{BTreeMap, BTreeSet};
+    use crate::runtime::workflow::scheduled::lifecycle::ScheduledWorkflowState;
 
-    let dir = tempfile::tempdir().expect("temp dir");
-    let workflow_id = crate::runtime::workflow::WorkflowId::parse("scheduled").unwrap();
-    let program = WorkflowProgram::compile(
-        workflow_id.clone(),
-        serde_json::from_value(serde_json::json!({
-            "description":"Native scheduled run","timeout_ms":1000,
-            "block":{"input":{"type":"object","properties":{"answer":{"type":"string","default":"native durable return"}},"additionalProperties":false},
-            "nodes":{"workflow_start":{"type":"start"},"done":{"type":"return","outputs":[{"variable":"answer","value_selector":["args","answer"]}]}},
-            "edges":[{"from":"workflow_start","to":"done"}]}
-        }))
-        .unwrap(),
-    )
-    .unwrap();
-    let mut workflows = WorkflowCatalog::new([program]).unwrap();
-    workflows.admit(
-        &crate::capabilities::AvailableToolCatalog::default(),
-        &crate::capabilities::CapabilityAvailability::new(),
-        &crate::skills::SkillSnapshot::new(Vec::new()),
-        &crate::runtime::subagent::AgentCatalog::empty(),
-        &BTreeMap::new(),
-    );
-    let (runtime, _model) = test_support::headless_runtime_with_options(
-        &dir,
-        Vec::new(),
-        None,
-        None,
-        test_support::HeadlessRuntimeOptions {
-            workflow_catalog: workflows,
-            root_workflows: BTreeSet::from([workflow_id.clone()]),
-            with_subagents: true,
-            ..test_support::HeadlessRuntimeOptions::default()
-        },
-    )
-    .await;
-    // `ScheduledWorkflowPreparation` reads the inherited execution policy
-    // from `resources.configuration()`, which a headless fixture does not
-    // author — install the same minimal configuration the bootstrap tests
-    // use so the contract binds to a real generation.
-    {
-        let mut state = runtime.inner.lock_state();
-        let mut config = crate::local_runtime::config::CurrentRuntimeConfig::from_toml_slice(
-            b"agent_id='agent-a'\n[agent.model]\nmodel='scripted/scripted'\n",
-        )
-        .unwrap();
-        config.approval_mode = ApprovalMode::FullAccess;
-        let configuration = crate::runtime::resources::RuntimeConfiguration {
-            config: Arc::new(config),
-            models: state.config.model.registry().unwrap().clone(),
-            resource_definitions: Vec::new(),
-            resource_diagnostics: Vec::new(),
-            authored: crate::local_runtime::configuration::generation::AuthoredConfiguration {
-                component_revisions: BTreeMap::new(),
-                source_revisions: BTreeMap::new(),
-                effective:
-                    crate::local_runtime::configuration::settings::SourceDocumentView::default(),
-                provenance: BTreeMap::new(),
-            },
-        };
-        state.config.resources = Arc::new(
-            state
-                .config
-                .resources
-                .as_ref()
-                .clone()
-                .with_configuration(configuration),
-        );
-    }
-    runtime.activate();
-    let store = runtime.tool_runtime().durable_store();
-    let binding = ScheduleBinding {
-        session_id: crate::runtime::identity::SessionId::new(
-            "ses_01900000-0000-7000-8000-000000000001",
-        ),
-        node_id: crate::runtime::identity::SessionNodeId::new(
-            "node_01900000-0000-7000-8000-000000000001",
-        ),
-        conversation_id: runtime.conversation_id().clone(),
-    };
-    let (catalog_changed, _watch) = tokio::sync::watch::channel(());
-    runtime
-        .inner
-        .tool_runtime
-        .schedule()
-        .bind(
-            binding.clone(),
-            Arc::new(std::sync::Mutex::new(BTreeMap::new())),
-            Arc::new(tokio::sync::Notify::new()),
-            catalog_changed,
-        )
-        .expect("bind schedule control");
-    // The durable start carries a contract prepared against THIS
-    // generation's resources/model/approval so `reconstruct` and the Claim
-    // freshness check agree.
-    let (resources, model, approval) = {
-        let state = runtime.inner.lock_state();
-        (
-            state.config.resources.clone(),
-            state.config.model.config().clone(),
-            state.config.effective_approval_mode,
-        )
-    };
-    let contract = ScheduledWorkflowPreparation::new(binding.clone(), resources, model)
-        .expect("scheduled preparation")
-        .with_approval_mode(approval)
-        .prepare(&workflow_id, &serde_json::json!({}))
-        .expect("prepare scheduled workflow")
-        .contract()
-        .clone();
-    let applied = store
-        .schedule_workflow_command(
-            &binding,
-            &ScheduleCommand {
-                command_id: "native-workflow".to_owned(),
-                mutation: ScheduleMutation::CreateWorkflow {
-                    title: "Native scheduled run".to_owned(),
-                    workflow_id,
-                    arguments: serde_json::json!({}),
-                    timing: ScheduleTiming::After { seconds: 60 },
-                },
-            },
-            &crate::runtime::types::SystemClock,
-            &ScheduleCommandAuthority::RuntimeControl,
-            &contract,
-        )
-        .expect("create scheduled workflow");
-    let ScheduleCommandResult::Applied { receipt } = applied else {
-        panic!("native schedule create: {applied:?}")
-    };
-    struct FastForwardClock;
-    impl crate::runtime::types::RuntimeClock for FastForwardClock {
-        fn now(&self) -> chrono::DateTime<chrono::Utc> {
-            chrono::Utc::now() + chrono::Duration::seconds(61)
-        }
-    }
-    let ScheduleAdmission::WorkflowAdmitted { start, .. } = store
-        .admit_scheduled_target(&receipt.id, receipt.revision, &FastForwardClock)
-        .expect("native schedule admission")
-    else {
-        panic!("native workflow admission")
-    };
+    let ScheduledFixture {
+        _dir,
+        runtime,
+        store,
+        start,
+        ..
+    } = scheduled_fixture().await;
     let gate = Arc::new(crate::runtime::conversation_runtime::Gate::default());
     let release = gate.arm_scoped();
     runtime.install_scheduled_settlement_gate(gate.clone());

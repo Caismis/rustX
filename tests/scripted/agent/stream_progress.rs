@@ -7,6 +7,7 @@
 //! history, and summary path under a manual monotonic clock.
 
 use super::super::{common, support};
+use support::user;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -18,10 +19,7 @@ use rustx::context::{
 };
 use rustx::conversation::ConversationState;
 use rustx::events::types::{AttemptOutcome, RuntimeEvent};
-use rustx::message::content::TextBlock;
-use rustx::message::types::{
-    ContentBlockIndex, InboundKind, MessageBlock, UserContentBlock, UserMessageBlock, UserSource,
-};
+use rustx::message::types::{ContentBlockIndex, MessageBlock};
 use rustx::model::adapter::{ModelStreamItem, ModelStreamProgress};
 use rustx::model::deadline::{ModelDeadlinePhase, ModelRequestDeadline, ModelTimeoutPolicy};
 use rustx::model::event::ModelEvent;
@@ -31,7 +29,7 @@ use rustx::model::{
     OpenAiAdapterConfig, OpenAiChatCompletionsAdapter, OpenAiResponsesAdapter, ResponsesStorageMode,
 };
 use rustx::publication::PublicationPayload;
-use rustx::runtime::identity::{AgentId, AttemptId, ConversationId, MessageId, ToolCallId, ToolId};
+use rustx::runtime::identity::{AgentId, AttemptId, ConversationId, ToolCallId, ToolId};
 use rustx::runtime::types::CancellationReason;
 use rustx::runtime::{ManualMonotonicClock, MonotonicClock};
 use rustx::tools::executor::ToolRegistry;
@@ -40,18 +38,6 @@ use support::context::{FakeContextSummarizer, FakeSummaryStep, ScriptedEstimator
 use support::fake::{FakeModel, FakeStep, fake_model, model_release};
 
 const CONVERSATION: &str = "conv_a372741e-6db4-71f8-b1d4-f18242cfd63a";
-
-fn user(id: &str, text: &str) -> MessageBlock {
-    MessageBlock::User(UserMessageBlock {
-        id: MessageId::new(id),
-        content: vec![UserContentBlock::Text(TextBlock {
-            text: text.to_owned(),
-        })],
-        source: UserSource::Human,
-        kind: InboundKind::Message,
-        timestamp: None,
-    })
-}
 
 fn timeout_policy(response_start_ms: u64, stream_idle_ms: u64) -> ModelTimeoutPolicy {
     ModelTimeoutPolicy::new(

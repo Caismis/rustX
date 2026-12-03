@@ -548,25 +548,6 @@ impl ConversationState {
     ) -> Result<Vec<MessageId>, ConversationError> {
         Ok(self.surface.reconstruct(revision)?)
     }
-
-    /// Allocates a core-owned context `MessageId`. Transient contributors do
-    /// not receive this allocator and therefore cannot choose canonical ids.
-    #[must_use]
-    pub fn allocate_context_message_id(&self, namespace: &str) -> MessageId {
-        // After durable bootstrap the hot Ledger contains only active bodies,
-        // so its length may be smaller than the current Surface revision.
-        // Revision is monotonic across retired facts and therefore provides
-        // a collision-resistant lower bound without retaining the retired
-        // Ledger as a second in-memory authority.
-        let mut serial = self.surface.revision().get().max(self.ledger.len() as u64);
-        loop {
-            let candidate = MessageId::new(format!("rustx-context-{namespace}-{serial}"));
-            if !self.ledger.contains(&candidate) {
-                return candidate;
-            }
-            serial = serial.saturating_add(1);
-        }
-    }
 }
 
 #[cfg(test)]
@@ -685,8 +666,6 @@ mod tests {
             2,
         )
         .unwrap();
-        let allocated = state.allocate_context_message_id("test");
-        assert!(allocated.as_str().ends_with("100"));
         state.commit(user("next", "new")).unwrap();
         assert_eq!(state.revision(), SurfaceRevision::new(101));
         assert_eq!(state.active_messages().unwrap().len(), 2);

@@ -3538,7 +3538,7 @@ the independent layer returns to exactly the same RGBA after restoration in
 every state. Its 37 deliberately revised references change only the 28x50
 button, with 230-1303 pixels depending on the scene. The former color-fringed
 glyph becomes neutral gray. Exact per-reference measurements are recorded in
-`docs/evidence/pr461-rendering.json`.
+[`docs/evidence/pr461-rendering.json`](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/evidence/pr461-rendering.json).
 
 The old Chinese 16-pixel noise evidence and its original reference move verbatim
 to the comparator's existing frozen fixtures. Its positive/negative comparator

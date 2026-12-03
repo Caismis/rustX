@@ -69,7 +69,7 @@ failures are retained. Exact evidence-head FULL/Merge status is recorded in
 [PR #484](https://github.com/Caismis/rustX/pull/484), rather than inferred from
 an earlier production or documentation head.
 
-[Plain pairs](evidence/pair-inputs), [lifecycle/footprint details](evidence/final-lifecycle-details.json),
+[Plain pairs](evidence/pair-inputs), [lifecycle/footprint details](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-481/evidence/final-lifecycle-details.json),
 [separate profiles](final-structural-profiles.md), and the [verified compact archive](https://drive.google.com/file/d/1MwzfQqRWY1d3m69vaDg65BBHHcFXDlQ5/view?usp=drivesdk "Original file: docs/issue-481/evidence/final-structural.tar.xz")
 with its [manifest](evidence/final-structural.tar.manifest.json) preserve all inputs,
 commands, build identities, logs, process outcomes and complete oracles. Original

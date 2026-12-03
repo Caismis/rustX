@@ -65,6 +65,7 @@ import {
   describeProfile,
 } from "../../presentation/selectors.ts";
 import { role, style, plainText, plainWidth } from "../theme.ts";
+import { protocolLabel } from "./status.ts";
 import {
   windowAroundSelected,
   type PopupContent,
@@ -412,20 +413,6 @@ export function profileLine(model: CatalogModelView): string {
   const fallback =
     model.defaultProfile == null ? "" : ` (catalog default ${model.defaultProfile})`;
   return `catalog profiles${fallback}: ${names}`;
-}
-
-/** The protocol name, shortened for a list row. Cosmetic only. */
-function protocolLabel(protocol: CatalogModelView["protocol"]): string {
-  switch (protocol) {
-    case "openai_chat_completions":
-      return "Chat Completions";
-    case "openai_responses":
-      return "Responses";
-    case "anthropic_messages":
-      return "Messages";
-    default:
-      return protocol;
-  }
 }
 
 function tokens(value: number): string {

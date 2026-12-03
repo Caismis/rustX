@@ -365,45 +365,6 @@ pub struct SubagentExecutionProfileDigest(String);
 /// It is part of the hashed preimage, exactly like the definition digest's
 /// version: a later milestone that admits a new profile-defining field bumps
 /// this constant so two framings can never collide into one digest.
-///
-/// The revisions so far, each an *interpretation* change rather than an added
-/// field, which is why each took a new version rather than a compatibility
-/// mode — there is exactly one canonical reading of a given version:
-///
-/// ```text
-/// v1 -> v2  stopped folding `definition_digest` into the preimage (an
-///           EFFECTIVE profile identity must not depend on
-///           source-definition-only provenance), and framed an explicit
-///           summary invocation as completely as the primary one.
-///
-/// v2 -> v3  frames the COMPLETE frozen `ToolDefinition` of every resolved
-///           Tool instead of `builtin:{tool_id}:{name}` (a stable capability
-///           id is not a digest of the semantics it was frozen with), frames
-///           a Skill's model-visible description (which crosses to the child
-///           verbatim rather than being re-derived from `version_id`), and
-///           stops letting a DISABLED Time contributor's timezone
-///           distinguish two behaviorally identical profiles.
-///
-/// v3 -> v4  (#462) removes the retired workspace policy. Every child runs
-///           in the invoking Session's execution binding, which is an
-///           execution identity, not a profile field.
-/// v4 -> v5  removes the reasoning-enabled declaration from frozen invocations.
-/// v5 -> v6  (#500) frames source-wide Resources authority separately from Tools.
-/// v6 -> v7  frames each authorized Resource source's frozen approval policy,
-///           including resource-only sources without ordinary Tool identities.
-/// v7 -> v8  Skill versions identify definitions; live source/location bindings
-///           execute directly instead of being remapped onto child copies.
-/// v8 -> v9  Frames effective three-mode permissions for selected source Tools
-///           and authorized Resource helpers, including exact-tool overrides.
-/// ```
-///
-/// Both `v2 -> v3` corrections change what an existing preimage means: the
-/// same frozen specification hashes to a different value, and pairs that
-/// collided under `v2` no longer do. Since `profile_digest` is durably
-/// committed at ownership and never recomputed, a stale `v2` row must be
-/// visibly a different framing rather than silently reinterpreted under the
-/// corrected rules — so the version moves even though `v2` never shipped and
-/// no compatibility mode exists.
 pub const SUBAGENT_EXECUTION_PROFILE_DIGEST_VERSION: &str = "rustx-subagent-profile-v9";
 
 impl SubagentExecutionProfileDigest {

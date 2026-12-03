@@ -1652,6 +1652,94 @@ pub(crate) mod tests {
         )
         .expect("child runtime")
     }
+    async fn send_cancel(
+        runtime: &ConversationRuntime,
+        before_probe: Arc<tokio::sync::Notify>,
+        after_probe: Arc<tokio::sync::Notify>,
+    ) -> (
+        tokio::net::UnixStream,
+        tokio::net::UnixStream,
+        tokio::task::JoinHandle<Result<AttemptTerminal, ChildExit>>,
+    ) {
+        let (mut parent_end, child_end) = tokio::net::UnixStream::pair().expect("control pair");
+        let (observation_parent_end, observation_child_end) =
+            tokio::net::UnixStream::pair().expect("observation pair");
+        crate::runtime::subagent::ipc::write_parent_frame(
+            &mut parent_end,
+            &ParentFrame::Cancel {
+                reason: Some(CancellationReason::UserRequested),
+            },
+        )
+        .await
+        .expect("parent sends Cancel");
+        let child_runtime = runtime.clone();
+        let waiter = tokio::spawn(async move {
+            let mut child_end = ChildControlDispatcher::start(child_end, observation_child_end);
+            let handle = child_end.handle();
+            await_terminal_with_probe(
+                &mut child_end,
+                &child_runtime,
+                &handle,
+                before_probe,
+                after_probe,
+            )
+            .await
+        });
+        (parent_end, observation_parent_end, waiter)
+    }
+
+    async fn assert_cancelled(waiter: tokio::task::JoinHandle<Result<AttemptTerminal, ChildExit>>) {
+        let terminal = tokio::time::timeout(std::time::Duration::from_secs(10), waiter)
+            .await
+            .expect("child cancellation liveness")
+            .expect("child waiter")
+            .expect("child control loop");
+        assert!(matches!(terminal, AttemptTerminal::Cancelled));
+    }
+
+    fn assert_cancelled_before_request(runtime: &ConversationRuntime, model: &FakeModel) {
+        assert!(
+            model.requests().is_empty(),
+            "no model request crossed cancellation: {:?}",
+            model.requests()
+        );
+        assert!(
+            !runtime
+                .tool_runtime()
+                .durable_store()
+                .read_events(None, 64)
+                .expect("events")
+                .events
+                .iter()
+                .any(|event| matches!(
+                    event.event,
+                    RuntimeEvent::ModelRequestStarted {
+                        owner: crate::model::snapshot::ModelRequestOwner::Agent { .. },
+                        ..
+                    }
+                ))
+        );
+        let events = runtime
+            .tool_runtime()
+            .durable_store()
+            .read_events(None, 64)
+            .expect("events")
+            .events;
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| matches!(
+                    event.event,
+                    RuntimeEvent::AttemptCancelled {
+                        reason: CancellationReason::UserRequested,
+                        ..
+                    }
+                ))
+                .count(),
+            1,
+            "pre-request cancellation keeps its typed reason in the child journal"
+        );
+    }
 
     /// Cancel before admission (Issue #60, Blocker B): the delegated
     /// inbound is durably accepted and the admission worker is parked
@@ -1662,7 +1750,6 @@ pub(crate) mod tests {
     /// `AttemptAdmitted` observation is provably still sitting unread in
     /// the queue when admission proceeds.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    #[allow(clippy::too_many_lines)]
     async fn cancel_before_attempt_admission_arms_the_one_shot_intent() {
         let dir = tempfile::tempdir().expect("temp root");
         let admission_gate = Arc::new(Gate::default());
@@ -1705,34 +1792,13 @@ pub(crate) mod tests {
         .expect("admission gate liveness")
         .expect("admission gate entered");
 
-        let (mut parent_end, child_end) = tokio::net::UnixStream::pair().expect("control pair");
-        let (_observation_parent_end, observation_child_end) =
-            tokio::net::UnixStream::pair().expect("observation pair");
-        crate::runtime::subagent::ipc::write_parent_frame(
-            &mut parent_end,
-            &ParentFrame::Cancel {
-                reason: Some(CancellationReason::UserRequested),
-            },
-        )
-        .await
-        .expect("parent sends Cancel");
-        let child_runtime = runtime.clone();
         let cancellation_before_admission = Arc::new(tokio::sync::Notify::new());
-        let cancellation_after_admission = Arc::new(tokio::sync::Notify::new());
-        let before_probe = Arc::clone(&cancellation_before_admission);
-        let after_probe = Arc::clone(&cancellation_after_admission);
-        let waiter = tokio::spawn(async move {
-            let mut child_end = ChildControlDispatcher::start(child_end, observation_child_end);
-            let handle = child_end.handle();
-            await_terminal_with_probe(
-                &mut child_end,
-                &child_runtime,
-                &handle,
-                before_probe,
-                after_probe,
-            )
-            .await
-        });
+        let (_parent_end, _observation_parent_end, waiter) = send_cancel(
+            &runtime,
+            cancellation_before_admission.clone(),
+            Arc::new(tokio::sync::Notify::new()),
+        )
+        .await;
         // The child consumed Cancel and committed the runtime-owned intent
         // while the admission worker was still parked: no current attempt
         // existed, so the before-admission probe fired.
@@ -1741,53 +1807,8 @@ pub(crate) mod tests {
         // delivery is provably not part of the cancellation control path.
         admission_gate.release();
 
-        let terminal = tokio::time::timeout(std::time::Duration::from_secs(10), waiter)
-            .await
-            .expect("child cancellation liveness")
-            .expect("child waiter")
-            .expect("child control loop");
-        assert!(matches!(terminal, AttemptTerminal::Cancelled));
-        assert!(
-            model.requests().is_empty(),
-            "no model request crossed cancellation: {:?}",
-            model.requests()
-        );
-        assert!(
-            !runtime
-                .tool_runtime()
-                .durable_store()
-                .read_events(None, 64)
-                .expect("events")
-                .events
-                .iter()
-                .any(|event| matches!(
-                    event.event,
-                    RuntimeEvent::ModelRequestStarted {
-                        owner: crate::model::snapshot::ModelRequestOwner::Agent { .. },
-                        ..
-                    }
-                ))
-        );
-        let events = runtime
-            .tool_runtime()
-            .durable_store()
-            .read_events(None, 64)
-            .expect("events")
-            .events;
-        assert_eq!(
-            events
-                .iter()
-                .filter(|event| matches!(
-                    event.event,
-                    RuntimeEvent::AttemptCancelled {
-                        reason: CancellationReason::UserRequested,
-                        ..
-                    }
-                ))
-                .count(),
-            1,
-            "pre-admission cancellation keeps its typed reason in the child journal"
-        );
+        assert_cancelled(waiter).await;
+        assert_cancelled_before_request(&runtime, &model);
         // The cancellation committed while the admission worker was still
         // parked (before-probe fired before `release`), so the one-shot
         // intent provably won the admission linearization. The shared
@@ -1805,7 +1826,6 @@ pub(crate) mod tests {
     /// `CancelledBeforeStart`: zero `ModelRequestStarted`, zero provider
     /// requests.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    #[allow(clippy::too_many_lines)]
     async fn cancel_after_admission_before_request_start_wins_the_m9_frontier() {
         let dir = tempfile::tempdir().expect("temp root");
         let (pause, mut pre_start, _) = StartBoundaryPause::install(true, false);
@@ -1836,32 +1856,13 @@ pub(crate) mod tests {
             .await_park(1)
             .await;
 
-        let (mut parent_end, child_end) = tokio::net::UnixStream::pair().expect("control pair");
-        let (_observation_parent_end, observation_child_end) =
-            tokio::net::UnixStream::pair().expect("observation pair");
-        crate::runtime::subagent::ipc::write_parent_frame(
-            &mut parent_end,
-            &ParentFrame::Cancel {
-                reason: Some(CancellationReason::UserRequested),
-            },
-        )
-        .await
-        .expect("parent sends Cancel");
-        let child_runtime = runtime.clone();
         let cancellation_after_admission = Arc::new(tokio::sync::Notify::new());
-        let after_probe = Arc::clone(&cancellation_after_admission);
-        let waiter = tokio::spawn(async move {
-            let mut child_end = ChildControlDispatcher::start(child_end, observation_child_end);
-            let handle = child_end.handle();
-            await_terminal_with_probe(
-                &mut child_end,
-                &child_runtime,
-                &handle,
-                Arc::new(tokio::sync::Notify::new()),
-                after_probe,
-            )
-            .await
-        });
+        let (_parent_end, _observation_parent_end, waiter) = send_cancel(
+            &runtime,
+            Arc::new(tokio::sync::Notify::new()),
+            cancellation_after_admission.clone(),
+        )
+        .await;
         // The child consumed Cancel and the runtime cancelled the current
         // attempt directly through its AgentCancellation (a current attempt
         // exists, so the after-admission probe fires). No observation was
@@ -1869,53 +1870,8 @@ pub(crate) mod tests {
         cancellation_after_admission.notified().await;
         pre_start.take().expect("pre-start control").release();
 
-        let terminal = tokio::time::timeout(std::time::Duration::from_secs(10), waiter)
-            .await
-            .expect("child cancellation liveness")
-            .expect("child waiter")
-            .expect("child control loop");
-        assert!(matches!(terminal, AttemptTerminal::Cancelled));
-        assert!(
-            model.requests().is_empty(),
-            "zero provider requests crossed the M9 frontier: {:?}",
-            model.requests()
-        );
-        assert!(
-            !runtime
-                .tool_runtime()
-                .durable_store()
-                .read_events(None, 64)
-                .expect("events")
-                .events
-                .iter()
-                .any(|event| matches!(
-                    event.event,
-                    RuntimeEvent::ModelRequestStarted {
-                        owner: crate::model::snapshot::ModelRequestOwner::Agent { .. },
-                        ..
-                    }
-                ))
-        );
-        let events = runtime
-            .tool_runtime()
-            .durable_store()
-            .read_events(None, 64)
-            .expect("events")
-            .events;
-        assert_eq!(
-            events
-                .iter()
-                .filter(|event| matches!(
-                    event.event,
-                    RuntimeEvent::AttemptCancelled {
-                        reason: CancellationReason::UserRequested,
-                        ..
-                    }
-                ))
-                .count(),
-            1,
-            "pre-start cancellation keeps its typed reason in the child journal"
-        );
+        assert_cancelled(waiter).await;
+        assert_cancelled_before_request(&runtime, &model);
         runtime.shutdown().await.expect("child runtime drains");
     }
 
@@ -1956,42 +1912,18 @@ pub(crate) mod tests {
             .expect("provider parked watch");
         assert_eq!(model.requests().len(), 1, "exactly one request started");
 
-        let (mut parent_end, child_end) = tokio::net::UnixStream::pair().expect("control pair");
-        let (_observation_parent_end, observation_child_end) =
-            tokio::net::UnixStream::pair().expect("observation pair");
-        crate::runtime::subagent::ipc::write_parent_frame(
-            &mut parent_end,
-            &ParentFrame::Cancel {
-                reason: Some(CancellationReason::UserRequested),
-            },
-        )
-        .await
-        .expect("parent sends Cancel");
-        let child_runtime = runtime.clone();
         let cancellation_after_admission = Arc::new(tokio::sync::Notify::new());
-        let after_probe = Arc::clone(&cancellation_after_admission);
-        let waiter = tokio::spawn(async move {
-            let mut child_end = ChildControlDispatcher::start(child_end, observation_child_end);
-            let handle = child_end.handle();
-            await_terminal_with_probe(
-                &mut child_end,
-                &child_runtime,
-                &handle,
-                Arc::new(tokio::sync::Notify::new()),
-                after_probe,
-            )
-            .await
-        });
+        let (_parent_end, _observation_parent_end, waiter) = send_cancel(
+            &runtime,
+            Arc::new(tokio::sync::Notify::new()),
+            cancellation_after_admission.clone(),
+        )
+        .await;
         // The child consumed Cancel and the runtime cancelled the in-flight
         // attempt directly.
         cancellation_after_admission.notified().await;
 
-        let terminal = tokio::time::timeout(std::time::Duration::from_secs(10), waiter)
-            .await
-            .expect("child cancellation liveness")
-            .expect("child waiter")
-            .expect("child control loop");
-        assert!(matches!(terminal, AttemptTerminal::Cancelled));
+        assert_cancelled(waiter).await;
         assert_eq!(
             model.requests().len(),
             1,

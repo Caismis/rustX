@@ -2,11 +2,12 @@
 //! publication that never opens a conversation store at read time.
 
 use super::super::{
-    LineageSide, SESSION_LIST_PAGE_LIMIT, SESSION_NAME_LIMIT, SESSION_PREVIEW_LIMIT,
-    SESSION_TREE_PAGE_LIMIT, SessionError, SessionNodeOrigin, preview_of,
+    LineageSide, SESSION_LIST_PAGE_LIMIT, SESSION_NAME_LIMIT, SESSION_TREE_PAGE_LIMIT,
+    SessionError, SessionNodeOrigin,
 };
 use super::*;
 use crate::durable::CanonicalStore;
+use crate::durable::preview::preview_of;
 
 #[test]
 fn new_and_name_publish_metadata_without_mutating_old_history() {
@@ -374,7 +375,7 @@ fn a_derived_row_line_is_bounded_and_only_ever_text() {
         .swap_remove(0)
         .preview
         .expect("a long message still yields a line");
-    assert_eq!(preview.chars().count(), SESSION_PREVIEW_LIMIT);
+    assert_eq!(preview.chars().count(), 120);
     assert!(preview.ends_with('\u{2026}'), "a cut line says it was cut");
 
     let (_directory, catalog, _config) = open_catalog();

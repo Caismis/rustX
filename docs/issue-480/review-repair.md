@@ -28,7 +28,7 @@ Summary accounting version 3 is recomputed from the **same 36 accepted version-2
 
 ## Revised paired results
 
-The retained revised matrix has 36 accepted executions and 0 failed executions. See [raw manifest and samples](evidence/review-repair/paired/manifest.json) and [complete phase/counter summary](evidence/review-repair/paired-summary.json). All attempts and slow values are retained. Ratios use only complete matching pairs; individual summaries include all accepted observations. These few samples do not estimate reliability rates.
+The retained revised matrix has 36 accepted executions and 0 failed executions. See [raw manifest](evidence/review-repair/paired/manifest.json), [all raw samples](https://github.com/Caismis/rustX/tree/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-480/evidence/review-repair/paired) and [complete phase/counter summary](evidence/review-repair/paired-summary.json). All attempts and slow values are retained. Ratios use only complete matching pairs; individual summaries include all accepted observations. These few samples do not estimate reliability rates.
 
 Median of per-run measured-turn medians, with full range in brackets. Process wall includes startup and result output; the separately bounded lifecycle window below does not.
 

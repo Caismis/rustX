@@ -74,7 +74,7 @@ after closing. The strict gate fails all nine captures on first display; some
 input maxima also exceed 50 ms. P95 remains diagnostic and is not substituted for
 the maximum requirement.
 
-![Full-quality 200-MiB geometry at the final measured pose](large-model-complete.png)
+![Full-quality 200-MiB geometry at the final measured pose](https://raw.githubusercontent.com/Caismis/rustX/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-516/large-model-complete.png)
 
 The dedicated browser container peaks at **1,476,526,080 bytes** (about 1.38 GiB),
 with zero OOM events/kills. Its post-capture charge is 196,624,384 bytes. These
@@ -84,8 +84,8 @@ memory. The browser-host fixture holds the generated source before the clock;
 real native filesystem and HTTP transfer latency are not certified. No before/
 after RSS reduction is claimed from this single final run.
 
-[Every sample and import phase](large-model-quality-samples.json) and
-[tested source hashes, runtime and environment](large-model-quality-environment.json)
+[Every sample and import phase](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-516/large-model-quality-samples.json) and
+[tested source hashes, runtime and environment](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-516/large-model-quality-environment.json)
 retain the evidence. Browser contexts are fresh; process, OS and driver caches
 are not independently reset between contexts.
 

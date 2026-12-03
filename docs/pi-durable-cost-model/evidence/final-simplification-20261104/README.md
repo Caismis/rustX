@@ -32,4 +32,4 @@ CPU uses 10 ms PID ticks. Native latency excludes held first round; CPU/write in
 
 Short-history CPU, single-concurrency latency, cold recovery and deep-history adverse values remain in the report. This is bounded simplification with retained resource benefits, not universal acceleration. Performance scope is frozen; main integration is separate.
 
-[Manifest](manifest.json) · [Successful replay](replay-result.json).
+[Manifest](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/pi-durable-cost-model/evidence/final-simplification-20261104/manifest.json) · [Successful replay](replay-result.json).

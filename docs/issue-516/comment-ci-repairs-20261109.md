@@ -68,7 +68,7 @@ in the immutable Playwright 1.63.0 Noble image
 `sha256:bc6ab0d6d44ff4826e4cb8c1e6d801e185bfc42bb0753f8e2a30efc70db054c7`,
 using Chromium 153.0.8010.12 and Liberation Sans for Helvetica.
 
-The [reference audit](comment-ci-reference-diffs.json) records before/after hashes,
+The [reference audit](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-516/comment-ci-reference-diffs.json) records before/after hashes,
 changed pixel counts and exact bounds. Changes are confined to the permission and
 model controls. Screenshot thresholds, stabilization, retries, test deadlines and
 the measured rasterizer-noise policy remain unchanged. The Workflow editor graph

@@ -30,591 +30,253 @@ pub static READONLY_ALLOW_ANY_ARG_COMMANDS: LazyLock<HashSet<&'static str>> = La
 pub static READONLY_COMMAND_POLICIES: LazyLock<HashMap<&'static str, BashReadonlyCommandPolicy>> =
     LazyLock::new(|| {
         let mut map = HashMap::new();
-        map.insert(
-            "alias",
-            BashReadonlyCommandPolicy {
-                allow_any_args: false,
-                command_only: true,
-                allow_compact_numeric_count_flag: false,
-                respects_double_dash: true,
-                safe_flags: None,
-                danger_callback: None,
-            },
-        );
+        for command in ["alias", "env", "false", "pwd", "true", "whoami"] {
+            map.insert(
+                command,
+                BashReadonlyCommandPolicy {
+                    command_only: true,
+                    ..Default::default()
+                },
+            );
+        }
+        for command in [
+            "cd", "cut", "diff", "dirname", "du", "echo", "find", "hexdump", "id", "ls", "nl",
+            "printf", "readlink", "realpath", "rev", "stat", "strings", "tr", "uname", "which",
+        ] {
+            map.insert(
+                command,
+                BashReadonlyCommandPolicy {
+                    allow_any_args: true,
+                    ..Default::default()
+                },
+            );
+        }
         map.insert(
             "base64",
             BashReadonlyCommandPolicy {
-                allow_any_args: false,
-                command_only: false,
-                allow_compact_numeric_count_flag: false,
                 respects_double_dash: false,
                 safe_flags: Some(flags_arc(&BASE64_SAFE_FLAGS)),
-                danger_callback: None,
+                ..Default::default()
             },
         );
         map.insert(
             "cat",
             BashReadonlyCommandPolicy {
-                allow_any_args: false,
-                command_only: false,
-                allow_compact_numeric_count_flag: false,
-                respects_double_dash: true,
                 safe_flags: Some(flags_arc(&CAT_SAFE_FLAGS)),
-                danger_callback: None,
-            },
-        );
-        map.insert(
-            "cd",
-            BashReadonlyCommandPolicy {
-                allow_any_args: true,
-                command_only: false,
-                allow_compact_numeric_count_flag: false,
-                respects_double_dash: true,
-                safe_flags: None,
-                danger_callback: None,
-            },
-        );
-        map.insert(
-            "cut",
-            BashReadonlyCommandPolicy {
-                allow_any_args: true,
-                command_only: false,
-                allow_compact_numeric_count_flag: false,
-                respects_double_dash: true,
-                safe_flags: None,
-                danger_callback: None,
+                ..Default::default()
             },
         );
         map.insert(
             "date",
             BashReadonlyCommandPolicy {
-                allow_any_args: false,
-                command_only: false,
-                allow_compact_numeric_count_flag: false,
-                respects_double_dash: true,
                 safe_flags: Some(flags_arc(&DATE_SAFE_FLAGS)),
                 danger_callback: Some(DangerCallbackId::Date),
-            },
-        );
-        map.insert(
-            "diff",
-            BashReadonlyCommandPolicy {
-                allow_any_args: true,
-                command_only: false,
-                allow_compact_numeric_count_flag: false,
-                respects_double_dash: true,
-                safe_flags: None,
-                danger_callback: None,
-            },
-        );
-        map.insert(
-            "dirname",
-            BashReadonlyCommandPolicy {
-                allow_any_args: true,
-                command_only: false,
-                allow_compact_numeric_count_flag: false,
-                respects_double_dash: true,
-                safe_flags: None,
-                danger_callback: None,
-            },
-        );
-        map.insert(
-            "du",
-            BashReadonlyCommandPolicy {
-                allow_any_args: true,
-                command_only: false,
-                allow_compact_numeric_count_flag: false,
-                respects_double_dash: true,
-                safe_flags: None,
-                danger_callback: None,
-            },
-        );
-        map.insert(
-            "echo",
-            BashReadonlyCommandPolicy {
-                allow_any_args: true,
-                command_only: false,
-                allow_compact_numeric_count_flag: false,
-                respects_double_dash: true,
-                safe_flags: None,
-                danger_callback: None,
-            },
-        );
-        map.insert(
-            "env",
-            BashReadonlyCommandPolicy {
-                allow_any_args: false,
-                command_only: true,
-                allow_compact_numeric_count_flag: false,
-                respects_double_dash: true,
-                safe_flags: None,
-                danger_callback: None,
+                ..Default::default()
             },
         );
         map.insert(
             "egrep",
             BashReadonlyCommandPolicy {
-                allow_any_args: false,
-                command_only: false,
-                allow_compact_numeric_count_flag: false,
-                respects_double_dash: true,
                 safe_flags: Some(flags_arc(&GREP_SAFE_FLAGS)),
-                danger_callback: None,
-            },
-        );
-        map.insert(
-            "false",
-            BashReadonlyCommandPolicy {
-                allow_any_args: false,
-                command_only: true,
-                allow_compact_numeric_count_flag: false,
-                respects_double_dash: true,
-                safe_flags: None,
-                danger_callback: None,
+                ..Default::default()
             },
         );
         map.insert(
             "fd",
             BashReadonlyCommandPolicy {
-                allow_any_args: false,
-                command_only: false,
-                allow_compact_numeric_count_flag: false,
-                respects_double_dash: true,
                 safe_flags: Some(flags_arc(&FD_SAFE_FLAGS)),
-                danger_callback: None,
+                ..Default::default()
             },
         );
         map.insert(
             "file",
             BashReadonlyCommandPolicy {
-                allow_any_args: false,
-                command_only: false,
-                allow_compact_numeric_count_flag: false,
-                respects_double_dash: true,
                 safe_flags: Some(flags_arc(&FILE_SAFE_FLAGS)),
-                danger_callback: None,
-            },
-        );
-        map.insert(
-            "find",
-            BashReadonlyCommandPolicy {
-                allow_any_args: true,
-                command_only: false,
-                allow_compact_numeric_count_flag: false,
-                respects_double_dash: true,
-                safe_flags: None,
-                danger_callback: None,
+                ..Default::default()
             },
         );
         map.insert(
             "fgrep",
             BashReadonlyCommandPolicy {
-                allow_any_args: false,
-                command_only: false,
-                allow_compact_numeric_count_flag: false,
-                respects_double_dash: true,
                 safe_flags: Some(flags_arc(&GREP_SAFE_FLAGS)),
-                danger_callback: None,
+                ..Default::default()
             },
         );
         map.insert(
             "fdfind",
             BashReadonlyCommandPolicy {
-                allow_any_args: false,
-                command_only: false,
-                allow_compact_numeric_count_flag: false,
-                respects_double_dash: true,
                 safe_flags: Some(flags_arc(&FD_SAFE_FLAGS)),
-                danger_callback: None,
+                ..Default::default()
             },
         );
         map.insert(
             "grep",
             BashReadonlyCommandPolicy {
-                allow_any_args: false,
-                command_only: false,
-                allow_compact_numeric_count_flag: false,
-                respects_double_dash: true,
                 safe_flags: Some(flags_arc(&GREP_SAFE_FLAGS)),
-                danger_callback: None,
+                ..Default::default()
             },
         );
         map.insert(
             "head",
             BashReadonlyCommandPolicy {
-                allow_any_args: false,
-                command_only: false,
-                allow_compact_numeric_count_flag: false,
-                respects_double_dash: true,
                 safe_flags: Some(flags_arc(&HEAD_TAIL_SAFE_FLAGS)),
-                danger_callback: None,
+                ..Default::default()
             },
         );
         map.insert(
             "help",
             BashReadonlyCommandPolicy {
-                allow_any_args: false,
-                command_only: false,
-                allow_compact_numeric_count_flag: false,
-                respects_double_dash: true,
                 safe_flags: Some(Arc::new(HashMap::from([
                     ("-d", SafeFlagValue::None),
                     ("-m", SafeFlagValue::None),
                     ("-s", SafeFlagValue::None),
                 ]))),
-                danger_callback: None,
-            },
-        );
-        map.insert(
-            "hexdump",
-            BashReadonlyCommandPolicy {
-                allow_any_args: true,
-                command_only: false,
-                allow_compact_numeric_count_flag: false,
-                respects_double_dash: true,
-                safe_flags: None,
-                danger_callback: None,
+                ..Default::default()
             },
         );
         map.insert(
             "hostname",
             BashReadonlyCommandPolicy {
-                allow_any_args: false,
-                command_only: false,
-                allow_compact_numeric_count_flag: false,
-                respects_double_dash: true,
                 safe_flags: Some(flags_arc(&HOSTNAME_SAFE_FLAGS)),
                 danger_callback: Some(DangerCallbackId::Hostname),
-            },
-        );
-        map.insert(
-            "id",
-            BashReadonlyCommandPolicy {
-                allow_any_args: true,
-                command_only: false,
-                allow_compact_numeric_count_flag: false,
-                respects_double_dash: true,
-                safe_flags: None,
-                danger_callback: None,
+                ..Default::default()
             },
         );
         map.insert(
             "jq",
             BashReadonlyCommandPolicy {
-                allow_any_args: false,
-                command_only: false,
-                allow_compact_numeric_count_flag: false,
-                respects_double_dash: true,
                 safe_flags: Some(flags_arc(&JQ_SAFE_FLAGS)),
                 danger_callback: Some(DangerCallbackId::Jq),
+                ..Default::default()
             },
         );
         map.insert(
             "lsof",
             BashReadonlyCommandPolicy {
-                allow_any_args: false,
-                command_only: false,
-                allow_compact_numeric_count_flag: false,
-                respects_double_dash: true,
                 safe_flags: Some(flags_arc(&LSOF_SAFE_FLAGS)),
                 danger_callback: Some(DangerCallbackId::Lsof),
-            },
-        );
-        map.insert(
-            "ls",
-            BashReadonlyCommandPolicy {
-                allow_any_args: true,
-                command_only: false,
-                allow_compact_numeric_count_flag: false,
-                respects_double_dash: true,
-                safe_flags: None,
-                danger_callback: None,
+                ..Default::default()
             },
         );
         map.insert(
             "man",
             BashReadonlyCommandPolicy {
-                allow_any_args: false,
-                command_only: false,
-                allow_compact_numeric_count_flag: false,
-                respects_double_dash: true,
                 safe_flags: Some(flags_arc(&MAN_SAFE_FLAGS)),
                 danger_callback: Some(DangerCallbackId::Man),
+                ..Default::default()
             },
         );
         map.insert(
             "md5sum",
             BashReadonlyCommandPolicy {
-                allow_any_args: false,
-                command_only: false,
-                allow_compact_numeric_count_flag: false,
-                respects_double_dash: true,
                 safe_flags: Some(flags_arc(&SHA_SUM_SAFE_FLAGS)),
-                danger_callback: None,
+                ..Default::default()
             },
         );
         map.insert(
             "netstat",
             BashReadonlyCommandPolicy {
-                allow_any_args: false,
-                command_only: false,
-                allow_compact_numeric_count_flag: false,
-                respects_double_dash: true,
                 safe_flags: Some(flags_arc(&NETSTAT_SAFE_FLAGS)),
-                danger_callback: None,
-            },
-        );
-        map.insert(
-            "nl",
-            BashReadonlyCommandPolicy {
-                allow_any_args: true,
-                command_only: false,
-                allow_compact_numeric_count_flag: false,
-                respects_double_dash: true,
-                safe_flags: None,
-                danger_callback: None,
+                ..Default::default()
             },
         );
         map.insert(
             "pgrep",
             BashReadonlyCommandPolicy {
-                allow_any_args: false,
-                command_only: false,
-                allow_compact_numeric_count_flag: false,
-                respects_double_dash: true,
                 safe_flags: Some(flags_arc(&PGREP_SAFE_FLAGS)),
-                danger_callback: None,
+                ..Default::default()
             },
         );
         map.insert(
             "ps",
             BashReadonlyCommandPolicy {
-                allow_any_args: false,
-                command_only: false,
-                allow_compact_numeric_count_flag: false,
-                respects_double_dash: true,
                 safe_flags: Some(flags_arc(&PS_SAFE_FLAGS)),
                 danger_callback: Some(DangerCallbackId::Ps),
+                ..Default::default()
             },
         );
         map.insert(
             "pyright",
             BashReadonlyCommandPolicy {
-                allow_any_args: false,
-                command_only: false,
-                allow_compact_numeric_count_flag: false,
                 respects_double_dash: false,
                 safe_flags: Some(flags_arc(&PYRIGHT_SAFE_FLAGS)),
                 danger_callback: Some(DangerCallbackId::Pyright),
-            },
-        );
-        map.insert(
-            "printf",
-            BashReadonlyCommandPolicy {
-                allow_any_args: true,
-                command_only: false,
-                allow_compact_numeric_count_flag: false,
-                respects_double_dash: true,
-                safe_flags: None,
-                danger_callback: None,
-            },
-        );
-        map.insert(
-            "pwd",
-            BashReadonlyCommandPolicy {
-                allow_any_args: false,
-                command_only: true,
-                allow_compact_numeric_count_flag: false,
-                respects_double_dash: true,
-                safe_flags: None,
-                danger_callback: None,
-            },
-        );
-        map.insert(
-            "readlink",
-            BashReadonlyCommandPolicy {
-                allow_any_args: true,
-                command_only: false,
-                allow_compact_numeric_count_flag: false,
-                respects_double_dash: true,
-                safe_flags: None,
-                danger_callback: None,
-            },
-        );
-        map.insert(
-            "realpath",
-            BashReadonlyCommandPolicy {
-                allow_any_args: true,
-                command_only: false,
-                allow_compact_numeric_count_flag: false,
-                respects_double_dash: true,
-                safe_flags: None,
-                danger_callback: None,
-            },
-        );
-        map.insert(
-            "rev",
-            BashReadonlyCommandPolicy {
-                allow_any_args: true,
-                command_only: false,
-                allow_compact_numeric_count_flag: false,
-                respects_double_dash: true,
-                safe_flags: None,
-                danger_callback: None,
+                ..Default::default()
             },
         );
         map.insert(
             "rg",
             BashReadonlyCommandPolicy {
-                allow_any_args: false,
-                command_only: false,
-                allow_compact_numeric_count_flag: false,
-                respects_double_dash: true,
                 safe_flags: Some(flags_arc(&RG_SAFE_FLAGS)),
-                danger_callback: None,
+                ..Default::default()
             },
         );
         map.insert(
             "sed",
             BashReadonlyCommandPolicy {
-                allow_any_args: false,
-                command_only: false,
-                allow_compact_numeric_count_flag: false,
-                respects_double_dash: true,
                 safe_flags: Some(flags_arc(&SED_SAFE_FLAGS)),
                 danger_callback: Some(DangerCallbackId::Sed),
+                ..Default::default()
             },
         );
         map.insert(
             "sha1sum",
             BashReadonlyCommandPolicy {
-                allow_any_args: false,
-                command_only: false,
-                allow_compact_numeric_count_flag: false,
-                respects_double_dash: true,
                 safe_flags: Some(flags_arc(&SHA_SUM_SAFE_FLAGS)),
-                danger_callback: None,
+                ..Default::default()
             },
         );
         map.insert(
             "sha256sum",
             BashReadonlyCommandPolicy {
-                allow_any_args: false,
-                command_only: false,
-                allow_compact_numeric_count_flag: false,
-                respects_double_dash: true,
                 safe_flags: Some(flags_arc(&SHA_SUM_SAFE_FLAGS)),
-                danger_callback: None,
+                ..Default::default()
             },
         );
         map.insert(
             "sort",
             BashReadonlyCommandPolicy {
-                allow_any_args: false,
-                command_only: false,
-                allow_compact_numeric_count_flag: false,
-                respects_double_dash: true,
                 safe_flags: Some(flags_arc(&SORT_SAFE_FLAGS)),
-                danger_callback: None,
+                ..Default::default()
             },
         );
         map.insert(
             "ss",
             BashReadonlyCommandPolicy {
-                allow_any_args: false,
-                command_only: false,
-                allow_compact_numeric_count_flag: false,
-                respects_double_dash: true,
                 safe_flags: Some(flags_arc(&SS_SAFE_FLAGS)),
                 danger_callback: Some(DangerCallbackId::Ss),
-            },
-        );
-        map.insert(
-            "stat",
-            BashReadonlyCommandPolicy {
-                allow_any_args: true,
-                command_only: false,
-                allow_compact_numeric_count_flag: false,
-                respects_double_dash: true,
-                safe_flags: None,
-                danger_callback: None,
-            },
-        );
-        map.insert(
-            "strings",
-            BashReadonlyCommandPolicy {
-                allow_any_args: true,
-                command_only: false,
-                allow_compact_numeric_count_flag: false,
-                respects_double_dash: true,
-                safe_flags: None,
-                danger_callback: None,
+                ..Default::default()
             },
         );
         map.insert(
             "tail",
             BashReadonlyCommandPolicy {
-                allow_any_args: false,
-                command_only: false,
-                allow_compact_numeric_count_flag: false,
-                respects_double_dash: true,
                 safe_flags: Some(flags_arc(&HEAD_TAIL_SAFE_FLAGS)),
-                danger_callback: None,
+                ..Default::default()
             },
         );
         map.insert(
             "test",
             BashReadonlyCommandPolicy {
-                allow_any_args: false,
-                command_only: false,
-                allow_compact_numeric_count_flag: false,
                 respects_double_dash: false,
                 safe_flags: Some(flags_arc(&TEST_SAFE_FLAGS)),
                 danger_callback: Some(DangerCallbackId::Test),
+                ..Default::default()
             },
         );
         map.insert(
             "tput",
             BashReadonlyCommandPolicy {
-                allow_any_args: false,
-                command_only: false,
-                allow_compact_numeric_count_flag: false,
-                respects_double_dash: true,
                 safe_flags: Some(flags_arc(&TPUT_SAFE_FLAGS)),
                 danger_callback: Some(DangerCallbackId::Tput),
-            },
-        );
-        map.insert(
-            "tr",
-            BashReadonlyCommandPolicy {
-                allow_any_args: true,
-                command_only: false,
-                allow_compact_numeric_count_flag: false,
-                respects_double_dash: true,
-                safe_flags: None,
-                danger_callback: None,
+                ..Default::default()
             },
         );
         map.insert(
             "tree",
             BashReadonlyCommandPolicy {
-                allow_any_args: false,
-                command_only: false,
-                allow_compact_numeric_count_flag: false,
-                respects_double_dash: true,
                 safe_flags: Some(flags_arc(&TREE_SAFE_FLAGS)),
-                danger_callback: None,
-            },
-        );
-        map.insert(
-            "true",
-            BashReadonlyCommandPolicy {
-                allow_any_args: false,
-                command_only: true,
-                allow_compact_numeric_count_flag: false,
-                respects_double_dash: true,
-                safe_flags: None,
-                danger_callback: None,
+                ..Default::default()
             },
         );
         map.insert(
@@ -624,77 +286,32 @@ pub static READONLY_COMMAND_POLICIES: LazyLock<HashMap<&'static str, BashReadonl
                 // absence of an output operand before allowing the readonly
                 // fast path.
                 allow_any_args: true,
-                command_only: false,
-                allow_compact_numeric_count_flag: false,
-                respects_double_dash: true,
-                safe_flags: None,
                 danger_callback: Some(DangerCallbackId::Uniq),
-            },
-        );
-        map.insert(
-            "uname",
-            BashReadonlyCommandPolicy {
-                allow_any_args: true,
-                command_only: false,
-                allow_compact_numeric_count_flag: false,
-                respects_double_dash: true,
-                safe_flags: None,
-                danger_callback: None,
+                ..Default::default()
             },
         );
         map.insert(
             "wc",
             BashReadonlyCommandPolicy {
-                allow_any_args: false,
-                command_only: false,
-                allow_compact_numeric_count_flag: false,
-                respects_double_dash: true,
                 safe_flags: Some(flags_arc(&WC_SAFE_FLAGS)),
-                danger_callback: None,
-            },
-        );
-        map.insert(
-            "which",
-            BashReadonlyCommandPolicy {
-                allow_any_args: true,
-                command_only: false,
-                allow_compact_numeric_count_flag: false,
-                respects_double_dash: true,
-                safe_flags: None,
-                danger_callback: None,
-            },
-        );
-        map.insert(
-            "whoami",
-            BashReadonlyCommandPolicy {
-                allow_any_args: false,
-                command_only: true,
-                allow_compact_numeric_count_flag: false,
-                respects_double_dash: true,
-                safe_flags: None,
-                danger_callback: None,
+                ..Default::default()
             },
         );
         map.insert(
             "xargs",
             BashReadonlyCommandPolicy {
-                allow_any_args: false,
-                command_only: false,
-                allow_compact_numeric_count_flag: false,
-                respects_double_dash: true,
                 safe_flags: Some(flags_arc(&XARGS_SAFE_FLAGS)),
                 danger_callback: Some(DangerCallbackId::Xargs),
+                ..Default::default()
             },
         );
         map.insert(
             "[",
             BashReadonlyCommandPolicy {
-                allow_any_args: false,
-                command_only: false,
-                allow_compact_numeric_count_flag: false,
                 respects_double_dash: false,
                 safe_flags: Some(flags_arc(&TEST_SAFE_FLAGS)),
                 danger_callback: Some(DangerCallbackId::Test),
+                ..Default::default()
             },
         );
         map
@@ -703,36 +320,26 @@ pub static READONLY_COMMAND_POLICIES: LazyLock<HashMap<&'static str, BashReadonl
 pub static READONLY_MULTIWORD_COMMAND_POLICIES: LazyLock<
     Vec<(&'static str, BashReadonlyCommandPolicy)>,
 > = LazyLock::new(|| {
-    vec![
+    let mut entries = vec![
         (
             "docker inspect",
             BashReadonlyCommandPolicy {
-                allow_any_args: false,
-                command_only: false,
-                allow_compact_numeric_count_flag: false,
-                respects_double_dash: true,
                 safe_flags: Some(flags_arc(&DOCKER_INSPECT_SAFE_FLAGS)),
                 danger_callback: Some(DangerCallbackId::Docker),
+                ..Default::default()
             },
         ),
         (
             "docker logs",
             BashReadonlyCommandPolicy {
-                allow_any_args: false,
-                command_only: false,
-                allow_compact_numeric_count_flag: false,
-                respects_double_dash: true,
                 safe_flags: Some(flags_arc(&DOCKER_LOGS_SAFE_FLAGS)),
                 danger_callback: Some(DangerCallbackId::Docker),
+                ..Default::default()
             },
         ),
         (
             "gh auth status",
             BashReadonlyCommandPolicy {
-                allow_any_args: false,
-                command_only: false,
-                allow_compact_numeric_count_flag: false,
-                respects_double_dash: true,
                 safe_flags: Some(Arc::new(HashMap::from([
                     ("-a", SafeFlagValue::None),
                     ("-h", SafeFlagValue::String),
@@ -741,19 +348,10 @@ pub static READONLY_MULTIWORD_COMMAND_POLICIES: LazyLock<
                     ("--json", SafeFlagValue::String),
                 ]))),
                 danger_callback: Some(DangerCallbackId::Gh),
+                ..Default::default()
             },
         ),
-    ]
-});
-
-pub fn sorted_multiword_policies() -> Vec<(&'static str, BashReadonlyCommandPolicy)> {
-    let mut entries = READONLY_MULTIWORD_COMMAND_POLICIES.clone();
-    entries.sort_by(|left, right| {
-        right
-            .0
-            .split_whitespace()
-            .count()
-            .cmp(&left.0.split_whitespace().count())
-    });
+    ];
+    entries.sort_by_key(|(prefix, _)| std::cmp::Reverse(prefix.split_whitespace().count()));
     entries
-}
+});

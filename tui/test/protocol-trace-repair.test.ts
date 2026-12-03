@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {it} from 'node:test';
-import {fixtures} from '../../protocol/app-server/fixtures.ts';
+import {fixtures} from '../../protocol/app-server/test-support/fixtures.ts';
 import {decodeProtocolMessage,decodeServerOutput} from '../src/protocol/decoder.ts';
 
 const trace=fixtures.find(value=>'method' in value&&value.method==='session/trace');

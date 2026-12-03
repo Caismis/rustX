@@ -33,11 +33,6 @@ pub const MAX_OUTPUT_CONTINUATION_DIAGNOSTIC_BYTES: usize = 1024;
 /// Client's logical-text page.
 pub const NATIVE_FILE_TOOL_MAX_BYTES: usize = rustx_execution_protocol::MAX_TEXT_BYTES;
 
-/// The maximum number of complete lines returned by Read when its own byte
-/// budget is not reached first. The value is the execution protocol's
-/// text-page line budget — one bound for both projections.
-pub const MAX_READ_LINES: usize = rustx_execution_protocol::MAX_TEXT_LINES;
-
 /// The canonical bounded default number of Grep matches, used when the model
 /// omits `limit`.
 pub const DEFAULT_GREP_MATCHES: u64 = 100;
@@ -49,10 +44,6 @@ pub const DEFAULT_GLOB_RESULTS: u64 = 1_000;
 /// The maximum number of context lines Grep returns on each side of a
 /// matching line — the shared wire bound.
 pub const MAX_GREP_CONTEXT_LINES: u32 = rustx_execution_protocol::MAX_SEARCH_CONTEXT_LINES;
-
-/// The maximum Unicode scalar values of one line Grep reports. A longer line
-/// is shortened with an explicit marker — the shared wire bound.
-pub const MAX_GREP_LINE_CHARS: usize = rustx_execution_protocol::SEARCH_PREVIEW_SCALARS;
 
 /// The maximum length of one progress message text.
 pub const MAX_PROGRESS_MESSAGE_BYTES: usize = 512;

@@ -21,7 +21,8 @@ import { checkpointReadCutKey } from '../../../../../protocol/app-server/content
 import { traceInspectionHead, type TraceFieldReader } from '../../../client/trace';
 import { readWorkflowNodeBody } from '../../../client/trace-content';
 import { useTranslation } from '../../../locale/react';
-import { JsonTree, type JsonTreeLabels } from '../../../presentation/primitives/JsonTree';
+import { jsonLabels } from '../../trajectory/json-labels';
+import { JsonTree } from '../../../presentation/primitives/JsonTree';
 import { StateDot, type StateDotState } from '../../../presentation/primitives/StateDot';
 import { DialogSurface } from '../../../presentation/primitives/DialogSurface';
 import { useSubagents } from '../../agent/subagent-context';
@@ -64,21 +65,6 @@ const EMPTY_DRAFTS = {};
 const NOOP_EDIT = () => {};
 const NOOP_DUPLICATE = () => undefined;
 const NOOP_STATE = () => ({ generation: 0 });
-
-function jsonLabels(tx: ReturnType<typeof useTranslation>): JsonTreeLabels {
-  return {
-    copyValue: tx('trajectory:copy.copy-value'),
-    copyJson: tx('trajectory:copy.copy-json'),
-    copyPath: tx('trajectory:copy.copy-path'),
-    copyPrettyJson: tx('trajectory:copy.copy-pretty-json'),
-    copyCompactJson: tx('trajectory:copy.copy-compact-json'),
-    copied: tx('trajectory:copied'),
-    copyFailed: tx('trajectory:copy.copy-failed'),
-    collapseNode: tx('trajectory:collapse'),
-    expandNode: tx('trajectory:expand'),
-    copyButtonTitle: action => action,
-  };
-}
 
 function dotForAggregateStatus(status: AggregateNodeStatus): StateDotState {
   switch (status) {

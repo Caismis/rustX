@@ -48,25 +48,6 @@ use crate::message::types::{MessageBlock, UserContentBlock, UserMessageBlock};
 use crate::model::session::SessionModelConfig;
 use crate::runtime::identity::{ConversationId, MessageId};
 
-/// Time one create-pipeline stage when the test-only profiler is enabled, and
-/// evaluate the body directly in every other build. The stage selector is only
-/// consumed by the test expansion, so no production path carries timing state.
-#[cfg(test)]
-macro_rules! profile_stage {
-    ($select:expr, $body:expr) => {
-        create_profile::timed($select, || $body)
-    };
-}
-#[cfg(not(test))]
-macro_rules! profile_stage {
-    ($select:expr, $body:expr) => {
-        $body
-    };
-}
-
-#[cfg(test)]
-pub use rustx_types::local_runtime::session::create_profile;
-
 /// The persisted native session-catalog schema.
 ///
 /// Version 5 reserves node allocations exclusively for Conversation-private
@@ -155,10 +136,6 @@ pub enum SessionTitleProvenance {
         source_session: SessionId,
     },
 }
-
-/// The largest `/resume` row preview derived from a Session's first user
-/// message.
-const SESSION_PREVIEW_LIMIT: usize = 120;
 
 /// The largest page a native Session list request may return.
 pub const SESSION_LIST_PAGE_LIMIT: usize = 32;
@@ -500,8 +477,6 @@ pub use rustx_types::local_runtime::session::invalidations;
 mod lineage;
 mod metadata;
 mod projection;
-#[cfg(test)]
-pub(crate) use projection::preview_of;
 pub mod threads;
 mod title;
 pub use catalog_commit::CatalogCommitError;

@@ -2,7 +2,7 @@
 
 [Report](../../2026-11-03-native-regression.md) · [All values](../../2026-11-03-native-regression-tables.md) · [Previous memory/write phase](../../2026-11-03-memory-writes.md).
 
-The new archive is **71,348,160 bytes**, SHA256 **80cbd7f89cf79bd7b3e0726cba03df6c869940cae201fa42402210a9633cd8f0**. Its **9,050 regular-file members** contain **2,981,859,195 uncompressed bytes**. [Manifest](manifest.json) authenticates every member; [successful replay result](replay-result.json) records independent recomputation. Previous archives are not copied into it.
+The new archive is **71,348,160 bytes**, SHA256 **80cbd7f89cf79bd7b3e0726cba03df6c869940cae201fa42402210a9633cd8f0**. Its **9,050 regular-file members** contain **2,981,859,195 uncompressed bytes**. [Manifest](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/pi-durable-cost-model/evidence/native-regression-20261103/manifest.json) authenticates every member; [successful replay result](replay-result.json) records independent recomputation. Previous archives are not copied into it.
 
 The archive includes:
 

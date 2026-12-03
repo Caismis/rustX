@@ -602,6 +602,7 @@ async fn host_fixture_before_activation(
 async fn host_fixture_with_runtime_probe(
     scripts: Vec<Vec<GatedStep>>,
     probe: CoordinatorProbe,
+    projection_probe: Option<&crate::runtime_client::test_sync::ProjectionProbe>,
 ) -> (Arc<GatedAdapter>, HostFixture) {
     let adapter = Arc::new(GatedAdapter::new(scripts));
     let dir = tempfile::tempdir().expect("temp dir");
@@ -671,10 +672,14 @@ async fn host_fixture_with_runtime_probe(
         probe,
     )
     .expect("conversation runtime with probe");
-    let host = RuntimeClientHost::new(RuntimeClientHostConfig {
+    let config = RuntimeClientHostConfig {
         runtime: runtime.clone(),
         replay_limit: None,
-    })
+    };
+    let host = match projection_probe {
+        Some(probe) => RuntimeClientHost::with_probe(config, probe.clone()),
+        None => RuntimeClientHost::new(config),
+    }
     .expect("runtime client host");
     // The explicit lifecycle boundary: the host bound over the inert
     // runtime, so semantic execution may begin now.
@@ -2254,231 +2259,6 @@ async fn detached_handle_rejects_requests() {
         response.error,
         Some(RuntimeClientError::NotAttached)
     ));
-}
-
-fn print_agent_request_delta(
-    turns: usize,
-    current: &crate::agent::execution::attribution::AgentRequestProfile,
-    previous: &crate::agent::execution::attribution::AgentRequestProfile,
-) {
-    for (name, current, previous) in [
-        ("prepare", &current.prepare, &previous.prepare),
-        ("start", &current.start, &previous.start),
-        ("commit", &current.commit, &previous.commit),
-        (
-            "commit_evidence",
-            &current.commit_evidence,
-            &previous.commit_evidence,
-        ),
-        (
-            "context_projection",
-            &current.context_projection,
-            &previous.context_projection,
-        ),
-        ("source", &current.source, &previous.source),
-        (
-            "source_capture",
-            &current.source_capture,
-            &previous.source_capture,
-        ),
-        (
-            "source_lookup",
-            &current.source_lookup,
-            &previous.source_lookup,
-        ),
-        ("source_leaf", &current.source_leaf, &previous.source_leaf),
-        (
-            "source_scalar",
-            &current.source_scalar,
-            &previous.source_scalar,
-        ),
-        (
-            "source_geometry",
-            &current.source_geometry,
-            &previous.source_geometry,
-        ),
-        (
-            "context_observe",
-            &current.context_observe,
-            &previous.context_observe,
-        ),
-        (
-            "context_measure",
-            &current.context_measure,
-            &previous.context_measure,
-        ),
-        (
-            "input_assembly",
-            &current.input_assembly,
-            &previous.input_assembly,
-        ),
-    ] {
-        eprintln!(
-            "native agent phase turns={turns} phase={name} calls={} inclusive_us={}",
-            current.calls - previous.calls,
-            current.total_us - previous.total_us,
-        );
-    }
-}
-
-fn print_agent_work_delta(
-    turns: usize,
-    current: &crate::agent::execution::attribution::AgentRequestProfile,
-    previous: &crate::agent::execution::attribution::AgentRequestProfile,
-) {
-    for (scope, current, previous) in [
-        ("request", &current.source_work, &previous.source_work),
-        (
-            "lookup",
-            &current.source_lookup_work,
-            &previous.source_lookup_work,
-        ),
-        (
-            "new_leaf",
-            &current.source_leaf_work,
-            &previous.source_leaf_work,
-        ),
-    ] {
-        eprintln!(
-            "native source work turns={turns} scope={scope} inclusive={:?}",
-            current.since(previous)
-        );
-    }
-    eprintln!(
-        "native context work turns={turns} delta={:?}",
-        current.context_work.since(&previous.context_work)
-    );
-    eprintln!(
-        "native input work turns={turns} delta={:?}",
-        current.native_work.since(&previous.native_work)
-    );
-}
-
-fn assert_agent_profile_complete(
-    agent: &crate::agent::execution::attribution::AgentRequestProfile,
-    turns: usize,
-) {
-    let turns = u64::try_from(turns).unwrap();
-    for phase in [
-        agent.prepare,
-        agent.start,
-        agent.commit,
-        agent.commit_evidence,
-        agent.source,
-        agent.source_capture,
-        agent.source_scalar,
-        agent.source_geometry,
-    ] {
-        assert_eq!(phase.calls, turns);
-    }
-    assert_eq!(agent.source_work.samples, turns);
-    assert!(agent.source_work.index_pages > 0 && agent.source_work.index_bytes > 0);
-    assert!(agent.source_work.metadata_blobs > 0 && agent.source_work.metadata_bytes > 0);
-    assert!(
-        agent.source_work.native_header_queries > 0 && agent.source_work.native_node_queries > 0
-    );
-    assert!(agent.source_work.new_leaves > 0 && agent.source_work.new_nodes > 0);
-    if turns > 1 {
-        assert!(agent.source_lookup_work.samples > 0);
-    }
-}
-
-async fn await_profile_settlement(subscription: &EventSubscription) {
-    let events = receive_until(subscription, |event| {
-        event
-            .event
-            .facts()
-            .iter()
-            .any(|fact| matches!(fact, RuntimeClientEvent::AttemptSettled { .. }))
-    })
-    .await;
-    assert_eq!(
-        events
-            .iter()
-            .flat_map(|event| complete_transition(&event.event).facts())
-            .filter(|fact| matches!(fact, RuntimeClientEvent::AttemptSettled { .. }))
-            .count(),
-        1
-    );
-}
-
-/// Measures inclusive elapsed phases of frozen publication and native execution.
-/// Source receipts, runtime admission and every settlement remain native.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "measurement only; run explicitly with --ignored --nocapture"]
-async fn t19_native_publication_encoding_profile() {
-    let turns = std::env::var("RUSTX_PUBLICATION_PROFILE_TURNS").map_or(20, |value| {
-        value.parse::<usize>().expect("profile turn count")
-    });
-    assert!((1..=1000).contains(&turns));
-    let (adapter, fixture) = host_fixture_with_native_tools(
-        (0..turns).map(|_| one_turn_stop()).collect(),
-        ToolRegistry::new(),
-        status_engine(),
-        true,
-    )
-    .await;
-    let inner = fixture.host.weak_inner().upgrade().unwrap();
-    let profile = Arc::new(Mutex::new(
-        super::super::projection::PublicationEncodingProfile::default(),
-    ));
-    inner
-        .state
-        .lock()
-        .unwrap()
-        .projection
-        .profile_encoding(Arc::clone(&profile));
-    let (attachment, _) = fixture
-        .host
-        .attach(crate::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
-        .unwrap();
-    let subscription = attachment
-        .subscribe_events(fixture.host.checkpoint().unwrap().cursor)
-        .unwrap();
-    let started = std::time::Instant::now();
-    let mut previous = super::super::projection::PublicationEncodingProfile::default();
-    let agent_profile = crate::agent::execution::attribution::start();
-    let mut previous_agent = agent_profile.snapshot();
-    for turn in 0..turns {
-        fixture
-            .host
-            .submit_inbound(submit_content(&format!("encoding measurement {turn}")))
-            .unwrap();
-        await_profile_settlement(&subscription).await;
-        if (turn + 1) % 25 == 0 {
-            let current = profile.lock().unwrap().clone();
-            eprintln!(
-                "native encoding turns={} elapsed_ms={} records={} bytes={} seed_us={} capture_us={} fit_us={} probe_us={} encode_us={} content_metadata_max={}",
-                turn + 1,
-                started.elapsed().as_millis(),
-                current.records - previous.records,
-                current.bytes - previous.bytes,
-                current.seed_us - previous.seed_us,
-                current.capture_us - previous.capture_us,
-                current.fit_us - previous.fit_us,
-                current.probe_us - previous.probe_us,
-                current.encode_us - previous.encode_us,
-                current.content_metadata_max
-            );
-            previous = current;
-            let current_agent = agent_profile.snapshot();
-            print_agent_request_delta(turn + 1, &current_agent, &previous_agent);
-            print_agent_work_delta(turn + 1, &current_agent, &previous_agent);
-            previous_agent = current_agent;
-        }
-    }
-    assert_eq!(adapter.requests().len(), turns);
-    let elapsed = started.elapsed();
-    fixture.runtime.shutdown().await.unwrap();
-    let profile = profile.lock().unwrap();
-    assert!(profile.records >= turns as u64);
-    assert!(profile.bytes > 0);
-    let agent = agent_profile.snapshot();
-    assert_agent_profile_complete(&agent, turns);
-    eprintln!(
-        "native publication encoding{turns} elapsed_ms={} {profile:?} agent_inclusive={agent:?}",
-        elapsed.as_millis()
-    );
 }
 
 #[derive(Debug)]
@@ -4374,6 +4154,7 @@ async fn a_surviving_subsystem_handle_never_retains_the_host() {
             admission_gate: Some(admission_gate.clone()),
             ..CoordinatorProbe::default()
         },
+        None,
     )
     .await;
     let HostFixture {
@@ -6108,8 +5889,7 @@ async fn snapshot_cursor_race_snapshot_wins() {
     let probe = Arc::new(crate::runtime_client::test_sync::ProjectionProbe::default());
     let admission_gate = Arc::new(crate::runtime::conversation_runtime::Gate::default());
     let submit_arrival = Arc::new(tokio::sync::Notify::new());
-    let (_, fixture) = host_fixture_probe_with_runtime_gate(
-        probe.clone(),
+    let (_, fixture) = host_fixture_with_runtime_probe(
         vec![one_turn_stop()],
         CoordinatorProbe {
             admission_gate: Some(admission_gate.clone()),
@@ -6132,6 +5912,7 @@ async fn snapshot_cursor_race_snapshot_wins() {
             subagent_failure_published_gate: None,
             ..CoordinatorProbe::default()
         },
+        Some(&probe),
     )
     .await;
     await_fixture_activation(&fixture.host).await;
@@ -6223,14 +6004,14 @@ async fn snapshot_cursor_race_publish_wins() {
     let mut control = control.unwrap();
     let probe = Arc::new(crate::runtime_client::test_sync::ProjectionProbe::default());
     let admission_gate = Arc::new(crate::runtime::conversation_runtime::Gate::default());
-    let (_, fixture) = host_fixture_probe_with_runtime_gate(
-        probe.clone(),
+    let (_, fixture) = host_fixture_with_runtime_probe(
         vec![one_turn_stop()],
         CoordinatorProbe {
             admission_gate: Some(admission_gate.clone()),
             start_boundary_pause: Some(pause),
             ..CoordinatorProbe::default()
         },
+        Some(&probe),
     )
     .await;
     await_fixture_activation(&fixture.host).await;
@@ -7124,8 +6905,7 @@ async fn shutdown_is_not_detach_and_reaches_quiescence() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn human_and_runtime_inbound_share_one_admission_path() {
     let admission_gate = Arc::new(crate::runtime::conversation_runtime::Gate::default());
-    let (adapter, fixture) = host_fixture_probe_with_runtime_gate(
-        Arc::new(crate::runtime_client::test_sync::ProjectionProbe::default()),
+    let (adapter, fixture) = host_fixture_with_runtime_probe(
         vec![one_turn_stop()],
         CoordinatorProbe {
             admission_gate: Some(admission_gate.clone()),
@@ -7148,6 +6928,7 @@ async fn human_and_runtime_inbound_share_one_admission_path() {
             subagent_failure_published_gate: None,
             ..CoordinatorProbe::default()
         },
+        Some(&crate::runtime_client::test_sync::ProjectionProbe::default()),
     )
     .await;
     admission_gate.arm();
@@ -7256,6 +7037,7 @@ async fn enqueue_racing_settlement_admits_exactly_one_next_attempt() {
             subagent_failure_published_gate: None,
             ..CoordinatorProbe::default()
         },
+        None,
     )
     .await;
     let (attachment, _) = fixture
@@ -7676,102 +7458,6 @@ async fn host_fixture_probe_with_native_tools(
         role: ConversationRole::Root,
     })
     .expect("conversation runtime");
-    let host = RuntimeClientHost::with_probe(
-        RuntimeClientHostConfig {
-            runtime: runtime.clone(),
-            replay_limit: None,
-        },
-        (*probe).clone(),
-    )
-    .expect("host");
-    runtime.activate();
-    (
-        adapter,
-        HostFixture {
-            directory: dir,
-            host,
-            runtime,
-            coordinator,
-            store: None,
-        },
-    )
-}
-
-/// Builds a host whose runtime carries both the projection probe and
-/// the coordinator synchronization hooks.
-async fn host_fixture_probe_with_runtime_gate(
-    probe: Arc<crate::runtime_client::test_sync::ProjectionProbe>,
-    scripts: Vec<Vec<GatedStep>>,
-    runtime_probe: CoordinatorProbe,
-) -> (Arc<GatedAdapter>, HostFixture) {
-    let adapter = Arc::new(GatedAdapter::new(scripts));
-    let dir = tempfile::tempdir().expect("temp dir");
-    let conversation_id = ConversationId::new("conv_7d0e433c-438a-7d1c-8bf7-e3e68527161b");
-    let workspace = dir.path().join("workspace");
-    std::fs::create_dir_all(&workspace).expect("workspace");
-    let tool_runtime = crate::tools::runtime::ConversationToolRuntime::from_config(
-        conversation_id.clone(),
-        crate::tools::runtime::ConversationRuntimeConfig::new(
-            &workspace,
-            dir.path().join("artifacts"),
-        )
-        // These Runtime Client fixtures compose Agent Status and nothing
-        // else: the composition must match the status engine below and
-        // the extension Tool plane the coordinator is given, because
-        // `ConversationRuntime` construction now proves all three follow
-        // from one frozen decision (Issue #259). The Todo extension has
-        // its own suites; composing it here would only add an unrelated
-        // Tool and an unrelated conversation-owned resource to every
-        // host contract.
-        .with_extensions(crate::extensions::NativeAgentExtensions::with_agent_status(
-            crate::context::AgentStatusConfig::default(),
-        )),
-    )
-    .expect("tool runtime");
-    let coordinator = crate::capabilities::CapabilityCoordinator::new(
-        crate::capabilities::CapabilityCoordinatorConfig {
-            source_demand: crate::capabilities::source::ToolSourceDemand::default(),
-            conversation_id: conversation_id.clone(),
-            workspace: tool_runtime.workspace().clone(),
-            base_tool_registry: Arc::new(ToolRegistry::new()),
-            extension_tools: tool_runtime.extension_tool_plane(),
-            agent_activation: crate::capabilities::AgentActivation::default(),
-            skill_discovery: crate::skills::SkillDiscoveryConfig::workspace_root(
-                workspace.join(".agents/skills"),
-            ),
-            mcp_servers: std::collections::BTreeMap::new(),
-            base_environment: tool_runtime.environment().clone(),
-            environment_store_root: dir.path().join("skill-env"),
-        },
-    )
-    .expect("coordinator");
-    let candidate = coordinator.prepare_candidate().await.expect("prepare");
-    coordinator.commit(candidate).expect("commit");
-    let estimator: Arc<dyn TokenEstimator> = Arc::new(DefaultTokenEstimator);
-    let runtime = ConversationRuntime::with_probe(
-        RuntimeConversationConfig {
-            explicit_model: true,
-            agent_id: AgentId::new("agent-a"),
-            model: crate::scripted_suites::support::model::scripted_session_model(adapter.clone()),
-            approval_mode: crate::runtime::ApprovalMode::FullAccess,
-            model_timeout_policy: crate::model::ModelTimeoutPolicy::default(),
-            tool_deadline_policy: crate::tools::deadline::ToolExecutionDeadlinePolicy::default(),
-            context: ConversationContextConfig {
-                status_clock: std::sync::Arc::new(crate::context::SystemClock),
-                estimator,
-                status_engine: Some(status_engine()),
-            },
-            tool_runtime,
-            resources: test_resources(&coordinator),
-            capability: coordinator.clone(),
-            clock: Some(Arc::new(FixedRuntimeClock)),
-            initial_messages: Vec::new(),
-            subagents: None,
-            role: ConversationRole::Root,
-        },
-        runtime_probe,
-    )
-    .expect("conversation runtime with probe");
     let host = RuntimeClientHost::with_probe(
         RuntimeClientHostConfig {
             runtime: runtime.clone(),

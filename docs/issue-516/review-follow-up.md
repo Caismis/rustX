@@ -31,8 +31,8 @@ including while closed, without erasing later edits or unconfirmed submissions.
 The real test fixture now closes Product Host ownership while its native
 connection is still alive, and awaits that cleanup.
 
-[English, alongside the primary conversation](review-side-question-en.png) ·
-[Chinese, narrow dark layout](review-side-question-zh.png).
+[English, alongside the primary conversation](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-516/review-side-question-en.png) ·
+[Chinese, narrow dark layout](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-516/review-side-question-zh.png).
 
 File-change hover cards use a dedicated wider variant, viewport-aware placement,
 a full-path header with reserved Copy space and normal-size scrollable code.
@@ -112,8 +112,8 @@ record 368 ms for a retained cube reopen and 457.8 ms for two retained CAD
 owners, including outline completion; these use a separate clock and cannot
 stand in for cold acceptance or isolate the code-cache contribution.
 
-[Raw samples, experiments and bounded phase diagnostics](review-performance-samples.json)
-and [environment/source/asset hashes](review-performance-environment.json)
+[Raw samples, experiments and bounded phase diagnostics](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-516/review-performance-samples.json)
+and [environment/source/asset hashes](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-516/review-performance-environment.json)
 preserve the evidence. [Production-fixture reproduction](production-fixture-benchmark.md)
 provides the committed commands. Phase samples distinguish JS heap, backing
 storage and WASM commitment; they are not allocation peaks or driver-memory

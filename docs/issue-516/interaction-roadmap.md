@@ -5,8 +5,8 @@ Validated on 2026-11-04, Asia/Shanghai. This increment implements the recommende
 PR scope of the [interaction roadmap](https://github.com/Caismis/rustX/pull/517#issuecomment-6593794843)
 and its [outline/view-navigation requirements](https://github.com/Caismis/rustX/pull/517#issuecomment-6599073494).
 The [geometry contract](../geometry-previews.md) owns limits and lifetime rules.
-[Raw captures](interaction-roadmap-samples.json) and
-[environment/source/image hashes](interaction-roadmap-environment.json) identify
+[Raw captures](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-516/interaction-roadmap-samples.json) and
+[environment/source/image hashes](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-516/interaction-roadmap-environment.json) identify
 the evidence. The previously recorded 50/200-ms latency gap remains open; these
 feature checks do not certify that SLA.
 
@@ -38,9 +38,9 @@ reads or model imports when changing the camera, selection, visibility or outlin
 - Unit captions show only the applicable symbol/name, such as mm or 毫米. STEP
   and IGES still use explicit millimeter output; source-unit inference is unchanged.
 
-![Real delivery structure and selected-occurrence properties](interaction-structure.png)
+![Real delivery structure and selected-occurrence properties](https://raw.githubusercontent.com/Caismis/rustX/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-516/interaction-structure.png)
 
-[Narrow Chinese dark Workbench](interaction-structure-zh-dark.png).
+[Narrow Chinese dark Workbench](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-516/interaction-structure-zh-dark.png).
 
 ## Optional mesh outlines
 
@@ -70,7 +70,7 @@ Disable, hide, replacement, close and context loss release optional work and
 graphics. Failure/limit messages preserve the usable shaded view and authorized
 original Download. A 992,016-vertex closed STL proves this rejection path.
 
-![Procedural curved mesh with silhouette lines](interaction-silhouette.png)
+![Procedural curved mesh with silhouette lines](https://raw.githubusercontent.com/Caismis/rustX/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-516/interaction-silhouette.png)
 
 ## Diagnostic outline cost
 

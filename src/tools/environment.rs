@@ -42,19 +42,6 @@ fn is_runtime_owned_git_key(key: &str) -> bool {
         || key.starts_with("GIT_CONFIG_VALUE_")
 }
 
-#[cfg(test)]
-#[derive(Clone, PartialEq, Eq)]
-pub(crate) struct PreparedCommand(pub std::sync::Arc<Vec<(String, String)>>);
-
-#[cfg(test)]
-impl std::fmt::Debug for PreparedCommand {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_tuple("PreparedCommand")
-            .field(&self.0.len())
-            .finish()
-    }
-}
-
 /// An environment configuration failure.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ToolEnvironmentError {
@@ -96,12 +83,6 @@ impl std::error::Error for ToolEnvironmentError {}
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ToolEnvironment {
     authorized: Vec<(String, String)>,
-    #[cfg(test)]
-    prepared: Option<PreparedCommand>,
-    /// Test-only interpreter locations outside the baseline `PATH`.
-    /// Production Skill and capability preparation never populate this.
-    #[cfg(test)]
-    path_prefixes: Vec<String>,
 }
 
 impl ToolEnvironment {
@@ -109,13 +90,7 @@ impl ToolEnvironment {
     /// are composed by subprocess executors.
     #[must_use]
     pub fn new() -> Self {
-        Self {
-            authorized: Vec::new(),
-            #[cfg(test)]
-            prepared: None,
-            #[cfg(test)]
-            path_prefixes: Vec::new(),
-        }
+        Self::default()
     }
 
     /// Creates a tool environment from explicitly authorized entries.
@@ -175,45 +150,13 @@ impl ToolEnvironment {
         }
         Ok(Self {
             authorized: sorted.into_iter().collect(),
-            #[cfg(test)]
-            prepared: None,
-            #[cfg(test)]
-            path_prefixes: Vec::new(),
         })
-    }
-
-    /// Attaches a frozen Bash command environment to this invocation clone.
-    #[must_use]
-    #[cfg(test)]
-    pub(crate) fn with_prepared_command(mut self, prepared: PreparedCommand) -> Self {
-        self.prepared = Some(prepared);
-        self
-    }
-
-    #[cfg(test)]
-    pub(crate) fn prepared_command(&self) -> Option<&PreparedCommand> {
-        self.prepared.as_ref()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn path_prefixes(&self) -> &[String] {
-        &self.path_prefixes
     }
 
     /// The explicitly authorized entries in deterministic sorted order.
     #[must_use]
     pub fn authorized_entries(&self) -> &[(String, String)] {
         &self.authorized
-    }
-
-    /// Prepends one executable directory for a crate test whose interpreter
-    /// is installed outside the baseline `PATH`.
-    #[cfg(test)]
-    #[must_use]
-    pub fn with_path_prefix(&self, prefix: &std::path::Path) -> Self {
-        let mut combined = self.clone();
-        combined.path_prefixes.push(prefix.display().to_string());
-        combined
     }
 
     /// The complete deterministic child environment for a workspace-rooted
@@ -229,21 +172,8 @@ impl ToolEnvironment {
     /// plus every explicitly authorized entry.
     #[must_use]
     pub fn child_environment(&self, workspace_root: &std::path::Path) -> Vec<(String, String)> {
-        let mut path = String::new();
-        #[cfg(test)]
-        for prefix in &self.path_prefixes {
-            if !path.is_empty() {
-                path.push(':');
-            }
-            path.push_str(prefix);
-        }
-        #[cfg(test)]
-        if !path.is_empty() {
-            path.push(':');
-        }
-        path.push_str("/usr/local/bin:/usr/bin:/bin");
         let mut entries = vec![
-            ("PATH".to_owned(), path),
+            ("PATH".to_owned(), "/usr/local/bin:/usr/bin:/bin".to_owned()),
             ("HOME".to_owned(), workspace_root.display().to_string()),
             ("LANG".to_owned(), String::from("C.UTF-8")),
             ("LC_ALL".to_owned(), String::from("C.UTF-8")),
@@ -712,9 +642,5 @@ mod tests {
                 ("GIT_CONFIG_PARAMETERS".to_owned(), String::new()),
             ]
         );
-        let frozen = environment.with_prepared_command(super::PreparedCommand(
-            std::sync::Arc::new(vec![("SECRET_TOKEN".to_owned(), "super-secret".to_owned())]),
-        ));
-        assert!(!format!("{frozen:?}").contains("super-secret"));
     }
 }

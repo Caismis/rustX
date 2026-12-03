@@ -3017,14 +3017,6 @@ mod python_preparation_tests;
 #[path = "coordinator/tests/parallel.rs"]
 mod parallel_tests;
 
-#[cfg(all(test, feature = "mcp-fixture"))]
-#[path = "coordinator/tests/performance.rs"]
-mod performance_tests;
-
-#[cfg(all(test, feature = "mcp-fixture"))]
-#[path = "coordinator/tests/performance_startup.rs"]
-mod startup_performance_tests;
-
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;

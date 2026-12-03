@@ -142,8 +142,8 @@ MCP: captured generation credentials
      canonical/model projection receives sanitized evidence; tools/call = 0
 ```
 
-The [review15 checkpoint](evidence/validation-review15.json) and
-[independent review](evidence/independentreview15.md) bind this follow-up. The
+The [review15 checkpoint](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-499/evidence/validation-review15.json) and
+[independent review](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-499/evidence/independentreview15.md) bind this follow-up. The
 preceding31d local full browser run completed417/0, but it did not cover these
 new counterexamples and does not validate later Native/TUI bytes. Earlier evidence
 remains immutable. Because Native diagnostic code changes here, current timing
@@ -201,8 +201,8 @@ client cases prove wire semantics, not physical MCP cleanup.
 
 Native initialization, physical settlement, runtime publication, configuration,
 protocol versions and the measurement workload are unchanged. No #504 prewarm
-feature or presentation is added. The new [review14 checkpoint](evidence/validation-review14.json)
-and [independent review](evidence/independentreview14.md) supersede the insufficient
+feature or presentation is added. The new [review14 checkpoint](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-499/evidence/validation-review14.json)
+and [independent review](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-499/evidence/independentreview14.md) supersede the insufficient
 review13 client coverage; all earlier checkpoints and CI terminals retain their
 original revision and recording cut.
 
@@ -242,9 +242,9 @@ runtime publication and Attempt admission owners are unchanged. In particular,
 they neither start a budget before submission nor implement #504 prewarming.
 Prior checkpoints and terminal CI evidence remain immutable and apply to their
 recorded revisions; CI1530's green verdict does not validate these later bytes.
-The [review13 checkpoint](evidence/validation-review13.json) binds the eight
+The [review13 checkpoint](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-499/evidence/validation-review13.json) binds the eight
 source/test inputs and actual command receipts; its
-[independent review](evidence/independentreview13.md) is separate from author
+[independent review](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-499/evidence/independentreview13.md) is separate from author
 execution. The added regressions cover two real-App Web reconnect orderings,
 three stale-publication guards, one real-browser recovery and thirty TUI
 App/editor cases, including literal known-unsent restoration.
@@ -283,7 +283,7 @@ unsent restoration preserves both captured and newer block order. These are
 client protocol proofs with a controlled binary carrier, not real provider or
 MCP process counts. Previously unknown dispatched input remains unreplayed.
 
-The [review12 checkpoint](evidence/validation-review12.json) binds this two-file
+The [review12 checkpoint](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-499/evidence/validation-review12.json) binds this two-file
 TUI change and its actual validation receipts. Native/test1012ea1c70, the Web
 probe correction and existing measurement workload are unchanged. CI1528 and
 its eventual terminal verdict belong to `a82d7b56`; this correction requires
@@ -319,7 +319,7 @@ physical process settled. Native cancellation/retirement invariants keep their
 independent owner/boundary coverage. No production capacity, client policy,
 configuration or Commands assertion changes are introduced.
 
-The [review11 checkpoint](evidence/validation-review11.json) binds the exact
+The [review11 checkpoint](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-499/evidence/validation-review11.json) binds the exact
 source, independent19/0 execution, full Web3291/0/4platform-skip and real
 Commands1/0 receipts. It preserves both original414/1 failures and the discarded,
 uncommitted finite cold-read barrier experiment. Best-effort cold reads can
@@ -362,7 +362,7 @@ cases. After the fix, all95 focused startup/composer/focus cases and the complet
 TUI suite (1214passed, 0failed, 1platform skip) pass. The initial incomplete
 A/B test fixture trials are retained as nonpassing receipts; they are not counted
 as production failures or green validation. Exact source hashes, red/green
-receipts and independent review are in [review10](evidence/validation-review10.json).
+receipts and independent review are in [review10](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-499/evidence/validation-review10.json).
 Native/test1012ea1c70, all Web production/fixtures and the measurement workload
 remain unchanged. FULL CI1526 and Merge verification succeeded for the preceding
 `f35449b8`/`00978bbe`/`85bcbac4` only; the new commit requires its own FULL verdict.
@@ -537,8 +537,8 @@ The first Web unit invocation failed six suites before test collection because
 browser build was rebuilding native addons. It recorded 3214 passing tests and
 four platform skips, not a complete green run. A separate serial rerun passed
 all **3272 tests**, with four platform skips. No suite was skipped to replace
-that failure. The [review6 record](evidence/validation-review6.json) preserves
-receipts and trace identities; [independent source review](evidence/independentreview6.md)
+that failure. The [review6 record](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-499/evidence/validation-review6.json) preserves
+receipts and trace identities; [independent source review](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-499/evidence/independentreview6.md)
 is separate from execution and current-head CI.
 
 ## Superseding Chat upload-fixture admission correction
@@ -559,9 +559,9 @@ response, canonical receipt, reconnect persistence, actual image/lightbox and
 URL-lifetime assertions remain. No production code, timeout, ignore or exception
 handling changes. Cold-target local selection/submission is separately covered.
 The exact final Chat invocation passed **1/0**, and final typecheck passed; the
-old **414/1** complete invocation remains failed evidence. The [review7 record](evidence/validation-review7.json)
+old **414/1** complete invocation remains failed evidence. The [review7 record](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-499/evidence/validation-review7.json)
 retains its actual terminal receipt, three archived artifacts and precise trace
-scope. [Independent final source review](evidence/independentreview7.md) is
+scope. [Independent final source review](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-499/evidence/independentreview7.md) is
 separate from complete current-head verification.
 
 ## Superseding catalog-recovery test synchronization
@@ -584,7 +584,7 @@ confirming idle do they adopt. Original model, request, authored-intent isolatio
 tool inventory and resource-retirement assertions remain. No production code,
 retry loop, timeout or admission rule changes.
 
-The [review8 checkpoint](evidence/validation-review8.json) and independent review
+The [review8 checkpoint](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-499/evidence/validation-review8.json) and independent review
 record the exact test input and command scopes. The preceding complete local
 browser run passed 415/0/0 skipped, with its original receipt retained. New full
 Rust validation and actual new-head/base/merge FULL CI results belong to the
@@ -604,11 +604,11 @@ old ledger DOM and current Stop authority before its existing real-range check.
 It retains the exact final `scrollTop === 0` assertion and all provider, history,
 upload, image and URL assertions. No production attachment-key policy, timeout,
 retry or sleep changes. Typecheck and the real Chat case pass. Independent source
-and trace review is recorded in [review9](evidence/independentreview9.md).
+and trace review is recorded in [review9](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-499/evidence/independentreview9.md).
 
 The original invocation remains153passed/1failed/1interrupted/260notrun, exit130:
 it was gracefully interrupted after archiving/diagnosis, not completed or green.
-The [current checkpoint](evidence/validation-review9.json) preserves its exact
+The [current checkpoint](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-499/evidence/validation-review9.json) preserves its exact
 receipt/artifacts and the unchanged Native/test ea1c70 full5475/0/16, TUI1209/0/1
 platform-skip and Web3272/0/4platform-skip source scopes. A new frozen-source
 complete415browser run and final actual head/base/merge FULLCI are required.
@@ -1020,7 +1020,7 @@ definitions alone are not a verification verdict.
 
 ## Reproducible measurement workload
 
-The reproducible ignored fixture is
+The ignored fixture in [revision 2c562944d](https://github.com/Caismis/rustX/tree/2c562944d49c0bd7a35b59200fbd000b96883b72) is
 `capabilities::coordinator::startup_performance_tests::model::bounded_live_startup_timing`:
 
 ```sh
@@ -1057,7 +1057,7 @@ claim that the scripted model called the Tool. Failed sources contribute no tool
 
 Compare the same workload against archived main
 `00978bbe3072b211efe835950f7f99666e1cc02d` using
-[adapt-baseline.py](adapt-baseline.py). The adapter changes only the absent initial
+[adapt-baseline.py at that revision](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-499/adapt-baseline.py). The adapter changes only the absent initial
 preparation API seam and test module hook, records copied/installed hashes, and
 does not change baseline production semantics. Both revisions must use the same
 fixture bytes, toolchain, environment and timing boundary.
@@ -1066,51 +1066,51 @@ Measured baseline: `00978bbe3072b211efe835950f7f99666e1cc02d` (preserved; not re
 Current measured Native/test inputs are `069885bc61fc6425a4ec0cf84d0cd88cb1ddec512c60a2df5fa09c0739e17333` across1013 files. The two performance fixtures and baseline API seam are unchanged. This fresh24-row final-source execution took51.927s.
 The current5-file delta from `7e1997cb` is `190809225e7a819cee516b898225c416e19c15baceb6db1654130746ba4dbd0d`. The cumulative source/test delta since `31d2394f` is `8b3025fbcdf8bd9a01c073bbbf07c9e94bd80daf2bb170f5a8cea492349fb33a` across20 files; since `0b7196c8` it is `dd4de753f0a25a76fbc4ce71917375306a2f7c8a5ced8de80ab201b84f0bd2ea` across25. The new measurement manifest records all5 current inputs and the three Native replacements against the preceding inventory. All67 previously committed evidence files, including review16 measurements and manifest, remain unchanged.
 
-- [Current Native069885 measurements](evidence/submission-live-review17-current.json)
-- [Current fixture/environment/source manifest](evidence/submission-live-review17-manifest.json)
-- [Independent public-retry/input-owner review](evidence/independentreview17.md)
-- [Historical Nativea25e40 measurements](evidence/submission-live-review16-current.json)
-- [Historical a25e40 fixture/environment/source manifest](evidence/submission-live-review16-manifest.json)
-- [Independent earlier protocol-retirement/input-owner review](evidence/independentreview16.md)
-- [Historical Native1ea25 measurements](evidence/submission-live-review15-current.json)
-- [Historical1ea25 fixture/environment/source manifest](evidence/submission-live-review15-manifest.json)
-- [Independent earlier metadata/diagnostic owner review](evidence/independentreview15.md)
-- [Historical Native ea1c70 measurements](evidence/submission-live-review8-current.json)
-- [Historical ea1c70 fixture/environment manifest](evidence/submission-live-review8-manifest.json)
-- [Independent earlier catalog-recovery review](evidence/independentreview8.md)
-- [Historical Native ac3d1c measurements, recorded in review5](evidence/submission-live-review5-current.json)
-- [Measurement fixture/environment and original review5 source identity](evidence/submission-live-review5-manifest.json)
-- [Independent production navigation-owner review (review6)](evidence/independentreview6.md)
-- [Historical sole Chat-fixture source review](evidence/independentreview7.md)
-- [Historical review5 source review](evidence/independentreview5.md)
-- [Historical metadata-input/diagnostic checkpoint](evidence/validation-review15.json)
-- [Historical Lifecycle recovery/logical-draft checkpoint](evidence/validation-review14.json)
-- [Independent Lifecycle recovery/logical-draft review](evidence/independentreview14.md)
-- [Historical reconnect publication/input-intent checkpoint](evidence/validation-review13.json)
-- [Independent preceding reconnect publication/input-intent review](evidence/independentreview13.md)
-- [Historical structured reconnect-input checkpoint](evidence/validation-review12.json)
-- [Independent structured reconnect-input review](evidence/independentreview12.md)
-- [Historical acceptance-probe owner checkpoint](evidence/validation-review11.json)
-- [Independent acceptance-probe review](evidence/independentreview11.md)
-- [Historical TUI draft-ownership checkpoint](evidence/validation-review10.json)
-- [Independent TUI draft-ownership review](evidence/independentreview10.md)
-- [Historical reading-range checkpoint](evidence/validation-review9.json)
-- [Independent current reading-range fixture review](evidence/independentreview9.md)
-- [Historical catalog-recovery checkpoint](evidence/validation-review8.json)
-- [Historical review7 verification checkpoint](evidence/validation-review7.json)
-- [Historical review6 verification checkpoint](evidence/validation-review6.json)
-- [Historical review5 verification checkpoint](evidence/validation-review5.json)
-- [Baseline raw measurements](evidence/submission-live-baseline.json)
-- [Baseline adapter and installed-source hashes](evidence/submission-live-baseline-adapter.json)
+- [Current Native069885 measurements](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-499/evidence/submission-live-review17-current.json)
+- [Current fixture/environment/source manifest](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-499/evidence/submission-live-review17-manifest.json)
+- [Independent public-retry/input-owner review](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-499/evidence/independentreview17.md)
+- [Historical Nativea25e40 measurements](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-499/evidence/submission-live-review16-current.json)
+- [Historical a25e40 fixture/environment/source manifest](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-499/evidence/submission-live-review16-manifest.json)
+- [Independent earlier protocol-retirement/input-owner review](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-499/evidence/independentreview16.md)
+- [Historical Native1ea25 measurements](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-499/evidence/submission-live-review15-current.json)
+- [Historical1ea25 fixture/environment/source manifest](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-499/evidence/submission-live-review15-manifest.json)
+- [Independent earlier metadata/diagnostic owner review](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-499/evidence/independentreview15.md)
+- [Historical Native ea1c70 measurements](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-499/evidence/submission-live-review8-current.json)
+- [Historical ea1c70 fixture/environment manifest](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-499/evidence/submission-live-review8-manifest.json)
+- [Independent earlier catalog-recovery review](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-499/evidence/independentreview8.md)
+- [Historical Native ac3d1c measurements, recorded in review5](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-499/evidence/submission-live-review5-current.json)
+- [Measurement fixture/environment and original review5 source identity](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-499/evidence/submission-live-review5-manifest.json)
+- [Independent production navigation-owner review (review6)](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-499/evidence/independentreview6.md)
+- [Historical sole Chat-fixture source review](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-499/evidence/independentreview7.md)
+- [Historical review5 source review](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-499/evidence/independentreview5.md)
+- [Historical metadata-input/diagnostic checkpoint](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-499/evidence/validation-review15.json)
+- [Historical Lifecycle recovery/logical-draft checkpoint](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-499/evidence/validation-review14.json)
+- [Independent Lifecycle recovery/logical-draft review](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-499/evidence/independentreview14.md)
+- [Historical reconnect publication/input-intent checkpoint](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-499/evidence/validation-review13.json)
+- [Independent preceding reconnect publication/input-intent review](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-499/evidence/independentreview13.md)
+- [Historical structured reconnect-input checkpoint](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-499/evidence/validation-review12.json)
+- [Independent structured reconnect-input review](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-499/evidence/independentreview12.md)
+- [Historical acceptance-probe owner checkpoint](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-499/evidence/validation-review11.json)
+- [Independent acceptance-probe review](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-499/evidence/independentreview11.md)
+- [Historical TUI draft-ownership checkpoint](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-499/evidence/validation-review10.json)
+- [Independent TUI draft-ownership review](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-499/evidence/independentreview10.md)
+- [Historical reading-range checkpoint](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-499/evidence/validation-review9.json)
+- [Independent current reading-range fixture review](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-499/evidence/independentreview9.md)
+- [Historical catalog-recovery checkpoint](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-499/evidence/validation-review8.json)
+- [Historical review7 verification checkpoint](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-499/evidence/validation-review7.json)
+- [Historical review6 verification checkpoint](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-499/evidence/validation-review6.json)
+- [Historical review5 verification checkpoint](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-499/evidence/validation-review5.json)
+- [Baseline raw measurements](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-499/evidence/submission-live-baseline.json)
+- [Baseline adapter and installed-source hashes](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-499/evidence/submission-live-baseline-adapter.json)
 
-The immutable [review4 measurements](evidence/submission-live-review4-current.json),
-[manifest](evidence/submission-live-review4-manifest.json),
-[review](evidence/independentreview4.md) and
-[checkpoint](evidence/validation-review4.json) describe preceding `d2a5aff5`.
-Review3's [measurements](evidence/submission-live-review3-current.json),
-[manifest](evidence/submission-live-review3-manifest.json),
-[review](evidence/submission-live-review3-independent-review.md) and
-[validation](evidence/validation-review3.json) describe `5a86a563`.
+The immutable [review4 measurements](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-499/evidence/submission-live-review4-current.json),
+[manifest](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-499/evidence/submission-live-review4-manifest.json),
+[review](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-499/evidence/independentreview4.md) and
+[checkpoint](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-499/evidence/validation-review4.json) describe preceding `d2a5aff5`.
+Review3's [measurements](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-499/evidence/submission-live-review3-current.json),
+[manifest](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-499/evidence/submission-live-review3-manifest.json),
+[review](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-499/evidence/submission-live-review3-independent-review.md) and
+[validation](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-499/evidence/validation-review3.json) describe `5a86a563`.
 All older review2/64e9 receipts likewise remain historical and verify neither
 these client entry paths nor the native observer ownership correction.
 
@@ -1176,8 +1176,8 @@ composition time later.
 
 ## Current verification checkpoint
 
-[Review17](evidence/validation-review17.json) binds the capture-order and public
-Reconcile recovery corrections. Its [independent review](evidence/independentreview17.md)
+[Review17](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-499/evidence/validation-review17.json) binds the capture-order and public
+Reconcile recovery corrections. Its [independent review](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-499/evidence/independentreview17.md)
 authored none of the changes and separately executed TUI201/0/typecheck and all96
 public configuration owner cases, including23 MCP readiness cases. The final5
 source/test inputs have digest
@@ -1199,9 +1199,9 @@ all owned fixtures settled. Those partial checks are not a browser pass.
 
 ## Historical review16 verification checkpoint
 
-[Review16](evidence/validation-review16.json) binds the four partial-observation,
+[Review16](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-499/evidence/validation-review16.json) binds the four partial-observation,
 raw-draft and protocol-shutdown corrections plus the retained-result fixture's
-owner synchronization. Its [independent review](evidence/independentreview16.md)
+owner synchronization. Its [independent review](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-499/evidence/independentreview16.md)
 authored none of these changes and separately executed Web126/0, TUI192/0 and
 typecheck, Auxiliary10/0, catalog19/0 and framing9/0. The final14 source/test
 inputs have digest `aaa57d4b1f7312e9304837d091193f5250233bb1d075235a2ba1031bf9256799`;
@@ -1224,9 +1224,9 @@ not verify the new Web correction. All historical cuts below retain their scope.
 
 ## Historical review15 verification checkpoint
 
-[Review15](evidence/validation-review15.json) records target-draft ownership before
+[Review15](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-499/evidence/validation-review15.json) records target-draft ownership before
 TUI metadata resolution and source-credential sanitization before MCP diagnostic
-preview bounds. Its [independent review](evidence/independentreview15.md) is separate
+preview bounds. Its [independent review](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-499/evidence/independentreview15.md) is separate
 from implementation and test authorship. The final eight source/test inputs have
 digest `3e4002cbc330829ba404e481cb078558ab30e05b17356b319bc0a527de267690`;
 the 1013-file Native closure is `1ea25f55fe1012ad6f26e2bd1e718c427ef82c193659e279d29c6daedbc797ff`.
@@ -1253,8 +1253,8 @@ absolute deadline, safe publication and #504 scope remain as documented above.
 
 ## Historical review14 verification checkpoint
 
-[Review14](evidence/validation-review14.json) records the Lifecycle-only Web
-recovery and logical-draft provenance correction. Its [independent review](evidence/independentreview14.md)
+[Review14](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-499/evidence/validation-review14.json) records the Lifecycle-only Web
+recovery and logical-draft provenance correction. Its [independent review](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-499/evidence/independentreview14.md)
 is separate from implementation and test authorship. Complete local TUI passes
 1265/0/1 platform skip. The eleven-case TUI subset (seven new cases and four
 migrated controls),138 focused Web cases and three actual-browser cases pass.
@@ -1268,7 +1268,7 @@ failure remains a failure; focused successes never supersede that expanded run.
 
 ## Historical review13 verification checkpoint
 
-[Review13](evidence/validation-review13.json) binds the preceding8 inputs.
+[Review13](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-499/evidence/validation-review13.json) binds the preceding8 inputs.
 Independent focused execution passed157 TUI and134 Web cases; full local
 TUI1258/0/1 and Web3296/0/4 passed. The later complete browser run failed415/1
 on `sidebar attachment ownership: replacement`: automatic navigation reopened
@@ -1279,7 +1279,7 @@ belong only to `3af1a52a` / `00978bbe` / `5a677d13`.
 
 ## Historical review12 verification checkpoint
 
-[Review12](evidence/validation-review12.json) binds complete structured input
+[Review12](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-499/evidence/validation-review12.json) binds complete structured input
 capture, direct dispatch and known-unsent restoration within the same reconnecting
 Session/conversation. Fourteen controlled regressions and the complete TUI suite
 (1228passed/0failed/1platform skip) pass. The prior pure-text cases still pass.
@@ -1300,8 +1300,8 @@ verified by the independent109/0 and complete1228/0/1platform-skip runs.
 
 ## Historical review11 verification checkpoint
 
-[Review11](evidence/validation-review11.json) adds only concrete acceptance-probe
-accounting and19 actual-helper unit tests. [Independent review](evidence/independentreview11.md)
+[Review11](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-499/evidence/validation-review11.json) adds only concrete acceptance-probe
+accounting and19 actual-helper unit tests. [Independent review](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-499/evidence/independentreview11.md)
 found no blocking issue within that fixture contract. Full Web/Host3291/0/4
 platform skips and the unchanged Commands real-browser case1/0 pass. Native1012
 ea1c70 and the TUI single-draft source are unchanged: the actual review10 full
@@ -1313,7 +1313,7 @@ base/merge high-risk FULL CI/Merge verification are tracked in
 
 ## Historical review10 verification checkpoint
 
-[Review10](evidence/validation-review10.json) binds the two TUI source/test
+[Review10](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-499/evidence/validation-review10.json) binds the two TUI source/test
 changes, all95 focused and1214 complete TUI passes, exact empty-draft ownership
 and independent review. The default15000ms native submission clock, selected
 batch readiness and automatic runtime publication are unchanged. Fresh complete
@@ -1324,7 +1324,7 @@ as success. All previous checkpoint files retain their original scopes and bytes
 
 ## Historical review9 verification checkpoint
 
-[Review9](evidence/validation-review9.json) binds the sole seven-line Chat fixture
+[Review9](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-499/evidence/validation-review9.json) binds the sole seven-line Chat fixture
 correction, its independent trace/source review and exact typecheck/focused1/0
 receipts. Native/test1012ea1c70 remains unchanged, so the actual preceding full
 Cargo5475/0/16, TUI1209/0/1platform-skip, Web3272/0/4platform-skip and new24row
@@ -1337,7 +1337,7 @@ merge FULLCI/allselected/Merge verification are tracked in
 
 ## Historical review8 verification checkpoint
 
-[Review8](evidence/validation-review8.json) records the single Rust test delta,
+[Review8](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-499/evidence/validation-review8.json) records the single Rust test delta,
 its fresh Native/test identity and independent source review. All4 focused
 catalog-recovery cases pass, including both retained-candidate Busy checks;
 format, full Clippy and all-binary build pass; a new24-row startup measurement passes. Production sources,
@@ -1350,7 +1350,7 @@ not turn any pending job into success or erase the preceding CI4512/1 failure.
 
 ## Historical review7 verification checkpoint
 
-The [review7 receipt set](evidence/validation-review7.json) binds the sole final
+The [review7 receipt set](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-499/evidence/validation-review7.json) binds the sole final
 Chat test input and cumulative source identities in that record. Its exact typecheck
 passed in 15.43 s; canonical-container Chat acceptance passed 1/0 in 49.22 s wall time
 (33.2 s for the case). A fresh independent source review verifies that correction.
@@ -1372,9 +1372,9 @@ settlement, frozen Attempts and authored-configuration isolation are unchanged.
 
 ## Historical review6 verification checkpoint
 
-The [review6 receipt set](evidence/validation-review6.json) binds four exact Web
+The [review6 receipt set](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-499/evidence/validation-review6.json) binds four exact Web
 inputs `22db9a75023fc0729c6030f53006b588c12c32a698941c9e36db2bbbc1282344` and the cumulative identities in that record.
-A fresh [independent reviewer](evidence/independentreview6.md) approved that final
+A fresh [independent reviewer](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-499/evidence/independentreview6.md) approved that final
 source separately from command execution. No Native, TUI, protocol, lockfile or
 measurement fixture changes in this follow-up.
 
@@ -1406,9 +1406,9 @@ worktree and PR for review; do not merge or enable auto-merge.
 
 ## Historical review5 verification checkpoint
 
-The [review5 receipt set](evidence/validation-review5.json) identifies Native
+The [review5 receipt set](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-499/evidence/validation-review5.json) identifies Native
 inputs `ac3d1c568596d75dc6cc6982f6a4ed23d8097bac0cec08db711e7b4147244bf8` and the exact follow-up/full repair inventories in that record.
-A fresh [independent reviewer](evidence/independentreview5.md), who authored none
+A fresh [independent reviewer](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-499/evidence/independentreview5.md), who authored none
 of these changes, inspected the client entry paths, native observer owner and
 actual follow-up inventory. Source approval, focused execution and current-head
 FULL CI/Merge verification remain separate forms of evidence.
@@ -1446,7 +1446,7 @@ coverage. The earlier five-case Delivery invocation likewise preceded the
 observer change: its fixture bytes stayed unchanged, and all five cases also
 passed in the complete final Native run. Seven generic receipt descriptions had
 pointed to a failed focused browser invocation; the actual final Composer proof
-is `review5-browser-composer-final` (1/0). The [corrected receipt set](evidence/validation-review5.json)
+is `review5-browser-composer-final` (1/0). The [corrected receipt set](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-499/evidence/validation-review5.json)
 records these exact corrections and the original checkpoint's hash. Original
 times, exit statuses, counts and log hashes are preserved; no failed run becomes
 passing evidence. The original checkpoint remains available in Git history.
@@ -1480,11 +1480,11 @@ or enable auto-merge. #504 remains excluded.
 
 ## Historical review4 verification checkpoint
 
-The [review4 receipt set](evidence/validation-review4.json) binds Native inputs
+The [review4 receipt set](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-499/evidence/validation-review4.json) binds Native inputs
 `1de0fab54d77028c602d9d37d623458bfc4e72b279a7b1488e2f18f595b772e0`
 and the complete 32-file repair fingerprint
 `30b2ad859a0a1f224d5c052693d4c4063d679248d1b8e8c0671fbd7d1d68f753`.
-A fresh [independent reviewer](evidence/independentreview4.md), who authored none
+A fresh [independent reviewer](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-499/evidence/independentreview4.md), who authored none
 of these changes, inspected the full follow-up, both new test files, generated
 18→50 diagnostics and the exact final source inventory. No actionable finding
 remained. Source approval is separate from execution and CI.
@@ -1514,7 +1514,7 @@ exited 101 (**5473 passed, 1 failed, 16 ignored**): the Delivery fixture still
 asserted eighteen total positions. The complete browser invocation exited 1
 (**406 passed, 2 failed**), exposing helpers that treated navigation/transport
 completion as confirmed target observation. Both failed standard-wrapper receipts
-are retained in the [review5 record](evidence/validation-review5.json); neither
+are retained in the [review5 record](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-499/evidence/validation-review5.json); neither
 was converted into green evidence. Review4's post-commit protocol drift check
 passed. CI #1518 likewise failed the obsolete Delivery assertion; its compaction
 entered-channel failure lacked the original early reply and is not retrospectively
@@ -1543,9 +1543,9 @@ The worktree is retained; do not merge or enable auto-merge. #504 remains exclud
 
 ## Historical review3 validation and scope
 
-[Review3 command receipts](evidence/validation-review3.json) identify
+[Review3 command receipts](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-499/evidence/validation-review3.json) identify
 native inputs `af7492fe25e1894940a5f38fd6126d9adcf35d14b3dd00c02e9f66ed3aed840a` and the exact repair set in that receipt.
-[Independent review](evidence/submission-live-review3-independent-review.md)
+[Independent review](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-499/evidence/submission-live-review3-independent-review.md)
 approved those contents; it is source review, separate from execution evidence.
 The following completed current-source invocations exited 0:
 
@@ -1595,12 +1595,12 @@ records remain attributed to their own inputs.
 - Fetched base: `00978bbe3072b211efe835950f7f99666e1cc02d`; it is already integrated.
 - Historical implementation commit: `06c6b7c46d8f8cdf7ce304d352acf75f012deff3`; its evidence-only follow-up retained these native inputs.
 - Superseded reviewed native inputs: `64e9a3768527922cae763bbade69b7774602097f75fdbd1c7207d9dbada95b46`
-  across 1010 files. The [earlier independent review](evidence/submission-live-independent-review.md)
+  across 1010 files. The [earlier independent review](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-499/evidence/submission-live-independent-review.md)
   approved those inputs but missed the Agent-control loss found by owner review.
   That receipt is historical, separate from test execution, and is not approval
   of the corrected source.
 
-[Command receipts and extracted results](evidence/validation-redesign.json)
+[Command receipts and extracted results](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-499/evidence/validation-redesign.json)
 record exact arguments, UTC times, environment, exit status and raw-log SHA-256.
 The following historical native/client invocations exited 0 for that checkpoint.
 They do not establish final verification of the owner-review corrections:
@@ -1678,7 +1678,7 @@ passes with only `rustx` plus `interactive-supervisor`, retaining exactly one
 provider request, one listing and the full tool schema assertions. The repaired
 full TUI suite passed **1200/0**, with one macOS-only skip; typecheck, three gate
 tests, CI-script tests and Linux lane coverage passed. [Repair receipts and the
-expected-negative result](evidence/validation-tui-ci-repair.json) distinguish these
+expected-negative result](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-499/evidence/validation-tui-ci-repair.json) distinguish these
 outcomes. The independent review receipt includes a source-pinned repair addendum.
 A fresh FULL verdict is required on the follow-up head; #1514 cannot verify it.
 

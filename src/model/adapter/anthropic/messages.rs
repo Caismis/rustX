@@ -22,7 +22,8 @@ use crate::model::adapter::block_index::BlockAllocator;
 use crate::model::adapter::proposal::{accept_tool_call_arguments, resolve_tool_identity};
 use crate::model::adapter::validation::{PreparedModelRequest, ValidatedTools, prepare_request};
 use crate::model::adapter::{
-    ModelAdapter, ModelStream, ModelStreamItem, ModelStreamProgress, model_stream_of_failure,
+    ModelAdapter, ModelStream, ModelStreamItem, ModelStreamProgress, cancelled_error, is_terminal,
+    model_stream_of_failure, provider_error, unsupported,
 };
 use crate::model::error::{
     ModelError, ModelErrorKind, ModelRetryDisposition, is_context_window_error,
@@ -375,27 +376,6 @@ fn extend_events(
     events: Vec<ModelEvent>,
 ) {
     pending.extend(events.into_iter().map(ModelStreamItem::Event));
-}
-
-fn is_terminal(event: &ModelStreamItem) -> bool {
-    matches!(
-        event,
-        ModelStreamItem::Event(ModelEvent::Completed { .. } | ModelEvent::Failed { .. })
-    )
-}
-
-fn cancelled_error() -> ModelError {
-    ModelError {
-        kind: ModelErrorKind::Cancelled,
-        message: "model invocation cancelled".to_owned(),
-        retry_disposition: crate::model::error::ModelRetryDisposition::Never,
-        retry_after_ms: None,
-        provider_code: None,
-        context_overflow: None,
-        malformed_tool_proposal: None,
-        timeout_phase: None,
-        generation: None,
-    }
 }
 
 fn sse_failure(error: &eventsource_stream::EventStreamError<reqwest::Error>) -> ModelError {
@@ -1193,20 +1173,6 @@ fn usage_has_evidence(usage: &WireUsage) -> bool {
             .is_some()
 }
 
-fn provider_error(message: String) -> ModelError {
-    ModelError {
-        kind: ModelErrorKind::ProviderError,
-        message,
-        retry_disposition: crate::model::error::ModelRetryDisposition::Never,
-        retry_after_ms: None,
-        provider_code: None,
-        context_overflow: None,
-        malformed_tool_proposal: None,
-        timeout_phase: None,
-        generation: None,
-    }
-}
-
 fn stream_error_kind(error_type: Option<&str>, message: Option<&str>) -> ModelErrorKind {
     match error_type {
         Some(
@@ -1224,21 +1190,6 @@ fn stream_error_kind(error_type: Option<&str>, message: Option<&str>) -> ModelEr
             | "not_found_error",
         ) => ModelErrorKind::InvalidRequest,
         _ => ModelErrorKind::ProviderError,
-    }
-}
-
-fn unsupported(message: impl Into<String>) -> ModelError {
-    let message = message.into();
-    ModelError {
-        kind: ModelErrorKind::Unsupported,
-        message,
-        retry_disposition: crate::model::error::ModelRetryDisposition::Never,
-        retry_after_ms: None,
-        provider_code: None,
-        context_overflow: None,
-        malformed_tool_proposal: None,
-        timeout_phase: None,
-        generation: None,
     }
 }
 

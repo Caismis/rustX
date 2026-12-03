@@ -14,11 +14,15 @@ The source is commit `c5617cd939bfaee2bdb777fd32c7ab7456df5908`, including the P
 - `docs/issue-481/evidence/`;
 - `docs/issue-480/evidence/`.
 
-There are 173 byte-exact source files in the external inventory. The 121 compressed capture files, totaling 1,447,265,892 bytes, are removed from the current Git tree. Another 52 structured details and indexes are backed up externally and retained in Git; their `retained_in_git` field is true. Small summaries and other evidence outside this inventory remain in place. Runtime code, test fixtures, benchmark implementations and measurement results are unchanged.
+There are 173 byte-exact source files in the external inventory. The 121 compressed capture files, totaling 1,447,265,892 bytes, are removed from the current Git tree. The original relocation retained 52 structured details and indexes in Git and backed them up externally. Their `retained_in_git` field records that original state.
 
 Original captures already compressed as xz/gzip are packed into 16 ordinary tar bundles without recompressing or changing the inner archives. One small main-integration archive is stored as a standalone file. This bounds individual downloads to approximately 90 MiB and preserves the inner archive formats and manifests used by existing analysis scripts.
 
+The later forward deletion removed those 52 files from the checkout along with historical geometry, rasterizer, validation, browser recording and screenshot comparator captures. The original files are available at [the pinned revision](https://github.com/Caismis/rustX/tree/2c562944d49c0bd7a35b59200fbd000b96883b72). Reports link to individual files there. The manifest still identifies the Drive backups for the 52 files covered by the original relocation.
+
 ## Download and restore
+
+For a replay that expects several files in the same directory, use a checkout of the pinned revision. The pinned tree contains the files from the later deletion at their original paths. If the replay needs a capture from the original relocation as well, restore it alongside those files using the steps below.
 
 1. Find the original path in `manifest.json`. The entry identifies the containing bundle and its observed Drive URL. For a standalone entry, the downloaded bytes are already the original file.
 2. Download that Drive file. Check the downloaded file's length and SHA-256 against the bundle entry, for example with `sha256sum rustx-pr485-performance-01.tar`.
