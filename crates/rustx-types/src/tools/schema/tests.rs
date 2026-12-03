@@ -46,15 +46,6 @@ fn misplaced_and_flat_tool_inputs_have_valid_corrections() {
             ],
             json!({"arguments":{"query":"test","limit":2},"elevation_reason":reason}),
         ),
-        (
-            json!({"arguments":{"query":"test"},"__rustx_typo":true,"elevation_reason":reason}),
-            true,
-            [
-                "Remove unknown outer field \"__rustx_typo\".",
-                "Accepted outer fields: \"arguments\", \"elevation_reason\".",
-            ],
-            json!({"arguments":{"query":"test"},"elevation_reason":reason}),
-        ),
     ] {
         let error = resolve_invocation_metadata(&tool, &call, supports_elevation)
             .unwrap_err()
@@ -67,6 +58,29 @@ fn misplaced_and_flat_tool_inputs_have_valid_corrections() {
         let (_, _, arguments) =
             resolve_invocation_metadata(&tool, &corrected, supports_elevation).unwrap();
         validate_business_arguments(&tool.input_schema, &arguments).unwrap();
+    }
+}
+
+#[test]
+fn reserved_outer_properties_use_a_payload_independent_diagnostic() {
+    let tool = definition(
+        ToolExecutionPolicy::ForegroundOnly,
+        json!({"type":"object"}),
+    );
+    let private_key = format!("__rustx_{}", "秘密".repeat(1024));
+    for call in [
+        json!({"arguments":{"query":"test"}, "__rustx_typo":true}),
+        json!({"arguments":{"query":private_key}, (private_key):true, "elevation_reason":false}),
+        json!({"other":"typo", "__rustx_typo":true}),
+    ] {
+        let error = resolve_invocation_metadata(&tool, &call, true).unwrap_err();
+        let SchemaError::InvalidArguments(detail) = error else {
+            panic!("expected a rejection of the invocation envelope: {error}");
+        };
+        assert_eq!(
+            detail,
+            "$ contains a reserved __rustx_* runtime envelope property. Remove all reserved envelope fields."
+        );
     }
 }
 

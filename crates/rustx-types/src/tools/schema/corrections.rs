@@ -17,6 +17,16 @@ pub(super) fn envelope_error(
     supports_elevation: bool,
     reason: Option<&str>,
 ) -> Option<SchemaError> {
+    if object.is_some_and(|object| {
+        object
+            .keys()
+            .any(|name| name.starts_with(RUNTIME_PROPERTY_PREFIX))
+    }) {
+        return Some(SchemaError::InvalidArguments(
+            "$ contains a reserved __rustx_* runtime envelope property. Remove all reserved envelope fields."
+                .into(),
+        ));
+    }
     let accepted = if supports_elevation {
         &[ARGUMENTS_FIELD, ELEVATION_REASON_FIELD][..]
     } else {
