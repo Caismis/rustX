@@ -26,26 +26,76 @@ fn misplaced_and_flat_tool_inputs_have_valid_corrections() {
             "required":["query"],
         }),
     );
-    for (call, expected) in [
+    let reason = "Inspect the workspace";
+    for (call, supports_elevation, diagnostics, corrected) in [
         (
-            json!({"arguments":{"query":"test"},"limit":2}),
-            "Move \"limit\" inside \"arguments\".",
+            json!({"arguments":{"query":"test"},"limit":2,"typo":true}),
+            false,
+            [
+                "Move \"limit\" inside \"arguments\".",
+                "Remove unknown outer field \"typo\". Accepted outer fields: \"arguments\".",
+            ],
+            json!({"arguments":{"query":"test","limit":2}}),
         ),
         (
-            json!({"query":"test","limit":2}),
-            "Wrap \"query\" inside the \"arguments\" object.",
+            json!({"query":"test","limit":2,"elevation_reason":reason}),
+            true,
+            [
+                "Wrap \"query\" inside the \"arguments\" object.",
+                "Wrap \"limit\" inside the \"arguments\" object.",
+            ],
+            json!({"arguments":{"query":"test","limit":2},"elevation_reason":reason}),
+        ),
+        (
+            json!({"arguments":{"query":"test"},"__rustx_typo":true,"elevation_reason":reason}),
+            true,
+            [
+                "Remove unknown outer field \"__rustx_typo\".",
+                "Accepted outer fields: \"arguments\", \"elevation_reason\".",
+            ],
+            json!({"arguments":{"query":"test"},"elevation_reason":reason}),
         ),
     ] {
-        let error = resolve_invocation_metadata(&tool, &call, false)
+        let error = resolve_invocation_metadata(&tool, &call, supports_elevation)
             .unwrap_err()
             .to_string();
-        assert!(error.contains(expected), "{error}");
+        for diagnostic in diagnostics {
+            assert!(error.contains(diagnostic), "{error}");
+        }
         let (_, example) = error.split_once(" Example: ").expect("a corrected call");
-        let corrected: Value = serde_json::from_str(example).expect("the example is valid JSON");
-        assert_eq!(corrected, json!({"arguments":{"query":"test","limit":2}}));
-        let (_, _, arguments) = resolve_invocation_metadata(&tool, &corrected, false).unwrap();
+        assert_eq!(serde_json::from_str::<Value>(example).unwrap(), corrected);
+        let (_, _, arguments) =
+            resolve_invocation_metadata(&tool, &corrected, supports_elevation).unwrap();
         validate_business_arguments(&tool.input_schema, &arguments).unwrap();
     }
+}
+
+#[test]
+fn unknown_business_properties_name_allowed_fields_and_preserve_values() {
+    let schema = json!({
+        "type":"object",
+        "properties": {
+            "options": {
+                "type":"object", "additionalProperties":false,
+                "properties":{"limit":{"type":"integer"}}
+            }
+        },
+    });
+    let error = validate_business_arguments(&schema, &json!({"options":{"limit":12,"typo":true}}))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("Remove unknown field \"typo\" at \"/options\" inside \"arguments\"."),
+        "{error}"
+    );
+    assert!(
+        error.contains("Allowed argument fields: \"limit\"."),
+        "{error}"
+    );
+    let (_, example) = error.split_once(" Example: ").expect("a corrected call");
+    let corrected: Value = serde_json::from_str(example).unwrap();
+    assert_eq!(corrected, json!({"arguments":{"options":{"limit":12}}}));
+    validate_business_arguments(&schema, &corrected["arguments"]).unwrap();
 }
 
 #[test]

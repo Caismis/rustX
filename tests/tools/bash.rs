@@ -1365,29 +1365,58 @@ fn bash_recorded_argument_shapes() {
             continue;
         }
         let PreflightOutcome::Rejected { error, .. } = outcome else {
-            panic!("line {line} should reject the removed selector: {outcome:?}");
+            panic!("line {line} should reject an unknown field: {outcome:?}");
         };
-        assert!(
-            error.contains("Remove \"execution_mode\""),
-            "line {line}: {error}"
-        );
-        assert!(
-            error.contains("arguments.run_in_background"),
-            "line {line}: {error}"
-        );
+        let mut expected = call.arguments.clone();
+        if expected["arguments"].get("execution_mode").is_some() {
+            assert!(
+                error.contains("Remove unknown field \"execution_mode\" inside \"arguments\"."),
+                "line {line}: {error}"
+            );
+            let fields = error
+                .split_once("Allowed argument fields: ")
+                .and_then(|(_, tail)| tail.split_once(". Example: "))
+                .expect("names the allowed argument fields")
+                .0;
+            for field in ["command", "description", "run_in_background", "timeout"] {
+                assert!(
+                    fields.contains(&format!("{field:?}")),
+                    "line {line}: {error}"
+                );
+            }
+            expected["arguments"]
+                .as_object_mut()
+                .unwrap()
+                .remove("execution_mode");
+        } else {
+            assert!(
+                error.contains("Remove unknown outer field \"execution_mode\"."),
+                "line {line}: {error}"
+            );
+            assert!(
+                error.contains("Accepted outer fields: \"arguments\", \"elevation_reason\"."),
+                "line {line}: {error}"
+            );
+            expected.as_object_mut().unwrap().remove("execution_mode");
+        }
         if line == 13 {
             assert!(
                 error.contains("Move \"description\" inside \"arguments\"."),
                 "{error}"
             );
+            expected["arguments"]["description"] = expected
+                .as_object_mut()
+                .unwrap()
+                .remove("description")
+                .unwrap();
         }
         let (_, example) = error
             .split_once(" Example: ")
             .expect("a corrected Bash call");
-        let corrected = rustx::tools::types::ToolCall {
-            arguments: serde_json::from_str(example).expect("the example is valid JSON"),
-            ..call
-        };
+        let arguments: serde_json::Value =
+            serde_json::from_str(example).expect("the example is valid JSON");
+        assert_eq!(arguments, expected, "line {line}");
+        let corrected = rustx::tools::types::ToolCall { arguments, ..call };
         let corrected_outcome = fixture
             .registry
             .preflight(&corrected)

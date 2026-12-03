@@ -1419,7 +1419,11 @@ impl ToolRegistry {
                 error: "tool contract was not captured for this definition".into(),
             };
         };
-        if let Err(error) = validate_with(&contract.validator, &normalized) {
+        if let Err(error) = validate_with(
+            &contract.validator,
+            &entry.definition.input_schema,
+            &normalized,
+        ) {
             return PreflightOutcome::Rejected {
                 tool_id: entry.definition.id.clone(),
                 origin: entry.definition.origin.clone(),
