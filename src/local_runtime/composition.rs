@@ -449,31 +449,9 @@ impl LocalConversationCore {
         startup: McpInitialSubmission,
     ) -> Result<Self, LocalRuntimeError> {
         startup.note_recovery_receipt(SubmissionIntent::now());
-        let lifecycle = Arc::new(
-            crate::runtime::local_storage::ProductController::acquire(&paths.runtime_root)
-                .map_err(|error| LocalRuntimeError::ToolRuntime {
-                    detail: error.to_string(),
-                })?,
-        );
-        let mut state = SessionPersistentState::from_input(&paths.input);
-        state.model = Some(paths.config.initial_model().clone());
-        let mut catalog = match SessionCatalog::open_existing(lifecycle.root())? {
-            Some(catalog) => catalog,
-            None => SessionCatalog::create_unpublished(lifecycle.root(), &state)?,
-        };
-        catalog.retain_lifecycle(lifecycle.clone());
-        let planned = match &dependencies.startup_session {
-            StartupSession::Empty if !catalog.is_published() => {
-                catalog.plan_unchanged(&catalog.persisted_session_ids()[0])
-            }
-            StartupSession::Empty => {
-                let prepared = catalog.prepare_session(&state, &[])?;
-                catalog.plan_session(&prepared, SessionNodeOrigin::New)?
-            }
-            StartupSession::Select { session, node } => {
-                catalog.plan_attachment(session, node.as_ref())?
-            }
-        };
+        let (lifecycle, mut catalog, state) = Self::standalone_catalog(paths)?;
+        let mut planned =
+            Self::plan_standalone_session(&mut catalog, &state, &dependencies.startup_session)?;
         let (session_id, node, intent) = planned.destination_lineage()?;
         if node.archived {
             return Err(LocalRuntimeError::Capability {
@@ -488,6 +466,10 @@ impl LocalConversationCore {
             .parent()
             .expect("Conversation database has an allocation")
             .to_path_buf();
+        let budget_origin = chrono::Utc::now();
+        if node.start_hooks {
+            Self::start_hook_clock(&node.conversation_id, &database, budget_origin)?;
+        }
         let execution = super::session_runtime_manager::StandaloneExecution::start(
             session_id.clone(),
             input.cwd.clone(),
@@ -503,6 +485,31 @@ impl LocalConversationCore {
             &startup,
         )
         .await?;
+        let mut has_start = node.start_hooks;
+        if matches!(&dependencies.startup_session, StartupSession::Empty)
+            && matches!(&node.origin, SessionNodeOrigin::New)
+            && !current.config.hooks.is_empty()
+        {
+            let reserved = Self::reserve_standalone_start(
+                &current,
+                execution.scope(),
+                &node.conversation_id,
+                &database,
+                budget_origin,
+            )
+            .await;
+            match reserved {
+                Ok(true) => {
+                    planned.mark_start_hooks()?;
+                    has_start = true;
+                }
+                Ok(false) => {}
+                Err(error) => {
+                    let _ = execution.shutdown().await;
+                    return Err(error);
+                }
+            }
+        }
         let composed = Self::compose_from_config_started(
             &current,
             dependencies,
@@ -527,8 +534,21 @@ impl LocalConversationCore {
             }
         };
         core.standalone_execution = Some(execution);
+        core.publish_standalone(&mut catalog, planned).await?;
+        if has_start {
+            core.run_start_gate(crate::runtime::CancellationSignal::new())
+                .await?;
+        }
+        Ok(core)
+    }
+
+    async fn publish_standalone(
+        &mut self,
+        catalog: &mut SessionCatalog,
+        planned: super::session::PlannedCatalog,
+    ) -> Result<(), LocalRuntimeError> {
         if let Err(error) = catalog.commit_planned(planned) {
-            if let Err(settlement) = core.shutdown().await {
+            if let Err(settlement) = self.shutdown().await {
                 tracing::warn!(
                     ?settlement,
                     "local execution settlement after failed catalog publication"
@@ -536,7 +556,115 @@ impl LocalConversationCore {
             }
             return Err(error.into());
         }
-        Ok(core)
+        Ok(())
+    }
+
+    fn plan_standalone_session(
+        catalog: &mut SessionCatalog,
+        state: &SessionPersistentState,
+        startup: &StartupSession,
+    ) -> Result<super::session::PlannedCatalog, LocalRuntimeError> {
+        Ok(match startup {
+            StartupSession::Empty if !catalog.is_published() => {
+                catalog.plan_unchanged(&catalog.persisted_session_ids()[0])
+            }
+            StartupSession::Empty => {
+                let prepared = catalog.prepare_session(state, &[])?;
+                catalog.plan_session(&prepared, SessionNodeOrigin::New)?
+            }
+            StartupSession::Select { session, node } => {
+                catalog.plan_attachment(session, node.as_ref())?
+            }
+        })
+    }
+
+    fn standalone_catalog(
+        paths: &AdmittedSessionConfig,
+    ) -> Result<
+        (
+            Arc<crate::runtime::local_storage::ProductController>,
+            SessionCatalog,
+            SessionPersistentState,
+        ),
+        LocalRuntimeError,
+    > {
+        let lifecycle = Arc::new(
+            crate::runtime::local_storage::ProductController::acquire(&paths.runtime_root)
+                .map_err(|error| LocalRuntimeError::ToolRuntime {
+                    detail: error.to_string(),
+                })?,
+        );
+        let mut state = SessionPersistentState::from_input(&paths.input);
+        state.model = Some(paths.config.initial_model().clone());
+        let mut catalog = match SessionCatalog::open_existing(lifecycle.root())? {
+            Some(catalog) => catalog,
+            None => SessionCatalog::create_unpublished(lifecycle.root(), &state)?,
+        };
+        catalog.retain_lifecycle(lifecycle.clone());
+        Ok((lifecycle, catalog, state))
+    }
+
+    fn start_hook_clock(
+        id: &ConversationId,
+        path: &std::path::Path,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> Result<(), LocalRuntimeError> {
+        use crate::durable::hooks::HookStore;
+        let store =
+            crate::durable::SqliteConversationStore::open(id.clone(), path).map_err(|e| {
+                LocalRuntimeError::Capability {
+                    detail: e.to_string(),
+                }
+            })?;
+        store
+            .start_hook_budget("session-start", now)
+            .map_err(|e| LocalRuntimeError::Capability {
+                detail: e.to_string(),
+            })
+    }
+
+    async fn reserve_standalone_start(
+        paths: &AdmittedSessionConfig,
+        scope: super::session_runtime_manager::SessionExecutionScope,
+        id: &ConversationId,
+        path: &std::path::Path,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> Result<bool, LocalRuntimeError> {
+        let hooks = crate::runtime::hooks::lifecycle::LifecycleHooks::new(
+            paths.config.clone(),
+            paths.credentials.clone(),
+            Some(scope),
+            paths.workspace.clone(),
+        );
+        let reserved = Box::pin(hooks.reserve_start(id, path)).await.map_err(|e| {
+            LocalRuntimeError::Capability {
+                detail: e.to_string(),
+            }
+        })?;
+        if reserved {
+            Self::start_hook_clock(id, path, now)?;
+        }
+        Ok(reserved)
+    }
+
+    pub(crate) async fn run_start_gate(
+        &self,
+        cancel: crate::runtime::CancellationSignal,
+    ) -> Result<(), LocalRuntimeError> {
+        let owner = self
+            .runtime()
+            .tool_runtime()
+            .hooks
+            .as_ref()
+            .ok_or_else(|| LocalRuntimeError::Capability {
+                detail: "root SessionStart owner unavailable".into(),
+            })?;
+        if let Err(detail) = Box::pin(owner.activate_start(&*self.runtime().store(), cancel)).await
+        {
+            let _ = self.shutdown().await;
+            return Err(LocalRuntimeError::Capability { detail });
+        }
+        Ok(())
     }
 
     /// Composes one selected native `SessionNode`'s linear conversation from
@@ -718,6 +846,14 @@ impl LocalConversationCore {
                     .map_err(|error| LocalRuntimeError::ToolRuntime {
                         detail: format!("{error:?}"),
                     })?;
+            tool_runtime.hooks = Some(Arc::new(
+                crate::runtime::hooks::lifecycle::LifecycleHooks::new(
+                    paths.config.clone(),
+                    paths.credentials.clone(),
+                    tool_runtime.workspace().execution_scope().cloned(),
+                    paths.workspace.clone(),
+                ),
+            ));
             tool_runtime.uploads = Some(Arc::new(
                 super::session::uploads::SessionUploadResolver::new(
                     &product_root,
@@ -875,6 +1011,9 @@ impl LocalConversationCore {
             .map_err(|error| LocalRuntimeError::Capability {
                 detail: format!("{error:?}"),
             })?;
+            if let Some(hooks) = &tool_runtime.hooks {
+                let _ = hooks.bindings.set(capability.hook_bindings());
+            }
             let startup_owner = capability.clone();
             let outcome = async {
                 // 10-11. Build one complete candidate off-side before publishing any

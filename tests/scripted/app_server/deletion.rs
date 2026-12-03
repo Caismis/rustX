@@ -81,6 +81,7 @@ async fn deletion_fence_rejects_late_operation_attach_and_replacement() {
             runtime
                 .client()
                 .submit_inbound(input("never admitted"))
+                .await
                 .is_err()
         );
         assert!(runtime.client().attach().is_err());
@@ -199,7 +200,11 @@ async fn deletion_settles_an_active_native_attempt() {
         use crate::local_runtime::session::deletion::SessionDeleteResult;
         let f = Fixture::with_session_count(None, 1).await;
         let runtime = f.load(0).await.unwrap().unwrap();
-        runtime.client().submit_inbound(input("request-A")).unwrap();
+        runtime
+            .client()
+            .submit_inbound(input("request-A"))
+            .await
+            .unwrap();
         f.gates[0].wait_entered().await;
         let revision = deletion_revision(&f, 0).await;
         let live = runtime.inspect_runtime().unwrap();

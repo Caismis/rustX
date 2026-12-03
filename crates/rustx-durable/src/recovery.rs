@@ -207,6 +207,7 @@ pub use crate::recovery_frontier::{
 /// been classified.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RecoveryEvidence {
+    stop_boundary: Option<crate::hooks::StopBoundary>,
     conversation_id: ConversationId,
     /// Only canonical Assistants with unresolved physical Tool calls.
     /// Retired and completed canonical bodies remain in their native store.
@@ -626,6 +627,7 @@ impl RecoveryEvidence {
             active_ids,
             unsettled_background,
             unsettled_subagents: frontier.subagents.into_values().collect(),
+            stop_boundary: frontier.stop_boundary,
             highest_attempt_ordinal: frontier.highest_attempt_ordinal,
             highest_subagent_ordinal: frontier.highest_subagent_ordinal,
             saw_any_attempt: frontier.saw_any_attempt,
@@ -696,6 +698,10 @@ impl RecoveryEvidence {
 /// retry decision.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AttemptRecoveryClass {
+    StopBoundaryOpen {
+        attempt_id: AttemptId,
+        state: crate::hooks::StopBoundary,
+    },
     /// **Class A.** No durable attempt evidence exists at all. Accepted
     /// Pending Inbound (if any) remains authoritative and is ordinary
     /// admissible work.
@@ -807,6 +813,10 @@ pub struct SubagentRecoveryClass {
 /// consumes it at activation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ResumeDisposition {
+    ResumeStopBoundary {
+        attempt_id: AttemptId,
+        state: crate::hooks::StopBoundary,
+    },
     /// Only ordinary Pending Inbound admission. Nothing else is outstanding.
     PendingInboundOnly,
     /// The adopted-but-unanswered canonical turn may continue through one new
@@ -908,6 +918,7 @@ pub struct PublicationRecoveryClass {
 /// One structurally incomplete canonical tool turn and its repair batch.
 #[derive(Debug, Clone, PartialEq)]
 struct ToolTurnRepair {
+    attempt_id: Option<AttemptId>,
     /// The Assistant message that issued the calls.
     assistant_message_id: MessageId,
     /// The missing siblings, in the Assistant message's own call order.
@@ -931,9 +942,23 @@ impl RecoveryPlan {
     #[must_use]
     pub fn classify(evidence: &RecoveryEvidence) -> Self {
         let tool_repairs = Self::plan_tool_repairs(evidence);
-        let attempt = Self::classify_attempt(evidence);
+        let mut attempt = Self::classify_attempt(evidence);
+        if let Some(stop) = &evidence.stop_boundary
+            && evidence.unsettled_attempts.contains_key(&stop.attempt_id)
+            && !matches!(
+                attempt,
+                AttemptRecoveryClass::IndeterminateExternalOutcome { .. }
+            )
+            && stop.state != crate::hooks::StopBoundaryState::Spent
+        {
+            attempt = AttemptRecoveryClass::StopBoundaryOpen {
+                attempt_id: stop.attempt_id.clone(),
+                state: stop.clone(),
+            };
+        }
         let attempt_id = match &attempt {
-            AttemptRecoveryClass::AdmittedWithoutExternalStart { attempt_id }
+            AttemptRecoveryClass::StopBoundaryOpen { attempt_id, .. }
+            | AttemptRecoveryClass::AdmittedWithoutExternalStart { attempt_id }
             | AttemptRecoveryClass::IndeterminateExternalOutcome { attempt_id, .. }
             | AttemptRecoveryClass::ExternalOutcomeKnown { attempt_id, .. } => {
                 Some(attempt_id.clone())
@@ -962,6 +987,11 @@ impl RecoveryPlan {
             AttemptRecoveryClass::IndeterminateExternalOutcome { .. }
         ) {
             ResumeDisposition::BlockedIndeterminate
+        } else if let AttemptRecoveryClass::StopBoundaryOpen { attempt_id, state } = &attempt {
+            ResumeDisposition::ResumeStopBoundary {
+                attempt_id: attempt_id.clone(),
+                state: state.clone(),
+            }
         } else if let Some((_, goal)) = &evidence.unanswered_adopted_turn {
             ResumeDisposition::ContinueAdoptedTurn { goal: goal.clone() }
         } else {
@@ -1215,6 +1245,7 @@ impl RecoveryPlan {
             }
             if !missing.is_empty() {
                 repairs.push(ToolTurnRepair {
+                    attempt_id: evidence.assistant_attempts.get(message.id()).cloned(),
                     assistant_message_id: rustx_conversation::ledger::message_id_of(message),
                     missing,
                 });
@@ -1310,6 +1341,7 @@ impl RecoveryPlan {
         // exactly as truthfully.
         self.terminalize_publications(store, clock, &mut committed)?;
         self.repair_tool_turns(store, clock, &mut committed)?;
+        crate::process_death::reach("after:repair_tool_turns");
         self.settle_interrupted_attempt(store, clock, &mut committed)?;
         self.publish_background_terminals(store, clock, &mut committed)?;
         self.publish_subagent_terminals(store, clock, &mut committed)?;
@@ -1391,7 +1423,11 @@ impl RecoveryPlan {
                     clock.now(),
                 ));
             }
-            let _ = store.append_canonical_batch_with_events(&blocks, &events)?;
+            let hooks = repair.attempt_id.as_ref().map_or(
+                crate::hooks::ToolBatchHooks::None,
+                crate::hooks::ToolBatchHooks::Repair,
+            );
+            let _ = store.commit_tool_result_batch(&blocks, &events, hooks)?;
             committed
                 .repaired_tool_results
                 .extend(repair.missing.iter().map(|missing| missing.call_id.clone()));
@@ -1529,7 +1565,9 @@ impl RecoveryPlan {
                     ),
                 )
             }
-            AttemptRecoveryClass::NotStarted | AttemptRecoveryClass::AlreadyTerminal => {
+            AttemptRecoveryClass::StopBoundaryOpen { .. }
+            | AttemptRecoveryClass::NotStarted
+            | AttemptRecoveryClass::AlreadyTerminal => {
                 return Ok(());
             }
         };
@@ -1942,6 +1980,7 @@ mod tests {
 
     fn base_evidence() -> RecoveryEvidence {
         RecoveryEvidence {
+            stop_boundary: None,
             conversation_id: conversation(),
             active: Vec::new(),
             unsettled_canonical_calls: std::collections::BTreeSet::new(),

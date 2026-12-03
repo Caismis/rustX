@@ -1,5 +1,5 @@
 import {newerThreadStatus, ThreadStatusNotifications} from '../../../protocol/app-server/thread-status';
-import type {ThreadStatusEntry} from '../../../protocol/app-server/v83';
+import type {ThreadStatusEntry} from '../../../protocol/app-server/v84';
 import {credentialSubprotocol} from '../../../protocol/app-server/auth';
 import { ServerCallbacks, type HostToolHandler } from '../../../protocol/app-server/callbacks';
 import { AuxiliaryQuestions } from './auxiliary';
@@ -31,7 +31,7 @@ import type {
   TraceToolLocator, PendingInboundRef, AttachmentTarget, GoalMutation, GoalRef, InteractionRef, InteractionResponse, MethodResult, Notification,
   Request1, Response, RuntimeClientSnapshot, RuntimeClientEvent,
   UserInputBlock, UploadReceipt, UploadedFile, SessionModelConfig, RuntimeClientInteractionHeader,
-} from '../../../protocol/app-server/v83';
+} from '../../../protocol/app-server/v84';
 import { transferUpload } from '../../../protocol/app-server/upload';
 import { refreshTranscript, replaceTranscript, type TurnSelection } from './transcript';
 import { RequestPipeline } from './request-pipeline';
@@ -111,7 +111,7 @@ export class AppServerClient {
   private acquiring = new Set<string>();
   private resubscribe = new Set<string>();
   private observationChains = new Map<string, ObservationChain<RuntimeClientEvent>>();
-  private resumeSeeds = new Map<string,{target:AttachmentTarget;snapshot:RuntimeClientSnapshot;checkpoint:import('../../../protocol/app-server/v83').RuntimeClientCheckpoint;bytes:number}>();
+  private resumeSeeds = new Map<string,{target:AttachmentTarget;snapshot:RuntimeClientSnapshot;checkpoint:import('../../../protocol/app-server/v84').RuntimeClientCheckpoint;bytes:number}>();
   /** A disconnect or a retired claim can leave the native runtime resident.
    * Keep each view's last contiguous applied observation so a later attach
    * can resume it instead of paying a fresh cold checkpoint read; the
@@ -319,7 +319,7 @@ export class AppServerClient {
         this.resumeSeeds.delete(id);
         const resumable=previous&&previous.target.conversation_id===result.target.conversation_id
           &&previous.target.runtime_incarnation===result.target.runtime_incarnation;
-        let checkpoint:import('../../../protocol/app-server/v83').RuntimeClientCheckpoint;
+        let checkpoint:import('../../../protocol/app-server/v84').RuntimeClientCheckpoint;
         let observed:RuntimeClientSnapshot;
         if(resumable){checkpoint=previous.checkpoint;observed=previous.snapshot;}
         else {
@@ -459,7 +459,7 @@ export class AppServerClient {
     // Ownership commits after close/retirement, before attempting the new transport.
     committed?.();
     try {
-      const socket = this.socketFactory(url.href, ['rustx.app-server.v83', credentialSubprotocol(token)]);
+      const socket = this.socketFactory(url.href, ['rustx.app-server.v84', credentialSubprotocol(token)]);
       this.socket = socket;
       await new Promise<void>((resolve, reject) => {
         const fail = (message: string) => {
@@ -477,12 +477,12 @@ export class AppServerClient {
         socket.onerror = () => { clearTimeout(timer); fail('WebSocket failed. Check endpoint and transport token.'); };
       });
       const hello = await this.request({ method: 'initialize', params: {
-        protocol_version: 83, client: { name: 'rustx-web-console', version: '0.1.0' },
+        protocol_version: 84, client: { name: 'rustx-web-console', version: '0.1.0' },
         presentation: { images: true, questionnaires: true, reviews: true },
       } }, 'initialized');
       if (!this.current(generation)) return;
-      if (!hello.authority_id || hello.protocol_version !== 83 || !hello.capabilities.multi_session || !hello.capabilities.headless_interactions || !hello.capabilities.shared_writable_clients) {
-        throw new Error('Incompatible App Server protocol or capabilities. Protocol v83 with native multi-Session, headless interactions, and shared writable admission is required.');
+      if (!hello.authority_id || hello.protocol_version !== 84 || !hello.capabilities.multi_session || !hello.capabilities.headless_interactions || !hello.capabilities.shared_writable_clients) {
+        throw new Error('Incompatible App Server protocol or capabilities. Protocol v84 with native multi-Session, headless interactions, and shared writable admission is required.');
       }
       if (this.state.authorityId && this.state.authorityId !== hello.authority_id) {
         try { this.admitAuthorityReplacement(); }
@@ -760,7 +760,7 @@ export class AppServerClient {
   loadTraceDetail(id: string, record: string) { return this.traces.loadTraceDetail(id, record); }
   projections(id: string, after?: string) { return this.traces.projections(id, after); }
   projectionDetail(id: string, checkpointId: string, offset?: number) { return this.traces.projectionDetail(id, checkpointId, offset); }
-  projectionDetailReader(detail: import('../../../protocol/app-server/v83').ProjectionDetail) { return this.traces.projectionDetailReader(detail); }
+  projectionDetailReader(detail: import('../../../protocol/app-server/v84').ProjectionDetail) { return this.traces.projectionDetailReader(detail); }
   private readonly controls = new SessionControls({
     request: (...args) => this.request(...args),
     state: () => this.state,
@@ -1073,7 +1073,13 @@ export class AppServerClient {
       if(operation.sessionId!==id||operation.conversationId!==target.conversation_id||!operation.inputId||this.inputRepairs.has(operation.id))continue;
       this.inputRepairs.add(operation.id);
       void this.request({method:'inbound/submissionLookup',params:{target,inputId:operation.inputId}},'inbound_submission')
-        .then(({acceptance})=>{
+        .then(({acceptance,gate})=>{
+          if (!this.current(generation) || !sameTarget(this.state.views[id]?.target,target)) return;
+          if (gate?.status === 'rejected' || gate?.status === 'unconsumed') {
+            this.inputAcknowledgements.delete(operation.inputId!);
+            this.publish({uncertain:this.state.uncertain.filter(value=>value.id!==operation.id)});
+            return;
+          }
           if(acceptance&&this.current(generation)&&sameTarget(this.state.views[id]?.target,target)) {
             const owner=this.inputAcknowledgements.get(operation.inputId!);
             if(owner&&owner.authorityId===this.state.authorityId&&owner.conversationId===target.conversation_id) {

@@ -208,7 +208,10 @@ async fn ready_background_cancels_and_joins_competing_blocking_scope() {
     // Summary replacement fits. The real blocking start and background commit
     // below independently prove both inequalities.
     let fresh_text = "new ".repeat(500);
-    runtime.submit_inbound(text_content(&fresh_text)).unwrap();
+    runtime
+        .submit_inbound(text_content(&fresh_text))
+        .await
+        .unwrap();
     // The admitted blocking scope may still be queued by Auxiliary capacity;
     // its ownership, cancellation and physical join must precede activation.
     within_liveness_guard("competing blocking Summary start", async {
@@ -488,6 +491,7 @@ async fn late_ready_does_not_rewrite_the_running_primary_request() {
         .submit_inbound(text_content(
             "fresh input must remain in the primary request",
         ))
+        .await
         .unwrap();
     within_liveness_guard("primary parked", async {
         model
@@ -612,6 +616,7 @@ async fn late_ready_does_not_rewrite_the_running_primary_request() {
     );
     runtime
         .submit_inbound(text_content("after idle activation"))
+        .await
         .unwrap();
     let _ = within_liveness_guard("post-activation primary", runtime.attempt_settlement(1)).await;
     let after_activation = model.requests()[2].clone();
@@ -631,6 +636,7 @@ async fn late_ready_does_not_rewrite_the_running_primary_request() {
     );
     runtime
         .submit_inbound(text_content("after reminder consumption"))
+        .await
         .unwrap();
     let _ = within_liveness_guard("subsequent primary", runtime.attempt_settlement(2)).await;
     let subsequent = model.requests()[3].clone();
@@ -711,6 +717,7 @@ async fn late_ready_before_start_preserves_the_prepared_snapshot() {
     .await;
     runtime
         .submit_inbound(text_content("prepared fresh input"))
+        .await
         .unwrap();
     within_liveness_guard("prepared primary start boundary", pre_start.await_park(1)).await;
     let work = runtime.inner.async_work(&admission).unwrap();
@@ -799,6 +806,7 @@ async fn ready_status_write_failure_drains_a_running_primary() {
     .await;
     runtime
         .submit_inbound(text_content("primary is already in flight"))
+        .await
         .unwrap();
     within_liveness_guard("primary parked", async {
         model
@@ -1131,6 +1139,7 @@ async fn explicit_cancel_targets_only_the_named_independent_operation() {
     .await;
     runtime
         .submit_inbound(text_content("keep the primary running"))
+        .await
         .unwrap();
     within_liveness_guard("primary parked", async {
         model
@@ -1484,6 +1493,7 @@ async fn detached_waiter_preserves_ready_identity_and_shutdown_joins() {
     // independently owned Summary remains parked in its original scope.
     runtime
         .submit_inbound(text_content("continue while the Summary is running"))
+        .await
         .unwrap();
     let mut parks = model.parks();
     within_liveness_guard("trigger Attempt model park", async {
@@ -1506,6 +1516,7 @@ async fn detached_waiter_preserves_ready_identity_and_shutdown_joins() {
     );
     runtime
         .submit_inbound(text_content("a later Attempt completes"))
+        .await
         .unwrap();
     let _ = within_liveness_guard("later Attempt settlement", runtime.attempt_settlement(1)).await;
     assert!(!admission.cancellation.is_cancelled());
@@ -1622,6 +1633,7 @@ async fn settled_trigger_releases_its_abandoned_capture() {
 
     runtime
         .submit_inbound(text_content("finish the trigger"))
+        .await
         .unwrap();
     within_liveness_guard("trigger settlement", runtime.attempt_settlement(0)).await;
     within_liveness_guard("abandoned capture status", async {
@@ -1665,6 +1677,7 @@ async fn drain_releases_abandoned_capture_after_unrelated_attempt() {
 
     runtime
         .submit_inbound(text_content("unrelated turn"))
+        .await
         .unwrap();
     within_liveness_guard("unrelated settlement", runtime.attempt_settlement(0)).await;
     assert!(matches!(work.state.lock().unwrap().phase, Phase::Capturing));

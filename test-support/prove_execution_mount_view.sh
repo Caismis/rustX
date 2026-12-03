@@ -143,6 +143,8 @@ cargo test -p rustx --all-features --locked --lib \
 cargo test -p rustx --all-features --locked --lib \
     bound_workspace_http_uses_scoped_client_environment \
     -- --ignored --nocapture
+cargo test -p rustx --all-features --locked --lib \
+    client_hook_receives_one_json_value_and_settles_without_a_tool_call -- --nocapture
 retirement_client=$(cargo build -p rustx-execution-client --features test-support --locked \
     --bin rustx-execution-client --message-format=json | python3 -c '
 import json, sys

@@ -4,7 +4,7 @@ use super::super::authoring::{
     McpAuthoring, ModelLayer, RuntimeLayer, SubagentsLayer, TimeoutLayer, ToolDeadlineLayer,
 };
 use super::super::settings::{AdmittedSource, SourceDirectory, SourceReread};
-use super::UserConfigManager;
+use super::{LaunchFailure, UserConfigManager};
 use crate::model::authoring::{Model, Provider};
 use crate::model::catalog::{CredentialSource, CredentialSourceView};
 use crate::runtime::resources::SourceScope;
@@ -381,6 +381,10 @@ pub enum SettingsError {
         actual: String,
     },
     Invalid,
+    InvalidHookSource {
+        source_file: Option<PathBuf>,
+        reason: String,
+    },
     ExecutionUnavailable,
     /// A Workflow candidate the native parser or compiler rejected, with its
     /// bounded diagnostic. Nothing was staged.
@@ -389,6 +393,20 @@ pub enum SettingsError {
     Io(std::io::Error),
     Committed,
 }
+fn invalid_hook_source(error: LaunchFailure) -> SettingsError {
+    if error.diagnostic.category == "execution_unavailable" {
+        return SettingsError::ExecutionUnavailable;
+    }
+    SettingsError::InvalidHookSource {
+        source_file: error.diagnostic.file,
+        reason: if error.diagnostic.reason.starts_with("duplicate hook id '") {
+            error.diagnostic.reason
+        } else {
+            "Invalid hook source. Check the schema, rule ID, and handler fields.".into()
+        },
+    }
+}
+
 fn read(path: &Path) -> Result<Option<Vec<u8>>, SettingsError> {
     super::super::settings::read_document(path)
         .map_err(|error| SettingsError::Io(std::io::Error::other(format!("{error:?}"))))
@@ -797,7 +815,7 @@ fn apply(document: &mut RuntimeLayer, mutation: ConfigMutation) -> Result<(), Se
     Ok(())
 }
 /// Private serialization is the only place authored literal credentials are emitted.
-fn encode(document: RuntimeLayer) -> Result<Vec<u8>, SettingsError> {
+fn encode(mut document: RuntimeLayer) -> Result<Vec<u8>, SettingsError> {
     #[derive(Serialize)]
     struct PrivateProvider {
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -816,7 +834,9 @@ fn encode(document: RuntimeLayer) -> Result<Vec<u8>, SettingsError> {
     super::semantics::source_semantics(&document).map_err(|_| SettingsError::Invalid)?;
     // Encoding stays inside native authority, so the authored environment keeps
     // its literal values here; only the wire projection redacts them.
-    let document = document.project(
+    let hooks = document.hooks.take();
+    let grants = document.hook_grants.take();
+    let mut document = document.project(
         |provider| PrivateProvider {
             display_name: provider.display_name,
             icon: provider.icon,
@@ -830,6 +850,8 @@ fn encode(document: RuntimeLayer) -> Result<Vec<u8>, SettingsError> {
         },
         |environment| environment,
     );
+    document.hooks = hooks;
+    document.hook_grants = grants;
     crate::toml_authoring::write(&document)
         .map(String::into_bytes)
         .map_err(|_| SettingsError::Invalid)
@@ -1146,6 +1168,7 @@ impl UserConfigManager {
                 user_bytes.as_deref(),
                 workspace_bytes.as_deref(),
                 &mut BTreeMap::new(),
+                None,
             );
             let mut manifest =
                 BTreeMap::from([(user.path().to_path_buf(), revision(user_bytes.as_deref()))]);
@@ -1166,6 +1189,94 @@ impl UserConfigManager {
                 resolved.ok(),
                 super::capture::source_manifest_revision(&manifest),
             ))
+        })
+    }
+
+    /// Read only the authored hook declarations and the User grant catalog.
+    /// Bound Workspace bytes are obtained from the selected Session Client.
+    pub(crate) fn hook_catalog(
+        &self,
+        target: &SourceTarget,
+        bound: Option<&crate::local_runtime::session_runtime_manager::LocalExecutionEndpoint>,
+    ) -> Result<(Vec<crate::runtime::hooks::CatalogRule>, String), SettingsError> {
+        if bound.is_some_and(|endpoint| target.workspace() != Some(endpoint.workspace())) {
+            return Err(SettingsError::Invalid);
+        }
+        let hooks = super::hook_sources::HookSources::capture(
+            &self.resource_root(&SourceTarget::User),
+            target.workspace(),
+            bound,
+        )
+        .map_err(invalid_hook_source)?;
+        hooks.ensure_available().map_err(invalid_hook_source)?;
+        let project = |user: &AdmittedSource, workspace_bytes: Option<&[u8]>| {
+            let user_bytes = user.read().map_err(|_| SettingsError::Invalid)?;
+            let workspace_path = target.workspace().map(|_| self.config_path(target));
+            let config = compose_authored_layers(
+                user.path(),
+                workspace_path.as_deref(),
+                user_bytes.as_deref(),
+                workspace_bytes,
+                &mut BTreeMap::new(),
+                Some(&hooks),
+            )?
+            .resolve()
+            .map_err(|reason| invalid_hook_source(LaunchFailure::from(reason)))?;
+            let rules = config
+                .hooks
+                .iter()
+                .filter(|rule| rule.workspace == workspace_path.is_some())
+                .collect::<Vec<_>>();
+            let grants = &config.hook_grants;
+            let user_mcp = (workspace_path.is_none()
+                && rules.iter().any(|rule| {
+                    matches!(
+                        rule.handler,
+                        crate::runtime::hooks::HookHandler::McpTool { .. }
+                    )
+                }))
+            .then(|| {
+                super::super::mcp_resources::load(&self.resource_root(&SourceTarget::User), None)
+            });
+            let rows = rules
+                .iter()
+                .map(|rule| {
+                    let mut row = rule.catalog(target, grants);
+                    if let (
+                        Some(catalog),
+                        crate::runtime::hooks::HookHandler::McpTool { server, .. },
+                    ) = (&user_mcp, &rule.handler)
+                        && !catalog.definitions.get(server).is_some_and(Result::is_ok)
+                    {
+                        row.status = crate::runtime::hooks::CatalogStatus::HandlerUnavailable;
+                    }
+                    row
+                })
+                .collect();
+            hooks.verify().map_err(invalid_hook_source)?;
+            Ok((rows, crate::runtime::hooks::lifecycle::fingerprint(grants)))
+        };
+        if let Some(endpoint) = bound {
+            let workspace = endpoint
+                .workspace_document(Path::new("rustx.toml"))
+                .map_err(|_| SettingsError::ExecutionUnavailable)?;
+            return self.with_source_documents(&SourceTarget::User, |user, _| {
+                project(
+                    user,
+                    workspace
+                        .document
+                        .as_ref()
+                        .map(|(bytes, _)| bytes.as_slice()),
+                )
+            });
+        }
+        self.with_source_documents(target, |user, workspace| {
+            let workspace = workspace
+                .map(AdmittedSource::read)
+                .transpose()
+                .map_err(|_| SettingsError::Invalid)?
+                .flatten();
+            project(user, workspace.as_deref())
         })
     }
 
@@ -1286,13 +1397,24 @@ impl UserConfigManager {
         }
         let input_revision = super::capture::source_manifest_revision(&manifest);
         let mut provenance = BTreeMap::new();
-        let resolved = compose_authored_layers(
-            &user,
-            workspace.as_deref(),
-            user_bytes.as_deref(),
-            workspace_bytes.as_deref(),
-            &mut provenance,
+        let hooks = super::hook_sources::HookSources::capture(
+            &self.resource_root(&SourceTarget::User),
+            target.workspace(),
+            None,
         );
+        let resolved = hooks
+            .as_ref()
+            .map_err(|_| SettingsError::Invalid)
+            .and_then(|hooks| {
+                compose_authored_layers(
+                    &user,
+                    workspace.as_deref(),
+                    user_bytes.as_deref(),
+                    workspace_bytes.as_deref(),
+                    &mut provenance,
+                    Some(hooks),
+                )
+            });
         let prospective_approval_mode = resolved
             .as_ref()
             .ok()
@@ -1302,7 +1424,11 @@ impl UserConfigManager {
             Err(_) => {
                 Some("Source cannot be resolved; repair the diagnosed authored document.".into())
             }
-            Ok(document) => source_resolution_diagnostic(document),
+            Ok(document) => source_resolution_diagnostic(document).or_else(|| {
+                prospective_approval_mode
+                    .is_none()
+                    .then(|| "Source cannot be resolved. Check the authored runtime policy.".into())
+            }),
         };
         let prospective_resources = Some(self.authoring_inventory(target, skills));
         let (repair_sequence, user_repair, workspace_repair) = self.repairs().snapshot(target);
@@ -1326,7 +1452,10 @@ impl UserConfigManager {
             prospective_diagnostic,
             absent_resource_revision: revision(None),
             resource_revisions,
-            resolved: resolved.ok().map(redact),
+            resolved: resolved
+                .ok()
+                .filter(|_| prospective_approval_mode.is_some())
+                .map(redact),
             session_models: None,
             provenance,
             user_mcp: mcp_view(self.resource_root(&SourceTarget::User).join("mcp.toml"))?,
@@ -1369,6 +1498,9 @@ impl UserConfigManager {
             user_bytes.as_deref(),
             workspace_bytes.as_deref(),
         )?;
+        if let Ok(hooks) = hooks {
+            hooks.verify().map_err(invalid_hook_source)?;
+        }
         for (scope, root) in roots {
             let expected = &result.resource_revisions[&root];
             let actual = super::super::resource_directory::revision_with_cancellation(
@@ -1761,29 +1893,38 @@ fn compose_authored_layers(
     user_bytes: Option<&[u8]>,
     workspace_bytes: Option<&[u8]>,
     provenance: &mut BTreeMap<String, super::Origin>,
+    hooks: Option<&super::hook_sources::HookSources<'_>>,
 ) -> Result<RuntimeLayer, SettingsError> {
     let mut merged = RuntimeLayer::default();
+    let mut overlay = |layer, origin| {
+        if let Some(hooks) = hooks {
+            hooks
+                .overlay_scope(layer, &origin, &mut merged, provenance)
+                .map_err(invalid_hook_source)
+        } else {
+            merged.overlay(layer, &origin, provenance);
+            Ok(())
+        }
+    };
     let layer = super::capture::parse_layer(user, user_bytes.unwrap_or(b""), false)
         .map_err(|_| SettingsError::Invalid)?;
-    merged.overlay(
+    overlay(
         layer,
-        &super::Origin::User {
+        super::Origin::User {
             document: user.to_path_buf(),
             base: user.parent().ok_or(SettingsError::Invalid)?.to_path_buf(),
         },
-        provenance,
-    );
+    )?;
     if let Some(path) = workspace {
         let layer = super::capture::parse_layer(path, workspace_bytes.unwrap_or(b""), true)
             .map_err(|_| SettingsError::Invalid)?;
-        merged.overlay(
+        overlay(
             layer,
-            &super::Origin::Workspace {
+            super::Origin::Workspace {
                 document: path.to_path_buf(),
                 base: path.parent().ok_or(SettingsError::Invalid)?.to_path_buf(),
             },
-            provenance,
-        );
+        )?;
     }
     Ok(merged)
 }
@@ -1922,5 +2063,21 @@ headers = { Authorization = "private-original" }
             mcp_candidate(None, id, Some(retained)),
             Err(SettingsError::Invalid)
         ));
+    }
+    #[test]
+    fn hook_documents_survive_private_settings_writes_and_stay_out_of_the_wire_view() {
+        let layer: RuntimeLayer = serde_json::from_value(serde_json::json!({
+            "hooks":[{"id":"gate","phase":"pre_tool_use","deadline_ms":1000,"handler":{
+                "type":"command","argv":["check"],"env":{"CHECK":"private-test-value"}
+            }}],
+            "hook_grants":[{"workspace":"/fixture","rule_id":"gate","execution_digest":"e".repeat(64)}]
+        })).unwrap();
+        let encoded = encode(layer.clone()).unwrap();
+        let stored: RuntimeLayer = crate::toml_authoring::parse(&encoded).unwrap();
+        assert_eq!(stored.hooks, layer.hooks);
+        assert_eq!(stored.hook_grants, layer.hook_grants);
+        let public = serde_json::to_value(redact(layer)).unwrap();
+        assert!(public.get("hooks").is_none());
+        assert!(public.get("hook_grants").is_none());
     }
 }

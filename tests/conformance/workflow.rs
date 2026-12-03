@@ -295,7 +295,7 @@ fn models_json(emulator: &ProviderEmulator) -> String {
     models_json_for_base_url(&emulator.openai_base_url())
 }
 
-const CONFIG: &str = r#"schema_version = 13
+const CONFIG: &str = r#"schema_version = 14
 agent_id = "agent-issue83"
 approval_mode = "full_access"
 
@@ -1068,12 +1068,13 @@ impl Driver {
         // display event can arrive after notify_waiters has already fired.
         let mut handoff = Box::pin(self.runtime.runtime().settlement_signal().notified());
         handoff.as_mut().enable();
-        self.runtime
-            .host()
-            .submit_inbound(vec![UserContentBlock::Text(TextBlock {
+        futures_util::FutureExt::now_or_never(self.runtime.host().submit_inbound(vec![
+            UserContentBlock::Text(TextBlock {
                 text: "workflow conformance request".to_owned(),
-            })])
-            .expect("inbound accepted");
+            }),
+        ]))
+        .expect("fixture has no input hook")
+        .expect("inbound accepted");
         handoff
     }
 

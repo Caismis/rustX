@@ -23,6 +23,11 @@ pub struct TraceInspectionHead {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum TraceInspectionContent {
+    Hook {
+        run: rustx_types::hooks::HookRunIdentity,
+        outcome: Option<rustx_types::hooks::HookOutcome>,
+        disposition: Option<rustx_types::hooks::HookDisposition>,
+    },
     Lifecycle,
     Compaction {
         page: TraceInspectionCompactionCalls,
@@ -158,6 +163,39 @@ impl super::TraceProjection<'_> {
         let mut record = self.record(anchor)?;
         super::record::bound_record(&mut record);
         let content = match &anchor.fact {
+            TraceFactData::Hook {
+                run,
+                outcome,
+                disposition,
+            } => {
+                let settled = if disposition.is_none() {
+                    self.ending(
+                        anchor.sequence,
+                        &[crate::durable::trace::TraceFactKind::HookRunSettled],
+                    )?
+                } else {
+                    None
+                };
+                if let Some(end) = settled
+                    && let TraceFactData::Hook {
+                        run,
+                        outcome,
+                        disposition,
+                    } = end.fact
+                {
+                    TraceInspectionContent::Hook {
+                        run,
+                        outcome,
+                        disposition,
+                    }
+                } else {
+                    TraceInspectionContent::Hook {
+                        run: run.clone(),
+                        outcome: outcome.clone(),
+                        disposition: *disposition,
+                    }
+                }
+            }
             TraceFactData::ToolStart { occurrence, .. }
             | TraceFactData::ToolRequest { occurrence, .. } => TraceInspectionContent::Tool {
                 definition: match occurrence {

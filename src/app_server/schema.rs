@@ -520,6 +520,7 @@ pub fn fixtures() -> Vec<ProtocolMessage> {
         },
         Method::InboundEdit {
             target: target.clone(),
+            edit_id: "01942a9d-1800-7000-8000-000000000008".into(),
             expected: crate::durable::PendingInboundRef {
                 sequence: crate::runtime::inbound::InboundSequence::new(EXACT),
                 revision: EXACT,
@@ -2060,9 +2061,9 @@ mod tests {
             })
             .collect();
         generations.sort();
-        assert_eq!(generations, ["v83.schema.json", "v83.ts"]);
+        assert_eq!(generations, ["v84.schema.json", "v84.ts"]);
         assert_eq!(
-            std::fs::read_to_string(root.join("v83.schema.json")).unwrap(),
+            std::fs::read_to_string(root.join("v84.schema.json")).unwrap(),
             format!(
                 "{}\n",
                 serde_json::to_string_pretty(&protocol_schema()).unwrap()

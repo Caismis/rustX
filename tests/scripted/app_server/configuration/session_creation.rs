@@ -742,7 +742,7 @@ async fn issue419_initial_model_commit_readback_admission_and_later_switch() {
                 .configuration_runtime(&created.session.id)
                 .unwrap();
             assert_eq!(runtime.model_view().configured, selection);
-            runtime.submit_inbound(input("request-A")).unwrap();
+            runtime.submit_inbound(input("request-A")).await.unwrap();
             f.gates[0].wait_entered().await;
             let before = managed.client().checkpoint().unwrap().snapshot;
             assert_eq!(
@@ -842,7 +842,7 @@ async fn issue419_omitted_intent_uses_native_default_at_creation_not_draft_proje
             .manager
             .configuration_runtime(&created.session.id)
             .unwrap();
-        native.submit_inbound(input("request-A")).unwrap();
+        native.submit_inbound(input("request-A")).await.unwrap();
         f.gates[0].wait_entered().await;
         assert_eq!(
             runtime
@@ -2168,7 +2168,7 @@ async fn session_inputs_commit_together_and_require_permission_for_a_replaced_wo
 
         let frozen = catalog();
         let mut settlement = SettlementReceiptWait::capture(&runtime);
-        runtime.submit_inbound(input("request-A")).unwrap();
+        runtime.submit_inbound(input("request-A")).await.unwrap();
         fixture.gates[0].wait_entered().await;
         let admitted = runtime.configuration_cut().admitted_attempt.unwrap();
         let session_config = SessionConfigContent("[agent]\nworkflows=['review']\n".into());
@@ -2201,7 +2201,7 @@ async fn session_inputs_commit_together_and_require_permission_for_a_replaced_wo
         assert_eq!(applied(&fixture, 0).await.units[&ApplyUnit::Capabilities], UnitApplication::Applied);
         assert!(ready());
         assert_eq!(description(), "Replacement review");
-        runtime.submit_inbound(input("request-B")).unwrap();
+        runtime.submit_inbound(input("request-B")).await.unwrap();
         fixture.gates[1].wait_entered().await;
         fixture.gates[1].release();
         settlement.wait().await;
@@ -2285,7 +2285,7 @@ async fn client_package_watch_refreshes_permissions_and_nested_source_from_the_s
         );
 
         let mut settlement = super::SettlementReceiptWait::capture(&runtime);
-        runtime.submit_inbound(input("request-A")).unwrap();
+        runtime.submit_inbound(input("request-A")).await.unwrap();
         fixture.gates[0].wait_entered().await;
         let running = runtime
             .configuration_cut()
@@ -2318,7 +2318,7 @@ async fn client_package_watch_refreshes_permissions_and_nested_source_from_the_s
         assert_eq!(next.1, ResourcePermissionValue::Deny);
         assert_eq!(observe(&frozen), (original, ResourcePermissionValue::Deny));
 
-        runtime.submit_inbound(input("request-B")).unwrap();
+        runtime.submit_inbound(input("request-B")).await.unwrap();
         fixture.gates[1].wait_entered().await;
         assert_ne!(runtime.configuration_cut().admitted_attempt, Some(running));
         assert_eq!(observe(&runtime.runtime_resources()), next);
@@ -2620,7 +2620,7 @@ async fn bound_skill_watch_keeps_the_failed_target_observable() {
         registered.await.unwrap();
 
         let mut settlement = super::SettlementReceiptWait::capture(&runtime);
-        runtime.submit_inbound(input("keep-original")).unwrap();
+        runtime.submit_inbound(input("keep-original")).await.unwrap();
         fixture.gates[0].wait_entered().await;
         let frozen = runtime.runtime_resources();
         assert_eq!(description(&frozen), "Original");
@@ -4153,7 +4153,7 @@ async fn python_watch_fallback(fail_configuration_read: bool) {
         resume.send(()).unwrap();
 
         let mut settlement = super::SettlementReceiptWait::capture(&runtime);
-        runtime.submit_inbound(input("request-A")).unwrap();
+        runtime.submit_inbound(input("request-A")).await.unwrap();
         fixture.gates[0].wait_entered().await;
         let running = runtime.configuration_cut().admitted_attempt.unwrap();
         let frozen = runtime.runtime_resources();
@@ -4204,7 +4204,7 @@ async fn python_watch_fallback(fail_configuration_read: bool) {
         fixture.gates[0].release();
         settlement.wait().await;
         applied(&fixture, 0).await;
-        runtime.submit_inbound(input("request-B")).unwrap();
+        runtime.submit_inbound(input("request-B")).await.unwrap();
         fixture.gates[1].wait_entered().await;
         assert_ne!(runtime.configuration_cut().admitted_attempt, Some(running));
         assert_eq!(digest(&runtime.runtime_resources(), &healthy_source), healthy_update);

@@ -521,6 +521,9 @@ impl RuntimeClientProjection {
                 );
                 self.prepare_native_witness(batch, canonical, &mut observations);
                 match boundary {
+                    Some(ModelTurnObservationBoundary::PendingHooks { turn }) => {
+                        self.prepare_native_witness(batch, turn, &mut observations);
+                    }
                     Some(ModelTurnObservationBoundary::Completed { turn, attempt }) => {
                         self.prepare_native_witness(batch, turn, &mut observations);
                         self.prepare_native_witness(batch, attempt, &mut observations);

@@ -706,6 +706,7 @@ async fn requirement_06_headless_history_is_available_to_a_later_client() {
             .submit_inbound(vec![UserContentBlock::Text(TextBlock {
                 text: "accepted while headless".to_owned(),
             })])
+            .await
             .expect("headless inbound acceptance");
         settled.await;
         let page = headless

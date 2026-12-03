@@ -161,7 +161,10 @@ async fn t08_t14_t19_pages_and_value_reads_leave_native_progress_queued() {
     .await;
     let inner = fixture.host.weak_inner().upgrade().unwrap();
     let original = "frozen original π🙂".repeat(8_000);
-    inner.submit_inbound(submit_content(&original)).unwrap();
+    inner
+        .submit_inbound(submit_content(&original))
+        .await
+        .unwrap();
     stages.wait_for(|stage| *stage == 1).await.unwrap();
     inner.park_projection_worker();
     let checkpoint = inner.checkpoint().unwrap();

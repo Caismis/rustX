@@ -872,7 +872,7 @@ async fn t13_attach_identity_checkpoint_and_subscribe_preserve_the_native_cut() 
         );
         // Publication between C and registration remains in native Replay;
         // explicit subscribe(C) does not jump to latest.
-        let accepted = runtime.submit_inbound(input("request-A")).unwrap();
+        let accepted = runtime.submit_inbound(input("request-A")).await.unwrap();
         f.gates[0].wait_entered().await;
         call(
             &connection,

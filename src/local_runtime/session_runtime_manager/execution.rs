@@ -2682,6 +2682,12 @@ pub(crate) struct WorkspaceDocumentSnapshot {
 }
 
 impl SessionExecutionScope {
+    pub(crate) fn for_client(session: SessionId, endpoint: Arc<LocalExecutionEndpoint>) -> Self {
+        Self {
+            session,
+            route: ExecutionRoute::Fixed(endpoint),
+        }
+    }
     /// Freeze a finite management operation to its admitted generation.
     pub(crate) fn pin(&self) -> io::Result<Self> {
         Ok(Self {
@@ -5844,6 +5850,244 @@ mod tests {
             .unwrap();
         assert_eq!(page.text, "/client-only/outside.txt\n");
         drop(peer.join().unwrap());
+    }
+
+    fn spawn_hook_catalog_peer(
+        mut client: UnixStream,
+        peer_files: Arc<std::sync::Mutex<std::collections::BTreeMap<String, String>>>,
+    ) -> std::thread::JoinHandle<()> {
+        use rustx_execution_protocol::{EntryKind, EntryStamp, PageEntry};
+        std::thread::spawn(move || {
+            while let Ok(request) = read_record::<ClientRequest>(&mut client) {
+                let files = peer_files.lock().unwrap().clone();
+                let revision = crate::runtime::hooks::lifecycle::fingerprint(&files);
+                let stamp = |kind, bytes: &[u8], identity: &str| EntryStamp {
+                    kind,
+                    stamp: FileStamp {
+                        size: DecimalU64::new(bytes.len() as u64),
+                        revision: crate::runtime::hooks::lifecycle::fingerprint(&bytes),
+                        identity: identity.into(),
+                        modified_at_ms: None,
+                    },
+                };
+                let reply = match request {
+                    ClientRequest::Ping => ClientReply::Pong,
+                    ClientRequest::GetMetadata { relative_path }
+                        if relative_path.as_os_str().is_empty()
+                            || relative_path == Path::new(".agents/hooks") =>
+                    {
+                        let mut metadata = stamp(EntryKind::Directory, &[], "1:0");
+                        metadata.stamp.revision = revision.clone();
+                        ClientReply::Metadata { metadata }
+                    }
+                    ClientRequest::ReadDirectory {
+                        relative_path,
+                        offset,
+                        ..
+                    } => {
+                        assert_eq!(relative_path, Path::new(".agents/hooks"));
+                        assert_eq!(offset, 0);
+                        ClientReply::Directory {
+                            skipped: 0,
+                            revision,
+                            entries: files
+                                .iter()
+                                .map(|(name, text)| PageEntry {
+                                    name: name.clone(),
+                                    metadata: stamp(
+                                        EntryKind::RegularFile,
+                                        text.as_bytes(),
+                                        if name == "gate.toml" { "1:1" } else { "1:2" },
+                                    ),
+                                })
+                                .collect(),
+                            next_offset: None,
+                        }
+                    }
+                    ClientRequest::ReadRange {
+                        relative_path,
+                        offset,
+                        ..
+                    } => {
+                        match relative_path
+                            .strip_prefix(".agents/hooks")
+                            .ok()
+                            .and_then(|path| path.to_str())
+                            .and_then(|name| files.get(name))
+                        {
+                            Some(text) => {
+                                let metadata = stamp(
+                                    EntryKind::RegularFile,
+                                    text.as_bytes(),
+                                    if relative_path.ends_with("gate.toml") {
+                                        "1:1"
+                                    } else {
+                                        "1:2"
+                                    },
+                                );
+                                range_reply(
+                                    offset.get(),
+                                    text.as_bytes(),
+                                    None,
+                                    text.len() as u64,
+                                    &metadata.stamp.revision,
+                                    &metadata.stamp.identity,
+                                )
+                            }
+                            None => ClientReply::Error {
+                                kind: ReadError::NotFound,
+                            },
+                        }
+                    }
+                    ClientRequest::GetMetadata { .. } => ClientReply::Error {
+                        kind: ReadError::NotFound,
+                    },
+                    other => panic!("unrelated request during hooks-only catalog: {other:?}"),
+                };
+                write_record(&mut client, &reply).unwrap();
+            }
+        })
+    }
+
+    #[tokio::test]
+    async fn bound_standalone_hooks_use_client_catalog_and_fence_edit_add_delete() {
+        tokio::task::spawn_blocking(assert_bound_standalone_hook_catalog)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn disconnected_client_makes_the_hook_catalog_unavailable() {
+        use crate::local_runtime::configuration::settings::{SettingsError, SourceTarget};
+        tokio::task::spawn_blocking(|| {
+            let (_registry, _, endpoint, client, workspace, dir) =
+                admitted_endpoint(BTreeSet::from([
+                    Capability::Connection,
+                    Capability::ReadRange,
+                    Capability::DirectoryMetadata,
+                ]));
+            let manager = unselected_mcp_config_manager(dir.path());
+            drop(client);
+            let error = manager
+                .hook_catalog(
+                    &SourceTarget::Workspace {
+                        directory: workspace,
+                    },
+                    Some(&endpoint),
+                )
+                .unwrap_err();
+            assert!(
+                matches!(error, SettingsError::ExecutionUnavailable),
+                "{error:?}"
+            );
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn hook_catalog_preserves_distinct_client_and_server_files_at_the_same_path() {
+        use crate::local_runtime::configuration::settings::SourceTarget;
+        use std::collections::BTreeMap;
+        tokio::task::spawn_blocking(|| {
+            let dir = tempfile::tempdir().unwrap();
+            let manager = unselected_mcp_config_manager(dir.path());
+            let user = manager.resource_root(&SourceTarget::User);
+            let workspace = user.parent().unwrap().canonicalize().unwrap();
+            let registry = Arc::new(SessionExecutionRegistry::default());
+            let session = SessionId::generate();
+            let slot = create(&registry, &session, &workspace);
+            let endpoint = prepare(&slot, &session, &workspace);
+            let client = admit_scripted_peer(&endpoint, BTreeSet::from([
+                Capability::Connection, Capability::ReadRange, Capability::DirectoryMetadata,
+            ]), control_peer_loop);
+            let rule = "phase='pre_tool_use'\ndeadline_ms=1000\n[handler]\ntype='command'\nargv=['true']\n";
+            std::fs::create_dir_all(user.join("hooks")).unwrap();
+            std::fs::write(user.join("hooks/gate.toml"), rule).unwrap();
+            let files = Arc::new(std::sync::Mutex::new(BTreeMap::from([("gate.toml".into(), rule.into())])));
+            let peer = spawn_hook_catalog_peer(client, Arc::clone(&files));
+            let target = SourceTarget::Workspace { directory: workspace };
+            let (before, _) = manager.hook_catalog(&target, Some(&endpoint)).unwrap();
+            files.lock().unwrap().insert("gate.toml".into(), rule.replace("1000", "2000"));
+            let (after, _) = manager.hook_catalog(&target, Some(&endpoint)).unwrap();
+            let (server, _) = manager.hook_catalog(&SourceTarget::User, None).unwrap();
+            assert_eq!((before.len(), after.len(), server.len()), (1, 1, 1));
+            assert_eq!(after[0].source_file, server[0].source_file);
+            assert_eq!(before[0].revision, server[0].revision);
+            assert_ne!(after[0].revision, server[0].revision);
+            drop(endpoint);
+            drop(slot);
+            drop(registry);
+            peer.join().unwrap();
+        }).await.unwrap();
+    }
+
+    fn assert_bound_standalone_hook_catalog() {
+        use crate::local_runtime::configuration::settings::SourceTarget;
+        use crate::local_runtime::resource_directory::BoundDefinitions;
+        use std::collections::BTreeMap;
+        let (registry, _session, endpoint, client, workspace, dir) =
+            admitted_endpoint(BTreeSet::from([
+                Capability::Connection,
+                Capability::ReadRange,
+                Capability::DirectoryMetadata,
+            ]));
+        let manager = unselected_mcp_config_manager(dir.path());
+        let command =
+            "phase='pre_tool_use'\ndeadline_ms=1000\n[handler]\ntype='command'\nargv=['true']\n";
+        // The Server mount deliberately disagrees with the selected Client.
+        std::fs::create_dir_all(workspace.join(".agents/hooks")).unwrap();
+        std::fs::write(
+            workspace.join(".agents/hooks/gate.toml"),
+            "invalid SERVER bytes",
+        )
+        .unwrap();
+        let files = Arc::new(std::sync::Mutex::new(BTreeMap::from([(
+            "gate.toml".to_owned(),
+            command.to_owned(),
+        )])));
+        let peer = spawn_hook_catalog_peer(client, Arc::clone(&files));
+        let target = SourceTarget::Workspace {
+            directory: workspace.clone(),
+        };
+        let (rows, _) = manager.hook_catalog(&target, Some(&endpoint)).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id, "gate");
+        assert_eq!(
+            std::path::Path::new(&rows[0].source_file),
+            workspace.join(".agents/hooks/gate.toml")
+        );
+        for mutation in ["edit", "add", "delete"] {
+            let captured = BoundDefinitions::capture_hooks(&endpoint).unwrap();
+            let previous = captured.revisions().collect::<BTreeMap<_, _>>();
+            {
+                let mut files = files.lock().unwrap();
+                match mutation {
+                    "edit" => {
+                        files.insert("gate.toml".into(), command.replace("1000", "1001"));
+                    }
+                    "add" => {
+                        files.insert("new.toml".into(), command.into());
+                    }
+                    "delete" => {
+                        files.remove("gate.toml");
+                    }
+                    _ => unreachable!(),
+                }
+            }
+            assert!(captured.verify().is_err(), "{mutation}");
+            let next = BoundDefinitions::capture_hooks(&endpoint).unwrap();
+            assert_ne!(
+                previous,
+                next.revisions().collect::<BTreeMap<_, _>>(),
+                "{mutation}"
+            );
+            next.verify().unwrap();
+            manager.hook_catalog(&target, Some(&endpoint)).unwrap();
+        }
+        drop(endpoint);
+        drop(registry);
+        peer.join().unwrap();
     }
 
     fn spawn_unselected_mcp_peer(

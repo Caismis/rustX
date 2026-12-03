@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
-import type { SourceMutation, SourceScope } from '../../../../protocol/app-server/v83';
+import type { SourceMutation, SourceScope } from '../../../../protocol/app-server/v84';
 import { useTranslation } from '../../locale/react';
 import { Button } from '../../presentation/primitives/Button';
 import { Switch } from '../../presentation/primitives/Switch';

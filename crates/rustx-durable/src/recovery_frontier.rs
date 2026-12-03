@@ -54,6 +54,8 @@ pub struct FrontierRepair {
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RecoveryFrontier {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop_boundary: Option<crate::hooks::StopBoundary>,
     /// The last folded Journal sequence; zero before the first fact.
     pub through: u64,
     /// The identity of the Journal row at `through`.
@@ -338,6 +340,9 @@ impl RecoveryFrontier {
         self.through = envelope.sequence;
         self.through_event = Some(envelope.event_id.clone());
         match &envelope.event {
+            RuntimeEvent::HookStopBoundary { boundary } => {
+                self.stop_boundary = boundary.as_deref().cloned();
+            }
             RuntimeEvent::AttemptStarted { attempt_id } => {
                 self.note_attempt(conversation, attempt_id);
                 self.attempts

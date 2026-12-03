@@ -634,11 +634,13 @@ impl Driver {
                 .expect("original pre-submit J cut"),
             std::sync::atomic::Ordering::SeqCst,
         );
-        self.client
-            .submit_inbound(vec![UserContentBlock::Text(TextBlock {
+        futures_util::FutureExt::now_or_never(self.client.submit_inbound(vec![
+            UserContentBlock::Text(TextBlock {
                 text: text.to_owned(),
-            })])
-            .expect("inbound accepted");
+            }),
+        ]))
+        .expect("fixture has no input hook")
+        .expect("inbound accepted");
     }
 
     /// Consumes the observation stream up to and including the attempt's one
@@ -3281,6 +3283,7 @@ async fn a_crash_after_the_request_start_commit_never_resends_the_request() {
                 .submit_inbound(vec![UserContentBlock::Text(TextBlock {
                     text: TURN_ONE.to_owned(),
                 })])
+                .await
                 .expect("inbound accepted");
             // Park until the driver has observed the provider gate. The
             // attempt is in flight, parked on the provider stream.

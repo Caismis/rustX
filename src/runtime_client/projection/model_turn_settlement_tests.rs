@@ -141,6 +141,8 @@ fn model_turn_family_matches_ordered_native_members_and_keeps_assistant_before_l
         terminal.turn_id = None;
         let committed = store
             .settle_model_turn(ModelTurnSettlement {
+                pre_tool_hooks: None,
+                stop_hooks: None,
                 start: &start,
                 provider: source_tool_event(
                     &store,
@@ -194,7 +196,8 @@ fn model_turn_family_matches_ordered_native_members_and_keeps_assistant_before_l
             apply_split_model_member(projection, family, provider, None);
             apply_split_model_member(projection, family, canonical, Some(assistant.clone()));
             match boundary {
-                Some(ModelTurnObservationBoundary::Completed { turn, attempt }) => {
+                Some(ModelTurnObservationBoundary::PendingHooks {turn})=>{apply_split_model_member(projection,family,turn,None);}
+                    Some(ModelTurnObservationBoundary::Completed { turn, attempt }) => {
                     apply_split_model_member(projection, family, turn, None);
                     apply_split_model_member(projection, family, attempt, None);
                 }

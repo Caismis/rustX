@@ -18,7 +18,7 @@ use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 // detailed verifier so accepted noncanonical-but-valid layouts and precise
 // corruption diagnostics are unchanged.
 pub(super) const CANONICAL_SCHEMA_SHAPE_BLAKE3: &str =
-    "30d9eda82faf2c6fba5c79d97f7cbc773ea540d75a6d8e9cba81fbdcaf2e2107";
+    "92d960562eb2e3c4cdf86818d1fd3fabf956f2eb13464fd13a2cb613d9e47469";
 
 fn validate_schema_text(bytes: &[u8], column: usize) -> Result<(), ConversationStoreError> {
     if std::str::from_utf8(bytes).is_err() {
@@ -131,6 +131,7 @@ pub fn verify_schema_shape(connection: &Connection) -> Result<(), ConversationSt
     provenance::verify_turn_header_shape(connection)?;
     projection::verify_completion_index(connection)?;
     crate::sqlite::workflow_snapshot::verify_schema(connection)?;
+    crate::sqlite::hooks::verify_schema(connection)?;
     // Bootstrap metadata stays compact; provenance payloads have their own rows.
     // Refuse obsolete inline arrays and require the native keyed representation.
     let bootstrap_columns = connection

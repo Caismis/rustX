@@ -115,6 +115,12 @@ pub struct RuntimeLayer<P = crate::model::authoring::Provider, E = AuthoredEnvir
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub providers: Option<BTreeMap<String, P>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hooks: Option<Vec<crate::runtime::hooks::HookRule>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hook_grants: Option<Vec<crate::runtime::hooks::WorkspaceHookGrant>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phase_budget_ms: Option<BTreeMap<rustx_types::hooks::HookPhase, u64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub models: Option<BTreeMap<String, crate::model::authoring::Model>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub schema_version: Option<u32>,
@@ -146,6 +152,9 @@ impl<P, E> Default for RuntimeLayer<P, E> {
     fn default() -> Self {
         Self {
             providers: None,
+            hooks: None,
+            hook_grants: None,
+            phase_budget_ms: None,
             models: None,
             schema_version: None,
             app_server: None,
@@ -171,6 +180,10 @@ impl<P, E> RuntimeLayer<P, E> {
         environment: impl FnOnce(E) -> F,
     ) -> RuntimeLayer<Q, F> {
         RuntimeLayer {
+            // Execution targets and grant bindings are native-only authority.
+            hooks: None,
+            hook_grants: None,
+            phase_budget_ms: self.phase_budget_ms,
             providers: self.providers.map(|values| {
                 values
                     .into_iter()
@@ -636,9 +649,24 @@ impl RuntimeLayer {
 
     pub fn overlay(&mut self, layer: Self, origin: &Origin, origins: &mut Origins) {
         replace_units!(self, layer, "", origin, origins;
-            schema_version, agent_id, approval_mode,
+            schema_version, agent_id, approval_mode, hook_grants, phase_budget_ms,
             model_timeout_policy, tool_deadline_policy, mcp_startup_policy, subagents
         );
+        if let Some(rules) = layer.hooks {
+            let destination = self.hooks.get_or_insert_default();
+            for mut rule in rules {
+                rule.workspace = !matches!(origin, Origin::User { .. });
+                rule.document = match origin {
+                    Origin::Workspace { document, .. } | Origin::User { document, .. } => {
+                        Some(document.clone())
+                    }
+                    _ => None,
+                };
+                let scope = if rule.workspace { "workspace" } else { "user" };
+                origins.insert(format!("hooks.{scope}.{}", rule.id), origin.clone());
+                destination.push(rule);
+            }
+        }
         named(
             &mut self.providers,
             layer.providers,
@@ -682,8 +710,32 @@ impl RuntimeLayer {
             schema_version,
             agent_id,
             approval_mode,
-            environment
+            environment,
+            hooks,
+            hook_grants,
+            phase_budget_ms
         );
+        let mut grants = std::collections::BTreeSet::new();
+        for grant in &config.hook_grants {
+            grant.validate()?;
+            if !grants.insert((&grant.workspace, &grant.rule_id)) {
+                return Err("duplicate Workspace hook grant".into());
+            }
+        }
+        let mut ids = std::collections::BTreeSet::new();
+        for rule in &config.hooks {
+            rule.validate()?;
+            if !ids.insert((rule.workspace, &rule.id)) {
+                return Err("duplicate hook id in the same scope".into());
+            }
+        }
+        if config
+            .phase_budget_ms
+            .values()
+            .any(|ms| *ms == 0 || *ms > i64::MAX as u64)
+        {
+            return Err("invalid hook phase wait budget".into());
+        }
         if let Some(layer) = self.agent {
             let mut profile = config.agent;
             apply!(layer, profile, description, agents, workflows, agents_md);

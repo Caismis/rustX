@@ -109,7 +109,7 @@ async fn shutdown_gates_further_admission() {
         .await
         .expect("accepted after activation");
     assert!(matches!(
-        fixture.runtime.submit_inbound(text_content("late")),
+        fixture.runtime.submit_inbound(text_content("late")).await,
         Err(InboundAdmissionError::Shutdown)
     ));
 }
@@ -219,10 +219,12 @@ async fn shutdown_propagates_existing_user_cancellation_to_pending_interaction()
         .expect("Runtime Client subscription");
 
     runtime.activate();
-    let accepted = attachment.handle_request(RuntimeClientRequest::SubmitInbound {
-        id: RequestId::new(1),
-        content: text_content("request approval"),
-    });
+    let accepted = attachment
+        .handle_request_async(RuntimeClientRequest::SubmitInbound {
+            id: RequestId::new(1),
+            content: text_content("request approval"),
+        })
+        .await;
     assert!(matches!(
         accepted.result,
         Some(RuntimeClientResult::InboundAccepted { .. })
@@ -488,8 +490,8 @@ async fn submit_linearizes_before_shutdown_when_acceptance_wins() {
     // acceptance has not yet committed.
     let submit_runtime = fixture.runtime.clone();
     let submit_task = tokio::task::spawn_blocking(move || {
-        submit_runtime
-            .submit_inbound(text_content("raced"))
+        tokio::runtime::Handle::current()
+            .block_on(submit_runtime.submit_inbound(text_content("raced")))
             .expect("acceptance linearized before shutdown")
     });
     let submit_entered = {
@@ -535,7 +537,7 @@ async fn submit_linearizes_before_shutdown_when_acceptance_wins() {
         .expect("shutdown completed after submit released the lock");
     // Shutdown is now authoritative: no later acceptance succeeds.
     assert!(matches!(
-        fixture.runtime.submit_inbound(text_content("late")),
+        fixture.runtime.submit_inbound(text_content("late")).await,
         Err(InboundAdmissionError::Shutdown)
     ));
 }
@@ -575,6 +577,7 @@ async fn shutdown_linearizes_before_acceptance_commits_nothing() {
     let first = fixture
         .runtime
         .submit_inbound(text_content("before"))
+        .await
         .expect("pre-shutdown acceptance");
     assert_eq!(first.inbound_sequence.get(), 1);
     admission_gate.wait_entered();
@@ -596,7 +599,7 @@ async fn shutdown_linearizes_before_acceptance_commits_nothing() {
     release.await.expect("release parked admission");
     shutdown_task.await.expect("shutdown completed");
     assert!(matches!(
-        fixture.runtime.submit_inbound(text_content("late")),
+        fixture.runtime.submit_inbound(text_content("late")).await,
         Err(InboundAdmissionError::Shutdown)
     ));
 
@@ -655,7 +658,11 @@ async fn mcp_failure_and_lifecycle_closure_are_atomic_before_inbound() {
     let submit_runtime = fixture.runtime.clone();
     let (submit_tx, mut submit_rx) = tokio::sync::oneshot::channel();
     let submit = tokio::spawn(async move {
-        let _ = submit_tx.send(submit_runtime.submit_inbound(text_content("late inbound")));
+        let _ = submit_tx.send(
+            submit_runtime
+                .submit_inbound(text_content("late inbound"))
+                .await,
+        );
     });
     submit_arrival.notified().await;
     assert!(
@@ -715,6 +722,7 @@ async fn mcp_failure_closes_attempt_admission_before_worker_boundary() {
     fixture
         .runtime
         .submit_inbound(text_content("pending before failure"))
+        .await
         .expect("inbound is accepted before the failure wins");
     admission_gate.wait_entered();
 
@@ -795,6 +803,7 @@ async fn foreground_executor_observes_the_winning_runtime_shutdown_cause() {
     runtime.activate();
     runtime
         .submit_inbound(text_content("start the foreground tool"))
+        .await
         .expect("accepted");
     within_liveness_guard(
         "the foreground tool to start before any cancellation",
@@ -851,6 +860,7 @@ async fn first_cancellation_cause_survives_a_later_runtime_drain() {
     runtime.activate();
     runtime
         .submit_inbound(text_content("start the foreground tool"))
+        .await
         .expect("accepted");
     within_liveness_guard(
         "the foreground tool to start before any cancellation",
@@ -932,6 +942,7 @@ async fn shutdown_waits_for_executor_physical_settlement() {
     runtime.activate();
     runtime
         .submit_inbound(text_content("start the foreground tool"))
+        .await
         .expect("accepted");
     within_liveness_guard(
         "the foreground tool to start before any cancellation",
@@ -1016,6 +1027,7 @@ async fn shutdown_waits_for_confirmed_settlement_then_drains() {
     runtime.activate();
     runtime
         .submit_inbound(text_content("start the foreground tool"))
+        .await
         .expect("accepted");
     within_liveness_guard(
         "the foreground tool to start before any cancellation",
@@ -1131,6 +1143,7 @@ async fn shutdown_drains_past_unconfirmed_settlement() {
     runtime.activate();
     runtime
         .submit_inbound(text_content("start the foreground tool"))
+        .await
         .expect("accepted");
     within_liveness_guard(
         "the foreground tool to start before any cancellation",
@@ -1401,6 +1414,7 @@ async fn attempt_task_exit_belongs_to_the_quiescence_proof() {
     fixture
         .runtime
         .submit_inbound(text_content("one turn"))
+        .await
         .expect("accepted");
     attempt_exit_gate.wait_entered();
     assert!(
@@ -1471,7 +1485,7 @@ async fn attempt_task_exit_belongs_to_the_quiescence_proof() {
     );
     assert_eq!(store.load_canonical().expect("canonical"), canonical_before);
     assert!(matches!(
-        fixture.runtime.submit_inbound(text_content("late")),
+        fixture.runtime.submit_inbound(text_content("late")).await,
         Err(InboundAdmissionError::Shutdown)
     ));
 }
@@ -1501,6 +1515,7 @@ async fn drain_linearization_precedes_the_refused_acceptance() {
     let first = fixture
         .runtime
         .submit_inbound(text_content("before"))
+        .await
         .expect("pre-shutdown acceptance");
     assert_eq!(first.inbound_sequence.get(), 1);
     admission_gate.wait_entered();
@@ -1512,7 +1527,7 @@ async fn drain_linearization_precedes_the_refused_acceptance() {
     let late_runtime = fixture.runtime.clone();
     tokio::spawn(async move {
         release_rx.await.expect("release channel stays open");
-        let _ = late_tx.send(late_runtime.submit_inbound(text_content("racing")));
+        let _ = late_tx.send(late_runtime.submit_inbound(text_content("racing")).await);
     });
 
     let (done_tx, done_rx) = tokio::sync::oneshot::channel();
@@ -2226,6 +2241,7 @@ async fn runtime_shutdown_waits_for_foreground_process_terminality() {
     runtime.activate();
     runtime
         .submit_inbound(text_content("run the supervised process"))
+        .await
         .expect("accepted");
 
     tokio::time::timeout(
@@ -2357,6 +2373,7 @@ async fn runtime_shutdown_closes_parallel_foreground_start_frontier() {
     runtime.activate();
     runtime
         .submit_inbound(text_content("run parallel tools"))
+        .await
         .expect("accepted");
     tool_start_reached
         .wait_for(|reached| *reached)
@@ -2436,6 +2453,7 @@ async fn runtime_shutdown_before_model_turn_start_never_starts_the_request() {
     runtime.activate();
     runtime
         .submit_inbound(text_content("shutdown before start"))
+        .await
         .expect("accepted");
     pre_start.await_park(1).await;
 
@@ -2576,6 +2594,7 @@ async fn runtime_shutdown_waits_for_started_model_settlement_and_blocks_late_eff
     runtime.activate();
     runtime
         .submit_inbound(text_content("park the provider"))
+        .await
         .expect("accepted");
 
     // The provider stream is open and owned by the attempt, and the
@@ -2726,7 +2745,9 @@ async fn runtime_shutdown_waits_for_started_model_settlement_and_blocks_late_eff
         "background ownership"
     );
     assert!(matches!(
-        runtime.submit_inbound(text_content("post-quiescence")),
+        runtime
+            .submit_inbound(text_content("post-quiescence"))
+            .await,
         Err(InboundAdmissionError::Shutdown)
     ));
     assert_eq!(

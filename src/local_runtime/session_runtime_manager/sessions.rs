@@ -191,6 +191,16 @@ impl SessionRuntimeManager {
         self.create_session_inner(settings, dynamic_tools, Some(claim))
             .await
     }
+    #[cfg(test)]
+    async fn after_create_visibility(&self) {
+        let hooks = self.configuration.test_hooks.clone();
+        // A parked creator must not pin its newly spawned loading flight
+        // in Tokio's worker-local LIFO slot.
+        tokio::task::spawn_blocking(move || hooks.reach("create_after_visibility"))
+            .await
+            .expect("creation visibility test hook");
+    }
+
     async fn create_session_inner(
         &self,
         mut settings: super::super::session::SessionPersistentState,
@@ -245,6 +255,9 @@ impl SessionRuntimeManager {
                     dynamic_tools,
                     Some(capture.clone()),
                     local.as_ref().map(|pending| pending.session.clone()),
+                    local
+                        .as_ref()
+                        .map(super::execution::local_sessions::PendingClient::hook_scope),
                     || {
                         local.as_ref().map_or(
                             Ok(()),
@@ -286,14 +299,7 @@ impl SessionRuntimeManager {
             );
         }
         #[cfg(test)]
-        {
-            let hooks = self.configuration.test_hooks.clone();
-            // A parked creator must not pin its newly spawned loading flight
-            // in Tokio's worker-local LIFO slot.
-            tokio::task::spawn_blocking(move || hooks.reach("create_after_visibility"))
-                .await
-                .expect("creation visibility test hook");
-        }
+        self.after_create_visibility().await;
         let mut application = self.applications.lock();
         application.register_session_scope(result.session.id.to_string(), &capture);
         self.applications.notify(&application);

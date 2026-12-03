@@ -677,6 +677,7 @@ async fn btw_runs_while_the_primary_tool_is_physically_parked_without_changing_i
                 text: "Run primary tool".into(),
             },
         )])
+        .await
         .unwrap();
     await_started(
         &mut started,

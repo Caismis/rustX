@@ -3595,3 +3595,455 @@ fn recovered_adopted_interrupt(initial: &str, resumed: &str, disable_on_reopen: 
         );
     }
 }
+
+/// The same accepted call has three different hook receipts across these cuts.
+/// Only native repair may produce the missing canonical tool result.
+#[test]
+fn hook_gate_crash_preserves_known_evidence_without_replaying_dispatch() {
+    use rustx_types::hooks::{HookDecision, HookDisposition, HookOutcome};
+    use std::io::Write as _;
+    for (point, started, known) in [
+        ("before:hook_dispatch_claim", false, false),
+        ("after:hook_dispatch_claim", false, false),
+        ("after:hook_result_recorded", true, true),
+    ] {
+        let lab = Lab::new();
+        let mut config = std::fs::OpenOptions::new()
+            .append(true)
+            .open(lab.root().join("rustx.toml"))
+            .unwrap();
+        config.write_all(br#"
+[[hooks]]
+id = "veto"
+phase = "pre_tool_use"
+deadline_ms = 10000
+[hooks.handler]
+type = "command"
+argv = ["/bin/sh", "-c", """cat >/dev/null && echo ran >> hook-starts && printf '%s' '{"version":1,"result":{"decision":"deny","reason":"test veto"}}'"""]
+"#).unwrap();
+        drop(config);
+        let mut process = lab.spawn(child::TOOL_TURN, Some(point));
+        process.wait_reached(point);
+        process.sigkill();
+        let durable = lab.durable();
+        let assistant = durable
+            .canonical()
+            .into_iter()
+            .find(|m| matches!(m, MessageBlock::Assistant(_)))
+            .unwrap();
+        durable.recover();
+        let runs = durable
+            .store()
+            .read_hook_runs(&format!("{}:pre", assistant.id()))
+            .unwrap();
+        assert_eq!(runs.len(), 1);
+        assert_eq!(
+            runs[0].disposition,
+            Some(HookDisposition::DisplacedByRecoveryTerminal)
+        );
+        match (&runs[0].outcome, point) {
+            (None, "before:hook_dispatch_claim")
+            | (Some(HookOutcome::OutcomeUnknown), "after:hook_dispatch_claim") => {}
+            (
+                Some(HookOutcome::Returned {
+                    reply: HookDecision::Deny { reason },
+                }),
+                _,
+            ) if known && reason == "test veto" => {}
+            other => panic!("unexpected recovered gate {other:?}"),
+        }
+        assert_eq!(
+            durable
+                .canonical()
+                .iter()
+                .filter(|m| matches!(m, MessageBlock::Tool(_)))
+                .count(),
+            1
+        );
+        assert_eq!(
+            std::fs::read_to_string(lab.workspace().join("hook-starts")).unwrap_or_default(),
+            if started { "ran\n" } else { "" }
+        );
+    }
+}
+
+#[test]
+fn hook_prompt_recovery_preserves_the_input_id_outside_the_inbox() {
+    use crate::durable::hooks::HookSubmissionStatus;
+    use rustx_types::hooks::{HookDecision, HookOutcome};
+    use std::io::Write as _;
+    let key = format!("app-server:{}", child::PROMPT_ID);
+    for (point, expired) in [
+        ("before:hook_dispatch_claim", false),
+        ("before:hook_dispatch_claim", true),
+        ("after:hook_dispatch_claim", false),
+        ("after:hook_result_recorded", false),
+    ] {
+        let lab = Lab::new();
+        let mut document = std::fs::OpenOptions::new()
+            .append(true)
+            .open(lab.root().join("rustx.toml"))
+            .unwrap();
+        writeln!(
+            document,
+            "\n[phase_budget_ms]\nuser_prompt_submit = {}",
+            if expired { 500 } else { 30000 }
+        )
+        .unwrap();
+        document.write_all(br#"
+[[hooks]]
+id = "check-input"
+phase = "user_prompt_submit"
+deadline_ms = 10000
+[hooks.handler]
+type = "command"
+argv = ["/bin/sh","-c","""cat >/dev/null && echo ran >> prompt-starts && printf '%s' '{"version":1,"result":{"decision":"deny","reason":"not accepted"}}'"""]
+"#).unwrap();
+        drop(document);
+        let mut original = lab.spawn(child::HOOK_PROMPT, Some(point));
+        original.wait_reached(point);
+        original.sigkill();
+        assert_eq!(
+            lab.durable().store().hook_submission_status(&key).unwrap(),
+            Some(HookSubmissionStatus::Checking)
+        );
+        if expired {
+            std::thread::sleep(std::time::Duration::from_millis(501));
+        }
+        let mut resumed = lab.spawn(child::RESUME_HOOK_PROMPT, None);
+        resumed.wait_note("prompt-rejected");
+        resumed.sigkill();
+        let durable = lab.durable();
+        let store = durable.store();
+        assert!(matches!(
+            store.hook_submission_status(&key).unwrap(),
+            Some(HookSubmissionStatus::Rejected { .. })
+        ));
+        assert!(store.lookup_inbound(&key).unwrap().is_none());
+        assert_eq!(store.load_pending().unwrap(), []);
+        assert_eq!(
+            durable.count_events(|event| matches!(event, RuntimeEvent::AttemptStarted { .. })),
+            0
+        );
+        let runs = store.read_hook_runs(&key).unwrap();
+        assert_eq!(runs.len(), 1);
+        let expected = if expired {
+            HookOutcome::PhaseBudgetExhausted
+        } else if point == "after:hook_dispatch_claim" {
+            HookOutcome::OutcomeUnknown
+        } else {
+            HookOutcome::Returned {
+                reply: HookDecision::Deny {
+                    reason: "not accepted".into(),
+                },
+            }
+        };
+        assert_eq!(runs[0].outcome.as_ref(), Some(&expected));
+        let marker =
+            std::fs::read_to_string(lab.workspace().join("prompt-starts")).unwrap_or_default();
+        assert_eq!(
+            marker,
+            if matches!(expected, HookOutcome::Returned { .. }) {
+                "ran\n"
+            } else {
+                ""
+            }
+        );
+    }
+}
+
+fn configure_stop_continuation(lab: &Lab) {
+    use std::io::Write as _;
+    let mut config = std::fs::OpenOptions::new()
+        .append(true)
+        .open(lab.root().join("rustx.toml"))
+        .unwrap();
+    config.write_all(br#"
+[[hooks]]
+id = "extra-step"
+phase = "stop"
+deadline_ms = 10000
+[hooks.handler]
+type = "command"
+argv = ["/bin/sh","-c","""cat >/dev/null && echo ran >> stop-starts && printf '%s' '{"version":1,"result":{"decision":"continue_once","reason":"verify"}}'"""]
+"#).unwrap();
+}
+
+#[test]
+fn hook_stop_crash_resumes_the_same_attempt_without_a_new_human_turn() {
+    for point in ["after:settle_model_turn", "after:hook_continuation_queued"] {
+        let lab = Lab::new();
+        configure_stop_continuation(&lab);
+        let mut original = lab.spawn(child::TEXT_TURN, Some(point));
+        original.wait_reached(point);
+        original.sigkill();
+        {
+            let durable = lab.durable();
+            assert_eq!(
+                durable.count_events(|e| matches!(e, RuntimeEvent::AttemptCompleted { .. })),
+                0
+            );
+            assert_eq!(
+                durable.count_events(|e| matches!(e, RuntimeEvent::TurnCompleted)),
+                1
+            );
+        }
+        let mut resumed = lab.spawn(child::RESUME_IDLE, Some("after:settle_model_turn"));
+        resumed.wait_reached("after:settle_model_turn");
+        resumed.sigkill();
+        let durable = lab.durable();
+        assert_eq!(
+            durable.count_events(|e| matches!(e, RuntimeEvent::AttemptStarted { .. })),
+            1
+        );
+        assert_eq!(
+            durable.count_events(|e| matches!(e, RuntimeEvent::AttemptCompleted { .. })),
+            1
+        );
+        assert_eq!(
+            durable.count_events(|e| matches!(e, RuntimeEvent::ModelRequestStarted { .. })),
+            2
+        );
+        assert_eq!(
+            std::fs::read_to_string(lab.workspace().join("stop-starts")).unwrap(),
+            "ran\n"
+        );
+    }
+}
+
+#[test]
+fn hook_stop_reopened_queued_continuation_yields_to_cancellation_and_human_steering() {
+    use rustx_types::hooks::HookDisposition;
+    for (scenario, disposition, starts) in [
+        (
+            child::RESUME_STOP_CANCEL,
+            HookDisposition::DisplacedByCancellation,
+            1,
+        ),
+        (
+            child::RESUME_STOP_STEER,
+            HookDisposition::DisplacedBySteering,
+            2,
+        ),
+    ] {
+        let lab = Lab::new();
+        configure_stop_continuation(&lab);
+        let point = "after:hook_continuation_queued";
+        let mut original = lab.spawn(child::TEXT_TURN, Some(point));
+        original.wait_reached(point);
+        original.sigkill();
+        let mut recovered = lab.spawn(scenario, None);
+        recovered.wait_note("stop-settled");
+        recovered.sigkill();
+        let durable = lab.durable();
+        assert_eq!(
+            durable.count_events(|e| matches!(e, RuntimeEvent::AttemptStarted { .. })),
+            1
+        );
+        assert_eq!(
+            durable.count_events(|e| matches!(e, RuntimeEvent::ModelRequestStarted { .. })),
+            starts
+        );
+        assert_eq!(
+            durable.count_events(|e| matches!(
+                e,
+                RuntimeEvent::AttemptCompleted { .. } | RuntimeEvent::AttemptCancelled { .. }
+            )),
+            1
+        );
+        assert_eq!(
+            durable.count_events(
+                |e| matches!(e,RuntimeEvent::HookRunSettled{disposition:d,..} if *d==disposition)
+            ),
+            1
+        );
+        assert!(!durable.canonical().iter().any(|m|matches!(m,MessageBlock::User(u) if
+            u.kind==crate::message::types::InboundKind::Context(crate::message::types::ContextKind::HookContinuation))));
+        assert_eq!(
+            std::fs::read_to_string(lab.workspace().join("stop-starts")).unwrap(),
+            "ran\n"
+        );
+    }
+}
+
+#[test]
+fn hook_stop_first_failure_skips_the_continuation_rule_live_and_after_owner_death() {
+    use rustx_types::hooks::{HookDisposition, HookOutcome};
+    use std::io::Write as _;
+    for crash in [false, true] {
+        let lab = Lab::new();
+        let mut config = std::fs::OpenOptions::new()
+            .append(true)
+            .open(lab.root().join("rustx.toml"))
+            .unwrap();
+        config.write_all(br#"
+[[hooks]]
+id = "fails"
+phase = "stop"
+deadline_ms = 10000
+[hooks.handler]
+type = "command"
+argv = ["/bin/sh","-c","cat >/dev/null && exit 1"]
+[[hooks]]
+id = "extra-step"
+phase = "stop"
+deadline_ms = 10000
+[hooks.handler]
+type = "command"
+argv = ["/bin/sh","-c","""cat >/dev/null && echo ran >> forbidden-stop && printf '%s' '{"version":1,"result":{"decision":"continue_once","reason":"verify"}}'"""]
+"#).unwrap();
+        drop(config);
+        let point = "after:hook_dispatch_claim";
+        let mut original = lab.spawn(child::TEXT_TURN, crash.then_some(point));
+        if crash {
+            original.wait_reached(point);
+            original.sigkill();
+            let mut resumed = lab.spawn(child::RESUME_STOP_SETTLED, None);
+            resumed.wait_note("stop-settled");
+            resumed.sigkill();
+        } else {
+            original.wait_note("settled");
+            original.sigkill();
+        }
+        let durable = lab.durable();
+        assert_eq!(
+            durable.count_events(|e| matches!(e, RuntimeEvent::ModelRequestStarted { .. })),
+            1
+        );
+        assert_eq!(
+            durable.count_events(|e| matches!(e, RuntimeEvent::AttemptCompleted { .. })),
+            1
+        );
+        let messages = durable.canonical();
+        let assistant = messages
+            .iter()
+            .find(|m| matches!(m, MessageBlock::Assistant(_)))
+            .unwrap();
+        let rows = durable
+            .store()
+            .read_hook_runs(&format!("{}:stop", assistant.id()))
+            .unwrap();
+        assert_eq!(rows.len(), 2);
+        if crash {
+            assert_eq!(rows[0].outcome, Some(HookOutcome::OutcomeUnknown));
+        } else {
+            assert!(matches!(
+                rows[0].outcome,
+                Some(HookOutcome::HandlerFailed { .. })
+            ));
+        }
+        assert_eq!(
+            rows[1].disposition,
+            Some(HookDisposition::SkippedAfterPriorFailure)
+        );
+        assert!(rows[1].outcome.is_none());
+        assert!(!lab.workspace().join("forbidden-stop").exists());
+    }
+}
+
+#[test]
+fn mixed_hook_batch_crash_keeps_one_result_per_sibling_and_truthful_gate_receipts() {
+    use rustx_types::hooks::{HookDecision, HookDisposition, HookOutcome};
+    use std::io::Write as _;
+    for applied in [false, true] {
+        let lab = Lab::new();
+        let mut config = std::fs::OpenOptions::new()
+            .append(true)
+            .open(lab.root().join("rustx.toml"))
+            .unwrap();
+        config.write_all(br#"
+[[hooks]]
+id = "veto-read"
+phase = "pre_tool_use"
+tool_id = "builtin:read"
+deadline_ms = 30000
+[hooks.handler]
+type = "command"
+argv = ["/bin/sh","-c","""cat >/dev/null; while ! test -f hook-sibling-start; do sleep 0.02; done; printf '%s' '{"version":1,"result":{"decision":"deny","reason":"denied A"}}'"""]
+[[hooks]]
+id = "observer"
+phase = "post_tool_use"
+deadline_ms = 10000
+[hooks.handler]
+type = "command"
+argv = ["/bin/sh","-c","""cat >> post-starts; printf '%s' '{"version":1,"result":{"decision":"observe"}}'"""]
+"#).unwrap();
+        drop(config);
+        let point = if applied {
+            "after:append_canonical_batch"
+        } else {
+            "after:hook_result_recorded"
+        };
+        if !applied {
+            std::fs::write(lab.workspace().join("hook-hold"), "hold").unwrap();
+        }
+        let mut original = lab.spawn(child::HOOK_MIXED_BATCH, Some(point));
+        original.wait_reached(point);
+        original.sigkill();
+        if !applied {
+            std::fs::remove_file(lab.workspace().join("hook-hold")).unwrap();
+            let mut repair = lab.spawn(child::RESUME_IDLE, Some("after:repair_tool_turns"));
+            repair.wait_reached("after:repair_tool_turns");
+            repair.sigkill();
+        }
+        let durable = lab.durable();
+        durable.recover();
+        let messages = durable.canonical();
+        let assistant = messages
+            .iter()
+            .find(|m| matches!(m, MessageBlock::Assistant(_)))
+            .unwrap();
+        let results = messages
+            .iter()
+            .filter_map(|m| {
+                if let MessageBlock::Tool(tool) = m {
+                    Some(tool)
+                } else {
+                    None
+                }
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            results
+                .iter()
+                .map(|t| t.tool_call_id.as_str())
+                .collect::<Vec<_>>(),
+            ["gate-A", "sibling-B"]
+        );
+        assert_eq!(
+            matches!(results[0].result.status, ToolExecutionStatus::Denied { .. }),
+            applied
+        );
+        let pre = durable
+            .store()
+            .read_hook_runs(&format!("{}:pre", assistant.id()))
+            .unwrap();
+        assert_eq!(pre.len(), 1);
+        assert!(matches!(
+            &pre[0].outcome,
+            Some(HookOutcome::Returned {
+                reply: HookDecision::Deny { .. }
+            })
+        ));
+        assert_eq!(
+            pre[0].disposition,
+            Some(if applied {
+                HookDisposition::Denied
+            } else {
+                HookDisposition::DisplacedByRecoveryTerminal
+            })
+        );
+        let post = durable
+            .store()
+            .read_hook_runs(&format!("{}:post", assistant.id()))
+            .unwrap();
+        assert_eq!(post.len(), usize::from(applied));
+        if applied {
+            assert_eq!(
+                post[0].disposition,
+                Some(HookDisposition::DisplacedByRecoveryTerminal)
+            );
+        }
+        assert!(!lab.workspace().join("post-starts").exists());
+    }
+}

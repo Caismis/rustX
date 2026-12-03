@@ -192,6 +192,33 @@ pub struct PendingInboundItem {
     pub correlation: Option<String>,
 }
 
+impl PendingInboundItem {
+    pub(crate) fn is_user_mutable(&self) -> bool {
+        self.message.source == UserSource::Human
+            && matches!(
+                self.message.kind,
+                InboundKind::Message | InboundKind::QueuedMessage
+            )
+            && self
+                .correlation
+                .as_deref()
+                .is_none_or(|id| id.starts_with("app-server:"))
+    }
+
+    /// Whether a user can replace this pending item's body with plain text.
+    #[must_use]
+    pub fn can_edit_text(&self, text: &str) -> bool {
+        self.is_user_mutable()
+            && !text.trim().is_empty()
+            && !self.message.content.is_empty()
+            && self
+                .message
+                .content
+                .iter()
+                .all(|block| matches!(block, UserContentBlock::Text(_)))
+    }
+}
+
 /// One finite watermark-bounded pending batch.
 ///
 /// A batch is non-empty, its items are in model delivery order, and its
@@ -783,6 +810,7 @@ pub trait ConversationInboundCapability: Send + Sync + 'static {
         &self,
         expected: &PendingInboundRef,
         text: &str,
+        submission_key: Option<&str>,
     ) -> Result<PendingMutationOutcome, ConversationStoreError>;
     /// Removes exactly one pending occurrence without cancelling execution.
     fn remove_pending(
@@ -902,8 +930,9 @@ impl<T: ConversationStore + ?Sized> ConversationInboundCapability for T {
         &self,
         expected: &PendingInboundRef,
         text: &str,
+        submission_key: Option<&str>,
     ) -> Result<PendingMutationOutcome, ConversationStoreError> {
-        InboxStore::edit_pending(self, expected, text)
+        InboxStore::edit_pending_correlated(self, expected, text, submission_key)
     }
     fn remove_pending(
         &self,
@@ -1105,8 +1134,10 @@ impl ConversationInboundCapability for StoreInboundCapability {
         &self,
         expected: &PendingInboundRef,
         text: &str,
+        submission_key: Option<&str>,
     ) -> Result<PendingMutationOutcome, ConversationStoreError> {
-        self.store.edit_pending(expected, text)
+        self.store
+            .edit_pending_correlated(expected, text, submission_key)
     }
     fn remove_pending(
         &self,
@@ -1283,6 +1314,15 @@ pub trait InboxStore: Send + Sync + 'static {
         &self,
         expected: &PendingInboundRef,
         text: &str,
+    ) -> Result<PendingMutationOutcome, ConversationStoreError> {
+        self.edit_pending_correlated(expected, text, None)
+    }
+    /// Applies the edit and consumes any matching hook approval in the same transaction.
+    fn edit_pending_correlated(
+        &self,
+        expected: &PendingInboundRef,
+        text: &str,
+        submission_key: Option<&str>,
     ) -> Result<PendingMutationOutcome, ConversationStoreError>;
     /// Removes exactly one pending occurrence without cancelling execution.
     fn remove_pending(

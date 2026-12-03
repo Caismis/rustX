@@ -539,6 +539,77 @@ fn bound_error(message: &str) -> String {
     bounded_text_preview(message.as_bytes(), LIMIT).0
 }
 
+impl McpRuntimeBinding {
+    pub(crate) fn hook_contract(&self, name: &str) -> Option<CanonicalMcpTool> {
+        self.connection()
+            .catalog_snapshot()?
+            .1
+            .ok()?
+            .tools
+            .into_iter()
+            .find(|tool| tool.name == name)
+    }
+
+    pub(crate) async fn call_hook(
+        &self,
+        expected: &CanonicalMcpTool,
+        arguments: serde_json::Value,
+        cancel: &crate::runtime::cancellation::ExecutionCancellation,
+        authorized: &crate::runtime::hooks::DispatchAuthority,
+    ) -> Result<serde_json::Value, rustx_types::hooks::HookOutcome> {
+        use rustx_types::hooks::HookOutcome;
+        let failed = |detail: &str| HookOutcome::HandlerFailed {
+            detail: detail.into(),
+        };
+        let context = invocation::HookContext {
+            cancellation: cancel,
+            authorized,
+        };
+        if !authorized() {
+            return Err(failed("hook grant revoked before MCP validation"));
+        }
+        let _lease = self
+            .acquire_lease()
+            .ok_or_else(|| failed("MCP generation retired before dispatch"))?;
+        let (transport, epoch) = self
+            .connection()
+            .validate_tool(expected, &context)
+            .await
+            .map_err(|_| failed("MCP tool contract unavailable or changed"))?;
+        let runtime = transport.runtime();
+        let started = std::time::Instant::now();
+        let outcome = runtime
+            .raw_call(
+                (&expected.name, Some(epoch)),
+                None,
+                arguments,
+                &context,
+                transport.generation(),
+                started,
+            )
+            .await;
+        match outcome {
+            invocation::McpCallOutcome::Returned(result) => {
+                if result.is_error == Some(true) {
+                    return Err(failed("MCP handler returned isError"));
+                }
+                let mut value = result
+                    .structured_content
+                    .ok_or_else(|| failed("MCP handler omitted structuredContent"))?;
+                diagnostics::peer_json(&mut value, &runtime.credentials);
+                Ok(value)
+            }
+            invocation::McpCallOutcome::Terminal(result) => Err(match result.status {
+                crate::tools::types::ToolExecutionStatus::OutcomeUnknown { .. } => {
+                    HookOutcome::OutcomeUnknown
+                }
+                crate::tools::types::ToolExecutionStatus::TimedOut => HookOutcome::TimedOut,
+                _ => failed("MCP hook did not return a terminal reply"),
+            }),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{

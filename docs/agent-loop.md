@@ -751,10 +751,7 @@ Issue #56 adds exactly two phase-specific typed seams. They live on one
 (`src/agent/lifecycle.rs`), passed to `AgentExecution::new`.
 `AttemptLifecycle::inert()` is the identity configuration: the policy always
 enters and no observers are registered, so no deferred context is produced.
-Because the configuration is required and total, no execution path branches on
-"is a hook attached?", so attaching a seam cannot change ordering,
-cancellation, or settlement semantics. There is no hook registry, no chain, no
-middleware, and no around-dispatch wrapper.
+The native admission and observer seams retain their existing ordering. Root Conversations also dispatch configured lifecycle hooks at their durable decision boundaries.
 
 The pre-step phase has exactly **one** owner per attempt rather than a chain.
 A chain would require a second deterministic ordering model purely to sequence
@@ -1362,7 +1359,7 @@ These are absent by decision, not as TODO compatibility hooks:
   child's own `ConversationObservation` stream, forwarded to the parent
   registry's read model, never an Agent Loop control seam and never a
   second authority.
-- **`TurnStoppingPolicy` / forced continuation** — no native owner exists.
+A matching `Stop` hook can request one continuation per Attempt. Native model settlement commits the Assistant and TurnCompleted before running the handlers. Cancellation and eligible Human steering take precedence through the next model-start commit; that commit consumes the queued HookContinuation context.
 
 ## 4.4 The publication boundary of a model turn (FND-03 / Issue #108)
 

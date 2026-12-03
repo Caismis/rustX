@@ -273,6 +273,15 @@ fn terminal_owner(
 ) -> Result<Option<u64>, ConversationStoreError> {
     let before = event.sequence;
     match &event.event {
+        E::HookRunSettled { run, .. } => {
+            let started = format!("hook:{}:hook_run_started", run.run_id);
+            Ok(find(
+                connection,
+                "SELECT sequence FROM events WHERE event_id=?1 AND sequence<?2",
+                params![started, before],
+            )?
+            .or(Some(before)))
+        }
         E::ToolExecutionStarted { .. } => {
             Ok(tool_request_owner(connection, event)?.or(Some(before)))
         }
@@ -906,6 +915,72 @@ fn data(
         | E::SubagentTerminalPublished { .. }
         | E::SubagentTerminalSettled { .. }
         | E::InteractionSettled { .. } => foreign_terminal_data(event),
+        E::HookRunStarted { run, input } => {
+            fields.push(value_source(
+                TraceFieldKind::HookInput,
+                event.sequence,
+                vec!["event".into(), "input".into()],
+                input,
+            )?);
+            Ok(TraceFactData::Hook {
+                run: run.clone(),
+                outcome: None,
+                disposition: None,
+            })
+        }
+        E::HookRunSettled {
+            run,
+            outcome,
+            disposition,
+            evidence,
+        } => {
+            use rustx_types::hooks::HookEvidence;
+            let path = |name: &str| vec!["event".into(), "evidence".into(), name.into()];
+            match evidence.as_deref() {
+                Some(HookEvidence::Command { stdout, stderr, .. }) => {
+                    fields.push(value_source(
+                        TraceFieldKind::HookStdout,
+                        event.sequence,
+                        path("stdout"),
+                        stdout,
+                    )?);
+                    fields.push(value_source(
+                        TraceFieldKind::HookStderr,
+                        event.sequence,
+                        path("stderr"),
+                        stderr,
+                    )?);
+                }
+                Some(HookEvidence::McpTool {
+                    arguments, reply, ..
+                }) => {
+                    fields.push(value_source(
+                        TraceFieldKind::HookMcpArguments,
+                        event.sequence,
+                        path("arguments"),
+                        arguments,
+                    )?);
+                    fields.push(value_source(
+                        TraceFieldKind::HookMcpReply,
+                        event.sequence,
+                        path("reply"),
+                        reply,
+                    )?);
+                }
+                None => {}
+            }
+            fields.push(value_source(
+                TraceFieldKind::HookOutcome,
+                event.sequence,
+                vec!["event".into(), "outcome".into()],
+                outcome,
+            )?);
+            Ok(TraceFactData::Hook {
+                run: run.clone(),
+                outcome: outcome.clone(),
+                disposition: Some(*disposition),
+            })
+        }
         E::ConfigurationApplied { change } => Ok(TraceFactData::Configuration {
             change: change.clone(),
         }),

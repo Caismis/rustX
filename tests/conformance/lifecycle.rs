@@ -305,6 +305,7 @@ async fn headless_production_turn_runs_without_any_client_host() {
     runtime
         .runtime()
         .submit_inbound(submit_content("conformance: turn one"))
+        .await
         .expect("inbound accepted");
 
     // Deterministic settlement: the runtime's settlement signal fires once
@@ -372,6 +373,7 @@ async fn interactive_production_turn_still_builds_over_the_same_composition() {
     runtime
         .host()
         .submit_inbound(submit_content("conformance: turn one"))
+        .await
         .expect("inbound accepted");
     let mut settled = false;
     while let rustx::runtime_client::host::EventDelivery::Event(published) =

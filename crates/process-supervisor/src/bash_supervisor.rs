@@ -1089,12 +1089,15 @@ fn run_inner() -> i32 {
 /// Configure business I/O only after the shared ownership/start gate. Opening
 /// the slave in the session leader gives it the controlling terminal. The
 /// supervisor control socket remains separate from all business streams.
-fn standalone_invocation(shell_command: &str) -> Result<(Command, Option<std::fs::File>), String> {
+fn standalone_invocation(shell_command: &str) -> Result<(Command, Vec<std::fs::File>), String> {
+    use std::os::fd::AsRawFd;
     use std::os::unix::fs::MetadataExt;
+    use std::os::unix::process::CommandExt as _;
+    let mut held = Vec::new();
     let Some(encoded) = std::env::var_os(crate::invocation::PROGRAM_INVOCATION_ENV) else {
         let mut command = Command::new("/bin/bash");
         command.arg("-c").arg(shell_command).stdin(Stdio::null());
-        return Ok((command, None));
+        return Ok((command, held));
     };
     let invocation: crate::invocation::ProgramInvocation =
         serde_json::from_str(encoded.to_str().ok_or("invalid program invocation")?)
@@ -1105,7 +1108,41 @@ fn standalone_invocation(shell_command: &str) -> Result<(Command, Option<std::fs
     }
     let mut command = if let Some(argv) = invocation.argv {
         let (program, arguments) = argv.split_first().ok_or("empty command argv")?;
-        let mut command = Command::new(program);
+        let mut command = if let Some(expected) = invocation.hook_executable {
+            use std::os::unix::fs::OpenOptionsExt;
+            let file = std::fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+                .open(program)
+                .map_err(|_| "hook executable unavailable")?;
+            let m = file
+                .metadata()
+                .map_err(|_| "hook executable metadata unavailable")?;
+            if !m.is_file()
+                || (m.dev(), m.ino(), m.ctime(), m.ctime_nsec())
+                    != (
+                        expected.device,
+                        expected.inode,
+                        expected.changed_seconds,
+                        expected.changed_nanos,
+                    )
+            {
+                return Err("hook executable identity changed".into());
+            }
+            // A shebang interpreter reopens this descriptor after exec, so it
+            // must survive spawn. Only the verified executable is inherited.
+            nix::fcntl::fcntl(
+                &file,
+                nix::fcntl::FcntlArg::F_SETFD(nix::fcntl::FdFlag::empty()),
+            )
+            .map_err(|_| "cannot retain hook executable")?;
+            let mut command = Command::new(format!("/dev/fd/{}", file.as_raw_fd()));
+            command.arg0(program);
+            held.push(file);
+            command
+        } else {
+            Command::new(program)
+        };
         command.args(arguments);
         command
     } else {
@@ -1122,7 +1159,8 @@ fn standalone_invocation(shell_command: &str) -> Result<(Command, Option<std::fs
         command.stdin(terminal.try_clone().map_err(|_| "cannot clone terminal")?);
         command.stdout(terminal.try_clone().map_err(|_| "cannot clone terminal")?);
         command.stderr(terminal.try_clone().map_err(|_| "cannot clone terminal")?);
-        Ok((command, Some(terminal)))
+        held.push(terminal);
+        Ok((command, held))
     } else {
         if let Some(path) = invocation.stdin_socket {
             let input = std::os::unix::net::UnixStream::connect(path)
@@ -1131,7 +1169,7 @@ fn standalone_invocation(shell_command: &str) -> Result<(Command, Option<std::fs
         } else {
             command.stdin(Stdio::null());
         }
-        Ok((command, None))
+        Ok((command, held))
     }
 }
 

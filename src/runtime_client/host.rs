@@ -689,11 +689,11 @@ impl RuntimeClientHost {
     /// [`RuntimeClientError::RuntimeShutdown`] after shutdown, and
     /// [`RuntimeClientError::InvalidState`] for a mailbox admission
     /// failure.
-    pub fn submit_inbound(
+    pub async fn submit_inbound(
         &self,
         content: Vec<crate::message::types::UserContentBlock>,
     ) -> Result<RuntimeClientResult, RuntimeClientError> {
-        self.inner.submit_inbound(content)
+        self.inner.submit_inbound(content).await
     }
 
     /// Requests cancellation of the current attempt.

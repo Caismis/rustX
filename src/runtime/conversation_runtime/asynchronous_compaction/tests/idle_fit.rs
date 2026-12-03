@@ -236,6 +236,7 @@ async fn idle_install_leaves_ready_work_for_already_accepted_input() {
     fixture
         .runtime
         .submit_inbound(text_content(&fresh))
+        .await
         .unwrap();
     within_liveness_guard(
         "foreground admission parked with pending input",
@@ -376,6 +377,7 @@ async fn failed_idle_inbox_probe_publishes_a_terminal_failure_without_activating
         fixture
             .runtime
             .submit_inbound(text_content("after failed probe"))
+            .await
             .is_err()
     );
     within_liveness_guard(
@@ -490,6 +492,7 @@ async fn assert_later_start_owns_reminder(fixture: &IdleFixture) {
     fixture
         .runtime
         .submit_inbound(text_content("continue after idle installation"))
+        .await
         .unwrap();
     within_liveness_guard(
         "later primary settlement",

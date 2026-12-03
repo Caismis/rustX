@@ -36,6 +36,9 @@ pub(super) fn validate(request: &ProcessRequest, reply: &ProcessReply) -> Result
         return Err("process reply echoes a foreign key");
     }
     validate_settlement(reply)?;
+    if matches!(request, ProcessRequest::InspectHookCommand { .. }) {
+        return hook_target_reply(reply);
+    }
     match (request, reply) {
         (
             ProcessRequest::Register { .. } | ProcessRequest::RegisterAgentBash { .. },
@@ -126,6 +129,20 @@ pub(super) fn validate(request: &ProcessRequest, reply: &ProcessReply) -> Result
             },
         ) => echoes(*sequence, *echoed),
         _ => Err("process reply variant does not answer its request"),
+    }
+}
+
+fn hook_target_reply(reply: &ProcessReply) -> Result<(), &'static str> {
+    match reply {
+        ProcessReply::HookCommandTarget { target, .. }
+            if target.workspace.is_absolute()
+                && target.cwd.starts_with(&target.workspace)
+                && target.executable.is_absolute() =>
+        {
+            Ok(())
+        }
+        ProcessReply::Refused { .. } | ProcessReply::Unknown { .. } => Ok(()),
+        _ => Err("invalid hook command target response"),
     }
 }
 

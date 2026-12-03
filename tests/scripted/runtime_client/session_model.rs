@@ -255,11 +255,13 @@ fn attach(
     (attachment, subscription)
 }
 
-fn submit(attachment: &rustx::runtime_client::RuntimeAttachment, id: u64, value: &str) {
-    let response = attachment.handle_request(RuntimeClientRequest::SubmitInbound {
-        id: RequestId::new(id),
-        content: text(value),
-    });
+async fn submit(attachment: &rustx::runtime_client::RuntimeAttachment, id: u64, value: &str) {
+    let response = attachment
+        .handle_request_async(RuntimeClientRequest::SubmitInbound {
+            id: RequestId::new(id),
+            content: text(value),
+        })
+        .await;
     assert!(
         response.error.is_none(),
         "submit must be accepted: {response:?}"
@@ -297,7 +299,7 @@ async fn a_model_update_after_admission_affects_only_future_attempts() {
     .await;
     let (attachment, subscription) = attach(&host);
 
-    submit(&attachment, 1, "first");
+    submit(&attachment, 1, "first").await;
     // The attempt is now provably inside its first model turn, with the tool
     // call assembled and not yet settled.
     await_parked(&alpha.handle).await;
@@ -366,7 +368,7 @@ async fn a_model_update_after_admission_affects_only_future_attempts() {
     );
 
     // No second mutation is needed: the next independent Attempt snapshots B.
-    submit(&attachment, 3, "second");
+    submit(&attachment, 3, "second").await;
     receive_until(&host, &subscription, |event| {
         event
             .event
@@ -411,7 +413,7 @@ async fn a_model_update_before_admission_is_observed_by_that_attempt() {
     });
     assert!(response.error.is_none());
 
-    submit(&attachment, 2, "hello");
+    submit(&attachment, 2, "hello").await;
     receive_until(&host, &subscription, |event| {
         event
             .event
@@ -471,7 +473,7 @@ async fn a_transient_retry_after_live_selection_keeps_the_admitted_invocation() 
     ))
     .await;
     let (attachment, subscription) = attach(&host);
-    submit(&attachment, 1, "retry me");
+    submit(&attachment, 1, "retry me").await;
     await_parked(&alpha.handle).await;
     let response = attachment.handle_request(RuntimeClientRequest::ModelSet {
         id: RequestId::new(2),
@@ -501,7 +503,7 @@ async fn a_transient_retry_after_live_selection_keeps_the_admitted_invocation() 
         beta.handle.requests(),
         [] as [crate::model::types::ModelRequest; 0]
     );
-    submit(&attachment, 3, "new independent Attempt");
+    submit(&attachment, 3, "new independent Attempt").await;
     receive_until(&host, &subscription, |event| {
         event
             .event
@@ -566,7 +568,7 @@ async fn an_attempt_plans_compaction_with_its_own_model_window() {
     // two inbound turns exceed it. Compaction can therefore retain the fresh
     // turn and summarize prior history, rather than reject uncompactable input.
     let long = "compaction pressure ".repeat(1_000);
-    submit(&attachment, 1, &long);
+    submit(&attachment, 1, &long).await;
     receive_until(&host, &subscription, |event| {
         event
             .event
@@ -587,7 +589,7 @@ async fn an_attempt_plans_compaction_with_its_own_model_window() {
     });
     assert!(response.error.is_none(), "{response:?}");
 
-    submit(&attachment, 3, &long);
+    submit(&attachment, 3, &long).await;
     receive_until(&host, &subscription, |event| {
         event
             .event
@@ -668,7 +670,7 @@ async fn session_summary_mode_uses_the_admitted_primary_invocation() {
     // window. The second pushes accumulated history past the soft input limit,
     // while leaving enough room for the fresh turn after exactly one compaction.
     let long = "compaction pressure ".repeat(1_000);
-    submit(&attachment, 1, &long);
+    submit(&attachment, 1, &long).await;
     receive_until(&host, &subscription, |event| {
         event
             .event
@@ -679,7 +681,7 @@ async fn session_summary_mode_uses_the_admitted_primary_invocation() {
     .await;
     assert_eq!(alpha.handle.requests().len(), 1, "the first attempt fits");
 
-    submit(&attachment, 2, &long);
+    submit(&attachment, 2, &long).await;
     receive_until(&host, &subscription, |event| {
         event
             .event
@@ -789,7 +791,7 @@ async fn explicit_summary_mode_is_resolved_once_and_frozen_at_admission() {
 
     // A structured Summary must genuinely reduce the retained source; enough
     // original facts keep this binding-freeze scenario to one Summary request.
-    submit(&attachment, 1, &"retained original fact ".repeat(200));
+    submit(&attachment, 1, &"retained original fact ".repeat(200)).await;
     await_parked(&alpha.handle).await;
 
     // Mutate the live session's explicit summary model while the attempt runs.
@@ -935,7 +937,7 @@ async fn profiles_freeze_at_admission_through_continuation_compaction_and_retry(
 
     // A real structured Summary has a nontrivial minimum rendered size;
     // retain enough source content for the committed replacement to shrink.
-    submit(&attachment, 1, &"retained original fact ".repeat(200));
+    submit(&attachment, 1, &"retained original fact ".repeat(200)).await;
     await_parked(&alpha.handle).await;
     // Session selection commits, while the running Attempt retains High.
     let response = attachment.handle_request(RuntimeClientRequest::ModelSet {
@@ -987,7 +989,7 @@ async fn profiles_freeze_at_admission_through_continuation_compaction_and_retry(
     );
 
     // The next Attempt uses the already committed selection without replay.
-    submit(&attachment, 4, "next");
+    submit(&attachment, 4, "next").await;
     receive_until(&host, &subscription, |event| {
         event
             .event

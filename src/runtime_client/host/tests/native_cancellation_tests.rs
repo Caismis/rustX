@@ -158,6 +158,7 @@ async fn cancellation_selects_native_successor_while_real_source_fault_retains_s
     let attachment = attach(&fixture);
     attachment
         .submit_inbound(submit_content("complete A"))
+        .await
         .unwrap();
     let a = settle(&fixture.runtime, 0).await;
     assert!(matches!(a.outcome, NativeAttemptOutcome::Completed));
@@ -181,7 +182,10 @@ async fn cancellation_selects_native_successor_while_real_source_fault_retains_s
     // Only the optional derived witness fails. B's accepted input, request,
     // execution and eventual terminal still use their original native owners.
     let fault = EventWitnessFault::new(&fixture);
-    attachment.submit_inbound(submit_content("run B")).unwrap();
+    attachment
+        .submit_inbound(submit_content("run B"))
+        .await
+        .unwrap();
     await_adapter_request_count(&model, 2).await;
     let b = request_snapshots(&fixture.host.request_history())[1]
         .identity
@@ -228,6 +232,7 @@ async fn held_cancellation_receipt_keeps_selected_identity_after_native_successo
     let attachment = attach(&fixture);
     attachment
         .submit_inbound(submit_content("selected A"))
+        .await
         .unwrap();
     await_adapter_request_count(&model, 1).await;
     let a = request_snapshots(&fixture.host.request_history())[0]
@@ -257,6 +262,7 @@ async fn held_cancellation_receipt_keeps_selected_identity_after_native_successo
     ));
     attachment
         .submit_inbound(submit_content("successor B"))
+        .await
         .unwrap();
     await_adapter_request_count(&model, 2).await;
     let b = request_snapshots(&fixture.host.request_history())[1]
@@ -313,6 +319,7 @@ async fn native_cancellation_remains_available_during_real_observation_source_fa
     let attachment = attach(&fixture);
     attachment
         .submit_inbound(submit_content("source failure control"))
+        .await
         .unwrap();
     await_adapter_request_count(&model, 1).await;
     fixture.host.projection_settled().await;
@@ -383,6 +390,7 @@ async fn native_cancellation_does_not_join_or_cancel_the_blocked_physical_observ
     let attachment = attach(&fixture);
     attachment
         .submit_inbound(submit_content("blocked derived read control"))
+        .await
         .unwrap();
     await_adapter_request_count(&model, 1).await;
     fixture.host.projection_settled().await;
@@ -479,6 +487,7 @@ async fn auxiliary_cancellation_bypasses_real_failed_and_blocked_projection_read
         let attachment = attach(&fixture);
         attachment
             .submit_inbound(submit_content("Primary remains active"))
+            .await
             .unwrap();
         // Exact model-arrival ordering keeps the second script auxiliary-owned.
         await_adapter_request_count(&model, 1).await;

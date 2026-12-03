@@ -36,6 +36,8 @@ pub struct TranscriptCommitReceipt {
 /// One accepted model output and its optional no-tool inbox boundary.
 /// The native store commits these facts together before any receipt is released.
 pub struct ModelTurnSettlement<'a> {
+    pub pre_tool_hooks: Option<&'a crate::hooks::HookOccurrence>,
+    pub stop_hooks: Option<&'a crate::hooks::HookOccurrence>,
     /// Exact request generation, admitted with its first durable output.
     pub start: &'a PublicationStreamStart,
     /// Structurally validated completion of that stream's request.
@@ -1069,6 +1071,16 @@ pub trait CanonicalStore: Send + Sync + 'static {
         &self,
         messages: &[MessageBlock],
         events: &[RuntimeEventEnvelope],
+    ) -> Result<(Vec<RuntimeEventEnvelope>, Vec<TranscriptCommitReceipt>), ConversationStoreError>
+    {
+        self.commit_tool_result_batch(messages, events, crate::hooks::ToolBatchHooks::None)
+    }
+
+    fn commit_tool_result_batch(
+        &self,
+        messages: &[MessageBlock],
+        events: &[RuntimeEventEnvelope],
+        hooks: crate::hooks::ToolBatchHooks<'_>,
     ) -> Result<(Vec<RuntimeEventEnvelope>, Vec<TranscriptCommitReceipt>), ConversationStoreError>;
     /// Canonical physical Tool occurrences still lacking a committed result.
     /// Projection selection cannot settle or reopen these execution obligations.

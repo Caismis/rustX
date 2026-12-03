@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 
 use rmcp::model::ProgressNotificationParam;
 
-use crate::tools::executor::ToolExecutionContext;
+use super::invocation::McpProtocolContext;
 use crate::tools::limits::bound_tool_progress;
 
 #[cfg(test)]
@@ -643,16 +643,17 @@ impl McpProgressSubscription {
 /// The shared canonical normalization drops non-finite `completed`/`total`
 /// values, so the remote value needs no adapter-local filter.
 pub(super) fn report_remote_progress(
-    context: &ToolExecutionContext<'_>,
+    context: &dyn McpProtocolContext,
     notification: ProgressNotificationParam,
 ) {
-    context
-        .progress
-        .report(bound_tool_progress(crate::tools::types::ToolProgress {
-            message: notification.message,
-            completed: Some(notification.progress),
-            total: notification.total,
-        }));
+    let Some(progress) = context.progress() else {
+        return;
+    };
+    progress.report(bound_tool_progress(crate::tools::types::ToolProgress {
+        message: notification.message,
+        completed: Some(notification.progress),
+        total: notification.total,
+    }));
 }
 
 /// Reports every occurrence this call already owns, in arrival order.
@@ -662,7 +663,7 @@ pub(super) fn report_remote_progress(
 /// including evidence the call claimed from the router only after its
 /// response had already resolved.
 pub(super) fn drain_remote_progress(
-    context: &ToolExecutionContext<'_>,
+    context: &dyn McpProtocolContext,
     progress: &mut McpProgressSubscription,
 ) {
     for notification in progress.drain() {

@@ -131,6 +131,9 @@ impl ProspectiveSessionConfig {
                 &source.workflows,
                 source.managed_python.clone(),
             );
+            config.hooks.clear();
+            config.hook_grants.clear();
+            config.phase_budget_ms.clear();
             // A source only an admitted Named Agent selects stays lazy, but
             // its binding is still what that Agent runs on.
             let lazy = source

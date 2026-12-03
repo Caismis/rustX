@@ -447,9 +447,11 @@ async fn a_full_session_needs_no_out_of_band_semantic_operation() {
         serde_json::to_value(cursor).unwrap()
     );
 
-    let response = adapter.exchange(
-        r#"{"method":"submit_inbound","id":3,"content":[{"type":"text","text":"hello"}]}"#,
-    );
+    let response = adapter
+        .exchange_async(
+            r#"{"method":"submit_inbound","id":3,"content":[{"type":"text","text":"hello"}]}"#,
+        )
+        .await;
     assert_eq!(response["result"]["type"], "inbound_accepted");
     assert!(response["result"]["message_id"].is_string());
     assert_eq!(
@@ -563,9 +565,11 @@ async fn shutdown_is_not_detach_and_reaches_quiescence() {
         .await;
     assert_eq!(response["result"]["type"], "shutdown_completed");
 
-    let response = adapter.exchange(
-        r#"{"method":"submit_inbound","id":3,"content":[{"type":"text","text":"late"}]}"#,
-    );
+    let response = adapter
+        .exchange_async(
+            r#"{"method":"submit_inbound","id":3,"content":[{"type":"text","text":"late"}]}"#,
+        )
+        .await;
     assert_eq!(response["error"]["type"], "runtime_shutdown");
 
     // Still attached (shutdown is not detach), and canonical history is

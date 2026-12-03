@@ -394,6 +394,7 @@ pub struct AgentExecution<'a> {
     /// position that batch committed at. It is consumed by the next
     /// primary-step preparation and is never persisted or reconstructed.
     pending_post_tool_batch: Option<PendingPostToolBatch>,
+    stop_boundary: Option<crate::durable::hooks::StopBoundary>,
     context_runtime: ContextRuntime,
     /// The attempt-scoped subagent resolution view, frozen at admission
     /// together with the attempt's model snapshot and capability lease.
@@ -497,3 +498,4 @@ pub struct AgentExecution<'a> {
 mod test_fixtures;
 
 mod model_settlement;
+mod stop_hooks;

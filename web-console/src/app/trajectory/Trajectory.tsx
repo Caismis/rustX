@@ -197,7 +197,7 @@ export function Trajectory({ cache, messageHistory, loadEarlier, onSelect, onLoa
       sourceMode: 'history',
     }, trigger);
   }, [runCanvas, records, cache.readCuts, cache.fields, completeWorkflowNodes]);
-  const openRootCanvas = useCallback((root: import('../../../../protocol/app-server/v83').TraceRecord, trigger: HTMLElement | null) => {
+  const openRootCanvas = useCallback((root: import('../../../../protocol/app-server/v84').TraceRecord, trigger: HTMLElement | null) => {
     const loaded = workflowNodes.get(root.id);
     const cacheCut = cache.readCuts?.[root.id];
     const completeLoaded = completeWorkflowNodes(loaded, root.id);

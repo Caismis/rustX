@@ -268,7 +268,7 @@ async fn t02_later_tool_batch_and_model_step_keep_admitted_registry_policy() {
         let id = &fixture.sessions[0].id;
         fixture.manager.load(id, None).await.unwrap();
         let runtime = fixture.manager.configuration_runtime(id).unwrap();
-        runtime.submit_inbound(input("request-A")).unwrap();
+        runtime.submit_inbound(input("request-A")).await.unwrap();
         fixture.gates[0].wait_entered().await;
         let captured =
             crate::local_runtime::configuration::settings::EffectiveConfiguration::adopted(

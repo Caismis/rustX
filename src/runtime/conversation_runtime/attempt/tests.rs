@@ -42,6 +42,7 @@ async fn cancellation_before_model_turn_start_never_starts_the_request() {
     runtime.activate();
     runtime
         .submit_inbound(text_content("answer me"))
+        .await
         .expect("accepted");
 
     // The attempt is parked immediately before the cancellation-vs-start
@@ -141,6 +142,7 @@ async fn started_request_then_cancellation_settles_the_in_flight_request() {
     runtime.activate();
     runtime
         .submit_inbound(text_content("answer me"))
+        .await
         .expect("accepted");
 
     // The provider request is in flight and parked. The durable start

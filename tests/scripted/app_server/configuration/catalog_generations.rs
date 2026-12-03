@@ -39,7 +39,10 @@ async fn issue459_attempt_admitted_before_mixed_publication_stays_frozen() {
             .tool_registry()
             .clone();
         let mut settlement = SettlementReceiptWait::capture(&runtime);
-        runtime.submit_inbound(issue459_text("request-A")).unwrap();
+        runtime
+            .submit_inbound(issue459_text("request-A"))
+            .await
+            .unwrap();
         fixture.gates[0].wait_entered().await;
         let admitted = host
             .checkpoint()
@@ -112,7 +115,7 @@ async fn issue459_attempt_admitted_before_mixed_publication_stays_frozen() {
         assert!(view.unavailable.is_none());
         applied(&fixture, 0).await;
         let mut settlement = SettlementReceiptWait::capture(&runtime);
-        runtime.submit_inbound(issue459_text("on c")).unwrap();
+        runtime.submit_inbound(issue459_text("on c")).await.unwrap();
         settlement.wait().await;
         let bodies = fixture.provider.request_bodies();
         assert_eq!(bodies.len(), 3);

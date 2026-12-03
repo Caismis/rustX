@@ -955,6 +955,9 @@ impl ConversationRuntime {
             subagents.restore_sequence_watermark(recovery.highest_subagent_ordinal());
         }
         let recovered_continuation = match recovery.resume() {
+            crate::runtime::recovery::ResumeDisposition::ResumeStopBoundary {
+                attempt_id, ..
+            } => Some(AttemptProvenance::RecoveredStop(attempt_id)),
             crate::runtime::recovery::ResumeDisposition::ContinueAdoptedTurn { goal } => {
                 Some(match goal {
                     Some(goal) => AttemptProvenance::RecoveredGoalContinuation(goal),
@@ -1075,7 +1078,11 @@ impl ConversationRuntime {
                 executor: auxiliary.clone(),
             },
         );
+        let recovered_submissions = store
+            .unfinished_submissions()
+            .map_err(|e| ConversationRuntimeError::Storage(e.to_string()))?;
         let inner = Arc::new(RuntimeInner {
+            recovered_submissions: Mutex::new(recovered_submissions),
             configuration_owner: Arc::new(()),
             unrecorded_configuration: Arc::default(),
             initialization_cancellation: std::sync::OnceLock::new(),
@@ -1430,6 +1437,24 @@ impl ConversationRuntime {
             if !activated {
                 return;
             }
+        }
+        let submissions = std::mem::take(
+            &mut *self
+                .inner
+                .recovered_submissions
+                .lock()
+                .expect("recovery owner"),
+        );
+        if !submissions.is_empty()
+            && let Ok(lease) = self.inner.lifecycle.try_enter_running()
+        {
+            let runtime = self.clone();
+            tokio::spawn(async move {
+                let _lease = lease;
+                if let Err(error) = runtime.resume_hook_submissions(submissions).await {
+                    tracing::error!(%error,"pending hook submission recovery failed");
+                }
+            });
         }
         // Any inbound published before activation (there can be none: the
         // mailbox refused it) and any inbound racing this activation is

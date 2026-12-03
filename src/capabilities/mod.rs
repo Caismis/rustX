@@ -63,6 +63,7 @@ pub use availability::{
     CAPABILITY_FAILURE_REASON_MAX_BYTES, CapabilityAvailability, CapabilitySourceState,
     capability_failure_reason,
 };
+pub(crate) use coordinator::HookBindings;
 pub use coordinator::{
     AttemptCapabilityLease, CapabilityCoordinator, CapabilityCoordinatorConfig, CapabilityObserver,
     CapabilityResourceInputs, PreparedCapabilityCandidate,

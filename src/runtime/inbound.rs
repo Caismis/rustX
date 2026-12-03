@@ -817,8 +817,9 @@ impl ConversationInboundMailbox {
         &self,
         expected: &crate::durable::PendingInboundRef,
         text: &str,
+        submission_key: Option<&str>,
     ) -> Result<crate::durable::PendingMutationOutcome, MailboxError> {
-        self.pending_mutation(|| self.inbound.edit_pending(expected, text))
+        self.pending_mutation(|| self.inbound.edit_pending(expected, text, submission_key))
     }
     /// Removes pending user work without touching execution cancellation.
     pub(crate) fn remove_pending(
@@ -977,7 +978,7 @@ mod tests {
             sequence,
             revision: 0,
         };
-        mailbox.edit_pending(&expected, "committed").unwrap();
+        mailbox.edit_pending(&expected, "committed", None).unwrap();
         mailbox
             .remove_pending(&crate::durable::PendingInboundRef {
                 sequence: removed,
@@ -1006,7 +1007,7 @@ mod tests {
         assert_eq!(observer.receipts.lock().unwrap().last().unwrap().total, 0);
         assert!(mailbox.select_pending_batch().unwrap().is_none());
         assert_eq!(
-            mailbox.edit_pending(&expected, "too late").unwrap(),
+            mailbox.edit_pending(&expected, "too late", None).unwrap(),
             crate::durable::PendingMutationOutcome::NotPending
         );
         assert_eq!(observer.receipts.lock().unwrap().last().unwrap().total, 0);

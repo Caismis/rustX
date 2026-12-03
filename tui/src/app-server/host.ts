@@ -1,5 +1,5 @@
 import {threadStatusText,ThreadStatusNotifications} from '../../../protocol/app-server/thread-status.ts';
-import type {ThreadStatusEntry} from '../../../protocol/app-server/v83.ts';
+import type {ThreadStatusEntry} from '../../../protocol/app-server/v84.ts';
 import { readSourceRepairFields, type SourceRepairRead } from '../../../protocol/app-server/source-observation.ts';
 import { materializeSettings } from '../../../protocol/app-server/settings-observation.ts';
 import { readEditor } from '../../../protocol/app-server/editor.ts';
@@ -594,6 +594,9 @@ export class AppServerHost {
       if(record.authorityId!==authorityId||record.conversationId!==target.conversation_id)continue;
       try {
         const result=await this.client.call('inbound/submissionLookup',{target,inputId:record.inputId},'inbound_submission');
+        if ((result.gate?.status === 'rejected' || result.gate?.status === 'unconsumed') && !session.released && !session.serverClosed && this.authorityId === authorityId) {
+          receipts.release(authorityId,target.conversation_id,record.inputId);
+        }
         if(result.acceptance&&!session.released&&!session.serverClosed&&this.authorityId===authorityId)
           receipts.accepted(authorityId,target.conversation_id,record.inputId,result.acceptance);
       } catch { /* A failed or absent read proves nothing; keep the operation. */ }
@@ -745,7 +748,7 @@ export class AppServerHost {
   async forkSession(
     sessionId: SessionId,
     surfaceRevision: SurfaceRevision,
-    boundary?: import("../../../protocol/app-server/v83.ts").CanonicalContentLocator,
+    boundary?: import("../../../protocol/app-server/v84.ts").CanonicalContentLocator,
     nodeId?: SessionNodeId,
   ): Promise<SessionTransition> {
     return transitionOf(this.client,
@@ -768,7 +771,7 @@ export class AppServerHost {
     sessionId: SessionId,
     nodeId: SessionNodeId,
     surfaceRevision: SurfaceRevision,
-    boundary: import("../../../protocol/app-server/v83.ts").CanonicalContentLocator,
+    boundary: import("../../../protocol/app-server/v84.ts").CanonicalContentLocator,
   ): Promise<SessionTransition> {
     return transitionOf(this.client,
       await this.client.call(
@@ -876,7 +879,7 @@ export class AppServerHost {
 
 async function transitionOf(client: AppServerClient, result: {
   session: SessionSnapshot;
-  editor?: import('../../../protocol/app-server/v83.ts').EditorLocator | null;
+  editor?: import('../../../protocol/app-server/v84.ts').EditorLocator | null;
   durability_diagnostic?: string | null;
 }): Promise<SessionTransition> {
   return {

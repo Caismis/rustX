@@ -196,11 +196,13 @@ impl HeadlessConversationRuntime {
         let runtime = LocalConversationCore::compose_for_submission(paths, dependencies, startup)
             .await?
             .into_headless();
-        runtime.runtime().submit_inbound(blocks).map_err(|error| {
-            LocalRuntimeError::Capability {
+        runtime
+            .runtime()
+            .submit_inbound(blocks)
+            .await
+            .map_err(|error| LocalRuntimeError::Capability {
                 detail: error.to_string(),
-            }
-        })?;
+            })?;
         Ok(runtime)
     }
 

@@ -275,6 +275,7 @@ impl ConversationRuntimeConfig {
 /// replaced.
 #[derive(Clone)]
 pub struct ConversationToolRuntime {
+    pub(crate) hooks: Option<Arc<crate::runtime::hooks::lifecycle::LifecycleHooks>>,
     pub(crate) workspace_changes: Arc<crate::workspace_changes::ChangesStore>,
     pub(crate) uploads: Option<Arc<dyn crate::model::uploads::UploadProjectionResolver>>,
     workflows: crate::runtime::workflow::read_model::WorkflowReadModel,
@@ -506,6 +507,7 @@ impl ConversationToolRuntime {
             uploads: None,
             workspace_changes: Arc::default(),
             _lifecycle: config.lifecycle,
+            hooks: None,
             workflows: crate::runtime::workflow::read_model::WorkflowReadModel::new(
                 conversation_id.clone(),
             ),

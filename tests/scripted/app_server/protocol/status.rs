@@ -114,7 +114,7 @@ async fn thread_status_cold_reads_running_settlement_and_unload_need_no_attachme
         assert_eq!(connection.attachment_counts(), (0, 0));
         assert_eq!(read(&connection, &id).await.status, ThreadStatus::Idle);
         let runtime = managed.inspect_runtime().unwrap();
-        runtime.submit_inbound(input("status work")).unwrap();
+        runtime.submit_inbound(input("status work")).await.unwrap();
         f.gates[0].wait_entered().await;
         let active = ThreadStatus::Active {
             active_flags: vec![],
@@ -451,6 +451,7 @@ async fn archive_rechecks_the_exact_resident_and_native_admission_epoch() {
             } else if competitor == 0 {
                 a.client()
                     .submit_inbound(input("archive epoch competitor"))
+                    .await
                     .unwrap();
                 f.gates[0].wait_entered().await;
                 None

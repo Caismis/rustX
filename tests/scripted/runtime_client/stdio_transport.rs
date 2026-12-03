@@ -739,7 +739,7 @@ async fn invalid_records_are_fatal_and_write_nothing() {
         ),
         (
             "wrong-type",
-            br#"{"method":"initialize","id":"two","protocol_version":89}"#,
+            br#"{"method":"initialize","id":"two","protocol_version":90}"#,
         ),
     ];
     for (name, record) in cases {
@@ -1422,6 +1422,7 @@ async fn a_broken_output_pipe_detaches_without_retrying() {
         .submit_inbound(vec![UserContentBlock::Text(TextBlock {
             text: "go".to_owned(),
         })])
+        .await
         .expect("submit");
     let mut parked = fixture.model.parked();
     tokio::time::timeout(LIVENESS_GUARD, parked.wait_for(|parked| *parked))
@@ -1733,6 +1734,7 @@ async fn a_blocked_consumer_stalls_the_transport_not_the_runtime() {
         .submit_inbound(vec![UserContentBlock::Text(TextBlock {
             text: "first".to_owned(),
         })])
+        .await
         .expect("the runtime keeps admitting inbound while the transport stalls");
     tokio::time::timeout(LIVENESS_GUARD, emitted.wait_for(|count| *count >= 3))
         .await
@@ -1748,6 +1750,7 @@ async fn a_blocked_consumer_stalls_the_transport_not_the_runtime() {
         .submit_inbound(vec![UserContentBlock::Text(TextBlock {
             text: "second".to_owned(),
         })])
+        .await
         .expect("the runtime keeps admitting inbound while the transport stalls");
 
     // 4. The runtime ran to terminal settlement and beyond while stdout was

@@ -815,10 +815,11 @@ async fn the_attempt_view_reports_the_model_it_was_admitted_with() {
 
     assert!(
         attachment
-            .handle_request(RuntimeClientRequest::SubmitInbound {
+            .handle_request_async(RuntimeClientRequest::SubmitInbound {
                 id: RequestId::new(1),
                 content: text("hello"),
             })
+            .await
             .error
             .is_none()
     );
@@ -903,10 +904,11 @@ async fn attempt_started_freezes_the_model_across_a_mid_attempt_switch() {
     // The first attempt is admitted while the session model is A.
     assert!(
         attachment
-            .handle_request(RuntimeClientRequest::SubmitInbound {
+            .handle_request_async(RuntimeClientRequest::SubmitInbound {
                 id: RequestId::new(1),
                 content: text("first"),
             })
+            .await
             .error
             .is_none()
     );
@@ -1008,10 +1010,11 @@ async fn attempt_started_freezes_the_model_across_a_mid_attempt_switch() {
     // The next admission uses B, announced on the same self-contained event.
     assert!(
         attachment
-            .handle_request(RuntimeClientRequest::SubmitInbound {
+            .handle_request_async(RuntimeClientRequest::SubmitInbound {
                 id: RequestId::new(3),
                 content: text("second"),
             })
+            .await
             .error
             .is_none()
     );
