@@ -22,7 +22,7 @@ export function bashOutput(value: unknown): string | undefined {
 /** The native acceptance receipt proves dispatch, never process exit. */
 export function backgroundLaunch(value: unknown, name: string): BackgroundLaunch | undefined {
   const data = object(value);
-  if (typeof data?.job_id !== 'string' || data.state !== 'starting' || data.tool !== name || typeof data.output_path !== 'string') return;
+  if (typeof data?.job_id !== 'string' || data.tool !== name || typeof data.output_path !== 'string') return;
   const outputPath = data.output_path;
   const seconds = data.promoted_after_seconds;
   const promotion = typeof seconds === 'number' || isJsonNumber(seconds) ? {

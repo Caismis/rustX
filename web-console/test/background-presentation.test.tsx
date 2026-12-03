@@ -34,7 +34,7 @@ it('renders a successful background launch as a static command receipt, without 
 });
 
 it('shows output at promotion without claiming that Bash exited', () => {
-  const launch = tool({ ...receipt, promoted_after_seconds: 120, output_so_far: 'first line\nsecond line\n', output_so_far_truncated: true });
+  const launch = tool({ ...receipt, state: 'running', promoted_after_seconds: 120, output_so_far: 'first line\nsecond line\n', output_so_far_truncated: true });
   launch.state.arguments = '{"arguments":{"command":"sleep 5"}}';
   const ui = render(<Tool tool={launch}/>);
   expect(ui.getByLabelText('Tool status').textContent).toBe('Moved to background');

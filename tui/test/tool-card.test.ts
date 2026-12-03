@@ -534,7 +534,7 @@ describe("specialized native renderers", () => {
       lifecycle: settled({ content: [{ type: "json", value }] }),
     });
     assert.match(render(receipt), /Background task started \(exec_one\)[\s\S]*\/output/);
-    const promotion = { ...receipt, promoted_after_seconds: 0.1, output_so_far: "hello", output_so_far_truncated: true };
+    const promotion = { ...receipt, state: "running", promoted_after_seconds: 0.1, output_so_far: "hello", output_so_far_truncated: true };
     const rendered = render(promotion);
     assert.match(rendered, /Moved to background \(exec_one\)[\s\S]*\/output[\s\S]*Earlier output was truncated\.[\s\S]*hello/);
     assert.doesNotMatch(rendered, /\(no output\)|exit 0|Job tool guidance/);

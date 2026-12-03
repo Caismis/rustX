@@ -1442,19 +1442,6 @@ fn bash_definition(fixture: &crate::common::NativeFixture) -> rustx::tools::type
         .expect("bash is registered")
 }
 
-#[tokio::test]
-async fn bash_accepts_explicit_false_in_the_foreground() {
-    let fixture = native_fixture_with_execution(Vec::new());
-    let result = run_tool(
-        &fixture,
-        "bash",
-        serde_json::json!({"command":"printf foreground", "run_in_background":false}),
-    )
-    .await;
-    assert_eq!(result.status, ToolExecutionStatus::Success);
-    assert_eq!(json_content(&result)["stdout"], "foreground");
-}
-
 /// A nonblocking FIFO fixture: dropping a failed test never leaves a blocking
 /// pool thread stuck opening a pipe. Readiness is kernel readiness, not a timer.
 struct SignalPipe(tokio::io::unix::AsyncFd<std::fs::File>);

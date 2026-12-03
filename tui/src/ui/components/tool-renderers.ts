@@ -421,7 +421,7 @@ const bashRenderer: ToolPresentationRenderer = {
     }
     const jobId = text(payload["job_id"]);
     const outputPath = text(payload["output_path"]);
-    if (jobId !== undefined && outputPath !== undefined && payload["state"] === "starting" && payload["tool"] === "bash") {
+    if (jobId !== undefined && outputPath !== undefined && payload["tool"] === "bash") {
       const promoted = typeof payload["promoted_after_seconds"] === "number";
       const detail = [outputPath];
       if (payload["output_so_far_truncated"] === true) {

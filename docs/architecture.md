@@ -1822,9 +1822,9 @@ automatically in the conversation.
 Until the ownership commit, the foreground
 invocation owns cancellation and collects the real terminal output if the
 handoff is refused. After commit, the job owns the same process. Progress
-reported before transfer stays on the foreground path. If Goal admission
-temporarily excludes a new job, Bash runs in the foreground with that budget
-as its execution timeout.
+reported before transfer stays on the foreground path. Goal admission can
+run alongside private Bash. If a Goal still holds the idle claim when Bash
+tries to promote, the same process stays in the foreground until it settles.
 
 The real `ConversationRuntime::shutdown()` path is covered by a deterministic
 regression: it observes the Runtime Client pending event, linearizes

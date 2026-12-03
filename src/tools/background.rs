@@ -461,8 +461,8 @@ pub enum BackgroundDispatchOutcome {
 pub enum BackgroundDispatchError {
     /// The invocation is not a background invocation.
     NotBackgroundInvocation,
-    /// An autonomous Goal admission owns the idle frontier. No Job resources
-    /// were allocated; a later dispatch may try after that admission settles.
+    /// An autonomous Goal admission owns the idle frontier. No Job was
+    /// admitted. A private Bash process keeps its foreground owner.
     GoalAdmissionInProgress,
     /// The conversation mailbox of this registry is bound to a
     /// `ConversationRuntime` that has not been activated yet (Issue #61).
@@ -520,7 +520,7 @@ impl core::fmt::Display for BackgroundDispatchError {
             ),
             Self::GoalAdmissionInProgress => write!(
                 f,
-                "an autonomous Goal admission owns the idle frontier; no background Job was staged"
+                "an autonomous Goal admission owns the idle frontier and deferred background ownership"
             ),
             Self::ConversationInactive { conversation_id } => write!(
                 f,
@@ -963,6 +963,11 @@ impl ConversationBackgroundRegistry {
     }
 
     #[cfg(test)]
+    pub(crate) fn notify_on_ownership_wait(&self, notify: Arc<Notify>) {
+        self.state().ownership_wait = Some(notify);
+    }
+
+    #[cfg(test)]
     pub(crate) fn install_publication_hook(&self, hook: Arc<test_sync::CommitBoundaryHook>) {
         self.state().publication_hook = Some(hook);
     }
@@ -1227,6 +1232,7 @@ impl ConversationBackgroundRegistry {
             BackgroundExecutor::Tool(executor.clone()),
             environment,
             mcp_leases,
+            false,
         )
     }
 
@@ -1282,6 +1288,7 @@ impl ConversationBackgroundRegistry {
             BackgroundExecutor::Bash(Arc::new(prepared)),
             environment,
             leases,
+            false,
         )
     }
 
@@ -1291,6 +1298,7 @@ impl ConversationBackgroundRegistry {
         executor: BackgroundExecutor,
         environment: ToolEnvironment,
         mcp_leases: McpRuntimeLeaseSet,
+        private: bool,
     ) -> Result<PreparedBackgroundDispatch, BackgroundDispatchError> {
         if invocation.mode != ToolInvocationMode::Background {
             return Err(BackgroundDispatchError::NotBackgroundInvocation);
@@ -1308,10 +1316,9 @@ impl ConversationBackgroundRegistry {
                 conversation_id: self.conversation_id.clone(),
             })?;
         let mut state = self.state();
-        // This check and prepared insertion share the Goal claim's mutex cut.
-        // A winning Goal admits no Job resource; a winning preparation makes
-        // the Goal wait until that exact preparation rolls back or settles.
-        if state.goal_idle_claimed {
+        // A Goal claim excludes new jobs. A private Bash remains part of its
+        // foreground invocation and checks the claim at ownership commit.
+        if state.goal_idle_claimed && !private {
             return Err(BackgroundDispatchError::GoalAdmissionInProgress);
         }
         let execution_id = self
@@ -1551,8 +1558,8 @@ impl ConversationBackgroundRegistry {
     /// the boundary — no published record, no accepted result, and the
     /// runner is aborted and never begins. Otherwise conversation
     /// ownership commits exactly once: the record is published as
-    /// `Starting`, the runner gate is released, and the accepted
-    /// attempt-facing result is produced. No await or cancellation
+    /// `Starting` or as `Running` for private Bash promotion, the runner gate
+    /// is released, and the accepted attempt-facing result is produced. No await or cancellation
     /// checkpoint can split the ownership commit from the accepted result.
     ///
     /// # Errors
@@ -1641,6 +1648,9 @@ impl ConversationBackgroundRegistry {
                 self.discard_parked_record(&mut state, execution_id);
                 return Ok(BackgroundDispatchOutcome::RolledBack);
             }
+            if promotion.is_some() && state.goal_idle_claimed {
+                return Err(BackgroundDispatchError::GoalAdmissionInProgress);
+            }
             let Some(mut prepared_record) = state.prepared.remove(execution_id) else {
                 return Ok(BackgroundDispatchOutcome::RolledBack);
             };
@@ -1701,18 +1711,19 @@ impl ConversationBackgroundRegistry {
                     #[cfg(not(any(test, feature = "test-support")))]
                     unreachable!("an accepted Bash job owns one Client capture");
                 });
+            if prepared_record.private_owner.is_some() {
+                prepared_record.record.executor_started = true;
+                prepared_record.record.lifecycle = BackgroundLifecycle::Running;
+            }
             let result = accepted_result(
                 execution_id,
                 &prepared_record.record.tool_name,
+                prepared_record.record.lifecycle,
                 &output,
                 promotion,
             );
             let execution_id = execution_id.clone();
             let gate = prepared_record.gate.clone();
-            if prepared_record.private_owner.is_some() {
-                prepared_record.record.executor_started = true;
-                prepared_record.record.lifecycle = BackgroundLifecycle::Running;
-            }
             let next_index = state.records.len();
             state.index.insert(execution_id.clone(), next_index);
             state.records.push(prepared_record.record);
@@ -1817,7 +1828,7 @@ impl ConversationBackgroundRegistry {
             BackgroundExecutor::Tool(_) => None,
         };
         let bash_capture = bash.as_ref().map(|bash| bash.capture_owner().clone());
-        let dispatch = self.prepare_runner(invocation, executor, environment, mcp_leases)?;
+        let dispatch = self.prepare_runner(invocation, executor, environment, mcp_leases, true)?;
         let (progress_tx, progress_rx) = tokio::sync::mpsc::channel(32);
         let settled = {
             let mut state = self.state();
@@ -1885,7 +1896,7 @@ impl ConversationBackgroundRegistry {
         Self::finish_unpromoted_bash(result, bash_capture)
     }
 
-    pub(crate) fn finish_unpromoted_bash(
+    fn finish_unpromoted_bash(
         mut result: ToolExecutionResult,
         bash_capture: Option<&BashCaptureOwner>,
     ) -> ToolExecutionResult {
@@ -2640,10 +2651,9 @@ impl ConversationBackgroundRegistry {
     /// Claims the Goal's idle frontier without holding this mutex across the
     /// callback's child recovery probes or durable Goal-round admission.
     ///
-    /// The claim and Job preparation are ordered under one mutex cut: existing
-    /// preparations prevent the claim, and a claim prevents preparation before
-    /// any resource is allocated. Therefore no ownership commit can cross the
-    /// callback's idle decision. Reads, cancellation and drain stay available.
+    /// Existing preparations prevent the claim. A claim prevents new Job
+    /// preparation and private Bash promotion. No ownership commit can cross
+    /// the callback's idle decision. Reads, cancellation and drain stay available.
     pub(crate) fn with_goal_idle<T>(&self, operation: impl FnOnce() -> T) -> Option<T> {
         {
             let mut state = self.state();
@@ -3156,6 +3166,7 @@ fn snapshot_of(record: &BackgroundRecord) -> BackgroundExecutionSnapshot {
 fn accepted_result(
     execution_id: &ToolExecutionId,
     tool_name: &str,
+    state: BackgroundLifecycle,
     output_path: &std::path::Path,
     promotion: Option<&BashPromotion>,
 ) -> ToolExecutionResult {
@@ -3164,7 +3175,7 @@ fn accepted_result(
                     Completion is delivered to the conversation automatically. Do not sleep or poll.";
     let mut value = serde_json::json!({
         "job_id": execution_id,
-        "state": "starting",
+        "state": state,
         "tool": tool_name,
         "output_path": output_path.to_string_lossy(),
         "note": guidance,
@@ -3584,8 +3595,8 @@ mod tests {
     fn background_launch_receipts_share_one_json_shape() {
         let id = ToolExecutionId::new("exec_01900000-0000-7000-8000-000000000009");
         let path = std::path::Path::new("/output");
-        let receipt = |promotion: Option<super::BashPromotion>| {
-            let result = super::accepted_result(&id, "bash", path, promotion.as_ref());
+        let receipt = |state, promotion: Option<super::BashPromotion>| {
+            let result = super::accepted_result(&id, "bash", state, path, promotion.as_ref());
             let [ToolResultContent::Json { value }] = result.content.as_slice() else {
                 panic!("expected one JSON receipt");
             };
@@ -3598,7 +3609,7 @@ mod tests {
             );
             value.clone()
         };
-        let explicit = receipt(None);
+        let explicit = receipt(BackgroundLifecycle::Starting, None);
         assert_eq!(explicit.as_object().unwrap().len(), 5);
         assert_eq!(explicit["job_id"], id.as_str());
         assert_eq!(explicit["state"], "starting");
@@ -3613,28 +3624,23 @@ mod tests {
 
         let budget = std::time::Duration::from_millis(250);
         let mut expected = explicit;
+        expected["state"] = serde_json::json!("running");
         expected["promoted_after_seconds"] = serde_json::json!(0.25);
-        assert_eq!(
-            receipt(Some(super::BashPromotion {
-                budget,
-                output: None,
-            })),
-            expected
-        );
+        let promoted = |output| {
+            receipt(
+                BackgroundLifecycle::Running,
+                Some(super::BashPromotion { budget, output }),
+            )
+        };
+        assert_eq!(promoted(None), expected);
         expected["output_so_far"] = serde_json::json!("first line\nsecond line\n");
         expected["output_so_far_truncated"] = serde_json::json!(true);
         assert_eq!(
-            receipt(Some(super::BashPromotion {
-                budget,
-                output: Some(("first line\nsecond line\n".into(), true)),
-            })),
+            promoted(Some(("first line\nsecond line\n".into(), true))),
             expected
         );
 
-        let bounded = receipt(Some(super::BashPromotion {
-            budget,
-            output: Some(("\u{0001}".repeat(16 * 1024), false)),
-        }));
+        let bounded = promoted(Some(("\u{0001}".repeat(16 * 1024), false)));
         assert_eq!(bounded["output_so_far"], "\u{0001}".repeat(8 * 1024));
         assert_eq!(bounded["output_so_far_truncated"], true);
     }
@@ -3833,7 +3839,7 @@ mod tests {
             panic!("expected a JSON launch receipt");
         };
         assert_eq!(value["promoted_after_seconds"], serde_json::json!(0.03));
-        assert_eq!(value["state"], "starting");
+        assert_eq!(value["state"], "running");
         assert_eq!(value["tool"], "bash");
         assert!(value["output_path"].as_str().unwrap().starts_with('/'));
         assert!(value["note"].as_str().unwrap().contains("job_status"));
@@ -3920,7 +3926,9 @@ mod tests {
                 .expect("park the handoff without taking the registry lock");
             fixture.registry.install_durability_gate(gate.clone());
             let adoption_wait = Arc::new(Notify::new());
-            fixture.registry.state().ownership_wait = Some(adoption_wait.clone());
+            fixture
+                .registry
+                .notify_on_ownership_wait(adoption_wait.clone());
             let mut completion = success();
             completion.status = status.clone();
             completion.content.push(ToolResultContent::Text(
@@ -3963,6 +3971,46 @@ mod tests {
             assert_eq!(fixture.registry.listing(false, 16).matched, 0);
             assert!(fixture.mailbox.select_pending_batch().unwrap().is_none());
         }
+    }
+
+    #[tokio::test]
+    async fn bash_stays_private_when_a_goal_still_holds_the_idle_claim() {
+        let fixture = registry("conv_5229248d-eb62-70e9-8cd9-7c339ef1e621");
+        let (executor, mut started, release_executor) = IgnoreCancellationExecutor::new(success());
+        let executor: Arc<dyn ToolExecutor> = Arc::new(executor);
+        let (entered, entrance) = tokio::sync::oneshot::channel();
+        let (release_goal, released) = std::sync::mpsc::channel();
+        let claiming = fixture.registry.clone();
+        let goal = tokio::task::spawn_blocking(move || {
+            claiming.with_goal_idle(|| {
+                entered.send(()).unwrap();
+                let _ = released.recv();
+            })
+        });
+        entrance.await.unwrap();
+        let cancellation =
+            crate::agent::cancellation::AgentCancellation::new(CancellationReason::UserRequested);
+        let mut stage = stage_bash(&fixture, &executor, &cancellation);
+        await_test_started(&mut started, "Bash runs during Goal admission").await;
+        assert!(matches!(
+            stage
+                .adopt(&cancellation.signal(), std::time::Duration::ZERO)
+                .await,
+            Err(super::BackgroundDispatchError::GoalAdmissionInProgress)
+        ));
+        assert_eq!(fixture.registry.listing(false, 16).matched, 0);
+        release_executor.send_replace(true);
+        tokio::time::timeout(TEST_LIVENESS_GUARD, stage.settled.notified())
+            .await
+            .unwrap();
+        let result = stage.take_result().expect("foreground settlement");
+        assert_eq!(
+            stage.release_finished(result).status,
+            ToolExecutionStatus::Success
+        );
+        assert!(fixture.mailbox.select_pending_batch().unwrap().is_none());
+        release_goal.send(()).unwrap();
+        assert_eq!(goal.await.unwrap(), Some(()));
     }
 
     /// The shared stale-owner prologue of the first-poll regression tests.
@@ -6183,6 +6231,7 @@ mod tests {
                     BackgroundExecutor::Bash(Arc::new(bash)),
                     ToolEnvironment::new(),
                     crate::tools::mcp::McpRuntimeLeaseSet::default(),
+                    false,
                 )
                 .unwrap();
             (prepared, Some(hold))

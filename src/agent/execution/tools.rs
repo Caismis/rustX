@@ -139,7 +139,7 @@ fn explicit_bash_timeout(arguments: &serde_json::Value) -> Option<u64> {
 /// One foreground operation that can hand its process to the Job registry.
 /// The normal foreground driver still owns its cancellation and settlement.
 struct BashHandoff<'a> {
-    registry: &'a crate::tools::background::ConversationBackgroundRegistry,
+    registry: &'a ConversationBackgroundRegistry,
     capability: &'a crate::capabilities::AttemptCapabilityLease,
     handoff: crate::tools::invocation::ForegroundHandoff,
 }
@@ -152,7 +152,7 @@ impl ToolExecutor for BashHandoff<'_> {
     fn start<'a>(
         &'a self,
         invocation: ToolInvocation,
-        mut context: ToolExecutionContext<'a>,
+        context: ToolExecutionContext<'a>,
     ) -> ToolExecutionHandle<'a> {
         let cancellation = context.cancellation.clone();
         let operation = async move {
@@ -176,10 +176,9 @@ impl ToolExecutor for BashHandoff<'_> {
                 }
                 Err(error) => return failed_result(&error.to_string()),
             };
-            let prepared = Arc::new(prepared);
             match self.registry.stage_private_bash(
                 &job,
-                prepared.clone(),
+                Arc::new(prepared),
                 context.environment.clone(),
                 leases,
                 context.cancellation.clone(),
@@ -192,27 +191,6 @@ impl ToolExecutor for BashHandoff<'_> {
                         context.progress,
                     )
                     .await
-                }
-                Err(crate::tools::background::BackgroundDispatchError::GoalAdmissionInProgress) => {
-                    // Continue the same registration under foreground ownership.
-                    let (trigger, cancellation) = context.cancellation.child_execution();
-                    context.cancellation = cancellation;
-                    let completion = prepared.start(context).completion;
-                    tokio::pin!(completion);
-                    let result = tokio::select! {
-                        biased;
-                        result = &mut completion => result,
-                        () = tokio::time::sleep(self.handoff.budget) => {
-                            trigger.cancel(crate::tools::deadline::ToolCancellationCause::Deadline(
-                                crate::tools::deadline::ToolDeadlineKind::Hard,
-                            ));
-                            completion.await
-                        }
-                    };
-                    ConversationBackgroundRegistry::finish_unpromoted_bash(
-                        result,
-                        Some(prepared.capture_owner()),
-                    )
                 }
                 Err(crate::tools::background::BackgroundDispatchError::ConversationInactive {
                     ..
@@ -402,14 +380,10 @@ impl AgentExecution<'_> {
                     if let PreflightOutcome::Ready(prepared) = &mut outcome
                         && is_native_bash(prepared)
                         && let Some(arguments) = prepared.invocation.arguments.as_object_mut()
-                    {
-                        prepared.invocation.mode = if arguments.remove("run_in_background")
+                        && arguments.remove("run_in_background")
                             == Some(serde_json::Value::Bool(true))
-                        {
-                            ToolInvocationMode::Background
-                        } else {
-                            ToolInvocationMode::Foreground
-                        };
+                    {
+                        prepared.invocation.mode = ToolInvocationMode::Background;
                     }
                     outcomes.push(outcome);
                 }
