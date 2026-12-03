@@ -1513,7 +1513,7 @@ mod tests {
     use crate::tools::environment::ToolEnvironment;
     use crate::tools::types::{
         ToolCall, ToolDefinition, ToolExecutionPolicy, ToolExecutionResult, ToolExecutionStatus,
-        ToolInvocation, ToolInvocationMode, ToolOrigin, ToolProgress, ToolReplayPolicy,
+        ToolInvocation, ToolOrigin, ToolProgress, ToolReplayPolicy,
     };
     use crate::tools::workspace::Workspace;
     use futures_util::FutureExt;

@@ -1353,16 +1353,15 @@ impl AgentExecution<'_> {
         let registration = self.tool_registry().foreground_policy(&invocation.tool_id);
         let mut invocation_to_execute = invocation.clone();
         let handoff = if is_native_bash(prepared) {
-            let budget = crate::tools::limits::bash_foreground_budget(explicit_bash_timeout(
-                &invocation_to_execute.arguments,
-            ));
+            let explicit_timeout = explicit_bash_timeout(&invocation_to_execute.arguments);
+            let budget = crate::tools::limits::bash_foreground_budget(explicit_timeout);
             if let Some(object) = invocation_to_execute.arguments.as_object_mut() {
                 object.remove("timeout");
             }
             let hard_deadline = registration
                 .resolve(self.tool_deadline_policy)
                 .hard_deadline;
-            (budget <= hard_deadline).then_some(BashHandoff {
+            (explicit_timeout.is_some() || budget <= hard_deadline).then_some(BashHandoff {
                 registry: self.tool_runtime.background(),
                 capability: &self.capability,
                 handoff: crate::tools::invocation::ForegroundHandoff::new(budget),

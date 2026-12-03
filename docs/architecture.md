@@ -1804,11 +1804,11 @@ ordered `ToolExecutionStarted`, the retained progress facts,
 `ToolExecutionCompleted` last; the journal is observational evidence and the
 canonical ToolResult remains the only outcome authority.
 
-A foreground Bash call starts one process
-privately and waits for the foreground budget. The budget is 120 seconds when
-`timeout` is omitted, matching the DeepSeek Harness executor default. An
-explicit `timeout` overrides it, capped at 600 seconds. A strictly shorter
-runtime hard deadline takes priority and terminates the foreground execution.
+A foreground Bash call starts one process privately and waits for the
+foreground budget. The default is 120 seconds. A shorter runtime hard
+deadline can take priority when `timeout` is omitted. An explicit `timeout`,
+capped at 600 seconds, allows the handoff to reach its budget even when the
+runtime hard deadline is shorter.
 A command that finishes within the budget returns a normal foreground result
 without a job listing or a terminal inbound. A command still running at the
 budget can be adopted into the conversation-owned registry, at which point

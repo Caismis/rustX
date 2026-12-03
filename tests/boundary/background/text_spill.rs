@@ -438,17 +438,11 @@ async fn adopted_textual_terminal_inbound_reaches_the_provider_for_a_text_only_m
     );
 }
 
-/// The provider-boundary regression of the background live-output contract
-/// (Issue #86): the model requests a background Bash execution; the rustX
-/// tool result of that tool call — sent into the NEXT provider turn —
-/// carries the exact absolute live-output path plus the Read/Grep
-/// continuation guidance while the process is still running behind a FIFO
-/// barrier. After the barrier releases, the terminal runtime message
-/// references the exact same path.
 #[cfg(unix)]
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn the_background_live_output_path_reaches_the_provider_before_completion() {
-    let fixture = fixture();
+async fn launch_blocked_bash(
+    fixture: &IssueFixture,
+    timeout: Option<u64>,
+) -> (Arc<ToolExecutionResult>, String, std::path::PathBuf) {
     // The deterministic barrier: the command prints marker A, blocks on a
     // FIFO read, and prints marker B only after the test releases it.
     let fifo = fixture.runtime.workspace().root().join("turn.fifo");
@@ -461,12 +455,14 @@ async fn the_background_live_output_path_reaches_the_provider_before_completion(
         "printf 'turn-marker-A\\n'; read -r _ < '{}'; printf 'turn-marker-B\\n'",
         fifo.display()
     );
-    let arguments = serde_json::json!({
-        "arguments": {"command": command, "run_in_background": true},
-    })
-    .to_string();
-    // A dynamically built SSE turn-one reply: one background Bash tool
-    // call, then the tool_calls finish reason.
+    let mut policy = support::default_execution_policy();
+    let mut bash = serde_json::json!({"command": command, "run_in_background": timeout.is_none()});
+    if let Some(seconds) = timeout {
+        bash["timeout"] = serde_json::json!(seconds);
+        policy.tool_deadline_policy.hard_deadline = std::time::Duration::from_millis(100);
+    }
+    let arguments = serde_json::json!({"arguments": bash}).to_string();
+    // A dynamically built SSE turn-one reply with the Bash call.
     let chunk = |delta: serde_json::Value, finish: serde_json::Value| {
         serde_json::json!({
             "id": "chatcmpl-bg",
@@ -541,14 +537,15 @@ async fn the_background_live_output_path_reaches_the_provider_before_completion(
         },
         capability.into_lease(),
         &cancellation,
-        support::default_execution_policy(),
+        policy,
         context_runtime,
         &fixture.runtime,
         support::full_access_lifecycle(),
     )
-    .expect("conversation identity matches the tool runtime")
-    .run()
-    .await;
+    .expect("conversation identity matches the tool runtime");
+    let result = tokio::time::timeout(std::time::Duration::from_secs(10), result.run())
+        .await
+        .expect("Bash returns while the FIFO is blocked");
     assert!(
         matches!(result.outcome, AttemptOutcome::Completed { .. }),
         "the attempt completes while the background execution runs: {:?}",
@@ -556,17 +553,50 @@ async fn the_background_live_output_path_reaches_the_provider_before_completion(
     );
     assert_eq!(server.attempt_count(), 2, "exactly two provider turns");
 
-    // The tool result rustX sent into the second provider turn.
-    let canonical_messages = result.messages();
-    let tool_message = canonical_messages
+    let tool_result = result
+        .messages()
         .iter()
         .find_map(|message| match message {
-            MessageBlock::Tool(tool) => Some(tool),
+            MessageBlock::Tool(tool) => Some(tool.result.clone()),
             _ => None,
         })
-        .expect("the background dispatch tool message");
-    let accepted = tool_message
-        .result
+        .expect("the Bash tool result");
+    assert_eq!(tool_result.status, ToolExecutionStatus::Success);
+    (tool_result, server.request_body(1), fifo)
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn explicit_bash_timeout_longer_than_hard_deadline_promotes() {
+    let fixture = fixture();
+    let (result, _, _) = launch_blocked_bash(&fixture, Some(1)).await;
+    assert!(matches!(
+        &result.content[..],
+        [rustx::tools::types::ToolResultContent::Text(block)]
+            if block.text.starts_with("[still running after 1000ms; moved to background job ")
+    ));
+    let background = fixture.runtime.background();
+    let jobs = background.active_snapshot();
+    assert_eq!(jobs.len(), 1);
+    let id = &jobs[0].execution_id;
+    assert!(background.cancel(id).is_some());
+    tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        background.wait_until_terminal(id),
+    )
+    .await
+    .expect("the promoted job settles on cancellation")
+    .expect("the conversation owns the promoted job");
+}
+
+/// The provider receives the live output locator while an explicit Bash job
+/// is still running. Its terminal message references the same locator.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_background_live_output_path_reaches_the_provider_before_completion() {
+    let fixture = fixture();
+    let (result, second_request, fifo) = launch_blocked_bash(&fixture, None).await;
+    let accepted = result
         .content
         .iter()
         .find_map(|block| match block {
@@ -593,7 +623,6 @@ async fn the_background_live_output_path_reaches_the_provider_before_completion(
     // The exact absolute path and the Read/Grep guidance are in the SECOND
     // provider request — the model turn immediately after the dispatch —
     // while the process is still running behind the FIFO barrier.
-    let second_request = server.request_body(1);
     assert!(
         second_request.contains(&output_path),
         "the provider request of the next turn carries the live-output path"
