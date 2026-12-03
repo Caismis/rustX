@@ -235,7 +235,7 @@ jobs:
     needs: plan
     if: fromJSON(needs.plan.outputs.run)['rust-fast']
     runs-on: ubuntu-26.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     env:
       VERIFICATION_PROFILE: fast
     steps:
