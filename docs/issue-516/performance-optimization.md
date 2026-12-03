@@ -5,8 +5,8 @@ Measured on 2026-11-04, Asia/Shanghai. The requested interaction P95 of 50 ms
 and first complete display of 200 ms are **not achieved across the measured
 workloads and entry points**. This report preserves that acceptance gap.
 
-[Raw samples and compiler experiments](performance-optimization-samples.json)
-and [environment, source, fixture and artifact hashes](performance-optimization-environment.json)
+[Raw samples and compiler experiments](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-516/performance-optimization-samples.json)
+and [environment, source, fixture and artifact hashes](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-516/performance-optimization-environment.json)
 identify the evidence. The [geometry contract](../geometry-previews.md) owns
 admission, source authority and resource limits. Earlier reports in this folder
 remain historical measurements of their named implementations.

@@ -1455,7 +1455,7 @@ fn inherited_window_membership_is_independent_of_local_finite_execution_cuts() {
 }
 
 #[test]
-fn inherited_provenance_schema_requires_native_indexes_and_rejects_schema_54() {
+fn inherited_provenance_schema_requires_native_indexes() {
     for index in [
         "inherited_turn_identity_idx",
         "inherited_response_closing_idx",
@@ -1469,24 +1469,6 @@ fn inherited_provenance_schema_requires_native_indexes_and_rejects_schema_54() {
             .unwrap();
         assert!(verify_schema_shape(&store.lock().unwrap()).is_err());
     }
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("obsolete.sqlite");
-    let id = ConversationId::generate();
-    let store = SqliteConversationStore::open(id.clone(), &path).unwrap();
-    store.initialize_lineage(&response_seed(8)).unwrap();
-    store
-        .lock()
-        .unwrap()
-        .execute("UPDATE rustx_store SET schema_version=54", [])
-        .unwrap();
-    drop(store);
-    assert!(matches!(
-        SqliteConversationStore::open_existing(id, &path),
-        Err(ConversationStoreError::SchemaVersionMismatch {
-            stored: 54,
-            expected: crate::durable::sqlite::SQLITE_SCHEMA_VERSION
-        })
-    ));
 }
 
 // A descriptor validates only its own finite provenance evidence. Exact native

@@ -35,8 +35,6 @@ use super::SessionNode;
 use super::SessionNodeOrigin;
 use super::SessionPersistentState;
 use super::SessionSnapshot;
-#[cfg(test)]
-use super::create_profile;
 use super::creation::conversation_database_path;
 use super::creation::initialize_database;
 use super::projection::seed_preview;
@@ -256,10 +254,7 @@ impl SessionCatalog {
                     .expect("conversation directory")
                     .exists()
             {
-                let reservation = profile_stage!(
-                    |times: &mut create_profile::StageTimes| &mut times.reserve_ns,
-                    self.product.reserve_conversation(&conversation_id)
-                );
+                let reservation = self.product.reserve_conversation(&conversation_id);
                 match reservation {
                     Ok(_reservation) => {
                         chosen = Some((node_id, conversation_id, database_path));

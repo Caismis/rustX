@@ -30,7 +30,8 @@ import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type 
 import { structuredPatch } from 'diff';
 import type { TraceArtifact, TraceContentBlock, TraceDetail, TraceJson, TraceRecord, TraceToolDefinition, WorkflowNodeInstance } from '../../../../protocol/app-server/v84';
 import { writeClipboard } from '../../presentation/primitives/clipboard';
-import { JsonTree, type JsonTreeLabels } from '../../presentation/primitives/JsonTree';
+import { jsonLabels } from './json-labels';
+import { JsonTree } from '../../presentation/primitives/JsonTree';
 import { trajectoryStringWrappingStore, useTrajectoryStringWrapping } from './preferences';
 import { IconCheckOutline16, IconChevronRightOutline14, IconCopyOutline16, IconWrapLinesOutline16 } from '../../presentation/primitives/icons';
 import { MarkdownText } from '../../presentation/markdown/MarkdownText';
@@ -47,21 +48,6 @@ import type { TrajectoryRowActions } from './TrajectoryRow';
 import { traceUserVersion } from './message-version';
 
 type RecordState = 'complete' | 'running' | 'error';
-
-function jsonLabels(tx: Translate): JsonTreeLabels {
-  return {
-    copyValue: tx('trajectory:copy.copy-value'),
-    copyJson: tx('trajectory:copy.copy-json'),
-    copyPath: tx('trajectory:copy.copy-path'),
-    copyPrettyJson: tx('trajectory:copy.copy-pretty-json'),
-    copyCompactJson: tx('trajectory:copy.copy-compact-json'),
-    copied: tx('trajectory:copied'),
-    copyFailed: tx('trajectory:copy.copy-failed'),
-    collapseNode: tx('trajectory:collapse'),
-    expandNode: tx('trajectory:expand'),
-    copyButtonTitle: action => action,
-  };
-}
 
 const TAB_LABEL = {
   overview: 'trajectory:tab.summary',

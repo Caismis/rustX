@@ -55,67 +55,9 @@ use rustx_process_supervisor::identity::ProcessUnitId;
 use super::resolver::ResolvedSubagentSpec;
 
 /// The only subagent control protocol version this build speaks.
-///
-/// Version 2 replaced the profile/persona-shaped startup identity with the
-/// frozen named-agent semantic specification (Issue #144). Version 3 added
-/// the nested process-unit anchor handshake and the frozen external
-/// materialization plane (Issue #145). Version 4 carries the launch-scoped
-/// frozen `ModelTimeoutPolicy` and version 5 carries the parent registry's
-/// typed cancellation provenance (Issue #138). Version 6 carries the
-/// resolved workspace authority and immutable Git snapshot facts (Issue
-/// #146). Version 7 carries the invoking attempt's effective `ApprovalMode`
-/// and the reserved Workflow Agent terminal protocol (Issue #83). Version 8
-/// carried the child→parent live activity projection frames (Issue #178);
-/// version 9 moves them onto the dedicated disposable observation channel
-/// (fd 1), so observation backpressure can never occupy the reliable
-/// control transport. Version 10 adds bidirectional routed interaction
-/// control frames and root-provider availability state; version 11 adds the
-/// root publication-admission handshake. Version 12 separates the child's
-/// logical project workspace from the physical Git worktree root owned by
-/// the parent. Version 13 carries the definition-level whole-lifecycle
-/// execution deadline inside the frozen resolved launch specification (Issue
-/// #191). Version 14 carries the parent's frozen generic tool
-/// execution-liveness deadline policy (Issue #204), inherited unchanged by
-/// the child runtime's foreground Tool lifecycle. Version 15 adds the
-/// parent-authored in-flight guidance lane and its child acceptance answer
-/// (Issue #193): a steer is ordinary semantic conversation input for the
-/// already-running child, never process control. HITL traffic remains on
-/// fd 0 and never uses the disposable activity lane.
 /// There is no compatibility decoding: a peer that does not speak exactly
 /// this version exits before composing anything.
-/// The current version adds typed native deadline interruption to interaction
-/// outcomes and durable approval settlement, without fabricating user intent.
-/// Version 19 carries Review and required Questionnaire invocation correlation.
-/// Version 20 removes the inherited launch-scoped Agent Status configuration
-/// from the child specification and carries the child's own frozen native
-/// Agent Extension composition inside `resolved` instead (Issue #256): root
-/// and named-role extension sets are independently authored, so there is no
-/// longer any inheritance channel between them on this transport.
-/// Version 21 adds the canonical product-root identity for child lifecycle
-/// participation (Issue #254), alongside the version 20 extension composition.
-/// Version 22 removes the independent absolute child runtime path: the child
-/// derives its private allocation from product identity, `ConversationId` and incarnation.
-/// Version 24 carries frozen selection facts and Skill provenance, so child
-/// inspection describes the same composition that execution materializes.
-/// Version 25 carries explicit response/cancel controls to the originating
-/// interaction coordinator. It is independent of App Server protocol v3.
-/// Version 29 passes the preinstalled physical-authority lease on fd 2 before
-/// the child reads Hello. The parent installed that authority before Reserved;
-/// the child clones it before composition and restores stderr to diagnostics.
-/// Version 30 freezes the selected general Model Profile in the child model specification.
-/// Version 31 also carries native Session upload references in delegation and active guidance;
-/// peers with either earlier version-30 vocabulary are rejected.
-/// Version 32 combines native attachment input with the frozen Session
-/// workspace path and removes workspace policy and Candidate snapshots.
-/// Both incompatible version-31 formats are rejected before composition.
-/// Version 34 adds native JSON Schema output to frozen model capabilities in Hello.
-/// Version 35 combines native JSON Schema output with reasoning-free and tool-switch-free capabilities.
-/// Version 36 freezes source-wide Resources authority independently of exact Tools.
-/// Version 37 combines frozen Resources authority with Scheduled Workflow and
-/// interaction origins and prepared execution inputs.
-/// Version 39 combines frozen Skill definitions and live locations with
-/// model-derived compaction budgets; no package file lists or authored context tuning.
-/// Version 40 also freezes shared Auxiliary selection and resource permissions.
+///
 /// Version 41 adds the scoped Session execution descriptors.
 pub(crate) const SUBAGENT_IPC_VERSION: u16 = 41;
 

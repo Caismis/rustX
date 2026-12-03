@@ -76,7 +76,9 @@ excluded rather than inferred from a neighbouring counter: the once-per-root
 `sessions/` directory setup and the catalog-root `create_dir_all` no-op
 requests.
 
-## Reproducible commands
+## Historical commands
+
+Run the retired Session benchmarks and stage profiler from [revision 2c562944d](https://github.com/Caismis/rustX/tree/2c562944d49c0bd7a35b59200fbd000b96883b72).
 
 ```text
 # Create scaling and the 150-create resource workload (absolute roots required).

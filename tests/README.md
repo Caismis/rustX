@@ -495,8 +495,8 @@ summarizes them and the lane check below verifies them against Cargo:
   `interactive-supervisor`, and `workflow-renderer` use the same
   executable-sibling contract as production without a duplicate default-feature
   `cargo build --bins`. The binary targets define no unit test today, and
-  of the example harnesses only `session_list_benchmark` (workload checker)
-  and `check_test_lanes` (the lane checker's own tests) do. Bins and
+  of the example harnesses only `check_test_lanes` (the lane checker's own
+  tests) does. Bins and
   examples stay selected so Cargo's own target discovery picks up a future
   test; the lane check allows their harnesses to be empty.
 - **rust-boundaries** (ubuntu) — the emulator's pytest suite,

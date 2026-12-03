@@ -596,14 +596,6 @@ export function isResyncRequired(error: unknown): boolean {
   );
 }
 
-/** Whether the addressed attachment or incarnation has been replaced. */
-export function isStaleAttachment(error: unknown): boolean {
-  return (
-    error instanceof AppServerRequestError &&
-    (error.kind === "stale_attachment" || error.kind === "stale_runtime")
-  );
-}
-
 /** Whether two targets address the same attachment in every identity domain. */
 export type { AttachmentTarget };
 

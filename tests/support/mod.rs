@@ -16,6 +16,13 @@
 
 use std::sync::{Arc, OnceLock};
 
+use self::fake::FakeModel;
+use rustx::agent::AgentExecutionRequest;
+use rustx::message::types::{
+    InboundKind, MessageBlock, UserContentBlock, UserMessageBlock, UserSource,
+};
+use rustx::runtime::identity::{AgentId, AttemptId, ConversationId, MessageId};
+
 pub(crate) mod audit;
 pub(crate) mod context;
 pub(crate) mod domain_controls;
@@ -25,6 +32,47 @@ pub(crate) mod native_journal;
 pub(crate) mod runtime_client_conformance;
 pub(crate) mod runtime_client_fixture;
 pub(crate) mod todo;
+
+pub(crate) fn user(id: &str, text: &str) -> MessageBlock {
+    MessageBlock::User(UserMessageBlock {
+        id: MessageId::new(id),
+        content: vec![UserContentBlock::Text(rustx::message::content::TextBlock {
+            text: text.to_owned(),
+        })],
+        source: UserSource::Human,
+        kind: InboundKind::Message,
+        timestamp: None,
+    })
+}
+
+pub(crate) fn request(model: &Arc<FakeModel>) -> AgentExecutionRequest {
+    AgentExecutionRequest {
+        agent_id: AgentId::new("agent-a"),
+        conversation_id: ConversationId::new("conv_36524fd8-f674-7fc2-8125-06d01fee0e18"),
+        attempt_id: AttemptId::new("attempt-1"),
+        conversation: rustx::conversation::ConversationState::from_messages(vec![user(
+            "msg-user-1",
+            "go",
+        )])
+        .expect("bootstrap conversation"),
+        initial_turn_trigger: rustx::agent::InitialTurnTrigger::Continuation,
+        model: attempt_model(model.clone(), "fake-model"),
+    }
+}
+
+pub(crate) fn context_runtime(model: &Arc<FakeModel>) -> rustx::context::ContextRuntime {
+    use rustx::context::{ContextRuntime, DefaultTokenEstimator};
+    let estimator: Arc<dyn rustx::context::TokenEstimator> = Arc::new(DefaultTokenEstimator);
+    let snapshot = attempt_model(model.clone(), "fake-model");
+    ContextRuntime::for_attempt(
+        estimator,
+        Some(rustx::context::AgentStatusEngine::default()),
+        &snapshot,
+        rustx::model::ModelTimeoutPolicy::default(),
+        default_monotonic_clock(),
+    )
+    .expect("valid context runtime")
+}
 
 /// The isolated system-clock authority used by direct in-crate construction
 /// fixtures that do not need a manually advanced deadline. Production code

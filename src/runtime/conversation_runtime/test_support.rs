@@ -156,6 +156,100 @@ pub(super) async fn within_liveness_guard<F: std::future::Future>(
         .unwrap_or_else(|_| panic!("liveness guard exceeded while waiting for {label}"))
 }
 
+pub(super) async fn started_foreground_deadline_fixture(
+    dir: &tempfile::TempDir,
+    conversation_id: ConversationId,
+    registry: crate::tools::executor::ToolRegistry,
+    script: Vec<FakeStep>,
+    started: &mut tokio::sync::watch::Receiver<bool>,
+) -> (
+    ConversationRuntime,
+    Arc<crate::runtime::ManualMonotonicClock>,
+) {
+    let workspace = dir.path().join("workspace");
+    std::fs::create_dir_all(&workspace).expect("workspace");
+    let tool_runtime = crate::tools::runtime::ConversationToolRuntime::from_config(
+        conversation_id.clone(),
+        crate::tools::runtime::ConversationRuntimeConfig::new(
+            &workspace,
+            dir.path().join("artifacts"),
+        )
+        .with_extensions(crate::extensions::NativeAgentExtensions::with_agent_status(
+            crate::context::AgentStatusConfig::default(),
+        )),
+    )
+    .expect("tool runtime");
+    let coordinator = crate::capabilities::CapabilityCoordinator::new(
+        crate::capabilities::CapabilityCoordinatorConfig {
+            source_demand: crate::capabilities::source::ToolSourceDemand::default(),
+            conversation_id,
+            workspace: tool_runtime.workspace().clone(),
+            agent_activation: {
+                let mut activation = fixture_activation(&tool_runtime);
+                activation.profile.tools.builtin = registry
+                    .definitions()
+                    .into_iter()
+                    .filter(|tool| tool.origin.source().is_none())
+                    .map(|tool| tool.name.clone())
+                    .collect();
+                activation
+            },
+            base_tool_registry: Arc::new(registry),
+            extension_tools: tool_runtime.extension_tool_plane(),
+            skill_discovery: crate::skills::SkillDiscoveryConfig::default(),
+            mcp_servers: std::collections::BTreeMap::new(),
+            base_environment: tool_runtime.environment().clone(),
+            environment_store_root: dir.path().join("skill-env"),
+        },
+    )
+    .expect("coordinator");
+    let candidate = coordinator.prepare_candidate().await.expect("prepare");
+    coordinator.commit(candidate).expect("commit");
+    let model = Arc::new(FakeModel::new(vec![script, one_turn_script()]));
+    let adapter: Arc<dyn ModelAdapter> = model.clone();
+    let clock = Arc::new(crate::runtime::ManualMonotonicClock::new());
+    let config = RuntimeConversationConfig {
+        explicit_model: true,
+        agent_id: AgentId::new("agent-a"),
+        model: scripted_session_model(adapter),
+        approval_mode: ApprovalMode::FullAccess,
+        model_timeout_policy: crate::model::ModelTimeoutPolicy::default(),
+        tool_deadline_policy: crate::tools::deadline::ToolExecutionDeadlinePolicy::new(
+            std::time::Duration::from_secs(10),
+            None,
+        ),
+        context: ConversationContextConfig {
+            status_clock: std::sync::Arc::new(crate::context::SystemClock),
+
+            estimator: Arc::new(DefaultTokenEstimator),
+            status_engine: Some(AgentStatusEngine::default()),
+        },
+        tool_runtime,
+        resources: test_resources(&coordinator),
+        capability: coordinator,
+        clock: None,
+        initial_messages: Vec::new(),
+        subagents: None,
+        role: ConversationRole::Root,
+    };
+    let runtime = ConversationRuntime::with_test_monotonic_clock(
+        config,
+        clock.clone() as Arc<dyn crate::runtime::MonotonicClock>,
+    )
+    .expect("runtime composition");
+    runtime.activate();
+    runtime
+        .submit_inbound(text_content("start the foreground tool"))
+        .expect("accepted");
+    within_liveness_guard(
+        "the foreground tool to start at its executor-start frontier",
+        started.wait_for(|is_started| *is_started),
+    )
+    .await
+    .expect("start channel stays open");
+    (runtime, clock)
+}
+
 pub(super) fn text_content(text: &str) -> Vec<UserContentBlock> {
     vec![UserContentBlock::Text(TextBlock {
         text: text.to_owned(),
@@ -576,10 +670,6 @@ pub(super) async fn headless_runtime_over_store_with_policy(
 /// Builds the same headless runtime fixture with a conversation-owned
 /// subagent registry, so the runtime-level durability sink is exercised
 /// instead of only the registry's isolated publication policy.
-#[allow(
-    clippy::too_many_lines,
-    reason = "one complete deterministic fixture boundary"
-)]
 pub(super) async fn headless_runtime_over_store_with_subagents(
     dir: &tempfile::TempDir,
     conversation_id: &str,
@@ -590,87 +680,17 @@ pub(super) async fn headless_runtime_over_store_with_subagents(
     Arc<FakeModel>,
     crate::runtime::subagent::SubagentRegistry,
 ) {
-    let conversation_id = ConversationId::new(conversation_id);
-    let workspace = dir.path().join("workspace");
-    std::fs::create_dir_all(&workspace).expect("workspace");
-    let tool_runtime = crate::tools::runtime::ConversationToolRuntime::from_config(
-        conversation_id.clone(),
-        crate::tools::runtime::ConversationRuntimeConfig {
-            durable_binding: Some(crate::durable::ConversationStoreBinding::new(store)),
-            ..crate::tools::runtime::ConversationRuntimeConfig::new(
-                &workspace,
-                dir.path().join("artifacts"),
-            )
-            .with_extensions(
-                crate::extensions::NativeAgentExtensions::with_agent_status(
-                    crate::context::AgentStatusConfig::default(),
-                ),
-            )
-        },
+    let conversation = ConversationId::new(conversation_id);
+    let agent = AgentId::new("agent-a");
+    let (subagents, config, model) = subagent_runtime_config_with_registry(
+        dir,
+        conversation_id,
+        store,
+        &conversation,
+        &agent,
+        &agent,
     )
-    .expect("tool runtime");
-    let coordinator = crate::capabilities::CapabilityCoordinator::new(
-        crate::capabilities::CapabilityCoordinatorConfig {
-            source_demand: crate::capabilities::source::ToolSourceDemand::default(),
-            conversation_id: conversation_id.clone(),
-            workspace: tool_runtime.workspace().clone(),
-            base_tool_registry: Arc::new(crate::tools::executor::ToolRegistry::new()),
-            extension_tools: tool_runtime.extension_tool_plane(),
-            agent_activation: fixture_activation(&tool_runtime),
-            skill_discovery: crate::skills::SkillDiscoveryConfig::default(),
-            mcp_servers: std::collections::BTreeMap::new(),
-            base_environment: tool_runtime.environment().clone(),
-            environment_store_root: dir.path().join("skill-env"),
-        },
-    )
-    .expect("coordinator");
-    let candidate = coordinator.prepare_candidate().await.expect("prepare");
-    coordinator.commit(candidate).expect("commit");
-    let subagents = crate::runtime::subagent::SubagentRegistry::new(
-        crate::runtime::subagent::SubagentRegistryConfig {
-            conversation_id: conversation_id.clone(),
-            agent_id: AgentId::new("agent-a"),
-            mailbox: tool_runtime.mailbox(),
-            clock: Arc::new(crate::runtime::types::SystemClock),
-            monotonic_clock: Arc::new(crate::runtime::ManualMonotonicClock::new()),
-            spawn: crate::runtime::subagent::SubagentSpawnPlan {
-                session_id: crate::runtime::identity::SessionId::new(
-                    "ses_01900000-0000-7000-8000-000000000001",
-                ),
-
-                program: std::path::PathBuf::from("/nonexistent/rustx"),
-                product_root: crate::runtime::local_storage::ProductRoot::create(
-                    &dir.path().join("subagents"),
-                )
-                .expect("product root"),
-            },
-            workspace: std::path::PathBuf::from(&workspace),
-            max_active: 4,
-        },
-    );
-    let model = Arc::new(FakeModel::new(Vec::new()));
-    let adapter: Arc<dyn ModelAdapter> = model.clone();
-    let config = RuntimeConversationConfig {
-        explicit_model: true,
-        agent_id: AgentId::new("agent-a"),
-        model: scripted_session_model(adapter),
-        approval_mode: ApprovalMode::FullAccess,
-        model_timeout_policy: crate::model::ModelTimeoutPolicy::default(),
-        tool_deadline_policy: crate::tools::deadline::ToolExecutionDeadlinePolicy::default(),
-        context: ConversationContextConfig {
-            status_clock: std::sync::Arc::new(crate::context::SystemClock),
-
-            estimator: Arc::new(DefaultTokenEstimator),
-            status_engine: Some(AgentStatusEngine::default()),
-        },
-        tool_runtime,
-        resources: test_resources(&coordinator),
-        capability: coordinator,
-        clock: None,
-        initial_messages: Vec::new(),
-        subagents: Some(subagents.clone()),
-        role: ConversationRole::Root,
-    };
+    .await;
     let runtime = match admission_gate {
         Some(admission_gate) => ConversationRuntime::with_probe(
             config,
@@ -701,6 +721,7 @@ pub(super) async fn subagent_runtime_config_with_registry(
 ) -> (
     crate::runtime::subagent::SubagentRegistry,
     RuntimeConversationConfig,
+    Arc<FakeModel>,
 ) {
     let conversation_id = ConversationId::new(conversation_id);
     let workspace = dir.path().join("workspace");
@@ -783,7 +804,7 @@ pub(super) async fn subagent_runtime_config_with_registry(
         subagents: Some(subagents.clone()),
         role: ConversationRole::Root,
     };
-    (subagents, config)
+    (subagents, config, model)
 }
 
 /// Stages a stubborn real child for a registry test; the driver must

@@ -10,20 +10,19 @@
 #![allow(clippy::similar_names)] // scripted fixture names are intentionally similar
 
 use super::super::{common, support};
+use support::context_runtime as runtime;
+use support::request;
 
 use std::{fmt::Write as _, sync::Arc};
 
-use rustx::agent::{
-    AgentCancellation, AgentExecution, AgentExecutionRequest, AgentExecutionResult,
-};
+use rustx::agent::{AgentCancellation, AgentExecution, AgentExecutionResult};
 use rustx::events::types::{AttemptOutcome, RuntimeEvent};
 use rustx::message::types::{
-    AssistantContentBlock, ContentBlockIndex, MessageBlock, ToolMessageBlock, UserContentBlock,
-    UserMessageBlock, UserSource,
+    AssistantContentBlock, ContentBlockIndex, MessageBlock, ToolMessageBlock,
 };
 use rustx::model::event::ModelEvent;
 use rustx::model::finish::ModelFinishReason;
-use rustx::runtime::identity::{AgentId, AttemptId, ConversationId, MessageId};
+use rustx::runtime::identity::ConversationId;
 use rustx::runtime::types::CancellationReason;
 use rustx::tools::executor::ToolRegistry;
 use rustx::tools::types::{ToolExecutionPolicy, ToolExecutionStatus};
@@ -31,42 +30,6 @@ use support::fake::{
     FakeModel, FakeStep, FakeTool, ScriptedCall, await_started, fake_model, success_result,
     tool_call_events,
 };
-
-fn request(model: &std::sync::Arc<FakeModel>) -> AgentExecutionRequest {
-    AgentExecutionRequest {
-        agent_id: AgentId::new("agent-a"),
-        conversation_id: ConversationId::new("conv_36524fd8-f674-7fc2-8125-06d01fee0e18"),
-        attempt_id: AttemptId::new("attempt-1"),
-        conversation: rustx::conversation::ConversationState::from_messages(vec![
-            MessageBlock::User(UserMessageBlock {
-                id: MessageId::new("msg-user-1"),
-                content: vec![UserContentBlock::Text(rustx::message::content::TextBlock {
-                    text: "go".to_owned(),
-                })],
-                source: UserSource::Human,
-                kind: rustx::message::types::InboundKind::Message,
-                timestamp: None,
-            }),
-        ])
-        .expect("bootstrap conversation"),
-        initial_turn_trigger: rustx::agent::InitialTurnTrigger::Continuation,
-        model: support::attempt_model(model.clone(), "fake-model"),
-    }
-}
-
-fn runtime(model: &std::sync::Arc<FakeModel>) -> rustx::context::ContextRuntime {
-    use rustx::context::{ContextRuntime, DefaultTokenEstimator};
-    let estimator: Arc<dyn rustx::context::TokenEstimator> = Arc::new(DefaultTokenEstimator);
-    let snapshot = support::attempt_model(model.clone(), "fake-model");
-    ContextRuntime::for_attempt(
-        estimator,
-        Some(rustx::context::AgentStatusEngine::default()),
-        &snapshot,
-        rustx::model::ModelTimeoutPolicy::default(),
-        support::default_monotonic_clock(),
-    )
-    .expect("valid context runtime")
-}
 
 async fn run(
     model: &std::sync::Arc<FakeModel>,

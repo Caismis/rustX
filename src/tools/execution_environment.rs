@@ -1,22 +1,18 @@
 //! Captured execution-host environment for native Agent Bash.
 //!
-//! The snapshot is taken from the launched host, carried to a subagent child
-//! through a mode-0600 file in that child's private runtime root, and composed
-//! before permission approval. Debug output redacts values.
+//! The Bash fixture captures the launched host on first use. Debug output
+//! redacts values.
 //!
 //! Authorized commands can read ordinary user credentials that the host
 //! environment already contains. This composition is not an operating-system
 //! sandbox.
 
 use std::collections::BTreeMap;
-use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
 use super::environment::ToolEnvironment;
 use super::workspace::Workspace;
 use super::workspace_python::{self, PythonSelection};
-
-const SNAPSHOT_FILE: &str = "host-environment.json";
 
 const SHELL_STARTUP: &[&str] = &["BASH_ENV", "ENV", "SHELLOPTS", "BASHOPTS"];
 
@@ -99,25 +95,6 @@ pub(crate) fn current() -> Arc<ExecutionHost> {
     Arc::clone(host_slot().get_or_init(|| Arc::new(capture_process())))
 }
 
-fn install_child_snapshot_into(
-    slot: &OnceLock<Arc<ExecutionHost>>,
-    runtime_root: Option<&Path>,
-) -> Result<(), String> {
-    let host = runtime_root
-        .and_then(|root| std::fs::read(root.join(SNAPSHOT_FILE)).ok())
-        .and_then(|bytes| decode_snapshot(&bytes).ok())
-        .unwrap_or_else(|| {
-            ExecutionHost::from_unicode(
-                BTreeMap::new(),
-                0,
-                Some("the child host snapshot is unreadable"),
-            )
-        });
-    slot.set(Arc::new(host)).map_err(|_| {
-        "the child host was captured before its parent snapshot was installed".to_owned()
-    })
-}
-
 fn capture_process() -> ExecutionHost {
     let mut entries = BTreeMap::new();
     let mut omitted = 0u32;
@@ -141,50 +118,6 @@ fn capture_process() -> ExecutionHost {
         entries.insert(key.to_owned(), value.to_owned());
     }
     ExecutionHost::from_unicode(entries, omitted, closed)
-}
-
-fn encode_snapshot(host: &ExecutionHost) -> Result<Vec<u8>, String> {
-    serde_json::to_vec(&SnapshotFile {
-        entries: host
-            .entries
-            .iter()
-            .map(|(k, v)| (k.clone(), v.clone()))
-            .collect(),
-        omitted_non_unicode: host.omitted_non_unicode,
-        closed: host.closed.map(str::to_owned),
-    })
-    .map_err(|error| error.to_string())
-}
-
-fn decode_snapshot(bytes: &[u8]) -> Result<ExecutionHost, String> {
-    let file: SnapshotFile = serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
-    let mut entries = BTreeMap::new();
-    for (key, value) in file.entries {
-        if key.is_empty() || key.contains('=') || key.contains('\0') || value.contains('\0') {
-            return Err("malformed host snapshot".into());
-        }
-        entries.insert(key, value);
-    }
-    let closed = match file.closed.as_deref() {
-        Some("PATH or HOME is not Unicode") => Some("PATH or HOME is not Unicode"),
-        Some("the child host snapshot is unreadable") => {
-            Some("the child host snapshot is unreadable")
-        }
-        Some(_) => Some("the child host snapshot is unreadable"),
-        None => None,
-    };
-    Ok(ExecutionHost::from_unicode(
-        entries,
-        file.omitted_non_unicode,
-        closed,
-    ))
-}
-
-#[derive(serde::Serialize, serde::Deserialize)]
-struct SnapshotFile {
-    entries: Vec<(String, String)>,
-    omitted_non_unicode: u32,
-    closed: Option<String>,
 }
 
 /// The environment a uv or interpreter probe inherits from the host.
@@ -213,10 +146,6 @@ pub(crate) fn command_entries(
     environment: &ToolEnvironment,
     workspace: &Workspace,
 ) -> Result<Vec<(String, String)>, String> {
-    #[cfg(test)]
-    if let Some(prepared) = environment.prepared_command() {
-        return Ok(prepared.0.as_ref().clone());
-    }
     let selection = workspace_python::fixture_selection(workspace.root());
     compose(current().as_ref(), environment, &selection).map_err(str::to_owned)
 }
@@ -246,12 +175,6 @@ pub(crate) fn compose(
     let mut path = String::new();
     for directory in &selection.path_prefix {
         push_path(&mut path, &directory.display().to_string());
-    }
-    #[cfg(test)]
-    {
-        for prefix in base.path_prefixes() {
-            push_path(&mut path, prefix);
-        }
     }
     if let Some(host_path) = entries.get("PATH") {
         let inherited = host_path.clone();
@@ -314,14 +237,10 @@ pub(crate) fn closed_host() -> ExecutionHost {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        PYTHON_ACTIVATION, command_entries, compose, excluded_after_overrides, host_from_entries,
-    };
+    use super::{PYTHON_ACTIVATION, compose, excluded_after_overrides, host_from_entries};
     use crate::tools::environment::ToolEnvironment;
-    use crate::tools::workspace::Workspace;
     use crate::tools::workspace_python::PythonSelection;
     use std::path::PathBuf;
-    use std::sync::Arc;
 
     fn selection(ready: bool) -> PythonSelection {
         if ready {
@@ -464,64 +383,6 @@ mod tests {
         );
         assert!(!ready.contains_key("PYTHONPATH"));
         assert!(!ready.contains_key("CONDA_PREFIX"));
-    }
-
-    #[test]
-    fn issue_u16_prepared_entries_are_reused_without_recomposition() {
-        let root = tempfile::tempdir().expect("workspace");
-        let workspace = Workspace::new(root.path()).expect("workspace");
-        let frozen = vec![
-            ("HOME".to_owned(), "/users/ada".to_owned()),
-            ("PATH".to_owned(), "/frozen/bin".to_owned()),
-        ];
-        let environment = ToolEnvironment::new().with_prepared_command(
-            crate::tools::environment::PreparedCommand(Arc::new(frozen.clone())),
-        );
-        let entries = command_entries(&environment, &workspace).expect("entries");
-        assert_eq!(entries, frozen);
-        assert!(!format!("{environment:?}").contains("/users/ada"));
-        assert!(!format!("{environment:?}").contains("/frozen/bin"));
-    }
-
-    #[test]
-    fn child_snapshot_failures_never_allow_process_recapture() {
-        let root = tempfile::tempdir().unwrap();
-        let snapshot = root.path().join(super::SNAPSHOT_FILE);
-        for case in ["missing", "directory", "malformed", "invalid-root", "valid"] {
-            if snapshot.is_dir() {
-                std::fs::remove_dir(&snapshot).unwrap();
-            } else if snapshot.exists() {
-                std::fs::remove_file(&snapshot).unwrap();
-            }
-            match case {
-                "directory" => std::fs::create_dir(&snapshot).unwrap(),
-                "malformed" => std::fs::write(&snapshot, "invalid JSON").unwrap(),
-                "valid" => {
-                    let parent = host_from_entries(vec![("PARENT_ONLY", "frozen")]);
-                    std::fs::write(&snapshot, super::encode_snapshot(&parent).unwrap()).unwrap();
-                }
-                _ => {}
-            }
-            let slot = std::sync::OnceLock::new();
-            let path = (case != "invalid-root").then_some(root.path());
-            super::install_child_snapshot_into(&slot, path).unwrap();
-            let host = slot.get_or_init(|| panic!("{case} must never recapture the process"));
-            if case == "valid" {
-                assert_eq!(
-                    host.entries.get("PARENT_ONLY").map(String::as_str),
-                    Some("frozen")
-                );
-                assert!(host.closed.is_none());
-            } else {
-                assert!(host.entries.is_empty());
-                assert_eq!(host.closed, Some("the child host snapshot is unreadable"));
-                assert!(compose(host, &ToolEnvironment::new(), &selection(true)).is_err());
-            }
-            assert!(
-                super::install_child_snapshot_into(&slot, path).is_err(),
-                "duplicate installation must be reported"
-            );
-        }
     }
 
     #[test]

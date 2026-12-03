@@ -6,11 +6,12 @@
 //! ordering. It must also never expose a credential.
 
 use super::super::{common, support};
+use support::runtime_client_conformance::one_turn_stop;
 
 use std::sync::Arc;
 
 use rustx::message::content::TextBlock;
-use rustx::message::types::{ContentBlockIndex, UserContentBlock};
+use rustx::message::types::UserContentBlock;
 use rustx::model::catalog::{
     CredentialSourceView, MapCredentialEnvironment, ModelCatalog, ModelProfileId, ModelRef,
     ProviderId,
@@ -213,20 +214,6 @@ const LIVENESS: std::time::Duration = std::time::Duration::from_secs(45);
 /// The literal credential the fixture catalog binds. It must never appear in
 /// any client-visible value.
 const FIXTURE_SECRET: &str = "fixture-key-alpha";
-
-fn one_turn_stop() -> Vec<FakeStep> {
-    vec![
-        FakeStep::Emit(ModelEvent::Started),
-        FakeStep::Emit(ModelEvent::TextDelta {
-            block_index: ContentBlockIndex::new(0),
-            text: "done".to_owned(),
-        }),
-        FakeStep::Emit(ModelEvent::Completed {
-            finish_reason: ModelFinishReason::Stop,
-            usage: None,
-        }),
-    ]
-}
 
 /// The fixture catalog: a reasoning-capable primary model, a second model on
 /// another provider, and a summary model — all with explicit endpoints and

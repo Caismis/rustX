@@ -7,7 +7,7 @@ remains unmet: first display still exceeds 200 ms.** Functional checks and CI do
 not certify the performance gate. PR #517 remains draft.
 
 This report covers the implementation in its containing commit. The
-[source manifest and environment](surface-preview-environment.json) identify the
+[source manifest and environment](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-516/surface-preview-environment.json) identify the
 exact tested source bytes. The comparison baseline is
 `1d6c1e01dafef37b2e682d841e94273e2f073881`; its earlier report remains
 [revision-specific historical evidence](large-model-quality.md).
@@ -84,8 +84,8 @@ Both versions use the same current harness. The ordinary production application
 and the separate `esnext` production fixtures are built independently.
 
 Exact values and every input sample are retained in
-[baseline captures](surface-preview-baseline-final-samples.json) and
-[current captures](surface-preview-candidate-final-samples.json). Every capture
+[baseline captures](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-516/surface-preview-baseline-final-samples.json) and
+[current captures](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-516/surface-preview-candidate-final-samples.json). Every capture
 checks full source triangle admission, complete settled draws for the large
 closed STL, zero idle draws and zero owned resources after retirement. The budget
 assertions run after saving evidence and remain strict.
@@ -120,12 +120,12 @@ This analytic fixture does not certify approximation quality on arbitrary CAD.
 Same-view motion captures, after background preparation, show the original
 sampled picture and the current surface picture:
 
-![Baseline moving picture](surface-preview-baseline-final-moving.png)
+![Baseline moving picture](https://raw.githubusercontent.com/Caismis/rustX/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-516/surface-preview-baseline-final-moving.png)
 
-![Current moving picture](surface-preview-candidate-final-moving.png)
+![Current moving picture](https://raw.githubusercontent.com/Caismis/rustX/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-516/surface-preview-candidate-final-moving.png)
 
-[Baseline complete picture](surface-preview-baseline-final-complete.png) ·
-[Current complete picture](surface-preview-candidate-final-complete.png)
+[Baseline complete picture](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-516/surface-preview-baseline-final-complete.png) ·
+[Current complete picture](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-516/surface-preview-candidate-final-complete.png)
 
 The two complete PNG captures are byte-identical at the same post-gesture pose
 (SHA-256 `cb289cb84d8c8cd44925ad3cb2128820e83cccb343f3ecbae12b91038df1d738`).

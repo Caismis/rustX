@@ -8,6 +8,7 @@
 //! outer anti-hang guard.
 
 use super::super::{common, support};
+use support::user;
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -22,9 +23,7 @@ use rustx::context::{
 use rustx::conversation::ConversationState;
 use rustx::events::types::{AttemptFailure, AttemptOutcome, RuntimeEvent};
 use rustx::message::content::TextBlock;
-use rustx::message::types::{
-    ContentBlockIndex, InboundKind, MessageBlock, UserContentBlock, UserMessageBlock, UserSource,
-};
+use rustx::message::types::{ContentBlockIndex, MessageBlock, UserContentBlock};
 use rustx::model::adapter::ModelStreamItem;
 use rustx::model::deadline::{
     ModelDeadlinePhase, ModelProgress, ModelRequestDeadline, ModelTimeoutPolicy,
@@ -36,7 +35,7 @@ use rustx::runtime::continuation::{AnthropicContinuation, ProviderContinuationSt
 use rustx::runtime::conversation_runtime::{
     ConversationContextConfig, ConversationRuntime, RuntimeConversationConfig,
 };
-use rustx::runtime::identity::{AgentId, AttemptId, ConversationId, MessageId, ToolCallId, ToolId};
+use rustx::runtime::identity::{AgentId, AttemptId, ConversationId, ToolCallId, ToolId};
 use rustx::runtime::{ManualMonotonicClock, MonotonicClock};
 use rustx::tools::executor::ToolRegistry;
 use rustx::tools::types::ToolCallStart;
@@ -47,18 +46,6 @@ const CONVERSATION: &str = "conv_27183d89-efe9-768e-8a3d-58ea962d8013";
 
 fn conversation() -> ConversationId {
     ConversationId::new(CONVERSATION)
-}
-
-fn user(id: &str, text: &str) -> MessageBlock {
-    MessageBlock::User(UserMessageBlock {
-        id: MessageId::new(id),
-        content: vec![UserContentBlock::Text(TextBlock {
-            text: text.to_owned(),
-        })],
-        source: UserSource::Human,
-        kind: InboundKind::Message,
-        timestamp: None,
-    })
 }
 
 fn text_content(text: &str) -> Vec<UserContentBlock> {

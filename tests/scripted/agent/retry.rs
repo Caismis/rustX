@@ -6,6 +6,8 @@
 //! synchronization hooks; no test relies on elapsed wall-clock time.
 
 use super::super::{common, support};
+use support::audit::assistant_texts;
+use support::user;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -20,8 +22,7 @@ use rustx::conversation::ConversationState;
 use rustx::events::types::{AttemptFailure, AttemptOutcome, RuntimeEvent};
 use rustx::message::content::TextBlock;
 use rustx::message::types::{
-    AssistantContentBlock, ContentBlockIndex, InboundKind, MessageBlock, UserContentBlock,
-    UserMessageBlock, UserSource,
+    ContentBlockIndex, InboundKind, MessageBlock, UserContentBlock, UserMessageBlock, UserSource,
 };
 use rustx::model::error::{
     ContextOverflowReport, ModelError, ModelErrorKind, ModelRetryDisposition,
@@ -44,18 +45,6 @@ const CONVERSATION: &str = "conv_32894992-27db-75ad-8b32-a722ec7f6e76";
 
 fn conversation() -> ConversationId {
     ConversationId::new(CONVERSATION)
-}
-
-fn user(id: &str, text: &str) -> MessageBlock {
-    MessageBlock::User(UserMessageBlock {
-        id: MessageId::new(id),
-        content: vec![UserContentBlock::Text(TextBlock {
-            text: text.to_owned(),
-        })],
-        source: UserSource::Human,
-        kind: InboundKind::Message,
-        timestamp: None,
-    })
 }
 
 fn fresh_user(id: &str, text: &str) -> MessageBlock {
@@ -210,26 +199,6 @@ fn retry_schedules(events: &[RuntimeEvent]) -> Vec<(RequestId, u32, Option<u64>)
                 retry_number,
                 retry_delay_ms,
             } => Some((failed_request_id.clone(), *retry_number, *retry_delay_ms)),
-            _ => None,
-        })
-        .collect()
-}
-
-fn assistant_texts(audit: &common::DurableExecutionAudit) -> Vec<String> {
-    audit
-        .messages()
-        .iter()
-        .filter_map(|message| match message {
-            MessageBlock::Assistant(assistant) => Some(
-                assistant
-                    .content
-                    .iter()
-                    .filter_map(|block| match block {
-                        AssistantContentBlock::Text(text) => Some(text.text.clone()),
-                        _ => None,
-                    })
-                    .collect::<String>(),
-            ),
             _ => None,
         })
         .collect()

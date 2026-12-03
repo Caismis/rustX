@@ -1,4 +1,4 @@
-import { fixtures } from '../../protocol/app-server/fixtures';
+import { fixtures } from '../../protocol/app-server/test-support/fixtures';
 import type { WorkflowSource } from '../../protocol/app-server/workflow-documents.ts';
 
 /** One native example source exactly as the App Server fixture returns it. */

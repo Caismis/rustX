@@ -2464,86 +2464,56 @@ fn a_complete_lines_page_may_show_the_trailing_empty_line() {
     assert_eq!(binding.status().phase, BindingPhase::Live);
 }
 
-#[test]
-fn an_untruthful_lines_end_retires_the_stream() {
+fn assert_lines_reply_retires(
+    reply: ClientReply,
+    offset: u64,
+    limit: Option<u64>,
+    revision: Option<&str>,
+) {
     let (binding, hello) = lines_rig();
     let (mut connection, mut peer) = live(&binding, &hello);
     let answer = thread::spawn(move || {
         let _: ClientRequest = read_record(&mut peer).unwrap();
-        // "Complete" while lines remain: the end reason cannot
-        // account for the page.
-        write_record(&mut peer, &lines_reply("a", 1, 3, LineEnd::Complete)).unwrap();
+        write_record(&mut peer, &reply).unwrap();
     });
     let error = connection
-        .read_lines(Path::new("file"), 1, None, None)
+        .read_lines(Path::new("file"), offset, limit, revision)
         .unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::InvalidData);
     answer.join().unwrap();
     assert_eq!(binding.status().phase, BindingPhase::Detached);
     assert!(connection.ping().is_err());
+}
+
+#[test]
+fn an_untruthful_lines_end_retires_the_stream() {
+    assert_lines_reply_retires(lines_reply("a", 1, 3, LineEnd::Complete), 1, None, None);
 }
 
 #[test]
 fn a_lines_reply_whose_text_contradicts_shown_retires_the_stream() {
-    let (binding, hello) = lines_rig();
-    let (mut connection, mut peer) = live(&binding, &hello);
-    let answer = thread::spawn(move || {
-        let _: ClientRequest = read_record(&mut peer).unwrap();
-        // `shown` claims two elements; the text holds one.
-        write_record(&mut peer, &lines_reply("a", 2, 3, LineEnd::LineLimit)).unwrap();
-    });
-    let error = connection
-        .read_lines(Path::new("file"), 1, None, None)
-        .unwrap_err();
-    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
-    answer.join().unwrap();
-    assert_eq!(binding.status().phase, BindingPhase::Detached);
-    assert!(connection.ping().is_err());
+    assert_lines_reply_retires(lines_reply("a", 2, 3, LineEnd::LineLimit), 1, None, None);
 }
 
 #[test]
 fn a_lines_reply_with_zero_total_retires_the_stream() {
-    let (binding, hello) = lines_rig();
-    let (mut connection, mut peer) = live(&binding, &hello);
-    let answer = thread::spawn(move || {
-        let _: ClientRequest = read_record(&mut peer).unwrap();
-        // Even an empty source addresses one line: zero is impossible.
-        write_record(&mut peer, &lines_reply("", 0, 0, LineEnd::OffsetPastEnd)).unwrap();
-    });
-    let error = connection
-        .read_lines(Path::new("file"), 5, None, None)
-        .unwrap_err();
-    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
-    answer.join().unwrap();
-    assert_eq!(binding.status().phase, BindingPhase::Detached);
-    assert!(connection.ping().is_err());
+    assert_lines_reply_retires(lines_reply("", 0, 0, LineEnd::OffsetPastEnd), 5, None, None);
 }
 
 #[test]
 fn a_lines_reply_with_a_stale_revision_retires_the_stream() {
-    let (binding, hello) = lines_rig();
-    let (mut connection, mut peer) = live(&binding, &hello);
-    let answer = thread::spawn(move || {
-        let _: ClientRequest = read_record(&mut peer).unwrap();
-        write_record(
-            &mut peer,
-            &ClientReply::Lines {
-                metadata: lines_stamp(6, &"b".repeat(64)),
-                text: String::from("a"),
-                total_lines: DecimalU64::new(1),
-                shown_lines: 1,
-                end: LineEnd::Complete,
-            },
-        )
-        .unwrap();
-    });
-    let error = connection
-        .read_lines(Path::new("file"), 1, None, Some(&"a".repeat(64)))
-        .unwrap_err();
-    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
-    answer.join().unwrap();
-    assert_eq!(binding.status().phase, BindingPhase::Detached);
-    assert!(connection.ping().is_err());
+    assert_lines_reply_retires(
+        ClientReply::Lines {
+            metadata: lines_stamp(6, &"b".repeat(64)),
+            text: String::from("a"),
+            total_lines: DecimalU64::new(1),
+            shown_lines: 1,
+            end: LineEnd::Complete,
+        },
+        1,
+        None,
+        Some(&"a".repeat(64)),
+    );
 }
 
 #[test]
@@ -2571,76 +2541,39 @@ fn a_lines_reply_at_the_offset_space_edge_does_not_panic() {
 
 #[test]
 fn a_complete_lines_reply_that_violates_the_limit_retires() {
-    let (binding, hello) = lines_rig();
-    let (mut connection, mut peer) = live(&binding, &hello);
-    let answer = thread::spawn(move || {
-        let _: ClientRequest = read_record(&mut peer).unwrap();
-        // `Complete` claims the window reached the source end, but
-        // the request asked for one line and two arrived — the
-        // accounting cannot be trusted.
-        write_record(&mut peer, &lines_reply("a\nb", 2, 3, LineEnd::Complete)).unwrap();
-    });
-    let error = connection
-        .read_lines(Path::new("file"), 1, Some(1), None)
-        .unwrap_err();
-    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
-    answer.join().unwrap();
-    assert_eq!(binding.status().phase, BindingPhase::Detached);
-    assert!(connection.ping().is_err());
+    assert_lines_reply_retires(
+        lines_reply("a\nb", 2, 3, LineEnd::Complete),
+        1,
+        Some(1),
+        None,
+    );
 }
 
 #[test]
 fn a_budget_stop_that_consumed_the_window_retires() {
-    let (binding, hello) = lines_rig();
-    let (mut connection, mut peer) = live(&binding, &hello);
-    let answer = thread::spawn(move || {
-        let _: ClientRequest = read_record(&mut peer).unwrap();
-        // `ByteLimit` claims a budget stop, yet the shown count
-        // consumed the whole requested window — nothing was left
-        // for a budget to stop on.
-        write_record(
-            &mut peer,
-            &lines_reply("a\nb\nc\nd\ne", 5, 10, LineEnd::ByteLimit),
-        )
-        .unwrap();
-    });
-    let error = connection
-        .read_lines(Path::new("file"), 1, Some(5), None)
-        .unwrap_err();
-    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
-    answer.join().unwrap();
-    assert_eq!(binding.status().phase, BindingPhase::Detached);
-    assert!(connection.ping().is_err());
+    assert_lines_reply_retires(
+        lines_reply("a\nb\nc\nd\ne", 5, 10, LineEnd::ByteLimit),
+        1,
+        Some(5),
+        None,
+    );
 }
 
 #[test]
 fn a_2001_element_page_without_the_trailing_newline_retires() {
-    let (binding, hello) = lines_rig();
-    let (mut connection, mut peer) = live(&binding, &hello);
-    let answer = thread::spawn(move || {
-        let _: ClientRequest = read_record(&mut peer).unwrap();
-        // `shown_lines` may exceed `MAX_TEXT_LINES` only for the
-        // trailing-empty page: 2001 nonempty elements is a lie.
-        let text = "x\n".repeat(MAX_TEXT_LINES) + "x";
-        write_record(
-            &mut peer,
-            &ClientReply::Lines {
-                metadata: lines_stamp(5_000_000, &"a".repeat(64)),
-                text,
-                total_lines: DecimalU64::new(2_001),
-                shown_lines: u32::try_from(MAX_TEXT_LINES + 1).unwrap(),
-                end: LineEnd::Complete,
-            },
-        )
-        .unwrap();
-    });
-    let error = connection
-        .read_lines(Path::new("file"), 1, None, None)
-        .unwrap_err();
-    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
-    answer.join().unwrap();
-    assert_eq!(binding.status().phase, BindingPhase::Detached);
-    assert!(connection.ping().is_err());
+    let text = "x\n".repeat(MAX_TEXT_LINES) + "x";
+    assert_lines_reply_retires(
+        ClientReply::Lines {
+            metadata: lines_stamp(5_000_000, &"a".repeat(64)),
+            text,
+            total_lines: DecimalU64::new(2_001),
+            shown_lines: u32::try_from(MAX_TEXT_LINES + 1).unwrap(),
+            end: LineEnd::Complete,
+        },
+        1,
+        None,
+        None,
+    );
 }
 
 #[test]

@@ -3,7 +3,7 @@ import { selectedRevision, revisionSelector } from '../src/app/settings/projecti
 import type { ProductHostWorkspaces } from '../src/workspaces/host';
 import type { TraceDetail } from '../../protocol/app-server/v84';
 import type { AttachmentTarget, MethodResult, Notification, Request, Response, RoutedInteraction, RuntimeClientSnapshot, SessionSummary, ServerCapabilities, ClientReply, ServerMessage } from '../../protocol/app-server/v84';
-import { fixtures } from '../../protocol/app-server/fixtures';
+import { fixtures } from '../../protocol/app-server/test-support/fixtures';
 import { cfg3Source } from './cfg3-data';
 import { AppServerClient } from '../src/client/app-server';
 import type { Socket } from '../src/client/contracts';

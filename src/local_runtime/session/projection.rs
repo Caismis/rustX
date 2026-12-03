@@ -4,7 +4,6 @@
 
 use super::PersistedSession;
 use super::SESSION_LIST_PAGE_LIMIT;
-use super::SESSION_PREVIEW_LIMIT;
 use super::SESSION_TREE_PAGE_LIMIT;
 use super::SessionCatalog;
 use super::SessionError;
@@ -22,10 +21,9 @@ use crate::conversation::message_id_of;
 use crate::durable::CanonicalStore;
 use crate::durable::InboxStore;
 use crate::durable::LineageSeed;
+use crate::durable::preview::preview_of;
 use crate::message::types::InboundKind;
 use crate::message::types::MessageBlock;
-use crate::message::types::UserContentBlock;
-use crate::message::types::UserMessageBlock;
 use crate::runtime::identity::ConversationId;
 use crate::runtime::identity::MessageId;
 use crate::runtime::identity::SessionId;
@@ -468,46 +466,6 @@ fn snapshot_of(session: &PersistedSession) -> Result<SessionSnapshot, SessionErr
     })
 }
 
-/// Renders one canonical user message as the bounded single line a `/resume`
-/// row shows for an unnamed Session. Non-text content contributes nothing:
-/// a Session opened with only an image has no first line to show, and saying
-/// so with `None` is more honest than inventing one.
-pub(crate) fn preview_of(message: &UserMessageBlock) -> Option<String> {
-    // Only the first normalized 121 characters can affect the exact 120
-    // character preview. Stream the native blocks without joining their bodies.
-    let mut preview = String::with_capacity(SESSION_PREVIEW_LIMIT * 4);
-    let (mut count, mut gap, mut first) = (0_usize, false, true);
-    for block in &message.content {
-        let UserContentBlock::Text(block) = block else {
-            continue;
-        };
-        if !first {
-            gap = !preview.is_empty();
-        }
-        first = false;
-        for character in block.text.chars() {
-            if character.is_whitespace() {
-                gap = !preview.is_empty();
-                continue;
-            }
-            if gap {
-                preview.push(' ');
-                count += 1;
-                gap = false;
-            }
-            if count > SESSION_PREVIEW_LIMIT {
-                return Some(truncate(preview, SESSION_PREVIEW_LIMIT));
-            }
-            preview.push(character);
-            count += 1;
-            if count > SESSION_PREVIEW_LIMIT {
-                return Some(truncate(preview, SESSION_PREVIEW_LIMIT));
-            }
-        }
-    }
-    (!preview.is_empty()).then(|| truncate(preview, SESSION_PREVIEW_LIMIT))
-}
-
 /// Derives a prepared lineage's display projection from its **frozen seed**,
 /// never from the source Session's live state or persisted projection.
 ///
@@ -539,19 +497,6 @@ pub(super) fn seed_preview(seed: &LineageSeed) -> Option<String> {
 /// and trims the ends.
 pub(super) fn single_line(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
-/// Bounds one already single-line label to `limit` characters, marking the
-/// cut so a truncated line never reads as the whole message.
-pub(super) fn truncate(text: String, limit: usize) -> String {
-    if text.chars().count() <= limit {
-        return text;
-    }
-    let kept = text
-        .chars()
-        .take(limit.saturating_sub(1))
-        .collect::<String>();
-    format!("{}\u{2026}", kept.trim_end())
 }
 
 pub(super) fn validate_page_limit(limit: usize, maximum: usize) -> Result<(), SessionError> {

@@ -12,8 +12,6 @@ use super::SessionNode;
 use super::SessionNodeOrigin;
 use super::SessionPersistentState;
 use super::catalog_file::PublishedCatalog;
-#[cfg(test)]
-use super::create_profile;
 use super::creation::next_ordinal;
 use super::deletion;
 use super::lineage::PreparedLineage;
@@ -236,10 +234,7 @@ impl SessionCatalog {
         };
         let mut nodes = BTreeMap::new();
         nodes.insert(prepared.node_id.clone(), node);
-        let mut next = profile_stage!(
-            |times: &mut create_profile::StageTimes| &mut times.catalog_document_clone_ns,
-            self.document.clone()
-        );
+        let mut next = self.document.clone();
         next.sessions.insert(
             prepared.session_id.clone(),
             PersistedSession {
@@ -426,11 +421,7 @@ impl SessionCatalog {
     }
 
     fn encode_catalog(&self, document: &CatalogDocument) -> Result<Vec<u8>, SessionError> {
-        let bytes = profile_stage!(
-            |times: &mut create_profile::StageTimes| &mut times.catalog_serialize_ns,
-            serde_json::to_vec(document)
-        )
-        .map_err(|error| SessionError::CatalogCommit {
+        let bytes = serde_json::to_vec(document).map_err(|error| SessionError::CatalogCommit {
             error: CatalogCommitError::NotCommitted {
                 path: self.path.clone(),
                 detail: format!("cannot encode catalog: {error}"),
@@ -637,25 +628,19 @@ fn atomic_write(
         })?;
     let temporary = path.with_extension("json.tmp");
     crate::runtime::local_storage::logical_operations::record_catalog_temp_open();
-    let mut file = profile_stage!(
-        |times: &mut create_profile::StageTimes| &mut times.temp_write_ns,
-        OpenOptions::new()
-            .create(true)
-            .truncate(true)
-            .write(true)
-            .open(&temporary)
-    )
-    .map_err(|error| CatalogCommitError::NotCommitted {
-        path: temporary.clone(),
-        detail: error.to_string(),
-    })?;
+    let mut file = OpenOptions::new()
+        .create(true)
+        .truncate(true)
+        .write(true)
+        .open(&temporary)
+        .map_err(|error| CatalogCommitError::NotCommitted {
+            path: temporary.clone(),
+            detail: error.to_string(),
+        })?;
     // Count the actual logical payload supplied to the catalog write, not a
     // file length sampled before the write. `write_all` either writes every
     // byte or errors, so the supplied payload is the full length.
-    let write_result = profile_stage!(
-        |times: &mut create_profile::StageTimes| &mut times.temp_write_ns,
-        file.write_all(bytes)
-    );
+    let write_result = file.write_all(bytes);
     write_result.map_err(|error| CatalogCommitError::NotCommitted {
         path: temporary.clone(),
         detail: error.to_string(),
@@ -666,14 +651,11 @@ fn atomic_write(
         gate.enter();
     }
     crate::runtime::local_storage::logical_operations::record_catalog_file_sync();
-    profile_stage!(
-        |times: &mut create_profile::StageTimes| &mut times.file_fsync_ns,
-        file.sync_all()
-    )
-    .map_err(|error| CatalogCommitError::NotCommitted {
-        path: temporary.clone(),
-        detail: error.to_string(),
-    })?;
+    file.sync_all()
+        .map_err(|error| CatalogCommitError::NotCommitted {
+            path: temporary.clone(),
+            detail: error.to_string(),
+        })?;
     #[cfg(test)]
     let write_fault = take_write_fault(write_fault);
     #[cfg(test)]
@@ -684,11 +666,7 @@ fn atomic_write(
         });
     }
     crate::runtime::local_storage::logical_operations::record_catalog_rename();
-    profile_stage!(
-        |times: &mut create_profile::StageTimes| &mut times.rename_ns,
-        fs::rename(&temporary, path)
-    )
-    .map_err(|error| CatalogCommitError::NotCommitted {
+    fs::rename(&temporary, path).map_err(|error| CatalogCommitError::NotCommitted {
         path: path.to_path_buf(),
         detail: error.to_string(),
     })?;
@@ -701,16 +679,12 @@ fn atomic_write(
             detail: "deterministic fault after catalog visibility rename".to_owned(),
         });
     }
-    profile_stage!(
-        |times: &mut create_profile::StageTimes| &mut times.dir_fsync_ns,
-        sync_directory(parent)
-    )
-    .map_err(
-        |error| CatalogCommitError::CommittedButDurabilityUncertain {
+    sync_directory(parent).map_err(|error| {
+        CatalogCommitError::CommittedButDurabilityUncertain {
             path: parent.to_path_buf(),
             detail: error.to_string(),
-        },
-    )?;
+        }
+    })?;
     Ok(())
 }
 

@@ -37,11 +37,9 @@ pub enum NativeFileOperation {
 pub fn native_file_operation(call: &ToolCall) -> Option<NativeFileOperation> {
     let tool_id = call.tool_id.as_str();
     if tool_id == READ_TOOL_ID {
-        read_operation_path(&call.arguments).map(|path| NativeFileOperation::Read { path })
-    } else if tool_id == EDIT_TOOL_ID {
-        edit_operation_path(&call.arguments).map(|path| NativeFileOperation::Modified { path })
-    } else if tool_id == WRITE_TOOL_ID {
-        write_operation_path(&call.arguments).map(|path| NativeFileOperation::Modified { path })
+        file_path_argument(&call.arguments).map(|path| NativeFileOperation::Read { path })
+    } else if matches!(tool_id, EDIT_TOOL_ID | WRITE_TOOL_ID) {
+        file_path_argument(&call.arguments).map(|path| NativeFileOperation::Modified { path })
     } else {
         None
     }
@@ -56,19 +54,4 @@ pub fn file_path_argument(arguments: &serde_json::Value) -> Option<String> {
     serde_json::from_value::<PathOnly>(arguments.clone())
         .ok()
         .map(|decoded| decoded.path)
-}
-/// The path argument of the native `read` tool's recorded arguments.
-#[must_use]
-pub fn read_operation_path(arguments: &serde_json::Value) -> Option<String> {
-    file_path_argument(arguments)
-}
-/// The path argument of the native `edit` tool's recorded arguments.
-#[must_use]
-pub fn edit_operation_path(arguments: &serde_json::Value) -> Option<String> {
-    file_path_argument(arguments)
-}
-/// The path argument of the native `write` tool's recorded arguments.
-#[must_use]
-pub fn write_operation_path(arguments: &serde_json::Value) -> Option<String> {
-    file_path_argument(arguments)
 }

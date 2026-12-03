@@ -626,67 +626,6 @@ fn r07_kill_after_publication_leaves_complete_valid_conversation() {
     );
 }
 
-/// Instrumented exclusive stage profile of the **real**
-/// `SessionController::create_session` pipeline (Issue #387). This is a
-/// separate tracing run, not a timing-threshold test: it prints exclusive
-/// leaf-stage times, the measured total, and the unattributed remainder so the
-/// delivery report can attribute cost to the real owners without making CI
-/// depend on a duration. Inclusive parent operations (`prepare_session`,
-/// `publish_session`) are never summed with their children.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "instrumented stage profile; run explicitly with --ignored --nocapture"]
-#[allow(clippy::too_many_lines)]
-async fn stage_profile_real_create_pipeline() {
-    use crate::local_runtime::session::create_profile;
-    use crate::local_runtime::session_controller::SessionController;
-    const CREATES: u64 = 50;
-    let existing: usize = std::env::var("RUSTX_387_PROFILE_EXISTING")
-        .ok()
-        .and_then(|value| value.parse().ok())
-        .unwrap_or(0);
-    let directory = tempfile::tempdir().unwrap();
-    let controller = SessionController::open(directory.path()).unwrap();
-    let template = workspace_state();
-    for _ in 0..existing {
-        controller.create_session(template.clone()).await.unwrap();
-    }
-    create_profile::enable();
-    let mut measured_total = std::time::Duration::ZERO;
-    for _ in 0..CREATES {
-        let started = std::time::Instant::now();
-        controller.create_session(template.clone()).await.unwrap();
-        measured_total += started.elapsed();
-        create_profile::count_create();
-    }
-    let times = create_profile::snapshot();
-    create_profile::disable();
-    let per_create = |value: u64| value / CREATES;
-    let total_ns = u64::try_from(measured_total.as_nanos()).unwrap_or(u64::MAX) / CREATES;
-    let exclusive_ns = times.exclusive_total_ns() / CREATES;
-    let report = serde_json::json!({
-        "creates": CREATES,
-        "existing_sessions": existing,
-        "path": "SessionController::create_session",
-        "catalog_snapshot_ns": per_create(times.catalog_snapshot_ns),
-        "reserve_ns": per_create(times.reserve_ns),
-        "allocation_dir_ns": per_create(times.allocation_dir_ns),
-        "sqlite_bootstrap_ns": per_create(times.sqlite_bootstrap_ns),
-        "lineage_initialize_ns": per_create(times.lineage_initialize_ns),
-        "catalog_document_clone_ns": per_create(times.catalog_document_clone_ns),
-        "catalog_serialize_ns": per_create(times.catalog_serialize_ns),
-        "temp_write_ns": per_create(times.temp_write_ns),
-        "file_fsync_ns": per_create(times.file_fsync_ns),
-        "rename_ns": per_create(times.rename_ns),
-        "dir_fsync_ns": per_create(times.dir_fsync_ns),
-        "measured_total_ns": total_ns,
-        "exclusive_sum_ns": exclusive_ns,
-        "unattributed_ns": total_ns.saturating_sub(exclusive_ns),
-        "stage_boundaries": "sqlite_bootstrap_ns = SqliteConversationStore::open (connection open+configure+schema create/validate+identity bind); lineage_initialize_ns = initialize_lineage(seed)",
-        "note": "exclusive leaf stages only; inclusive prepare/publish are not summed",
-    });
-    println!("STAGE_PROFILE {}", serde_json::to_string(&report).unwrap());
-}
-
 /// R06/R12 companion: a deterministic catalog fault before the visibility
 /// rename never reports a visible Session, and the prepared destination stays
 /// inert. The fault is the real catalog write owner's tested seam.

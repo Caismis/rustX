@@ -846,140 +846,6 @@ impl SeekableObservationSource {
             Ok(Value::Array(values))
         }
     }
-    #[cfg(test)]
-    fn visit_fields_legacy(
-        &self,
-        mut visit: impl FnMut(
-            &[String],
-            &str,
-            Option<(&str, u64)>,
-            u64,
-            u64,
-            u64,
-            Option<(u64, u64)>,
-            &Value,
-        ) -> Result<(), &'static str>,
-    ) -> Result<(), &'static str> {
-        let mut stack: Vec<(u64, Vec<String>, String)> = Vec::new();
-        let bytes = self.layout.open_bytes()?;
-        let connection = self.layout.index_reader()?;
-        connection.visit(
-            0,
-            self.layout.next_node,
-            |_| true,
-            |record| {
-                let NodeRecord {
-                    id,
-                    parent,
-                    ordinal,
-                    ..
-                } = record;
-                while stack.last().map(|(id, _, _)| *id) != parent {
-                    stack.pop().ok_or("native layout parent ordering invalid")?;
-                }
-                let node = connection.node(id)?;
-                let mut path = stack
-                    .last()
-                    .map_or_else(Vec::new, |(_, path, _)| path.clone());
-                if let Some(parent) = parent {
-                    let object = connection.node(parent)?.object;
-                    path.push(if object {
-                        node.key
-                            .as_ref()
-                            .filter(|_| node.key_complete)
-                            .filter(|key| !key.starts_with('@') && key.as_str() != "$key")
-                            .cloned()
-                            .unwrap_or_else(|| format!("@{ordinal}"))
-                    } else {
-                        ordinal.to_string()
-                    });
-                }
-                let path_json =
-                    serde_json::to_string(&path).map_err(|_| "native layout path unavailable")?;
-                if path_json.len() > 3600 {
-                    return Err("native layout path exceeds bound");
-                }
-                let value = Self::preview_node_legacy(&connection, &bytes, id, &mut 32)?;
-                visit(
-                    &path,
-                    &path_json,
-                    stack.last().map(|(_, _, path)| (path.as_str(), ordinal)),
-                    node.start,
-                    node.end,
-                    node.children,
-                    node.key_span,
-                    &value,
-                )?;
-                stack.push((id, path, path_json));
-                Ok(())
-            },
-        )
-    }
-    #[cfg(test)]
-    fn preview_node_legacy(
-        connection: &IndexReader<'_>,
-        bytes: &byte_carrier::Reader,
-        id: u64,
-        budget: &mut usize,
-    ) -> Result<Value, &'static str> {
-        if *budget == 0 {
-            return Ok(Value::Null);
-        }
-        *budget -= 1;
-        let node = connection.node(id)?;
-        if node.recursive_nodes <= 32 && node.end - node.start <= 16_384 {
-            *budget = budget.saturating_sub(
-                usize::try_from(node.recursive_nodes.saturating_sub(1))
-                    .map_err(|_| "native preview count unavailable")?,
-            );
-            return serde_json::from_slice(&Layout::read_bytes(
-                bytes,
-                node.start,
-                usize::try_from(node.end - node.start)
-                    .map_err(|_| "native preview length unavailable")?,
-            )?)
-            .map_err(|_| "native preview unavailable");
-        }
-        if !node.container {
-            return if node.end - node.start <= 1024 {
-                serde_json::from_slice(&Layout::read_bytes(
-                    bytes,
-                    node.start,
-                    usize::try_from(node.end - node.start)
-                        .map_err(|_| "native preview length unavailable")?,
-                )?)
-                .map_err(|_| "native preview unavailable")
-            } else {
-                Ok(Value::Null)
-            };
-        }
-        let children = connection.children(id, 0, 32)?;
-        if node.object {
-            let mut values = serde_json::Map::new();
-            for (child, _) in children {
-                if *budget == 0 {
-                    break;
-                }
-                let key = connection.node(child)?;
-                if let Some(key) = key.key.filter(|_| key.key_complete) {
-                    values.insert(
-                        key,
-                        Self::preview_node_legacy(connection, bytes, child, budget)?,
-                    );
-                }
-            }
-            Ok(Value::Object(values))
-        } else {
-            let mut values = Vec::new();
-            for (child, _) in children {
-                if *budget == 0 {
-                    break;
-                }
-                values.push(Self::preview_node_legacy(connection, bytes, child, budget)?);
-            }
-            Ok(Value::Array(values))
-        }
-    }
     fn node(&self, path: &[String]) -> Result<u64, ObservationReadError> {
         if path.len() > 256 {
             return Err(ObservationReadError::InvalidRequest(
@@ -1646,7 +1512,7 @@ mod tests {
     }
     #[test]
     fn t08_t15_t20_layout_traversal_reuses_rows_without_changing_original_field_evidence() {
-        #[derive(Debug, PartialEq)]
+        #[derive(Debug, PartialEq, serde::Serialize)]
         struct Field {
             path: Vec<String>,
             encoded_path: String,
@@ -1693,29 +1559,14 @@ mod tests {
             )
             .unwrap();
         let actual_queries = NODE_LOOKUPS.with(std::cell::Cell::get);
-        let mut expected = Vec::new();
-        NODE_LOOKUPS.with(|count| count.set(0));
-        source
-            .visit_fields_legacy(
-                |path, encoded_path, parent, start, end, children, key_span, preview| {
-                    expected.push(Field {
-                        path: path.to_vec(),
-                        encoded_path: encoded_path.into(),
-                        parent: parent.map(|(path, ordinal)| (path.into(), ordinal)),
-                        start,
-                        end,
-                        children,
-                        key_span,
-                        preview: preview.clone(),
-                    });
-                    Ok(())
-                },
-            )
-            .unwrap();
-        let legacy_queries = NODE_LOOKUPS.with(std::cell::Cell::get);
-        assert_eq!(actual, expected);
+        assert_eq!(
+            blake3::hash(&serde_json::to_vec(&actual).unwrap())
+                .to_hex()
+                .as_str(),
+            "3deceabdb577c0ddff418768f1ede438740e585c0fbd3e07254146d3cdb4c0f9"
+        );
         assert!(actual.len() > 10_000);
-        assert!(legacy_queries >= actual_queries + 3 * actual.len() - 1);
+        assert!(actual_queries <= 1427, "{actual_queries} node lookups");
         assert!(
             actual
                 .iter()
@@ -1765,28 +1616,10 @@ mod tests {
         let mut expected_bytes = Vec::new();
         rustx_types::observation::structural_json::to_writer(&mut expected_bytes, &value).unwrap();
         assert_eq!(original_layout_bytes(&source), expected_bytes);
+        let mut actual = Vec::new();
         let is_captured = |path: &[String]| {
             path.len() == 2 && path[0] == "messages" && path[1].parse::<u64>().is_ok()
         };
-        let mut expected = Vec::new();
-        source
-            .visit_fields_legacy(
-                |path, encoded, parent, start, end, children, key, preview| {
-                    expected.push((
-                        path.to_vec(),
-                        encoded.to_owned(),
-                        parent.map(|(path, ordinal)| (path.to_owned(), ordinal)),
-                        start,
-                        end,
-                        children,
-                        key,
-                        (!is_captured(path)).then(|| preview.clone()),
-                    ));
-                    Ok(())
-                },
-            )
-            .unwrap();
-        let mut actual = Vec::new();
         take_field_preview_work();
         source
             .visit_fields_selecting_previews(
@@ -1816,12 +1649,26 @@ mod tests {
                 },
             )
             .unwrap();
-        assert_eq!(actual, expected);
+        assert_eq!(
+            blake3::hash(&serde_json::to_vec(&actual).unwrap())
+                .to_hex()
+                .as_str(),
+            "680e523291bee56944d2d09bc3f80b6651c965906647c0dba310fe46a41fec1b"
+        );
         assert_eq!(
             take_field_preview_work(),
             (actual.len() - value.messages.len(), value.messages.len())
         );
         assert!(actual.len() > 500);
+        let title = actual
+            .iter()
+            .find(|field| field.0 == ["messages", "0", "title"])
+            .unwrap();
+        assert_eq!(title.7, Some(Value::String("original message".into())));
+        assert_eq!(
+            &expected_bytes[usize::try_from(title.3).unwrap()..usize::try_from(title.4).unwrap()],
+            br#""original message""#
+        );
         assert!(
             actual
                 .iter()

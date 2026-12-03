@@ -46,11 +46,3 @@ const types = await compile(typeCatalog, 'ProtocolTypes', {
   style: {singleQuote: true, printWidth: 100, tabWidth: 2},
 });
 await writeFile(new URL('v84.ts', import.meta.url), types);
-const fixtures = await readFile(new URL('fixtures.json', import.meta.url), 'utf8');
-await writeFile(new URL('fixtures.ts', import.meta.url),
-  "// Generated from serialized Rust DTOs.\nimport type {ProtocolMessage} from './v84.js';\n" +
-  `export const fixtures = ${fixtures.trim()} satisfies ProtocolMessage[];\n`);
-const uploads = await readFile(new URL('host-upload-fixtures.json', import.meta.url), 'utf8');
-await writeFile(new URL('host-upload-fixtures.ts', import.meta.url),
-  "// Generated examples of incremental Hosted result requests.\nimport type {HostUploadEnvelope} from './v84.js';\n" +
-  `export const hostUploads = ${uploads.trim()} satisfies HostUploadEnvelope[];\n`);

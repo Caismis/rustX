@@ -3653,7 +3653,7 @@
   },
 {
   "reference": "ledger-order-inspector-390-zh-linux.png",
-  "evidence": "PR #453 fixed-source pinned-browser measurement: docs/evidence/pr453-timeline-gradient-rasterizer.json. 60 fresh contexts, identical complete DOM/style/geometry; local gradient repaint reproduces the exact full-suite 16-pixel variant. Only these measured 1x1 sites, channel delta at most 1.",
+  "evidence": "PR #453 fixed-source pinned-browser measurement: https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/evidence/pr453-timeline-gradient-rasterizer.json. 60 fresh contexts, identical complete DOM/style/geometry; local gradient repaint reproduces the exact full-suite 16-pixel variant. Only these measured 1x1 sites, channel delta at most 1.",
   "regions": [
     {
       "label": "earlier-history gradient at 57,93",

@@ -1,4 +1,4 @@
-import { fixtures as uploadFixtures } from "../../protocol/app-server/fixtures.ts";
+import { fixtures as uploadFixtures } from "../../protocol/app-server/test-support/fixtures.ts";
 const uploadPolicy = uploadFixtures.find(row => "result" in row && row.result?.type === "initialized")!;
 const nativeUploadPolicy = "result" in uploadPolicy && uploadPolicy.result?.type === "initialized" ? uploadPolicy.result.capabilities.upload_policy : (() => { throw new Error("missing policy") })();
 import assert from 'node:assert/strict';
@@ -82,7 +82,7 @@ test('native generated preparation failures survive the remote client and create
   const { AppServerClient } = await import('../src/app-server/client.ts');
   const { AppServerHost } = await import('../src/app-server/host.ts');
   const { FakeTransport } = await import('./support/app-server-peer.ts');
-  const { fixtures } = await import('../../protocol/app-server/fixtures.ts');
+  const { fixtures } = await import('../../protocol/app-server/test-support/fixtures.ts');
   const root = await mkdtemp(join(tmpdir(), 'rustx-export-preflight-'));
   const destination = join(root, 'client-private-destination.zip');
   const transport = new FakeTransport();

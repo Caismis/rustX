@@ -58,7 +58,7 @@ async fn subagent_settlement_commits_the_current_staged_configuration() {
     );
     let conversation = ConversationId::new("conv_385a385a-3850-7385-8385-385385385385");
     let agent = AgentId::new("agent-a");
-    let (subagents, mut runtime_config) = subagent_runtime_config_with_registry(
+    let (subagents, mut runtime_config, _) = subagent_runtime_config_with_registry(
         &dir,
         conversation.as_str(),
         store.clone(),

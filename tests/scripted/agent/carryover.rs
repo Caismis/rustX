@@ -7,6 +7,7 @@
 
 use super::super::{common, support};
 use rustx::durable::{PublicationStore, RequestStore};
+use support::user;
 
 use chrono::TimeZone;
 use std::sync::Arc;
@@ -38,18 +39,6 @@ use support::context::{FakeContextSummarizer, FakeSummaryStep, ScriptedEstimator
 use support::fake::{FakeModel, FakeStep, fake_model};
 
 const CONVERSATION: &str = "conv_ad3b7302-b151-7c6f-ac81-2ddbfbe8c043";
-
-fn user(id: &str, text: &str) -> MessageBlock {
-    MessageBlock::User(UserMessageBlock {
-        id: MessageId::new(id),
-        content: vec![UserContentBlock::Text(TextBlock {
-            text: text.to_owned(),
-        })],
-        source: UserSource::Human,
-        kind: InboundKind::Message,
-        timestamp: None,
-    })
-}
 
 fn timestamped_user(id: &str, text: &str) -> MessageBlock {
     MessageBlock::User(UserMessageBlock {

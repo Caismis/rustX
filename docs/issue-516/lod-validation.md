@@ -33,7 +33,7 @@ importer and OCCT revisions in the distributed source offer. Its five modified
 source files and exact runtime assets are audited. The WASM maximum remains
 2 GiB. Final CAD tolerances are unchanged.
 
-[Ten standalone native comparisons](lod-native-samples.json) match full JSON
+[Ten standalone native comparisons](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-516/lod-native-samples.json) match full JSON
 SHA256 across the preserved `.2` runtime, `.3` without optional levels, and the
 final `.3` result after optional levels. They include STEP units, IGES, BREP,
 12/96-part assemblies, curved assemblies and embedded BREP triangulations.
@@ -51,7 +51,7 @@ single-context replacement, active gestures, focused keyboard navigation,
 external-focus preservation, cancellation and zero owned resources after close.
 It does not establish cold latency.
 
-A separate [ordinary unheld 96-part import](lod-natural-browser-samples.json)
+A separate [ordinary unheld 96-part import](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-516/lod-natural-browser-samples.json)
 uses no message withholding or artificial delay. Its complete coarse level
 contains all 96 parts and 9,088 triangles. The GPU-fence checkpoint was 604.0 ms
 after trusted input, followed by a frame-opportunity proxy at 622.8 ms; the final
@@ -61,8 +61,8 @@ Only one context was created; close returned every tracked resource to zero.
 This is one functional observation on a small assembly, not physical-presentation
 measurement, a cold benchmark or the 200-MB latency certificate.
 
-[Coarse](cad-lod-coarse.png), [medium](cad-lod-medium.png) and
-[final](cad-lod-full.png) captures show the same complete three-part model.
+[Coarse](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-516/cad-lod-coarse.png), [medium](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-516/cad-lod-medium.png) and
+[final](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-516/cad-lod-full.png) captures show the same complete three-part model.
 Camera input between captures is intentional.
 
 Real Three.js/OrbitControls regressions also cover distant replacement bounds,

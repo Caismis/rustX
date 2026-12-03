@@ -318,34 +318,13 @@ impl SessionController {
         &self,
         settings: SessionPersistentState,
     ) -> Result<SessionTransitionResult, SessionError> {
-        self.create_session_with_binding(settings, Vec::new(), None, |_| {})
+        self.create_session_for(settings, Vec::new(), None, None, None, || Ok(()), |_| {})
             .await
-    }
-
-    /// Install the captured process authority before publishing listable identity.
-    /// No await separates installation, publication and pre-visibility rollback.
-    pub(crate) async fn create_session_with_binding(
-        &self,
-        settings: SessionPersistentState,
-        dynamic_tools: Vec<crate::tools::host::HostToolDefinition>,
-        binding: Option<super::configuration::AdmittedSessionConfig>,
-        published: impl FnOnce(&SessionTransitionResult),
-    ) -> Result<SessionTransitionResult, SessionError> {
-        self.create_session_for(
-            settings,
-            dynamic_tools,
-            binding,
-            None,
-            None,
-            || Ok(()),
-            published,
-        )
-        .await
     }
 
     #[allow(
         clippy::too_many_arguments,
-        reason = "Session reservation carries its prepared identity, configuration and Client binding through one catalog publication"
+        reason = "Session preparation retains its identity, configuration and Client binding through catalog publication"
     )]
     pub(crate) async fn create_session_for(
         &self,
@@ -365,7 +344,10 @@ impl SessionController {
         // Blocking preparation outlives a cancelled async caller. Transfer the
         // allocator guard into that work and retain it through publication.
         let preparation = self.acquire_preparation().await;
-        let snapshot = self.creation_snapshot().await;
+        let snapshot = {
+            let catalog = self.catalog.lock().await;
+            (*catalog).clone()
+        };
         #[cfg(test)]
         let gate = self
             .create_gate
@@ -452,26 +434,6 @@ impl SessionController {
     /// exactly when this task's lock future is polled and returns `Pending`,
     /// which is the deterministic "this task is registered as a waiter on the
     /// preparation mutex" boundary. The production path is unchanged.
-    async fn creation_snapshot(&self) -> super::session::SessionCatalog {
-        // The real controller snapshots (clones) the whole Catalog document
-        // before preparation. Instrument that clone so the stage profile does
-        // not bypass it and later claim catalog cloning was measured.
-        let catalog = self.catalog.lock().await;
-        #[cfg(test)]
-        {
-            crate::local_runtime::session::create_profile::timed(
-                |times: &mut crate::local_runtime::session::create_profile::StageTimes| {
-                    &mut times.catalog_snapshot_ns
-                },
-                || (*catalog).clone(),
-            )
-        }
-        #[cfg(not(test))]
-        {
-            (*catalog).clone()
-        }
-    }
-
     async fn acquire_preparation(&self) -> tokio::sync::OwnedMutexGuard<()> {
         #[cfg(test)]
         {

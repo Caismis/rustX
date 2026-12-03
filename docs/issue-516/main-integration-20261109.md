@@ -40,7 +40,7 @@ distinct functional cases across geometry, GLB validation, delivery and
 Workbench, actual page reload, eight native task creation locale/theme/width
 variants, exact IANA timing, and normalized recovery. The original 120-second
 timeout and zero retries were retained; no screenshot baseline assertions or
-updates were used. Aggregate evidence: [main-integration-browser.json](main-integration-browser.json).
+updates were used. Aggregate evidence: [main-integration-browser.json](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-516/main-integration-browser.json).
 
 All listed native build, formatting, Web/Host suite, production build,
 TypeScript, i18n, provenance, shell test, and installed-Chrome checks passed

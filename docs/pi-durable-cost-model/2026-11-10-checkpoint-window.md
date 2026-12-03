@@ -213,7 +213,7 @@ push without waiting for CI; prior candidate checks are not final integration
 readiness.
 
 The [archive](https://drive.google.com/file/d/1h7XPTYks7HMenaDgDRizkVxotm4f3oWF/view?usp=drivesdk "Original file: docs/pi-durable-cost-model/evidence/checkpoint-window-20261110/evidence.tar.xz") and
-[manifest](evidence/checkpoint-window-20261110/manifest.json) retain every
+[manifest](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/pi-durable-cost-model/evidence/checkpoint-window-20261110/manifest.json) retain every
 product, ordinary/diagnostic identities, full traces, authenticated replay,
 native backups, negative results, source patch and checks. Product binaries,
 dependencies, credentials and live roots are excluded. Helpers retain absolute

@@ -1081,7 +1081,7 @@ async fn construction_rejects_a_registry_for_another_conversation() {
         ))
         .expect("in-memory store"),
     );
-    let (_subagents, config) = subagent_runtime_config_with_registry(
+    let (_subagents, config, _) = subagent_runtime_config_with_registry(
         &dir,
         "conv_efeaf863-95c1-73d9-8623-5a766b1967be",
         store,
@@ -1115,7 +1115,7 @@ async fn construction_rejects_a_registry_for_another_parent_agent() {
         ))
         .expect("in-memory store"),
     );
-    let (_subagents, config) = subagent_runtime_config_with_registry(
+    let (_subagents, config, _) = subagent_runtime_config_with_registry(
         &dir,
         "conv_efeaf863-95c1-73d9-8623-5a766b1967be",
         store,
@@ -1158,7 +1158,7 @@ async fn construction_rejects_a_child_role_holding_a_subagent_registry() {
             )),
         },
     ] {
-        let (_subagents, mut config) = subagent_runtime_config_with_registry(
+        let (_subagents, mut config, _) = subagent_runtime_config_with_registry(
             &dir,
             "conv_efeaf863-95c1-73d9-8623-5a766b1967be",
             store.clone(),
@@ -1181,7 +1181,7 @@ async fn construction_rejects_a_child_role_holding_a_subagent_registry() {
     // A `SubagentChild` keeps its registry: a middle runtime is both the
     // child of its parent and the parent of deeper children (nested
     // delegation), so construction must accept the combination.
-    let (_subagents, mut config) = subagent_runtime_config_with_registry(
+    let (_subagents, mut config, _) = subagent_runtime_config_with_registry(
         &dir,
         "conv_efeaf863-95c1-73d9-8623-5a766b1967be",
         store.clone(),
@@ -1212,7 +1212,7 @@ async fn construction_rejects_a_non_pristine_registry_with_committed_children() 
         ))
         .expect("in-memory store"),
     );
-    let (subagents, config) = subagent_runtime_config_with_registry(
+    let (subagents, config, _) = subagent_runtime_config_with_registry(
         &dir,
         "conv_3e98d554-da03-7c85-899c-22164a246018",
         store.clone(),
@@ -1298,7 +1298,7 @@ async fn construction_accepts_a_matching_pristine_registry() {
         ))
         .expect("in-memory store"),
     );
-    let (_subagents, config) = subagent_runtime_config_with_registry(
+    let (_subagents, config, _) = subagent_runtime_config_with_registry(
         &dir,
         "conv_77a234cd-423d-7899-862c-728e8960bb43",
         store,
@@ -1337,7 +1337,7 @@ async fn a_standalone_subagent_commit_winning_the_transfer_race_rejects_construc
         ))
         .expect("in-memory store"),
     );
-    let (subagents, config) = subagent_runtime_config_with_registry(
+    let (subagents, config, _) = subagent_runtime_config_with_registry(
         &dir,
         "conv_ef4deea7-17ce-7f7c-8a2f-8b1cdf561c4b",
         store.clone(),
@@ -1487,7 +1487,7 @@ async fn a_runtime_claim_winning_first_refuses_the_later_standalone_commit() {
         ))
         .expect("in-memory store"),
     );
-    let (subagents, config) = subagent_runtime_config_with_registry(
+    let (subagents, config, _) = subagent_runtime_config_with_registry(
         &dir,
         "conv_21809a09-ae58-7275-8747-47667d792339",
         store.clone(),
@@ -3037,6 +3037,91 @@ async fn class_b_recovery_uses_the_same_model_turn_start_gate() {
     );
 }
 
+fn seed_started_model_request(
+    store: &crate::durable::SqliteConversationStore,
+    conversation_id: &ConversationId,
+    dead: &AttemptId,
+) -> crate::runtime::identity::RequestId {
+    let accepted = store
+        .accept_inbound(crate::durable::InboundDraft {
+            message_id: None,
+            source: UserSource::Human,
+            kind: InboundKind::Message,
+            content: text_content("ask the model"),
+            timestamp: fixed_time(),
+            correlation: None,
+        })
+        .expect("accept");
+    adopt_accepted(store, &accepted);
+    store
+        .append_event(attempt_event(
+            conversation_id,
+            "attempt-started",
+            dead,
+            crate::events::types::RuntimeEvent::AttemptStarted {
+                attempt_id: dead.clone(),
+            },
+        ))
+        .expect("attempt started");
+    let mut snapshot = crate::model::RequestSnapshot::new(
+        crate::runtime::types::ApprovalMode::FullAccess,
+        crate::model::RequestIdentity {
+            attempt_id: dead.clone(),
+            turn: crate::runtime::identity::TurnId::new("0"),
+            retry_number: 0,
+        },
+        crate::context::resources::LedgerFrontier(
+            (store.load_head().expect("head").revision).get(),
+        ),
+        "frozen prompt".to_owned(),
+        Vec::new(),
+        crate::runtime::RuntimeResourceRevision::new(1),
+        crate::model::ModelInvocationConfig {
+            replay_binding: Some("test-binding".into()),
+            model: "model-before-restart".to_owned(),
+            protocol: crate::model::ModelProtocol::OpenAiChatCompletions,
+            max_output_tokens: 64,
+            request_params: crate::model::RequestParams::new(),
+            capabilities: crate::model::catalog::ModelCapabilities::text_only(),
+            compat: crate::model::catalog::ModelCompat::default(),
+        },
+        64_000,
+        None,
+        Vec::new(),
+        crate::runtime::identity::CapabilityRevision::new(1),
+        crate::context::ContextGeneration {
+            id: 1,
+            contributors: Vec::new(),
+        },
+        None,
+        Vec::new(),
+    );
+    let history = store.projected_history().unwrap();
+    snapshot.history_cut = history.cut;
+    snapshot
+        .freeze_input(
+            store.conversation_id(),
+            &crate::model::ModelRequest {
+                prompt_fallback_authorization:
+                    crate::model::types::PromptFallbackAuthorization::default(),
+                response_schema: None,
+                response_byte_limit: None,
+                messages: history.messages.clone(),
+                images: crate::model::images::ResolvedImages::new(),
+                invocation: snapshot.invocation.clone(),
+                tools: snapshot.tool_definitions.clone(),
+                effective_system_prompt: snapshot.effective_system_prompt.clone(),
+                continuation: None,
+                continuation_source: None,
+            },
+        )
+        .unwrap();
+    store
+        .commit_model_turn_start(&[], &snapshot, fixed_time())
+        .expect("request start");
+    snapshot.request_id
+}
+
 /// Issue #12 (M9a), recovery Class C: a restart after a committed
 /// request start starts **nothing**.
 ///
@@ -3046,7 +3131,6 @@ async fn class_b_recovery_uses_the_same_model_turn_start_gate() {
 /// recovery-initiated attempt would have. Exactly one provider request
 /// exists at that point, so recovery issued none.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[allow(clippy::too_many_lines)] // One exact unknown-request crash prefix and restart proof.
 async fn class_c_restart_issues_no_provider_request_of_its_own() {
     let dir = tempfile::tempdir().expect("temp dir");
     let conversation = ConversationId::new("conv_e4c44f69-7140-7c07-8660-a8791da60c71");
@@ -3057,83 +3141,7 @@ async fn class_c_restart_issues_no_provider_request_of_its_own() {
         "conv_e4c44f69-7140-7c07-8660-a8791da60c71",
         &[],
         |store, conversation_id| {
-            let accepted = store
-                .accept_inbound(crate::durable::InboundDraft {
-                    message_id: None,
-                    source: UserSource::Human,
-                    kind: InboundKind::Message,
-                    content: text_content("ask the model"),
-                    timestamp: fixed_time(),
-                    correlation: None,
-                })
-                .expect("accept");
-            adopt_accepted(store, &accepted);
-            store
-                .append_event(attempt_event(
-                    conversation_id,
-                    "attempt-started",
-                    &dead,
-                    crate::events::types::RuntimeEvent::AttemptStarted {
-                        attempt_id: dead.clone(),
-                    },
-                ))
-                .expect("attempt started");
-            let mut snapshot = crate::model::RequestSnapshot::new(
-                crate::runtime::types::ApprovalMode::FullAccess,
-                crate::model::RequestIdentity {
-                    attempt_id: dead.clone(),
-                    turn: crate::runtime::identity::TurnId::new("0"),
-                    retry_number: 0,
-                },
-                crate::context::resources::LedgerFrontier(
-                    (store.load_head().expect("head").revision).get(),
-                ),
-                "frozen prompt".to_owned(),
-                Vec::new(),
-                crate::runtime::RuntimeResourceRevision::new(1),
-                crate::model::ModelInvocationConfig {
-                    replay_binding: Some("test-binding".into()),
-                    model: "model-before-restart".to_owned(),
-                    protocol: crate::model::ModelProtocol::OpenAiChatCompletions,
-                    max_output_tokens: 64,
-                    request_params: crate::model::RequestParams::new(),
-                    capabilities: crate::model::catalog::ModelCapabilities::text_only(),
-                    compat: crate::model::catalog::ModelCompat::default(),
-                },
-                64_000,
-                None,
-                Vec::new(),
-                crate::runtime::identity::CapabilityRevision::new(1),
-                crate::context::ContextGeneration {
-                    id: 1,
-                    contributors: Vec::new(),
-                },
-                None,
-                Vec::new(),
-            );
-            let history = store.projected_history().unwrap();
-            snapshot.history_cut = history.cut;
-            snapshot
-                .freeze_input(
-                    store.conversation_id(),
-                    &crate::model::ModelRequest {
-                        prompt_fallback_authorization:
-                            crate::model::types::PromptFallbackAuthorization::default(),
-                        response_schema: None,
-                        response_byte_limit: None,
-                        messages: history.messages.clone(),
-                        images: crate::model::images::ResolvedImages::new(),
-                        invocation: snapshot.invocation.clone(),
-                        tools: snapshot.tool_definitions.clone(),
-                        effective_system_prompt: snapshot.effective_system_prompt.clone(),
-                        continuation: None,
-                        continuation_source: None,
-                    },
-                )
-                .unwrap();
-            store
-                .commit_model_turn_start(&[], &snapshot, fixed_time())
-                .expect("request start");
+            seed_started_model_request(store, conversation_id, &dead);
             // CRASH: the provider may or may not have executed this request.
         },
     );
@@ -3197,84 +3205,8 @@ async fn class_e_restart_issues_no_replacement_request() {
         "conv_0224cd71-1cda-74e4-8010-dad3ad2ce447",
         &[],
         |store, conversation_id| {
-            let accepted = store
-                .accept_inbound(crate::durable::InboundDraft {
-                    message_id: None,
-                    source: UserSource::Human,
-                    kind: InboundKind::Message,
-                    content: text_content("ask the model"),
-                    timestamp: fixed_time(),
-                    correlation: None,
-                })
-                .expect("accept");
-            adopt_accepted(store, &accepted);
-            store
-                .append_event(attempt_event(
-                    conversation_id,
-                    "attempt-started",
-                    &dead,
-                    crate::events::types::RuntimeEvent::AttemptStarted {
-                        attempt_id: dead.clone(),
-                    },
-                ))
-                .expect("attempt started");
-            let mut snapshot = crate::model::RequestSnapshot::new(
-                crate::runtime::types::ApprovalMode::FullAccess,
-                crate::model::RequestIdentity {
-                    attempt_id: dead.clone(),
-                    turn: crate::runtime::identity::TurnId::new("0"),
-                    retry_number: 0,
-                },
-                crate::context::resources::LedgerFrontier(
-                    (store.load_head().expect("head").revision).get(),
-                ),
-                "frozen prompt".to_owned(),
-                Vec::new(),
-                crate::runtime::RuntimeResourceRevision::new(1),
-                crate::model::ModelInvocationConfig {
-                    replay_binding: Some("test-binding".into()),
-                    model: "model-before-restart".to_owned(),
-                    protocol: crate::model::ModelProtocol::OpenAiChatCompletions,
-                    max_output_tokens: 64,
-                    request_params: crate::model::RequestParams::new(),
-                    capabilities: crate::model::catalog::ModelCapabilities::text_only(),
-                    compat: crate::model::catalog::ModelCompat::default(),
-                },
-                64_000,
-                None,
-                Vec::new(),
-                crate::runtime::identity::CapabilityRevision::new(1),
-                crate::context::ContextGeneration {
-                    id: 1,
-                    contributors: Vec::new(),
-                },
-                None,
-                Vec::new(),
-            );
-            let history = store.projected_history().unwrap();
-            snapshot.history_cut = history.cut;
-            snapshot
-                .freeze_input(
-                    store.conversation_id(),
-                    &crate::model::ModelRequest {
-                        prompt_fallback_authorization:
-                            crate::model::types::PromptFallbackAuthorization::default(),
-                        response_schema: None,
-                        response_byte_limit: None,
-                        messages: history.messages.clone(),
-                        images: crate::model::images::ResolvedImages::new(),
-                        invocation: snapshot.invocation.clone(),
-                        tools: snapshot.tool_definitions.clone(),
-                        effective_system_prompt: snapshot.effective_system_prompt.clone(),
-                        continuation: None,
-                        continuation_source: None,
-                    },
-                )
-                .unwrap();
-            store
-                .commit_model_turn_start(&[], &snapshot, fixed_time())
-                .expect("request start");
-            append_completed_request(store, conversation_id, &dead, &snapshot.request_id);
+            let request = seed_started_model_request(store, conversation_id, &dead);
+            append_completed_request(store, conversation_id, &dead, &request);
             // CRASH: the provider outcome is durably known, but the
             // canonical Assistant message never committed.
         },

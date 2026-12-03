@@ -98,8 +98,20 @@ pub struct SourceCollection {
     pub total: u64,
     pub kind: String,
 }
+pub(super) fn inline_value(
+    bytes: &[u8],
+    total: u64,
+    limit: usize,
+) -> Result<Option<serde_json::Value>, String> {
+    (total <= limit as u64)
+        .then(|| serde_json::from_slice(bytes))
+        .transpose()
+        .map(|value| value.filter(count_bounded))
+        .map_err(|error| error.to_string())
+}
+
 /// Encoded bytes alone cannot admit arbitrarily many small display objects.
-pub(crate) fn count_bounded(value: &serde_json::Value) -> bool {
+fn count_bounded(value: &serde_json::Value) -> bool {
     match value {
         serde_json::Value::Array(items) => items.len() <= 32 && items.iter().all(count_bounded),
         serde_json::Value::Object(items) => items.len() <= 32 && items.values().all(count_bounded),
@@ -217,39 +229,25 @@ pub(crate) fn bounded(source: &SourceSettings) -> Result<BoundedSourceSettings, 
     let revision = revision(source)?;
     let (inline, total) = encode(source, 0, 524_288)?;
     let collections = collections(source)?;
-    if total <= 524_288 {
-        let value: serde_json::Value =
-            serde_json::from_slice(&inline).map_err(|error| error.to_string())?;
-        if count_bounded(&value) {
-            return Ok(BoundedSourceSettings {
-                target: source.target.clone(),
-                revision,
-                inline: Some(Box::new(source.clone())),
-                fields: vec![],
-                collections,
-            });
-        }
+    if inline_value(&inline, total, 524_288)?.is_some() {
+        return Ok(BoundedSourceSettings {
+            target: source.target.clone(),
+            revision,
+            inline: Some(Box::new(source.clone())),
+            fields: vec![],
+            collections,
+        });
     }
     let mut fields = Vec::with_capacity(FIELDS.len());
     for name in FIELDS {
         let (bytes, total) = field(source, name, 0, INLINE_BYTES)?;
-        let inline_value = (total <= INLINE_BYTES as u64)
-            .then(|| serde_json::from_slice::<serde_json::Value>(&bytes))
-            .transpose()
-            .map_err(|error| error.to_string())?;
-        let (value, reference) = if inline_value.as_ref().is_some_and(count_bounded) {
-            (inline_value, None)
-        } else {
-            (
-                None,
-                Some(SourceFieldRef {
-                    revision: revision.clone(),
-                    field: name,
-                    item_index: None,
-                    byte_length: total,
-                }),
-            )
-        };
+        let value = inline_value(&bytes, total, INLINE_BYTES)?;
+        let reference = value.is_none().then(|| SourceFieldRef {
+            revision: revision.clone(),
+            field: name,
+            item_index: None,
+            byte_length: total,
+        });
         fields.push(SourceField {
             name,
             value,
@@ -505,23 +503,13 @@ pub(crate) fn page(
     let mut items = Vec::with_capacity(limit);
     for index in offset..end {
         let (bytes, size) = item(source, name, index, 0, INLINE_BYTES)?;
-        let inline_value = (size <= INLINE_BYTES as u64)
-            .then(|| serde_json::from_slice::<serde_json::Value>(&bytes))
-            .transpose()
-            .map_err(|error| error.to_string())?;
-        let (value, reference) = if inline_value.as_ref().is_some_and(count_bounded) {
-            (inline_value, None)
-        } else {
-            (
-                None,
-                Some(SourceFieldRef {
-                    revision: revision.clone(),
-                    field: name,
-                    item_index: Some(index),
-                    byte_length: size,
-                }),
-            )
-        };
+        let value = inline_value(&bytes, size, INLINE_BYTES)?;
+        let reference = value.is_none().then(|| SourceFieldRef {
+            revision: revision.clone(),
+            field: name,
+            item_index: Some(index),
+            byte_length: size,
+        });
         items.push(SourcePageItem {
             index,
             value,

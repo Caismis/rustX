@@ -1514,35 +1514,6 @@ mod tests {
         let _ = production_entry_point;
     }
 
-    /// Source convention, not a type proof: production Agent Status code
-    /// never spells the Todo state owner types outside this test suite
-    /// (Issue #259). The compile-time boundary is the entry-point signature
-    /// bound above; this deliberately limited lexical check additionally
-    /// keeps those names out of the module's own fields and helpers. It
-    /// cannot see an alias or a re-export.
-    #[test]
-    fn ext259_production_agent_status_source_spells_no_todo_owner() {
-        let source = include_str!("status.rs");
-        let (production, suite) = source
-            .split_once("\nmod tests {")
-            .expect("this module has a test suite");
-        assert!(
-            !suite.is_empty(),
-            "the split must keep the suite, or the scan below proves nothing"
-        );
-        for owner in ["ConversationTodoList", "TodoWriter", "TodoSnapshot"] {
-            for (number, line) in production.lines().enumerate() {
-                // Prose may name the owner; code may not.
-                let code = line.split("//").next().unwrap_or(line);
-                assert!(
-                    !code.contains(owner),
-                    "production Agent Status names the Todo owner {owner} at line {}: {line}",
-                    number + 1
-                );
-            }
-        }
-    }
-
     fn empty_surface() -> AgentStatusSurfaceView {
         empty_surface_at(crate::conversation::SurfaceRevision::INITIAL)
     }

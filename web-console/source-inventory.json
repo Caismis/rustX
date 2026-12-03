@@ -2819,6 +2819,7 @@
         "./TraceFields",
         "./TrajectoryCell",
         "./TrajectoryRow",
+        "./json-labels",
         "./layout",
         "./message-version",
         "./preferences",
@@ -2875,7 +2876,7 @@
           "treatment": "Render recorded image results in the shared inline gallery."
         }
       ],
-      "local_sha256": "d3c0317c7d884b1755764e62aaa936ead6a45b161bde6f054814242fa5de1a88"
+      "local_sha256": "d9946b4f42c9a7b0810117db80fdcf231d737a72078cc074e64765564e2babee"
     },
     {
       "commit": "477b4f420553e8a52c2fbccc464d7561b239c443",
@@ -3383,7 +3384,7 @@
           "treatment": "Selected bilingual wording adapted to rustX presentation semantics; no upstream runtime or plugin machinery."
         }
       ],
-      "local_sha256": "e86beb89e3e84ae8a3c729befbd45b6185eb437dc4ffde5f65c953d201b8697f"
+      "local_sha256": "4d2bf3242637381c4c5ffcbb9ebee5eb53f29645250ba12f229fa6a253c4bcd8"
     },
     {
       "upstream": "packages/client/ui-sidebar/src/client/locales.ts",
@@ -5705,7 +5706,7 @@
         "provisional Session identity, archive, durable browser membership"
       ],
       "commit": "ddefc45fbc7f8e46dd73185e68295696d1297887",
-      "local_sha256": "cb336b4e96d566ed638e522388a6cda464f55c82fc1d6f780337dd54d811a131",
+      "local_sha256": "56d5eb718224612b30169c1a9bee5c4591ca693fca428e4020e293583a97593c",
       "classification": "A",
       "additional_sources": [
         {

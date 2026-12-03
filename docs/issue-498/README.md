@@ -59,7 +59,7 @@ cases remain in
 
 ## Controlled-delay measurement
 
-[`performance.rs`](../../src/capabilities/coordinator/tests/performance.rs) is an
+[`performance.rs`](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/src/capabilities/coordinator/tests/performance.rs) is an
 ignored measurement fixture, independent of correctness coverage. Both revisions
 run the same test source through the actual coordinator's preparation and commit
 methods. Every row uses a new coordinator, empty store, new source bindings and
@@ -87,7 +87,7 @@ attempt their connections; `composition_ms` includes the complete candidate and
 its typed unavailable source results. These are controlled build-overlap
 measurements, not dependency download or real FastMCP startup timings.
 
-Run the head fixture explicitly:
+Run the historical fixture from [revision 2c562944d](https://github.com/Caismis/rustX/tree/2c562944d49c0bd7a35b59200fbd000b96883b72).
 
 ```bash
 mkdir -p docs/issue-498/evidence

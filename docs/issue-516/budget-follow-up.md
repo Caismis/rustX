@@ -125,8 +125,8 @@ that the application build had cleared the nested fixture output; no test body
 started in that attempt. The exact frozen fixture was restored and its bundle
 hashes verified before the passing run. The pushed head requires its own full CI.
 
-[Every browser sample and microbenchmark pair/source](budget-follow-up-samples.json)
-and [source/runtime/bundle hashes](budget-follow-up-environment.json) retain the
+[Every browser sample and microbenchmark pair/source](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-516/budget-follow-up-samples.json)
+and [source/runtime/bundle hashes](https://github.com/Caismis/rustX/blob/2c562944d49c0bd7a35b59200fbd000b96883b72/docs/issue-516/budget-follow-up-environment.json) retain the
 evidence, including unsuccessful budget assertions and rejected work. The raw
 microbenchmark embeds its scripts and fixture definitions; its path references
 identify the original local run and must be adjusted for another checkout.
