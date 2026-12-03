@@ -30,7 +30,7 @@ test('real executable failure preserves native stdout, stderr, exact argv and ex
 test('real owned children: partial startup failure waits for native shutdown and removes scratch', { timeout: 20_000 }, async t => {
   const directory = mkdtempSync(join(tmpdir(), 'rustx-launch-test-'));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
-  for (const name of ['rustx', 'bash-supervisor', 'interactive-supervisor', 'workflow-renderer']) {
+  for (const name of ['rustx', 'bash-supervisor', 'interactive-supervisor', 'workflow-renderer', 'rustx-execution-client']) {
     writeFileSync(join(directory, name), '#!/bin/sh\nexit 0\n', { mode: 0o700 });
   }
   const marker = join(directory, 'native-settled');
@@ -58,7 +58,7 @@ process.on('SIGTERM',()=>server.close(()=>writeFileSync(${JSON.stringify(marker)
 test('real SIGTERM during native readiness settles once without launching Web', { timeout: 20_000 }, async t => {
   const directory = mkdtempSync(join(tmpdir(), 'rustx-launch-test-'));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
-  for (const name of ['rustx', 'bash-supervisor', 'interactive-supervisor', 'workflow-renderer']) {
+  for (const name of ['rustx', 'bash-supervisor', 'interactive-supervisor', 'workflow-renderer', 'rustx-execution-client']) {
     writeFileSync(join(directory, name), '#!/bin/sh\nexit 0\n', { mode: 0o700 });
   }
   const script = join(directory, 'signal-test.mjs');
@@ -120,7 +120,7 @@ function lines(stream: NodeJS.ReadableStream) {
 async function nativeFixture(t: import('node:test').TestContext, mode: 'app-server' | 'web', transport?: string) {
   const directory = mkdtempSync(join(tmpdir(), 'rustx-owner-test-'));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
-  for (const name of ['rustx', 'bash-supervisor', 'interactive-supervisor', 'workflow-renderer']) {
+  for (const name of ['rustx', 'bash-supervisor', 'interactive-supervisor', 'workflow-renderer', 'rustx-execution-client']) {
     writeFileSync(join(directory, name), '#!/bin/sh\nexit 0\n', { mode: 0o700 });
   }
   const userState = join(directory, 'user-state'); writeFileSync(userState, 'keep');

@@ -83,7 +83,7 @@ export class Launcher {
       // executable. Only the combined Web/TUI compositions need them.
       const binaryDirectory = dirname(realpathSync(args.binary));
       const helpers = ['bash-supervisor', 'interactive-supervisor', 'workflow-renderer'];
-      if (this.#installed) helpers.push('rustx-execution-client');
+      if (args.mode === 'web' || this.#installed) helpers.push('rustx-execution-client');
       for (const name of externalTui || nativeTui || tuiHelp ? [] : helpers) {
         const helper = join(binaryDirectory, name);
         try {
@@ -107,7 +107,8 @@ export class Launcher {
       do { productHostToken = randomBytes(32).toString('base64url'); } while (productHostToken === transportToken);
       const productHostTokenFile = this.#write('product-host-token', productHostToken);
       const registry = workspaceRegistry(args.workspaces, args.forwarded, this.#stateDirectory);
-      const roots = this.#installed ? registry.roots.flatMap(({ cwd }) => ['--local-session-root', cwd]) : [];
+      // An explicit native execution binding keeps its own Session and Workspace scope.
+      const roots = args.explicitWebExecution ? [] : registry.roots.flatMap(({ cwd }) => ['--local-session-root', cwd]);
       const endpoint = await this.#ready(this.#child({ component: 'app-server', command: args.binary,
         args: ['app-server', ...args.forwarded, ...roots, '--listen', 'ws://127.0.0.1:0', '--token-file', tokenFile, '--local-workspace-picker', '--product-host-token-file', productHostTokenFile], cwd: process.cwd(), readiness: 'app-server' }));
       const config: LocalHostConfig = { nativeFilesystem: 'shared', terminalSupervisor: join(binaryDirectory, 'interactive-supervisor'), endpoint, transportToken, productHostToken, picker: true, browsePicker: true,

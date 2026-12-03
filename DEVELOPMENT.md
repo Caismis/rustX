@@ -147,7 +147,11 @@ pnpm --dir dev web -- \
   --workspace /absolute/path/another-workspace
 ```
 
-At least one explicit absolute Workspace root is required. The launcher starts the
+At least one explicit absolute Workspace root is required. By default, the Web
+launcher passes each canonical root to the App Server for local Session execution.
+New and resumed Sessions in those Workspaces use the sibling `rustx-execution-client`
+for filesystem and shell tools. An explicit native execution binding selects its own scope.
+The launcher starts the
 real App Server on `ws://127.0.0.1:0`, waits for its bound-listener announcement,
 and starts the normal Vite carrier with one ephemeral Product Host configuration.
 Vite selects its own free loopback port and reports readiness through IPC only

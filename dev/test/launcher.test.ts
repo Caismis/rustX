@@ -44,6 +44,8 @@ function fixture() {
 test('composition grammar consumes only owned options; native values remain opaque', () => {
   const result = parseArguments(['app-server', '--', '--binary', nativeBinary, '--config', '/a b', '--model', '--binary', '--runtime-root', '/r'], root);
   assert.equal(result.binary, nativeBinary);
+  assert.equal(parseArguments(['web', '--model', '--execution-session', '--workspace', '/w'], root).explicitWebExecution, false);
+  assert.equal(parseArguments(['web', '--execution-session=session', '--workspace', '/w'], root).explicitWebExecution, true);
   assert.deepEqual(result.forwarded, ['--config', '/a b', '--model', '--binary', '--runtime-root', '/r']);
   assert.equal(parseArguments(['app-server'], root).binary, join(root, 'target/debug/rustx'));
   for (const argv of [[], ['invalid'], ['web'], ['web', '--workspace'], ['web', '--workspace', 'relative'], ['web', '--listen', 'ws://x'], ['web', '--token-file', '/x'], ['app-server', '--binary'], ['app-server', '--binary', '/a', '--binary', '/b']]) {
@@ -114,7 +116,7 @@ test('Web creates one token/config, passes the bound endpoint, and cleanup waits
   const scratch = dirname(tokenFile);
   t.after(() => rmSync(scratch, { recursive: true, force: true }));
   assert.equal(app.spec.component, 'app-server');
-  assert.deepEqual(app.spec.args, ['app-server', ...f.args.forwarded, '--listen', 'ws://127.0.0.1:0', '--token-file', tokenFile, '--local-workspace-picker', '--product-host-token-file', productHostTokenFile]);
+  assert.deepEqual(app.spec.args, ['app-server', ...f.args.forwarded, '--local-session-root', realpathSync(f.a), '--local-session-root', realpathSync(f.b), '--listen', 'ws://127.0.0.1:0', '--token-file', tokenFile, '--local-workspace-picker', '--product-host-token-file', productHostTokenFile]);
   assert.match(readFileSync(tokenFile, 'utf8'), /^[A-Za-z0-9_-]{43}$/);
   assert.equal(statSync(tokenFile).mode & 0o777, 0o600);
   assert.equal(statSync(productHostTokenFile).mode & 0o777, 0o600);
@@ -160,6 +162,17 @@ test('Web creates one token/config, passes the bound endpoint, and cleanup waits
   assert.equal(existsSync(scratch), false);
   assert.equal(readFileSync(join(f.a, 'user-owned'), 'utf8'), 'keep');
   assert.equal(await launcher.settle(1), 130);
+});
+
+test('an explicit Web execution binding controls its own Workspace scope', async t => {
+  const f = fixture(); t.after(f.remove);
+  const h = harness(), launcher = new Launcher(root, h.spawn, join(f.directory, 'state'));
+  const forwarded = [...f.args.forwarded, '--local-execution-workspace', f.a];
+  const starting = launcher.start(parseArguments(['web', '--binary', nativeBinary, '--workspace', f.a, ...forwarded], root));
+  const app = h.calls[0];
+  assert.ok(app.spec.args.includes('--local-execution-workspace'));
+  assert.ok(!app.spec.args.includes('--local-session-root'));
+  const stopping = launcher.settle(0); app.reap.resolve(); await starting; await stopping;
 });
 
 test('installed Web uses built assets and enables the private Workspace picker', async t => {
@@ -362,17 +375,18 @@ for (const first of ['eof', 'child', 'SIGINT', 'SIGHUP', 'SIGTERM'] as const) te
   assert.equal(child.stops, 1);
 });
 
-for (const missing of ['bash-supervisor', 'interactive-supervisor', 'workflow-renderer']) {
+for (const missing of ['bash-supervisor', 'interactive-supervisor', 'workflow-renderer', 'rustx-execution-client']) {
   test(`missing ${missing} prevents launch before any child starts`, async t => {
     const directory = mkdtempSync(join(tmpdir(), 'rustx-incomplete-'));
     t.after(() => rmSync(directory, { recursive: true, force: true }));
-    for (const name of ['rustx', 'bash-supervisor', 'interactive-supervisor', 'workflow-renderer']) {
+    for (const name of ['rustx', 'bash-supervisor', 'interactive-supervisor', 'workflow-renderer', 'rustx-execution-client']) {
       if (name !== missing) writeFileSync(join(directory, name), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
     }
     const h = harness(), launcher = new Launcher(root, h.spawn);
     const messages: string[] = [];
     t.mock.method(process.stderr, 'write', (message: string) => { messages.push(message); return true; });
-    await launcher.start(parseArguments(['tui', '--binary', join(directory, 'rustx')], root));
+    const mode = missing === 'rustx-execution-client' ? ['web', '--workspace', directory] : ['tui'];
+    await launcher.start(parseArguments([...mode, '--binary', join(directory, 'rustx')], root));
     assert.equal(await launcher.done, 1);
     assert.equal(h.calls.length, 0);
     assert.ok(messages.join('').includes(join(directory, missing)));
