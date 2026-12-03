@@ -831,12 +831,7 @@ async fn background_completion_after_attempt_terminal_does_not_alter_the_attempt
     .expect("tool runtime");
     let mailbox = tool_runtime.mailbox().clone();
 
-    let call = scripted(
-        "call-1",
-        "tool-bg",
-        "bg",
-        serde_json::json!({"execution_mode": "background"}),
-    );
+    let call = scripted("call-1", "tool-bg", "bg", serde_json::json!({}));
     let model = fake_model(vec![
         vec![
             FakeStep::Emit(started()),
@@ -857,7 +852,7 @@ async fn background_completion_after_attempt_terminal_does_not_alter_the_attempt
     // The background executor parks until the test releases it; the
     // attempt must never wait for the detached terminal.
     let (tool, release_bg) = FakeTool::parking(
-        common::tool_policies("bg", "tool-bg", ToolExecutionPolicy::ModelSelectable),
+        common::tool_policies("bg", "tool-bg", ToolExecutionPolicy::BackgroundOnly),
         success_result("bg"),
     );
     let mut tools = ToolRegistry::new();
@@ -947,12 +942,7 @@ async fn terminal_inbound_before_snapshot_joins_the_batch() {
     )
     .expect("tool runtime");
     let call_fg = scripted("call-fg", "tool-fg", "fg", serde_json::json!({}));
-    let call_bg = scripted(
-        "call-bg",
-        "tool-bg",
-        "bg",
-        serde_json::json!({"execution_mode": "background"}),
-    );
+    let call_bg = scripted("call-bg", "tool-bg", "bg", serde_json::json!({}));
     let model = fake_model(vec![
         vec![
             FakeStep::Emit(started()),
@@ -978,7 +968,7 @@ async fn terminal_inbound_before_snapshot_joins_the_batch() {
         success_result("fg"),
     );
     let (tool_bg, release_bg) = FakeTool::parking(
-        common::tool_policies("bg", "tool-bg", ToolExecutionPolicy::ModelSelectable),
+        common::tool_policies("bg", "tool-bg", ToolExecutionPolicy::BackgroundOnly),
         success_result("bg"),
     );
     let mut bg_started = tool_bg.started();
@@ -1157,7 +1147,7 @@ fn job_control_is_never_background_dispatchable() {
         tool_id: ToolId::new("tool-job_status"),
         name: "job_status".to_owned(),
         arguments: common::tool_call_envelope(
-            serde_json::json!({"execution_mode": "background", "job_id": "exec_00000000-0000-7000-8000-000000000001"}),
+            serde_json::json!({"run_in_background": true, "job_id": "exec_00000000-0000-7000-8000-000000000001"}),
         ),
     };
     let outcome = fixture.registry.preflight(&call).expect("preflight");
@@ -1354,18 +1344,8 @@ async fn assert_terminal_inbound_status(reverse_order: bool) {
         dir.path().join("artifacts"),
     )
     .expect("tool runtime");
-    let call_b1 = scripted(
-        "call-b1",
-        "tool-b1",
-        "b1",
-        serde_json::json!({"execution_mode": "background"}),
-    );
-    let call_b2 = scripted(
-        "call-b2",
-        "tool-b2",
-        "b2",
-        serde_json::json!({"execution_mode": "background"}),
-    );
+    let call_b1 = scripted("call-b1", "tool-b1", "b1", serde_json::json!({}));
+    let call_b2 = scripted("call-b2", "tool-b2", "b2", serde_json::json!({}));
     let call_batches: &[&[&ScriptedCall]] = if reverse_order {
         &[&[&call_b2], &[&call_b1]]
     } else {
@@ -1409,11 +1389,11 @@ async fn assert_terminal_inbound_status(reverse_order: bool) {
     ]);
     let model = fake_model(script);
     let (tool_b1, release_b1) = FakeTool::parking(
-        common::tool_policies("b1", "tool-b1", ToolExecutionPolicy::ModelSelectable),
+        common::tool_policies("b1", "tool-b1", ToolExecutionPolicy::BackgroundOnly),
         success_result("b1"),
     );
     let (tool_b2, _never_released) = FakeTool::parking(
-        common::tool_policies("b2", "tool-b2", ToolExecutionPolicy::ModelSelectable),
+        common::tool_policies("b2", "tool-b2", ToolExecutionPolicy::BackgroundOnly),
         success_result("b2"),
     );
     let mut started_b1 = tool_b1.started();

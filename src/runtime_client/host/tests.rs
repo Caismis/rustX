@@ -261,7 +261,7 @@ impl ParkingBackgroundTool {
                     name: "bg".to_owned(),
                     description: String::new(),
                     input_schema: serde_json::json!({"type": "object"}).into(),
-                    execution_policy: ToolExecutionPolicy::ModelSelectable,
+                    execution_policy: ToolExecutionPolicy::BackgroundOnly,
                     replay_policy: ToolReplayPolicy::Never,
                     origin: ToolOrigin::Builtin,
                 },

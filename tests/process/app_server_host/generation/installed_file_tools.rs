@@ -120,10 +120,7 @@ fn model_calls<const N: usize>(calls: [(&str, Value); N]) -> crate::common::Fixt
         .into_iter()
         .enumerate()
         .map(|(index, (name, arguments))| {
-            let mut envelope = json!({"arguments": arguments});
-            if name == "bash" {
-                envelope["execution_mode"] = json!("foreground");
-            }
+            let envelope = json!({"arguments": arguments});
             json!({"index": index, "id": format!("call_{name}"), "type": "function", "function":
             {"name": name, "arguments": envelope.to_string()}})
         })

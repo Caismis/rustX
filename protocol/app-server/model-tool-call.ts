@@ -4,7 +4,6 @@
  * and must never pass through this model-call boundary. */
 export interface ModelToolCall {
   readonly arguments: Record<string, unknown>;
-  readonly execution_mode?: unknown;
   readonly elevation_reason?: unknown;
 }
 const object = (value: unknown): value is Record<string, unknown> =>

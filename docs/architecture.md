@@ -1804,7 +1804,7 @@ ordered `ToolExecutionStarted`, the retained progress facts,
 `ToolExecutionCompleted` last; the journal is observational evidence and the
 canonical ToolResult remains the only outcome authority.
 
-When Bash permits both execution modes, a foreground call starts one process
+A foreground Bash call starts one process
 privately and waits for the foreground budget. The budget is 120 seconds when
 `timeout` is omitted, matching the DeepSeek Harness executor default. An
 explicit `timeout` overrides it, capped at 600 seconds. A strictly shorter
@@ -2796,10 +2796,10 @@ ToolExecutionResult
 
 The three policy axes are independent:
 
-- [`ToolExecutionPolicy`] (`ForegroundOnly` / `BackgroundOnly` /
-  `ModelSelectable`) decides ownership and settlement: foreground work is
-  attempt-owned and physically cancellable, background work is
-  conversation-owned and detached after accepted dispatch.
+- [`ToolExecutionPolicy`] (`ForegroundOnly` / `BackgroundOnly`) sets default
+  ownership. Foreground work is attempt-owned and physically cancellable.
+  Background work is conversation-owned after accepted dispatch. Bash can
+  request background ownership through `arguments.run_in_background`.
 - Tool-level Sequential/Parallel authoring is removed (Issue #544). Independent
   authorized calls may start concurrently; ToolResults still commit in original
   call order. Domain owners (Todo, Goal, …) retain their own barriers.
@@ -2812,21 +2812,19 @@ model Tool call uses one strict invocation envelope:
 
 ```json
 {
-  "arguments": {"command": "status"},
-  "execution_mode": "foreground",
+  "arguments": {"command": "git status"},
   "elevation_reason": null
 }
 ```
 
-`arguments` contains only business input. `execution_mode` is declared and
-required only for `ModelSelectable`; fixed policies resolve ownership without
-that outer field. Tools that can require approval expose optional
-`elevation_reason` metadata. Only the human approval grants authority. Preflight rejects flat calls and unknown envelope fields,
-resolves ownership once, normalizes business input, and validates it against
-the captured canonical validator before dispatch. Executors receive only the
-business object. Its properties may be named `execution_mode`,
-`elevation_reason`, `arguments`, or `__rustx_*` without becoming runtime
-metadata. Only the envelope owns the runtime namespace.
+`arguments` contains the tool's input. Tools that can require approval expose
+optional outer `elevation_reason` metadata. Human approval grants authority.
+Preflight rejects flat calls and unknown envelope fields, normalizes business
+input, and validates it against the captured canonical validator before
+resolving Bash's dispatch argument. Executors receive the validated business
+object with runtime-owned dispatch fields consumed. Business properties may be
+named `elevation_reason`, `arguments`, or `__rustx_*`. The runtime reserves
+these names only in the envelope where applicable.
 
 The compiler closes the business schema over its original resource identities
 using the validator's reference resolver. Each resource retains its dialect
@@ -3043,10 +3041,10 @@ owned contributors; there is no extension provider registration seam.
 
 The native tool plane implements Read, Write, Edit, Glob, Grep, and Bash as
 ordinary registrations under the concrete bounded `NativeToolPolicies`
-configuration: each ordinary native tool independently selects its
-execution and concurrency policy (foreground-only sequential by default,
-with `BackgroundOnly` and `ModelSelectable` as legal per-tool choices).
-Job and Agent control Tools retain fixed foreground-only sequential policy.
+configuration. Each tool has a foreground or background ownership default.
+Native registrations default to foreground ownership, and model-issued Bash
+calls can select background execution through `arguments.run_in_background`.
+Job and Agent control Tools retain fixed foreground ownership.
 
 One native capability owns one module boundary. A native tool module owns
 its name, description, typed input contract, generated schema, executor,
@@ -3070,7 +3068,7 @@ write  { path, content }                      creates missing parent directories
 edit   { path, edits: [{ oldText, newText }] }
 glob   { pattern, path?, limit? }              omitted path = execution cwd
 grep   { pattern, path?, glob?, ignoreCase?, literal?, context?, limit? }
-bash   { command, description?, timeout? }    timeout is in seconds
+bash   { command, description?, timeout?, run_in_background? }  timeout is in seconds
 read_image { path }                          static PNG, effective Image input required
 ```
 

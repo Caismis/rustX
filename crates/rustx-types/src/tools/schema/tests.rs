@@ -30,7 +30,7 @@ fn static_tool_references_use_root_defs_for_provider_requests() {
         "additionalProperties": false,
     });
     let model = compile_model_definition(
-        &definition(ToolExecutionPolicy::ModelSelectable, canonical.clone()),
+        &definition(ToolExecutionPolicy::ForegroundOnly, canonical.clone()),
         true,
     )
     .unwrap();
@@ -113,7 +113,7 @@ fn wrapped_projection_preserves_business_semantics_and_metadata_names() {
         json!({"type":"object","properties":{"command":{"type":"string"}},"required":["command"],"propertyNames":{"pattern":"^[a-z]+$"}}),
         json!({"type":"object","patternProperties":{"^e":{"type":"integer"}},"additionalProperties":false}),
         json!({"type":"object","minProperties":1,"maxProperties":1}),
-        json!({"type":"object","properties":{"execution_mode":{"type":"integer"},"elevation_reason":{"type":"boolean"},"__rustx_business":{}},"required":["execution_mode","elevation_reason"]}),
+        json!({"type":"object","properties":{"business_mode":{"type":"integer"},"elevation_reason":{"type":"boolean"},"__rustx_business":{}},"required":["business_mode","elevation_reason"]}),
         json!({"type":"object","allOf":[{"required":["a"]}],"anyOf":[{"required":["b"]},{"required":["c"]}]}),
         json!({"$schema":"http://json-schema.org/draft-07/schema#","type":"object","dependencies":{"command":["mode"]}}),
         json!({"type":"object","properties":{"child":{"$ref":"#"}},"additionalProperties":false}),
@@ -124,7 +124,7 @@ fn wrapped_projection_preserves_business_semantics_and_metadata_names() {
         json!({"command":"status"}),
         json!({"command":"status","mode":1}),
         json!({"elevation_reason":1}),
-        json!({"execution_mode":1,"elevation_reason":true,"__rustx_business":7}),
+        json!({"business_mode":1,"elevation_reason":true,"__rustx_business":7}),
         json!({"a":1,"b":2}),
         json!({"child":{"child":{}}}),
         json!({"child":{"extra":true}}),
@@ -135,7 +135,6 @@ fn wrapped_projection_preserves_business_semantics_and_metadata_names() {
         for policy in [
             ToolExecutionPolicy::ForegroundOnly,
             ToolExecutionPolicy::BackgroundOnly,
-            ToolExecutionPolicy::ModelSelectable,
         ] {
             let original = definition(policy, schema.clone());
             let compiled = compile_model_definition(&original, true).unwrap();
@@ -146,9 +145,6 @@ fn wrapped_projection_preserves_business_semantics_and_metadata_names() {
                     let mut envelope = json!({"arguments":business});
                     if let Some(reason) = reason {
                         envelope[ELEVATION_REASON_FIELD] = reason;
-                    }
-                    if policy == ToolExecutionPolicy::ModelSelectable {
-                        envelope[EXECUTION_MODE_FIELD] = json!("foreground");
                     }
                     assert_eq!(
                         model.is_valid(&envelope),
@@ -169,10 +165,6 @@ fn wrapped_projection_preserves_business_semantics_and_metadata_names() {
 
 #[test]
 fn decoder_rejects_flat_calls_unknown_metadata_and_missing_business() {
-    let selectable = definition(
-        ToolExecutionPolicy::ModelSelectable,
-        json!({"type":"object"}),
-    );
     let foreground = definition(
         ToolExecutionPolicy::ForegroundOnly,
         json!({"type":"object"}),
@@ -183,25 +175,13 @@ fn decoder_rejects_flat_calls_unknown_metadata_and_missing_business() {
         json!({"arguments":[]}),
         json!({"arguments":{},"command":"status"}),
         json!({"arguments":{},"__rustx_approval":true}),
-        json!({"arguments":{},"execution_mode":"foreground"}),
+        json!({"arguments":{},"business_mode":"foreground"}),
     ] {
         assert!(
             resolve_invocation_metadata(&foreground, &call, true).is_err(),
             "{call}"
         );
     }
-    assert!(matches!(
-        resolve_invocation_metadata(&selectable, &json!({"arguments":{}}), true),
-        Err(SchemaError::MissingExecutionMode)
-    ));
-    assert!(matches!(
-        resolve_invocation_metadata(
-            &selectable,
-            &json!({"arguments":{},"execution_mode":"later"}),
-            true,
-        ),
-        Err(SchemaError::InvalidExecutionMode(_))
-    ));
 }
 
 #[test]
@@ -222,7 +202,7 @@ fn decoder_enforces_elevation_utf8_budget_and_preserves_business_names() {
             None
         );
     }
-    assert_eq!(resolve_invocation_metadata(&foreground,&json!({"arguments":{"elevation_reason":7,"execution_mode":false},"elevation_reason":"  permit  "}),true).unwrap(),(ToolInvocationMode::Foreground,Some("permit".into()),json!({"elevation_reason":7,"execution_mode":false})));
+    assert_eq!(resolve_invocation_metadata(&foreground,&json!({"arguments":{"elevation_reason":7,"business_mode":false},"elevation_reason":"  permit  "}),true).unwrap(),(ToolInvocationMode::Foreground,Some("permit".into()),json!({"elevation_reason":7,"business_mode":false})));
     for reason in [
         json!("界".repeat(171)),
         json!("x".repeat(513)),
@@ -250,7 +230,7 @@ fn decoder_enforces_elevation_utf8_budget_and_preserves_business_names() {
 }
 
 #[test]
-fn only_selectable_policy_has_outer_execution_selector() {
+fn fixed_policies_resolve_ownership_with_the_same_envelope() {
     for (policy, mode) in [
         (
             ToolExecutionPolicy::ForegroundOnly,
@@ -260,33 +240,11 @@ fn only_selectable_policy_has_outer_execution_selector() {
             ToolExecutionPolicy::BackgroundOnly,
             ToolInvocationMode::Background,
         ),
-        (
-            ToolExecutionPolicy::ModelSelectable,
-            ToolInvocationMode::Background,
-        ),
     ] {
-        let model =
-            compile_model_definition(&definition(policy, json!({"type":"object"})), true).unwrap();
-        let selectable = policy == ToolExecutionPolicy::ModelSelectable;
-        assert_eq!(
-            model.input_schema["properties"]
-                .get(EXECUTION_MODE_FIELD)
-                .is_some(),
-            selectable
-        );
-        let mut envelope = json!({"arguments":{}});
-        if selectable {
-            envelope[EXECUTION_MODE_FIELD] = json!("background");
-            assert!(
-                model
-                    .description
-                    .contains(EXECUTION_MODE_DESCRIPTION_REMINDER)
-            );
-        }
         assert_eq!(
             resolve_invocation_metadata(
                 &definition(policy, json!({"type":"object"})),
-                &envelope,
+                &json!({"arguments":{}}),
                 true
             )
             .unwrap()

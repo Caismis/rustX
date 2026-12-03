@@ -161,7 +161,7 @@ async fn composition_owns_one_conversation_domain() {
         .expect("bash is registered");
     assert_eq!(
         bash.execution_policy,
-        rustx::tools::types::ToolExecutionPolicy::ModelSelectable,
+        rustx::tools::types::ToolExecutionPolicy::ForegroundOnly,
         "the session's native tool policy is honoured"
     );
     // The runtime intrinsic keeps its fixed policy regardless of configuration.

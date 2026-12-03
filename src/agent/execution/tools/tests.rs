@@ -54,7 +54,6 @@ async fn assert_bash_shutdown_reason(start_before_cancel: bool) {
         name: "bash".to_owned(),
         arguments: crate::scripted_suites::common::tool_call_envelope(serde_json::json!({
             "command": format!("printf started > bash-physical-start-marker; exec 3<>/dev/tcp/127.0.0.1/{port}; read -r -u 3"),
-            "execution_mode": "foreground"
         })),
     };
     let adapter = Arc::new(ScriptedAdapter::new(vec![tool_call_script(&call)]));

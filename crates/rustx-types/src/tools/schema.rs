@@ -16,13 +16,6 @@ use serde_json::{Value, json};
 /// The runtime-reserved top-level property namespace of tool schemas.
 pub const RUNTIME_PROPERTY_PREFIX: &str = "__rustx_";
 
-/// The model-facing execution-ownership selector of `ModelSelectable`
-/// tools.
-pub const EXECUTION_MODE_FIELD: &str = "execution_mode";
-
-/// The accepted values of [`EXECUTION_MODE_FIELD`].
-pub const EXECUTION_MODE_VALUES: [&str; 2] = ["foreground", "background"];
-
 /// Optional runtime-owned elevation reason on tools that support escalation
 /// (Issue #544). Stripped before business-argument validation and never
 /// forwarded to executors.
@@ -37,25 +30,6 @@ pub const ELEVATION_REASON_DESCRIPTION: &str = "Optional reason requesting human
      escalation is requested. At most 512 UTF-8 bytes when present. This is a reason only — never \
      approval evidence — and it never reaches the tool's business executor.";
 
-/// The model-facing description of the injected [`EXECUTION_MODE_FIELD`]
-/// property. It states the semantic decision instead of listing the enum,
-/// and it deliberately rejects a duration-based heuristic: the distinction
-/// is whether subsequent agent work depends on the terminal result, not
-/// whether the work is short or long.
-pub const EXECUTION_MODE_DESCRIPTION: &str = "Required execution ownership for this tool call. \
-     Use \"foreground\" when the agent needs this invocation to complete and return its terminal \
-     result before continuing. Use \"background\" when the work should keep running independently \
-     while the agent proceeds with other work. Decide by whether your next step depends on this \
-     call's terminal result, not by how long the work is expected to take.";
-
-/// The runtime-owned reminder appended to the compiled model-facing
-/// description of a `ModelSelectable` tool. It belongs to model-definition
-/// compilation, not to any individual tool.
-pub const EXECUTION_MODE_DESCRIPTION_REMINDER: &str = "Execution ownership: every call to this tool must include the top-level \"execution_mode\" \
-     field, set to \"foreground\" when the agent needs this call's terminal result before it can \
-     continue, or \"background\" when the work should keep running independently while the agent \
-     proceeds.";
-
 /// Business arguments within the model-facing invocation envelope.
 pub const ARGUMENTS_FIELD: &str = "arguments";
 
@@ -68,10 +42,6 @@ pub enum SchemaError {
     NotRootObjectSchema(String),
     /// A reserved outer runtime property was supplied.
     ReservedInvocationProperty(String),
-    /// The required execution ownership was omitted.
-    MissingExecutionMode,
-    /// Execution ownership is not a supported value.
-    InvalidExecutionMode(String),
     /// Elevation reason has invalid type or exceeds its byte budget.
     InvalidElevationReason(String),
     /// The invocation or business arguments violate their contract.
@@ -86,14 +56,6 @@ impl core::fmt::Display for SchemaError {
             Self::ReservedInvocationProperty(_) => write!(
                 f,
                 "$ contains a reserved __rustx_* runtime envelope property. Remove all reserved envelope fields."
-            ),
-            Self::MissingExecutionMode => write!(
-                f,
-                "this tool requires top-level \"execution_mode\": \"foreground\" or \"execution_mode\": \"background\""
-            ),
-            Self::InvalidExecutionMode(value) => write!(
-                f,
-                "execution_mode must be foreground or background, got {value}"
             ),
             Self::InvalidElevationReason(value) => write!(
                 f,
@@ -155,7 +117,6 @@ pub fn compile_tool_contract(
     validate_root_shape(&definition.input_schema)?;
     let business = envelope::compile_business_resources(&definition.input_schema)?;
     let mut properties = json!({"arguments": business.schema});
-    let mut required = vec![json!(ARGUMENTS_FIELD)];
     let mut description = format!(
         "{}\n\nPass business tool inputs inside the required arguments object.",
         definition.description
@@ -163,12 +124,6 @@ pub fn compile_tool_contract(
     if supports_elevation {
         properties[ELEVATION_REASON_FIELD] = json!({"type": ["string", "null"], "maxLength": ELEVATION_REASON_MAX_UTF8_BYTES, "description": ELEVATION_REASON_DESCRIPTION});
         description.push_str(" Runtime permission metadata belongs outside arguments.");
-    }
-    if definition.execution_policy == ToolExecutionPolicy::ModelSelectable {
-        properties[EXECUTION_MODE_FIELD] = json!({"type":"string", "enum":EXECUTION_MODE_VALUES, "description":EXECUTION_MODE_DESCRIPTION});
-        required.push(json!(EXECUTION_MODE_FIELD));
-        description.push_str("\n\n");
-        description.push_str(EXECUTION_MODE_DESCRIPTION_REMINDER);
     }
     // The envelope has its own identity; it must not shadow an authored resource.
     let mut uri = "urn:rustx:invocation".to_owned();
@@ -178,7 +133,7 @@ pub fn compile_tool_contract(
     let mut input_schema = json!({
         "$schema":business.dialect, "$id":uri,
         "type":"object",
-        "properties":properties, "required":required, "additionalProperties":false
+        "properties":properties, "required":[ARGUMENTS_FIELD], "additionalProperties":false
     });
     if business
         .resources
@@ -231,10 +186,7 @@ pub fn resolve_invocation_metadata(
         if is_reserved_property(name) {
             return Err(SchemaError::ReservedInvocationProperty(name.clone()));
         }
-        if name != ARGUMENTS_FIELD
-            && !(name == ELEVATION_REASON_FIELD && supports_elevation)
-            && !(name == EXECUTION_MODE_FIELD && policy == ToolExecutionPolicy::ModelSelectable)
-        {
+        if name != ARGUMENTS_FIELD && !(name == ELEVATION_REASON_FIELD && supports_elevation) {
             return Err(SchemaError::InvalidArguments(vec![format!(
                 "unknown invocation envelope field {name:?}; put business inputs inside arguments"
             )]));
@@ -249,12 +201,6 @@ pub fn resolve_invocation_metadata(
     let mode = match policy {
         ToolExecutionPolicy::ForegroundOnly => ToolInvocationMode::Foreground,
         ToolExecutionPolicy::BackgroundOnly => ToolInvocationMode::Background,
-        ToolExecutionPolicy::ModelSelectable => match object.get(EXECUTION_MODE_FIELD) {
-            Some(Value::String(value)) if value == "foreground" => ToolInvocationMode::Foreground,
-            Some(Value::String(value)) if value == "background" => ToolInvocationMode::Background,
-            Some(other) => return Err(SchemaError::InvalidExecutionMode(other.to_string())),
-            None => return Err(SchemaError::MissingExecutionMode),
-        },
     };
     let reason = match object.get(ELEVATION_REASON_FIELD) {
         None | Some(Value::Null) => None,

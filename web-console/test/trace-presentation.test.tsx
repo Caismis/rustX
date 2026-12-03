@@ -10,7 +10,7 @@ afterEach(cleanup);
 const props = (record: TraceRecord): TrajectoryInspectorProps => ({ item: { type: 'RecordRow', record, display_key: record.id, owner_record_id: record.id, facet: 'overview', label: '', preview: '' }, facet: 'overview', onFacet: vi.fn(), onLoadDetail: vi.fn(), onClose: vi.fn(), records: [record], executions: new Map(), requestNumbers: new Map(), completeHistory: true, onOpen: vi.fn() });
 const assistant = () => {
   const record = traceRecord(4, { kind: 'assistant', request: null, message_id: 'assistant-4', preview: { text: 'Inspect the **workspace**.', truncated: true } });
-  const call = { type: 'tool_call' as const, call_id: 'original-call', tool_id: 'tool-bash', name: 'bash', arguments: { value: { arguments: { command: 'git status' }, execution_mode: 'foreground' }, truncated: false } };
+  const call = { type: 'tool_call' as const, call_id: 'original-call', tool_id: 'tool-bash', name: 'bash', arguments: { value: { arguments: { command: 'git status' } }, truncated: false } };
   record.calls = [{ occurrence: { locator: { type: 'by_message_id', message_id: 'assistant-4' }, block_index: 2 }, fields: [], call_id: call.call_id, tool_id: call.tool_id, name: call.name }];
   const detail: TraceDetail = { id: record.id, kind: record.kind, projected_messages: [], messages: [{ message_id: 'assistant-4', role: 'assistant', truncated: false, blocks: [{ type: 'reasoning', text: { text: 'Plan **the review** carefully.', truncated: false } }, { type: 'text', text: { text: 'Inspect the **workspace**.', truncated: false } }, call] }], truncated: false };
   return { record, detail };

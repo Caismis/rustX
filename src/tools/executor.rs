@@ -1360,7 +1360,7 @@ impl ToolRegistry {
     /// Identity resolution is unambiguous: the call's `ToolId` and
     /// model-facing name must resolve to the same registered tool. An
     /// unresolvable or inconsistent call is a structural
-    /// [`ToolPreflightError`]; a missing/invalid `execution_mode` selection,
+    /// [`ToolPreflightError`]; invalid invocation metadata,
     /// a forged reserved `__rustx_*` argument, or a business schema violation
     /// is a normal [`PreflightOutcome::Rejected`] that never reaches an
     /// executor.
@@ -1589,16 +1589,10 @@ mod tests {
             name: name.to_owned(),
             arguments: {
                 let mut business = arguments;
-                let mode = business
-                    .as_object_mut()
-                    .and_then(|map| map.remove("execution_mode"));
                 let reason = business
                     .as_object_mut()
                     .and_then(|map| map.remove("elevation_reason"));
                 let mut call = json!({"arguments":business});
-                if let Some(mode) = mode {
-                    call["execution_mode"] = mode;
-                }
                 if let Some(reason) = reason {
                     call["elevation_reason"] = reason;
                 }
@@ -1807,17 +1801,6 @@ mod tests {
         )
         .expect_err("background-only intrinsic rejected");
         assert!(matches!(error, ToolRegistryError::InvalidPolicy(_)));
-        let error = register(
-            &mut registry,
-            definition(
-                crate::tools::native::jobs::NAMES[0],
-                crate::tools::native::jobs::NAMES[0],
-                ToolExecutionPolicy::ModelSelectable,
-                object_schema(),
-            ),
-        )
-        .expect_err("model-selectable intrinsic rejected");
-        assert!(matches!(error, ToolRegistryError::InvalidPolicy(_)));
         register(
             &mut registry,
             definition(
@@ -1835,7 +1818,6 @@ mod tests {
         for policy in [
             ToolExecutionPolicy::ForegroundOnly,
             ToolExecutionPolicy::BackgroundOnly,
-            ToolExecutionPolicy::ModelSelectable,
         ] {
             for (schema, business) in [
                 (json!({"type":"object","enum":[{}]}), json!({})),
@@ -1848,16 +1830,13 @@ mod tests {
                     json!({"elevation_reason":1}),
                 ),
                 (
-                    json!({"type":"object","properties":{"execution_mode":{"type":"integer"},"elevation_reason":{"type":"boolean"}},"required":["execution_mode","elevation_reason"],"additionalProperties":false}),
-                    json!({"execution_mode":1,"elevation_reason":true}),
+                    json!({"type":"object","properties":{"business_mode":{"type":"integer"},"elevation_reason":{"type":"boolean"}},"required":["business_mode","elevation_reason"],"additionalProperties":false}),
+                    json!({"business_mode":1,"elevation_reason":true}),
                 ),
             ] {
                 let mut registry = ToolRegistry::new();
                 register(&mut registry, definition("x", "x", policy, schema)).unwrap();
-                let mut envelope = json!({"arguments":business,"elevation_reason":"ask"});
-                if policy == ToolExecutionPolicy::ModelSelectable {
-                    envelope["execution_mode"] = json!("foreground");
-                }
+                let envelope = json!({"arguments":business,"elevation_reason":"ask"});
                 assert!(
                     crate::tools::schema::build_validator(
                         &registry.model_definitions()[0].input_schema
@@ -1906,122 +1885,6 @@ mod tests {
         )
         .unwrap();
         assert_eq!(registry.model_definitions().len(), 1);
-    }
-
-    /// A valid foreground model-selectable selection is extracted and
-    /// stripped before dispatch.
-    #[test]
-    fn valid_foreground_selection_is_preflighted() {
-        let mut registry = ToolRegistry::new();
-        register(
-            &mut registry,
-            definition(
-                "tool-sel",
-                "sel",
-                ToolExecutionPolicy::ModelSelectable,
-                json!({"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"], "additionalProperties": false}),
-            ),
-        )
-        .expect("register");
-        let outcome = registry
-            .preflight(&call(
-                "tool-sel",
-                "sel",
-                json!({"execution_mode": "foreground", "path": "a.txt"}),
-            ))
-            .expect("preflight");
-        let PreflightOutcome::Ready(prepared) = outcome else {
-            panic!("expected ready");
-        };
-        assert_eq!(prepared.invocation.mode, ToolInvocationMode::Foreground);
-        assert_eq!(prepared.invocation.arguments, json!({"path": "a.txt"}));
-        assert!(
-            !prepared
-                .invocation
-                .arguments
-                .as_object()
-                .is_some_and(|object| object.contains_key("execution_mode")),
-            "the synthetic field never reaches the executor"
-        );
-    }
-
-    /// A valid background selection is extracted and stripped.
-    #[test]
-    fn valid_background_selection_is_preflighted() {
-        let mut registry = ToolRegistry::new();
-        register(
-            &mut registry,
-            definition(
-                "tool-sel",
-                "sel",
-                ToolExecutionPolicy::ModelSelectable,
-                json!({"type": "object", "properties": {"command": {"type": "string"}}, "required": ["command"], "additionalProperties": false}),
-            ),
-        )
-        .expect("register");
-        let outcome = registry
-            .preflight(&call(
-                "tool-sel",
-                "sel",
-                json!({"execution_mode": "background", "command": "ls"}),
-            ))
-            .expect("preflight");
-        let PreflightOutcome::Ready(prepared) = outcome else {
-            panic!("expected ready");
-        };
-        assert_eq!(prepared.invocation.mode, ToolInvocationMode::Background);
-        assert_eq!(prepared.invocation.arguments, json!({"command": "ls"}));
-    }
-
-    /// Missing or invalid model-selectable fields are rejected without an
-    /// executor call.
-    #[test]
-    fn missing_or_invalid_model_selectable_field_is_rejected() {
-        let mut registry = ToolRegistry::new();
-        register(
-            &mut registry,
-            definition(
-                "tool-sel",
-                "sel",
-                ToolExecutionPolicy::ModelSelectable,
-                json!({"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"], "additionalProperties": false}),
-            ),
-        )
-        .expect("register");
-        let missing = registry
-            .preflight(&call("tool-sel", "sel", json!({"path": "a.txt"})))
-            .expect("preflight outcome");
-        let PreflightOutcome::Rejected { error, .. } = missing else {
-            panic!("expected rejection");
-        };
-        assert!(
-            error.contains("execution_mode"),
-            "the rejection names the field the model must add: {error}"
-        );
-        assert!(
-            error.contains("\"execution_mode\": \"foreground\"")
-                && error.contains("\"execution_mode\": \"background\""),
-            "the rejection shows both recoveries: {error}"
-        );
-        let invalid = registry
-            .preflight(&call(
-                "tool-sel",
-                "sel",
-                json!({"execution_mode": "sideways", "path": "a.txt"}),
-            ))
-            .expect("preflight outcome");
-        assert!(matches!(invalid, PreflightOutcome::Rejected { .. }));
-        let retired = registry
-            .preflight(&call(
-                "tool-sel",
-                "sel",
-                json!({"__rustx_execution": "background", "path": "a.txt"}),
-            ))
-            .expect("preflight outcome");
-        assert!(
-            matches!(retired, PreflightOutcome::Rejected { .. }),
-            "the retired reserved selector no longer selects a mode"
-        );
     }
 
     /// Business schema violations are rejected without an executor call.
@@ -2122,7 +1985,7 @@ mod tests {
             definition(
                 "tool-sel",
                 "sel",
-                ToolExecutionPolicy::ModelSelectable,
+                ToolExecutionPolicy::ForegroundOnly,
                 schema.clone(),
             ),
         )
@@ -2130,8 +1993,8 @@ mod tests {
         assert_eq!(&*registry.definitions()[0].input_schema, &schema);
         let compiled = registry.model_definitions()[0].input_schema.clone();
         assert!(
-            compiled["properties"]["execution_mode"].is_object(),
-            "the compiled schema carries the synthetic field"
+            compiled["properties"]["elevation_reason"].is_object(),
+            "the compiled schema carries the permission metadata"
         );
         assert!(
             !compiled.to_string().contains("__rustx_execution"),
@@ -2220,7 +2083,7 @@ mod tests {
                 definition(
                     "tool-sel",
                     "sel",
-                    ToolExecutionPolicy::ModelSelectable,
+                    ToolExecutionPolicy::ForegroundOnly,
                     json!({"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"], "additionalProperties": false}),
                 ),
                 Arc::new(CaptureExecutor { received: received.clone() }),
@@ -2230,7 +2093,7 @@ mod tests {
             .preflight(&call(
                 "tool-sel",
                 "sel",
-                json!({"execution_mode": "background", "path": "a.txt"}),
+                json!({"elevation_reason": "ask", "path": "a.txt"}),
             ))
             .expect("preflight");
         let PreflightOutcome::Ready(prepared) = outcome else {

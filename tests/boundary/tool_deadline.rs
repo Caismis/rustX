@@ -148,7 +148,6 @@ async fn issue204_bash_hard_deadline_settles_proven_timed_out() {
         name: "bash",
         arguments: serde_json::json!({
             "command": "printf '%012d' \"$$\" > deadline-started; read -r _ < deadline-release",
-            "execution_mode": "foreground"
         }),
     };
     let mut first = vec![FakeStep::Emit(ModelEvent::Started)];

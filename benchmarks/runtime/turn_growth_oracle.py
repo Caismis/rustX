@@ -10,7 +10,6 @@ MUTATION_COMMAND = "printf 'in-turn\\n' > growth-modified.txt\nprintf 'created\\
 def tool_call(turn, mutations):
     if mutations and turn == 1:
         return (f'change-{turn:08}', 'bash', {
-            'execution_mode': 'foreground',
             'arguments': {'description': 'Verify workspace changes', 'command': MUTATION_COMMAND},
         })
     return f'read-{turn:08}', 'read', {'arguments': {'path': 'fixture.txt'}}

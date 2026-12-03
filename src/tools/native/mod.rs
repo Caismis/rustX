@@ -4,9 +4,8 @@
 //! Read, Write, Edit, Glob, Grep, and Bash are all ordinary registrations;
 //! their executor implementations and foreground/background ownership are
 //! independent. Each ordinary tool is configured with its own
-//! [`ToolInvocationPolicy`] (`ForegroundOnly`, `BackgroundOnly`, or
-//! `ModelSelectable`) through the concrete bounded [`NativeToolPolicies`]
-//! table. Permission (whether an eligible invocation may start) is decided by
+//! [`ToolInvocationPolicy`] (`ForegroundOnly` or `BackgroundOnly`) through
+//! the concrete bounded [`NativeToolPolicies`] table. Permission is decided by
 //! Issue #544's closed modes and resource overrides, not by a per-tool
 //! never/always authoring axis. Tool-level Sequential/Parallel authoring is
 //! removed; independent authorized calls may start concurrently.
@@ -24,8 +23,8 @@
 //! must explicitly enable it. Root and named Plugins default off. The Tool's
 //! implementation lives here, while composition belongs to the Plugin owner.
 //!
-//! Read/Write/Edit/Glob/Grep default to foreground-only ownership.
-//! Bash defaults to model-selectable foreground|background via `execution_mode`.
+//! Native tools default to foreground ownership. Bash callers can request
+//! conversation ownership with `run_in_background`.
 //!
 //! # Module ownership
 //!
@@ -279,14 +278,14 @@ pub struct NativeToolPolicies {
 
 impl Default for NativeToolPolicies {
     fn default() -> Self {
-        use crate::tools::types::ToolExecutionPolicy::{ForegroundOnly, ModelSelectable};
+        use crate::tools::types::ToolExecutionPolicy::ForegroundOnly;
         Self {
             read: ToolInvocationPolicy::new(ForegroundOnly),
             write: ToolInvocationPolicy::new(ForegroundOnly),
             edit: ToolInvocationPolicy::new(ForegroundOnly),
             glob: ToolInvocationPolicy::new(ForegroundOnly),
             grep: ToolInvocationPolicy::new(ForegroundOnly),
-            bash: ToolInvocationPolicy::new(ModelSelectable),
+            bash: ToolInvocationPolicy::new(ForegroundOnly),
         }
     }
 }
@@ -517,7 +516,7 @@ pub(crate) fn subagent_child_definition(
 /// registered **verbatim**: its identity, description, input schema, replay
 /// policy, origin, and execution-ownership axis are the ones the parent
 /// authorized, never a locally rebuilt default. A generation that admits
-/// `grep` as model-selectable must give the child that `grep` — quietly
+/// `grep` as background-only must give the child that `grep` — quietly
 /// substituting a foreground-only `grep` would hand the child different
 /// ownership semantics under the same name.
 ///
@@ -808,7 +807,7 @@ mod tests {
     /// semantics under the same tool name.
     #[test]
     fn a_non_default_frozen_policy_survives_child_registration_exactly() {
-        let policy = ToolInvocationPolicy::new(ToolExecutionPolicy::ModelSelectable);
+        let policy = ToolInvocationPolicy::new(ToolExecutionPolicy::BackgroundOnly);
         let frozen_definitions = frozen(&["grep"], policy);
         let frozen_grep = &frozen_definitions[0];
         assert_ne!(
@@ -833,7 +832,7 @@ mod tests {
         );
         assert_eq!(
             registered.execution_policy,
-            ToolExecutionPolicy::ModelSelectable
+            ToolExecutionPolicy::BackgroundOnly
         );
     }
 
@@ -861,7 +860,7 @@ mod tests {
         let mut conflicting =
             subagent_child_definition("ask_user", ToolInvocationPolicy::default())
                 .expect("ask_user exists");
-        conflicting.execution_policy = ToolExecutionPolicy::ModelSelectable;
+        conflicting.execution_policy = ToolExecutionPolicy::BackgroundOnly;
         let mut registry = ToolRegistry::new();
         assert!(
             register_subagent_child_tools(&mut registry, &[conflicting]).is_err(),

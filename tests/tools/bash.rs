@@ -1289,75 +1289,66 @@ fn wait_for_process_absence_macos(pid: i32) -> bool {
 fn bash_recorded_argument_shapes() {
     use serde_json::json;
 
-    use rustx::tools::native::NativeToolPolicies;
-    use rustx::tools::types::{ToolExecutionPolicy, ToolInvocationPolicy};
-
-    let fixture = crate::common::native_fixture_with(
-        Vec::new(),
-        NativeToolPolicies {
-            bash: ToolInvocationPolicy::new(ToolExecutionPolicy::ModelSelectable),
-            ..NativeToolPolicies::default()
-        },
-    );
-    let bash = selectable_bash(&fixture);
+    let fixture = crate::common::native_fixture();
+    let bash = bash_definition(&fixture);
     let cases = [
         (
             4,
             json!({"arguments":{"command":"true","description":"Inspect workspace"}}),
-            Some("requires top-level"),
+            true,
         ),
         (
             7,
             json!({"arguments":{"command":"true","description":"Inspect workspace","execution_mode":"foreground"}}),
-            Some("requires top-level"),
+            false,
         ),
         (
             9,
             json!({"arguments":{"command":"true","description":"Inspect workspace","execution_mode":"foreground"}}),
-            Some("requires top-level"),
+            false,
         ),
         (
             11,
             json!({"arguments":{"command":"true"},"execution_mode":"foreground"}),
-            None,
+            false,
         ),
         (
             13,
             json!({"arguments":{"command":"true"},"description":"Inspect workspace","execution_mode":"foreground"}),
-            Some("unknown invocation envelope field \"description\""),
+            false,
         ),
         (
             15,
             json!({"arguments":{"command":"true","description":"Inspect workspace","execution_mode":"foreground"}}),
-            Some("requires top-level"),
+            false,
         ),
         (
             17,
             json!({"arguments":{"command":"true","description":"Inspect workspace"},"execution_mode":"foreground"}),
-            None,
+            false,
         ),
         (
             19,
             json!({"arguments":{"command":"true","description":"Inspect workspace","execution_mode":"foreground"}}),
-            Some("requires top-level"),
+            false,
         ),
         (
             21,
             json!({"arguments":{"command":"true"},"execution_mode":"foreground"}),
-            None,
+            false,
         ),
         (
             31,
             json!({"arguments":{"command":"true","description":"Inspect workspace","execution_mode":"foreground"}}),
-            Some("requires top-level"),
+            false,
         ),
         (
             33,
             json!({"arguments":{"command":"true","description":"Inspect workspace"},"execution_mode":"foreground"}),
-            None,
+            false,
         ),
     ];
-    for (line, arguments, expected_error) in cases {
+    for (line, arguments, accepted) in cases {
         let call = rustx::tools::types::ToolCall {
             id: rustx::runtime::identity::ToolCallId::new(format!("replay-{line}")),
             tool_id: bash.id.clone(),
@@ -1365,44 +1356,20 @@ fn bash_recorded_argument_shapes() {
             arguments,
         };
         let outcome = fixture.registry.preflight(&call).expect("known Bash tool");
-        match (expected_error, outcome) {
-            (Some(expected), rustx::tools::executor::PreflightOutcome::Rejected { error, .. }) => {
-                assert!(error.contains(expected), "line {line}: {error}");
-            }
-            (None, rustx::tools::executor::PreflightOutcome::Ready(_)) => {}
-            (expected, actual) => panic!("line {line}: expected {expected:?}, got {actual:?}"),
-        }
+        assert_eq!(
+            matches!(outcome, rustx::tools::executor::PreflightOutcome::Ready(_)),
+            accepted,
+            "line {line}: {outcome:?}"
+        );
     }
 }
 
-/// The `ModelSelectable` Bash definition the model receives: the canonical
-/// schema stays free of runtime metadata and the compiled model-facing schema
-/// carries the required `execution_mode` selector next to Bash's own
-/// arguments. Bash implements no `execution_mode` handling of its own.
 #[test]
-fn model_selectable_bash_compiles_the_execution_mode_selector() {
-    let fixture = crate::common::model_selectable_native_fixture();
-    let bash = selectable_bash(&fixture);
-    assert_eq!(
-        bash.execution_policy,
-        rustx::tools::types::ToolExecutionPolicy::ModelSelectable
-    );
-    assert!(
-        !bash.input_schema.to_string().contains("execution_mode"),
-        "the canonical Bash schema stays free of runtime metadata: {}",
-        bash.input_schema
-    );
-    let compiled = fixture
-        .registry
-        .model_definitions()
-        .into_iter()
-        .find(|definition| definition.name == "bash")
-        .expect("compiled bash definition");
-    crate::common::assert_compiled_execution_mode_schema(&compiled.input_schema, "command");
+fn bash_compiles_an_optional_background_flag_inside_arguments() {
+    crate::common::assert_compiled_bash_schema(&crate::common::compiled_bash().input_schema);
 }
 
-/// The canonical `ModelSelectable` Bash definition of a fixture.
-fn selectable_bash(fixture: &crate::common::NativeFixture) -> rustx::tools::types::ToolDefinition {
+fn bash_definition(fixture: &crate::common::NativeFixture) -> rustx::tools::types::ToolDefinition {
     fixture
         .registry
         .definitions()
@@ -1411,180 +1378,17 @@ fn selectable_bash(fixture: &crate::common::NativeFixture) -> rustx::tools::type
         .expect("bash is registered")
 }
 
-/// One `ModelSelectable` Bash call carrying the model's explicit choice.
-fn selectable_bash_call(
-    bash: &rustx::tools::types::ToolDefinition,
-    mode: &str,
-) -> rustx::tools::types::ToolCall {
-    rustx::tools::types::ToolCall {
-        id: rustx::runtime::identity::ToolCallId::new("call-bash-selectable"),
-        tool_id: bash.id.clone(),
-        name: "bash".to_owned(),
-        arguments: crate::common::tool_call_envelope(
-            serde_json::json!({"execution_mode": mode, "command": "echo selectable"}),
-        ),
-    }
-}
-
-/// The business arguments every `ModelSelectable` Bash call in this suite
-/// leaves behind once the runtime strips its `execution_mode` selector.
-fn selectable_bash_business_arguments() -> serde_json::Value {
-    serde_json::json!({"command": "echo selectable"})
-}
-
-/// An explicit `"foreground"` choice resolves to attempt-owned execution and
-/// reaches the native executor with the selector already stripped.
 #[tokio::test]
-async fn model_selectable_bash_foreground_selection_reaches_the_executor_stripped() {
-    use rustx::tools::executor::{PreflightOutcome, ToolExecutionContext};
-
-    let fixture = crate::common::model_selectable_native_fixture();
-    let bash = selectable_bash(&fixture);
-    let business = selectable_bash_business_arguments();
-    let PreflightOutcome::Ready(prepared) = fixture
-        .registry
-        .preflight(&selectable_bash_call(&bash, "foreground"))
-        .expect("preflight")
-    else {
-        panic!("an explicit foreground selection preflights as ready");
-    };
-    assert_eq!(prepared.invocation.mode, ToolInvocationMode::Foreground);
-    assert_eq!(
-        prepared.invocation.arguments, business,
-        "the executor receives only business arguments"
-    );
-    let executor = fixture.registry.executor(&prepared.invocation.tool_id);
-    let reporter = crate::common::NoopProgress;
-    let context = ToolExecutionContext::new(
-        fixture.runtime.conversation_id(),
-        None,
-        rustx::runtime::ExecutionCancellation::detached(
-            CancellationSignal::new(),
-            rustx::runtime::types::CancellationReason::UserRequested,
-        ),
-        fixture.runtime.workspace(),
-        &reporter,
-        fixture.runtime.artifacts(),
-        fixture.runtime.tool_output(),
-        fixture.runtime.environment(),
-    );
-    let result = executor
-        .start(prepared.invocation, context)
-        .completion
-        .await;
+async fn bash_accepts_explicit_false_in_the_foreground() {
+    let fixture = native_fixture_with_execution(Vec::new());
+    let result = run_tool(
+        &fixture,
+        "bash",
+        serde_json::json!({"command":"printf foreground", "run_in_background":false}),
+    )
+    .await;
     assert_eq!(result.status, ToolExecutionStatus::Success);
-    assert_eq!(json_content(&result)["exit_code"], 0);
-    assert!(
-        json_content(&result)["stdout"]
-            .as_str()
-            .expect("stdout")
-            .contains("selectable")
-    );
-}
-
-/// An explicit `"background"` choice resolves to conversation-owned execution
-/// and dispatches through the background registry with the same stripped
-/// business arguments.
-#[tokio::test]
-async fn model_selectable_bash_background_selection_dispatches_conversation_owned() {
-    use rustx::tools::executor::PreflightOutcome;
-
-    let fixture = crate::common::model_selectable_native_fixture();
-    let bash = selectable_bash(&fixture);
-    let business = selectable_bash_business_arguments();
-    let PreflightOutcome::Ready(prepared) = fixture
-        .registry
-        .preflight(&selectable_bash_call(&bash, "background"))
-        .expect("preflight")
-    else {
-        panic!("an explicit background selection preflights as ready");
-    };
-    assert_eq!(prepared.invocation.mode, ToolInvocationMode::Background);
-    assert_eq!(
-        prepared.invocation.arguments, business,
-        "the executor receives only business arguments"
-    );
-    let background = fixture.runtime.background().clone();
-    let cancellation = rustx::runtime::ExecutionCancellation::detached(
-        CancellationSignal::new(),
-        rustx::runtime::types::CancellationReason::UserRequested,
-    );
-    let dispatch = background
-        .prepare_native_bash(
-            &prepared.invocation,
-            fixture.runtime.environment().clone(),
-            &cancellation,
-        )
-        .await
-        .expect("prepare background dispatch");
-    let rustx::tools::background::BackgroundDispatchOutcome::Accepted { execution_id, .. } =
-        background
-            .commit_dispatch_owned(dispatch, &CancellationSignal::new())
-            .await
-            .expect("background dispatch commits")
-    else {
-        panic!("the background dispatch is accepted");
-    };
-    // The registry's own state-change notification settles this, not a
-    // polling loop: `wait_until_terminal` subscribes to the exact watch
-    // channel every published transition bumps.
-    let terminal = background
-        .wait_until_terminal(&execution_id)
-        .await
-        .expect("the dispatched execution settles");
-    assert_eq!(
-        terminal.state,
-        rustx::tools::background::BackgroundLifecycle::Succeeded
-    );
-}
-
-/// A `ModelSelectable` Bash call that omits or misspells `execution_mode` is
-/// rejected at preflight with diagnostics the model can act on directly, and
-/// the retired `__rustx_execution` selector no longer works.
-#[tokio::test]
-async fn model_selectable_bash_rejects_unusable_execution_mode() {
-    use rustx::runtime::identity::ToolCallId;
-    use rustx::tools::executor::PreflightOutcome;
-    use rustx::tools::types::ToolCall;
-
-    let fixture = crate::common::model_selectable_native_fixture();
-    let bash = selectable_bash(&fixture);
-    let reject = |envelope: serde_json::Value| {
-        let outcome = fixture
-            .registry
-            .preflight(&ToolCall {
-                id: ToolCallId::new("call-bash-selectable"),
-                tool_id: bash.id.clone(),
-                name: "bash".to_owned(),
-                arguments: envelope,
-            })
-            .expect("preflight outcome");
-        let PreflightOutcome::Rejected { error, .. } = outcome else {
-            panic!("expected a deterministic rejection");
-        };
-        error
-    };
-
-    let missing = reject(serde_json::json!({"arguments": {"command": "echo hi"}}));
-    assert!(
-        missing.contains("\"execution_mode\": \"foreground\"")
-            && missing.contains("\"execution_mode\": \"background\""),
-        "the model is told exactly how to retry: {missing}"
-    );
-    let invalid = reject(
-        serde_json::json!({"execution_mode": "detached", "arguments": {"command": "echo hi"}}),
-    );
-    assert!(
-        invalid.contains("execution_mode") && invalid.contains("detached"),
-        "the invalid value is named: {invalid}"
-    );
-    let retired = reject(
-        serde_json::json!({"__rustx_execution": "background", "arguments": {"command": "echo hi"}}),
-    );
-    assert!(
-        retired.contains("__rustx_"),
-        "the retired selector is a forged reserved argument, not a mode: {retired}"
-    );
+    assert_eq!(json_content(&result)["stdout"], "foreground");
 }
 
 /// A nonblocking FIFO fixture: dropping a failed test never leaves a blocking

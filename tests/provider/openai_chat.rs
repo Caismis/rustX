@@ -4,8 +4,8 @@
 //! provider-shaped SSE fixtures; no credentials or network are involved.
 
 use crate::common::{
-    assert_compiled_execution_mode_schema, collect_events, describe_events, error_fixture,
-    model_selectable_tool, model_tool, simple_request, sse_fixture,
+    assert_compiled_bash_schema, collect_events, compiled_bash, describe_events, error_fixture,
+    model_tool, simple_request, sse_fixture,
 };
 use rustx::message::types::{ContentBlockIndex, MessageBlock};
 use rustx::model::finish::ModelFinishReason;
@@ -1297,7 +1297,7 @@ async fn duplicate_tool_names_rejected_before_network() {
 }
 
 /// The serialized request carries only model-facing tool fields: runtime-only
-/// semantics (`execution_mode`, `replay_policy`, `origin`, `ToolId`) never reach the
+/// semantics (`execution_policy`, `replay_policy`, `origin`, `ToolId`) never reach the
 /// provider.
 #[tokio::test]
 async fn request_serialization_is_model_facing_only() {
@@ -1318,7 +1318,7 @@ async fn request_serialization_is_model_facing_only() {
     assert_eq!(tool["function"]["name"], "list_directory");
     assert_eq!(tool["function"]["description"], "Tool list_directory");
     assert!(tool["function"]["parameters"].is_object());
-    for runtime_field in ["execution_mode", "replay_policy", "origin", "id"] {
+    for runtime_field in ["execution_policy", "replay_policy", "origin", "id"] {
         assert!(
             tool["function"].get(runtime_field).is_none(),
             "runtime-only field {runtime_field} must not reach the provider"
@@ -1443,18 +1443,15 @@ async fn tool_then_consecutive_inbound_users_translate_in_order() {
     assert_eq!(messages[3]["content"][0]["text"], "B");
 }
 
-/// Provider adapters translate the compiled `ModelSelectable` definition
-/// verbatim: the required `execution_mode` selector reaches the provider
-/// inside the tool's parameter schema, and no adapter implements
-/// policy-specific logic to put it there.
+/// Provider adapters preserve the compiled Bash parameter schema.
 #[tokio::test]
-async fn model_selectable_execution_mode_schema_reaches_the_provider_verbatim() {
+async fn bash_background_flag_schema_reaches_the_provider_verbatim() {
     let server = crate::common::FixtureServer::start(|_attempt, _head| {
         sse_fixture("openai_chat", "plain_text.sse")
     })
     .await;
     let mut request = request_with_tools("List");
-    request.tools = vec![model_selectable_tool("bash", "tool-bash")];
+    request.tools = vec![compiled_bash()];
     let expected_schema = request.tools[0].input_schema.clone();
     let events = collect_events(&adapter(&server), request).await;
     assert!(matches!(events.last(), Some(ModelEvent::Completed { .. })));
@@ -1462,17 +1459,10 @@ async fn model_selectable_execution_mode_schema_reaches_the_provider_verbatim() 
         serde_json::from_str(&server.request_body(0)).expect("request body is JSON");
     let function = &body["tools"][0]["function"];
     assert_eq!(function["name"], "bash");
-    assert!(
-        function["description"]
-            .as_str()
-            .expect("description")
-            .contains("execution_mode"),
-        "the compiled reminder is translated verbatim: {function}"
-    );
     assert_eq!(
         &function["parameters"],
         expected_schema.as_ref(),
         "the adapter preserves the entire compiled schema"
     );
-    assert_compiled_execution_mode_schema(&function["parameters"], "command");
+    assert_compiled_bash_schema(&function["parameters"]);
 }

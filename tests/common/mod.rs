@@ -1119,23 +1119,6 @@ pub fn native_fixture_with_environment(environment: Vec<(String, String)>) -> Na
     )
 }
 
-/// A native tool fixture whose ordinary native tools are `ModelSelectable`,
-/// so a test can drive a real per-invocation `execution_mode` choice through
-/// preflight into the native executor.
-#[must_use]
-pub fn model_selectable_native_fixture() -> NativeFixture {
-    use rustx::tools::types::{ToolExecutionPolicy, ToolInvocationPolicy};
-    native_fixture_inner(
-        Vec::new(),
-        rustx::tools::native::NativeToolPolicies::uniform(ToolInvocationPolicy::new(
-            ToolExecutionPolicy::ModelSelectable,
-        )),
-        &rustx::extensions::NativeAgentExtensions::with_todo()
-            .and_agent_status(rustx::context::AgentStatusConfig::default()),
-        true,
-    )
-}
-
 /// A native tool fixture with an explicit authorized environment and an
 /// explicit native tool policy set.
 #[must_use]
@@ -1351,7 +1334,7 @@ impl rustx::tools::executor::ProgressReporter for NoopProgress {
 pub async fn run_tool_with_cancellation(
     fixture: &NativeFixture,
     name: &str,
-    mut arguments: serde_json::Value,
+    arguments: serde_json::Value,
     cancellation: rustx::runtime::CancellationSignal,
 ) -> rustx::tools::types::ToolExecutionResult {
     use rustx::runtime::identity::ToolCallId;
@@ -1363,9 +1346,6 @@ pub async fn run_tool_with_cancellation(
         .into_iter()
         .find(|definition| definition.name == name)
         .expect("tool registered");
-    if definition.execution_policy == rustx::tools::types::ToolExecutionPolicy::ModelSelectable {
-        arguments["execution_mode"] = serde_json::json!("foreground");
-    }
     let call = ToolCall {
         id: ToolCallId::new("call-m5"),
         tool_id: definition.id,
@@ -1440,92 +1420,48 @@ pub fn model_tool(name: &str, id: &str) -> rustx::tools::types::ModelToolDefinit
     }
 }
 
-/// One compiled model-facing definition of a `ModelSelectable` tool.
-///
-/// It is produced by the real model-definition compiler, so adapter tests
-/// observe exactly the schema the runtime sends: the tool's own business
-/// schema plus the injected required `execution_mode` selector.
-pub fn model_selectable_tool(name: &str, id: &str) -> rustx::tools::types::ModelToolDefinition {
-    use rustx::runtime::identity::ToolId;
-    use rustx::tools::compile_model_definition;
-    use rustx::tools::types::{ToolDefinition, ToolExecutionPolicy, ToolOrigin, ToolReplayPolicy};
-    let definition = ToolDefinition {
-        id: ToolId::new(id),
-        name: name.to_owned(),
-        description: format!("Tool {name}"),
-        input_schema: serde_json::json!({
-            "type": "object",
-            "properties": {"command": {"type": "string"}},
-            "required": ["command"],
-        })
-        .into(),
-        execution_policy: ToolExecutionPolicy::ModelSelectable,
-        replay_policy: ToolReplayPolicy::Never,
-        origin: ToolOrigin::Builtin,
-    };
-    compile_model_definition(
-        &definition,
-        rustx::runtime::permission::supports_elevation(&definition),
-    )
-    .expect("the model-selectable definition compiles")
+/// The compiled definition used for native Bash model requests.
+pub fn compiled_bash() -> rustx::tools::types::ModelToolDefinition {
+    native_fixture()
+        .registry
+        .model_definitions()
+        .into_iter()
+        .find(|definition| definition.name == "bash")
+        .expect("compiled Bash definition")
 }
 
-/// Asserts one provider tool-parameter payload carries the compiled
-/// `execution_mode` selector outside the required business `arguments`.
-///
-/// Provider adapters are policy-unaware: they translate the already-compiled
-/// [`rustx::tools::types::ModelToolDefinition`] and never inject, rename, or
-/// interpret execution metadata themselves.
-pub fn assert_compiled_execution_mode_schema(
-    parameters: &serde_json::Value,
-    business_property: &str,
-) {
-    let field = &parameters["properties"]["execution_mode"];
-    assert_eq!(field["type"], serde_json::json!("string"));
+/// Asserts that the provider sees the optional Bash background flag inside arguments.
+pub fn assert_compiled_bash_schema(parameters: &serde_json::Value) {
+    use serde_json::json;
+
+    let properties = &parameters["properties"];
+    assert_eq!(parameters["required"], json!(["arguments"]));
+    assert_eq!(properties.as_object().unwrap().len(), 2);
+    let arguments = &properties["arguments"];
+    assert_eq!(arguments["required"], json!(["command"]));
     assert_eq!(
-        field["enum"],
-        serde_json::json!(["foreground", "background"])
-    );
-    assert!(
-        field["description"]
-            .as_str()
-            .is_some_and(|text| text.contains("foreground") && text.contains("background")),
-        "the model-facing description explains the choice: {field}"
-    );
-    let required = parameters["required"].as_array().expect("required");
-    assert!(
-        required.contains(&serde_json::json!("execution_mode")),
-        "the selector is required: {parameters}"
-    );
-    assert!(
-        required.contains(&serde_json::json!("arguments")),
-        "the business object is required: {parameters}"
+        arguments["properties"]["run_in_background"]["type"],
+        "boolean"
     );
     let validator = jsonschema::Validator::new(parameters).expect("compiled provider schema");
-    let mut business = serde_json::json!({});
-    business[business_property] = serde_json::json!("printf actual");
-    for mode in ["foreground", "background"] {
-        assert!(validator.is_valid(&serde_json::json!({
-            "arguments": business, "execution_mode": mode,
-        })));
+    for business in [
+        json!({"command":"true"}),
+        json!({"command":"true","run_in_background":false}),
+        json!({"command":"true","run_in_background":true}),
+    ] {
+        assert!(
+            validator.is_valid(&json!({"arguments":business})),
+            "{business}"
+        );
     }
-    assert!(
-        !validator.is_valid(&serde_json::json!({
-            "arguments": {}, "execution_mode": "foreground",
-        })),
-        "the original business property remains required"
-    );
-    business[business_property] = serde_json::json!(7);
-    assert!(
-        !validator.is_valid(&serde_json::json!({
-            "arguments": business, "execution_mode": "foreground",
-        })),
-        "the original business property remains a string"
-    );
-    assert!(
-        !parameters.to_string().contains("__rustx_execution"),
-        "the retired reserved selector is never sent: {parameters}"
-    );
+    for invalid in [
+        json!({"arguments":{}}),
+        json!({"arguments":{"command":"true","run_in_background":"true"}}),
+        json!({"arguments":{"command":"true","run_in_background":null}}),
+        json!({"arguments":{"command":"true"},"run_in_background":true}),
+    ] {
+        assert!(!validator.is_valid(&invalid), "{invalid}");
+    }
 }
 
 /// Reconstructs the observable execution-phase sequence from a runtime
@@ -1880,16 +1816,10 @@ pub fn native_domain_catalog(
 /// Compile this suite's business-call DSL to the current invocation envelope.
 pub fn tool_call_envelope(arguments: serde_json::Value) -> serde_json::Value {
     let mut business = arguments;
-    let mode = business
-        .as_object_mut()
-        .and_then(|fields| fields.remove("execution_mode"));
     let reason = business
         .as_object_mut()
         .and_then(|fields| fields.remove("elevation_reason"));
     let mut envelope = serde_json::json!({"arguments":business});
-    if let Some(mode) = mode {
-        envelope["execution_mode"] = mode;
-    }
     if let Some(reason) = reason {
         envelope["elevation_reason"] = reason;
     }

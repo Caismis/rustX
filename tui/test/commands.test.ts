@@ -1253,7 +1253,7 @@ describe("CommandDispatcher", () => {
     assert.match(outcome.body, /`bash`/);
     assert.match(outcome.body, /mcp:corpus/);
     // Policies come from the runtime; nothing is inferred from the name.
-    assert.match(outcome.body, /execution: model_selectable/);
+    assert.match(outcome.body, /execution: foreground_only/);
   });
 
   it("shows available-but-inactive Tools without duplicating active Tools", async () => {

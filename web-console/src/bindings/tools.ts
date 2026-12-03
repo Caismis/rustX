@@ -46,7 +46,7 @@ export function toolCard(tool: ForegroundToolExecution): ToolCardView {
     ? bashPromotion(content[0].text) : undefined;
   const launch = promotion ?? launchResult(body, tool.name);
   const status = result?.status.type;
-  const background = (status === undefined || status === 'success') && (launch !== undefined || tool.state.type !== 'settled' && envelope?.execution_mode === 'background');
+  const background = (status === undefined || status === 'success') && (launch !== undefined || tool.state.type !== 'settled' && variant === 'bash' && args.run_in_background === true);
   const state = status === 'outcome_unknown' ? 'uncertain' : status === 'success' ? 'success' : status === 'cancelled' ? 'cancelled' : status ? 'failure' : tool.state.type === 'running' ? 'running' : 'assembled';
   const diagnostic = result?.status ?? body?.status;
   const detail = diagnostic && 'detail' in diagnostic ? diagnostic.detail : diagnostic && 'error' in diagnostic ? diagnostic.error : diagnostic && 'reason' in diagnostic ? diagnostic.reason : undefined;

@@ -501,7 +501,6 @@ impl AgentExecution<'_> {
 
     /// Installs the deterministic physical-result settlement pause.
     #[cfg(test)]
-    #[cfg(target_os = "linux")]
     pub(crate) fn install_tool_physical_settlement_pause(
         &mut self,
         pause: ToolPhysicalSettlementPause,

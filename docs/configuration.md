@@ -592,8 +592,8 @@ every projection that leaves native authority carries the identities alone, so a
 client can discover, attribute and override an environment variable without ever
 reading its value.
 
-Native and MCP invocation policies are product defaults (Issue #544): Bash is
-`model_selectable`, other native tools and MCP bindings are `foreground_only`.
+Native tools and MCP bindings default to foreground ownership. Bash model
+calls can request background execution with `arguments.run_in_background`.
 Tool-level `native_tools` / `mcp_tool_policies` execution overlays are removed
 and rejected as unknown fields. Permission is owned by `approval_mode` plus
 resource three-mode overrides. Python uses the same invocation engine with

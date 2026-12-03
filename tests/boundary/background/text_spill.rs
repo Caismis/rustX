@@ -36,8 +36,7 @@ use rustx::tools::executor::{PreflightOutcome, ToolExecutor, ToolRegistry};
 use rustx::tools::native::{NativeToolPolicies, NativeToolResources, register_native_tools};
 use rustx::tools::runtime::{ConversationRuntimeConfig, ConversationToolRuntime};
 use rustx::tools::types::{
-    ToolCall, ToolExecutionPolicy, ToolExecutionResult, ToolExecutionStatus, ToolInvocation,
-    ToolInvocationMode, ToolInvocationPolicy,
+    ToolCall, ToolExecutionResult, ToolExecutionStatus, ToolInvocation, ToolInvocationMode,
 };
 
 /// A background Bash command whose combined output provably crosses the
@@ -46,8 +45,7 @@ use rustx::tools::types::{
 /// the complete output is never duplicated into it.
 const BIG_OUTPUT_COMMAND: &str = "for i in $(seq 1 300000); do echo line-$i; done";
 
-/// One conversation runtime with the native tool plane registered under a
-/// model-selectable policy, so a scripted call can choose background Bash.
+/// One conversation runtime with the native tool plane registered.
 struct IssueFixture {
     runtime: ConversationToolRuntime,
     registry: ToolRegistry,
@@ -104,9 +102,7 @@ fn fixture() -> IssueFixture {
             background: runtime.background().clone(),
             subagents: None,
         },
-        NativeToolPolicies::uniform(ToolInvocationPolicy::new(
-            ToolExecutionPolicy::ModelSelectable,
-        )),
+        NativeToolPolicies::default(),
     )
     .expect("native tools");
     IssueFixture {
@@ -129,14 +125,14 @@ async fn dispatch_big_background_bash(
         tool_id: ToolId::new("tool-bash"),
         name: "bash".to_owned(),
         arguments: common::tool_call_envelope(serde_json::json!({
-            "execution_mode": "background",
             "command": BIG_OUTPUT_COMMAND,
         })),
     };
     let outcome = fixture.registry.preflight(&call).expect("preflight");
-    let PreflightOutcome::Ready(prepared) = outcome else {
-        panic!("the background bash call preflights as ready");
+    let PreflightOutcome::Ready(mut prepared) = outcome else {
+        panic!("the Bash call preflights as ready");
     };
+    prepared.invocation.mode = ToolInvocationMode::Background;
     let prepared_dispatch = fixture
         .runtime
         .background()
@@ -466,8 +462,7 @@ async fn the_background_live_output_path_reaches_the_provider_before_completion(
         fifo.display()
     );
     let arguments = serde_json::json!({
-        "execution_mode": "background",
-        "arguments": {"command": command},
+        "arguments": {"command": command, "run_in_background": true},
     })
     .to_string();
     // A dynamically built SSE turn-one reply: one background Bash tool

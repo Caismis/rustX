@@ -262,7 +262,7 @@
     "type": "function",
     "function": {
       "name": "bash",
-      "description": "Run one non-interactive /bin/bash command inside the workspace. Provide description before command: a concise explanation of why you are running it, shown in the UI. No shell state survives between calls. A foreground command still running after 120 seconds, or after its timeout if set, moves to a background job instead of being killed. The optional timeout is in seconds, overrides that 120 second budget, and is capped at 600 seconds. Promotion returns the job ID, live output file, and any output captured so far. Use job_status to check the job, or Read or Grep on the absolute output path to inspect the output while it runs.\n\nPass business tool inputs inside the required arguments object. Runtime permission metadata belongs outside arguments.\n\nExecution ownership: every call to this tool must include the top-level \"execution_mode\" field, set to \"foreground\" when the agent needs this call's terminal result before it can continue, or \"background\" when the work should keep running independently while the agent proceeds.",
+      "description": "Run one non-interactive /bin/bash command inside the workspace. Provide description before command: a concise explanation of why you are running it, shown in the UI. No shell state survives between calls. A foreground command still running after 120 seconds, or after its timeout if set, moves to a background job instead of being killed. The optional timeout is in seconds, overrides that 120 second budget, and is capped at 600 seconds. Promotion returns the job ID, live output file, and any output captured so far. Use job_status to check the job, or Read or Grep on the absolute output path to inspect the output while it runs.\n\nPass business tool inputs inside the required arguments object. Runtime permission metadata belongs outside arguments.",
       "parameters": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "$id": "urn:rustx:invocation",
@@ -288,6 +288,11 @@
                 "format": "uint64",
                 "minimum": 1,
                 "description": "Foreground wait in seconds before the command moves to a background job\ninstead of being killed. Omitted uses the 120 second default. An explicit\nvalue overrides that budget and is capped at 600 seconds. A background\nexecution has no foreground budget. Cancellation still stops the command."
+              },
+              "run_in_background": {
+                "type": "boolean",
+                "description": "Start a conversation-owned background job immediately. Defaults to false.",
+                "default": false
               }
             },
             "required": [
@@ -301,19 +306,10 @@
             ],
             "maxLength": 512,
             "description": "Optional reason requesting human escalation for this exact tool call under Plan or Automatic permission modes. Omit or leave null when no escalation is requested. At most 512 UTF-8 bytes when present. This is a reason only — never approval evidence — and it never reaches the tool's business executor."
-          },
-          "execution_mode": {
-            "type": "string",
-            "enum": [
-              "foreground",
-              "background"
-            ],
-            "description": "Required execution ownership for this tool call. Use \"foreground\" when the agent needs this invocation to complete and return its terminal result before continuing. Use \"background\" when the work should keep running independently while the agent proceeds with other work. Decide by whether your next step depends on this call's terminal result, not by how long the work is expected to take."
           }
         },
         "required": [
-          "arguments",
-          "execution_mode"
+          "arguments"
         ],
         "additionalProperties": false
       }

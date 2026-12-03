@@ -5787,7 +5787,7 @@ async fn child_activity_never_enters_the_parent_model_context() {
         common::tool_policies(
             "scan178",
             "tool-178-secret",
-            rustx::tools::types::ToolExecutionPolicy::ModelSelectable,
+            rustx::tools::types::ToolExecutionPolicy::BackgroundOnly,
         ),
         support::fake::success_result("scan done"),
     )

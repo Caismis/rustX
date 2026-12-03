@@ -42,8 +42,8 @@ const NATIVE_TOOL_NAMES: [&str; 12] = [
 ];
 
 #[test]
-fn product_native_defaults_are_independent_and_bash_keeps_background_admission() {
-    use ToolExecutionPolicy::{ForegroundOnly, ModelSelectable};
+fn product_native_defaults_are_foreground() {
+    use ToolExecutionPolicy::ForegroundOnly;
     let fixture = common::native_fixture();
     for (name, execution) in [
         ("read", ForegroundOnly),
@@ -51,23 +51,10 @@ fn product_native_defaults_are_independent_and_bash_keeps_background_admission()
         ("edit", ForegroundOnly),
         ("glob", ForegroundOnly),
         ("grep", ForegroundOnly),
-        ("bash", ModelSelectable),
+        ("bash", ForegroundOnly),
     ] {
         let actual = definition(&fixture, name);
         assert_eq!(actual.execution_policy, execution, "{name}");
-    }
-    for (mode, expected) in [
-        ("foreground", ToolInvocationMode::Foreground),
-        ("background", ToolInvocationMode::Background),
-    ] {
-        let PreflightOutcome::Ready(prepared) = preflight(
-            &fixture,
-            "bash",
-            serde_json::json!({"command":"true","execution_mode":mode}),
-        ) else {
-            panic!("Bash admission");
-        };
-        assert_eq!(prepared.invocation.mode, expected);
     }
 }
 
@@ -298,20 +285,9 @@ fn optional_native_properties_are_absent_not_nullable_and_registry_metadata_stay
         {
             assert_ne!(property["type"], serde_json::json!(["null"]));
         }
-        assert!(schema["properties"]["execution_mode"].is_null());
-        assert!(!schema.to_string().contains("execution_mode"));
         assert!(!schema.to_string().contains("__rustx_execution"));
     }
     for definition in fixture.registry.model_definitions() {
-        assert_eq!(
-            definition
-                .input_schema
-                .to_string()
-                .contains("execution_mode"),
-            definition.name == "bash",
-            "only model-selectable Bash requires execution metadata: {}",
-            definition.name
-        );
         assert!(
             !definition
                 .input_schema
@@ -333,7 +309,6 @@ fn native_tools_preserve_legal_execution_policies_and_fixed_job_control_policy()
     for execution in [
         ToolExecutionPolicy::ForegroundOnly,
         ToolExecutionPolicy::BackgroundOnly,
-        ToolExecutionPolicy::ModelSelectable,
     ] {
         let dir = tempfile::tempdir().expect("temp dir");
         let workspace = dir.path().join("workspace");
@@ -361,11 +336,7 @@ fn native_tools_preserve_legal_execution_policies_and_fixed_job_control_policy()
             .find(|definition| definition.name == "read")
             .expect("read definition");
         assert_eq!(read.execution_policy, execution);
-        let arguments = if execution == ToolExecutionPolicy::ModelSelectable {
-            serde_json::json!({"path": "a.txt", "execution_mode": "foreground"})
-        } else {
-            serde_json::json!({"path": "a.txt"})
-        };
+        let arguments = serde_json::json!({"path": "a.txt"});
         let outcome = registry
             .preflight(&ToolCall {
                 id: ToolCallId::new("policy-call"),
@@ -415,7 +386,7 @@ fn independent_native_execution_policies_coexist_in_one_registry() {
     let policies = NativeToolPolicies {
         read: ToolInvocationPolicy::new(ToolExecutionPolicy::ForegroundOnly),
         write: ToolInvocationPolicy::new(ToolExecutionPolicy::BackgroundOnly),
-        edit: ToolInvocationPolicy::new(ToolExecutionPolicy::ModelSelectable),
+        edit: ToolInvocationPolicy::new(ToolExecutionPolicy::ForegroundOnly),
         glob: ToolInvocationPolicy::new(ToolExecutionPolicy::ForegroundOnly),
         grep: ToolInvocationPolicy::new(ToolExecutionPolicy::BackgroundOnly),
         bash: ToolInvocationPolicy::new(ToolExecutionPolicy::ForegroundOnly),
@@ -448,7 +419,7 @@ fn independent_native_execution_policies_coexist_in_one_registry() {
     );
     assert_eq!(
         policy("edit").execution_policy,
-        ToolExecutionPolicy::ModelSelectable
+        ToolExecutionPolicy::ForegroundOnly
     );
     assert_eq!(
         policy("grep").execution_policy,
@@ -1009,7 +980,7 @@ async fn native_admission_pins_policy_axes_and_exposure_across_candidate_changes
         id: ToolCallId::new("frozen"),
         tool_id: rustx::runtime::identity::ToolId::new("tool-bash"),
         name: "bash".into(),
-        arguments: serde_json::json!({"arguments":{"command":"true"},"execution_mode":"foreground"}),
+        arguments: serde_json::json!({"arguments":{"command":"true"}}),
     };
     let PreflightOutcome::Ready(before) = frozen.tool_registry().preflight(&call).unwrap() else {
         panic!("ready");

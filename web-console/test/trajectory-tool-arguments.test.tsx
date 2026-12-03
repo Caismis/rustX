@@ -13,7 +13,7 @@ afterEach(cleanup);
 const preview = (text: string, truncated = false) => ({ text, truncated });
 
 it('keeps runtime metadata out of semantic tool cells and search while preserving raw detail', () => {
-  const envelope = { arguments: { command: 'ls -la' }, execution_mode: 'foreground', elevation_reason: 'runtime escalation only' };
+  const envelope = { arguments: { command: 'ls -la' }, elevation_reason: 'runtime escalation only' };
   const raw = JSON.stringify(envelope), record = traceTool(1), detail = toolDetail(1);
   record.tool!.arguments = preview(raw);
   detail.tool!.arguments = { value: envelope, truncated: false };
@@ -24,23 +24,21 @@ it('keeps runtime metadata out of semantic tool cells and search while preservin
   expect(listText(tx, item)).toBe('bash {"command":"ls -la"}');
   const cell = render(<CellContent item={item}/>);
   expect(cell.container.textContent).toBe('bash{"command":"ls -la"}→ls -la');
-  expect(cell.container.textContent).not.toContain('execution_mode');
   expect(cell.container.textContent).not.toContain('runtime escalation only');
   expect(searchItems(projection, 'ls -la')?.size).toBe(1);
-  expect(searchItems(projection, 'execution_mode')?.size).toBe(0);
   expect(searchItems(projection, 'runtime escalation only')?.size).toBe(0);
   cell.unmount();
   render(<TrajectoryInspector item={item} facet="input" detail={detail} records={[record]} onFacet={vi.fn()} onLoadDetail={vi.fn()} onClose={vi.fn()} onOpen={vi.fn()} executions={new Map()} requestNumbers={new Map()} completeHistory/>);
-  expect(screen.getByRole('tree', { name: 'Payload JSON' }).textContent).toContain('execution_mode');
+  expect(screen.getByRole('tree', { name: 'Payload JSON' }).textContent).toContain('elevation_reason');
   expect(screen.getByText('"runtime escalation only"')).toBeTruthy();
   expect(JSON.stringify({ record, detail })).toBe(frozen);
 });
 
 it.each([
-  ['{"arguments":{"command":"ls -la"},"execution_mode":"foreground"}', false, '{"command":"ls -la"}'],
+  ['{"arguments":{"command":"ls -la"}}', false, '{"command":"ls -la"}'],
   ['{"elevation_reason":"outer reason","arguments":{"command":"bounded input', true, '{"command":"bounded input'],
-  ['{"execution_mode":"background","arguments":{"n":18446744073709551615,"decimal":1.0000,"exponent":1e400}}', false, '{"n":18446744073709551615,"decimal":1.0000,"exponent":1e400}'],
-  ['{"arguments":{"arguments":{"value":1},"execution_mode":"business mode","elevation_reason":"business reason"},"elevation_reason":"outer reason"}', false, '{"arguments":{"value":1},"execution_mode":"business mode","elevation_reason":"business reason"}'],
+  ['{"elevation_reason":"outer reason","arguments":{"n":18446744073709551615,"decimal":1.0000,"exponent":1e400}}', false, '{"n":18446744073709551615,"decimal":1.0000,"exponent":1e400}'],
+  ['{"arguments":{"arguments":{"value":1},"mode":"business mode","elevation_reason":"business reason"},"elevation_reason":"outer reason"}', false, '{"arguments":{"value":1},"mode":"business mode","elevation_reason":"business reason"}'],
   ['{"arguments":{"command":"done"},"elevation_reason":"truncated outer', true, '{"command":"done"}'],
   ['{"elevation_reason":"truncated before business', true, undefined],
   ['{"command":"flat invocation"}', false, undefined],
@@ -62,12 +60,12 @@ it.each([
 });
 
 it('searches same-named business fields without exposing outer metadata', () => {
-  const raw = '{"arguments":{"arguments":{"query":"nested business"},"execution_mode":"business mode","elevation_reason":"business reason"},"execution_mode":"background","elevation_reason":"runtime metadata"}';
+  const raw = '{"arguments":{"arguments":{"query":"nested business"},"mode":"business mode","elevation_reason":"business reason"},"elevation_reason":"runtime metadata"}';
   const record = traceTool(3);
   record.tool!.arguments = preview(raw);
   const projection = projectTrajectory(tx, [record]);
   for (const query of ['nested business', 'business mode', 'business reason']) expect(searchItems(projection, query)?.size).toBe(1);
-  for (const query of ['background', 'runtime metadata']) expect(searchItems(projection, query)?.size).toBe(0);
+  for (const query of ['runtime metadata']) expect(searchItems(projection, query)?.size).toBe(0);
   expect(modelToolArgumentPreview(undefined)).toBeUndefined();
   expect(modelToolArgumentPreview(null)).toBeUndefined();
 });

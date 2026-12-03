@@ -2033,6 +2033,11 @@
                     "format": "uint64",
                     "minimum": 1,
                     "description": "Foreground wait in seconds before the command moves to a background job\ninstead of being killed. Omitted uses the 120 second default. An explicit\nvalue overrides that budget and is capped at 600 seconds. A background\nexecution has no foreground budget. Cancellation still stops the command."
+                  },
+                  "run_in_background": {
+                    "type": "boolean",
+                    "description": "Start a conversation-owned background job immediately. Defaults to false.",
+                    "default": false
                   }
                 },
                 "required": [
@@ -2385,6 +2390,11 @@
                     "format": "uint64",
                     "minimum": 1,
                     "description": "Foreground wait in seconds before the command moves to a background job\ninstead of being killed. Omitted uses the 120 second default. An explicit\nvalue overrides that budget and is capped at 600 seconds. A background\nexecution has no foreground budget. Cancellation still stops the command."
+                  },
+                  "run_in_background": {
+                    "type": "boolean",
+                    "description": "Start a conversation-owned background job immediately. Defaults to false.",
+                    "default": false
                   }
                 },
                 "required": [
@@ -2737,6 +2747,11 @@
                     "format": "uint64",
                     "minimum": 1,
                     "description": "Foreground wait in seconds before the command moves to a background job\ninstead of being killed. Omitted uses the 120 second default. An explicit\nvalue overrides that budget and is capped at 600 seconds. A background\nexecution has no foreground budget. Cancellation still stops the command."
+                  },
+                  "run_in_background": {
+                    "type": "boolean",
+                    "description": "Start a conversation-owned background job immediately. Defaults to false.",
+                    "default": false
                   }
                 },
                 "required": [
@@ -3089,6 +3104,11 @@
                     "format": "uint64",
                     "minimum": 1,
                     "description": "Foreground wait in seconds before the command moves to a background job\ninstead of being killed. Omitted uses the 120 second default. An explicit\nvalue overrides that budget and is capped at 600 seconds. A background\nexecution has no foreground budget. Cancellation still stops the command."
+                  },
+                  "run_in_background": {
+                    "type": "boolean",
+                    "description": "Start a conversation-owned background job immediately. Defaults to false.",
+                    "default": false
                   }
                 },
                 "required": [
@@ -3441,6 +3461,11 @@
                     "format": "uint64",
                     "minimum": 1,
                     "description": "Foreground wait in seconds before the command moves to a background job\ninstead of being killed. Omitted uses the 120 second default. An explicit\nvalue overrides that budget and is capped at 600 seconds. A background\nexecution has no foreground budget. Cancellation still stops the command."
+                  },
+                  "run_in_background": {
+                    "type": "boolean",
+                    "description": "Start a conversation-owned background job immediately. Defaults to false.",
+                    "default": false
                   }
                 },
                 "required": [
@@ -3793,6 +3818,11 @@
                     "format": "uint64",
                     "minimum": 1,
                     "description": "Foreground wait in seconds before the command moves to a background job\ninstead of being killed. Omitted uses the 120 second default. An explicit\nvalue overrides that budget and is capped at 600 seconds. A background\nexecution has no foreground budget. Cancellation still stops the command."
+                  },
+                  "run_in_background": {
+                    "type": "boolean",
+                    "description": "Start a conversation-owned background job immediately. Defaults to false.",
+                    "default": false
                   }
                 },
                 "required": [
@@ -4145,6 +4175,11 @@
                     "format": "uint64",
                     "minimum": 1,
                     "description": "Foreground wait in seconds before the command moves to a background job\ninstead of being killed. Omitted uses the 120 second default. An explicit\nvalue overrides that budget and is capped at 600 seconds. A background\nexecution has no foreground budget. Cancellation still stops the command."
+                  },
+                  "run_in_background": {
+                    "type": "boolean",
+                    "description": "Start a conversation-owned background job immediately. Defaults to false.",
+                    "default": false
                   }
                 },
                 "required": [

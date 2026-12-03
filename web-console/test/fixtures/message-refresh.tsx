@@ -99,7 +99,7 @@ Object.assign(window, { controlsAudit: { events, reads: () => server.requests.fi
 const artifacts = controls ? new ArtifactResources(server.client, 'A') : undefined;
 function ControlsAudit() {
   const state = useSyncExternalStore(server.client.subscribe, server.client.getSnapshot), agent = incrementalAgent();
-  const launch = nativeTool('tool-bash', 'bash', { command: 'sleep 5', execution_mode: 'background' }, [{ type: 'json', value: { job_id: 'job-controls', tool: 'bash', state: 'starting', output_path: '/workspace/output.txt' } }]);
+  const launch = nativeTool('tool-bash', 'bash', { command: 'sleep 5', run_in_background: true }, [{ type: 'json', value: { job_id: 'job-controls', tool: 'bash', state: 'starting', output_path: '/workspace/output.txt' } }]);
   return <SubagentContext.Provider value={{ client: server.client, agents: [agent], metrics: {}, metricErrors: {}, opened: [], open: () => {}, close: () => {} }}>
     <ArtifactContext.Provider value={artifacts}><PreviewContext.Provider value={intents}>
       <main data-controls-audit style={{ width: 'min(740px, 100%)', margin: '24px auto', padding: '0 16px', boxSizing: 'border-box', display: 'grid', gap: 16 }}>

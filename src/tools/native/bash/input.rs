@@ -27,6 +27,9 @@ pub(super) struct BashInput {
     /// execution has no foreground budget. Cancellation still stops the command.
     #[schemars(range(min = 1))]
     pub timeout: Option<u64>,
+    /// Start a conversation-owned background job immediately. Defaults to false.
+    #[serde(default, rename = "run_in_background")]
+    pub _run_in_background: bool,
 }
 
 impl BashInput {

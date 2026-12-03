@@ -4033,9 +4033,9 @@ Tool execution may be parallel. Runtime completion events may reflect actual com
   into one axis.
 - Every ordinary model Tool call uses a strict envelope with required
   `arguments` business input. Tools that can require approval expose optional
-  `elevation_reason`. Only `ModelSelectable` requires `execution_mode`. Flat calls, unknown outer fields,
-  reserved `__rustx_*` envelope fields and invalid metadata fail preflight.
-  Executors and business normalizers receive only `arguments`.
+  `elevation_reason`. Flat calls, unknown outer fields, reserved `__rustx_*`
+  envelope fields and invalid metadata fail preflight. Agent dispatch consumes
+  Bash’s optional `arguments.run_in_background` after validating the call.
 - Business schema semantics are independent of runtime metadata. Business
   properties may use runtime-looking names. The compiler preserves original
   resource identities, dialects and reference scopes rather than decorating
@@ -4078,9 +4078,8 @@ Tool execution may be parallel. Runtime completion events may reflect actual com
   independent: each ordinary native tool (Read/Write/Edit/Glob/Grep/Bash)
   independently selects ownership through the concrete bounded
   `NativeToolPolicies` configuration and may use any legal execution policy
-  (`ForegroundOnly`, `BackgroundOnly`, `ModelSelectable`); defaults are
-  intentional per-tool values in the
-  [native policy table](runtime-resources.md#exact-tool-authority-and-native-defaults).
+  (`ForegroundOnly`, `BackgroundOnly`). Product defaults are foreground.
+  A native Bash model call may request a conversation-owned job.
   Job/Agent controls and native image reading are fixed foreground-only and
   outside the configurable ownership set. Permission is the Issue #544 mode
   matrix, not a per-tool never/always axis.
@@ -4852,7 +4851,7 @@ MCP lifecycle owner's responsibility; it cannot republish configuration.
   `read {path, offset?, limit?}`, `write {path, content}`, `edit {path,
   edits:[{oldText, newText}]}`, `glob {pattern, path?, limit?}`,
   `grep {pattern, path?, glob?, ignoreCase?, literal?, context?, limit?}`,
-  `bash {command, description?, timeout?}`, and capability-gated
+  `bash {command, description?, timeout?, run_in_background?}`, and capability-gated
   `read_image {path}`. Bash description is presentation metadata only. Read accepts
   offset zero and normalizes it to one; Grep defaults to 100 matches and
   Glob to 1000 results, with larger caller limits accepted.

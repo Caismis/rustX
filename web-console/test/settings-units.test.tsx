@@ -252,8 +252,6 @@ it('keeps automatically composed Agent controls out of settings', async () => {
 it('does not expose obsolete native or MCP execution-policy authoring', async () => {
   const context = workspaceSource();
   await renderEditor(<>{toolsPage(context, {}, 'workspace', 'p1')}<AvailabilityDetail source={context} scope="workspace" revision="p1" family="mcp" name="search"/></>, { source: context, context });
-  // Issue #544: tool-level execution/concurrency authoring is gone; only Bash
-  // keeps model-selectable execution_mode on the call itself.
   expect(screen.queryByRole('button', { name: 'Advanced Tool policies' })).toBeNull();
   expect(screen.queryByRole('form', { name: 'bash policy' })).toBeNull();
   expect(screen.queryByRole('form', { name: 'MCP policy search' })).toBeNull();

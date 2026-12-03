@@ -496,7 +496,7 @@ fn bash_call(call_id: &str) -> ToolCall {
         id: ToolCallId::new(call_id),
         tool_id: ToolId::new("tool-bash"),
         name: "bash".into(),
-        arguments: serde_json::json!({ "arguments": { "command": "ls -la\necho done", "timeout": 30 }, "execution_mode": "foreground" }),
+        arguments: serde_json::json!({ "arguments": { "command": "ls -la\necho done", "timeout": 30 } }),
     }
 }
 
@@ -736,7 +736,7 @@ fn tool_detail_joins_arguments_schema_and_result_from_exact_authorities() {
     // Arguments come from the canonical proposal, exactly as recorded.
     assert_eq!(
         tool.arguments.as_ref().unwrap().value,
-        serde_json::json!({ "arguments": { "command": "ls -la\necho done", "timeout": 30, "description": "List the workspace <safely>" }, "execution_mode": "foreground" })
+        serde_json::json!({ "arguments": { "command": "ls -la\necho done", "timeout": 30, "description": "List the workspace <safely>" } })
     );
     // The schema comes from the owning request's own frozen catalog.
     let definition = tool.definition.as_ref().expect("historical definition");
@@ -2292,7 +2292,7 @@ fn oversized_values_are_explicitly_truncated() {
         id: ToolCallId::new("call-oversized"),
         tool_id: ToolId::new("tool-bash"),
         name: "bash".into(),
-        arguments: serde_json::json!({ "arguments": { "command": "x".repeat(200_000) }, "execution_mode": "foreground" }),
+        arguments: serde_json::json!({ "arguments": { "command": "x".repeat(200_000) } }),
     };
     propose_tool_call(&store, frozen.provisional_message_id.as_str(), &call, 4);
     completion(&store, &frozen, None, None, 4);
@@ -4848,7 +4848,8 @@ fn tool_summary_one_exact_proposal_and_no_lifecycle_resolution() {
             append_in_step(&store, E::TurnStarted, 5, step);
         }
         let mut call = bash_call("reused-provider-call");
-        call.arguments = serde_json::json!({"arguments": {"command": format!("{prefix}{}", "界".repeat(1000))}, "execution_mode": "foreground"});
+        call.arguments =
+            serde_json::json!({"arguments": {"command": format!("{prefix}{}", "界".repeat(1000))}});
         let id = MessageId::new(format!("assistant-{step}"));
         let mut proposal = event(
             &store,

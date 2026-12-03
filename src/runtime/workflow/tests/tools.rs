@@ -97,7 +97,7 @@ fn definition() -> ToolDefinition {
             &["passed", "label"],
         )
         .into(),
-        execution_policy: ToolExecutionPolicy::ModelSelectable,
+        execution_policy: ToolExecutionPolicy::ForegroundOnly,
         replay_policy: ToolReplayPolicy::Never,
         origin: ToolOrigin::Builtin,
     }

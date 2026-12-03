@@ -126,16 +126,10 @@ fn concurrent_group_end(slots: &[CallSlot], index: usize) -> usize {
     end
 }
 
-fn promotes_native_bash(registry: &ToolRegistry, prepared: &PreparedInvocation) -> bool {
-    prepared.invocation.tool_name == crate::tools::native::BASH_TOOL_NAME
+fn is_native_bash(prepared: &PreparedInvocation) -> bool {
+    prepared.invocation.tool_id.as_str() == "tool-bash"
+        && prepared.invocation.tool_name == crate::tools::native::BASH_TOOL_NAME
         && matches!(prepared.origin, ToolOrigin::Builtin)
-        && registry
-            .definition_ordinal(&prepared.invocation.tool_id)
-            .and_then(|ordinal| registry.definition_at(ordinal))
-            .is_some_and(|definition| {
-                definition.execution_policy
-                    == crate::tools::types::ToolExecutionPolicy::ModelSelectable
-            })
 }
 
 fn explicit_bash_timeout(arguments: &serde_json::Value) -> Option<u64> {
@@ -404,7 +398,21 @@ impl AgentExecution<'_> {
         let mut outcomes = Vec::with_capacity(calls.len());
         for call in calls {
             match self.tool_registry().preflight(call) {
-                Ok(outcome) => outcomes.push(outcome),
+                Ok(mut outcome) => {
+                    if let PreflightOutcome::Ready(prepared) = &mut outcome
+                        && is_native_bash(prepared)
+                        && let Some(arguments) = prepared.invocation.arguments.as_object_mut()
+                    {
+                        prepared.invocation.mode = if arguments.remove("run_in_background")
+                            == Some(serde_json::Value::Bool(true))
+                        {
+                            ToolInvocationMode::Background
+                        } else {
+                            ToolInvocationMode::Foreground
+                        };
+                    }
+                    outcomes.push(outcome);
+                }
                 Err(error) => {
                     return Err(match error {
                         crate::tools::executor::ToolPreflightError::UnknownTool { name } => {
@@ -1344,7 +1352,7 @@ impl AgentExecution<'_> {
         let completion_won = || self.park_after_tool_physical_settlement();
         let registration = self.tool_registry().foreground_policy(&invocation.tool_id);
         let mut invocation_to_execute = invocation.clone();
-        let handoff = if promotes_native_bash(self.tool_registry(), prepared) {
+        let handoff = if is_native_bash(prepared) {
             let budget = crate::tools::limits::bash_foreground_budget(explicit_bash_timeout(
                 &invocation_to_execute.arguments,
             ));

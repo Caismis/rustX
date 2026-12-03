@@ -937,10 +937,8 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let workspace = Workspace::new(root.path()).unwrap();
         let id = McpServerId::new("foreground-only");
-        for policy in [
-            ToolExecutionPolicy::BackgroundOnly,
-            ToolExecutionPolicy::ModelSelectable,
-        ] {
+        {
+            let policy = ToolExecutionPolicy::BackgroundOnly;
             let binding = McpServerBinding {
                 credentials: crate::credentials::SourceCredentials::default(),
                 transport: McpTransportConfig::Stdio {

@@ -62,10 +62,9 @@ pub use managed_output::{BackgroundOutput, ResultSpill};
 pub use managed_output::{ManagedOutputError, ManagedToolOutput};
 pub use runtime::ConversationToolRuntime;
 pub use schema::{
-    ARGUMENTS_FIELD, EXECUTION_MODE_DESCRIPTION, EXECUTION_MODE_DESCRIPTION_REMINDER,
-    EXECUTION_MODE_FIELD, EXECUTION_MODE_VALUES, RUNTIME_PROPERTY_PREFIX, SchemaError,
-    compile_model_definition, is_reserved_property, resolve_invocation_metadata,
-    validate_business_arguments, validate_canonical_schema,
+    ARGUMENTS_FIELD, RUNTIME_PROPERTY_PREFIX, SchemaError, compile_model_definition,
+    is_reserved_property, resolve_invocation_metadata, validate_business_arguments,
+    validate_canonical_schema,
 };
 // The task list is split at the authority boundary rather than exported as
 // one surface. What a consumer may hold is the *derived* list and the rules

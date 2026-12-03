@@ -33,8 +33,7 @@ class TurnGrowthOracleTests(unittest.TestCase):
         self.assertEqual(tool_call(0, False), ('read-00000000', 'read', {'arguments': {'path': 'fixture.txt'}}))
         call_id, name, envelope = tool_call(1, True)
         self.assertEqual((call_id, name), ('change-00000001', 'bash'))
-        self.assertEqual(set(envelope), {'execution_mode', 'arguments'})
-        self.assertEqual(envelope['execution_mode'], 'foreground')
+        self.assertEqual(set(envelope), {'arguments'})
         self.assertEqual(set(envelope['arguments']), {'description', 'command'})
 
     def test_missing_old_assistant_is_rejected(self):

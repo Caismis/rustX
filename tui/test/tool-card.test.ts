@@ -1024,7 +1024,7 @@ it('deferred canonical metadata never promotes J delivery fields into C content'
 });
 
 it("reads exactly one model envelope and keeps native invocation business fields independent", () => {
-  const wrapped = card({ toolId: "tool-bash", name: "bash", argumentsText: '{"arguments":{"command":"printf actual"},"execution_mode":"foreground"}' });
+  const wrapped = card({ toolId: "tool-bash", name: "bash", argumentsText: '{"arguments":{"command":"printf actual"}}' });
   assert.match(wrapped, /Bash \$ printf actual/);
   const flat = card({ toolId: "tool-bash", name: "bash", argumentsText: '{"command":"printf flat"}' });
   assert.doesNotMatch(flat, /Bash \$/);

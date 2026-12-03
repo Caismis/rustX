@@ -1160,7 +1160,7 @@ async fn seed_detached_execution(
         common::tool_policies(
             "detached",
             "ext256-detached",
-            ToolExecutionPolicy::ModelSelectable,
+            ToolExecutionPolicy::BackgroundOnly,
         ),
         success_result("detached"),
     );

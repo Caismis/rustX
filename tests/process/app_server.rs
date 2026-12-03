@@ -498,8 +498,7 @@ async fn stdio_mcp_session_runs_and_publishes_from_the_client_mount_view() {
                                  serde_json::json!({"arguments": {"path": reference}}).to_string()}},
                             {"index": 1, "id": "call_client_script", "type": "function",
                              "function": {"name": "bash", "arguments":
-                                 serde_json::json!({"execution_mode": "foreground",
-                                     "arguments": {"command": format!("/bin/bash {script}")}}).to_string()}}
+                                 serde_json::json!({"arguments": {"command": format!("/bin/bash {script}")}}).to_string()}}
                         ]},
                         "finish_reason": "tool_calls"
                     }]

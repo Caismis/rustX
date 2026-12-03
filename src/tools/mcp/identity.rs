@@ -165,7 +165,6 @@ const fn execution_token(policy: ToolExecutionPolicy) -> &'static str {
     match policy {
         ToolExecutionPolicy::ForegroundOnly => "execution=foreground_only",
         ToolExecutionPolicy::BackgroundOnly => "execution=background_only",
-        ToolExecutionPolicy::ModelSelectable => "execution=model_selectable",
     }
 }
 
@@ -402,13 +401,6 @@ mod tests {
                 "Reads one issue.",
                 &schema,
                 ToolExecutionPolicy::BackgroundOnly,
-            ),
-            mcp_tool_identity(
-                &McpServerId::new("github"),
-                "get_issue",
-                "Reads one issue.",
-                &schema,
-                ToolExecutionPolicy::ModelSelectable,
             ),
         ];
         for variant in variants {

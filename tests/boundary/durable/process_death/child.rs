@@ -1238,10 +1238,8 @@ async fn scenario_body(root: &Path, scenario: &str) {
                 arguments: serde_json::json!({
                     // `true` is proven read-only and would Allow under Plan;
                     // a mutating command stays Unproven so elevation Asks.
-                    // Bash is ModelSelectable: execution_mode is required metadata.
                     "command": "touch approval-probe.flag",
                     "description": "Process-death approval probe",
-                    "execution_mode": "foreground",
                     "elevation_reason": "process-death approval interaction fixture"
                 }),
             };
@@ -1310,7 +1308,7 @@ async fn scenario_body(root: &Path, scenario: &str) {
                 name: "bash",
                 arguments: serde_json::json!({
                     "command": "sleep 300",
-                    "execution_mode": "background"
+                    "run_in_background": true
                 }),
             };
             let child = Child::require(
@@ -1596,7 +1594,7 @@ async fn scenario_body(root: &Path, scenario: &str) {
                 name: "bash",
                 arguments: serde_json::json!({
                     "command": "sleep 300",
-                    "execution_mode": "background"
+                    "run_in_background": true
                 }),
             };
             let child = Child::require(
@@ -1659,7 +1657,7 @@ async fn scenario_body(root: &Path, scenario: &str) {
                 name: "bash",
                 arguments: serde_json::json!({
                     "command": "sleep 300",
-                    "execution_mode": "background"
+                    "run_in_background": true
                 }),
             };
             let delegate = ScriptedCall {

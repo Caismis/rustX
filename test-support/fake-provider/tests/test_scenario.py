@@ -333,7 +333,7 @@ def test_adaptive_workspace_substitution_uses_the_shared_envelope(monkeypatch):
                 Expect(protocol=OPENAI_CHAT_COMPLETIONS),
                 Stream(ToolCall("dynamic-write", "write", json.dumps({
                     "path": "{workspace}/note.txt", "content": "fact",
-                    "execution_mode": "foreground",
+                    "elevation_reason": "archive note",
                 }))),
             ), True
         return AdaptiveScenario("adaptive-workspace", select, ("preserved-gate",))
@@ -347,7 +347,7 @@ def test_adaptive_workspace_substitution_uses_the_shared_envelope(monkeypatch):
     assert final
     assert json.loads(step.respond.script[0].arguments) == {
         "arguments": {"path": "/tmp/rustx-ws/note.txt", "content": "fact"},
-        "execution_mode": "foreground",
+        "elevation_reason": "archive note",
     }
     missing = build("adaptive-workspace")
     with pytest.raises(SystemExit, match="--workspace"):

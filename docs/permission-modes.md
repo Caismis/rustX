@@ -35,9 +35,7 @@ Every model-facing tool call uses `{arguments: {...}}`. Tools that can escalate
 in Plan or Automatic also accept an optional outer `elevation_reason`. Native
 reads, Todo operations, and Goal reads and status updates omit this field.
 Creating a Goal can require approval and exposes the field.
-Model-selectable tools also require an outer `execution_mode`. Business schemas
-remain independent of these outer runtime fields, including same-named business
-properties. A nonblank elevation reason requests human escalation for the exact frozen
+Business schemas own their fields independently of the invocation envelope. A nonblank elevation reason requests human escalation for the exact frozen
 invocation. It never reaches business executors and never becomes a persistent
 grant.
 
@@ -118,4 +116,4 @@ Permission decides whether a prepared invocation may start. Independent
 authorized calls may start as soon as their own decision is Allow, without
 waiting for unrelated Ask/Review siblings. ToolResults still commit atomically
 in original model call order. Tool-level Sequential/Parallel authoring is
-removed; Bash still selects foreground|background via `execution_mode`.
+removed. Bash can request background execution with `arguments.run_in_background`.
