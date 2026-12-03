@@ -5,6 +5,7 @@ import {traceRequestAccepts,sameTraceStep,traceOccurrenceKey,traceFieldKey} from
 import type { TraceDisplayBlock } from '../../client/trace-content';
 import { completeTools } from '../../client/request-system';
 import { useTraceContent, type ToolContent } from './useTraceContent';
+import { TraceFields } from './TraceFields';
 import { CompactionInspection } from './CompactionInspection';
 import { Button } from '../../presentation/primitives/Button';
 import { parseJson, isJsonNumber } from '../../presentation/primitives/json';
@@ -27,7 +28,7 @@ import { recordedToolDetails } from '../../bindings/recorded-tool-details';
  */
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { structuredPatch } from 'diff';
-import type { TraceArtifact, TraceContentBlock, TraceDetail, TraceJson, TraceRecord, TraceToolDefinition, WorkflowNodeInstance } from '../../../../protocol/app-server/v83';
+import type { TraceArtifact, TraceContentBlock, TraceDetail, TraceJson, TraceRecord, TraceToolDefinition, WorkflowNodeInstance } from '../../../../protocol/app-server/v84';
 import { writeClipboard } from '../../presentation/primitives/clipboard';
 import { jsonLabels } from './json-labels';
 import { JsonTree } from '../../presentation/primitives/JsonTree';
@@ -583,7 +584,7 @@ export interface TrajectoryInspectorProps {
   facet: TrajectoryFacet;
   onFacet: (facet: TrajectoryFacet) => void;
   detail?: TraceDetail | undefined;
-  detailPage?:import('../../../../protocol/app-server/v83').CheckpointPage;
+  detailPage?:import('../../../../protocol/app-server/v84').CheckpointPage;
   detailReader?:import('../../client/trace').TraceFieldReader;
   messageHistory?: TrajectoryRowActions['messageHistory'];
   loading?: boolean | undefined;
@@ -736,6 +737,21 @@ export function TrajectoryInspector({ detailPage,detailReader,item, facet, onFac
   const panelClass = active === 'overview' ? `${trajectoryCss.detailBody} ${trajectoryCss.detailBodySummary}` : program && active === 'input' ? `${trajectoryCss.detailBody} ${trajectoryCss.detailBodyProgram}` : trajectoryCss.detailBody;
 
   const overview = () => {
+    if (record.kind === 'hook') {
+      if (inspection?.content.type !== 'hook') return <DetailPending error={detailError} />;
+      const { run, outcome, disposition } = inspection.content;
+      return <><dl className={trajectoryCss.overview}>
+        <div><dt>{tx('resources:hooks.id')}</dt><dd>{run.scoped_rule_id}</dd></div>
+        <div><dt>{tx('resources:hooks.phase')}</dt><dd>{run.phase}</dd></div>
+        {run.tool_call_id && <div><dt>{tx('trajectory:details.tool-calls')}</dt><dd>{run.tool_call_id}</dd></div>}
+        <div><dt>{tx('trajectory:details.status')}</dt><dd>{disposition ?? record.state}</dd></div>
+        {outcome && <div><dt>{tx('trajectory:details.result')}</dt><dd><Json value={outcome} label={tx('trajectory:details.result')} /></dd></div>}
+      </dl>{inspection.record.fields.filter(field => field.field.startsWith('hook_') && field.field !== 'hook_outcome').map(field =>
+        <section key={traceFieldKey(field)} className={trajectoryCss.overviewSections}>
+          <h4>{tx(`trajectory:evidence.${field.field as 'hook_input' | 'hook_stdout' | 'hook_stderr' | 'hook_mcp_arguments' | 'hook_mcp_reply'}`)}</h4>
+          <TraceFields fields={[field]} cut={detailPage?.read_cut} reader={detailReader} owned={() => !stale}/>
+        </section>)}</>;
+    }
     if (item.type === 'RequestBoundary') {
       const failure = requestDetail?.failure?.message.text ?? record.request?.failure_kind ?? undefined;
       return <>

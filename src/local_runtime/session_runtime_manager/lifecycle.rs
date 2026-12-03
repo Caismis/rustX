@@ -672,6 +672,17 @@ impl SessionRuntimeManager {
                 "injected composition task panic"
             );
         }
+        if access.node.start_hooks {
+            use crate::durable::hooks::HookStore;
+            let store = crate::durable::SqliteConversationStore::open(
+                access.node.conversation_id.clone(),
+                &access.database_path,
+            )
+            .map_err(error)?;
+            store
+                .start_hook_budget("session-start", chrono::Utc::now())
+                .map_err(error)?;
+        }
         self.prepare_resumed_local_session(flight, &access.session.id, &access.settings.cwd)
             .await?;
         let provisional = flight
@@ -753,6 +764,11 @@ impl SessionRuntimeManager {
             }
             failure => error(failure),
         })?;
+        if access.node.start_hooks {
+            Box::pin(core.run_start_gate(initialization.cancellation.clone()))
+                .await
+                .map_err(error)?;
+        }
         core.runtime()
             .restore_configuration_binding(paths.binding_revision)
             .map_err(error)?;

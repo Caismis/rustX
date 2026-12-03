@@ -1,10 +1,10 @@
-import type {CheckpointPage,TraceInspectionCompactionCall,TraceInspectionHead,TraceInspectionMessage,TraceKind} from './v83.ts';
+import type {CheckpointPage,TraceInspectionCompactionCall,TraceInspectionHead,TraceInspectionMessage,TraceKind} from './v84.ts';
 
 const object=(value:unknown):value is Record<string,unknown>=>!!value&&typeof value==='object'&&!Array.isArray(value);
 const userSource=(value:unknown)=>value==='human'||value==='fleet'||value==='external_system'||value==='runtime'||object(value)&&(object(value.agent)&&typeof value.agent.agent_id==='string'||object(value.extension)&&typeof value.extension.contributor==='string');
 const coordinate=(value:unknown)=>typeof value==='number'&&Number.isSafeInteger(value)&&value>=0;
 const count=(value:unknown):value is string=>typeof value==='string'&&/^(0|[1-9][0-9]{0,19})$/.test(value)&&BigInt(value)<=18446744073709551615n;
-const contentKinds={attempt:'lifecycle',step:'lifecycle',request:'request',assistant:'messages',user:'messages',context:'messages',tool:'tool',compaction:'compaction',background:'lifecycle',subagent:'lifecycle',workflow:'workflow',interaction:'lifecycle',configuration:'lifecycle'} satisfies Record<TraceKind,string>;
+const contentKinds={hook:'hook',attempt:'lifecycle',step:'lifecycle',request:'request',assistant:'messages',user:'messages',context:'messages',tool:'tool',compaction:'compaction',background:'lifecycle',subagent:'lifecycle',workflow:'workflow',interaction:'lifecycle',configuration:'lifecycle'} satisfies Record<TraceKind,string>;
 
 export function traceCompactionCall(call:unknown, domain:string, previous:bigint): TraceInspectionCompactionCall {
  if(!object(call)||typeof call.call_id!=='string'||!count(call.started_sequence)||BigInt(call.started_sequence)<=previous
@@ -25,7 +25,14 @@ export function traceInspectionHead(page:CheckpointPage,recordId:string):TraceIn
  if(record.id!==recordId||record.kind!==value.kind||typeof record.position!=='string'||!object(record.location)||!object(record.timing)||typeof record.state!=='string'||typeof record.has_detail!=='boolean'||typeof record.truncated!=='boolean'
   ||!Array.isArray(record.fields)||!Array.isArray(record.collections)||!Array.isArray(record.calls)||!Array.isArray(record.attachments)
   ||(content.type!==contentKinds[value.kind as TraceKind]&&!(value.kind==='compaction'&&record.native_id==null&&content.type==='lifecycle')))throw Error('Original Trace inspection facts changed.');
- if(content.type==='tool'){
+ if(content.type==='hook'){
+  const run=content.run;
+  if(!object(run)||typeof run.run_id!=='string'||typeof run.scoped_rule_id!=='string'
+    ||!['session_start','user_prompt_submit','pre_tool_use','post_tool_use','stop'].includes(String(run.phase))
+    ||(run.tool_call_id!=null&&typeof run.tool_call_id!=='string')
+    ||(content.outcome!=null&&(!object(content.outcome)||typeof content.outcome.status!=='string'))
+    ||(content.disposition!=null&&typeof content.disposition!=='string'))throw Error('Invalid native hook inspection.');
+ }else if(content.type==='tool'){
   if(!object(record.tool)||!Array.isArray(record.tool.fields)||!object(content.definition))throw Error('Original Tool inspection head changed.');
   const definition=content.definition;
   if(definition.type==='available'){

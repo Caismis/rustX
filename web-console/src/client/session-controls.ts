@@ -2,7 +2,7 @@ import { checkpointReadCutKey } from '../../../protocol/app-server/content-ident
 import { sameTarget } from '../../../protocol/app-server/attachment-identity';
 import { replaceTranscript } from './transcript';
 import { OutcomeUncertain, RequestNotDispatched, RpcFailure, isOutcomeUncertain } from './errors';
-import type { AttachmentTarget, GoalMutation, GoalRef, PendingInboundRef, Request1 } from '../../../protocol/app-server/v83';
+import type { AttachmentTarget, GoalMutation, GoalRef, PendingInboundRef, Request1 } from '../../../protocol/app-server/v84';
 import type { ObservationPhase } from '../../../protocol/app-server/observation';
 import type { SessionLifecycles } from './session-lifecycle/system';
 import type { CancellationTarget, ClientView, CompactionRequestEvidence, ConnectionRequest, GoalControlOutcome, InboundControlOutcome, SessionView } from './contracts';
@@ -93,7 +93,8 @@ export class SessionControls {
     return current() && observation.current() && this.port.state().views[id]?.attachment === 'attached';
   }
   async editInbound(id: string, expected: PendingInboundRef, text: string): Promise<InboundControlOutcome> {
-    return this.controlInbound(id, target => ({ method: 'inbound/edit', params: { target, expected, text } }));
+    const editId = crypto.randomUUID();
+    return this.controlInbound(id, target => ({ method: 'inbound/edit', params: { target, editId, expected, text } }));
   }
   async removeInbound(id: string, expected: PendingInboundRef): Promise<InboundControlOutcome> {
     return this.controlInbound(id, target => ({ method: 'inbound/remove', params: { target, expected } }));

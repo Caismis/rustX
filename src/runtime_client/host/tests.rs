@@ -1277,8 +1277,8 @@ fn auxiliary_checkpoint_page_retains_its_exact_target_and_read_cut() {
 /// Journal through the ordinary Runtime Client snapshot. It has no live
 /// runtime to mutate, and detaching it leaves both authorities byte-for-
 /// byte semantically unchanged.
-#[test]
-fn durable_attachment_replays_child_history_without_writing_or_copying() {
+#[tokio::test]
+async fn durable_attachment_replays_child_history_without_writing_or_copying() {
     let fixture = durable_history_fixture();
 
     let canonical_before = fixture
@@ -1351,10 +1351,12 @@ fn durable_attachment_replays_child_history_without_writing_or_copying() {
         }] if call_id.as_ref() == Some(&fixture.call.id) && result == &fixture.tool_result
     ));
 
-    let rejected = attachment.handle_request(RuntimeClientRequest::SubmitInbound {
-        id: crate::runtime_client::RequestId::new(1),
-        content: submit_content("must not mutate child"),
-    });
+    let rejected = attachment
+        .handle_request_async(RuntimeClientRequest::SubmitInbound {
+            id: crate::runtime_client::RequestId::new(1),
+            content: submit_content("must not mutate child"),
+        })
+        .await;
     assert!(matches!(
         rejected.error,
         Some(RuntimeClientError::InvalidState { message })
@@ -1692,10 +1694,11 @@ async fn t19_staged_frame_is_projected_before_observer_returns_to_release() {
     let inner = fixture.host.weak_inner().upgrade().unwrap();
     let mut requests = adapter.request_count();
     attachment
-        .handle_request(RuntimeClientRequest::SubmitInbound {
+        .handle_request_async(RuntimeClientRequest::SubmitInbound {
             id: crate::runtime_client::RequestId::new(1),
             content: submit_content("bounded publication"),
         })
+        .await
         .result
         .unwrap();
     requests.wait_for(|count| *count == 1).await.unwrap();
@@ -1755,6 +1758,7 @@ async fn t19_native_audit_commits_with_worker_parked_before_execution_terminal()
     fixture
         .host
         .submit_inbound(submit_content("audit ownership"))
+        .await
         .unwrap();
     receive_until(&subscription, |event| {
         event
@@ -1764,18 +1768,14 @@ async fn t19_native_audit_commits_with_worker_parked_before_execution_terminal()
             .any(|fact| matches!(fact, RuntimeClientEvent::BlockContentAdvanced { .. }))
     })
     .await;
-    let attempt = inner
-        .state
-        .lock()
-        .unwrap()
-        .projection
-        .snapshot_ref()
-        .attempt
-        .as_ref()
-        .unwrap()
-        .attempt_id
-        .clone()
-        .expect("exact native fixture attempt identity");
+    let attempt = {
+        let state = inner.state.lock().unwrap();
+        let active = state.projection.snapshot_ref().attempt.as_ref().unwrap();
+        active
+            .attempt_id
+            .clone()
+            .expect("exact native fixture attempt identity")
+    };
     let (observed_tx, observed_rx) = std::sync::mpsc::channel();
     let (release_tx, release_rx) = std::sync::mpsc::channel();
     *inner.audit_commit_hook.lock().unwrap() = Some(Box::new(move |owner| {
@@ -1976,6 +1976,7 @@ async fn t06_t14_many_live_blocks_keep_every_descriptor_after_inline_budget_exha
     fixture
         .host
         .submit_inbound(submit_content("all native block descriptors"))
+        .await
         .unwrap();
     receive_until_metadata(&subscription, |metadata| {
         metadata.content.iter().any(|binding| {
@@ -2411,6 +2412,7 @@ async fn incremental_projection_independent_snapshot_capture() {
     fixture
         .host
         .submit_inbound(submit_content("projection equivalence"))
+        .await
         .unwrap();
     // Hold provider completion until an actual nonempty LiveRef has been
     // committed and published. The tiny stream must not depend on beating
@@ -2584,10 +2586,12 @@ async fn submit_when_idle_admits_and_runs_the_attempt() {
         .subscribe_events(RuntimeClientCursor::new(0))
         .expect("subscribe");
 
-    let response = attachment.handle_request(RuntimeClientRequest::SubmitInbound {
-        id: crate::runtime_client::RequestId::new(1),
-        content: submit_content("hello"),
-    });
+    let response = attachment
+        .handle_request_async(RuntimeClientRequest::SubmitInbound {
+            id: crate::runtime_client::RequestId::new(1),
+            content: submit_content("hello"),
+        })
+        .await;
     let RuntimeClientResult::InboundAccepted {
         message_id,
         inbound_sequence,
@@ -2746,10 +2750,12 @@ async fn settled_host_retains_distinct_overflow_request_snapshots() {
         .subscribe_events(RuntimeClientCursor::new(0))
         .expect("subscribe");
 
-    attachment.handle_request(RuntimeClientRequest::SubmitInbound {
-        id: crate::runtime_client::RequestId::new(1),
-        content: submit_content(&"first historical request and its facts; ".repeat(32)),
-    });
+    attachment
+        .handle_request_async(RuntimeClientRequest::SubmitInbound {
+            id: crate::runtime_client::RequestId::new(1),
+            content: submit_content(&"first historical request and its facts; ".repeat(32)),
+        })
+        .await;
     receive_until(&subscription, |event| {
         event
             .event
@@ -2760,10 +2766,12 @@ async fn settled_host_retains_distinct_overflow_request_snapshots() {
     .await;
     await_request_history_len(&fixture.host, 1).await;
 
-    attachment.handle_request(RuntimeClientRequest::SubmitInbound {
-        id: crate::runtime_client::RequestId::new(2),
-        content: submit_content("second"),
-    });
+    attachment
+        .handle_request_async(RuntimeClientRequest::SubmitInbound {
+            id: crate::runtime_client::RequestId::new(2),
+            content: submit_content("second"),
+        })
+        .await;
     receive_until(&subscription, |event| {
         event
             .event
@@ -3013,10 +3021,12 @@ async fn submit_while_busy_queues_for_the_next_drain() {
         .subscribe_events(RuntimeClientCursor::new(0))
         .expect("subscribe");
 
-    let first = attachment.handle_request(RuntimeClientRequest::SubmitInbound {
-        id: crate::runtime_client::RequestId::new(1),
-        content: submit_content("first"),
-    });
+    let first = attachment
+        .handle_request_async(RuntimeClientRequest::SubmitInbound {
+            id: crate::runtime_client::RequestId::new(1),
+            content: submit_content("first"),
+        })
+        .await;
     assert!(matches!(
         first.result,
         Some(RuntimeClientResult::InboundAccepted { .. })
@@ -3031,10 +3041,12 @@ async fn submit_while_busy_queues_for_the_next_drain() {
     assert_eq!(adapter.requests().len(), 1);
     assert!(fixture.host.has_current_attempt());
 
-    let second = attachment.handle_request(RuntimeClientRequest::SubmitInbound {
-        id: crate::runtime_client::RequestId::new(2),
-        content: submit_content("second"),
-    });
+    let second = attachment
+        .handle_request_async(RuntimeClientRequest::SubmitInbound {
+            id: crate::runtime_client::RequestId::new(2),
+            content: submit_content("second"),
+        })
+        .await;
     let RuntimeClientResult::InboundAccepted {
         message_id: second_id,
         inbound_sequence,
@@ -3120,10 +3132,12 @@ async fn cancel_current_attempt_acceptance_is_not_settlement() {
         .subscribe_events(RuntimeClientCursor::new(0))
         .expect("subscribe");
 
-    attachment.handle_request(RuntimeClientRequest::SubmitInbound {
-        id: crate::runtime_client::RequestId::new(1),
-        content: submit_content("go"),
-    });
+    attachment
+        .handle_request_async(RuntimeClientRequest::SubmitInbound {
+            id: crate::runtime_client::RequestId::new(1),
+            content: submit_content("go"),
+        })
+        .await;
     receive_until(&subscription, |event| {
         event
             .event
@@ -3243,10 +3257,12 @@ async fn detach_is_not_cancellation() {
         .host
         .attach(crate::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
         .expect("attach");
-    attachment.handle_request(RuntimeClientRequest::SubmitInbound {
-        id: crate::runtime_client::RequestId::new(1),
-        content: submit_content("go"),
-    });
+    attachment
+        .handle_request_async(RuntimeClientRequest::SubmitInbound {
+            id: crate::runtime_client::RequestId::new(1),
+            content: submit_content("go"),
+        })
+        .await;
     // Native request-start publication precedes provider invocation. Use
     // that exact signal instead of polling snapshots through moving cuts.
     await_adapter_request_count(&adapter, 1).await;
@@ -3783,10 +3799,12 @@ async fn detach_does_not_affect_conversation_or_future_async_admission() {
     let first_settled = fixture.runtime.settlement_signal().notified();
     tokio::pin!(first_settled);
     first_settled.as_mut().enable();
-    attachment.handle_request(RuntimeClientRequest::SubmitInbound {
-        id: crate::runtime_client::RequestId::new(1),
-        content: submit_content("first"),
-    });
+    attachment
+        .handle_request_async(RuntimeClientRequest::SubmitInbound {
+            id: crate::runtime_client::RequestId::new(1),
+            content: submit_content("first"),
+        })
+        .await;
     receive_until(&subscription, |event| {
         event
             .event
@@ -3934,10 +3952,12 @@ async fn canonical_history_has_one_owner_at_a_time() {
         [] as [crate::message::types::MessageBlock; 0]
     );
 
-    attachment.handle_request(RuntimeClientRequest::SubmitInbound {
-        id: crate::runtime_client::RequestId::new(1),
-        content: submit_content("first"),
-    });
+    attachment
+        .handle_request_async(RuntimeClientRequest::SubmitInbound {
+            id: crate::runtime_client::RequestId::new(1),
+            content: submit_content("first"),
+        })
+        .await;
 
     // Running: the loop committed the Assistant message (observable on the
     // stream) and is now parked inside tool execution, so the attempt
@@ -3976,10 +3996,12 @@ async fn canonical_history_has_one_owner_at_a_time() {
 
     // An inbound message arriving now stays mailbox-owned: the runtime
     // does not append it to a competing history.
-    attachment.handle_request(RuntimeClientRequest::SubmitInbound {
-        id: crate::runtime_client::RequestId::new(2),
-        content: submit_content("second"),
-    });
+    attachment
+        .handle_request_async(RuntimeClientRequest::SubmitInbound {
+            id: crate::runtime_client::RequestId::new(2),
+            content: submit_content("second"),
+        })
+        .await;
     assert!(
         fixture.host.host_ledger().is_none(),
         "a busy-path submission never gives the runtime a competing conversation state"
@@ -4024,10 +4046,12 @@ async fn canonical_history_has_one_owner_at_a_time() {
     // conversation state back to the runtime — admission only happens
     // once `finish_attempt` restored the state and cleared the attempt
     // slot.
-    attachment.handle_request(RuntimeClientRequest::SubmitInbound {
-        id: crate::runtime_client::RequestId::new(3),
-        content: submit_content("third"),
-    });
+    attachment
+        .handle_request_async(RuntimeClientRequest::SubmitInbound {
+            id: crate::runtime_client::RequestId::new(3),
+            content: submit_content("third"),
+        })
+        .await;
     receive_until(&subscription, |event| {
         event
             .event
@@ -4645,6 +4669,7 @@ async fn checkpoint_retains_cut_across_two_native_admissions() {
     fixture
         .runtime
         .submit_inbound(submit_content("active native turn"))
+        .await
         .unwrap();
     requests.wait_for(|count| *count == 1).await.unwrap();
     let inner = fixture.host.weak_inner().upgrade().unwrap();
@@ -4661,12 +4686,16 @@ async fn checkpoint_retains_cut_across_two_native_admissions() {
     let observed = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let calls = observed.clone();
     *inner.checkpoint_read_hook.lock().unwrap() = Some(Box::new(move || {
-        native
-            .submit_inbound(submit_content("first concurrent admission"))
-            .unwrap();
-        native
-            .submit_inbound(submit_content("second concurrent admission"))
-            .unwrap();
+        futures_util::FutureExt::now_or_never(
+            native.submit_inbound(submit_content("first concurrent admission")),
+        )
+        .expect("fixture has no input hook")
+        .unwrap();
+        futures_util::FutureExt::now_or_never(
+            native.submit_inbound(submit_content("second concurrent admission")),
+        )
+        .expect("fixture has no input hook")
+        .unwrap();
         calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     }));
     let reader = inner.clone();
@@ -4729,6 +4758,7 @@ async fn dormant_shutdown_checkpoint_materializes_the_frozen_native_cut() {
         fixture
             .runtime
             .submit_inbound(submit_content(text))
+            .await
             .unwrap();
         tokio::time::timeout(STREAM_LIVENESS_GUARD, settled)
             .await
@@ -5311,6 +5341,7 @@ async fn dormant_dirty_subscription_hydrates_without_a_checkpoint() {
     fixture
         .runtime
         .submit_inbound(submit_content("observe late"))
+        .await
         .unwrap();
     tokio::time::timeout(STREAM_LIVENESS_GUARD, settled)
         .await
@@ -5934,8 +5965,8 @@ async fn snapshot_cursor_race_snapshot_wins() {
     // until after the snapshot returns.
     let submitting = fixture.host.clone();
     let submit_task = tokio::task::spawn_blocking(move || {
-        submitting
-            .submit_inbound(submit_content("racing"))
+        tokio::runtime::Handle::current()
+            .block_on(submitting.submit_inbound(submit_content("racing")))
             .expect("accepted")
     });
     // The native submit entered while capture owns raw. Its finite
@@ -6026,8 +6057,8 @@ async fn snapshot_cursor_race_publish_wins() {
     admission_gate.arm();
     let submitting = fixture.host.clone();
     let submit_task = tokio::task::spawn_blocking(move || {
-        submitting
-            .submit_inbound(submit_content("racing"))
+        tokio::runtime::Handle::current()
+            .block_on(submitting.submit_inbound(submit_content("racing")))
             .expect("accepted")
     });
     let _accepted = submit_task.await.expect("submit task");
@@ -6156,10 +6187,12 @@ async fn replay_resync_and_cursor_survival() {
     let subscription = attachment
         .subscribe_events(RuntimeClientCursor::new(0))
         .expect("subscribe");
-    attachment.handle_request(RuntimeClientRequest::SubmitInbound {
-        id: crate::runtime_client::RequestId::new(1),
-        content: submit_content("go"),
-    });
+    attachment
+        .handle_request_async(RuntimeClientRequest::SubmitInbound {
+            id: crate::runtime_client::RequestId::new(1),
+            content: submit_content("go"),
+        })
+        .await;
     let events = receive_until(&subscription, |event| {
         event
             .event
@@ -6540,10 +6573,12 @@ async fn background_survives_attempt_termination() {
     let subscription = attachment
         .subscribe_events(RuntimeClientCursor::new(0))
         .expect("subscribe");
-    attachment.handle_request(RuntimeClientRequest::SubmitInbound {
-        id: crate::runtime_client::RequestId::new(1),
-        content: submit_content("go"),
-    });
+    attachment
+        .handle_request_async(RuntimeClientRequest::SubmitInbound {
+            id: crate::runtime_client::RequestId::new(1),
+            content: submit_content("go"),
+        })
+        .await;
     receive_until(&subscription, |event| {
         event
             .event
@@ -6594,10 +6629,12 @@ async fn agent_status_projection_shares_one_composition() {
     let subscription = attachment
         .subscribe_events(RuntimeClientCursor::new(0))
         .expect("subscribe");
-    attachment.handle_request(RuntimeClientRequest::SubmitInbound {
-        id: crate::runtime_client::RequestId::new(1),
-        content: submit_content("go"),
-    });
+    attachment
+        .handle_request_async(RuntimeClientRequest::SubmitInbound {
+            id: crate::runtime_client::RequestId::new(1),
+            content: submit_content("go"),
+        })
+        .await;
     let events = receive_until(&subscription, |event| {
         event
             .event
@@ -6762,10 +6799,12 @@ async fn shutdown_is_not_detach_and_reaches_quiescence() {
     let subscription = attachment
         .subscribe_events(RuntimeClientCursor::new(0))
         .expect("subscribe");
-    attachment.handle_request(RuntimeClientRequest::SubmitInbound {
-        id: crate::runtime_client::RequestId::new(1),
-        content: submit_content("go"),
-    });
+    attachment
+        .handle_request_async(RuntimeClientRequest::SubmitInbound {
+            id: crate::runtime_client::RequestId::new(1),
+            content: submit_content("go"),
+        })
+        .await;
     receive_until(&subscription, |event| {
         event
             .event
@@ -6849,10 +6888,12 @@ async fn shutdown_is_not_detach_and_reaches_quiescence() {
     assert!(checkpoint.snapshot.shutting_down);
 
     // Further admission fails explicitly.
-    let submit = attachment.handle_request(RuntimeClientRequest::SubmitInbound {
-        id: crate::runtime_client::RequestId::new(3),
-        content: submit_content("too late"),
-    });
+    let submit = attachment
+        .handle_request_async(RuntimeClientRequest::SubmitInbound {
+            id: crate::runtime_client::RequestId::new(3),
+            content: submit_content("too late"),
+        })
+        .await;
     assert!(matches!(
         submit.error,
         Some(RuntimeClientError::RuntimeShutdown)
@@ -6954,10 +6995,12 @@ async fn human_and_runtime_inbound_share_one_admission_path() {
         ))
         .expect("runtime enqueue");
     admission_gate.wait_entered();
-    attachment.handle_request(RuntimeClientRequest::SubmitInbound {
-        id: crate::runtime_client::RequestId::new(1),
-        content: submit_content("human"),
-    });
+    attachment
+        .handle_request_async(RuntimeClientRequest::SubmitInbound {
+            id: crate::runtime_client::RequestId::new(1),
+            content: submit_content("human"),
+        })
+        .await;
 
     // Release: one admission drains both messages in mailbox order.
     admission_gate.release();
@@ -7048,10 +7091,12 @@ async fn enqueue_racing_settlement_admits_exactly_one_next_attempt() {
     // Run the first attempt; its settlement handoff parks at the gate
     // after the conversation restore and the slot clear.
     settlement_gate.arm();
-    attachment.handle_request(RuntimeClientRequest::SubmitInbound {
-        id: crate::runtime_client::RequestId::new(1),
-        content: submit_content("first"),
-    });
+    attachment
+        .handle_request_async(RuntimeClientRequest::SubmitInbound {
+            id: crate::runtime_client::RequestId::new(1),
+            content: submit_content("first"),
+        })
+        .await;
     settlement_gate.wait_entered();
 
     // An ordinary async enqueue lands while the settlement handoff is
@@ -7192,10 +7237,12 @@ async fn safe_boundary_keeps_sibling_tool_results_together() {
         .subscribe_events(RuntimeClientCursor::new(0))
         .expect("subscribe");
 
-    attachment.handle_request(RuntimeClientRequest::SubmitInbound {
-        id: crate::runtime_client::RequestId::new(1),
-        content: submit_content("go"),
-    });
+    attachment
+        .handle_request_async(RuntimeClientRequest::SubmitInbound {
+            id: crate::runtime_client::RequestId::new(1),
+            content: submit_content("go"),
+        })
+        .await;
     // Both sibling tool calls start (the loop executes the batch); A
     // parks.
     await_background_started(&mut a_started, "tool A started").await;
@@ -7286,10 +7333,12 @@ async fn model_update_freezes_at_admission() {
     let subscription_b = attachment_b
         .subscribe_events(RuntimeClientCursor::new(0))
         .expect("subscribe");
-    attachment_b.handle_request(RuntimeClientRequest::SubmitInbound {
-        id: crate::runtime_client::RequestId::new(1),
-        content: submit_content("first"),
-    });
+    attachment_b
+        .handle_request_async(RuntimeClientRequest::SubmitInbound {
+            id: crate::runtime_client::RequestId::new(1),
+            content: submit_content("first"),
+        })
+        .await;
     // The attempt is provably admitted (its model stream is parked).
     receive_until(&subscription_b, |event| {
         event
@@ -7328,10 +7377,12 @@ async fn model_update_freezes_at_admission() {
     );
 
     // A later attempt observes the selection already committed while active.
-    attachment_b.handle_request(RuntimeClientRequest::SubmitInbound {
-        id: crate::runtime_client::RequestId::new(2),
-        content: submit_content("second"),
-    });
+    attachment_b
+        .handle_request_async(RuntimeClientRequest::SubmitInbound {
+            id: crate::runtime_client::RequestId::new(2),
+            content: submit_content("second"),
+        })
+        .await;
     receive_until(&subscription_b, |event| {
         event
             .event
@@ -7619,10 +7670,11 @@ async fn interactive_pre_activation_bind_runs_a_real_turn() {
         .expect("snapshot");
     let subscription = attachment.subscribe_events(cursor).expect("subscribe");
     attachment
-        .handle_request(RuntimeClientRequest::SubmitInbound {
+        .handle_request_async(RuntimeClientRequest::SubmitInbound {
             id: crate::runtime_client::RequestId::new(1),
             content: submit_content("drive a turn"),
         })
+        .await
         .result
         .expect("accepted");
     let events = receive_until(&subscription, |event| {
@@ -7663,6 +7715,7 @@ async fn headless_activation_runs_without_any_client_host() {
     fixture
         .runtime
         .submit_inbound(submit_content("headless"))
+        .await
         .expect("accepted");
     settled.await;
     assert_eq!(adapter.requests().len(), 1, "the real provider path ran");
@@ -7692,6 +7745,7 @@ async fn late_host_bind_after_activation_is_rejected_typed() {
     fixture
         .runtime
         .submit_inbound(submit_content("start executing"))
+        .await
         .expect("accepted");
     started.await;
     assert_eq!(adapter.requests().len(), 1);
@@ -7727,6 +7781,7 @@ async fn late_host_bind_after_activation_is_rejected_typed() {
     fixture
         .runtime
         .submit_inbound(submit_content("keep going"))
+        .await
         .expect("accepted");
     kept_going.await;
     assert_eq!(
@@ -7779,10 +7834,11 @@ async fn attachments_remain_dynamic_after_activation() {
         .expect("snapshot");
     let subscription = first.subscribe_events(cursor).expect("subscribe");
     first
-        .handle_request(RuntimeClientRequest::SubmitInbound {
+        .handle_request_async(RuntimeClientRequest::SubmitInbound {
             id: crate::runtime_client::RequestId::new(1),
             content: submit_content("first"),
         })
+        .await
         .result
         .expect("accepted");
     // Wait for a real in-flight streaming fact through the client
@@ -7821,10 +7877,11 @@ async fn attachments_remain_dynamic_after_activation() {
     );
     let subscription = second.subscribe_events(cursor).expect("subscribe");
     second
-        .handle_request(RuntimeClientRequest::SubmitInbound {
+        .handle_request_async(RuntimeClientRequest::SubmitInbound {
             id: crate::runtime_client::RequestId::new(2),
             content: submit_content("second"),
         })
+        .await
         .result
         .expect("accepted");
     receive_until(&subscription, |event| {
@@ -8442,6 +8499,7 @@ async fn host_bind_racing_activation_has_one_clean_linearization() {
         .subscribe_events(RuntimeClientCursor::new(0))
         .expect("subscribe from the bootstrap cursor");
     host.submit_inbound(submit_content("first transition"))
+        .await
         .expect("accepted");
     let events = receive_until(&subscription, |event| {
         event
@@ -8502,6 +8560,7 @@ async fn concurrent_activation_is_idempotent_and_creates_one_worker() {
     fixture
         .runtime
         .submit_inbound(submit_content("one item"))
+        .await
         .expect("accepted");
     settled.await;
     assert_eq!(
@@ -8666,7 +8725,7 @@ async fn shutdown_while_inactive_is_rejected_and_consumes_nothing() {
         "the post-activation shutdown publishes exactly one event"
     );
     assert_eq!(
-        fixture.runtime.submit_inbound(submit_content("late")),
+        fixture.runtime.submit_inbound(submit_content("late")).await,
         Err(InboundAdmissionError::Shutdown)
     );
 }

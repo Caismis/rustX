@@ -153,7 +153,7 @@ compat = { chat_reasoning_replay = "omit" }
     // Tool-execution composition fixtures must not sit on Plan: MCP defaults
     // are ExternalOrDelegated and Plan denies them without elevation_reason,
     // so the parent never commits a ToolResult or continues into turn two.
-    let mut config_document = serde_json::json!({"schema_version": 13, "agent_id": "agent-parent", "approval_mode": "full_access", "mcp_servers": {
+    let mut config_document = serde_json::json!({"schema_version": 14, "agent_id": "agent-parent", "approval_mode": "full_access", "mcp_servers": {
             SERVER_NAME: {
                 "command": executable,
                 "args": fixture_spawn_args(test_name),
@@ -238,6 +238,7 @@ async fn settle(fixture: &ComposedFixture) {
         .submit_inbound(vec![UserContentBlock::Text(TextBlock {
             text: "use the fixture tool".to_owned(),
         })])
+        .await
         .expect("inbound accepted");
     tokio::time::timeout(std::time::Duration::from_secs(10), settled)
         .await
@@ -586,6 +587,7 @@ async fn first_request_waits_for_complete_selected_mcp_discovery() {
         .submit_inbound(vec![UserContentBlock::Text(TextBlock {
             text: "first request".into(),
         })])
+        .await
         .unwrap();
     tokio::time::timeout(std::time::Duration::from_secs(15), settled)
         .await
@@ -628,7 +630,7 @@ async fn headless_first_submission_waits_ten_seconds_for_exact_selected_tools() 
     crate::launch_fixture::write_document(
         &root.path().join("rustx.toml"),
         &toml::to_string_pretty(&serde_json::json!({
-            "schema_version":13,
+            "schema_version":14,
             "agent":{"model":{"model":"scripted/scripted"},
                 "tools":{"builtin":["read"],"sources":{SERVER_NAME:[TOOL_NAME]}}},
             "providers":{"scripted":{"protocol":"openai_chat_completions","base_url":provider.url("/v1"),"api_key":"fixture"}},

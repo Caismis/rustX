@@ -104,23 +104,25 @@ impl McpConnection {
 
     pub(super) async fn discover_catalog_owned(
         &self,
-        context: Option<&crate::tools::executor::ToolExecutionContext<'_>>,
+        context: Option<&dyn crate::tools::mcp::invocation::McpProtocolContext>,
     ) -> Result<DiscoveredCatalog, McpError> {
         let _discovery = match context {
             Some(context) => tokio::select! {
                 biased;
-                () = context.cancellation.cancelled() => return Err(McpError::Discovery("MCP catalog validation cancelled".into())),
+                () = context.cancellation().cancelled() => return Err(McpError::Discovery("MCP catalog validation cancelled".into())),
                 guard = self.catalog.discovery.lock() => guard,
             },
             None => self.catalog.discovery.lock().await,
         };
         let transport = match self
-            .acquire_owned(context.map(|context| &context.cancellation))
+            .acquire_owned(
+                context.map(crate::tools::mcp::invocation::McpProtocolContext::cancellation),
+            )
             .await
         {
             Ok(transport) => transport,
             Err(error) => {
-                if !context.is_some_and(|context| context.cancellation.is_cancelled()) {
+                if !context.is_some_and(|context| context.cancellation().is_cancelled()) {
                     *self.catalog.completed.lock().expect("MCP catalog lock") =
                         Some(CatalogOutcome {
                             generation: 0,
@@ -140,7 +142,7 @@ impl McpConnection {
     async fn discover_transport_catalog(
         &self,
         transport: Arc<McpConnectionGeneration>,
-        context: Option<&crate::tools::executor::ToolExecutionContext<'_>>,
+        context: Option<&dyn crate::tools::mcp::invocation::McpProtocolContext>,
     ) -> Result<DiscoveredCatalog, McpError> {
         if let Some(reason) = transport.runtime().reject_unusable_transport().await {
             return Err(McpError::Discovery(format!(
@@ -191,7 +193,7 @@ impl McpConnection {
         // Only the newest validation may publish, and a notification clears
         // its in-flight stamp as well as any previously cached declaration.
         if let Some((key, stamp)) = observation
-            && !context.is_some_and(|context| context.cancellation.is_cancelled())
+            && !context.is_some_and(|context| context.cancellation().is_cancelled())
         {
             declaration_cache::complete(
                 key,
@@ -205,7 +207,7 @@ impl McpConnection {
         // One invocation's cancellation is not a terminal directory outcome
         // for other callers. Server outcomes remain authoritative for this
         // epoch until invalidation, replacement, or an explicit fresh candidate.
-        if !context.is_some_and(|context| context.cancellation.is_cancelled()) {
+        if !context.is_some_and(|context| context.cancellation().is_cancelled()) {
             *self.catalog.completed.lock().expect("MCP catalog lock") = Some(CatalogOutcome {
                 generation: transport.generation(),
                 epoch,
@@ -227,7 +229,7 @@ impl McpConnection {
     async fn fetch_catalog(
         &self,
         transport: &McpConnectionGeneration,
-        context: Option<&crate::tools::executor::ToolExecutionContext<'_>>,
+        context: Option<&dyn crate::tools::mcp::invocation::McpProtocolContext>,
     ) -> Result<McpDiscoveryOutcome, McpError> {
         let tools = match (context, &self.reconnect) {
             (Some(context), _) => {
@@ -263,7 +265,7 @@ impl McpConnection {
     /// existing candidate/adoption boundary, including capability removal.
     pub(in crate::tools::mcp) async fn validate_resources(
         &self,
-        context: &crate::tools::executor::ToolExecutionContext<'_>,
+        context: &dyn crate::tools::mcp::invocation::McpProtocolContext,
     ) -> Result<Arc<McpConnectionGeneration>, McpError> {
         let catalog = self.discover_catalog_owned(Some(context)).await?;
         if !catalog.tools.capabilities.resources {
@@ -282,7 +284,7 @@ impl McpConnection {
     pub(crate) async fn validate_tool(
         &self,
         expected: &CanonicalMcpTool,
-        context: &crate::tools::executor::ToolExecutionContext<'_>,
+        context: &dyn crate::tools::mcp::invocation::McpProtocolContext,
     ) -> Result<(Arc<McpConnectionGeneration>, u64), McpError> {
         let catalog = self.discover_catalog_owned(Some(context)).await?;
         #[cfg(test)]

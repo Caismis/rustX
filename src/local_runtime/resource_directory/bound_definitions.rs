@@ -1,4 +1,4 @@
-//! Bounded Agent and Workflow definitions read through the admitted Client.
+//! Bounded resource definition collections read through the admitted Client.
 use super::{MAX_DIRECTORY_ENTRIES, MAX_RESOURCE_FILES};
 use crate::local_runtime::session_runtime_manager::LocalExecutionEndpoint;
 use crate::runtime::resources::RuntimeResourceLoadError;
@@ -7,13 +7,18 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-const COLLECTIONS: [(&str, &str); 2] = [(".agents/agents", "toml"), (".agents/workflows", "yaml")];
 const CAPTURE_BUDGET: Duration = Duration::from_secs(5);
 
 pub(in crate::local_runtime) struct BoundDefinitions<'a> {
     endpoint: &'a LocalExecutionEndpoint,
-    collections: [(PathBuf, Observation); COLLECTIONS.len()],
+    collections: Vec<CapturedCollection>,
     deadline: Instant,
+}
+
+struct CapturedCollection {
+    root: PathBuf,
+    observation: Observation,
+    extension: &'static str,
 }
 
 #[derive(PartialEq, Eq, serde::Serialize)]
@@ -36,11 +41,32 @@ impl<'a> BoundDefinitions<'a> {
     pub(in crate::local_runtime) fn capture(
         endpoint: &'a LocalExecutionEndpoint,
     ) -> Result<Self, RuntimeResourceLoadError> {
+        Self::capture_selected(
+            endpoint,
+            &[(".agents/agents", "toml"), (".agents/workflows", "yaml")],
+        )
+    }
+
+    pub(in crate::local_runtime) fn capture_hooks(
+        endpoint: &'a LocalExecutionEndpoint,
+    ) -> Result<Self, RuntimeResourceLoadError> {
+        Self::capture_selected(endpoint, &[(".agents/hooks", "toml")])
+    }
+
+    fn capture_selected(
+        endpoint: &'a LocalExecutionEndpoint,
+        descriptors: &[(&str, &'static str)],
+    ) -> Result<Self, RuntimeResourceLoadError> {
         let deadline = Instant::now() + CAPTURE_BUDGET;
-        let mut collections =
-            COLLECTIONS.map(|(name, _)| (endpoint.workspace().join(name), Observation::Missing));
-        for ((root, entries), (_, extension)) in collections.iter_mut().zip(COLLECTIONS) {
-            *entries = list(endpoint, root, extension, deadline)?;
+        let mut collections = Vec::with_capacity(descriptors.len());
+        for &(name, extension) in descriptors {
+            let root = endpoint.workspace().join(name);
+            let observation = list(endpoint, &root, extension, deadline)?;
+            collections.push(CapturedCollection {
+                root,
+                observation,
+                extension,
+            });
         }
         Ok(Self {
             endpoint,
@@ -56,15 +82,16 @@ impl<'a> BoundDefinitions<'a> {
         match self
             .collections
             .iter()
-            .find(|(collection, _)| collection == root)
+            .find(|collection| collection.root == root)
+            .map(|collection| &collection.observation)
         {
-            Some((_, Observation::Directory(collection))) => Ok(collection
+            Some(Observation::Directory(collection)) => Ok(collection
                 .entries
                 .iter()
                 .map(|entry| root.join(&entry.name))
                 .collect()),
-            Some((_, Observation::Invalid { reason, .. })) => Err(failure(root, reason)),
-            Some((_, Observation::Missing)) => Ok(Vec::new()),
+            Some(Observation::Invalid { reason, .. }) => Err(failure(root, reason)),
+            Some(Observation::Missing) => Ok(Vec::new()),
             None => Err(failure(
                 root,
                 "resource collection is outside the bound catalog",
@@ -77,9 +104,9 @@ impl<'a> BoundDefinitions<'a> {
         path: &Path,
         byte_limit: u64,
     ) -> Result<Vec<u8>, RuntimeResourceLoadError> {
-        let stamp = self.collections.iter().find_map(|(root, entries)| {
-            let name = path.strip_prefix(root).ok()?.to_str()?;
-            let Observation::Directory(collection) = entries else {
+        let stamp = self.collections.iter().find_map(|captured| {
+            let name = path.strip_prefix(&captured.root).ok()?.to_str()?;
+            let Observation::Directory(collection) = &captured.observation else {
                 return None;
             };
             collection.entries.iter().find(|entry| entry.name == name)
@@ -96,7 +123,7 @@ impl<'a> BoundDefinitions<'a> {
             .read_workspace_source(path, self.deadline, |connection, relative| {
                 connection.read_bounded_file(relative, byte_limit, self.deadline, || Ok(()))
             })
-            .map_err(|error| failure(path, error))?;
+            .map_err(|error| io_failure(path, error))?;
         if actual != entry.metadata.stamp {
             return Err(failure(
                 path,
@@ -107,10 +134,15 @@ impl<'a> BoundDefinitions<'a> {
     }
 
     pub(in crate::local_runtime) fn verify(&self) -> Result<(), RuntimeResourceLoadError> {
-        for ((root, original), (_, extension)) in self.collections.iter().zip(COLLECTIONS) {
-            if &list(self.endpoint, root, extension, self.deadline)? != original {
+        // Verification follows unrelated resource preparation. Bound this
+        // complete pass independently of the earlier discovery/read pass.
+        let deadline = Instant::now() + CAPTURE_BUDGET;
+        for captured in &self.collections {
+            if list(self.endpoint, &captured.root, captured.extension, deadline)?
+                != captured.observation
+            {
                 return Err(failure(
-                    root,
+                    &captured.root,
                     "resource definitions changed during capture; rescan to retry",
                 ));
             }
@@ -121,18 +153,20 @@ impl<'a> BoundDefinitions<'a> {
     pub(in crate::local_runtime) fn revisions(
         &self,
     ) -> impl Iterator<Item = (PathBuf, String)> + '_ {
-        self.collections.iter().map(|(root, entries)| {
-            let bytes =
-                serde_json::to_vec(entries).expect("bounded Client directory records serialize");
+        self.collections.iter().map(|captured| {
+            let bytes = serde_json::to_vec(&captured.observation)
+                .expect("bounded Client directory records serialize");
             (
-                root.clone(),
+                captured.root.clone(),
                 crate::local_runtime::settings::revision(Some(&bytes)),
             )
         })
     }
 
     pub(in crate::local_runtime) fn owns_revision(&self, path: &Path) -> bool {
-        self.collections.iter().any(|(root, collection)| {
+        self.collections.iter().any(|captured| {
+            let root = &captured.root;
+            let collection = &captured.observation;
             path == root
                 || (path.parent() == Some(root)
                     && matches!(collection, Observation::Directory(collection) if {
@@ -164,7 +198,7 @@ fn list(
             });
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Observation::Missing),
-        Err(error) => return Err(failure(root, error)),
+        Err(error) => return Err(io_failure(root, error)),
     };
     let mut entries = Vec::new();
     let mut previous = None::<String>;
@@ -185,7 +219,7 @@ fn list(
                 deadline,
             )
         });
-        let page = page.map_err(|error| failure(root, error))?;
+        let page = page.map_err(|error| io_failure(root, error))?;
         for entry in page.entries {
             if previous.as_ref().is_some_and(|name| name >= &entry.name) {
                 return Err(failure(
@@ -233,4 +267,21 @@ fn failure(path: &Path, reason: impl std::fmt::Display) -> RuntimeResourceLoadEr
     error.inspection.correction = Some("check the bound Workspace definitions, then rescan");
     error.inspection.detail = Some(error.message.clone());
     error
+}
+
+fn io_failure(path: &Path, error: io::Error) -> RuntimeResourceLoadError {
+    let unavailable = matches!(
+        error.kind(),
+        io::ErrorKind::NotConnected
+            | io::ErrorKind::ConnectionAborted
+            | io::ErrorKind::ConnectionReset
+            | io::ErrorKind::BrokenPipe
+            | io::ErrorKind::UnexpectedEof
+            | io::ErrorKind::TimedOut
+    );
+    let mut diagnostic = failure(path, error);
+    if unavailable {
+        diagnostic.inspection.category = Some("execution_unavailable");
+    }
+    diagnostic
 }

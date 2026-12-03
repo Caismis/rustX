@@ -43,6 +43,8 @@ pub enum TraceFactKind {
     WorkflowCancelled,
     InteractionRequested,
     InteractionSettled,
+    HookRunStarted,
+    HookRunSettled,
     ConfigurationApplied,
     ToolCallRequested,
 }
@@ -156,6 +158,11 @@ pub enum TraceFactData {
         native_id: Option<String>,
     },
     /// A Session configuration commit; complete and instantaneous.
+    Hook {
+        run: rustx_types::hooks::HookRunIdentity,
+        outcome: Option<rustx_types::hooks::HookOutcome>,
+        disposition: Option<rustx_types::hooks::HookDisposition>,
+    },
     Configuration {
         change: rustx_types::runtime::configuration_commit::ConfigurationChange,
     },
@@ -327,6 +334,8 @@ pub fn trace_fact_requires_publication(event: &rustx_types::events::types::Runti
         | RuntimeEvent::AuxiliaryCallStarted { .. }
         | RuntimeEvent::AuxiliaryCallSettled { .. }
         | RuntimeEvent::AuxiliaryRetryScheduled { .. }
+        // The HookStore transaction publishes the complete decision boundary.
+        | RuntimeEvent::HookStopBoundary { .. } | RuntimeEvent::HookRunStarted { .. } | RuntimeEvent::HookRunSettled { .. }
         | RuntimeEvent::NativeToolInvocation { .. }
         | RuntimeEvent::ToolExecutionProgress { .. }
         | RuntimeEvent::ToolExecutionDeadlineFired { .. }

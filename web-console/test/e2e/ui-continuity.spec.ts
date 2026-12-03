@@ -61,6 +61,22 @@ test('Trace still follows appends at the tail when virtualization is enabled', a
   await expect(ledger).toHaveAttribute('aria-rowcount', '101');
   await expect.poll(() => ledger.evaluate(element => element.scrollHeight - element.clientHeight - element.scrollTop)).toBeLessThanOrEqual(2);
 });
+test('scrolling expanded tool details keeps overflow inside the process list', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.goto(origin + '/test/fixtures/ui-continuity.html?scene=tools-descriptor');
+  const group = page.locator('[data-step-process]').filter({ has: page.locator('[data-tool-call-id="second-call"]') });
+  await group.locator(':scope > button').click();
+  await group.locator('[data-tool-call-id="second-call"] [data-disclosure-row]').click();
+  const body = group.locator('[data-step-process-body]');
+  const innerScroll = await body.evaluate(element => {
+    element.scrollTop = element.scrollHeight;
+    return element.scrollTop;
+  });
+  expect(innerScroll).toBeGreaterThan(0);
+  const transcript = page.locator('.chat-column');
+  expect(await transcript.evaluate(element => element.scrollHeight - element.clientHeight)).toBe(0);
+});
+
 test('nested Tool disclosure survives a multi-message process merge', async ({ page }) => {
   await page.goto(origin + '/test/fixtures/ui-continuity.html?scene=tools');
   await page.locator('[data-step-process] > button').last().click();

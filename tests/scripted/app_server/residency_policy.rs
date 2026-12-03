@@ -71,7 +71,7 @@ async fn idle_grace_detach_eviction_cold_resume_and_session_independence() {
     let a = f.load(0).await.unwrap().unwrap();
     let b = f.load(1).await.unwrap().unwrap();
     let live = a.inspect_runtime().unwrap();
-    live.submit_inbound(input("idle-history")).unwrap();
+    live.submit_inbound(input("idle-history")).await.unwrap();
     f.gates[0].wait_entered().await;
     let done = live.settlement_signal().notified();
     f.gates[0].release();
@@ -103,7 +103,7 @@ async fn idle_grace_detach_eviction_cold_resume_and_session_independence() {
         ResidencyState::Unloading
     );
     assert_eq!(
-        a.client().submit_inbound(input("late")).unwrap_err(),
+        a.client().submit_inbound(input("late")).await.unwrap_err(),
         RuntimeManagerError::StaleIncarnation
     );
     f.manager.unload(a.conversation_id()).await.unwrap();
@@ -252,7 +252,7 @@ async fn idle_claim_has_both_attach_and_inbound_winners_at_publication() {
             let attachment = if attachment_wins {
                 Some(a.client().attach().unwrap())
             } else {
-                a.client().submit_inbound(input("request-A")).unwrap();
+                a.client().submit_inbound(input("request-A")).await.unwrap();
                 None
             };
             drop(guard);
@@ -302,7 +302,7 @@ async fn idle_claim_has_both_attach_and_inbound_winners_at_publication() {
             Err(RuntimeManagerError::StaleIncarnation)
         ));
         assert_eq!(
-            a.client().submit_inbound(input("late")).unwrap_err(),
+            a.client().submit_inbound(input("late")).await.unwrap_err(),
             RuntimeManagerError::StaleIncarnation
         );
         let reloading = f.load(0);
@@ -325,7 +325,7 @@ async fn active_turn_after_detach_starts_grace_only_after_settlement() {
         let a = f.load(0).await.unwrap().unwrap();
         let native = a.inspect_runtime().unwrap();
         let (attached, external) = a.client().attach().unwrap();
-        a.client().submit_inbound(input("request-A")).unwrap();
+        a.client().submit_inbound(input("request-A")).await.unwrap();
         f.gates[0].wait_entered().await;
         attached.detach();
         external.release();
@@ -401,7 +401,7 @@ async fn accepted_inbound_before_attempt_admission_prevents_idle_claim() {
         let gate = Arc::new(crate::runtime::conversation_runtime::Gate::default());
         native.install_admission_gate(gate.clone());
         let guard = gate.arm_scoped();
-        a.client().submit_inbound(input("request-A")).unwrap();
+        a.client().submit_inbound(input("request-A")).await.unwrap();
         gate_entered(&gate).await;
         assert!(!native.has_current_attempt());
         assert!(native.idle_epoch().is_err());

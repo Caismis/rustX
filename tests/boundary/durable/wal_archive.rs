@@ -206,6 +206,7 @@ fn wal_fork_installs_frozen_uncheckpointed_source_and_survives_source_removal() 
         .publish_session(
             &prepared,
             SessionNodeOrigin::Fork {
+                source_journal_through: cut.source_journal_through,
                 source_session: session,
                 source_node: node.id,
                 source_surface_revision: revision,

@@ -585,19 +585,34 @@ pub(super) async fn dispatch_runtime(
                     }
                 }
             }
-            if queued {
-                return native_result(
-                    route
-                        .attachment
-                        .with_control_authority(|owner| owner.queue_inbound(canonical, &input_id)),
-                );
-            }
-            let admission = route
+            let owner = route
                 .attachment
-                .with_control_authority(|owner| {
-                    owner.admit_turn(canonical, expected.as_ref(), &input_id)
-                })
+                .with_control_authority(|owner| Ok(owner.clone()))
                 .map_err(client_error)?;
+            let vetted = owner
+                .vet_turn(&canonical, expected.as_ref(), &input_id, queued)
+                .await
+                .map_err(client_error)?;
+            if queued {
+                let result = route
+                    .attachment
+                    .with_control_authority(|owner| owner.queue_inbound(canonical, &input_id));
+                if result.is_err() {
+                    owner
+                        .discard_vetted_input(vetted.as_ref())
+                        .map_err(client_error)?;
+                }
+                return native_result(result);
+            }
+            let admission = route.attachment.with_control_authority(|owner| {
+                owner.admit_turn(canonical, expected.as_ref(), &input_id, vetted.as_ref())
+            });
+            if admission.is_err() {
+                owner
+                    .discard_vetted_input(vetted.as_ref())
+                    .map_err(client_error)?;
+            }
+            let admission = admission.map_err(client_error)?;
             let turn_id =
                 tokio::time::timeout(std::time::Duration::from_secs(30), admission.attempt)
                     .await
@@ -616,16 +631,45 @@ pub(super) async fn dispatch_runtime(
         }
         Method::InboundSubmissionLookup { input_id, .. } => Ok(MethodResult::InboundSubmission {
             acceptance: authority.lookup_input(&input_id).map_err(client_error)?,
-        }),
-        Method::InboundEdit {
-            target: _,
-            expected,
-            text,
-        } => Ok(MethodResult::InboundMutation {
-            outcome: authority
-                .edit_pending(&expected, &text)
+            gate: authority
+                .hook_input_lookup(&input_id)
                 .map_err(client_error)?,
         }),
+        Method::InboundEdit {
+            edit_id,
+            expected,
+            text,
+            ..
+        } => {
+            let correlation =
+                crate::durable::hooks::edit_correlation(&edit_id).ok_or_else(|| {
+                    client_error(RuntimeClientError::InvalidRequest {
+                        message: "invalid queued edit ID".into(),
+                    })
+                })?;
+            let owner = route
+                .attachment
+                .with_control_authority(|owner| Ok(owner.clone()))
+                .map_err(client_error)?;
+            let vetted = owner
+                .vet_edit(&expected, &text, correlation.clone())
+                .await
+                .map_err(client_error)?;
+            let result = route
+                .attachment
+                .with_control_authority(|owner| owner.edit_pending(&expected, &text, &correlation));
+            if !matches!(
+                result,
+                Ok(crate::durable::PendingMutationOutcome::Applied { .. })
+            ) {
+                owner
+                    .discard_vetted_input(vetted.as_ref())
+                    .map_err(client_error)?;
+            }
+            Ok(MethodResult::InboundMutation {
+                outcome: result.map_err(client_error)?,
+            })
+        }
         Method::InboundRemove {
             target: _,
             expected,

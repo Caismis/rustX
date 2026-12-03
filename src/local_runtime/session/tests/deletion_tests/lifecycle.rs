@@ -511,6 +511,7 @@ fn deletion_tree_and_children_cascade_but_fork_clone_and_external_resources_surv
         .publish_session(
             &fork,
             SessionNodeOrigin::Fork {
+                source_journal_through: 0,
                 source_session: session.clone(),
                 source_node: node,
                 source_surface_revision: revision,

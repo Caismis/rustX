@@ -217,12 +217,12 @@ fn the_issue_example_converges_to_its_documented_result() {
     let plan = plan(before.as_bytes()).unwrap();
     assert_eq!(
         String::from_utf8(plan.candidate.clone()).unwrap(),
-        "schema_version = 13\n\n[agent.tools]\nbuiltin = [\"read\", \"grep\"]\n\n[agent.plugins.todo]\nenabled = true\n"
+        "schema_version = 14\n\n[agent.tools]\nbuiltin = [\"read\", \"grep\"]\n\n[agent.plugins.todo]\nenabled = true\n"
     );
     assert_eq!(
         plan.changes,
         vec![
-            ConfigRepairChange::UpdatedSchemaVersion { from: 8, to: 13 },
+            ConfigRepairChange::UpdatedSchemaVersion { from: 8, to: 14 },
             // Issue #544: the whole obsolete native_tools overlay is unknown.
             removed(""),
             removed("agent.plugins.todo"),
@@ -367,11 +367,11 @@ CUSTOM_TOKEN = "SECRET_ENV"
 
 #[test]
 fn comments_and_unrelated_bytes_survive_deletions() {
-    let text = "# head comment\nschema_version = 13 # trailing\n\n# before agent\n[agent]\ndescription = 'kept'   # spaced comment\nstale = 'x'\n\n[agent.tools]\n# list comment\nbuiltin = [\n  \"read\", # first\n  \"nope\",\n  \"grep\",\n]\n";
+    let text = "# head comment\nschema_version = 14 # trailing\n\n# before agent\n[agent]\ndescription = 'kept'   # spaced comment\nstale = 'x'\n\n[agent.tools]\n# list comment\nbuiltin = [\n  \"read\", # first\n  \"nope\",\n  \"grep\",\n]\n";
     let repaired = candidate(text);
     assert_eq!(
         repaired,
-        "# head comment\nschema_version = 13 # trailing\n\n# before agent\n[agent]\ndescription = 'kept'   # spaced comment\n\n[agent.tools]\n# list comment\nbuiltin = [\n  \"read\", # first\n  \"grep\",\n]\n"
+        "# head comment\nschema_version = 14 # trailing\n\n# before agent\n[agent]\ndescription = 'kept'   # spaced comment\n\n[agent.tools]\n# list comment\nbuiltin = [\n  \"read\", # first\n  \"grep\",\n]\n"
     );
 }
 
@@ -446,16 +446,16 @@ fn explicit_schema_versions_are_normalized_and_omission_is_preserved() {
         let text = format!("schema_version = {from} # authored\n");
         assert_eq!(
             changes(&text),
-            vec![ConfigRepairChange::UpdatedSchemaVersion { from, to: 13 }]
+            vec![ConfigRepairChange::UpdatedSchemaVersion { from, to: 14 }]
         );
-        assert_eq!(candidate(&text), "schema_version = 13 # authored\n");
+        assert_eq!(candidate(&text), "schema_version = 14 # authored\n");
     }
     assert_eq!(
-        changes("schema_version = 13\n"),
+        changes("schema_version = 14\n"),
         [] as [crate::local_runtime::configuration::repair::ConfigRepairChange; 0]
     );
     assert_eq!(
-        changes("schema_version = 13 # authored\n"),
+        changes("schema_version = 14 # authored\n"),
         [] as [crate::local_runtime::configuration::repair::ConfigRepairChange; 0]
     );
     assert_eq!(
@@ -3274,7 +3274,7 @@ fn a_repair_candidate_exactly_at_the_bound_is_published_and_readable() {
     );
     let published = std::fs::read(fixture.path(&SourceTarget::User)).unwrap();
     assert_eq!(published.len(), bound());
-    assert!(published.starts_with(b"schema_version = 13\n"));
+    assert!(published.starts_with(b"schema_version = 14\n"));
     // The normal native reader accepts exactly what was published.
     let read = fixture
         .manager
@@ -3312,7 +3312,7 @@ fn a_repair_growing_past_the_bound_is_unresolved_without_a_backup() {
     assert_eq!(receipt.status, ConfigRepairStatus::Unresolved);
     assert_eq!(
         receipt.changes,
-        [ConfigRepairChange::UpdatedSchemaVersion { from: 9, to: 13 }]
+        [ConfigRepairChange::UpdatedSchemaVersion { from: 9, to: 14 }]
     );
     assert!(!receipt.backup_available);
     assert!(receipt.after_revision.is_none());
@@ -5095,4 +5095,182 @@ fn unsupported_entries_and_oversized_documents_are_refused_without_effects() {
         None
     );
     assert_eq!(std::fs::read_to_string(&elsewhere).unwrap(), EXTERNAL);
+}
+
+#[test]
+fn standalone_hooks_cfg3_policy_and_catalog_share_order_identity_and_validation() {
+    let fixture = Fixture::new();
+    let command =
+        "phase='pre_tool_use'\ndeadline_ms=1000\n[handler]\ntype='command'\nargv=['true']\n";
+    let inline_handler = command.replace("[handler]", "[hooks.handler]");
+    fixture.write(
+        &SourceTarget::User,
+        &format!("{USER}\n[[hooks]]\nid='inline-user'\n{inline_handler}"),
+    );
+    fixture.write(
+        &fixture.workspace,
+        &format!("[[hooks]]\nid='inline-workspace'\n{inline_handler}"),
+    );
+    let user_root = fixture
+        .manager
+        .resource_root(&SourceTarget::User)
+        .join("hooks");
+    let workspace_root = fixture
+        .manager
+        .resource_root(&fixture.workspace)
+        .join("hooks");
+    for root in [&user_root, &workspace_root] {
+        std::fs::create_dir_all(root).unwrap();
+        std::fs::write(root.join("z.toml"), command).unwrap();
+        std::fs::write(root.join("a.toml"), command).unwrap();
+    }
+    let prospective = fixture
+        .manager
+        .resolve_session(&session_input(&fixture))
+        .unwrap();
+    let application = fixture
+        .manager
+        .capture_application(&session_input(&fixture), None)
+        .unwrap();
+    assert_eq!(application.policy.hooks, prospective.config().hooks);
+    assert_eq!(
+        application
+            .policy
+            .hooks
+            .iter()
+            .map(|rule| rule.id.as_str())
+            .collect::<Vec<_>>(),
+        ["inline-user", "a", "z", "inline-workspace", "a", "z"]
+    );
+    for target in [&SourceTarget::User, &fixture.workspace] {
+        let (rows, _) = fixture.manager.hook_catalog(target, None).unwrap();
+        assert_eq!(rows.len(), 3);
+        assert_eq!(
+            std::path::Path::new(&rows[1].source_file),
+            fixture.manager.resource_root(target).join("hooks/a.toml")
+        );
+        assert_eq!(rows[1].source, target.scope());
+        assert!(
+            prospective
+                .source_revisions
+                .contains_key(std::path::Path::new(&rows[1].source_file))
+        );
+    }
+    std::fs::write(user_root.join("inline-user.toml"), command).unwrap();
+    assert!(
+        fixture
+            .manager
+            .resolve_session(&session_input(&fixture))
+            .is_err()
+    );
+    assert!(
+        fixture
+            .manager
+            .capture_application(&session_input(&fixture), None)
+            .is_err()
+    );
+    let error = fixture
+        .manager
+        .hook_catalog(&SourceTarget::User, None)
+        .unwrap_err();
+    assert!(
+        matches!(error, SettingsError::InvalidHookSource { reason, .. } if reason.contains("duplicate hook id 'inline-user'"))
+    );
+    let view = fixture
+        .manager
+        .read_source_settings(&fixture.workspace)
+        .unwrap();
+    assert!(view.prospective_diagnostic.is_some());
+    assert_eq!(view.prospective_approval_mode, None);
+}
+
+#[test]
+fn hook_catalog_withholds_rules_with_invalid_grants_or_budgets() {
+    for extra in [
+        "[[hook_grants]]\nworkspace='/workspace'\nrule_id='gate'\nexecution_digest='short'",
+        "[phase_budget_ms]\nsession_start=0",
+    ] {
+        let fixture = Fixture::new();
+        fixture.write(&SourceTarget::User, &format!(
+            "{USER}\n[[hooks]]\nid='gate'\nphase='session_start'\ndeadline_ms=1000\nhandler={{type='command',argv=['true']}}\n{extra}\n"
+        ));
+        assert!(
+            fixture
+                .manager
+                .resolve_session(&session_input(&fixture))
+                .is_err()
+        );
+        assert!(matches!(
+            fixture.manager.hook_catalog(&SourceTarget::User, None),
+            Err(SettingsError::InvalidHookSource { .. })
+        ));
+        assert!(
+            fixture
+                .manager
+                .read_source_settings(&fixture.workspace)
+                .unwrap()
+                .prospective_diagnostic
+                .is_some()
+        );
+    }
+}
+
+#[test]
+fn standalone_hook_parse_diagnostics_omit_authored_values() {
+    let fixture = Fixture::new();
+    fixture.write(&SourceTarget::User, USER);
+    let root = fixture
+        .manager
+        .resource_root(&SourceTarget::User)
+        .join("hooks");
+    std::fs::create_dir_all(&root).unwrap();
+    let file = root.join("gate.toml");
+    let secret = "TEST_HOOK_VALUE_SHOULD_STAY_PRIVATE";
+    std::fs::write(&file, format!(
+        "phase='pre_tool_use'\ndeadline_ms=1000\n[handler]\ntype='command'\nargv=['true']\nenv={{ TOKEN = \"{secret}\" BAD = 1 }}\n"
+    )).unwrap();
+    let failure = fixture
+        .manager
+        .resolve_session(&session_input(&fixture))
+        .unwrap_err();
+    assert_eq!(failure.diagnostic.file.as_ref(), Some(&file));
+    assert_eq!(failure.diagnostic.line, Some(6));
+    assert!(!failure.diagnostic.reason.contains(secret));
+    assert!(!captured(&fixture).unwrap_err().contains(secret));
+}
+
+#[test]
+fn standalone_hooks_cfg3_capture_rejects_discovery_changes_after_policy_snapshot() {
+    for mutation in ["add", "edit", "delete"] {
+        let fixture = Fixture::new();
+        fixture.write(&SourceTarget::User, USER);
+        let root = fixture
+            .manager
+            .resource_root(&fixture.workspace)
+            .join("hooks");
+        std::fs::create_dir_all(&root).unwrap();
+        let command =
+            "phase='pre_tool_use'\ndeadline_ms=1000\n[handler]\ntype='command'\nargv=['true']\n";
+        let path = root.join("gate.toml");
+        std::fs::write(&path, command).unwrap();
+        let before = resolved(&fixture).unwrap();
+        let changed = path.clone();
+        let root_changed = root.clone();
+        assert!(
+            fixture
+                .manager
+                .capture_application_at_boundary(&session_input(&fixture), None, move || {
+                    match mutation {
+                        "add" => std::fs::write(root_changed.join("new.toml"), command).unwrap(),
+                        "edit" => std::fs::write(changed, command.replace("1000", "1001")).unwrap(),
+                        "delete" => std::fs::remove_file(changed).unwrap(),
+                        _ => unreachable!(),
+                    }
+                })
+                .is_err(),
+            "{mutation}"
+        );
+        let after = resolved(&fixture).unwrap();
+        assert_ne!(before, after, "{mutation}");
+    }
 }

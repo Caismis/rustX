@@ -490,7 +490,7 @@ async fn issue459_unavailable_selection_survives_reload_and_cold_binding() {
                     .all(|model| model.model.to_string() != "local/b")
             );
             assert!(matches!(
-                runtime.submit_inbound(issue459_text("refused")),
+                runtime.submit_inbound(issue459_text("refused")).await,
                 Err(InboundAdmissionError::ModelUnavailable { .. })
             ));
             runtime
@@ -563,7 +563,10 @@ async fn issue459_changed_selected_profile_is_staged_and_never_overwrites_select
         settled(&fixture, 0).await;
         let invocation = runtime.model_snapshot();
         let mut settlement = SettlementReceiptWait::capture(&runtime);
-        runtime.submit_inbound(issue459_text("request-A")).unwrap();
+        runtime
+            .submit_inbound(issue459_text("request-A"))
+            .await
+            .unwrap();
         fixture.gates[0].wait_entered().await;
         let admitted = host
             .checkpoint()
@@ -854,7 +857,7 @@ async fn issue459_recovery_keeps_the_explicit_summary_policy_explicit() {
             with_summary(Some("deep"), summary_on("local/b"))
         );
         assert!(matches!(
-            runtime.submit_inbound(issue459_text("refused")),
+            runtime.submit_inbound(issue459_text("refused")).await,
             Err(InboundAdmissionError::ModelUnavailable { .. })
         ));
         // Switching only the primary keeps the invalid Summary and is refused.

@@ -7,7 +7,7 @@ discovery, or capability selection.
 
 ## Protocol regeneration note
 
-`protocol/app-server/v83.ts` and `v83.schema.json` are generated from Rust
+`protocol/app-server/v84.ts` and `v84.schema.json` are generated from Rust
 schemars. Regenerate both artifacts from `ExecutionPermissionMode` (exported as
 `ApprovalMode`) with the protocol generator; do not hand-edit generated files.
 

@@ -103,6 +103,7 @@ fn clone_and_fork_with_empty_destinations_are_still_resume_visible() {
         .publish_session(
             &fork,
             SessionNodeOrigin::Fork {
+                source_journal_through: 0,
                 source_session: clone_session,
                 source_node: clone_node.id.clone(),
                 source_surface_revision: revision,
@@ -338,6 +339,7 @@ fn lineage_product_paths_preserve_reused_provider_ids_without_compaction() {
             &tree,
             source_node.clone(),
             SessionNodeOrigin::Fork {
+                source_journal_through: 0,
                 source_session: source_session.clone(),
                 source_node,
                 source_surface_revision: revision,
@@ -590,6 +592,7 @@ fn failed_clone_and_fork_publication_is_not_visible() {
         catalog.publish_session(
             &fork,
             SessionNodeOrigin::Fork {
+                source_journal_through: 0,
                 source_session,
                 source_node,
                 source_surface_revision: revision,
@@ -837,6 +840,7 @@ async fn tree_branch_is_a_distinct_linear_node_and_failed_publication_is_invisib
             &prepared,
             source_node.clone(),
             SessionNodeOrigin::Fork {
+                source_journal_through: 0,
                 source_session: source_session.clone(),
                 source_node,
                 source_surface_revision: revision,
@@ -937,6 +941,7 @@ fn tree_nodes_switch_between_independent_lineages_without_rewind() {
             &prepared_a,
             source_node.clone(),
             SessionNodeOrigin::Fork {
+                source_journal_through: 0,
                 source_session: source_session.clone(),
                 source_node: source_node.clone(),
                 source_surface_revision: revision,
@@ -961,6 +966,7 @@ fn tree_nodes_switch_between_independent_lineages_without_rewind() {
             &prepared_b,
             source_node.clone(),
             SessionNodeOrigin::Fork {
+                source_journal_through: 0,
                 source_session: source_session.clone(),
                 source_node: source_node.clone(),
                 source_surface_revision: revision,

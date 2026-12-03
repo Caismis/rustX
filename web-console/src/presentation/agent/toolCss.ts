@@ -1,5 +1,5 @@
 export const toolCss = {
- root: 'group/tool flex flex-col min-w-0 focus-within:[&_.tl-inspect]:opacity-100 hover:[&_.tl-inspect]:opacity-100 [@media(hover:none)]:[&_.tl-inspect]:opacity-100',
+ root: 'group/tool relative flex flex-col min-w-0 focus-within:[&_.tl-inspect]:opacity-100 hover:[&_.tl-inspect]:opacity-100 [@media(hover:none)]:[&_.tl-inspect]:opacity-100',
  row: 'overflow-hidden aria-expanded:[&_.tl-diff-added]:[color:var(--dsw-alias-state-success-primary)] hover:[&_.tl-diff-added]:[color:var(--dsw-alias-state-success-primary)] aria-expanded:[&_.tl-diff-removed]:[color:var(--dsw-alias-state-error-primary)] hover:[&_.tl-diff-removed]:[color:var(--dsw-alias-state-error-primary)] [color:var(--dsw-alias-label-tertiary)] transition-colors duration-100 motion-reduce:transition-none focus-visible:[color:var(--dsw-alias-label-secondary)] hover:[color:var(--dsw-alias-label-secondary)]',
  leading: 'flex-shrink-0 [color:inherit]',
  chevron: '[color:inherit]',

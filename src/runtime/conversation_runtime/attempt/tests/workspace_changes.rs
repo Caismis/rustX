@@ -138,6 +138,7 @@ async fn cancelled_attempt_does_not_start_a_final_workspace_observation() {
     runtime.activate();
     runtime
         .submit_inbound(text_content("change the file"))
+        .await
         .unwrap();
     let mut parked = model.parked();
     bounded(parked.wait_for(|parked| *parked)).await.unwrap();
@@ -171,7 +172,10 @@ async fn cancelled_attempt_does_not_start_a_final_workspace_observation() {
             .summary(&attempt)
             .is_none()
     );
-    runtime.submit_inbound(text_content("next task")).unwrap();
+    runtime
+        .submit_inbound(text_content("next task"))
+        .await
+        .unwrap();
     assert_eq!(bounded(runtime.attempt_settlement(1)).await.ordinal, 2);
     runtime.shutdown().await.unwrap();
 }
@@ -205,6 +209,7 @@ async fn cancelling_final_observation_releases_terminal_and_handoff_before_obser
     runtime.activate();
     runtime
         .submit_inbound(text_content("change the file"))
+        .await
         .unwrap();
     let release = configuration.wait_until_started().await;
     let attempt = runtime.cancel_active_attempt().unwrap();
@@ -226,7 +231,10 @@ async fn cancelling_final_observation_releases_terminal_and_handoff_before_obser
             .is_none()
     );
     // A new task completes while the old observation is still held.
-    runtime.submit_inbound(text_content("next task")).unwrap();
+    runtime
+        .submit_inbound(text_content("next task"))
+        .await
+        .unwrap();
     assert_eq!(bounded(runtime.attempt_settlement(1)).await.ordinal, 2);
     let _ = release.send(());
     runtime.shutdown().await.unwrap();

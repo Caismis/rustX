@@ -25,6 +25,7 @@ async fn title_publishes_independently_then_reopen_and_primary_changes_never_reg
         managed
             .client()
             .submit_inbound(input("first title task"))
+            .await
             .unwrap();
         f.gates[0].wait_entered().await;
         f.gates[1].wait_entered().await;
@@ -73,6 +74,7 @@ async fn title_publishes_independently_then_reopen_and_primary_changes_never_reg
         reopened
             .client()
             .submit_inbound(input("later task"))
+            .await
             .unwrap();
         reopened
             .inspect_runtime()
@@ -104,6 +106,7 @@ async fn manual_rename_during_title_inference_prevents_publication_without_erasi
         managed
             .client()
             .submit_inbound(input("rename race"))
+            .await
             .unwrap();
         f.gates[1].wait_entered().await;
         f.manager

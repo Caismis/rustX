@@ -15,7 +15,7 @@ use std::time::Instant;
 use rmcp::model::ClientRequest;
 use rmcp::service::RoleClient;
 
-use crate::tools::executor::ToolExecutionContext;
+use super::invocation::McpProtocolContext;
 
 use super::outcome::{
     McpPhysicalOutcome, McpResponseOutcome, PostFrontierCancellation, RemoteCancellation,
@@ -66,7 +66,7 @@ impl McpServerRuntime {
         &self,
         request: ClientRequest,
         ownership: McpRequestOwnership<'_>,
-        context: &ToolExecutionContext<'_>,
+        context: &dyn McpProtocolContext,
         generation: u64,
         started: Instant,
     ) -> McpPhysicalOutcome {
@@ -81,6 +81,12 @@ impl McpServerRuntime {
         // A generation that already violated the protocol never serves
         // another request as healthy, whether the violation arrived during an
         // earlier call or while the connection was idle.
+        if ownership.progress_of.is_some() && !context.authorize_call() {
+            return McpPhysicalOutcome::Refused {
+                result: Box::new(failed_mcp("MCP hook authorization changed", started)),
+                detail: "MCP hook authorization changed".into(),
+            };
+        }
         if let Some(violation) = self.poisoned_protocol_violation().await {
             return McpPhysicalOutcome::Refused {
                 result: Box::new(failed_mcp(&violation, started)),
@@ -105,9 +111,9 @@ impl McpServerRuntime {
         // The one exempt request is the cooperative `tasks/cancel`, which
         // exists *because* cancellation won and would be self-defeating to
         // refuse for that reason.
-        if ownership.refused_by_cancellation() && context.cancellation.is_cancelled() {
+        if ownership.refused_by_cancellation() && context.cancellation().is_cancelled() {
             return McpPhysicalOutcome::RefusedByCancellation {
-                reason: context.cancellation.reason(),
+                reason: context.cancellation().reason(),
             };
         }
         #[cfg(test)]
@@ -119,14 +125,22 @@ impl McpServerRuntime {
         // Polling the enqueue while holding the epoch guard makes a received
         // list_changed and the effect frontier choose exactly one winner.
         // Pending releases the guard; a later poll must validate again.
+        let mut authorization_changed = false;
         let enqueued = tokio::select! {
             biased;
-            () = context.cancellation.cancelled(), if ownership.refused_by_cancellation() => {
+            () = context.cancellation().cancelled(), if ownership.refused_by_cancellation() => {
                 return McpPhysicalOutcome::RefusedByCancellation {
-                    reason: context.cancellation.reason(),
+                    reason: context.cancellation().reason(),
                 };
             }
             enqueued = std::future::poll_fn(|cx| {
+                // Hook authority can change while readiness awaits or enqueue
+                // stays Pending. Recheck at every I/O poll, before acquiring
+                // invalidation: the callback may itself inspect the catalog.
+                if ownership.progress_of.is_some() && !context.authorize_call() {
+                    authorization_changed = true;
+                    return std::task::Poll::Ready(None);
+                }
                 let epoch = self.invalidation.lock();
                 if ownership
                     .catalog_epoch
@@ -138,10 +152,14 @@ impl McpServerRuntime {
             }) => enqueued,
         };
         let Some(enqueued) = enqueued else {
-            const STALE: &str = "MCP catalog changed before tools/call dispatch; refresh and adopt the validated catalog";
+            let detail = if authorization_changed {
+                "MCP hook authorization changed"
+            } else {
+                "MCP catalog changed before tools/call dispatch; refresh and adopt the validated catalog"
+            };
             return McpPhysicalOutcome::Refused {
-                result: Box::new(failed_mcp(STALE, started)),
-                detail: STALE.to_owned(),
+                result: Box::new(failed_mcp(detail, started)),
+                detail: detail.to_owned(),
             };
         };
         let mut handle = match enqueued {
@@ -238,7 +256,7 @@ impl McpServerRuntime {
                 // the deterministic winner of the response-versus-
                 // cancellation race.
                 response = &mut handle.rx => break response,
-                () = context.cancellation.cancelled(), if ownership.arbitrated_by_cancellation() => {
+                () = context.cancellation().cancelled(), if ownership.arbitrated_by_cancellation() => {
                     // Liveness evidence that already arrived is never
                     // discarded by arbitration: it genuinely happened before
                     // the cancellation intent won.
@@ -318,7 +336,7 @@ impl McpServerRuntime {
             tokio::select! {
                 biased;
                 () = admission.released() => {},
-                () = context.cancellation.cancelled(), if ownership.arbitrated_by_cancellation() => {
+                () = context.cancellation().cancelled(), if ownership.arbitrated_by_cancellation() => {
                     let termination = admission.terminate();
                     terminated_local_request = termination.terminated_local_request();
                     termination.settled().await;

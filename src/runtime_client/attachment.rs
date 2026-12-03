@@ -251,11 +251,11 @@ impl RuntimeAttachment {
     /// Submit through native admission; no request/correlation envelope is involved.
     /// # Errors
     /// Closed attachments and native admission failures are explicit.
-    pub fn submit_inbound(
+    pub async fn submit_inbound(
         &self,
         content: Vec<crate::message::types::UserContentBlock>,
     ) -> Result<RuntimeClientResult, RuntimeClientError> {
-        self.access(true)?.submit_inbound(content)
+        self.access(true)?.submit_inbound(content).await
     }
 
     /// Request cancellation through the native attempt owner.
@@ -362,7 +362,9 @@ impl RuntimeAttachment {
             RuntimeClientRequest::Initialize { .. } => Err(RuntimeClientError::InvalidRequest {
                 message: "the attachment is already initialized".to_owned(),
             }),
-            RuntimeClientRequest::SubmitInbound { content, .. } => inner.submit_inbound(content),
+            RuntimeClientRequest::SubmitInbound { .. } => {
+                unreachable!("human submission is asynchronous")
+            }
             RuntimeClientRequest::CancelCurrentAttempt { .. } => inner.cancel_current_attempt(),
             RuntimeClientRequest::CompactContext { .. } => {
                 unreachable!("manual compaction is handled asynchronously")
@@ -529,6 +531,9 @@ impl RuntimeAttachment {
         }
 
         let domain_result = match &request {
+            RuntimeClientRequest::SubmitInbound { content, .. } => {
+                Some(inner.submit_inbound(content.clone()).await)
+            }
             RuntimeClientRequest::TraceLocateTool { locator, .. } => {
                 Some(inner.trace_locate_tool(locator.clone()).await)
             }

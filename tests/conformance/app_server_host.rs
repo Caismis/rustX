@@ -565,7 +565,7 @@ async fn three_clients_broadcast_first_response_error_and_invalid_payload_commit
                 assert!(String::from(locator).starts_with("save:"));
             }
             assert!(matches!(generic.callback().await,ServerMessage::Resolved {..}));
-            assert!(matches!(first.rpc(Method::InboundSubmissionLookup {target:a.clone(),input_id}).await,MethodResult::InboundSubmission {acceptance:Some(_)}));
+            assert!(matches!(first.rpc(Method::InboundSubmissionLookup {target:a.clone(),input_id}).await,MethodResult::InboundSubmission {acceptance:Some(_), ..}));
             let access=sessions.acquire_session(&session.id,Some(&thread.node_id)).await.unwrap();
             let store=SqliteConversationStore::open_existing(thread.id.clone(),&access.database_path).unwrap();
             let canonical=store.load_canonical().unwrap(); let results:Vec<_>=canonical.iter().filter_map(|message|if let MessageBlock::Tool(tool)=message {Some(&tool.result)}else{None}).collect();
@@ -789,7 +789,8 @@ async fn shared_start_steer_sparse_queue_stale_controls_and_disconnect_use_one_n
                     })
                     .await,
                 MethodResult::InboundSubmission {
-                    acceptance: Some(_)
+                    acceptance: Some(_),
+                    ..
                 }
             ));
         }

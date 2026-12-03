@@ -43,7 +43,10 @@ async fn issue459_inbound_accepted_before_publication_waits_for_explicit_recover
         let gate = Arc::new(crate::runtime::conversation_runtime::Gate::default());
         let release = gate.arm_scoped();
         runtime.install_configuration_admission_gate(gate.clone());
-        runtime.submit_inbound(issue459_text("queued")).unwrap();
+        runtime
+            .submit_inbound(issue459_text("queued"))
+            .await
+            .unwrap();
         tokio::task::spawn_blocking(move || gate.wait_entered())
             .await
             .unwrap();
@@ -170,7 +173,7 @@ async fn issue459_removed_model_with_instructions_change_commits_and_recovers_ex
             "issue459 new instructions"
         );
         assert!(matches!(
-            runtime.submit_inbound(issue459_text("refused")),
+            runtime.submit_inbound(issue459_text("refused")).await,
             Err(InboundAdmissionError::ModelUnavailable { .. })
         ));
         assert_eq!(
@@ -193,7 +196,7 @@ async fn issue459_removed_model_with_instructions_change_commits_and_recovers_ex
         assert_eq!(runtime.model_view(), view);
         assert_eq!(retained().session_model(), &model("local/c"));
         let mut settlement = SettlementReceiptWait::capture(&runtime);
-        runtime.submit_inbound(issue459_text("on c")).unwrap();
+        runtime.submit_inbound(issue459_text("on c")).await.unwrap();
         fixture.gates[0].wait_entered().await;
         fixture.gates[0].release();
         settlement.wait().await;
@@ -285,7 +288,7 @@ async fn issue459_cold_session_receives_mixed_publication_on_residency() {
             "issue459 new instructions"
         );
         assert!(matches!(
-            runtime.submit_inbound(issue459_text("refused")),
+            runtime.submit_inbound(issue459_text("refused")).await,
             Err(InboundAdmissionError::ModelUnavailable { .. })
         ));
 
@@ -463,7 +466,10 @@ async fn issue459_removed_profile_with_capability_change_commits_and_recovers_ex
         runtime.settle_configuration_resources().await;
         assert_eq!(Arc::strong_count(&registry), 1);
         let mut settlement = SettlementReceiptWait::capture(&runtime);
-        runtime.submit_inbound(issue459_text("on deep")).unwrap();
+        runtime
+            .submit_inbound(issue459_text("on deep"))
+            .await
+            .unwrap();
         fixture.gates[0].wait_entered().await;
         fixture.gates[0].release();
         settlement.wait().await;

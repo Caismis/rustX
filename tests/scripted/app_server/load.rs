@@ -40,7 +40,7 @@ async fn failed_flight_is_shared_retryable_and_isolated_from_running_b() {
         let f = Fixture::new().await;
         let b = f.load(1).await.unwrap().unwrap();
         let live_b = b.inspect_runtime().unwrap();
-        live_b.submit_inbound(input("request-B")).unwrap();
+        live_b.submit_inbound(input("request-B")).await.unwrap();
         f.gates[1].wait_entered().await;
         let id = f.id(0).await;
         let probe = f.manager.probe(&id);
@@ -88,13 +88,13 @@ async fn different_conversations_overlap_provider_and_keep_durable_state_isolate
             .host()
             .attach(crate::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
             .unwrap();
-        live_a.submit_inbound(input("request-A")).unwrap();
+        live_a.submit_inbound(input("request-A")).await.unwrap();
         f.gates[0].wait_entered().await;
         // The actual admitted attachment disconnects during the provider turn.
         drop(attachment);
         let b = f.load(1).await.unwrap().unwrap();
         let live_b = b.inspect_runtime().unwrap();
-        live_b.submit_inbound(input("request-B")).unwrap();
+        live_b.submit_inbound(input("request-B")).await.unwrap();
         f.gates[1].wait_entered().await;
         assert_eq!(f.manager.diagnostics().active_roots, 2);
         assert_eq!(f.manager.diagnostics().loaded, 2);
@@ -204,7 +204,7 @@ async fn cold_reload_recovers_accepted_history_without_another_provider_request_
         let f = Fixture::with_session_count(None, 1).await;
         let a = f.load(0).await.unwrap().unwrap();
         let live = a.inspect_runtime().unwrap();
-        live.submit_inbound(input("request-A")).unwrap();
+        live.submit_inbound(input("request-A")).await.unwrap();
         f.gates[0].wait_entered().await;
         let done = live.settlement_signal().notified();
         f.gates[0].release();
@@ -279,7 +279,7 @@ async fn native_composition_failure_does_not_touch_running_b() {
         let f = Fixture::new().await;
         let b = f.load(1).await.unwrap().unwrap();
         let live_b = b.inspect_runtime().unwrap();
-        live_b.submit_inbound(input("request-B")).unwrap();
+        live_b.submit_inbound(input("request-B")).await.unwrap();
         f.gates[1].wait_entered().await;
         let access = f
             .manager
@@ -372,7 +372,7 @@ async fn native_activation_never_holds_the_global_registry_lock() {
         assert!(!another_a.is_finished());
         let b = f.load(1).await.unwrap().unwrap();
         let live_b = b.inspect_runtime().unwrap();
-        live_b.submit_inbound(input("request-B")).unwrap();
+        live_b.submit_inbound(input("request-B")).await.unwrap();
         f.gates[1].wait_entered().await;
         let done = live_b.settlement_signal().notified();
         f.gates[1].release();

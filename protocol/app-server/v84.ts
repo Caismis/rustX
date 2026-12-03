@@ -1219,6 +1219,7 @@ export type Request1 =
       method: 'inbound/edit';
       params: {
         target: AttachmentTarget;
+        editId: string;
         expected: PendingInboundRef;
         text: string;
       };
@@ -1282,6 +1283,13 @@ export type Request1 =
         target: SourceTarget;
         model: ModelRef;
         source: ModelProbeSource;
+      };
+    }
+  | {
+      method: 'hooks/list';
+      params: {
+        target: SourceTarget;
+        execution_session?: SessionId | null;
       };
     }
   | {
@@ -2873,6 +2881,7 @@ export type MethodResult =
     }
   | {
       acceptance?: InboundAcceptance | null;
+      gate?: HookSubmissionStatus | null;
       type: 'inbound_submission';
     }
   | {
@@ -3277,6 +3286,10 @@ export type MethodResult =
       type: 'model_probe';
     }
   | {
+      rules: CatalogRule[];
+      type: 'hook_catalog';
+    }
+  | {
       authority: WorkspaceCatalogAuthority;
       source?: SourceView | null;
       type: 'mcp_source';
@@ -3517,6 +3530,27 @@ export type ThreadStatus =
  * via the `definition` "ThreadActiveFlag".
  */
 export type ThreadActiveFlag = 'waitingOnApproval' | 'waitingOnUserInput';
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "HookSubmissionStatus".
+ */
+export type HookSubmissionStatus =
+  | {
+      status: 'checking';
+    }
+  | {
+      status: 'authorized';
+    }
+  | {
+      status: 'accepted';
+    }
+  | {
+      reason: string;
+      status: 'rejected';
+    }
+  | {
+      status: 'unconsumed';
+    };
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "TurnInputDisposition".
@@ -3928,6 +3962,12 @@ export type TraceFieldSource =
  * via the `definition` "TraceFieldKind".
  */
 export type TraceFieldKind =
+  | 'hook_input'
+  | 'hook_outcome'
+  | 'hook_stdout'
+  | 'hook_stderr'
+  | 'hook_mcp_arguments'
+  | 'hook_mcp_reply'
   | 'request_id'
   | 'provisional_message_id'
   | 'provenance'
@@ -4128,6 +4168,7 @@ export type TraceCompactionOutcome =
  */
 export type TraceKind =
   | (
+      | 'hook'
       | 'attempt'
       | 'step'
       | 'request'
@@ -4186,6 +4227,7 @@ export type TraceToolCatalogState = 'initial' | 'changed' | 'unchanged' | 'previ
  * via the `definition` "NativeContextContributor".
  */
 export type NativeContextContributor =
+  | 'hook_continuation'
   | 'goal_status'
   | 'workspace_instructions'
   | 'skill_guidance'
@@ -4216,6 +4258,7 @@ export type CertifiedExtensionIdentity = string;
  * via the `definition` "TraceContextKind".
  */
 export type TraceContextKind =
+  | 'hook_continuation'
   | 'native_environment'
   | 'goal_status'
   | 'runtime_tool_observation'
@@ -4599,6 +4642,7 @@ export type UserContentBlock =
  * via the `definition` "ContextKind".
  */
 export type ContextKind =
+  | 'hook_continuation'
   | 'native_environment'
   | {
       goal_status: GoalSnapshot;
@@ -6799,6 +6843,39 @@ export type CredentialSourceView =
       type: 'environment';
     };
 /**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "HookPhase".
+ */
+export type HookPhase =
+  'session_start' | 'user_prompt_submit' | 'pre_tool_use' | 'post_tool_use' | 'stop';
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "HookHandler".
+ */
+export type HookHandler =
+  | {
+      /**
+       * @minItems 1
+       */
+      argv: [string, ...string[]];
+      cwd?: string | null;
+      env?: {
+        [k: string]: string;
+      };
+      sensitive_env?: {
+        [k: string]: EnvironmentReference;
+      };
+      type: 'command';
+    }
+  | {
+      server: McpServerId;
+      tool: string;
+      arguments: {
+        [k: string]: unknown;
+      };
+      type: 'mcp_tool';
+    };
+/**
  * Values are never included: provenance cannot expose credentials or environment values.
  *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -6836,6 +6913,17 @@ export type Origin =
  * via the `definition` "ModelProbeOutcome".
  */
 export type ModelProbeOutcome = 'connected' | 'rejected' | 'unavailable' | 'timed_out';
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "HandlerKind".
+ */
+export type HandlerKind = 'command' | 'mcp_tool';
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "CatalogStatus".
+ */
+export type CatalogStatus =
+  'active' | 'missing_grant' | 'verification_required' | 'target_changed' | 'handler_unavailable';
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "McpProbeOutcome".
@@ -8098,6 +8186,12 @@ export type TodoStatus = 'pending' | 'in_progress' | 'completed' | 'deleted';
  */
 export type TraceInspectionContent =
   | {
+      run: HookRunIdentity;
+      outcome?: HookOutcome | null;
+      disposition?: HookDisposition | null;
+      type: 'hook';
+    }
+  | {
       type: 'lifecycle';
     }
   | {
@@ -8118,6 +8212,65 @@ export type TraceInspectionContent =
       workflow_id: WorkflowId;
       type: 'workflow';
     };
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "HookOutcome".
+ */
+export type HookOutcome =
+  | {
+      reply: HookDecision;
+      status: 'returned';
+    }
+  | {
+      detail: string;
+      status: 'handler_failed';
+    }
+  | {
+      status: 'timed_out';
+    }
+  | {
+      status: 'outcome_unknown';
+    }
+  | {
+      status: 'phase_budget_exhausted';
+    };
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "HookDecision".
+ */
+export type HookDecision =
+  | {
+      decision: 'allow';
+    }
+  | {
+      reason: string;
+      decision: 'deny';
+    }
+  | {
+      decision: 'observe';
+    }
+  | {
+      reason: string;
+      decision: 'continue_once';
+    };
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "HookDisposition".
+ */
+export type HookDisposition =
+  | 'applied'
+  | 'observed'
+  | 'denied'
+  | 'phase_budget_exhausted'
+  | 'skipped_by_native_policy'
+  | 'skipped_after_decision'
+  | 'skipped_after_prior_failure'
+  | 'displaced_by_cancellation'
+  | 'displaced_by_steering'
+  | 'displaced_by_recovery_terminal'
+  | 'displaced_by_revision'
+  | 'observed_before_attempt_terminal'
+  | 'recorded_before_recovery_terminal';
 /**
  * Preparation strategy, not another model capability or user-facing setting.
  *
@@ -20588,6 +20741,15 @@ export interface RuntimeLayer {
   providers?: {
     [k: string]: ProviderView;
   } | null;
+  hooks?: HookRule[] | null;
+  hook_grants?: WorkspaceHookGrant[] | null;
+  phase_budget_ms?: {
+    post_tool_use?: string;
+    pre_tool_use?: string;
+    session_start?: string;
+    stop?: string;
+    user_prompt_submit?: string;
+  } | null;
   models?: {
     [k: string]: Model;
   } | null;
@@ -20620,6 +20782,27 @@ export interface ProviderView {
   protocol: ModelProtocol;
   base_url: string;
   credential: CredentialSourceView;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "HookRule".
+ */
+export interface HookRule {
+  id: string;
+  phase: HookPhase;
+  handler: HookHandler;
+  deadline_ms: string;
+  tool_id?: ToolId | null;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "WorkspaceHookGrant".
+ */
+export interface WorkspaceHookGrant {
+  workspace: string;
+  rule_id: string;
+  execution_digest: string;
+  tool_contract_digest?: string | null;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -20893,6 +21076,19 @@ export interface EffectiveCollection {
   field: EffectiveFieldName;
   total: number;
   kind: string;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "CatalogRule".
+ */
+export interface CatalogRule {
+  id: string;
+  phase: HookPhase;
+  handler: HandlerKind;
+  tool_id?: ToolId | null;
+  source: SourceScope;
+  source_file: string;
+  status: CatalogStatus;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -22427,6 +22623,17 @@ export interface TraceInspectionHead {
   kind: TraceKind;
   record: TraceRecord;
   content: TraceInspectionContent;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "HookRunIdentity".
+ */
+export interface HookRunIdentity {
+  ledger_position?: string | null;
+  run_id: string;
+  phase: HookPhase;
+  scoped_rule_id: string;
+  tool_call_id?: ToolCallId | null;
 }
 /**
  * An operation-owned page; continuation is an exclusive Journal coordinate.

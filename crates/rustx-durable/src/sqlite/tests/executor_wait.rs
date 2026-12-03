@@ -82,6 +82,7 @@ fn a_busy_store_writer_does_not_park_its_tokio_worker() {
 #[test]
 fn a_connection_wait_does_not_park_its_tokio_worker() {
     let owner = Arc::new(ConnectionOwner {
+        hook_clock: crate::sqlite::hooks::HookClock::default(),
         manifest: manifest::Owner::uninstalled(),
         append_validation: append_validation::Owner::uninstalled(),
         response: observation_response::Owner::uninstalled(),

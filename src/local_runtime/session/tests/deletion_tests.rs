@@ -172,6 +172,7 @@ fn deletion_tree_membership_excludes_independent_fork_clone_and_shared_resources
         .publish_session(
             &fork,
             SessionNodeOrigin::Fork {
+                source_journal_through: 0,
                 source_session: session.clone(),
                 source_node: node,
                 source_surface_revision: revision,

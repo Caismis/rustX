@@ -176,6 +176,7 @@ pub mod context {
 
 pub mod goal;
 pub mod goal_lifecycle;
+pub mod hooks;
 
 pub mod runtime {
     pub use cancellation::{CancellationCause, CancellationSignal, ExecutionCancellation};

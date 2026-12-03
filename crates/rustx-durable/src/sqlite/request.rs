@@ -191,6 +191,11 @@ impl RequestStore for SqliteConversationStore {
             &associations,
             admission_epoch,
         )?;
+        if context.iter().any(|message|matches!(message,MessageBlock::User(user) if user.kind==rustx_types::message::types::InboundKind::Context(rustx_types::message::types::ContextKind::HookContinuation))) {
+            let boundary=super::recovery_frontier::read(&transaction)?.stop_boundary.ok_or_else(||storage("hook continuation has no durable owner"))?;
+            if !matches!(boundary.state,crate::hooks::StopBoundaryState::ContinuationQueued{..}) || persisted.started.attempt_id.as_ref()!=Some(&boundary.attempt_id) {return Err(storage("hook continuation belongs to another Attempt"));}
+            self.hook_journal().retire_stop(&transaction,&boundary.attempt_id,rustx_types::hooks::HookDisposition::Applied,false)?;
+        }
         process_death::reach("before:commit_model_turn_start");
         transaction.commit().map_err(|error| {
             crate::sqlite::sqlite_error(&error, format!("request start commit: {error}"))

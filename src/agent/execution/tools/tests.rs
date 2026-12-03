@@ -693,3 +693,276 @@ async fn plan_write_refuses_when_authorized_plan_target_is_replaced_before_execu
         "PLAN.md remains the swapped symlink rather than being rewritten as the authorized file"
     );
 }
+
+const OBSERVER_BUDGET_MS: u64 = 5_000;
+
+fn mixed_hook_rules() -> crate::local_runtime::authoring::RuntimeLayer {
+    let rule = |id: &str, phase: &str, command: &str| serde_json::json!({"id":id,"phase":phase,"deadline_ms":10000,"handler":{"type":"command","argv":["/bin/sh","-c",command]}});
+    let mut veto = rule(
+        "gate",
+        "pre_tool_use",
+        r#"cat >/dev/null && printf '%s' '{"version":1,"result":{"decision":"deny","reason":"blocked"}}'"#,
+    );
+    veto["tool_id"] = serde_json::json!("fixture:first");
+    let post = rule(
+        "observer",
+        "post_tool_use",
+        r#"cat >> observed && printf '%s' '{"version":1,"result":{"decision":"observe"}}'"#,
+    );
+    serde_json::from_value(serde_json::json!({"hooks":[veto,post],"phase_budget_ms":{"post_tool_use":OBSERVER_BUDGET_MS}})).unwrap()
+}
+
+fn slow_sibling_batch(calls: &[ToolCall; 2]) -> (ToolRegistry, tokio::task::JoinHandle<()>) {
+    let mut registry = ToolRegistry::new();
+    let (reported, mut parked) = watch::channel(false);
+    let release = Arc::new(tokio::sync::Notify::new());
+    registry
+        .register(
+            InstantTool::definition(calls[0].tool_id.as_str(), &calls[0].name),
+            Arc::new(InstantTool),
+        )
+        .unwrap();
+    registry
+        .register(
+            InstantTool::definition(calls[1].tool_id.as_str(), &calls[1].name),
+            Arc::new(ParkedProgressTool {
+                reported,
+                release: release.clone(),
+            }),
+        )
+        .unwrap();
+    let worker = tokio::spawn(async move {
+        parked.wait_for(|parked| *parked).await.unwrap();
+        // The business executor alone outlives the whole observer budget.
+        tokio::time::sleep(std::time::Duration::from_millis(OBSERVER_BUDGET_MS + 1)).await;
+        release.notify_one();
+    });
+    (registry, worker)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn hook_veto_and_observer_share_the_native_sibling_result_batch() {
+    use crate::durable::{CanonicalStore, JournalStore};
+    let calls = ["first", "second"].map(|name| ToolCall {
+        id: ToolCallId::new(format!("call-{name}")),
+        tool_id: ToolId::new(format!("fixture:{name}")),
+        name: name.into(),
+        arguments: crate::scripted_suites::common::tool_call_envelope(serde_json::json!({})),
+    });
+    let adapter = Arc::new(ScriptedAdapter::new(vec![
+        workflow_output_turn(&calls, None),
+        workflow_output_turn(&[], Some("done")),
+    ]));
+    let request = request(&adapter);
+    let store = Arc::new(
+        crate::durable::SqliteConversationStore::in_memory(request.conversation_id.clone())
+            .unwrap(),
+    );
+    let fixture = tool_runtime_with_store_and_execution(
+        request.conversation_id.as_str(),
+        Some(store.clone()),
+    );
+    let mut tools = (*fixture).clone();
+    let config = mixed_hook_rules();
+    tools.hooks = Some(Arc::new(
+        crate::runtime::hooks::lifecycle::LifecycleHooks::new(
+            Arc::new(config.resolve().unwrap()),
+            crate::credentials::CredentialSnapshot::default(),
+            tools.workspace().execution_scope().cloned(),
+            tools.workspace().root().into(),
+        ),
+    ));
+    let (registry, release) = slow_sibling_batch(&calls);
+    let lease = capability_lease(registry, &tools).await.into_lease();
+    let cancel = AgentCancellation::new(CancellationReason::UserRequested);
+    let execution = AgentExecution::new(
+        request,
+        lease,
+        &cancel,
+        crate::scripted_suites::support::default_execution_policy(),
+        runtime(&adapter),
+        &tools,
+        crate::agent::AttemptLifecycle::inert(),
+    )
+    .unwrap();
+    let result = execution.run().await;
+    release.await.unwrap();
+    assert!(
+        result.durable_failure.is_none(),
+        "{:?}",
+        result.durable_failure
+    );
+    let rows = store.load_canonical().unwrap();
+    let results = rows
+        .iter()
+        .filter_map(|m| {
+            if let crate::message::types::MessageBlock::Tool(t) = m {
+                Some(t)
+            } else {
+                None
+            }
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(results.len(), 2);
+    assert_eq!(results[0].tool_call_id, calls[0].id);
+    assert!(matches!(
+        results[0].result.status,
+        ToolExecutionStatus::Denied { .. }
+    ));
+    assert_eq!(results[1].tool_call_id, calls[1].id);
+    assert_eq!(results[1].result.status, ToolExecutionStatus::Success);
+    let seen: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(tools.workspace().root().join("observed")).unwrap())
+            .unwrap();
+    assert_eq!(seen["tool_call_id"], "call-second");
+    let events = store.read_events(None, 128).unwrap().events;
+    let receipt = events
+        .iter()
+        .find(|e| {
+            matches!(
+                &e.event,
+                RuntimeEvent::HookRunSettled {
+                    disposition: rustx_types::hooks::HookDisposition::Denied,
+                    ..
+                }
+            )
+        })
+        .unwrap();
+    assert!(
+        events
+            .iter()
+            .filter(|e| matches!(&e.event, RuntimeEvent::ToolMessageCommitted { .. }))
+            .all(|e| e.sequence < receipt.sequence)
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[allow(clippy::too_many_lines)] // Keep the cancellation cut and its native result/journal evidence together.
+async fn pre_tool_cancel_keeps_canonical_before_start_status() {
+    use crate::durable::{CanonicalStore, JournalStore};
+    use crate::message::types::MessageBlock;
+    use rustx_types::hooks::HookDisposition;
+    use rustx_types::tools::types::ToolCancellationPhase;
+
+    let call = ToolCall {
+        id: ToolCallId::new("call-cancel-gate"),
+        tool_id: ToolId::new("fixture:gate"),
+        name: "gate".into(),
+        arguments: crate::scripted_suites::common::tool_call_envelope(serde_json::json!({})),
+    };
+    let adapter = Arc::new(ScriptedAdapter::new(vec![workflow_output_turn(
+        std::slice::from_ref(&call),
+        None,
+    )]));
+    let request = request(&adapter);
+    let store = Arc::new(
+        crate::durable::SqliteConversationStore::in_memory(request.conversation_id.clone())
+            .unwrap(),
+    );
+    let fixture = tool_runtime_with_store_and_execution(
+        request.conversation_id.as_str(),
+        Some(store.clone()),
+    );
+    let mut tools = (*fixture).clone();
+    let config: crate::local_runtime::authoring::RuntimeLayer = serde_json::from_value(serde_json::json!({"hooks": [{
+        "id":"gate", "phase":"pre_tool_use", "deadline_ms": 5000,
+        "handler":{"type":"command", "argv":["/bin/sh", "-c", "cat >/dev/null && touch gate-started && exec sleep 60"]},
+    }, {
+        "id":"next", "phase":"pre_tool_use", "deadline_ms": 5000,
+        "handler":{"type":"command", "argv":["/bin/sh", "-c", "touch next-gate-started"]},
+    }]})).unwrap();
+    tools.hooks = Some(Arc::new(
+        crate::runtime::hooks::lifecycle::LifecycleHooks::new(
+            Arc::new(config.resolve().unwrap()),
+            crate::credentials::CredentialSnapshot::default(),
+            tools.workspace().execution_scope().cloned(),
+            tools.workspace().root().into(),
+        ),
+    ));
+    let mut registry = ToolRegistry::new();
+    registry
+        .register(
+            InstantTool::definition(call.tool_id.as_str(), &call.name),
+            Arc::new(InstantTool),
+        )
+        .unwrap();
+    let lease = capability_lease(registry, &tools).await.into_lease();
+    let cancel = AgentCancellation::new(CancellationReason::UserRequested);
+    let execution = AgentExecution::new(
+        request,
+        lease,
+        &cancel,
+        crate::scripted_suites::support::default_execution_policy(),
+        runtime(&adapter),
+        &tools,
+        crate::agent::AttemptLifecycle::inert(),
+    )
+    .unwrap();
+    let marker = tools.workspace().root().join("gate-started");
+    let cancel_inflight = async {
+        tokio::time::timeout(std::time::Duration::from_secs(4), async {
+            while !marker.exists() {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("gate started before cancellation");
+        cancel.cancel();
+    };
+    let (result, ()) = tokio::join!(execution.run(), cancel_inflight);
+    assert!(
+        result.durable_failure.is_none(),
+        "{:?}",
+        result.durable_failure
+    );
+    let status = store
+        .load_canonical()
+        .unwrap()
+        .into_iter()
+        .find_map(|message| match message {
+            MessageBlock::Tool(tool) => Some(tool.result.status.clone()),
+            _ => None,
+        })
+        .unwrap();
+    let journal = store.read_events(None, 128).unwrap();
+    let tool_starts = journal
+        .events
+        .iter()
+        .filter(|e| matches!(e.event, RuntimeEvent::ToolExecutionStarted { .. }))
+        .count();
+    let (outcome, disposition) = journal
+        .events
+        .iter()
+        .find_map(|e| match &e.event {
+            RuntimeEvent::HookRunSettled {
+                run,
+                outcome,
+                disposition,
+                ..
+            } if run.scoped_rule_id == "user:gate" => Some((outcome.clone(), *disposition)),
+            _ => None,
+        })
+        .expect("gate settled");
+    assert!(journal.events.iter().any(|entry| matches!(&entry.event,
+        RuntimeEvent::HookRunSettled { run, outcome: None, disposition: HookDisposition::DisplacedByCancellation, .. }
+        if run.scoped_rule_id == "user:next")));
+    assert!(!tools.workspace().root().join("next-gate-started").exists());
+    assert_eq!(
+        outcome,
+        Some(rustx_types::hooks::HookOutcome::HandlerFailed {
+            detail: "hook cancelled".into()
+        })
+    );
+    assert_eq!(
+        (tool_starts, status, Some(disposition)),
+        (
+            0,
+            ToolExecutionStatus::Cancelled {
+                phase: ToolCancellationPhase::BeforeStart,
+                reason: CancellationReason::UserRequested
+            },
+            Some(HookDisposition::DisplacedByCancellation),
+        )
+    );
+}

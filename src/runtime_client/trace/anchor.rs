@@ -342,6 +342,55 @@ impl TraceProjection<'_> {
                 facts.native_id.clone_from(native_id);
                 vec![K::InteractionSettled]
             }
+            D::Hook {
+                run,
+                outcome,
+                disposition,
+            } => {
+                use rustx_types::hooks::{HookDecision, HookOutcome};
+                facts.kind = TraceKind::Hook;
+                facts.state = TraceState::Pending;
+                facts.preview = Some(TracePreview::of(&run.scoped_rule_id));
+                facts.native_id = Some(run.run_id.clone());
+                facts.originating_tool_call_id.clone_from(&run.tool_call_id);
+                facts.has_detail = true;
+                let settled = if disposition.is_none() {
+                    self.ending(anchor.sequence, &[K::HookRunSettled])?
+                } else {
+                    None
+                };
+                let (outcome, disposition, at) = match settled.as_ref() {
+                    Some(end)
+                        if let D::Hook {
+                            outcome,
+                            disposition,
+                            ..
+                        } = &end.fact =>
+                    {
+                        facts.fields.extend(end.fields.iter().cloned());
+                        (outcome, disposition, end.timestamp)
+                    }
+                    _ => (outcome, disposition, anchor.timestamp),
+                };
+                if disposition.is_some() {
+                    facts.timing.ended_at = Some(at);
+                    facts.timing.duration_ms =
+                        u64::try_from((at - anchor.timestamp).num_milliseconds()).ok();
+                    facts.state = match outcome {
+                        Some(HookOutcome::Returned {
+                            reply: HookDecision::Deny { .. },
+                        }) => TraceState::Denied,
+                        Some(HookOutcome::Returned { .. }) => TraceState::Completed,
+                        Some(HookOutcome::TimedOut | HookOutcome::PhaseBudgetExhausted) => {
+                            TraceState::TimedOut
+                        }
+                        Some(HookOutcome::OutcomeUnknown) => TraceState::OutcomeUnknown,
+                        Some(HookOutcome::HandlerFailed { .. }) => TraceState::Failed,
+                        None => TraceState::Skipped,
+                    };
+                }
+                Vec::new()
+            }
             D::Configuration { change } => configuration_start(facts, change),
             D::CanonicalToolCommit { .. } | D::CompactionStatus { .. } | D::Terminal(_) => {
                 return Err(ConversationStoreError::InvalidReference(

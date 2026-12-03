@@ -93,6 +93,8 @@ impl FinalFixture {
             ModelFinishReason::Stop
         };
         ModelTurnSettlement {
+            pre_tool_hooks: None,
+                stop_hooks: None,
             start: &self.start,
             provider: self.event(
                 "provider",

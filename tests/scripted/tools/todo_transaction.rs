@@ -401,14 +401,23 @@ async fn the_projection_follows_a_committed_todo_result() {
     let subscription = attachment
         .subscribe_events(rustx::runtime_client::RuntimeClientCursor::new(0))
         .expect("subscribe");
-    attachment.handle_request(rustx::runtime_client::RuntimeClientRequest::SubmitInbound {
-        id: rustx::runtime_client::RequestId::new(1),
-        content: vec![rustx::message::types::UserContentBlock::Text(
-            rustx::message::content::TextBlock {
-                text: "plan the work".to_owned(),
-            },
-        )],
-    });
+    let response = attachment
+        .handle_request_async(rustx::runtime_client::RuntimeClientRequest::SubmitInbound {
+            id: rustx::runtime_client::RequestId::new(1),
+            content: vec![rustx::message::types::UserContentBlock::Text(
+                rustx::message::content::TextBlock {
+                    text: "plan the work".to_owned(),
+                },
+            )],
+        })
+        .await;
+    assert!(
+        matches!(
+            response.result,
+            Some(rustx::runtime_client::RuntimeClientResult::InboundAccepted { .. })
+        ),
+        "{response:?}"
+    );
     tokio::time::timeout(std::time::Duration::from_secs(20), async {
         loop {
             let rustx::runtime_client::EventDelivery::Event(event) = subscription.next().await

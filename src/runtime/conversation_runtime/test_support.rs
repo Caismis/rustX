@@ -240,6 +240,7 @@ pub(super) async fn started_foreground_deadline_fixture(
     runtime.activate();
     runtime
         .submit_inbound(text_content("start the foreground tool"))
+        .await
         .expect("accepted");
     within_liveness_guard(
         "the foreground tool to start at its executor-start frontier",
@@ -1169,7 +1170,7 @@ pub(super) fn assert_pending_mutation_preserves_child(
     runtime
                     .tool_runtime()
                     .mailbox()
-                    .edit_pending(&expected, "edited pending")
+                    .edit_pending(&expected, "edited pending", None)
                     .unwrap(),
     crate::durable::PendingMutationOutcome::Applied { read_cut, .. } if read_cut.pending_total <= read_cut.pending_through
     ));

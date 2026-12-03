@@ -238,6 +238,7 @@ impl<'a> AgentExecution<'a> {
             goal_creation_authorization: std::sync::Mutex::new(None),
             schedule_authorization: std::sync::Mutex::new(None),
             pending_post_tool_batch: None,
+            stop_boundary: None,
             context_runtime,
             asynchronous: runtime_policy.asynchronous,
             subagent_context: runtime_policy.subagent_context,

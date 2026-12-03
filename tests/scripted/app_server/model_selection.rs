@@ -386,7 +386,7 @@ async fn r04_manager_selection_and_attempt_admission_have_both_complete_orders()
                     None,
                     Some(held.clone()),
                 );
-                runtime.submit_inbound(input("request-A")).unwrap();
+                runtime.submit_inbound(input("request-A")).await.unwrap();
                 gate_entered(&entering).await;
                 selection = select(&f, selected.clone());
                 gate_entered(&held).await;
@@ -406,7 +406,7 @@ async fn r04_manager_selection_and_attempt_admission_have_both_complete_orders()
                     Some(contention.clone()),
                     None,
                 );
-                runtime.submit_inbound(input("request-A")).unwrap();
+                runtime.submit_inbound(input("request-A")).await.unwrap();
                 gate_entered(&held).await;
                 // The frozen snapshot has been published under the still-held
                 // coordinator lock; no model request has started yet.
@@ -502,6 +502,7 @@ async fn r04_manager_selection_and_attempt_admission_have_both_complete_orders()
             super::configuration::settled(&f, 0).await;
             runtime
                 .submit_inbound(input("next independent admission"))
+                .await
                 .unwrap();
             settlement.notified().await;
             let bodies = f.provider.request_bodies();

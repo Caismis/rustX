@@ -46,7 +46,7 @@ async fn unload_cancels_loading_then_reload_waits_for_unload() {
         probe.before_shutdown.release();
         let second = reload.await.unwrap().unwrap();
         assert_ne!(first.incarnation_id(), second.incarnation_id());
-        assert!(old.submit_inbound(input("stale")).is_err());
+        assert!(old.submit_inbound(input("stale")).await.is_err());
         assert!(first.inspect_runtime().is_none());
         assert_eq!(probe.compositions.load(Ordering::SeqCst), 3);
         f.close().await;
@@ -68,8 +68,9 @@ async fn unload_and_inbound_have_both_native_admission_winners() {
         let drained = Arc::new(tokio::sync::Notify::new());
         live.install_drain_signals(arrival.clone(), drained.clone());
         let inbound = live.clone();
-        let submit =
-            tokio::task::spawn_blocking(move || inbound.submit_inbound(input("request-A")));
+        let submit = tokio::task::spawn_blocking(move || {
+            tokio::runtime::Handle::current().block_on(inbound.submit_inbound(input("request-A")))
+        });
         gate_entered(&submit_gate).await;
         let unload = unload_task(&f, managed.conversation_id().clone());
         arrival.notified().await; // Shutdown has arrived, submit holds coordinator.
@@ -77,7 +78,7 @@ async fn unload_and_inbound_have_both_native_admission_winners() {
         drop(release);
         assert_eq!(submit.await.unwrap().unwrap().inbound_sequence.get(), 1);
         unload.await.unwrap().unwrap();
-        assert!(live.submit_inbound(input("late-A")).is_err());
+        assert!(live.submit_inbound(input("late-A")).await.is_err());
         // Opposite ordering: native drain CAS signals before inbound is released.
         let managed = f.load(0).await.unwrap().unwrap();
         let live = managed.inspect_runtime().unwrap();
@@ -85,7 +86,7 @@ async fn unload_and_inbound_have_both_native_admission_winners() {
         live.install_drain_signals(Arc::new(tokio::sync::Notify::new()), drained.clone());
         let unload = unload_task(&f, managed.conversation_id().clone());
         drained.notified().await;
-        assert!(live.submit_inbound(input("late-B")).is_err());
+        assert!(live.submit_inbound(input("late-B")).await.is_err());
         unload.await.unwrap().unwrap();
         assert_eq!(
             f.manager.residency(managed.conversation_id()),
@@ -110,7 +111,7 @@ async fn replacement_waits_for_active_attempt_task_and_changes_only_incarnation_
         old.install_residency_probe(None, Some(gate.clone()));
         let drain = Arc::new(tokio::sync::Notify::new());
         old.install_drain_signals(Arc::new(tokio::sync::Notify::new()), drain.clone());
-        old.submit_inbound(input("request-A")).unwrap();
+        old.submit_inbound(input("request-A")).await.unwrap();
         f.gates[0].wait_entered().await;
         let replacement = replace_task(&f, 0);
         drain.notified().await;
@@ -144,7 +145,7 @@ async fn replacement_waits_for_active_attempt_task_and_changes_only_incarnation_
             f.manager
                 .is_current(new.conversation_id(), new.incarnation_id())
         );
-        assert!(old.submit_inbound(input("stale")).is_err());
+        assert!(old.submit_inbound(input("stale")).await.is_err());
         assert_eq!(
             a.client().checkpoint().unwrap_err(),
             RuntimeManagerError::StaleIncarnation
@@ -163,7 +164,7 @@ async fn replacement_failure_is_unloaded_and_retryable_but_shutdown_failure_reta
         let old = a.inspect_runtime().unwrap();
         let b = f.load(1).await.unwrap().unwrap();
         let live_b = b.inspect_runtime().unwrap();
-        live_b.submit_inbound(input("request-B")).unwrap();
+        live_b.submit_inbound(input("request-B")).await.unwrap();
         f.gates[1].wait_entered().await;
         f.manager
             .probe(a.conversation_id())
@@ -174,7 +175,7 @@ async fn replacement_failure_is_unloaded_and_retryable_but_shutdown_failure_reta
             f.manager.residency(a.conversation_id()),
             ResidencyState::Unloaded
         );
-        assert!(old.submit_inbound(input("old")).is_err());
+        assert!(old.submit_inbound(input("old")).await.is_err());
         assert!(
             f.manager
                 .is_current(b.conversation_id(), b.incarnation_id())
@@ -239,7 +240,7 @@ async fn unload_joining_replacement_cancels_new_preparation_before_success() {
             ResidencyState::Unloaded
         );
         assert!(a.inspect_runtime().is_none());
-        assert!(old.submit_inbound(input("stale")).is_err());
+        assert!(old.submit_inbound(input("stale")).await.is_err());
         f.close().await;
     })
     .await;
@@ -257,7 +258,7 @@ async fn replacement_revokes_old_client_and_releases_old_composition() {
         assert_ne!(old.incarnation_id(), new.incarnation_id());
         assert!(weak.upgrade().is_none());
         assert_eq!(
-            client.submit_inbound(input("stale")).unwrap_err(),
+            client.submit_inbound(input("stale")).await.unwrap_err(),
             RuntimeManagerError::StaleIncarnation
         );
         assert_eq!(

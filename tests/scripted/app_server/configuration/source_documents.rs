@@ -759,7 +759,10 @@ async fn issue456_effective_invocation_decides_preparation_and_commit() {
         // admitted: the Attempt keeps its frozen invocation on the wire, and
         // the change commits automatically for the next Attempt.
         let mut settlement = SettlementReceiptWait::capture(&runtime);
-        runtime.submit_inbound(input("request-A frozen")).unwrap();
+        runtime
+            .submit_inbound(input("request-A frozen"))
+            .await
+            .unwrap();
         fixture.gates[0].wait_entered().await;
         // reasoning_profile_order is metadata-only here: auxiliary is Explicit
         // Profile "creative", so Lowest order does not move the frozen
@@ -825,6 +828,7 @@ async fn issue456_effective_invocation_decides_preparation_and_commit() {
         let mut settlement = SettlementReceiptWait::capture(&runtime);
         runtime
             .submit_inbound(input("request-A committed"))
+            .await
             .unwrap();
         fixture.gates[0].wait_entered().await;
         fixture.gates[0].release();
@@ -1259,7 +1263,7 @@ async fn issue456_raw_request_param_literals_are_judged_before_any_rounding() {
         effective.insert("override".into(), serde_json::from_str(override_text).unwrap());
         assert_eq!(runtime.model_view().effective.as_ref().unwrap().request_params, effective);
         let mut settlement = SettlementReceiptWait::capture(&runtime);
-        runtime.submit_inbound(input("exact literals")).unwrap();
+        runtime.submit_inbound(input("exact literals")).await.unwrap();
         f.gates[0].wait_entered().await;
         f.gates[0].release();
         settlement.wait().await;

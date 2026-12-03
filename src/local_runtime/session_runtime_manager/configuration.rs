@@ -1074,6 +1074,46 @@ impl SessionRuntimeManager {
     /// The task survives destruction of the RPC waiter, including after commit.
     /// # Errors
     /// Returns typed source validation, CAS, I/O, or uncertain-commit errors.
+    pub(crate) async fn hook_catalog(
+        &self,
+        target: super::super::configuration::settings::SourceTarget,
+        endpoint: Option<Arc<super::LocalExecutionEndpoint>>,
+        session: Option<&SessionId>,
+    ) -> Result<Vec<crate::runtime::hooks::CatalogRule>, SourceSettingsError> {
+        let manager = self.clone();
+        let runtime = session.and_then(|id| {
+            let registry = self.registry.0.lock().expect("registry mutex");
+            registry.by_session.get(id).and_then(|conversation| {
+                match registry.entries.get(conversation) {
+                    Some(super::Entry::Loaded(known)) => known.try_observation_runtime(),
+                    _ => None,
+                }
+            })
+        });
+        let workspace = target.workspace().map(std::path::Path::to_path_buf);
+        let (mut rows, grants) = tokio::task::spawn_blocking(move || {
+            manager
+                .configuration
+                .hook_catalog(&target, endpoint.as_deref())
+                .map_err(SourceSettingsError::Source)
+        })
+        .await
+        .map_err(|_| {
+            SourceSettingsError::Source(
+                super::super::configuration::settings::SettingsError::Committed,
+            )
+        })??;
+        if let (Some(workspace), Some(runtime)) = (workspace, runtime)
+            && let Some(hooks) = runtime.tool_runtime().hooks.as_ref()
+        {
+            hooks.project_authorization(&mut rows, &workspace, &grants);
+        }
+        Ok(rows)
+    }
+
+    /// Reads the current source configuration.
+    /// # Errors
+    /// Returns the source authority's diagnostic when its observation cannot be captured.
     pub async fn source_settings(
         &self,
         target: &super::super::configuration::settings::SourceTarget,

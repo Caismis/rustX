@@ -309,6 +309,15 @@ Management reads never create missing stores or directories. See
 lock order, acquisition/release points, participant lifetimes and regression map.
 
 
+## Durable lifecycle hooks (#632)
+
+Hooks attach to native Session and Conversation decision boundaries. CFG3
+resolves inline and standalone rules into one ordered policy. The Server
+freezes each occurrence and its execution target, and the durable store owns
+claims, results, and commit-time dispositions. Command handlers use the
+admitted Execution Client. MCP handlers use the existing transport owner.
+The App Server exposes the rule catalog and native Trace projection.
+
 ## Native invocation ownership
 
 | Concern | Owner |
@@ -380,7 +389,7 @@ native row splits its range within the same transaction. Reopen or epoch
 replacement establishes the committed baseline and retires process-local
 direct evidence.
 
-The current SQLite development schema is 116, defined by `SQLITE_SCHEMA_VERSION`. Version 116 indexes foreground compaction events for bounded reads after restart. Version 115 combines independent Compaction operations and authenticated prefix coverage with main's bounded storage layout. Version 114 adds admission-bound Workflow run snapshots (`workflow_definition_snapshots`, `workflow_snapshot_chunks`, and `workflow_run_snapshots`) and the generated workflow-agent node index. It requires independently durable typed checkpoints, historical activations/head, idempotent compaction receipts, exact request manifests, an explicit owner on every model-request start, and atomic run-start immutable definition snapshots. Authenticated Source pages use the versioned bounded binary codec; small fact spools have byte/count bounds and spill to disk. Source child indexes retain bounded paths to the existing field Fact instead of duplicating its payload; original bytes and capture witnesses remain unchanged. Version 83 added original Workflow node input/output Journal facts and their data-node kinds; version 84 requires exact Workflow run/instance indexes so terminal and missing-I/O reads do not scan unrelated history. Schema 99 scopes the Agent request kind index to Agent-owned facts. Schema 100 adds shared-control inbox semantics to that layout. Schema 101 uses 8 KiB physical segments for live suffixes and their copy-through audit and raw argument representations. The public 64 KiB range bound remains in place. Schema 102 narrows auxiliary event indexes and removes the unused broad Trace-kind index. Schema 105 keeps the independent native and observation global kind indexes but stores compact typed keys for common lifecycle kinds; public kinds and all scoped query indexes remain unchanged. Schema 112 uses 512-byte pages, places the Surface head and recovery and identity frontiers in the store root, orders Content frontier keys by source coordinate and uses a partial index for Goal cleanup. Schema 113 shares typed native event keys across sparse indexes and gives canonical Tool lookup an independent native Ledger position. Older schemas are refused without migration.
+The current SQLite development schema is 117, defined by `SQLITE_SCHEMA_VERSION`. Version 117 stores lifecycle hook obligations, input-gate decisions and phase budgets. Version 116 indexes foreground compaction events for bounded reads after restart. Version 115 combines independent Compaction operations and authenticated prefix coverage with main's bounded storage layout. Version 114 adds admission-bound Workflow run snapshots (`workflow_definition_snapshots`, `workflow_snapshot_chunks`, and `workflow_run_snapshots`) and the generated workflow-agent node index. It requires independently durable typed checkpoints, historical activations/head, idempotent compaction receipts, exact request manifests, an explicit owner on every model-request start, and atomic run-start immutable definition snapshots. Authenticated Source pages use the versioned bounded binary codec; small fact spools have byte/count bounds and spill to disk. Source child indexes retain bounded paths to the existing field Fact instead of duplicating its payload; original bytes and capture witnesses remain unchanged. Version 83 added original Workflow node input/output Journal facts and their data-node kinds; version 84 requires exact Workflow run/instance indexes so terminal and missing-I/O reads do not scan unrelated history. Schema 99 scopes the Agent request kind index to Agent-owned facts. Schema 100 adds shared-control inbox semantics to that layout. Schema 101 uses 8 KiB physical segments for live suffixes and their copy-through audit and raw argument representations. The public 64 KiB range bound remains in place. Schema 102 narrows auxiliary event indexes and removes the unused broad Trace-kind index. Schema 105 keeps the independent native and observation global kind indexes but stores compact typed keys for common lifecycle kinds; public kinds and all scoped query indexes remain unchanged. Schema 112 uses 512-byte pages, places the Surface head and recovery and identity frontiers in the store root, orders Content frontier keys by source coordinate and uses a partial index for Goal cleanup. Schema 113 shares typed native event keys across sparse indexes and gives canonical Tool lookup an independent native Ledger position. Older schemas are refused without migration.
 
 Version 79 adds the `WorkflowNodeWaiting` Journal vocabulary: native node identity,
 wait reason and an optional reserved Auxiliary Call identity. A confirmed append
@@ -5084,7 +5093,7 @@ canonical runtime state / internal RuntimeEvent
  RuntimeClientEvent / RuntimeClientSnapshot
                 |
                 v
-       App Server protocol v83
+       App Server protocol v84
 ```
 
 The governing invariant is that all authoritative execution and
@@ -5100,19 +5109,19 @@ JSONL and WebSocket in #36 bind App Server, including its standalone process ent
 point. Neither binding owns domain semantics. The existing `src/protocol` boundary remains the compiled
 `RuntimeManifest` protocol; it is not a frontend protocol.
 
-The current internal envelope is Runtime Client v89. Full Model catalog views
+The current internal envelope is Runtime Client v90. Full Model catalog views
 carry optional Model-owned reasoning Profile order; selection ordinals and frozen
 invocation snapshots are unchanged. It also distinguishes incomplete historical
 Workflow nodes from proven current activity. It retains Workflow
 data-node observation kinds and the removal of speculative cached-Connecting
-source state; App Server v83 records first-submission intent
+source state; App Server v84 records first-submission intent
 before MCP-dependent loading and attachment. Successful adopted-source runtime
 readiness publishes under native admission ownership, independently of authored
 configuration adoption.
 
 The following version history describes the Runtime Client envelope contract.
 Since #428 no process exposes it as a client protocol: `rustx-tui` and the Web
-console speak App Server v83, the only external product control protocol, and
+console speak App Server v84, the only external product control protocol, and
 `src/runtime_client` is the internal projection foundation App Server reuses.
 The envelopes remain the typed request surface of one native host and the wire
 of a running child's read-only live inspection socket. App Server clients never
@@ -6963,7 +6972,7 @@ durable facts
   clear it. The pointer is cleared only when the obligation is consumed.
   Recovery also checks the named canonical message provenance. A pointer
   outside the authenticated fold, or a named row that is not the expected fact,
-  fails closed. This is not a second history. Schema 116 remains the only
+  fails closed. This is not a second history. Schema 117 remains the only
   accepted store; there is no reader for an older frontier.
   Permission recovery reads the latest primary request's authenticated frozen
   metadata and the current projection checkpoint. It does not materialize the
@@ -7720,7 +7729,7 @@ See [Model contracts and examples](workflow-programs.md#direct-model-nodes-issue
 
 ## Scheduler product projection
 
-App Server v83 provides a bounded, read-only task catalog over the existing
+App Server v84 provides a bounded, read-only task catalog over the existing
 Session catalog and exact-node schedule readers. Keyset traversal, instruction
 search and unavailable-source reporting stay native; the browser does not walk
 Session trees or load runtimes to discover tasks. A coalesced native watch hint
@@ -7810,7 +7819,7 @@ a smaller 512 KiB byte ceiling. Graph, value, presentation and run protections
 remain separate. Counting/bounded serialization stops before oversized encoded
 buffers grow; an expanded-JSON-footprint preflight protects typed YAML allocation.
 
-App Server v83 carries Workflow document references, not inline documents.
+App Server v84 carries Workflow document references, not inline documents.
 Connection-owned anonymous scratch receives/serves 64 KiB chunks and verifies
 length, SHA-256 and the native document before use. Content uses the same
 lossless numeric/unique-field codec; a 32 MiB encoded allowance preserves the
@@ -7901,7 +7910,7 @@ metadata and journals gain no execution flags. Status watches retain scalars and
 weak owners; addressed reads capture bounded native facts outside the residency
 registry lock, then validate the exact resident allocation before publication.
 A per-process revision orders snapshots and lightweight notifications without
-transcript attachment. See [status derivation and publication](app-server/shared-control.md#thread-runtime-status-v83-amendment).
+transcript attachment. See [status derivation and publication](app-server/shared-control.md#thread-runtime-status-v84-amendment).
 
 ## Admission-bound Workflow run definition snapshots (Issue #552)
 
@@ -7917,7 +7926,7 @@ When a native Workflow run starts, `JournalStore::publish_workflow_start` commit
 16 MiB ceiling), and the `workflow_run_snapshots` binding (foreign-keyed `ON DELETE
 CASCADE` to `events(sequence)`) in one SQLite transaction with no staging rows or
 mutable disk fallback. Best-effort start observability failures never change execution
-outcomes. Reads flow through authorized v83 `conversation/workflowRunSnapshotHeader|Chunk`
+outcomes. Reads flow through authorized v84 `conversation/workflowRunSnapshotHeader|Chunk`
 (`Family::Runtime`) and cold `session/workflowRunSnapshotHeader|Chunk`
 (`Family::History`, enforcing `ObservationReadCut` and conversation binding).
 
@@ -8070,3 +8079,13 @@ and [EXEC-01 evidence ledger](exec-01-evidence.md).
   the local path
   through `rustx`'s delegating `PackageDirectory` wrapper, and no
   second Agent, in-process fallback, or speculative launcher exists.
+
+### Lifecycle hook execution
+
+The root Conversation and Agent Loop own the decision boundaries for configured
+hooks. CFG3 supplies ordered scoped rules and User grants. HookStore records
+claims, backend outcomes and their application with the owning native transaction.
+Command hooks use the admitted Session Execution Client. MCP hooks lease the
+published MCP generation and consume the native protocol result. The Hooks
+sidebar reads the configuration catalog, and Trace reads the committed Journal
+facts under the Conversation or fork's observation cut.

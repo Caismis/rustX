@@ -28,6 +28,71 @@ use super::runtime::McpServerRuntime;
 use super::test_sync;
 use super::{bound_error, mrtr, uses_inline_lifecycle};
 
+/// Protocol operations only need cancellation, progress, and an optional interaction owner.
+pub(crate) trait McpProtocolContext: Sync {
+    fn authorize_call(&self) -> bool {
+        true
+    }
+    fn cancellation(&self) -> &crate::runtime::cancellation::ExecutionCancellation;
+    fn progress(&self) -> Option<&dyn crate::tools::executor::ProgressReporter>;
+    fn questionnaire_requester(
+        &self,
+    ) -> Option<&crate::runtime::interaction::QuestionnaireRequester>;
+}
+
+impl McpProtocolContext for ToolExecutionContext<'_> {
+    fn cancellation(&self) -> &crate::runtime::cancellation::ExecutionCancellation {
+        &self.cancellation
+    }
+    fn progress(&self) -> Option<&dyn crate::tools::executor::ProgressReporter> {
+        Some(self.progress)
+    }
+    fn questionnaire_requester(
+        &self,
+    ) -> Option<&crate::runtime::interaction::QuestionnaireRequester> {
+        self.questionnaire_requester()
+    }
+}
+
+impl McpProtocolContext for crate::runtime::cancellation::ExecutionCancellation {
+    fn cancellation(&self) -> &Self {
+        self
+    }
+    fn progress(&self) -> Option<&dyn crate::tools::executor::ProgressReporter> {
+        None
+    }
+    fn questionnaire_requester(
+        &self,
+    ) -> Option<&crate::runtime::interaction::QuestionnaireRequester> {
+        None
+    }
+}
+
+pub(super) struct HookContext<'a> {
+    pub cancellation: &'a crate::runtime::cancellation::ExecutionCancellation,
+    pub authorized: &'a crate::runtime::hooks::DispatchAuthority,
+}
+impl McpProtocolContext for HookContext<'_> {
+    fn authorize_call(&self) -> bool {
+        (self.authorized)()
+    }
+    fn cancellation(&self) -> &crate::runtime::cancellation::ExecutionCancellation {
+        self.cancellation
+    }
+    fn progress(&self) -> Option<&dyn crate::tools::executor::ProgressReporter> {
+        None
+    }
+    fn questionnaire_requester(
+        &self,
+    ) -> Option<&crate::runtime::interaction::QuestionnaireRequester> {
+        None
+    }
+}
+pub(super) enum McpCallOutcome {
+    Returned(Box<rmcp::model::CallToolResult>),
+    Terminal(ToolExecutionResult),
+}
+
 impl McpServerRuntime {
     /// Executes one remote `tools/call` on this transport generation.
     ///
@@ -84,14 +149,23 @@ impl McpServerRuntime {
         context: &ToolExecutionContext<'_>,
         generation: u64,
     ) -> ToolExecutionResult {
-        let mut result = Box::pin(self.drive_mrtr_invocation(
-            remote_name,
-            identity,
-            arguments,
-            context,
-            generation,
-        ))
-        .await;
+        let started = Instant::now();
+        let mut result = match self
+            .raw_call(
+                (remote_name, identity.catalog_epoch),
+                Some(identity),
+                arguments,
+                context,
+                generation,
+                started,
+            )
+            .await
+        {
+            McpCallOutcome::Returned(reply) => {
+                translate_remote_result(*reply, context, started, &self.credentials).await
+            }
+            McpCallOutcome::Terminal(result) => result,
+        };
         match &mut result.status {
             ToolExecutionStatus::Failed { error }
             | ToolExecutionStatus::OutcomeUnknown { detail: error } => {
@@ -142,24 +216,28 @@ impl McpServerRuntime {
     /// generation was resolved once, before this function — so the whole
     /// invocation keeps one server binding, one execution lease, one remote
     /// tool name, and one set of business arguments.
-    async fn drive_mrtr_invocation(
+    pub(super) async fn raw_call(
         &self,
-        remote_name: &str,
-        identity: &McpCallIdentity<'_>,
+        target: (&str, Option<u64>),
+        identity: Option<&McpCallIdentity<'_>>,
         arguments: serde_json::Value,
-        context: &ToolExecutionContext<'_>,
+        context: &dyn McpProtocolContext,
         generation: u64,
-    ) -> ToolExecutionResult {
-        let started = Instant::now();
+        started: Instant,
+    ) -> McpCallOutcome {
+        let (remote_name, catalog_epoch) = target;
         let serde_json::Value::Object(arguments) = arguments else {
-            return failed_mcp("MCP tool arguments must be a JSON object", started);
+            return McpCallOutcome::Terminal(failed_mcp(
+                "MCP tool arguments must be a JSON object",
+                started,
+            ));
         };
         let mut continuation = mrtr::McpContinuation::default();
         // The initial call is round 1, so a server may drive at most
         // `MCP_MRTR_MAX_ROUNDS - 1` continuations.
         for round in 1..=mrtr::MCP_MRTR_MAX_ROUNDS {
             let outcome = Box::pin(self.dispatch_one_mcp_round(
-                (remote_name, identity.catalog_epoch),
+                (remote_name, catalog_epoch),
                 &arguments,
                 &continuation,
                 context,
@@ -171,7 +249,8 @@ impl McpServerRuntime {
             ))
             .await;
             let input_required = match outcome {
-                McpRoundOutcome::Terminal(result) => return result,
+                McpRoundOutcome::Returned(result) => return McpCallOutcome::Returned(result),
+                McpRoundOutcome::Terminal(result) => return McpCallOutcome::Terminal(result),
                 McpRoundOutcome::InputRequired(input_required) => input_required,
                 // The remote half of this invocation moved into a task
                 // lifecycle (Issue #243). The round loop is left for good:
@@ -189,29 +268,35 @@ impl McpServerRuntime {
             // arrives, *before* any translation or interaction publication:
             // an unbounded server loop must never be able to create pending
             // human-interaction state on its way to being refused.
+            let Some(identity) = identity else {
+                return McpCallOutcome::Terminal(failed_mcp(
+                    "hook MCP calls cannot continue a multi-round request",
+                    started,
+                ));
+            };
             if round == mrtr::MCP_MRTR_MAX_ROUNDS {
-                return failed_mcp(
+                return McpCallOutcome::Terminal(failed_mcp(
                     &format!(
                         "the MCP server asked for more input after {round} tools/call rounds, \
                          which is the rustX multi-round-trip bound"
                     ),
                     started,
-                );
+                ));
             }
             match self
                 .settle_mrtr_round(remote_name, identity, &input_required, context, started)
                 .await
             {
                 MrtrRoundSettlement::Continue(next) => continuation = next,
-                MrtrRoundSettlement::Terminal(result) => return result,
+                MrtrRoundSettlement::Terminal(result) => return McpCallOutcome::Terminal(result),
             }
         }
         // Unreachable: the loop either returns a terminal result or refuses
         // the round above the bound. Kept total rather than panicking.
-        failed_mcp(
+        McpCallOutcome::Terminal(failed_mcp(
             "the MCP multi-round-trip loop ended without a terminal result",
             started,
-        )
+        ))
     }
 
     /// Turns one intermediate `InputRequiredResult` into either the
@@ -229,7 +314,7 @@ impl McpServerRuntime {
         remote_name: &str,
         identity: &McpCallIdentity<'_>,
         input_required: &rmcp::model::InputRequiredResult,
-        context: &ToolExecutionContext<'_>,
+        context: &dyn McpProtocolContext,
         started: Instant,
     ) -> MrtrRoundSettlement {
         use crate::runtime::interaction::{
@@ -246,10 +331,10 @@ impl McpServerRuntime {
         // Cancellation observed before publication: no interaction is created
         // at all, so there is no pending prompt to settle and no waiter to
         // race.
-        if context.cancellation.is_cancelled() {
+        if context.cancellation().is_cancelled() {
             return MrtrRoundSettlement::Terminal(mcp_empty_terminal(
                 ToolExecutionStatus::Cancelled {
-                    reason: context.cancellation.reason(),
+                    reason: context.cancellation().reason(),
                     phase: crate::tools::types::ToolCancellationPhase::DuringExecution,
                 },
                 started,
@@ -412,7 +497,7 @@ impl McpServerRuntime {
     /// method adds nothing there.
     pub(super) fn invocation_request_options(
         &self,
-        context: &ToolExecutionContext<'_>,
+        context: &dyn McpProtocolContext,
     ) -> PeerRequestOptions {
         if !uses_inline_lifecycle(&self.protocol_version) {
             return PeerRequestOptions::no_options();
@@ -461,7 +546,7 @@ impl McpServerRuntime {
         (remote_name, catalog_epoch): (&str, Option<u64>),
         arguments: &serde_json::Map<String, serde_json::Value>,
         continuation: &mrtr::McpContinuation,
-        context: &ToolExecutionContext<'_>,
+        context: &dyn McpProtocolContext,
         generation: u64,
         started: Instant,
     ) -> McpRoundOutcome {
@@ -506,7 +591,6 @@ impl McpServerRuntime {
                 let outcome = self
                     .classify_post_frontier_response(
                         response,
-                        context,
                         started,
                         generation,
                         terminated_local_request,
@@ -526,7 +610,7 @@ impl McpServerRuntime {
                     McpRoundOutcome::InputRequired(_) => {
                         McpRoundOutcome::terminal(mcp_empty_terminal(
                             ToolExecutionStatus::Cancelled {
-                                reason: context.cancellation.reason(),
+                                reason: context.cancellation().reason(),
                                 phase: crate::tools::types::ToolCancellationPhase::DuringExecution,
                             },
                             started,
@@ -542,7 +626,9 @@ impl McpServerRuntime {
                         self.abandon_remote_task(&created, context, started, generation)
                             .await,
                     ),
-                    outcome @ McpRoundOutcome::Terminal(_) => outcome,
+                    outcome @ (McpRoundOutcome::Terminal(_) | McpRoundOutcome::Returned(_)) => {
+                        outcome
+                    }
                 }
             }
             McpPhysicalOutcome::CancelledPostFrontier { requested, .. } => {
@@ -570,7 +656,6 @@ impl McpServerRuntime {
     async fn classify_post_frontier_response(
         &self,
         response: McpResponseOutcome,
-        context: &ToolExecutionContext<'_>,
         started: Instant,
         generation: u64,
         terminated_local_request: bool,
@@ -609,9 +694,7 @@ impl McpServerRuntime {
             }
         };
         match response {
-            Ok(ServerResult::CallToolResult(result)) => McpRoundOutcome::terminal(
-                translate_remote_result(result, context, started, &self.credentials).await,
-            ),
+            Ok(ServerResult::CallToolResult(result)) => McpRoundOutcome::Returned(Box::new(result)),
             // The one intermediate state of the MRTR machine (Issue #242).
             // Whether it may be served at all is the driver's decision: this
             // classifier only reports what the peer answered.
@@ -684,6 +767,7 @@ impl McpServerRuntime {
 enum McpRoundOutcome {
     /// This round produced the invocation's one terminal result.
     Terminal(ToolExecutionResult),
+    Returned(Box<rmcp::model::CallToolResult>),
     /// The server needs client input before the call can complete. This is
     /// intermediate execution-local protocol state, never a `ToolResult`.
     ///

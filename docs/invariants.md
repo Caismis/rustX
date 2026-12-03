@@ -654,7 +654,7 @@ schema are rejected rather than decoded with missing or invented workspace
 authority. The review-only
 intermediate schema history was never a supported format.
 
-SQLite schema 116 is the only accepted store. It binds admission-captured Workflow
+SQLite schema 117 is the only accepted store. It binds admission-captured Workflow
 run definition snapshots (`workflow_definition_snapshots`, `workflow_snapshot_chunks`,
 and `workflow_run_snapshots`) atomically to `WorkflowStarted` events, and adds the
 generated workflow-agent node index, without staging tables or mutable YAML fallbacks.
@@ -665,7 +665,7 @@ change fingerprints for text requests. Schema 84 also admits bounded native
 `WorkflowNodeInputRecorded` / `WorkflowNodeOutputRecorded` and their data-node kinds.
 Exact run/type/sequence and full-instance/type/sequence indexes bound Workflow
 trace lookups to the selected run and visit, including absent I/O and terminals.
-Any store other than schema 116 fails with
+Any store other than schema 117 fails with
 `SchemaVersionMismatch` at open, before historical reconstruction; no legacy
 fingerprint comparison, migration or compatibility reader is available.
 The Event envelope remains version 1; its framing did not change.
@@ -5714,6 +5714,12 @@ inspectable through keyed reads and bounded `ConversationStore` pages.
 
 ## Typed lifecycle interception (Issue #56)
 
+Durable hooks (#632) run only for admitted native operations. A queued edit
+must qualify for the native text mutation before its hook can be reserved.
+The caller's edit ID deduplicates the gate. The expected pending revision
+fences the separate mutation. A successful gate is consumed in the same
+transaction as the accepted edit.
+
 Core invariant:
 
 > An extension receives only the authority required by its lifecycle phase.
@@ -7018,7 +7024,7 @@ runtime supervision/quiescence contract.
   batch does not erase it; consumption of the obligation clears it. Recovery
   authenticates each pointer against its named row and, for `task`, against
   the canonical message provenance. Disagreement fails closed. Reopen folds
-  only rows after `through`. Schema 116 rejects every other store; the frontier
+  only rows after `through`. Schema 117 rejects every other store; the frontier
   has no older-shape reader;
 
 - recovery runs after the tool-runtime ownership transfer and before the
@@ -8587,7 +8593,7 @@ visibility cannot prove owner release. Revision/incarnation fences prevent old
 reads or delayed notifications from replacing newer status, and transport loss or
 observation gaps display unavailability rather than fabricated idle. Bounded
 read repair never loads a cold runtime or repeats semantic work. See the
-[status ownership matrix](app-server/shared-control.md#thread-runtime-status-v83-amendment).
+[status ownership matrix](app-server/shared-control.md#thread-runtime-status-v84-amendment).
 
 ## Workflow run snapshot identity, publication, and read authorization (Issue #552)
 
@@ -8750,3 +8756,15 @@ local Execution Protocol over Unix sockets:
   the extracted owners still synchronize on the one coordinator lock: the
   refactor narrows ownership surfaces without adding locks, parallel commit
   paths, compatibility shims or retained duplicates of the moved logic.
+
+### Root lifecycle hook ownership
+
+Each external dispatch has a frozen rule, a finite remaining phase budget, a live
+native decision boundary and a durable claim. Fenced outcome writes and native
+application receipts make a recovered claim single-use. Recovery preserves
+confirmed results, records ambiguous dispatches as OutcomeUnknown and retires
+unstarted tool gates and observers when native repair abandons their Attempt.
+The result transaction owns all sibling ToolMessages, gate application receipts
+and newly runnable post-result observers. Session startup and Human submission
+can veto before any input is accepted. The Stop continuation allowance belongs
+to the original Attempt and remains spent after a queued continuation is displaced.

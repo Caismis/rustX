@@ -468,18 +468,19 @@ impl InboxStore for SqliteConversationStore {
         process_death::reach("after:adopt_pending_batch");
         Ok(adopted)
     }
-    fn edit_pending(
+    fn edit_pending_correlated(
         &self,
         expected: &crate::PendingInboundRef,
         text: &str,
+        submission_key: Option<&str>,
     ) -> Result<crate::PendingMutationOutcome, ConversationStoreError> {
-        self.mutate_pending(expected, Some(text))
+        self.mutate_pending(expected, Some(text), submission_key)
     }
     fn remove_pending(
         &self,
         expected: &crate::PendingInboundRef,
     ) -> Result<crate::PendingMutationOutcome, ConversationStoreError> {
-        self.mutate_pending(expected, None)
+        self.mutate_pending(expected, None, None)
     }
     fn steer_pending(
         &self,
@@ -624,6 +625,11 @@ pub fn accept_inbound_tx(
         return Err(ConversationStoreError::InvalidReference(
             "Scheduler identities require atomic scheduled admission".into(),
         ));
+    }
+    if let Some(key) = draft.correlation.as_deref()
+        && draft.source == UserSource::Human
+    {
+        store.finish_submission(transaction, key, Some(&draft.content), None, None)?;
     }
     accept_scheduled_inbound_tx(store, transaction, draft)
 }
@@ -927,6 +933,7 @@ impl SqliteConversationStore {
         &self,
         expected: &crate::PendingInboundRef,
         text: Option<&str>,
+        submission_key: Option<&str>,
     ) -> Result<crate::PendingMutationOutcome, ConversationStoreError> {
         use crate::PendingMutationOutcome as Outcome;
         let mut connection = self.lock()?;
@@ -962,31 +969,21 @@ impl SqliteConversationStore {
             return Ok(Outcome::NotPending);
         };
         // Producer-correlated runtime work is not user-authored queue content.
-        if item.message.source != UserSource::Human
-            || !matches!(
-                item.message.kind,
-                InboundKind::Message | InboundKind::QueuedMessage
-            )
-            || item
-                .correlation
-                .as_deref()
-                .is_some_and(|id| !id.starts_with("app-server:"))
-        {
+        if !text.map_or_else(|| item.is_user_mutable(), |text| item.can_edit_text(text)) {
             return Ok(Outcome::InvalidItem);
         }
         let mut display_available = true;
         if let Some(text) = text {
-            if text.trim().is_empty()
-                || item.message.content.is_empty()
-                || !item
-                    .message
-                    .content
-                    .iter()
-                    .all(|block| matches!(block, UserContentBlock::Text(_)))
-            {
-                return Ok(Outcome::InvalidItem);
-            }
             display_available = rewrite_pending_body(&transaction, &mut item, expected, text)?;
+            if let Some(key) = submission_key {
+                self.finish_submission(
+                    &transaction,
+                    key,
+                    Some(&item.message.content),
+                    Some(expected),
+                    None,
+                )?;
+            }
         } else {
             let _ = optional_display_layout(&transaction, || {
                 content::clear_pending(&transaction, &item.sequence.get().to_string())

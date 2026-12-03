@@ -80,6 +80,7 @@ pub(crate) struct SessionReadAccess {
 }
 #[derive(Debug, Clone)]
 pub(crate) struct SessionReadOrigin {
+    pub(crate) source_journal_through: u64,
     pub(crate) source_session: SessionId,
     pub(crate) source_node: SessionNodeId,
     pub(crate) source_surface_revision: crate::conversation::SurfaceRevision,
@@ -317,15 +318,21 @@ impl SessionController {
         &self,
         settings: SessionPersistentState,
     ) -> Result<SessionTransitionResult, SessionError> {
-        self.create_session_for(settings, Vec::new(), None, None, || Ok(()), |_| {})
+        self.create_session_for(settings, Vec::new(), None, None, None, || Ok(()), |_| {})
             .await
     }
+
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "Session preparation retains its identity, configuration and Client binding through catalog publication"
+    )]
     pub(crate) async fn create_session_for(
         &self,
         settings: SessionPersistentState,
         dynamic_tools: Vec<crate::tools::host::HostToolDefinition>,
         binding: Option<super::configuration::AdmittedSessionConfig>,
         session: Option<SessionId>,
+        hook_scope: Option<super::session_runtime_manager::SessionExecutionScope>,
         admit: impl FnOnce() -> Result<(), SessionError>,
         published: impl FnOnce(&SessionTransitionResult),
     ) -> Result<SessionTransitionResult, SessionError> {
@@ -365,6 +372,28 @@ impl SessionController {
         })?;
         let mut prepared = prepared?;
         prepared.dynamic_tools = dynamic_tools;
+        if let Some(paths) = &binding
+            && !paths.config.hooks.is_empty()
+        {
+            let hooks = crate::runtime::hooks::lifecycle::LifecycleHooks::new(
+                paths.config.clone(),
+                paths.credentials.clone(),
+                hook_scope,
+                paths.workspace.clone(),
+            );
+            match Box::pin(hooks.reserve_start(&prepared.conversation_id, &prepared.database_path))
+                .await
+            {
+                Ok(reserved) => prepared.start_hooks = reserved,
+                Err(error) => {
+                    self.catalog
+                        .lock()
+                        .await
+                        .discard_prepared_session(&prepared)?;
+                    return Err(SessionError::Store(error));
+                }
+            }
+        }
         let mut catalog = self.catalog.lock().await;
         if let Err(error) = admit() {
             catalog.discard_prepared_session(&prepared)?;

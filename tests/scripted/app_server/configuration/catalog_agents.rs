@@ -146,7 +146,7 @@ async fn issue459_new_inherited_agent_does_not_hold_back_catalog_publication() {
         );
         assert_eq!(binding_now.source_revisions, old.authored.source_revisions);
         assert!(matches!(
-            runtime.submit_inbound(issue459_text("refused")),
+            runtime.submit_inbound(issue459_text("refused")).await,
             Err(InboundAdmissionError::ModelUnavailable { .. })
         ));
 
@@ -220,13 +220,14 @@ async fn issue459_new_inherited_agent_does_not_hold_back_catalog_publication() {
         // The next Attempts run `local/c` with the committed `reviewer`, and
         // the Workflow child they drive inherits `local/c` at admission.
         let mut settlement = SettlementReceiptWait::capture(&runtime);
-        runtime.submit_inbound(issue459_text("on c")).unwrap();
+        runtime.submit_inbound(issue459_text("on c")).await.unwrap();
         fixture.gates[0].wait_entered().await;
         fixture.gates[0].release();
         settlement.wait().await;
         let mut settlement = SettlementReceiptWait::capture(&runtime);
         runtime
             .submit_inbound(issue459_text("after selection"))
+            .await
             .unwrap();
         settlement.wait().await;
         let bodies = fixture
@@ -335,7 +336,7 @@ async fn issue459_explicit_agent_edit(edit: Issue459AgentEdit) {
         let from = fixture.provider.request_bodies().len();
         async move {
             let mut settlement = SettlementReceiptWait::capture(&runtime);
-            runtime.submit_inbound(issue459_text(text)).unwrap();
+            runtime.submit_inbound(issue459_text(text)).await.unwrap();
             settlement.wait().await;
             issue459_bodies_from(fixture, from)
         }
@@ -444,6 +445,7 @@ async fn issue459_admitted_child_stays_frozen_across_mixed_agent_publication() {
         let mut settlement = SettlementReceiptWait::capture(&runtime);
         runtime
             .submit_inbound(issue459_text("request-B frozen"))
+            .await
             .unwrap();
         // The child is admitted and parked at its first provider response.
         fixture.gates[0].wait_entered().await;
@@ -500,7 +502,9 @@ async fn issue459_admitted_child_stays_frozen_across_mixed_agent_publication() {
         // an explicit correction of the removed selection.
         applied(&fixture, 0).await;
         assert!(matches!(
-            runtime.submit_inbound(issue459_text("request-B refused")),
+            runtime
+                .submit_inbound(issue459_text("request-B refused"))
+                .await,
             Err(InboundAdmissionError::ModelUnavailable { .. })
         ));
         fixture
@@ -513,6 +517,7 @@ async fn issue459_admitted_child_stays_frozen_across_mixed_agent_publication() {
         let mut settlement = SettlementReceiptWait::capture(&runtime);
         runtime
             .submit_inbound(issue459_text("request-B on c"))
+            .await
             .unwrap();
         settlement.wait().await;
         let bodies = issue459_bodies_from(&fixture, from);
@@ -653,7 +658,10 @@ async fn issue462_agent_control_group_follows_one_admitted_generation() {
 
         // The first Attempt (the only one this fixture drives through a Tool
         // call) is held while a nonempty-to-nonempty publication lands.
-        runtime.submit_inbound(input("request-B held")).unwrap();
+        runtime
+            .submit_inbound(input("request-B held"))
+            .await
+            .unwrap();
         fixture.gates[1].wait_entered().await;
         let admitted =
             crate::local_runtime::configuration::settings::EffectiveConfiguration::adopted(
@@ -690,7 +698,7 @@ async fn issue462_agent_control_group_follows_one_admitted_generation() {
             let runtime = runtime.clone();
             async move {
                 let mut done = SettlementReceiptWait::capture(&runtime);
-                runtime.submit_inbound(input(text)).unwrap();
+                runtime.submit_inbound(input(text)).await.unwrap();
                 done.wait().await;
                 runtime.wait_for_configuration_admissions().await;
             }

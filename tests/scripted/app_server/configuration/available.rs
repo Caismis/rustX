@@ -509,7 +509,7 @@ async fn workflow_only_agent_change(model_change: bool) {
         assert_eq!(probe.configuration_preparations.load(Ordering::SeqCst), preparations);
         assert!(Arc::ptr_eq(&before, &live.runtime_resources()));
         phases.enter("old Workflow admission");
-        live.submit_inbound(input("request-A old workflow")).unwrap();
+        live.submit_inbound(input("request-A old workflow")).await.unwrap();
         fixture.gates[0].wait_entered().await;
         let probe = fixture.manager.probe(&fixture.sessions[0].active_conversation_id);
         let preparations = probe.configuration_preparations.load(Ordering::SeqCst);
@@ -538,7 +538,7 @@ async fn workflow_only_agent_change(model_change: bool) {
         let old_count = requests.len();
         let mut done = SettlementReceiptWait::capture(&live);
         phases.enter("new Workflow settlement");
-        live.submit_inbound(input("request-A new workflow")).unwrap();
+        live.submit_inbound(input("request-A new workflow")).await.unwrap();
         done.wait().await;
         let requests = fixture.provider.request_bodies();
         let child = requests[old_count..].iter().map(|body| serde_json::from_str::<serde_json::Value>(body).unwrap())

@@ -686,10 +686,14 @@ pub(super) async fn initialize(connection: &AppServerConnection) {
 }
 
 async fn rejected(connection: &AppServerConnection, method: Method) -> ErrorData {
+    rejected_with_id(connection, 999, method).await
+}
+
+async fn rejected_with_id(connection: &AppServerConnection, id: i64, method: Method) -> ErrorData {
     let response = connection
         .handle_request(Request {
             jsonrpc: JsonRpcVersion::V2,
-            id: RequestId::Integer(999),
+            id: RequestId::Integer(id),
             call: method,
         })
         .await;

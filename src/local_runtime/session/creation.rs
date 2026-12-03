@@ -173,6 +173,7 @@ impl SessionCatalog {
         )?;
         let now = Utc::now();
         let node = SessionNode {
+            start_hooks: false,
             name: None,
             archived: false,
             dynamic_tools: Vec::new(),

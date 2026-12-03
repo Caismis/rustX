@@ -217,6 +217,9 @@ fn stored_events(
 }
 
 pub enum ModelTurnBoundaryEvents<'a> {
+    PendingHooks {
+        turn: PreparedEvent<'a>,
+    },
     Completed {
         turn: PreparedEvent<'a>,
         attempt: PreparedEvent<'a>,
@@ -269,6 +272,10 @@ pub fn model_turn_settlement(
     let first = provider.0.sequence;
     let mut inputs = vec![witness_request(provider), (canonical.0, None)];
     let (last, execution) = match &boundary {
+        Some(ModelTurnBoundaryEvents::PendingHooks { turn }) => {
+            inputs.push(witness_request(*turn));
+            (turn.0.sequence, None)
+        }
         Some(ModelTurnBoundaryEvents::Completed { turn, attempt }) => {
             inputs.extend([witness_request(*turn), witness_request(*attempt)]);
             (
@@ -289,6 +296,11 @@ pub fn model_turn_settlement(
     let canonical_witness = Box::new(evidence.next()?.witness);
     let mut summary = None;
     let boundary = match boundary {
+        Some(ModelTurnBoundaryEvents::PendingHooks { .. }) => {
+            Some(ModelTurnObservationBoundary::PendingHooks {
+                turn: Box::new(evidence.next()?.witness),
+            })
+        }
         Some(ModelTurnBoundaryEvents::Completed { .. }) => {
             let turn = Box::new(evidence.next()?.witness);
             let attempt = evidence.next()?;

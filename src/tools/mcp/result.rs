@@ -82,7 +82,7 @@ pub(super) async fn translate_remote_result(
     result
 }
 
-fn scrub_credentials(
+pub(super) fn scrub_credentials(
     mut result: CallToolResult,
     credentials: &crate::credentials::SourceCredentials,
 ) -> CallToolResult {

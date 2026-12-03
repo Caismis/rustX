@@ -4,7 +4,7 @@
 import { writeFileSync } from 'node:fs';
 import lucide from '@iconify-json/lucide/icons.json' with { type: 'json' };
 
-const names = ['house', 'workflow', 'bot', 'braces', 'clock', 'settings', 'panel-left-close', 'square-pen'] as const;
+const names = ['house', 'workflow', 'bot', 'webhook', 'braces', 'clock', 'settings', 'panel-left-close', 'square-pen'] as const;
 const icons = Object.fromEntries(names.map(name => [name, {
   width: lucide.width, height: lucide.height, ...lucide.icons[name],
 }]));

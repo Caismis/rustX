@@ -1,0 +1,126 @@
+{
+  "$defs": {
+    "EnvironmentReference": {
+      "description": "A validated reference, written as `$ENV_VAR` only in declared secret fields.",
+      "pattern": "^\\$[A-Za-z_][A-Za-z0-9_]*$",
+      "type": "string"
+    },
+    "HookHandler": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "argv": {
+              "items": {
+                "type": "string"
+              },
+              "minItems": 1,
+              "type": "array"
+            },
+            "cwd": {
+              "type": [
+                "string"
+              ]
+            },
+            "env": {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "type": "object"
+            },
+            "sensitive_env": {
+              "additionalProperties": {
+                "$ref": "#/$defs/EnvironmentReference"
+              },
+              "type": "object"
+            },
+            "type": {
+              "const": "command",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "argv"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "arguments": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "server": {
+              "$ref": "#/$defs/McpServerId"
+            },
+            "tool": {
+              "type": "string"
+            },
+            "type": {
+              "const": "mcp_tool",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "server",
+            "tool",
+            "arguments"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "HookPhase": {
+      "enum": [
+        "session_start",
+        "user_prompt_submit",
+        "pre_tool_use",
+        "post_tool_use",
+        "stop"
+      ],
+      "type": "string"
+    },
+    "McpServerId": {
+      "description": "Identifies an MCP server bound to the runtime.",
+      "type": "string"
+    },
+    "ToolId": {
+      "description": "Identifies a tool definition in the capability set.",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "One standalone hook; its identity is exclusively the source file stem.",
+  "properties": {
+    "deadline_ms": {
+      "format": "uint64",
+      "maximum": 9223372036854775807,
+      "minimum": 1,
+      "type": "integer"
+    },
+    "handler": {
+      "$ref": "#/$defs/HookHandler"
+    },
+    "phase": {
+      "$ref": "#/$defs/HookPhase"
+    },
+    "tool_id": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ToolId"
+        }
+      ]
+    }
+  },
+  "required": [
+    "phase",
+    "handler",
+    "deadline_ms"
+  ],
+  "title": "HookFileDocument",
+  "type": "object"
+}

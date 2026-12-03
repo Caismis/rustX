@@ -14,6 +14,7 @@ use crate::sqlite::*;
 fn presentation_cancellation_interrupts_running_sql_and_restores_writer_policy() {
     let manifest = manifest::Owner::uninstalled();
     let owner = Arc::new(ConnectionOwner {
+        hook_clock: crate::sqlite::hooks::HookClock::default(),
         manifest,
         append_validation: append_validation::Owner::uninstalled(),
         response: observation_response::Owner::uninstalled(),
@@ -64,6 +65,7 @@ fn presentation_cancellation_interrupts_running_sql_and_restores_writer_policy()
 fn presentation_cancellation_ends_connection_wait_without_releasing_writer() {
     let manifest = manifest::Owner::uninstalled();
     let owner = Arc::new(ConnectionOwner {
+        hook_clock: crate::sqlite::hooks::HookClock::default(),
         manifest,
         append_validation: append_validation::Owner::uninstalled(),
         response: observation_response::Owner::uninstalled(),

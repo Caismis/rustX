@@ -3,6 +3,96 @@
 #![allow(clippy::large_futures)] // bounded fixture futures; no recursive or unbounded stack growth
 use super::*;
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn queued_edit_hook_checks_native_eligibility_and_deduplicates_requests() {
+    use crate::durable::{InboundDraft, PendingInboundRef, PendingMutationOutcome as Outcome};
+    use crate::message::types::{InboundKind, UserContentBlock, UserSource};
+    use std::sync::Arc;
+
+    Box::pin(bounded(async {
+        let fixture = Fixture::with_session_count(None, 1).await;
+        let directory = fixture.manager.configuration.source_bindings().home_directory
+            .join("rustx/.agents/hooks");
+        std::fs::create_dir_all(&directory).unwrap();
+        std::fs::write(directory.join("edit-gate.toml"), r#"
+phase = "user_prompt_submit"
+deadline_ms = 5000
+[handler]
+type = "command"
+argv = ["/bin/sh", "-c", '''cat >/dev/null && echo ran >> edit-hook-runs && printf '%s' '{"version":1,"result":{"decision":"deny","reason":"fixture veto"}}' ''']
+"#).unwrap();
+        let mut client = fixture.start_execution(0).await;
+        let connection = AppServerConnection::new(fixture.host.clone());
+        initialize(&connection).await;
+        let target = attach(&connection, &fixture, 0).await;
+        let runtime = fixture.manager.configuration_runtime(&fixture.sessions[0].id).unwrap();
+        let store = runtime.store();
+        let accept = |content| {
+            let item = store.accept_inbound(InboundDraft {
+                message_id: None,
+                source: UserSource::Human,
+                kind: InboundKind::QueuedMessage,
+                content,
+                timestamp: chrono::Utc::now(),
+                correlation: None,
+            }).unwrap();
+            PendingInboundRef { sequence: item.sequence, revision: 0 }
+        };
+        let expected = accept(input("original"));
+        let image = crate::message::content::ImageReference {
+            artifact_id: runtime.tool_runtime().artifacts().put_bounded(b"fixture image bytes").unwrap(),
+            alt: None,
+        };
+        let with_image = accept(vec![UserContentBlock::Image(image)]);
+        let before = store.load_pending().unwrap();
+        let marker = fixture.workspaces[0].join("edit-hook-runs");
+        let edit = |edit_id: &str, expected: &PendingInboundRef, text: &str| Method::InboundEdit {
+            target: target.clone(), edit_id: edit_id.into(), expected: expected.clone(), text: text.into(),
+        };
+
+        for (id, reference, text) in [
+            ("blank-edit", &expected, " \n\t "),
+            ("image-edit", &with_image, "replace image"),
+        ] {
+            assert!(matches!(
+                call(&connection, 710, edit(id, reference, text)).await,
+                MethodResult::InboundMutation { outcome: Outcome::InvalidItem }
+            ));
+        }
+        assert!(!marker.exists());
+        assert_eq!(store.load_pending().unwrap(), before);
+
+        let original = || edit("rejected-edit", &expected, "replacement");
+        let denial = rejected_with_id(&connection, 713, original()).await;
+        assert_eq!(rejected_with_id(&connection, 714, original()).await, denial);
+        assert_eq!(std::fs::read_to_string(&marker).unwrap(), "ran\n");
+        assert_eq!(store.load_pending().unwrap(), before);
+
+        let tools = runtime.tool_runtime();
+        let hooks = tools.hooks.as_ref().unwrap();
+        let mut policy = (*hooks.policy()).clone();
+        policy.hooks.clear();
+        std::fs::remove_file(directory.join("edit-gate.toml")).unwrap();
+        hooks.publish(Arc::new(policy));
+        assert_eq!(rejected_with_id(&connection, 715, original()).await, denial);
+        assert!(matches!(
+            call(&connection, 711, edit("fresh-edit", &expected, "replacement")).await,
+            MethodResult::InboundMutation { outcome: Outcome::Applied { .. } }
+        ));
+        let after = store.load_pending().unwrap();
+        assert_eq!(after[0].revision, 1);
+        assert_eq!(after[0].message.content, input("replacement"));
+        assert!(matches!(
+            call(&connection, 712, edit("stale-edit", &expected, "stale replacement")).await,
+            MethodResult::InboundMutation { outcome: Outcome::Conflict }
+        ));
+        assert_eq!(store.load_pending().unwrap(), after);
+        assert_eq!(std::fs::read_to_string(&marker).unwrap(), "ran\n");
+        fixture.close().await;
+        let _ = client.kill().await;
+    })).await;
+}
+
 #[tokio::test]
 async fn hosted_uploads_share_the_normal_request_id_association() {
     use crate::app_server::host_upload::{HostUploadRefusal, fixtures};
@@ -216,6 +306,7 @@ async fn exact_pending_mutations_are_routed_cas_bound_and_do_not_cancel_attempts
                     &connection,
                     Method::InboundEdit {
                         target,
+                        edit_id: "stale-attachment-edit".into(),
                         expected: expected.clone(),
                         text: "must not commit".into(),
                     }
@@ -230,6 +321,7 @@ async fn exact_pending_mutations_are_routed_cas_bound_and_do_not_cancel_attempts
                 703,
                 Method::InboundEdit {
                     target: a.clone(),
+                    edit_id: "queued-text-edit".into(),
                     expected: expected.clone(),
                     text: "edited pending".into()
                 }
