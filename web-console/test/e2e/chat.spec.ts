@@ -21,7 +21,10 @@ async function loadOriginalHistory(page: Page) {
     if (await earlier.count() === 0) return;
     const before = await page.locator('[data-chat-anchor-key]').count();
     await expect(earlier).toBeEnabled();
-    await earlier.click();
+    // Activate the pager without scrolling it into view. Scrolling to the top
+    // can load the same page automatically and remove the control before a click.
+    await earlier.evaluate(button => button.focus({ preventScroll: true }));
+    await page.keyboard.press('Enter');
     await expect.poll(() => page.locator('[data-chat-anchor-key]').count()).toBeGreaterThan(before);
   }
   await expect(earlier).toHaveCount(0);
