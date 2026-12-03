@@ -1283,10 +1283,11 @@ fn wait_for_process_absence_macos(pid: i32) -> bool {
 }
 
 // Replay the argument shapes from failing-session-messages.jsonl in transcript order.
-// Commands and labels are replaced with inert representative strings. The line numbers
-// record the old 7 failures and 4 successes without checking in the transcript.
+// Commands and labels are replaced with inert representative strings. The old
+// selector accepted lines 11, 17, 21, and 33 and rejected the other seven calls.
 #[test]
 fn bash_recorded_argument_shapes() {
+    use rustx::tools::executor::PreflightOutcome;
     use serde_json::json;
 
     let fixture = crate::common::native_fixture();
@@ -1356,10 +1357,44 @@ fn bash_recorded_argument_shapes() {
             arguments,
         };
         let outcome = fixture.registry.preflight(&call).expect("known Bash tool");
-        assert_eq!(
-            matches!(outcome, rustx::tools::executor::PreflightOutcome::Ready(_)),
-            accepted,
-            "line {line}: {outcome:?}"
+        if accepted {
+            assert!(
+                matches!(outcome, PreflightOutcome::Ready(_)),
+                "line {line}: {outcome:?}"
+            );
+            continue;
+        }
+        let PreflightOutcome::Rejected { error, .. } = outcome else {
+            panic!("line {line} should reject the removed selector: {outcome:?}");
+        };
+        assert!(
+            error.contains("Remove \"execution_mode\""),
+            "line {line}: {error}"
+        );
+        assert!(
+            error.contains("arguments.run_in_background"),
+            "line {line}: {error}"
+        );
+        if line == 13 {
+            assert!(
+                error.contains("Move \"description\" inside \"arguments\"."),
+                "{error}"
+            );
+        }
+        let (_, example) = error
+            .split_once(" Example: ")
+            .expect("a corrected Bash call");
+        let corrected = rustx::tools::types::ToolCall {
+            arguments: serde_json::from_str(example).expect("the example is valid JSON"),
+            ..call
+        };
+        let corrected_outcome = fixture
+            .registry
+            .preflight(&corrected)
+            .expect("known Bash tool");
+        assert!(
+            matches!(corrected_outcome, PreflightOutcome::Ready(_)),
+            "line {line}: {corrected_outcome:?}"
         );
     }
 }

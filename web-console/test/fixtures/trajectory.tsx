@@ -118,7 +118,7 @@ function Fixture() {
           const n = Number(id.split(':')[1]); const record = current.page.records.find(record => record.id === id)!;
           const detail = record.kind === 'tool' ? toolDetail(n) : record.kind === 'request' ? requestDetail(n) : requestDetail(n, { kind: record.kind, request: null, messages: [] });
           if (backgroundJobs && n === 20) {
-            detail.tool!.arguments = { value: { arguments: { command: 'sleep 5' }, run_in_background: true }, truncated: false };
+            detail.tool!.arguments = { value: { arguments: { command: 'sleep 5', run_in_background: true } }, truncated: false };
             detail.tool!.source!.text = text('sleep 5');
             detail.tool!.result!.blocks = [{ type: 'json', value: { value: launchReceipt, truncated: false } }];
           }

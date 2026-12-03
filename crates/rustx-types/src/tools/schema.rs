@@ -8,10 +8,10 @@ mod envelope;
 use std::sync::Arc;
 
 use crate::tools::types::{
-    ModelToolDefinition, ToolDefinition, ToolExecutionPolicy, ToolInvocationMode,
+    ModelToolDefinition, ToolDefinition, ToolExecutionPolicy, ToolInvocationMode, ToolOrigin,
 };
 use jsonschema::Validator;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 /// The runtime-reserved top-level property namespace of tool schemas.
 pub const RUNTIME_PROPERTY_PREFIX: &str = "__rustx_";
@@ -182,15 +182,11 @@ pub fn resolve_invocation_metadata(
             "tool call must be an invocation envelope object".into(),
         ])
     })?;
-    for name in object.keys() {
-        if is_reserved_property(name) {
-            return Err(SchemaError::ReservedInvocationProperty(name.clone()));
-        }
-        if name != ARGUMENTS_FIELD && !(name == ELEVATION_REASON_FIELD && supports_elevation) {
-            return Err(SchemaError::InvalidArguments(vec![format!(
-                "unknown invocation envelope field {name:?}; put business inputs inside arguments"
-            )]));
-        }
+    if let Some(name) = object.keys().find(|name| is_reserved_property(name)) {
+        return Err(SchemaError::ReservedInvocationProperty(name.clone()));
+    }
+    if let Some(error) = invocation_shape_error(definition, object, supports_elevation) {
+        return Err(error);
     }
     let arguments = object
         .get(ARGUMENTS_FIELD)
@@ -220,6 +216,75 @@ pub fn resolve_invocation_metadata(
         Some(other) => return Err(SchemaError::InvalidElevationReason(other.to_string())),
     };
     Ok((mode, reason, arguments.clone()))
+}
+
+fn invocation_shape_error(
+    definition: &ToolDefinition,
+    object: &Map<String, Value>,
+    supports_elevation: bool,
+) -> Option<SchemaError> {
+    // Recognize the retired selector only to explain the Bash schema error.
+    const RETIRED_BASH_FIELD: &str = "execution_mode";
+    let bash = definition.id.as_str() == "tool-bash" && definition.origin == ToolOrigin::Builtin;
+    let arguments = object.get(ARGUMENTS_FIELD).and_then(Value::as_object);
+    let retired_mode = if bash {
+        object
+            .get(RETIRED_BASH_FIELD)
+            .or_else(|| arguments.and_then(|arguments| arguments.get(RETIRED_BASH_FIELD)))
+    } else {
+        None
+    };
+    let outer_fields: Vec<_> = object
+        .iter()
+        .filter(|(name, _)| {
+            name.as_str() != ARGUMENTS_FIELD
+                && !(supports_elevation && name.as_str() == ELEVATION_REASON_FIELD)
+                && !(bash && name.as_str() == RETIRED_BASH_FIELD)
+        })
+        .collect();
+    if outer_fields.is_empty() && retired_mode.is_none() {
+        return None;
+    }
+
+    let mut details = Vec::new();
+    let flat = !object.contains_key(ARGUMENTS_FIELD);
+    let mut example = arguments.cloned().unwrap_or_default();
+    for (name, value) in outer_fields {
+        if name == ELEVATION_REASON_FIELD {
+            details.push(format!(
+                "Remove {name:?}. This tool does not support elevation."
+            ));
+        } else if flat || definition.input_schema["properties"].get(name).is_some() {
+            if flat {
+                details.push(format!("Wrap {name:?} inside the \"arguments\" object."));
+            } else {
+                details.push(format!("Move {name:?} inside \"arguments\"."));
+            }
+            example.entry(name).or_insert_with(|| value.clone());
+        } else {
+            details.push(format!(
+                "Unknown outer field {name:?}. Move it inside \"arguments\" if it is a tool input, or remove it."
+            ));
+        }
+    }
+    if let Some(mode) = retired_mode {
+        details.push(format!(
+            "Remove {RETIRED_BASH_FIELD:?}. For Bash, use \"arguments.run_in_background\": true for background, or omit it for foreground."
+        ));
+        example.remove(RETIRED_BASH_FIELD);
+        example
+            .entry("run_in_background")
+            .or_insert_with(|| Value::Bool(mode.as_str() == Some("background")));
+    }
+    if bash {
+        // A short example should not repeat the caller's shell command.
+        example.insert("command".into(), json!("pwd"));
+    }
+    Some(SchemaError::InvalidArguments(vec![format!(
+        "{} Example: {}",
+        details.join(" "),
+        json!({"arguments": example}),
+    )]))
 }
 
 /// Validates business arguments against an authored schema.

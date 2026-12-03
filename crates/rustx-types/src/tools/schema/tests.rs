@@ -17,6 +17,38 @@ fn definition(policy: ToolExecutionPolicy, schema: Value) -> ToolDefinition {
 }
 
 #[test]
+fn misplaced_and_flat_tool_inputs_have_valid_corrections() {
+    let tool = definition(
+        ToolExecutionPolicy::ForegroundOnly,
+        json!({
+            "type":"object", "additionalProperties":false,
+            "properties":{"query":{"type":"string"}, "limit":{"type":"integer"}},
+            "required":["query"],
+        }),
+    );
+    for (call, expected) in [
+        (
+            json!({"arguments":{"query":"test"},"limit":2}),
+            "Move \"limit\" inside \"arguments\".",
+        ),
+        (
+            json!({"query":"test","limit":2}),
+            "Wrap \"query\" inside the \"arguments\" object.",
+        ),
+    ] {
+        let error = resolve_invocation_metadata(&tool, &call, false)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(expected), "{error}");
+        let (_, example) = error.split_once(" Example: ").expect("a corrected call");
+        let corrected: Value = serde_json::from_str(example).expect("the example is valid JSON");
+        assert_eq!(corrected, json!({"arguments":{"query":"test","limit":2}}));
+        let (_, _, arguments) = resolve_invocation_metadata(&tool, &corrected, false).unwrap();
+        validate_business_arguments(&tool.input_schema, &arguments).unwrap();
+    }
+}
+
+#[test]
 fn static_tool_references_use_root_defs_for_provider_requests() {
     let canonical = json!({
         "$id": "https://example.test/tool",
