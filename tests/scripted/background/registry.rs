@@ -424,7 +424,7 @@ async fn ownership_commit_wins_over_later_attempt_cancellation() {
     assert!(std::path::Path::new(output_path).exists());
     let note = accepted["note"].as_str().expect("note");
     assert!(
-        note.contains("Read or Grep"),
+        note.contains("read or grep"),
         "the continuation guidance travels with the locator"
     );
     assert!(

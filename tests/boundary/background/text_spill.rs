@@ -566,19 +566,40 @@ async fn launch_blocked_bash(
 }
 
 #[cfg(unix)]
+fn assert_background_launch_guidance(receipt: &str) {
+    for expected in [
+        "job_id",
+        "job_status",
+        "job_wait",
+        "job_cancel",
+        "read or grep on the output path",
+        "Completion is delivered to the conversation automatically.",
+        "Do not sleep or poll.",
+    ] {
+        assert!(
+            receipt.contains(expected),
+            "missing {expected:?} in {receipt}"
+        );
+    }
+}
+
+#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn explicit_bash_timeout_longer_than_hard_deadline_promotes() {
     let fixture = fixture();
-    let (result, _, _) = launch_blocked_bash(&fixture, Some(1)).await;
-    assert!(matches!(
-        &result.content[..],
-        [rustx::tools::types::ToolResultContent::Text(block)]
-            if block.text.starts_with("[still running after 1000ms; moved to background job ")
-    ));
+    let (result, second_request, _) = launch_blocked_bash(&fixture, Some(1)).await;
+    let [rustx::tools::types::ToolResultContent::Text(block)] = &result.content[..] else {
+        panic!("expected a promoted Bash receipt");
+    };
     let background = fixture.runtime.background();
     let jobs = background.active_snapshot();
     assert_eq!(jobs.len(), 1);
     let id = &jobs[0].execution_id;
+    assert!(block.text.starts_with(&format!(
+        "[still running after 1000ms; moved to background job {id}]\nOutput file: \"/"
+    )));
+    assert_background_launch_guidance(&block.text);
+    assert_background_launch_guidance(&second_request);
     assert!(background.cancel(id).is_some());
     tokio::time::timeout(
         std::time::Duration::from_secs(10),
@@ -612,25 +633,12 @@ async fn the_background_live_output_path_reaches_the_provider_before_completion(
     let execution_id: rustx::runtime::identity::ToolExecutionId =
         serde_json::from_value(accepted["job_id"].clone()).unwrap();
     assert!(!std::path::Path::new(&output_path).exists());
-    assert!(
-        accepted["note"]
-            .as_str()
-            .expect("note")
-            .contains("Read or Grep"),
-        "the continuation guidance travels with the locator"
-    );
+    assert_background_launch_guidance(accepted["note"].as_str().expect("note"));
 
-    // The exact absolute path and the Read/Grep guidance are in the SECOND
-    // provider request — the model turn immediately after the dispatch —
-    // while the process is still running behind the FIFO barrier.
-    assert!(
-        second_request.contains(&output_path),
-        "the provider request of the next turn carries the live-output path"
-    );
-    assert!(
-        second_request.contains("Read or Grep"),
-        "the provider request carries the continuation guidance"
-    );
+    // The next provider request carries the locator and guidance while the
+    // process is still running behind the FIFO barrier.
+    assert!(second_request.contains(&output_path));
+    assert_background_launch_guidance(&second_request);
     let running = fixture
         .runtime
         .background()
