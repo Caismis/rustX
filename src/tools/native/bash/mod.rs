@@ -85,9 +85,8 @@ pub(super) fn definition(policy: ToolInvocationPolicy) -> crate::tools::types::T
          arguments.description for a short UI label. Put optional elevation_reason beside arguments. \
          Foreground is the default. Set arguments.run_in_background to true for servers, watchers, or \
          long builds whose results you do not need yet. A still-running foreground command becomes a \
-         background job after arguments.timeout seconds (default 120, explicit values capped at 600). \
-         A shorter runtime deadline can stop a call with no explicit timeout. Background jobs ignore \
-         timeout. Background completion arrives in the conversation automatically. Do not sleep or poll. \
+         background job after arguments.timeout seconds (default 120, maximum 600). Background jobs \
+         ignore timeout. Background completion arrives in the conversation automatically. Do not sleep or poll. \
          For example, {\"arguments\":{\"command\":\"cargo build\",\"run_in_background\":true}}",
         policy,
     )

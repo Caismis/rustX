@@ -19,8 +19,8 @@ pub(super) struct BashInput {
     #[schemars(length(min = 1, max = 160))]
     pub description: Option<String>,
     /// Optional arguments.timeout sets the foreground wait in seconds before promotion.
-    /// The default is 120, subject to a shorter runtime deadline. Explicit values are
-    /// capped at 600. This field is ignored when starting in the background.
+    /// Defaults to 120 seconds, with a maximum of 600 seconds.
+    /// Background launches ignore this field.
     #[schemars(range(min = 1))]
     pub timeout: Option<u64>,
     /// Optional `arguments.run_in_background`. Defaults to false (foreground).

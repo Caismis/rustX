@@ -193,16 +193,13 @@ an unbound fixture honestly answers `Session execution unavailable`.
 - `durable/process_death/` — the FND-06 matrix: a real child process (this
   test binary re-executed) frozen at a deterministic gate, ended with real
   SIGKILL, then recovery asserted against the durable authority.
-- `background/text_spill` — real bash background execution through the
-  actual `bash-supervisor` binary: oversized output spills and the terminal
-  inbound.
+- `background/text_spill` — real Bash execution through `bash-supervisor`.
+  Covers oversized output, terminal inbound delivery, explicit background
+  launches, and promotion at the foreground budget.
 - `skill_launch` — Linux only. Skill discovery of Python and Node metadata
   records no `posix_spawn` or `exec` attempt. The recorder is an `LD_PRELOAD`
   library loaded into a fresh copy of this test binary; its negative control
   awaits `python3 --version` before the observer reads the log.
-- `tool_deadline` — the Issue #204 generic hard deadline bounding a real
-  foreground Bash process: the supervisor's process-group kill and reap are
-  the physical settlement behind the proven `TimedOut`.
 - `mcp_mrtr` — MCP multi-round-trip (SEP-2322) execution against a real MCP
   `2026-07-28` stdio child (this test binary re-executed as a guard-tool
   fixture server): one `ToolCall` stays one invocation across N bounded

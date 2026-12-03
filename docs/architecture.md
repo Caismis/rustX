@@ -1805,10 +1805,9 @@ ordered `ToolExecutionStarted`, the retained progress facts,
 canonical ToolResult remains the only outcome authority.
 
 A foreground Bash call starts one process privately and waits for the
-foreground budget. The default is 120 seconds. A shorter runtime hard
-deadline can take priority when `timeout` is omitted. An explicit `timeout`,
-capped at 600 seconds, allows the handoff to reach its budget even when the
-runtime hard deadline is shorter.
+foreground budget. When `timeout` is omitted, the budget is 120 seconds or
+the configured hard deadline, whichever is shorter. An explicit `timeout`,
+capped at 600 seconds, sets the handoff budget.
 A command that finishes within the budget returns a normal foreground result
 without a job listing or a terminal inbound. A command still running at the
 budget can be adopted into the conversation-owned registry, at which point

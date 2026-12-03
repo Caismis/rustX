@@ -441,6 +441,7 @@ async fn adopted_textual_terminal_inbound_reaches_the_provider_for_a_text_only_m
 #[cfg(unix)]
 async fn launch_blocked_bash(
     fixture: &IssueFixture,
+    run_in_background: bool,
     timeout: Option<u64>,
 ) -> (Arc<ToolExecutionResult>, String, std::path::PathBuf) {
     // The deterministic barrier: the command prints marker A, blocks on a
@@ -456,10 +457,10 @@ async fn launch_blocked_bash(
         fifo.display()
     );
     let mut policy = support::default_execution_policy();
-    let mut bash = serde_json::json!({"command": command, "run_in_background": timeout.is_none()});
+    policy.tool_deadline_policy.hard_deadline = std::time::Duration::from_millis(100);
+    let mut bash = serde_json::json!({"command": command, "run_in_background": run_in_background});
     if let Some(seconds) = timeout {
         bash["timeout"] = serde_json::json!(seconds);
-        policy.tool_deadline_policy.hard_deadline = std::time::Duration::from_millis(100);
     }
     let arguments = serde_json::json!({"arguments": bash}).to_string();
     // A dynamically built SSE turn-one reply with the Bash call.
@@ -605,7 +606,7 @@ fn assert_background_launch_receipt<'a>(
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn explicit_bash_timeout_longer_than_hard_deadline_promotes() {
     let fixture = fixture();
-    let (result, second_request, _) = launch_blocked_bash(&fixture, Some(1)).await;
+    let (result, second_request, _) = launch_blocked_bash(&fixture, false, Some(1)).await;
     let accepted = assert_background_launch_receipt(&result, &second_request);
     assert_eq!(accepted["promoted_after_seconds"], 1.0);
     let background = fixture.runtime.background();
@@ -623,13 +624,54 @@ async fn explicit_bash_timeout_longer_than_hard_deadline_promotes() {
     .expect("the conversation owns the promoted job");
 }
 
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn bash_without_timeout_promotes_at_the_shorter_configured_hard_deadline() {
+    use std::io::Write as _;
+
+    let fixture = fixture();
+    let (result, provider_request, fifo) = launch_blocked_bash(&fixture, false, None).await;
+    let accepted = assert_background_launch_receipt(&result, &provider_request);
+    assert_eq!(accepted["promoted_after_seconds"], 0.1);
+    let background = fixture.runtime.background();
+    let jobs = background.active_snapshot();
+    assert_eq!(jobs.len(), 1);
+    let id = &jobs[0].execution_id;
+    assert_eq!(accepted["job_id"], id.as_str());
+
+    // Opening both ends avoids waiting for the reader on the test thread.
+    // Keep the write open until Bash consumes the release and settles.
+    let mut release = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(fifo)
+        .unwrap();
+    release.write_all(b"go\n").unwrap();
+    let terminal = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        background.wait_until_terminal(id),
+    )
+    .await
+    .expect("the released job settles")
+    .expect("the conversation owns the promoted job");
+    assert_eq!(
+        terminal.state,
+        rustx::tools::background::BackgroundLifecycle::Succeeded
+    );
+    let path = accepted["output_path"].as_str().unwrap();
+    assert_eq!(
+        fixture.read_output(path, 1, 3).await.text,
+        "turn-marker-A\nturn-marker-B\n"
+    );
+}
+
 /// The provider receives the live output locator while an explicit Bash job
 /// is still running. Its terminal message references the same locator.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_background_live_output_path_reaches_the_provider_before_completion() {
     let fixture = fixture();
-    let (result, second_request, fifo) = launch_blocked_bash(&fixture, None).await;
+    let (result, second_request, fifo) = launch_blocked_bash(&fixture, true, None).await;
     let accepted = assert_background_launch_receipt(&result, &second_request);
     assert_eq!(accepted.as_object().unwrap().len(), 5);
     let output_path = accepted["output_path"]
