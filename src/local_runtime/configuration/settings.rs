@@ -1204,6 +1204,7 @@ impl UserConfigManager {
             bound,
         )
         .map_err(invalid_hook_source)?;
+        hooks.ensure_available().map_err(invalid_hook_source)?;
         let read = |path: &Path, bytes: Option<Vec<u8>>, workspace: bool| {
             bytes.map_or_else(
                 || Ok(RuntimeLayer::default()),

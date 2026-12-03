@@ -1272,9 +1272,9 @@ impl UserConfigManager {
             // fenced through their admitted directories by the capture.
             if path == &host.home_directory.join("rustx/.agents")
                 || path == &locations.workspace.join(".agents")
-                || path == &host.home_directory.join("rustx/.agents/hooks")
+                || path == &user_resource_root.join("hooks")
                 || path == &locations.workspace.join(".agents/hooks")
-                || path.parent() == Some(host.home_directory.join("rustx/.agents/hooks").as_path())
+                || path.parent() == Some(user_resource_root.join("hooks").as_path())
                 || path.parent() == Some(locations.workspace.join(".agents/hooks").as_path())
                 || workspace_endpoint.is_some()
                     && path == &locations.workspace.join(".agents/tools")

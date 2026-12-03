@@ -134,13 +134,12 @@ impl<'a> BoundDefinitions<'a> {
     }
 
     pub(in crate::local_runtime) fn verify(&self) -> Result<(), RuntimeResourceLoadError> {
+        // Verification follows unrelated resource preparation. Bound this
+        // complete pass independently of the earlier discovery/read pass.
+        let deadline = Instant::now() + CAPTURE_BUDGET;
         for captured in &self.collections {
-            if list(
-                self.endpoint,
-                &captured.root,
-                captured.extension,
-                self.deadline,
-            )? != captured.observation
+            if list(self.endpoint, &captured.root, captured.extension, deadline)?
+                != captured.observation
             {
                 return Err(failure(
                     &captured.root,

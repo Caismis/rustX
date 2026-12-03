@@ -10,12 +10,14 @@ struct Scope {
     files: Vec<PathBuf>,
     rules: Vec<HookRule>,
     admitted: Vec<AdmittedSource>,
+    blocked: Option<String>,
 }
 
 pub(super) struct HookSources<'a> {
     scopes: Vec<Scope>,
     bound: Option<BoundDefinitions<'a>>,
     revisions: BTreeMap<PathBuf, String>,
+    user_root: PathBuf,
 }
 
 fn failure(path: &Path, reason: impl Into<String>) -> LaunchFailure {
@@ -29,7 +31,37 @@ fn failure(path: &Path, reason: impl Into<String>) -> LaunchFailure {
     )
 }
 
+// Observe an inert Workspace resource parent without traversing it. Other
+// resource families expose its existing diagnostics; hooks authorize nothing.
+fn blocked_workspace_root(path: &Path) -> Result<Option<String>, LaunchFailure> {
+    use std::os::unix::fs::MetadataExt;
+    let metadata = match std::fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_dir() => return Ok(None),
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(failure(path, error.to_string())),
+    };
+    let target = metadata
+        .file_type()
+        .is_symlink()
+        .then(|| {
+            std::fs::read_link(path).map(|target| target.as_os_str().as_encoded_bytes().to_vec())
+        })
+        .transpose()
+        .map_err(|error| failure(path, error.to_string()))?;
+    Ok(Some(crate::runtime::hooks::lifecycle::fingerprint(&(
+        metadata.dev(),
+        metadata.ino(),
+        metadata.mode(),
+        metadata.len(),
+        metadata.mtime(),
+        metadata.mtime_nsec(),
+        target,
+    ))))
+}
+
 impl<'a> HookSources<'a> {
+    #[allow(clippy::too_many_lines)] // One bounded two-scope source admission and byte capture.
     pub(super) fn capture(
         user: &Path,
         workspace: Option<&Path>,
@@ -43,23 +75,37 @@ impl<'a> HookSources<'a> {
             scopes: Vec::new(),
             bound,
             revisions: BTreeMap::new(),
+            user_root: user.to_path_buf(),
         };
-        for (boundary, is_workspace) in std::iter::once((user.to_path_buf(), false))
-            .chain(workspace.map(|path| (path.join(".agents"), true)))
+        // User resources follow the product root's existing physical-path
+        // policy; only Workspace authority remains lexically bound.
+        let user = super::capture::normalize_missing(user)?;
+        for (boundary, is_workspace) in
+            std::iter::once((user, false)).chain(workspace.map(|path| (path.join(".agents"), true)))
         {
             let root = boundary.join("hooks");
             let bound = this.bound.as_ref().filter(|_| is_workspace);
-            let files = match bound {
-                Some(bound) => bound.files(&root),
-                None => resource_directory::files(&boundary, &root, "toml"),
-            }
-            .map_err(LaunchFailure::resource)?;
+            let blocked = if is_workspace && bound.is_none() {
+                blocked_workspace_root(&boundary)?
+            } else {
+                None
+            };
+            let files = if blocked.is_some() {
+                Vec::new()
+            } else {
+                match bound {
+                    Some(bound) => bound.files(&root),
+                    None => resource_directory::files(&boundary, &root, "toml"),
+                }
+                .map_err(LaunchFailure::resource)?
+            };
             let mut scope = Scope {
                 boundary,
                 root: root.clone(),
                 files: files.clone(),
                 rules: Vec::new(),
                 admitted: Vec::new(),
+                blocked,
             };
             for path in files {
                 let bytes = match bound {
@@ -109,14 +155,29 @@ impl<'a> HookSources<'a> {
             // not be UTF-8 and is already the manifest key.
             let names: Vec<_> = scope.rules.iter().map(|rule| &rule.id).collect();
             let bytes = serde_json::to_vec(&names).expect("hook identities serialize");
-            this.revisions
-                .insert(root, crate::local_runtime::settings::revision(Some(&bytes)));
+            this.revisions.insert(
+                root,
+                scope
+                    .blocked
+                    .clone()
+                    .unwrap_or_else(|| crate::local_runtime::settings::revision(Some(&bytes))),
+            );
             this.scopes.push(scope);
         }
         if let Some(bound) = &this.bound {
             this.revisions.extend(bound.revisions());
         }
         Ok(this)
+    }
+
+    pub(super) fn ensure_available(&self) -> Result<(), LaunchFailure> {
+        if let Some(scope) = self.scopes.iter().find(|scope| scope.blocked.is_some()) {
+            return Err(failure(
+                &scope.root,
+                "Workspace hook collection is unavailable because .agents is not a regular directory",
+            ));
+        }
+        Ok(())
     }
 
     pub(super) fn rules(
@@ -188,12 +249,30 @@ impl<'a> HookSources<'a> {
     }
 
     pub(super) fn verify(&self) -> Result<(), LaunchFailure> {
+        if super::capture::normalize_missing(&self.user_root)? != self.scopes[0].boundary {
+            return Err(failure(
+                &self.user_root,
+                "User hook resource root changed during capture. Rescan to retry.",
+            ));
+        }
         if let Some(bound) = &self.bound {
             bound.verify().map_err(LaunchFailure::resource)?;
         }
         for (index, scope) in self.scopes.iter().enumerate() {
             if index == 1 && self.bound.is_some() {
                 continue;
+            }
+            if index == 1 {
+                let blocked = blocked_workspace_root(&scope.boundary)?;
+                if blocked != scope.blocked {
+                    return Err(failure(
+                        &scope.root,
+                        "Workspace resource parent changed during hook capture. Rescan to retry.",
+                    ));
+                }
+                if blocked.is_some() {
+                    continue;
+                }
             }
             let files = resource_directory::files(&scope.boundary, &scope.root, "toml")
                 .map_err(LaunchFailure::resource)?;
@@ -238,6 +317,76 @@ mod tests {
         let path = root.join("hooks").join(name);
         std::fs::write(&path, hook()).unwrap();
         path
+    }
+
+    #[test]
+    fn standalone_hooks_blocked_workspace_parent_is_inert_and_fenced() {
+        for symlink in [false, true] {
+            let temp = tempfile::tempdir().unwrap();
+            let user = temp.path().join("user/.agents");
+            let workspace = temp.path().join("workspace");
+            std::fs::create_dir_all(&workspace).unwrap();
+            let parent = workspace.join(".agents");
+            if symlink {
+                let external = temp.path().join("external");
+                let external_hook = write(&external, "gate.toml");
+                std::fs::write(external_hook, "malformed untrusted hook bytes").unwrap();
+                std::os::unix::fs::symlink(external, &parent).unwrap();
+            } else {
+                std::fs::write(&parent, "not a resource directory").unwrap();
+            }
+            let capture = HookSources::capture(&user, Some(&workspace), None).unwrap();
+            assert_eq!(
+                capture
+                    .rules(None, &workspace.join("rustx.toml"), true)
+                    .unwrap(),
+                [] as [HookRule; 0],
+            );
+            assert!(capture.ensure_available().is_err());
+            capture.verify().unwrap();
+            std::fs::remove_file(&parent).unwrap();
+            std::fs::create_dir_all(&parent).unwrap();
+            assert!(capture.verify().is_err());
+        }
+    }
+
+    #[test]
+    fn standalone_hooks_user_alias_retarget_discards_the_capture() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().join("home");
+        let first = temp.path().join("first");
+        let second = temp.path().join("second");
+        std::fs::create_dir_all(&home).unwrap();
+        write(&first.join(".agents"), "gate.toml");
+        write(&second.join(".agents"), "gate.toml");
+        let alias = home.join("rustx");
+        std::os::unix::fs::symlink(&first, &alias).unwrap();
+        let capture = HookSources::capture(&alias.join(".agents"), None, None).unwrap();
+        std::fs::remove_file(&alias).unwrap();
+        std::os::unix::fs::symlink(&second, &alias).unwrap();
+        assert!(capture.verify().is_err());
+    }
+
+    #[test]
+    fn standalone_hooks_user_product_alias_uses_physical_resource_path() {
+        let temp = tempfile::tempdir().unwrap();
+        let physical = temp.path().join("physical-product");
+        let home = temp.path().join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let source = write(&physical.join(".agents"), "gate.toml");
+        std::os::unix::fs::symlink(&physical, home.join("rustx")).unwrap();
+        let capture = HookSources::capture(&home.join("rustx/.agents"), None, None).unwrap();
+        let rules = capture
+            .rules(None, &physical.join("rustx.toml"), false)
+            .unwrap();
+        assert_eq!(rules[0].document.as_ref(), Some(&source));
+        assert!(
+            capture
+                .revisions()
+                .contains_key(&physical.join(".agents/hooks"))
+        );
+        assert!(capture.revisions().contains_key(&source));
+        capture.verify().unwrap();
     }
 
     #[test]
