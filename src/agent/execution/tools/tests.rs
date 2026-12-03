@@ -869,6 +869,9 @@ async fn pre_tool_cancel_keeps_canonical_before_start_status() {
     let config: crate::local_runtime::authoring::RuntimeLayer = serde_json::from_value(serde_json::json!({"hooks": [{
         "id":"gate", "phase":"pre_tool_use", "deadline_ms": 5000,
         "handler":{"type":"command", "argv":["/bin/sh", "-c", "cat >/dev/null && touch gate-started && exec sleep 60"]},
+    }, {
+        "id":"next", "phase":"pre_tool_use", "deadline_ms": 5000,
+        "handler":{"type":"command", "argv":["/bin/sh", "-c", "touch next-gate-started"]},
     }]})).unwrap();
     tools.hooks = Some(Arc::new(
         crate::runtime::hooks::lifecycle::LifecycleHooks::new(
@@ -934,13 +937,18 @@ async fn pre_tool_cancel_keeps_canonical_before_start_status() {
         .iter()
         .find_map(|e| match &e.event {
             RuntimeEvent::HookRunSettled {
+                run,
                 outcome,
                 disposition,
                 ..
-            } => Some((outcome.clone(), *disposition)),
+            } if run.scoped_rule_id == "user:gate" => Some((outcome.clone(), *disposition)),
             _ => None,
         })
         .expect("gate settled");
+    assert!(journal.events.iter().any(|entry| matches!(&entry.event,
+        RuntimeEvent::HookRunSettled { run, outcome: None, disposition: HookDisposition::DisplacedByCancellation, .. }
+        if run.scoped_rule_id == "user:next")));
+    assert!(!tools.workspace().root().join("next-gate-started").exists());
     assert_eq!(
         outcome,
         Some(rustx_types::hooks::HookOutcome::HandlerFailed {

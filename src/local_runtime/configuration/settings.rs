@@ -394,6 +394,9 @@ pub enum SettingsError {
     Committed,
 }
 fn invalid_hook_source(error: LaunchFailure) -> SettingsError {
+    if error.diagnostic.category == "execution_unavailable" {
+        return SettingsError::ExecutionUnavailable;
+    }
     SettingsError::InvalidHookSource {
         source_file: error.diagnostic.file,
         reason: if error.diagnostic.reason.starts_with("duplicate hook id '") {
@@ -1165,6 +1168,7 @@ impl UserConfigManager {
                 user_bytes.as_deref(),
                 workspace_bytes.as_deref(),
                 &mut BTreeMap::new(),
+                None,
             );
             let mut manifest =
                 BTreeMap::from([(user.path().to_path_buf(), revision(user_bytes.as_deref()))]);
@@ -1205,32 +1209,26 @@ impl UserConfigManager {
         )
         .map_err(invalid_hook_source)?;
         hooks.ensure_available().map_err(invalid_hook_source)?;
-        let read = |path: &Path, bytes: Option<Vec<u8>>, workspace: bool| {
-            bytes.map_or_else(
-                || Ok(RuntimeLayer::default()),
-                |bytes| {
-                    super::capture::parse_layer(path, &bytes, workspace)
-                        .map_err(invalid_hook_source)
-                },
-            )
-        };
-        let project = |user: RuntimeLayer, selected: Option<RuntimeLayer>| {
-            // Use exactly the same per-scope parsing and uniqueness contract as CFG3.
-            let user_rules = hooks
-                .rules(
-                    user.hooks.as_deref(),
-                    &self.config_path(&SourceTarget::User),
-                    false,
-                )
-                .map_err(invalid_hook_source)?;
-            let rules = match &selected {
-                Some(selected) => hooks
-                    .rules(selected.hooks.as_deref(), &self.config_path(target), true)
-                    .map_err(invalid_hook_source)?,
-                None => user_rules,
-            };
-            let grants = user.hook_grants.as_deref().unwrap_or_default();
-            let user_mcp = (selected.is_none()
+        let project = |user: &AdmittedSource, workspace_bytes: Option<&[u8]>| {
+            let user_bytes = user.read().map_err(|_| SettingsError::Invalid)?;
+            let workspace_path = target.workspace().map(|_| self.config_path(target));
+            let config = compose_authored_layers(
+                user.path(),
+                workspace_path.as_deref(),
+                user_bytes.as_deref(),
+                workspace_bytes,
+                &mut BTreeMap::new(),
+                Some(&hooks),
+            )?
+            .resolve()
+            .map_err(|reason| invalid_hook_source(LaunchFailure::from(reason)))?;
+            let rules = config
+                .hooks
+                .iter()
+                .filter(|rule| rule.workspace == workspace_path.is_some())
+                .collect::<Vec<_>>();
+            let grants = &config.hook_grants;
+            let user_mcp = (workspace_path.is_none()
                 && rules.iter().any(|rule| {
                     matches!(
                         rule.handler,
@@ -1256,44 +1254,29 @@ impl UserConfigManager {
                 })
                 .collect();
             hooks.verify().map_err(invalid_hook_source)?;
-            Ok((rows, crate::runtime::hooks::lifecycle::fingerprint(&grants)))
+            Ok((rows, crate::runtime::hooks::lifecycle::fingerprint(grants)))
         };
         if let Some(endpoint) = bound {
             let workspace = endpoint
                 .workspace_document(Path::new("rustx.toml"))
                 .map_err(|_| SettingsError::ExecutionUnavailable)?;
-            let selected = read(
-                &self.config_path(target),
-                workspace.document.map(|(bytes, _)| bytes),
-                true,
-            )?;
             return self.with_source_documents(&SourceTarget::User, |user, _| {
                 project(
-                    read(
-                        user.path(),
-                        user.read().map_err(|_| SettingsError::Invalid)?,
-                        false,
-                    )?,
-                    Some(selected.clone()),
+                    user,
+                    workspace
+                        .document
+                        .as_ref()
+                        .map(|(bytes, _)| bytes.as_slice()),
                 )
             });
         }
         self.with_source_documents(target, |user, workspace| {
-            let user = read(
-                user.path(),
-                user.read().map_err(|_| SettingsError::Invalid)?,
-                false,
-            )?;
             let workspace = workspace
-                .map(|source| {
-                    read(
-                        source.path(),
-                        source.read().map_err(|_| SettingsError::Invalid)?,
-                        true,
-                    )
-                })
-                .transpose()?;
-            project(user, workspace)
+                .map(AdmittedSource::read)
+                .transpose()
+                .map_err(|_| SettingsError::Invalid)?
+                .flatten();
+            project(user, workspace.as_deref())
         })
     }
 
@@ -1414,13 +1397,24 @@ impl UserConfigManager {
         }
         let input_revision = super::capture::source_manifest_revision(&manifest);
         let mut provenance = BTreeMap::new();
-        let resolved = compose_authored_layers(
-            &user,
-            workspace.as_deref(),
-            user_bytes.as_deref(),
-            workspace_bytes.as_deref(),
-            &mut provenance,
+        let hooks = super::hook_sources::HookSources::capture(
+            &self.resource_root(&SourceTarget::User),
+            target.workspace(),
+            None,
         );
+        let resolved = hooks
+            .as_ref()
+            .map_err(|_| SettingsError::Invalid)
+            .and_then(|hooks| {
+                compose_authored_layers(
+                    &user,
+                    workspace.as_deref(),
+                    user_bytes.as_deref(),
+                    workspace_bytes.as_deref(),
+                    &mut provenance,
+                    Some(hooks),
+                )
+            });
         let prospective_approval_mode = resolved
             .as_ref()
             .ok()
@@ -1430,7 +1424,11 @@ impl UserConfigManager {
             Err(_) => {
                 Some("Source cannot be resolved; repair the diagnosed authored document.".into())
             }
-            Ok(document) => source_resolution_diagnostic(document),
+            Ok(document) => source_resolution_diagnostic(document).or_else(|| {
+                prospective_approval_mode
+                    .is_none()
+                    .then(|| "Source cannot be resolved. Check the authored runtime policy.".into())
+            }),
         };
         let prospective_resources = Some(self.authoring_inventory(target, skills));
         let (repair_sequence, user_repair, workspace_repair) = self.repairs().snapshot(target);
@@ -1454,7 +1452,10 @@ impl UserConfigManager {
             prospective_diagnostic,
             absent_resource_revision: revision(None),
             resource_revisions,
-            resolved: resolved.ok().map(redact),
+            resolved: resolved
+                .ok()
+                .filter(|_| prospective_approval_mode.is_some())
+                .map(redact),
             session_models: None,
             provenance,
             user_mcp: mcp_view(self.resource_root(&SourceTarget::User).join("mcp.toml"))?,
@@ -1497,6 +1498,9 @@ impl UserConfigManager {
             user_bytes.as_deref(),
             workspace_bytes.as_deref(),
         )?;
+        if let Ok(hooks) = hooks {
+            hooks.verify().map_err(invalid_hook_source)?;
+        }
         for (scope, root) in roots {
             let expected = &result.resource_revisions[&root];
             let actual = super::super::resource_directory::revision_with_cancellation(
@@ -1889,29 +1893,38 @@ fn compose_authored_layers(
     user_bytes: Option<&[u8]>,
     workspace_bytes: Option<&[u8]>,
     provenance: &mut BTreeMap<String, super::Origin>,
+    hooks: Option<&super::hook_sources::HookSources<'_>>,
 ) -> Result<RuntimeLayer, SettingsError> {
     let mut merged = RuntimeLayer::default();
+    let mut overlay = |layer, origin| {
+        if let Some(hooks) = hooks {
+            hooks
+                .overlay_scope(layer, &origin, &mut merged, provenance)
+                .map_err(invalid_hook_source)
+        } else {
+            merged.overlay(layer, &origin, provenance);
+            Ok(())
+        }
+    };
     let layer = super::capture::parse_layer(user, user_bytes.unwrap_or(b""), false)
         .map_err(|_| SettingsError::Invalid)?;
-    merged.overlay(
+    overlay(
         layer,
-        &super::Origin::User {
+        super::Origin::User {
             document: user.to_path_buf(),
             base: user.parent().ok_or(SettingsError::Invalid)?.to_path_buf(),
         },
-        provenance,
-    );
+    )?;
     if let Some(path) = workspace {
         let layer = super::capture::parse_layer(path, workspace_bytes.unwrap_or(b""), true)
             .map_err(|_| SettingsError::Invalid)?;
-        merged.overlay(
+        overlay(
             layer,
-            &super::Origin::Workspace {
+            super::Origin::Workspace {
                 document: path.to_path_buf(),
                 base: path.parent().ok_or(SettingsError::Invalid)?.to_path_buf(),
             },
-            provenance,
-        );
+        )?;
     }
     Ok(merged)
 }

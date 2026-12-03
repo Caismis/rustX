@@ -629,7 +629,7 @@ pub fn accept_inbound_tx(
     if let Some(key) = draft.correlation.as_deref()
         && draft.source == UserSource::Human
     {
-        store.finish_submission(transaction, key, Some(&draft.content), None, false)?;
+        store.finish_submission(transaction, key, Some(&draft.content), None, None)?;
     }
     accept_scheduled_inbound_tx(store, transaction, draft)
 }
@@ -981,7 +981,7 @@ impl SqliteConversationStore {
                     key,
                     Some(&item.message.content),
                     Some(expected),
-                    false,
+                    None,
                 )?;
             }
         } else {

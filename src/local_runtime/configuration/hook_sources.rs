@@ -11,12 +11,12 @@ struct Scope {
     rules: Vec<HookRule>,
     admitted: Vec<AdmittedSource>,
     blocked: Option<String>,
+    revisions: BTreeMap<PathBuf, String>,
 }
 
 pub(super) struct HookSources<'a> {
     scopes: Vec<Scope>,
     bound: Option<BoundDefinitions<'a>>,
-    revisions: BTreeMap<PathBuf, String>,
     user_root: PathBuf,
 }
 
@@ -74,7 +74,6 @@ impl<'a> HookSources<'a> {
         let mut this = Self {
             scopes: Vec::new(),
             bound,
-            revisions: BTreeMap::new(),
             user_root: user.to_path_buf(),
         };
         // User resources follow the product root's existing physical-path
@@ -106,6 +105,7 @@ impl<'a> HookSources<'a> {
                 rules: Vec::new(),
                 admitted: Vec::new(),
                 blocked,
+                revisions: BTreeMap::new(),
             };
             for path in files {
                 let bytes = match bound {
@@ -135,10 +135,8 @@ impl<'a> HookSources<'a> {
                     .file_stem()
                     .and_then(|id| id.to_str())
                     .ok_or_else(|| failure(&path, "hook file stem must be a valid hook id"))?;
-                let text =
-                    std::str::from_utf8(&bytes).map_err(|e| failure(&path, e.to_string()))?;
-                let document: HookFileDocument =
-                    toml::from_str(text).map_err(|e| failure(&path, e.to_string()))?;
+                let document: HookFileDocument = crate::toml_authoring::parse_detailed(&bytes)
+                    .map_err(|error| LaunchFailure::parse(&path, error))?;
                 let mut rule = document
                     .into_rule(id.into())
                     .map_err(|e| failure(&path, e))?;
@@ -146,7 +144,7 @@ impl<'a> HookSources<'a> {
                 rule.document = Some(path.clone());
                 let revision = crate::local_runtime::settings::revision(Some(&bytes));
                 rule.document_revision = Some(revision.clone());
-                this.revisions.insert(path, revision);
+                scope.revisions.insert(path, revision);
                 scope.rules.push(rule);
             }
             // The finite discovery inventory is a native CFG3 input as well as
@@ -155,7 +153,7 @@ impl<'a> HookSources<'a> {
             // not be UTF-8 and is already the manifest key.
             let names: Vec<_> = scope.rules.iter().map(|rule| &rule.id).collect();
             let bytes = serde_json::to_vec(&names).expect("hook identities serialize");
-            this.revisions.insert(
+            scope.revisions.insert(
                 root,
                 scope
                     .blocked
@@ -165,7 +163,7 @@ impl<'a> HookSources<'a> {
             this.scopes.push(scope);
         }
         if let Some(bound) = &this.bound {
-            this.revisions.extend(bound.revisions());
+            this.scopes[1].revisions.extend(bound.revisions());
         }
         Ok(this)
     }
@@ -244,8 +242,21 @@ impl<'a> HookSources<'a> {
         Ok(())
     }
 
-    pub(super) fn revisions(&self) -> &BTreeMap<PathBuf, String> {
-        &self.revisions
+    pub(super) fn revisions(&self) -> BTreeMap<PathBuf, String> {
+        // Preserve both observations when the Client and Server use the same
+        // path spelling. Rereads and rule provenance use their own scope.
+        let mut result: BTreeMap<PathBuf, String> = BTreeMap::new();
+        for scope in &self.scopes {
+            for (path, revision) in &scope.revisions {
+                result
+                    .entry(path.clone())
+                    .and_modify(|user| {
+                        *user = crate::runtime::hooks::lifecycle::fingerprint(&(&*user, revision));
+                    })
+                    .or_insert_with(|| revision.clone());
+            }
+        }
+        result
     }
 
     pub(super) fn verify(&self) -> Result<(), LaunchFailure> {
@@ -286,7 +297,7 @@ impl<'a> HookSources<'a> {
                 let bytes = source
                     .reread()
                     .map_err(|e| failure(source.path(), format!("{e:?}")))?;
-                if self.revisions.get(source.path())
+                if scope.revisions.get(source.path())
                     != Some(&crate::local_runtime::settings::revision(bytes.as_deref()))
                 {
                     return Err(failure(
@@ -399,14 +410,43 @@ mod tests {
             .join(".agents");
         write(&user, "gate.toml");
         let capture = HookSources::capture(&user, None, None).unwrap();
-        assert_eq!(
-            capture
-                .rules(None, &user.join("rustx.toml"), false)
-                .unwrap()[0]
-                .id,
-            "gate"
+        let rules = capture
+            .rules(None, &user.join("rustx.toml"), false)
+            .unwrap();
+        let row = rules[0].catalog(&super::super::settings::SourceTarget::User, &[]);
+        assert_eq!(row.id, "gate");
+        assert!(
+            serde_json::to_string(&row)
+                .unwrap()
+                .contains("user-\u{fffd}/.agents/hooks/gate.toml")
         );
         capture.verify().unwrap();
+    }
+
+    #[test]
+    fn standalone_hidden_hook_edits_change_the_resource_revision() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join(".agents");
+        std::fs::create_dir_all(root.join("hooks")).unwrap();
+        let revision = || resource_directory::revision(&root);
+        let empty = revision();
+        let file = write(&root, ".tmp-check.toml");
+        let added = revision();
+        let capture = HookSources::capture(&root, None, None).unwrap();
+        assert_eq!(
+            capture
+                .rules(None, &root.join("rustx.toml"), false)
+                .unwrap()[0]
+                .id,
+            ".tmp-check"
+        );
+        std::fs::write(&file, hook().replace("1000", "2000")).unwrap();
+        let edited = revision();
+        std::fs::remove_file(file).unwrap();
+        let removed = revision();
+        assert_ne!(empty, added);
+        assert_ne!(added, edited);
+        assert_ne!(edited, removed);
     }
 
     #[test]

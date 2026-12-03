@@ -676,60 +676,68 @@ impl LifecycleHooks {
             .enumerate()
             .filter(|(_, r)| call.is_none() || r.tool_call_id.as_ref() == call)
         {
-            if let Some(disposition) = skipped {
-                store.retire_hook_run(&plan.key, ordinal, disposition)?;
-                continue;
-            }
             if cancel.is_cancelled() {
                 store.retire_hook_run(
                     &plan.key,
                     ordinal,
                     HookDisposition::DisplacedByCancellation,
                 )?;
-                resolution.deny = Some("hook displaced by cancellation".into());
+                if plan.phase == HookPhase::SessionStart {
+                    resolution.deny = Some("hook displaced by cancellation".into());
+                }
+                continue;
+            }
+            if let Some(disposition) = skipped {
+                store.retire_hook_run(&plan.key, ordinal, disposition)?;
                 continue;
             }
             let (outcome, fence) = self
                 .execute_rule(store, plan, ordinal, started, &cancel, owner)
                 .await?;
-            let disposition = match (&outcome, plan.phase) {
-                (
-                    HookOutcome::Returned {
-                        reply: HookDecision::Allow,
-                    },
-                    _,
-                ) => HookDisposition::Applied,
-                (
-                    HookOutcome::Returned {
-                        reply: HookDecision::ContinueOnce { reason },
-                    },
-                    HookPhase::Stop,
-                ) => {
-                    resolution.continuation = Some(reason.clone());
-                    skipped = Some(HookDisposition::SkippedAfterDecision);
-                    HookDisposition::Applied
+            let disposition = if cancel.is_cancelled() {
+                if plan.phase == HookPhase::SessionStart {
+                    resolution.deny = Some("hook displaced by cancellation".into());
                 }
-                (_, HookPhase::PostToolUse) => HookDisposition::Observed,
-                (_, HookPhase::Stop) => {
-                    skipped = Some(HookDisposition::SkippedAfterPriorFailure);
-                    HookDisposition::Applied
+                if plan.phase == HookPhase::PostToolUse {
+                    HookDisposition::ObservedBeforeAttemptTerminal
+                } else {
+                    HookDisposition::DisplacedByCancellation
                 }
-                _ => {
-                    resolution.deny = Some(match outcome {
-                        HookOutcome::Returned {
-                            reply: HookDecision::Deny { reason },
-                        } => reason,
-                        HookOutcome::HandlerFailed { detail } => detail,
-                        _ => "lifecycle hook did not authorize this operation".into(),
-                    });
-                    skipped = Some(HookDisposition::SkippedAfterDecision);
-                    HookDisposition::Denied
-                }
-            };
-            let disposition = if cancel.is_cancelled() && plan.phase == HookPhase::PostToolUse {
-                HookDisposition::ObservedBeforeAttemptTerminal
             } else {
-                disposition
+                match (&outcome, plan.phase) {
+                    (
+                        HookOutcome::Returned {
+                            reply: HookDecision::Allow,
+                        },
+                        _,
+                    ) => HookDisposition::Applied,
+                    (
+                        HookOutcome::Returned {
+                            reply: HookDecision::ContinueOnce { reason },
+                        },
+                        HookPhase::Stop,
+                    ) => {
+                        resolution.continuation = Some(reason.clone());
+                        skipped = Some(HookDisposition::SkippedAfterDecision);
+                        HookDisposition::Applied
+                    }
+                    (_, HookPhase::PostToolUse) => HookDisposition::Observed,
+                    (_, HookPhase::Stop) => {
+                        skipped = Some(HookDisposition::SkippedAfterPriorFailure);
+                        HookDisposition::Applied
+                    }
+                    _ => {
+                        resolution.deny = Some(match outcome {
+                            HookOutcome::Returned {
+                                reply: HookDecision::Deny { reason },
+                            } => reason,
+                            HookOutcome::HandlerFailed { detail } => detail,
+                            _ => "lifecycle hook did not authorize this operation".into(),
+                        });
+                        skipped = Some(HookDisposition::SkippedAfterDecision);
+                        HookDisposition::Denied
+                    }
+                }
             };
             if let Some(fence) = fence {
                 if matches!(

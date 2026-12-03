@@ -165,6 +165,12 @@ mod tests {
         let mut with_authored_id = document.clone();
         with_authored_id["id"] = json!("not-file-owned");
         assert!(!validator.is_valid(&with_authored_id));
+        let mut zero_deadline = document.clone();
+        zero_deadline["deadline_ms"] = json!(0);
+        assert!(!validator.is_valid(&zero_deadline));
+        let mut no_command = document.clone();
+        no_command["handler"]["argv"] = json!([]);
+        assert!(!validator.is_valid(&no_command));
         let mut with_null = document;
         with_null["tool_id"] = json!(null);
         assert!(!validator.is_valid(&with_null));

@@ -123,7 +123,7 @@ impl<'a> BoundDefinitions<'a> {
             .read_workspace_source(path, self.deadline, |connection, relative| {
                 connection.read_bounded_file(relative, byte_limit, self.deadline, || Ok(()))
             })
-            .map_err(|error| failure(path, error))?;
+            .map_err(|error| io_failure(path, error))?;
         if actual != entry.metadata.stamp {
             return Err(failure(
                 path,
@@ -198,7 +198,7 @@ fn list(
             });
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Observation::Missing),
-        Err(error) => return Err(failure(root, error)),
+        Err(error) => return Err(io_failure(root, error)),
     };
     let mut entries = Vec::new();
     let mut previous = None::<String>;
@@ -219,7 +219,7 @@ fn list(
                 deadline,
             )
         });
-        let page = page.map_err(|error| failure(root, error))?;
+        let page = page.map_err(|error| io_failure(root, error))?;
         for entry in page.entries {
             if previous.as_ref().is_some_and(|name| name >= &entry.name) {
                 return Err(failure(
@@ -267,4 +267,21 @@ fn failure(path: &Path, reason: impl std::fmt::Display) -> RuntimeResourceLoadEr
     error.inspection.correction = Some("check the bound Workspace definitions, then rescan");
     error.inspection.detail = Some(error.message.clone());
     error
+}
+
+fn io_failure(path: &Path, error: io::Error) -> RuntimeResourceLoadError {
+    let unavailable = matches!(
+        error.kind(),
+        io::ErrorKind::NotConnected
+            | io::ErrorKind::ConnectionAborted
+            | io::ErrorKind::ConnectionReset
+            | io::ErrorKind::BrokenPipe
+            | io::ErrorKind::UnexpectedEof
+            | io::ErrorKind::TimedOut
+    );
+    let mut diagnostic = failure(path, error);
+    if unavailable {
+        diagnostic.inspection.category = Some("execution_unavailable");
+    }
+    diagnostic
 }

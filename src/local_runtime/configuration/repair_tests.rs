@@ -5146,14 +5146,14 @@ fn standalone_hooks_cfg3_policy_and_catalog_share_order_identity_and_validation(
         let (rows, _) = fixture.manager.hook_catalog(target, None).unwrap();
         assert_eq!(rows.len(), 3);
         assert_eq!(
-            rows[1].source_file,
+            std::path::Path::new(&rows[1].source_file),
             fixture.manager.resource_root(target).join("hooks/a.toml")
         );
         assert_eq!(rows[1].source, target.scope());
         assert!(
             prospective
                 .source_revisions
-                .contains_key(&rows[1].source_file)
+                .contains_key(std::path::Path::new(&rows[1].source_file))
         );
     }
     std::fs::write(user_root.join("inline-user.toml"), command).unwrap();
@@ -5176,6 +5176,67 @@ fn standalone_hooks_cfg3_policy_and_catalog_share_order_identity_and_validation(
     assert!(
         matches!(error, SettingsError::InvalidHookSource { reason, .. } if reason.contains("duplicate hook id 'inline-user'"))
     );
+    let view = fixture
+        .manager
+        .read_source_settings(&fixture.workspace)
+        .unwrap();
+    assert!(view.prospective_diagnostic.is_some());
+    assert_eq!(view.prospective_approval_mode, None);
+}
+
+#[test]
+fn hook_catalog_withholds_rules_with_invalid_grants_or_budgets() {
+    for extra in [
+        "[[hook_grants]]\nworkspace='/workspace'\nrule_id='gate'\nexecution_digest='short'",
+        "[phase_budget_ms]\nsession_start=0",
+    ] {
+        let fixture = Fixture::new();
+        fixture.write(&SourceTarget::User, &format!(
+            "{USER}\n[[hooks]]\nid='gate'\nphase='session_start'\ndeadline_ms=1000\nhandler={{type='command',argv=['true']}}\n{extra}\n"
+        ));
+        assert!(
+            fixture
+                .manager
+                .resolve_session(&session_input(&fixture))
+                .is_err()
+        );
+        assert!(matches!(
+            fixture.manager.hook_catalog(&SourceTarget::User, None),
+            Err(SettingsError::InvalidHookSource { .. })
+        ));
+        assert!(
+            fixture
+                .manager
+                .read_source_settings(&fixture.workspace)
+                .unwrap()
+                .prospective_diagnostic
+                .is_some()
+        );
+    }
+}
+
+#[test]
+fn standalone_hook_parse_diagnostics_omit_authored_values() {
+    let fixture = Fixture::new();
+    fixture.write(&SourceTarget::User, USER);
+    let root = fixture
+        .manager
+        .resource_root(&SourceTarget::User)
+        .join("hooks");
+    std::fs::create_dir_all(&root).unwrap();
+    let file = root.join("gate.toml");
+    let secret = "TEST_HOOK_VALUE_SHOULD_STAY_PRIVATE";
+    std::fs::write(&file, format!(
+        "phase='pre_tool_use'\ndeadline_ms=1000\n[handler]\ntype='command'\nargv=['true']\nenv={{ TOKEN = \"{secret}\" BAD = 1 }}\n"
+    )).unwrap();
+    let failure = fixture
+        .manager
+        .resolve_session(&session_input(&fixture))
+        .unwrap_err();
+    assert_eq!(failure.diagnostic.file.as_ref(), Some(&file));
+    assert_eq!(failure.diagnostic.line, Some(6));
+    assert!(!failure.diagnostic.reason.contains(secret));
+    assert!(!captured(&fixture).unwrap_err().contains(secret));
 }
 
 #[test]

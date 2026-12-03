@@ -93,7 +93,10 @@ impl ClientInner {
                 .as_ref()
                 .expect("writable runtime")
                 .store()
-                .displace_submission(&vetted.correlation)
+                .displace_submission(
+                    &vetted.correlation,
+                    rustx_types::hooks::HookDisposition::DisplacedByRevision,
+                )
                 .map_err(|e| RuntimeClientError::InvalidState {
                     message: e.to_string(),
                 })?;

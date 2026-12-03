@@ -486,6 +486,7 @@
               "items": {
                 "type": "string"
               },
+              "minItems": 1,
               "type": "array"
             },
             "cwd": {
@@ -559,7 +560,8 @@
       "properties": {
         "deadline_ms": {
           "format": "uint64",
-          "minimum": 0,
+          "maximum": 9223372036854775807,
+          "minimum": 1,
           "type": "integer"
         },
         "handler": {

@@ -16,6 +16,7 @@ pub struct HookRule {
     pub id: String,
     pub phase: HookPhase,
     pub handler: HookHandler,
+    #[schemars(range(min = 1, max = 9_223_372_036_854_775_807_u64))]
     pub deadline_ms: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_id: Option<ToolId>,
@@ -33,6 +34,7 @@ pub struct HookRule {
 pub struct HookFileDocument {
     pub phase: HookPhase,
     pub handler: HookHandler,
+    #[schemars(range(min = 1, max = 9_223_372_036_854_775_807_u64))]
     pub deadline_ms: u64,
     #[serde(default)]
     pub tool_id: Option<ToolId>,
@@ -59,6 +61,7 @@ impl HookFileDocument {
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum HookHandler {
     Command {
+        #[schemars(length(min = 1))]
         argv: Vec<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cwd: Option<PathBuf>,
@@ -138,7 +141,7 @@ pub struct CatalogRule {
     pub tool_id: Option<ToolId>,
     pub source: crate::runtime::resources::SourceScope,
     #[schemars(with = "String")]
-    pub source_file: PathBuf,
+    pub source_file: String,
     pub status: CatalogStatus,
 }
 
@@ -173,8 +176,10 @@ impl HookRule {
             source: target.scope(),
             source_file: self
                 .document
-                .clone()
-                .expect("admitted hook source document"),
+                .as_deref()
+                .expect("admitted hook source document")
+                .to_string_lossy()
+                .into_owned(),
             status,
         }
     }

@@ -141,7 +141,11 @@ pub trait HookStore: Send + Sync {
         reason: Option<&str>,
         gates: &[(HookFence, HookDisposition)],
     ) -> Result<(), ConversationStoreError>;
-    fn displace_submission(&self, key: &str) -> Result<(), ConversationStoreError>;
+    fn displace_submission(
+        &self,
+        key: &str,
+        disposition: HookDisposition,
+    ) -> Result<(), ConversationStoreError>;
     fn hook_submission_status(
         &self,
         correlation: &str,

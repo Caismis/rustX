@@ -465,7 +465,7 @@ impl UserConfigManager {
             Some(&locations.workspace),
             endpoint,
         )?;
-        revisions.extend(hooks.revisions().clone());
+        revisions.extend(hooks.revisions());
         observed.clone_from(&revisions);
         // Binding authoring remains strictly validated, but cannot rebind this manager.
 
@@ -525,11 +525,13 @@ impl UserConfigManager {
         }
         if let Some(rules) = &mut merged.hooks {
             for rule in rules {
-                rule.document_revision = rule
-                    .document
-                    .as_ref()
-                    .and_then(|path| revisions.get(path))
-                    .cloned();
+                if rule.document_revision.is_none() {
+                    rule.document_revision = rule
+                        .document
+                        .as_ref()
+                        .and_then(|path| revisions.get(path))
+                        .cloned();
+                }
             }
         }
         Ok((
@@ -711,11 +713,13 @@ impl UserConfigManager {
         let effective = merged.clone();
         let mut config = merged.resolve()?;
         for rule in &mut config.hooks {
-            rule.document_revision = rule
-                .document
-                .as_ref()
-                .and_then(|path| revisions.get(path))
-                .cloned();
+            if rule.document_revision.is_none() {
+                rule.document_revision = rule
+                    .document
+                    .as_ref()
+                    .and_then(|path| revisions.get(path))
+                    .cloned();
+            }
         }
         config.hook_workspace = Some(locations.workspace.clone());
         if allow_unselected

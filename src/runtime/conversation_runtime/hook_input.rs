@@ -6,8 +6,8 @@ use super::{
 use crate::durable::hooks::{
     HookInputAction, HookSubmission, HookSubmissionReservation, HookSubmissionStatus,
 };
-use crate::runtime::hooks::lifecycle::{PhaseIdentity, PhaseInput};
-use rustx_types::hooks::HookPhase;
+use crate::runtime::hooks::lifecycle::{ChainDecision, PhaseIdentity, PhaseInput};
+use rustx_types::hooks::{HookDisposition, HookPhase};
 
 fn store_error(error: crate::durable::ConversationStoreError) -> InboundAdmissionError {
     InboundAdmissionError::Mailbox(crate::runtime::inbound::MailboxError::Durable(error))
@@ -60,6 +60,36 @@ fn hook_event_input_id(correlation: &str) -> &str {
         .unwrap_or(correlation)
 }
 
+fn conclude_live_gate(
+    store: &dyn crate::durable::ConversationStore,
+    key: &str,
+    cancel: &crate::runtime::CancellationSignal,
+    decision: ChainDecision,
+) -> Result<(), InboundAdmissionError> {
+    let recorded = cancel
+        .with_active(|| {
+            store.record_submission_decision(key, decision.deny.as_deref(), &decision.gates)
+        })
+        .transpose()
+        .map_err(store_error)?;
+    if recorded.is_none() {
+        store
+            .displace_submission(key, HookDisposition::DisplacedByCancellation)
+            .map_err(store_error)?;
+        return Err(InboundAdmissionError::NotSteerable);
+    }
+    if let Some(reason) = decision.deny {
+        return Err(InboundAdmissionError::HookGate { reason });
+    }
+    if cancel.is_cancelled() {
+        store
+            .displace_submission(key, HookDisposition::DisplacedByCancellation)
+            .map_err(store_error)?;
+        return Err(InboundAdmissionError::NotSteerable);
+    }
+    Ok(())
+}
+
 /// Dropping a submission waiter withdraws its decision boundary while the
 /// counted worker retains physical cleanup and result recording ownership.
 struct InputWaiter {
@@ -74,7 +104,9 @@ impl Drop for InputWaiter {
             if matches!(
                 self.store.hook_submission_status(&self.correlation),
                 Ok(Some(HookSubmissionStatus::Authorized))
-            ) && let Err(error) = self.store.displace_submission(&self.correlation)
+            ) && let Err(error) = self
+                .store
+                .displace_submission(&self.correlation, HookDisposition::DisplacedByCancellation)
             {
                 tracing::error!(%error,"could not retire withdrawn input authorization");
             }
@@ -108,7 +140,9 @@ impl ConversationRuntime {
                 _ => true,
             };
             if !valid {
-                store.displace_submission(&key).map_err(store_error)?;
+                store
+                    .displace_submission(&key, HookDisposition::DisplacedByRevision)
+                    .map_err(store_error)?;
                 continue;
             }
             if store.hook_submission_status(&key).map_err(store_error)?
@@ -176,7 +210,9 @@ impl ConversationRuntime {
                 return Err(error.clone());
             }
             if acceptance != Ok(true) {
-                store.displace_submission(&key).map_err(store_error)?;
+                store
+                    .displace_submission(&key, HookDisposition::DisplacedByRevision)
+                    .map_err(store_error)?;
             }
         }
         Ok(())
@@ -277,17 +313,7 @@ impl ConversationRuntime {
                     .chain(&*store, &plan, None, started, cancel.clone())
                     .await
                     .map_err(store_error)?;
-                store
-                    .record_submission_decision(&key, decision.deny.as_deref(), &decision.gates)
-                    .map_err(store_error)?;
-                if let Some(reason) = decision.deny {
-                    return Err(InboundAdmissionError::HookGate { reason });
-                }
-                if cancel.is_cancelled() {
-                    store.displace_submission(&key).map_err(store_error)?;
-                    return Err(InboundAdmissionError::NotSteerable);
-                }
-                Ok(())
+                conclude_live_gate(&*store, &key, &cancel, decision)
             })
             .await
             .map_err(|e| InboundAdmissionError::DurabilityFailed {
@@ -310,7 +336,10 @@ impl ConversationRuntime {
             && let Some(submission) = submission
         {
             self.store()
-                .displace_submission(&submission.correlation)
+                .displace_submission(
+                    &submission.correlation,
+                    HookDisposition::DisplacedByRevision,
+                )
                 .map_err(store_error)?;
         }
         result

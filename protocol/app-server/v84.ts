@@ -6858,7 +6858,10 @@ export type HookPhase =
  */
 export type HookHandler =
   | {
-      argv: string[];
+      /**
+       * @minItems 1
+       */
+      argv: [string, ...string[]];
       cwd?: string | null;
       env?: {
         [k: string]: string;

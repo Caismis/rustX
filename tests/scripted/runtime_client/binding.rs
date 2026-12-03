@@ -170,6 +170,67 @@ fn text(text: &str) -> Vec<rustx::message::types::UserContentBlock> {
     )]
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn withdrawn_prompt_displaces_the_inflight_gate() {
+    use crate::durable::hooks::{HookInputAction, HookSubmissionStatus};
+    use crate::runtime::hooks::lifecycle::LifecycleHooks;
+    use std::time::Duration;
+
+    let mut bundle = new_bundle("conv_978c7a00-2dc9-77bb-883d-e0ffc411cb3c").await;
+    let workspace = bundle.runtime.workspace().root().to_owned();
+    let client = crate::session_execution_support::ExecutionFixture::new(&workspace);
+    let layer: crate::local_runtime::authoring::RuntimeLayer = serde_json::from_value(serde_json::json!({"hooks":[{
+        "id":"prompt", "phase":"user_prompt_submit", "deadline_ms":10000,
+        "handler":{"type":"command", "argv":["/bin/sh", "-c", "cat >/dev/null && touch checking-prompt && exec sleep 30"]}
+    }]})).unwrap();
+    bundle.runtime.hooks = Some(Arc::new(LifecycleHooks::new(
+        Arc::new(layer.resolve().unwrap()),
+        crate::credentials::CredentialSnapshot::default(),
+        Some(client.scope.clone()),
+        workspace.clone(),
+    )));
+    let (runtime, _host_config) = config(
+        bundle.runtime,
+        bundle.coordinator,
+        Arc::new(FakeModel::new(Vec::new())),
+    );
+    runtime.activate();
+    let key = "app-server:withdraw";
+    let worker = runtime.clone();
+    let waiter = tokio::spawn(async move {
+        worker
+            .vet_human(key.into(), &text("withdraw me"), HookInputAction::Queue)
+            .await
+    });
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !workspace.join("checking-prompt").exists() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+    waiter.abort();
+    assert!(waiter.await.unwrap_err().is_cancelled());
+    let store = runtime.store();
+    let status = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let status = store.hook_submission_status(key).unwrap().unwrap();
+            if status != HookSubmissionStatus::Checking {
+                break status;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let rows = store.read_hook_runs(key).unwrap();
+    assert_eq!(status, HookSubmissionStatus::Unconsumed);
+    assert_eq!(
+        rows[0].disposition,
+        Some(rustx_types::hooks::HookDisposition::DisplacedByCancellation)
+    );
+}
+
 /// Cloning a `ConversationToolRuntime` shares one binding identity: the
 /// clone is not a second bindable runtime.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

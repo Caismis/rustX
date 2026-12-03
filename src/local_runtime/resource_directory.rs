@@ -197,7 +197,8 @@ fn revision_walk(
         for name in directory.names(4096).map_err(|e| e.to_string())? {
             let name = name.as_os_str();
             if depth <= 1
-                && (name.as_encoded_bytes().starts_with(b".tmp")
+                && ((path.file_name().is_none_or(|family| family != "hooks")
+                    && name.as_encoded_bytes().starts_with(b".tmp"))
                     || super::settings::is_writer_artifact(name))
             {
                 continue;

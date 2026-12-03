@@ -117,7 +117,7 @@ impl SqliteConversationStore {
         key: &str,
         expected_content: Option<&[rustx_types::message::types::UserContentBlock]>,
         expected_edit: Option<&crate::PendingInboundRef>,
-        displaced: bool,
+        displacement: Option<HookDisposition>,
     ) -> Result<(), Error> {
         use crate::hooks::{HookInputAction, HookSubmission, HookSubmissionStatus as Status};
         let row: Option<(String, String, String)> = tx
@@ -132,10 +132,12 @@ impl SqliteConversationStore {
             return Ok(());
         };
         let status: Status = decode(&status)?;
-        if matches!(status, Status::Accepted | Status::Unconsumed) && displaced {
+        if matches!(status, Status::Accepted | Status::Unconsumed) && displacement.is_some() {
             return Ok(());
         }
-        if status == Status::Checking && displaced {
+        if status == Status::Checking
+            && let Some(disposition) = displacement
+        {
             let mut statement = tx
                 .prepare_cached(
                     "SELECT ordinal
@@ -151,12 +153,8 @@ impl SqliteConversationStore {
                 .map_err(sql)?;
             drop(statement);
             for ordinal in pending {
-                self.hook_journal().retire_hook_in_tx(
-                    tx,
-                    key,
-                    ordinal,
-                    HookDisposition::DisplacedByRevision,
-                )?;
+                self.hook_journal()
+                    .retire_hook_in_tx(tx, key, ordinal, disposition)?;
             }
             tx.execute(
                 "UPDATE hook_submissions SET status=?2 WHERE correlation=?1",
@@ -183,21 +181,14 @@ impl SqliteConversationStore {
             }
         }
         for (fence, disposition) in decode::<Vec<(HookFence, HookDisposition)>>(&gates)? {
-            self.hook_journal().apply(
-                tx,
-                &fence,
-                if displaced {
-                    HookDisposition::DisplacedByRevision
-                } else {
-                    disposition
-                },
-            )?;
+            self.hook_journal()
+                .apply(tx, &fence, displacement.unwrap_or(disposition))?;
         }
         tx.execute(
             "UPDATE hook_submissions SET status=?2 WHERE correlation=?1",
             params![
                 key,
-                encode(&if displaced {
+                encode(&if displacement.is_some() {
                     Status::Unconsumed
                 } else {
                     Status::Accepted
@@ -391,8 +382,8 @@ impl HookStore for SqliteConversationStore {
         })
     }
 
-    fn displace_submission(&self, key: &str) -> Result<(), Error> {
-        self.hook_write(|tx| self.finish_submission(tx, key, None, None, true))
+    fn displace_submission(&self, key: &str, disposition: HookDisposition) -> Result<(), Error> {
+        self.hook_write(|tx| self.finish_submission(tx, key, None, None, Some(disposition)))
     }
 
     fn hook_submission_status(

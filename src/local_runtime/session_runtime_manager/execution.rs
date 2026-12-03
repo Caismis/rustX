@@ -5956,6 +5956,72 @@ mod tests {
             .unwrap();
     }
 
+    #[tokio::test]
+    async fn disconnected_client_makes_the_hook_catalog_unavailable() {
+        use crate::local_runtime::configuration::settings::{SettingsError, SourceTarget};
+        tokio::task::spawn_blocking(|| {
+            let (_registry, _, endpoint, client, workspace, dir) =
+                admitted_endpoint(BTreeSet::from([
+                    Capability::Connection,
+                    Capability::ReadRange,
+                    Capability::DirectoryMetadata,
+                ]));
+            let manager = unselected_mcp_config_manager(dir.path());
+            drop(client);
+            let error = manager
+                .hook_catalog(
+                    &SourceTarget::Workspace {
+                        directory: workspace,
+                    },
+                    Some(&endpoint),
+                )
+                .unwrap_err();
+            assert!(
+                matches!(error, SettingsError::ExecutionUnavailable),
+                "{error:?}"
+            );
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn hook_catalog_preserves_distinct_client_and_server_files_at_the_same_path() {
+        use crate::local_runtime::configuration::settings::SourceTarget;
+        use std::collections::BTreeMap;
+        tokio::task::spawn_blocking(|| {
+            let dir = tempfile::tempdir().unwrap();
+            let manager = unselected_mcp_config_manager(dir.path());
+            let user = manager.resource_root(&SourceTarget::User);
+            let workspace = user.parent().unwrap().canonicalize().unwrap();
+            let registry = Arc::new(SessionExecutionRegistry::default());
+            let session = SessionId::generate();
+            let slot = create(&registry, &session, &workspace);
+            let endpoint = prepare(&slot, &session, &workspace);
+            let client = admit_scripted_peer(&endpoint, BTreeSet::from([
+                Capability::Connection, Capability::ReadRange, Capability::DirectoryMetadata,
+            ]), control_peer_loop);
+            let rule = "phase='pre_tool_use'\ndeadline_ms=1000\n[handler]\ntype='command'\nargv=['true']\n";
+            std::fs::create_dir_all(user.join("hooks")).unwrap();
+            std::fs::write(user.join("hooks/gate.toml"), rule).unwrap();
+            let files = Arc::new(std::sync::Mutex::new(BTreeMap::from([("gate.toml".into(), rule.into())])));
+            let peer = spawn_hook_catalog_peer(client, Arc::clone(&files));
+            let target = SourceTarget::Workspace { directory: workspace };
+            let (before, _) = manager.hook_catalog(&target, Some(&endpoint)).unwrap();
+            files.lock().unwrap().insert("gate.toml".into(), rule.replace("1000", "2000"));
+            let (after, _) = manager.hook_catalog(&target, Some(&endpoint)).unwrap();
+            let (server, _) = manager.hook_catalog(&SourceTarget::User, None).unwrap();
+            assert_eq!((before.len(), after.len(), server.len()), (1, 1, 1));
+            assert_eq!(after[0].source_file, server[0].source_file);
+            assert_eq!(before[0].revision, server[0].revision);
+            assert_ne!(after[0].revision, server[0].revision);
+            drop(endpoint);
+            drop(slot);
+            drop(registry);
+            peer.join().unwrap();
+        }).await.unwrap();
+    }
+
     fn assert_bound_standalone_hook_catalog() {
         use crate::local_runtime::configuration::settings::SourceTarget;
         use crate::local_runtime::resource_directory::BoundDefinitions;
@@ -5988,7 +6054,7 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].id, "gate");
         assert_eq!(
-            rows[0].source_file,
+            std::path::Path::new(&rows[0].source_file),
             workspace.join(".agents/hooks/gate.toml")
         );
         for mutation in ["edit", "add", "delete"] {
