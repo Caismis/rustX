@@ -2012,19 +2012,19 @@
             },
             {
               "name": "bash",
-              "description": "Run one non-interactive /bin/bash command inside the workspace. Provide description before command: a concise explanation of why you are running it, shown in the UI. No shell state survives between calls. A foreground command still running after 120 seconds, or after its timeout if set, moves to a background job instead of being killed. The optional timeout is in seconds, overrides that 120 second budget, and is capped at 600 seconds. Promotion returns the job ID, live output file, and any output captured so far. Use job_status to check the job, or Read or Grep on the absolute output path to inspect the output while it runs.",
+              "description": "Run one non-interactive Bash command in the workspace. Set arguments.command and optionally arguments.description for a short UI label. Put optional elevation_reason beside arguments. Foreground is the default. Set arguments.run_in_background to true for servers, watchers, or long builds whose results you do not need yet. A still-running foreground command becomes a background job after arguments.timeout seconds (default 120, explicit values capped at 600). A shorter runtime deadline can stop a call with no explicit timeout. Background jobs ignore timeout. Background completion arrives in the conversation automatically. Do not sleep or poll. For example, {\"arguments\":{\"command\":\"cargo build\",\"run_in_background\":true}}",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
                   "command": {
                     "type": "string",
-                    "description": "The command handed to one `/bin/bash -c` invocation.",
+                    "description": "Required arguments.command for one /bin/bash -c invocation.",
                     "minLength": 1
                   },
                   "description": {
                     "type": "string",
-                    "description": "A concise, active-voice explanation of why this command is being run,\nshown beside Bash in the UI. Supply description before command, e.g.\n\"Check installed spreadsheet libraries\" or \"Run the UI regression tests\".\nOne to 160 Unicode scalar values; whitespace-only values are rejected.\nPresentation only, never execution or approval authority.",
+                    "description": "Optional arguments.description to explain the command in the UI.\nSupply 1 to 160 Unicode scalar values with at least one non-whitespace character.",
                     "minLength": 1,
                     "maxLength": 160
                   },
@@ -2032,11 +2032,11 @@
                     "type": "integer",
                     "format": "uint64",
                     "minimum": 1,
-                    "description": "Foreground wait in seconds before the command moves to a background job\ninstead of being killed. Omitted uses the 120 second default. An explicit\nvalue overrides that budget and is capped at 600 seconds. A background\nexecution has no foreground budget. Cancellation still stops the command."
+                    "description": "Optional arguments.timeout sets the foreground wait in seconds before promotion.\nThe default is 120, subject to a shorter runtime deadline. Explicit values are\ncapped at 600. This field is ignored when starting in the background."
                   },
                   "run_in_background": {
                     "type": "boolean",
-                    "description": "Start a conversation-owned background job immediately. Defaults to false.",
+                    "description": "Optional `arguments.run_in_background`. Defaults to false (foreground).\nSet true to start a job immediately. Completion is delivered automatically.",
                     "default": false
                   }
                 },
@@ -2369,19 +2369,19 @@
             },
             {
               "name": "bash",
-              "description": "Run one non-interactive /bin/bash command inside the workspace. Provide description before command: a concise explanation of why you are running it, shown in the UI. No shell state survives between calls. A foreground command still running after 120 seconds, or after its timeout if set, moves to a background job instead of being killed. The optional timeout is in seconds, overrides that 120 second budget, and is capped at 600 seconds. Promotion returns the job ID, live output file, and any output captured so far. Use job_status to check the job, or Read or Grep on the absolute output path to inspect the output while it runs.",
+              "description": "Run one non-interactive Bash command in the workspace. Set arguments.command and optionally arguments.description for a short UI label. Put optional elevation_reason beside arguments. Foreground is the default. Set arguments.run_in_background to true for servers, watchers, or long builds whose results you do not need yet. A still-running foreground command becomes a background job after arguments.timeout seconds (default 120, explicit values capped at 600). A shorter runtime deadline can stop a call with no explicit timeout. Background jobs ignore timeout. Background completion arrives in the conversation automatically. Do not sleep or poll. For example, {\"arguments\":{\"command\":\"cargo build\",\"run_in_background\":true}}",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
                   "command": {
                     "type": "string",
-                    "description": "The command handed to one `/bin/bash -c` invocation.",
+                    "description": "Required arguments.command for one /bin/bash -c invocation.",
                     "minLength": 1
                   },
                   "description": {
                     "type": "string",
-                    "description": "A concise, active-voice explanation of why this command is being run,\nshown beside Bash in the UI. Supply description before command, e.g.\n\"Check installed spreadsheet libraries\" or \"Run the UI regression tests\".\nOne to 160 Unicode scalar values; whitespace-only values are rejected.\nPresentation only, never execution or approval authority.",
+                    "description": "Optional arguments.description to explain the command in the UI.\nSupply 1 to 160 Unicode scalar values with at least one non-whitespace character.",
                     "minLength": 1,
                     "maxLength": 160
                   },
@@ -2389,11 +2389,11 @@
                     "type": "integer",
                     "format": "uint64",
                     "minimum": 1,
-                    "description": "Foreground wait in seconds before the command moves to a background job\ninstead of being killed. Omitted uses the 120 second default. An explicit\nvalue overrides that budget and is capped at 600 seconds. A background\nexecution has no foreground budget. Cancellation still stops the command."
+                    "description": "Optional arguments.timeout sets the foreground wait in seconds before promotion.\nThe default is 120, subject to a shorter runtime deadline. Explicit values are\ncapped at 600. This field is ignored when starting in the background."
                   },
                   "run_in_background": {
                     "type": "boolean",
-                    "description": "Start a conversation-owned background job immediately. Defaults to false.",
+                    "description": "Optional `arguments.run_in_background`. Defaults to false (foreground).\nSet true to start a job immediately. Completion is delivered automatically.",
                     "default": false
                   }
                 },
@@ -2726,19 +2726,19 @@
             },
             {
               "name": "bash",
-              "description": "Run one non-interactive /bin/bash command inside the workspace. Provide description before command: a concise explanation of why you are running it, shown in the UI. No shell state survives between calls. A foreground command still running after 120 seconds, or after its timeout if set, moves to a background job instead of being killed. The optional timeout is in seconds, overrides that 120 second budget, and is capped at 600 seconds. Promotion returns the job ID, live output file, and any output captured so far. Use job_status to check the job, or Read or Grep on the absolute output path to inspect the output while it runs.",
+              "description": "Run one non-interactive Bash command in the workspace. Set arguments.command and optionally arguments.description for a short UI label. Put optional elevation_reason beside arguments. Foreground is the default. Set arguments.run_in_background to true for servers, watchers, or long builds whose results you do not need yet. A still-running foreground command becomes a background job after arguments.timeout seconds (default 120, explicit values capped at 600). A shorter runtime deadline can stop a call with no explicit timeout. Background jobs ignore timeout. Background completion arrives in the conversation automatically. Do not sleep or poll. For example, {\"arguments\":{\"command\":\"cargo build\",\"run_in_background\":true}}",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
                   "command": {
                     "type": "string",
-                    "description": "The command handed to one `/bin/bash -c` invocation.",
+                    "description": "Required arguments.command for one /bin/bash -c invocation.",
                     "minLength": 1
                   },
                   "description": {
                     "type": "string",
-                    "description": "A concise, active-voice explanation of why this command is being run,\nshown beside Bash in the UI. Supply description before command, e.g.\n\"Check installed spreadsheet libraries\" or \"Run the UI regression tests\".\nOne to 160 Unicode scalar values; whitespace-only values are rejected.\nPresentation only, never execution or approval authority.",
+                    "description": "Optional arguments.description to explain the command in the UI.\nSupply 1 to 160 Unicode scalar values with at least one non-whitespace character.",
                     "minLength": 1,
                     "maxLength": 160
                   },
@@ -2746,11 +2746,11 @@
                     "type": "integer",
                     "format": "uint64",
                     "minimum": 1,
-                    "description": "Foreground wait in seconds before the command moves to a background job\ninstead of being killed. Omitted uses the 120 second default. An explicit\nvalue overrides that budget and is capped at 600 seconds. A background\nexecution has no foreground budget. Cancellation still stops the command."
+                    "description": "Optional arguments.timeout sets the foreground wait in seconds before promotion.\nThe default is 120, subject to a shorter runtime deadline. Explicit values are\ncapped at 600. This field is ignored when starting in the background."
                   },
                   "run_in_background": {
                     "type": "boolean",
-                    "description": "Start a conversation-owned background job immediately. Defaults to false.",
+                    "description": "Optional `arguments.run_in_background`. Defaults to false (foreground).\nSet true to start a job immediately. Completion is delivered automatically.",
                     "default": false
                   }
                 },
@@ -3083,19 +3083,19 @@
             },
             {
               "name": "bash",
-              "description": "Run one non-interactive /bin/bash command inside the workspace. Provide description before command: a concise explanation of why you are running it, shown in the UI. No shell state survives between calls. A foreground command still running after 120 seconds, or after its timeout if set, moves to a background job instead of being killed. The optional timeout is in seconds, overrides that 120 second budget, and is capped at 600 seconds. Promotion returns the job ID, live output file, and any output captured so far. Use job_status to check the job, or Read or Grep on the absolute output path to inspect the output while it runs.",
+              "description": "Run one non-interactive Bash command in the workspace. Set arguments.command and optionally arguments.description for a short UI label. Put optional elevation_reason beside arguments. Foreground is the default. Set arguments.run_in_background to true for servers, watchers, or long builds whose results you do not need yet. A still-running foreground command becomes a background job after arguments.timeout seconds (default 120, explicit values capped at 600). A shorter runtime deadline can stop a call with no explicit timeout. Background jobs ignore timeout. Background completion arrives in the conversation automatically. Do not sleep or poll. For example, {\"arguments\":{\"command\":\"cargo build\",\"run_in_background\":true}}",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
                   "command": {
                     "type": "string",
-                    "description": "The command handed to one `/bin/bash -c` invocation.",
+                    "description": "Required arguments.command for one /bin/bash -c invocation.",
                     "minLength": 1
                   },
                   "description": {
                     "type": "string",
-                    "description": "A concise, active-voice explanation of why this command is being run,\nshown beside Bash in the UI. Supply description before command, e.g.\n\"Check installed spreadsheet libraries\" or \"Run the UI regression tests\".\nOne to 160 Unicode scalar values; whitespace-only values are rejected.\nPresentation only, never execution or approval authority.",
+                    "description": "Optional arguments.description to explain the command in the UI.\nSupply 1 to 160 Unicode scalar values with at least one non-whitespace character.",
                     "minLength": 1,
                     "maxLength": 160
                   },
@@ -3103,11 +3103,11 @@
                     "type": "integer",
                     "format": "uint64",
                     "minimum": 1,
-                    "description": "Foreground wait in seconds before the command moves to a background job\ninstead of being killed. Omitted uses the 120 second default. An explicit\nvalue overrides that budget and is capped at 600 seconds. A background\nexecution has no foreground budget. Cancellation still stops the command."
+                    "description": "Optional arguments.timeout sets the foreground wait in seconds before promotion.\nThe default is 120, subject to a shorter runtime deadline. Explicit values are\ncapped at 600. This field is ignored when starting in the background."
                   },
                   "run_in_background": {
                     "type": "boolean",
-                    "description": "Start a conversation-owned background job immediately. Defaults to false.",
+                    "description": "Optional `arguments.run_in_background`. Defaults to false (foreground).\nSet true to start a job immediately. Completion is delivered automatically.",
                     "default": false
                   }
                 },
@@ -3440,19 +3440,19 @@
             },
             {
               "name": "bash",
-              "description": "Run one non-interactive /bin/bash command inside the workspace. Provide description before command: a concise explanation of why you are running it, shown in the UI. No shell state survives between calls. A foreground command still running after 120 seconds, or after its timeout if set, moves to a background job instead of being killed. The optional timeout is in seconds, overrides that 120 second budget, and is capped at 600 seconds. Promotion returns the job ID, live output file, and any output captured so far. Use job_status to check the job, or Read or Grep on the absolute output path to inspect the output while it runs.",
+              "description": "Run one non-interactive Bash command in the workspace. Set arguments.command and optionally arguments.description for a short UI label. Put optional elevation_reason beside arguments. Foreground is the default. Set arguments.run_in_background to true for servers, watchers, or long builds whose results you do not need yet. A still-running foreground command becomes a background job after arguments.timeout seconds (default 120, explicit values capped at 600). A shorter runtime deadline can stop a call with no explicit timeout. Background jobs ignore timeout. Background completion arrives in the conversation automatically. Do not sleep or poll. For example, {\"arguments\":{\"command\":\"cargo build\",\"run_in_background\":true}}",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
                   "command": {
                     "type": "string",
-                    "description": "The command handed to one `/bin/bash -c` invocation.",
+                    "description": "Required arguments.command for one /bin/bash -c invocation.",
                     "minLength": 1
                   },
                   "description": {
                     "type": "string",
-                    "description": "A concise, active-voice explanation of why this command is being run,\nshown beside Bash in the UI. Supply description before command, e.g.\n\"Check installed spreadsheet libraries\" or \"Run the UI regression tests\".\nOne to 160 Unicode scalar values; whitespace-only values are rejected.\nPresentation only, never execution or approval authority.",
+                    "description": "Optional arguments.description to explain the command in the UI.\nSupply 1 to 160 Unicode scalar values with at least one non-whitespace character.",
                     "minLength": 1,
                     "maxLength": 160
                   },
@@ -3460,11 +3460,11 @@
                     "type": "integer",
                     "format": "uint64",
                     "minimum": 1,
-                    "description": "Foreground wait in seconds before the command moves to a background job\ninstead of being killed. Omitted uses the 120 second default. An explicit\nvalue overrides that budget and is capped at 600 seconds. A background\nexecution has no foreground budget. Cancellation still stops the command."
+                    "description": "Optional arguments.timeout sets the foreground wait in seconds before promotion.\nThe default is 120, subject to a shorter runtime deadline. Explicit values are\ncapped at 600. This field is ignored when starting in the background."
                   },
                   "run_in_background": {
                     "type": "boolean",
-                    "description": "Start a conversation-owned background job immediately. Defaults to false.",
+                    "description": "Optional `arguments.run_in_background`. Defaults to false (foreground).\nSet true to start a job immediately. Completion is delivered automatically.",
                     "default": false
                   }
                 },
@@ -3797,19 +3797,19 @@
             },
             {
               "name": "bash",
-              "description": "Run one non-interactive /bin/bash command inside the workspace. Provide description before command: a concise explanation of why you are running it, shown in the UI. No shell state survives between calls. A foreground command still running after 120 seconds, or after its timeout if set, moves to a background job instead of being killed. The optional timeout is in seconds, overrides that 120 second budget, and is capped at 600 seconds. Promotion returns the job ID, live output file, and any output captured so far. Use job_status to check the job, or Read or Grep on the absolute output path to inspect the output while it runs.",
+              "description": "Run one non-interactive Bash command in the workspace. Set arguments.command and optionally arguments.description for a short UI label. Put optional elevation_reason beside arguments. Foreground is the default. Set arguments.run_in_background to true for servers, watchers, or long builds whose results you do not need yet. A still-running foreground command becomes a background job after arguments.timeout seconds (default 120, explicit values capped at 600). A shorter runtime deadline can stop a call with no explicit timeout. Background jobs ignore timeout. Background completion arrives in the conversation automatically. Do not sleep or poll. For example, {\"arguments\":{\"command\":\"cargo build\",\"run_in_background\":true}}",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
                   "command": {
                     "type": "string",
-                    "description": "The command handed to one `/bin/bash -c` invocation.",
+                    "description": "Required arguments.command for one /bin/bash -c invocation.",
                     "minLength": 1
                   },
                   "description": {
                     "type": "string",
-                    "description": "A concise, active-voice explanation of why this command is being run,\nshown beside Bash in the UI. Supply description before command, e.g.\n\"Check installed spreadsheet libraries\" or \"Run the UI regression tests\".\nOne to 160 Unicode scalar values; whitespace-only values are rejected.\nPresentation only, never execution or approval authority.",
+                    "description": "Optional arguments.description to explain the command in the UI.\nSupply 1 to 160 Unicode scalar values with at least one non-whitespace character.",
                     "minLength": 1,
                     "maxLength": 160
                   },
@@ -3817,11 +3817,11 @@
                     "type": "integer",
                     "format": "uint64",
                     "minimum": 1,
-                    "description": "Foreground wait in seconds before the command moves to a background job\ninstead of being killed. Omitted uses the 120 second default. An explicit\nvalue overrides that budget and is capped at 600 seconds. A background\nexecution has no foreground budget. Cancellation still stops the command."
+                    "description": "Optional arguments.timeout sets the foreground wait in seconds before promotion.\nThe default is 120, subject to a shorter runtime deadline. Explicit values are\ncapped at 600. This field is ignored when starting in the background."
                   },
                   "run_in_background": {
                     "type": "boolean",
-                    "description": "Start a conversation-owned background job immediately. Defaults to false.",
+                    "description": "Optional `arguments.run_in_background`. Defaults to false (foreground).\nSet true to start a job immediately. Completion is delivered automatically.",
                     "default": false
                   }
                 },
@@ -4154,19 +4154,19 @@
             },
             {
               "name": "bash",
-              "description": "Run one non-interactive /bin/bash command inside the workspace. Provide description before command: a concise explanation of why you are running it, shown in the UI. No shell state survives between calls. A foreground command still running after 120 seconds, or after its timeout if set, moves to a background job instead of being killed. The optional timeout is in seconds, overrides that 120 second budget, and is capped at 600 seconds. Promotion returns the job ID, live output file, and any output captured so far. Use job_status to check the job, or Read or Grep on the absolute output path to inspect the output while it runs.",
+              "description": "Run one non-interactive Bash command in the workspace. Set arguments.command and optionally arguments.description for a short UI label. Put optional elevation_reason beside arguments. Foreground is the default. Set arguments.run_in_background to true for servers, watchers, or long builds whose results you do not need yet. A still-running foreground command becomes a background job after arguments.timeout seconds (default 120, explicit values capped at 600). A shorter runtime deadline can stop a call with no explicit timeout. Background jobs ignore timeout. Background completion arrives in the conversation automatically. Do not sleep or poll. For example, {\"arguments\":{\"command\":\"cargo build\",\"run_in_background\":true}}",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
                   "command": {
                     "type": "string",
-                    "description": "The command handed to one `/bin/bash -c` invocation.",
+                    "description": "Required arguments.command for one /bin/bash -c invocation.",
                     "minLength": 1
                   },
                   "description": {
                     "type": "string",
-                    "description": "A concise, active-voice explanation of why this command is being run,\nshown beside Bash in the UI. Supply description before command, e.g.\n\"Check installed spreadsheet libraries\" or \"Run the UI regression tests\".\nOne to 160 Unicode scalar values; whitespace-only values are rejected.\nPresentation only, never execution or approval authority.",
+                    "description": "Optional arguments.description to explain the command in the UI.\nSupply 1 to 160 Unicode scalar values with at least one non-whitespace character.",
                     "minLength": 1,
                     "maxLength": 160
                   },
@@ -4174,11 +4174,11 @@
                     "type": "integer",
                     "format": "uint64",
                     "minimum": 1,
-                    "description": "Foreground wait in seconds before the command moves to a background job\ninstead of being killed. Omitted uses the 120 second default. An explicit\nvalue overrides that budget and is capped at 600 seconds. A background\nexecution has no foreground budget. Cancellation still stops the command."
+                    "description": "Optional arguments.timeout sets the foreground wait in seconds before promotion.\nThe default is 120, subject to a shorter runtime deadline. Explicit values are\ncapped at 600. This field is ignored when starting in the background."
                   },
                   "run_in_background": {
                     "type": "boolean",
-                    "description": "Start a conversation-owned background job immediately. Defaults to false.",
+                    "description": "Optional `arguments.run_in_background`. Defaults to false (foreground).\nSet true to start a job immediately. Completion is delivered automatically.",
                     "default": false
                   }
                 },
