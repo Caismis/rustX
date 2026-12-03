@@ -1052,6 +1052,8 @@ pub enum Method {
     #[serde(rename = "inbound/edit")]
     InboundEdit {
         target: AttachmentTarget,
+        #[serde(rename = "editId")]
+        edit_id: String,
         expected: crate::durable::PendingInboundRef,
         text: String,
     },

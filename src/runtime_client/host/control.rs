@@ -366,12 +366,13 @@ impl ClientInner {
         &self,
         expected: &crate::durable::PendingInboundRef,
         text: &str,
+        correlation: String,
     ) -> Result<Option<crate::durable::hooks::HookSubmission>, RuntimeClientError> {
         self.ensure_writable_runtime()?;
         self.runtime
             .as_ref()
             .expect("writable runtime")
-            .vet_pending_edit(expected, text)
+            .vet_pending_edit(expected, text, correlation)
             .await
             .map_err(input_admission_error)
     }
@@ -380,6 +381,7 @@ impl ClientInner {
         &self,
         expected: &crate::durable::PendingInboundRef,
         text: &str,
+        correlation: &str,
     ) -> Result<crate::durable::PendingMutationOutcome, RuntimeClientError> {
         self.ensure_writable_runtime()?;
         Ok(self
@@ -388,7 +390,7 @@ impl ClientInner {
             .expect("writable runtime")
             .tool_runtime()
             .mailbox()
-            .edit_pending(expected, text)
+            .edit_pending(expected, text, Some(correlation))
             .unwrap_or(crate::durable::PendingMutationOutcome::DurabilityUncertain))
     }
 

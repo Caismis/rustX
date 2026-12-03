@@ -41,6 +41,11 @@ journal.
 | Event subscription | `session/checkpoint`, `session/subscribe`, native `session/event` and invalidations | Independent native replay/registration fences. No controller acquisition or handoff event | Physical receipt/registration tests; product reconnect suites |
 | Configuration edits | Existing revision-fenced configuration RPCs | Existing source CAS and automatic safe-boundary application; admitted capabilities/model stay frozen | Configuration and model-catalog suites |
 
+`inbound/edit` requires a caller-generated `editId`. Reuse the ID for a
+retransmission of the same edit and create a new ID for a new edit request.
+The expected sequence and revision continue to control the native pending
+mutation, and retrying a recorded edit cannot run its hook again.
+
 Reference source anchors at the immutable revision:
 [authentication](https://github.com/openai/codex/blob/6ff1e1ca3b30fc8b914720681fcf5fe62e95f856/codex-rs/websocket-auth/src/lib.rs),
 [Turn admission](https://github.com/openai/codex/blob/6ff1e1ca3b30fc8b914720681fcf5fe62e95f856/codex-rs/app-server/src/request_processors/turn_processor.rs),

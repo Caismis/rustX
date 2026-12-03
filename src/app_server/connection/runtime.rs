@@ -635,18 +635,29 @@ pub(super) async fn dispatch_runtime(
                 .hook_input_lookup(&input_id)
                 .map_err(client_error)?,
         }),
-        Method::InboundEdit { expected, text, .. } => {
+        Method::InboundEdit {
+            edit_id,
+            expected,
+            text,
+            ..
+        } => {
+            let correlation =
+                crate::durable::hooks::edit_correlation(&edit_id).ok_or_else(|| {
+                    client_error(RuntimeClientError::InvalidRequest {
+                        message: "invalid queued edit ID".into(),
+                    })
+                })?;
             let owner = route
                 .attachment
                 .with_control_authority(|owner| Ok(owner.clone()))
                 .map_err(client_error)?;
             let vetted = owner
-                .vet_edit(&expected, &text)
+                .vet_edit(&expected, &text, correlation.clone())
                 .await
                 .map_err(client_error)?;
             let result = route
                 .attachment
-                .with_control_authority(|owner| owner.edit_pending(&expected, &text));
+                .with_control_authority(|owner| owner.edit_pending(&expected, &text, &correlation));
             if !matches!(
                 result,
                 Ok(crate::durable::PendingMutationOutcome::Applied { .. })

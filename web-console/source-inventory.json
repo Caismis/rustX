@@ -2876,7 +2876,7 @@
           "treatment": "Render recorded image results in the shared inline gallery."
         }
       ],
-      "local_sha256": "d9946b4f42c9a7b0810117db80fdcf231d737a72078cc074e64765564e2babee"
+      "local_sha256": "e72bb048aabc52de53d32e02a40fa85c9fc582095204074a018689ac20595afd"
     },
     {
       "commit": "477b4f420553e8a52c2fbccc464d7561b239c443",

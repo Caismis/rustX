@@ -820,6 +820,7 @@
         "runtime_incarnation": "9007199254740993",
         "attachment_id": "attachment-fixture"
       },
+      "editId": "01942a9d-1800-7000-8000-000000000008",
       "expected": {
         "sequence": "9007199254740993",
         "revision": "9007199254740993"

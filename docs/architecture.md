@@ -309,6 +309,15 @@ Management reads never create missing stores or directories. See
 lock order, acquisition/release points, participant lifetimes and regression map.
 
 
+## Durable lifecycle hooks (#632)
+
+Hooks attach to native Session and Conversation decision boundaries. CFG3
+resolves inline and standalone rules into one ordered policy. The Server
+freezes each occurrence and its execution target, and the durable store owns
+claims, results, and commit-time dispositions. Command handlers use the
+admitted Execution Client. MCP handlers use the existing transport owner.
+The App Server exposes the rule catalog and native Trace projection.
+
 ## Native invocation ownership
 
 | Concern | Owner |

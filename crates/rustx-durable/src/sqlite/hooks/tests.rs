@@ -224,8 +224,14 @@ fn rejected_prompt_and_retried_lookup_do_not_allocate_an_inbound_sequence() {
         content: crate::sqlite::test_support::draft("rejected").content,
     };
     let now = Utc::now();
-    assert!(store.reserve_hook_submission(&plan, &request, now).unwrap());
-    assert!(!store.reserve_hook_submission(&plan, &request, now).unwrap());
+    assert_eq!(
+        store.reserve_hook_submission(&plan, &request, now).unwrap(),
+        HookSubmissionReservation::Reserved
+    );
+    assert_eq!(
+        store.reserve_hook_submission(&plan, &request, now).unwrap(),
+        HookSubmissionReservation::AlreadyRecorded
+    );
     assert_eq!(
         store.hook_submission_status(&plan.key).unwrap(),
         Some(HookSubmissionStatus::Checking)

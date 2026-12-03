@@ -311,7 +311,10 @@ test("queued edit submits exact pre-submit whitespace and trailing newlines with
     const completion = new Promise<void>(resolve => { applied = resolve; });
     view.handleInput("\r"); // save without changing a byte
     const request = await nextRequest(h, "inbound/edit", 0);
-    assert.deepEqual(request.params, { target: h.target, expected: { sequence: item.sequence, revision: item.revision }, text });
+    assert(request.method === "inbound/edit");
+    const { editId, ...edit } = request.params;
+    assert.match(editId, /^[0-9a-f-]{36}$/i);
+    assert.deepEqual(edit, { target: h.target, expected: { sequence: item.sequence, revision: item.revision }, text });
     h.transport.respond(request.id, { type: "inbound_mutation", outcome: { status: "conflict" } });
     await completion;
     view.handleInput("\r");

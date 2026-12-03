@@ -1219,6 +1219,7 @@ export type Request1 =
       method: 'inbound/edit';
       params: {
         target: AttachmentTarget;
+        editId: string;
         expected: PendingInboundRef;
         text: string;
       };

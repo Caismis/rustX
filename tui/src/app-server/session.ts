@@ -457,7 +457,7 @@ export class AppServerSession {
   }
 
   async editPending(expected: import("../protocol/app-server.ts").MethodParams<"inbound/edit">["expected"], text: string): Promise<void> {
-    const result = await this.#call("inbound/edit", { target: this.#target, expected, text }, "inbound_mutation");
+    const result = await this.#call("inbound/edit", { target: this.#target, editId: crypto.randomUUID(), expected, text }, "inbound_mutation");
     if (result.outcome.status !== "applied") throw new Error(`Pending edit: ${result.outcome.status}. Not retried.`);
   }
 

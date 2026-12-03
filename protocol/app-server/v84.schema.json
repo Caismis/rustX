@@ -40926,6 +40926,9 @@
                 "target": {
                   "$ref": "#/$defs/AttachmentTarget"
                 },
+                "editId": {
+                  "type": "string"
+                },
                 "expected": {
                   "$ref": "#/$defs/PendingInboundRef"
                 },
@@ -40936,6 +40939,7 @@
               "additionalProperties": false,
               "required": [
                 "target",
+                "editId",
                 "expected",
                 "text"
               ]

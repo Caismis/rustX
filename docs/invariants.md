@@ -5715,6 +5715,12 @@ inspectable through keyed reads and bounded `ConversationStore` pages.
 
 ## Typed lifecycle interception (Issue #56)
 
+Durable hooks (#632) run only for admitted native operations. A queued edit
+must qualify for the native text mutation before its hook can be reserved.
+The caller's edit ID deduplicates the gate. The expected pending revision
+fences the separate mutation. A successful gate is consumed in the same
+transaction as the accepted edit.
+
 Core invariant:
 
 > An extension receives only the authority required by its lifecycle phase.

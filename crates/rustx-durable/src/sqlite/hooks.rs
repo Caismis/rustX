@@ -2,7 +2,7 @@
 use super::{ConversationStoreError, SqliteConversationStore, storage};
 use crate::hooks::{
     FrozenHook, HookClaim, HookClaimResult, HookFence, HookOccurrence, HookRun, HookRunState,
-    HookStore,
+    HookStore, HookSubmissionReservation,
 };
 use chrono::{DateTime, Utc};
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
@@ -116,9 +116,10 @@ impl SqliteConversationStore {
         tx: &Transaction<'_>,
         key: &str,
         expected_content: Option<&[rustx_types::message::types::UserContentBlock]>,
+        expected_edit: Option<&crate::PendingInboundRef>,
         displaced: bool,
     ) -> Result<(), Error> {
-        use crate::hooks::{HookSubmission, HookSubmissionStatus as Status};
+        use crate::hooks::{HookInputAction, HookSubmission, HookSubmissionStatus as Status};
         let row: Option<(String, String, String)> = tx
             .query_row(
                 "SELECT submission,status,gates FROM hook_submissions WHERE correlation=?1",
@@ -169,12 +170,17 @@ impl SqliteConversationStore {
                 "submission has no unconsumed gate approval".into(),
             ));
         }
-        if let Some(content) = expected_content
-            && decode::<HookSubmission>(&request)?.content != content
-        {
-            return Err(Error::InvalidReference(
-                "authorized submission content changed".into(),
-            ));
+        if let Some(content) = expected_content {
+            let request: HookSubmission = decode(&request)?;
+            let edit = match &request.action {
+                HookInputAction::Edit { expected } => Some(expected),
+                _ => None,
+            };
+            if request.content != content || edit != expected_edit {
+                return Err(Error::InvalidReference(
+                    "authorized submission content or edit target changed".into(),
+                ));
+            }
         }
         for (fence, disposition) in decode::<Vec<(HookFence, HookDisposition)>>(&gates)? {
             self.hook_journal().apply(
@@ -294,8 +300,8 @@ impl HookStore for SqliteConversationStore {
         plan: &HookOccurrence,
         submission: &crate::hooks::HookSubmission,
         now: DateTime<Utc>,
-    ) -> Result<bool, Error> {
-        use crate::hooks::HookSubmissionStatus;
+    ) -> Result<HookSubmissionReservation, Error> {
+        use crate::hooks::{HookInputAction, HookSubmissionStatus};
         if plan.phase != HookPhase::UserPromptSubmit || submission.correlation.is_empty() {
             return Err(Error::InvalidReference("invalid hook submission".into()));
         }
@@ -314,7 +320,21 @@ impl HookStore for SqliteConversationStore {
                         correlation: submission.correlation.clone(),
                     });
                 }
-                return Ok(false);
+                return Ok(HookSubmissionReservation::AlreadyRecorded);
+            }
+            if let HookInputAction::Edit { expected } = &submission.action {
+                use rustx_types::message::types::UserContentBlock;
+                let [UserContentBlock::Text(text)] = submission.content.as_slice() else {
+                    return Ok(HookSubmissionReservation::IneligibleEdit);
+                };
+                let pending = super::inbox::load_pending_exact(tx, expected.sequence)?;
+                if !pending.is_some_and(|item| {
+                    item.revision == expected.revision
+                        && item.can_edit_text(&text.text)
+                        && item.message.content != submission.content
+                }) {
+                    return Ok(HookSubmissionReservation::IneligibleEdit);
+                }
             }
             reserve(tx, plan, Some(now), &self.conn.hook_clock)?;
             tx.execute(
@@ -329,7 +349,7 @@ impl HookStore for SqliteConversationStore {
                 ],
             )
             .map_err(sql)?;
-            Ok(true)
+            Ok(HookSubmissionReservation::Reserved)
         })
     }
 
@@ -372,7 +392,7 @@ impl HookStore for SqliteConversationStore {
     }
 
     fn displace_submission(&self, key: &str) -> Result<(), Error> {
-        self.hook_write(|tx| self.finish_submission(tx, key, None, true))
+        self.hook_write(|tx| self.finish_submission(tx, key, None, None, true))
     }
 
     fn hook_submission_status(

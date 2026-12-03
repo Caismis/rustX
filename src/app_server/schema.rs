@@ -520,6 +520,7 @@ pub fn fixtures() -> Vec<ProtocolMessage> {
         },
         Method::InboundEdit {
             target: target.clone(),
+            edit_id: "01942a9d-1800-7000-8000-000000000008".into(),
             expected: crate::durable::PendingInboundRef {
                 sequence: crate::runtime::inbound::InboundSequence::new(EXACT),
                 revision: EXACT,

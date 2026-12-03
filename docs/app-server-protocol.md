@@ -5,7 +5,8 @@ records in Conversation Trace. A Workspace catalog request can bind to the
 selected Session's Execution Client. It returns rule identity, phase, handler
 kind, tool selector, provenance and authorization status. Input submission
 lookup also reports durable hook decisions by the original input ID.
-
+Queued edits require a stable caller-provided `editId` in addition to the
+expected pending sequence and revision.
 
 App Server v84 / Runtime Client v90 exposes the exact committed Projection Head
 in the finite Compaction inspection header. The native operation's completion

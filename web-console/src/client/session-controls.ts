@@ -93,7 +93,8 @@ export class SessionControls {
     return current() && observation.current() && this.port.state().views[id]?.attachment === 'attached';
   }
   async editInbound(id: string, expected: PendingInboundRef, text: string): Promise<InboundControlOutcome> {
-    return this.controlInbound(id, target => ({ method: 'inbound/edit', params: { target, expected, text } }));
+    const editId = crypto.randomUUID();
+    return this.controlInbound(id, target => ({ method: 'inbound/edit', params: { target, editId, expected, text } }));
   }
   async removeInbound(id: string, expected: PendingInboundRef): Promise<InboundControlOutcome> {
     return this.controlInbound(id, target => ({ method: 'inbound/remove', params: { target, expected } }));

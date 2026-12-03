@@ -3,7 +3,9 @@ use super::{
     AttemptId, ConversationRuntime, InboundAdmissionError, InboundKind, SemanticInboundClass,
     UserContentBlock, UserSource,
 };
-use crate::durable::hooks::{HookInputAction, HookSubmission, HookSubmissionStatus};
+use crate::durable::hooks::{
+    HookInputAction, HookSubmission, HookSubmissionReservation, HookSubmissionStatus,
+};
 use crate::runtime::hooks::lifecycle::{PhaseIdentity, PhaseInput};
 use rustx_types::hooks::HookPhase;
 
@@ -22,6 +24,7 @@ fn uncertain_durability(error: &InboundAdmissionError) -> bool {
 fn ensure_new_gate(
     store: &dyn crate::durable::ConversationStore,
     correlation: &str,
+    action: &HookInputAction,
 ) -> Result<(), InboundAdmissionError> {
     if let Some(status) = store
         .hook_submission_status(correlation)
@@ -30,11 +33,31 @@ fn ensure_new_gate(
         return Err(InboundAdmissionError::HookGate {
             reason: match status {
                 HookSubmissionStatus::Rejected { reason } => reason,
+                _ if matches!(action, HookInputAction::Edit { .. }) => {
+                    "edit request already recorded".into()
+                }
                 _ => "submission already recorded; inspect its input ID".into(),
             },
         });
     }
     Ok(())
+}
+
+fn matches_pending_edit(
+    item: &crate::durable::PendingInboundItem,
+    expected: &crate::durable::PendingInboundRef,
+    text: &str,
+) -> bool {
+    item.sequence == expected.sequence
+        && item.revision == expected.revision
+        && item.can_edit_text(text)
+}
+
+fn hook_event_input_id(correlation: &str) -> &str {
+    correlation
+        .strip_prefix("app-server:")
+        .or_else(|| correlation.strip_prefix("hook-edit:"))
+        .unwrap_or(correlation)
 }
 
 /// Dropping a submission waiter withdraws its decision boundary while the
@@ -74,13 +97,14 @@ impl ConversationRuntime {
             }
             let valid = match &request.action {
                 HookInputAction::StartOrSteer { target } => self.input_target() == *target,
-                HookInputAction::Edit { expected } => store
-                    .load_pending()
-                    .map_err(store_error)?
-                    .iter()
-                    .any(|item| {
-                        item.sequence == expected.sequence && item.revision == expected.revision
-                    }),
+                HookInputAction::Edit { expected } => match request.content.as_slice() {
+                    [UserContentBlock::Text(text)] => store
+                        .load_pending()
+                        .map_err(store_error)?
+                        .iter()
+                        .any(|item| matches_pending_edit(item, expected, &text.text)),
+                    _ => false,
+                },
                 _ => true,
             };
             if !valid {
@@ -135,7 +159,7 @@ impl ConversationRuntime {
                     [UserContentBlock::Text(text)] => self
                         .inner
                         .mailbox
-                        .edit_pending(expected, &text.text)
+                        .edit_pending(expected, &text.text, Some(&key))
                         .map(|outcome| {
                             matches!(
                                 outcome,
@@ -190,7 +214,7 @@ impl ConversationRuntime {
                 return Ok(None);
             }
             let store = self.store();
-            ensure_new_gate(&*store, &correlation)?;
+            ensure_new_gate(&*store, &correlation, &action)?;
             let target = match &action {
                 HookInputAction::StartOrSteer { target } => target.clone(),
                 _ => None,
@@ -208,7 +232,7 @@ impl ConversationRuntime {
                 builtin_name: None,
                 tool_id: None,
                 call_id: None,
-                event: serde_json::json!({"input_id":correlation.strip_prefix("app-server:").unwrap_or(&correlation),"content":content}),
+                event: serde_json::json!({"input_id":hook_event_input_id(&correlation),"content":content}),
             };
             let Some(plan) = hooks.freeze(&policy, identity, &[input]).await else {
                 return Ok(None);
@@ -229,11 +253,16 @@ impl ConversationRuntime {
                     _ => InboundAdmissionError::Shutdown,
                 })?;
             let started = std::time::Instant::now();
-            if !store
+            match store
                 .reserve_hook_submission(&plan, &submission, chrono::Utc::now())
                 .map_err(store_error)?
             {
-                return Err(InboundAdmissionError::InvalidInputId);
+                HookSubmissionReservation::Reserved => {}
+                HookSubmissionReservation::AlreadyRecorded => {
+                    ensure_new_gate(&*store, &key, &submission.action)?;
+                    return Err(InboundAdmissionError::InvalidInputId);
+                }
+                HookSubmissionReservation::IneligibleEdit => return Ok(None),
             }
             let hooks = hooks.clone();
             let cancel = crate::runtime::CancellationSignal::new();
@@ -314,7 +343,13 @@ impl ConversationRuntime {
         &self,
         expected: &crate::durable::PendingInboundRef,
         text: &str,
+        correlation: String,
     ) -> Result<Option<HookSubmission>, InboundAdmissionError> {
+        let action = HookInputAction::Edit {
+            expected: expected.clone(),
+        };
+        let store = self.store();
+        ensure_new_gate(&*store, &correlation, &action)?;
         let Some(hooks) = &self.inner.tool_runtime.hooks else {
             return Ok(None);
         };
@@ -329,22 +364,13 @@ impl ConversationRuntime {
         let content = vec![UserContentBlock::Text(crate::message::content::TextBlock {
             text: text.into(),
         })];
-        let rows = self.store().load_pending().map_err(store_error)?;
-        if rows.iter().all(|r| {
-            r.sequence != expected.sequence
-                || r.revision != expected.revision
-                || r.message.source != UserSource::Human
-                || r.message.content == content
-        }) {
+        let rows = store.load_pending().map_err(store_error)?;
+        if rows
+            .iter()
+            .all(|r| !matches_pending_edit(r, expected, text) || r.message.content == content)
+        {
             return Ok(None);
         }
-        self.vet_human(
-            crate::durable::hooks::edit_correlation(expected, text),
-            &content,
-            HookInputAction::Edit {
-                expected: expected.clone(),
-            },
-        )
-        .await
+        self.vet_human(correlation, &content, action).await
     }
 }

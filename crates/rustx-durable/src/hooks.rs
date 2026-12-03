@@ -102,6 +102,13 @@ pub struct HookSubmission {
     pub content: Vec<rustx_types::message::types::UserContentBlock>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HookSubmissionReservation {
+    Reserved,
+    AlreadyRecorded,
+    IneligibleEdit,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(tag = "status", rename_all = "snake_case", deny_unknown_fields)]
 pub enum HookSubmissionStatus {
@@ -127,7 +134,7 @@ pub trait HookStore: Send + Sync {
         plan: &HookOccurrence,
         submission: &HookSubmission,
         now: DateTime<Utc>,
-    ) -> Result<bool, ConversationStoreError>;
+    ) -> Result<HookSubmissionReservation, ConversationStoreError>;
     fn record_submission_decision(
         &self,
         key: &str,
@@ -204,11 +211,8 @@ pub trait HookStore: Send + Sync {
     fn read_hook_runs(&self, key: &str) -> Result<Vec<HookRun>, ConversationStoreError>;
 }
 
-pub fn edit_correlation(expected: &crate::PendingInboundRef, text: &str) -> String {
-    format!(
-        "hook-edit:{}:{}:{}",
-        expected.sequence.get(),
-        expected.revision,
-        blake3::hash(text.as_bytes()).to_hex()
-    )
+/// Correlates retries of one edit independently of the pending revision and text.
+#[must_use]
+pub fn edit_correlation(edit_id: &str) -> Option<String> {
+    crate::inbox::valid_public_input_id(edit_id).then(|| format!("hook-edit:{edit_id}"))
 }
