@@ -2012,7 +2012,7 @@
             },
             {
               "name": "bash",
-              "description": "Run one non-interactive Bash command in the workspace. Set arguments.command and optionally arguments.description for a short UI label. Put optional elevation_reason beside arguments. Foreground is the default. Set arguments.run_in_background to true for servers, watchers, or long builds whose results you do not need yet. A still-running foreground command becomes a background job after arguments.timeout seconds (default 120, maximum 600). Background jobs ignore timeout. Background completion arrives in the conversation automatically. Do not sleep or poll. For example, {\"arguments\":{\"command\":\"cargo build\",\"run_in_background\":true}}",
+              "description": "Run one non-interactive Bash command in the workspace and wait for it to finish.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
@@ -2032,12 +2032,7 @@
                     "type": "integer",
                     "format": "uint64",
                     "minimum": 1,
-                    "description": "Optional arguments.timeout sets the foreground wait in seconds before promotion.\nDefaults to 120 seconds, with a maximum of 600 seconds.\nBackground launches ignore this field."
-                  },
-                  "run_in_background": {
-                    "type": "boolean",
-                    "description": "Optional `arguments.run_in_background`. Defaults to false (foreground).\nSet true to start a job immediately. Completion is delivered automatically.",
-                    "default": false
+                    "description": "Optional command timeout in seconds. The configured tool hard deadline also applies."
                   }
                 },
                 "required": [
@@ -2369,7 +2364,7 @@
             },
             {
               "name": "bash",
-              "description": "Run one non-interactive Bash command in the workspace. Set arguments.command and optionally arguments.description for a short UI label. Put optional elevation_reason beside arguments. Foreground is the default. Set arguments.run_in_background to true for servers, watchers, or long builds whose results you do not need yet. A still-running foreground command becomes a background job after arguments.timeout seconds (default 120, maximum 600). Background jobs ignore timeout. Background completion arrives in the conversation automatically. Do not sleep or poll. For example, {\"arguments\":{\"command\":\"cargo build\",\"run_in_background\":true}}",
+              "description": "Run one non-interactive Bash command in the workspace and wait for it to finish.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
@@ -2389,12 +2384,7 @@
                     "type": "integer",
                     "format": "uint64",
                     "minimum": 1,
-                    "description": "Optional arguments.timeout sets the foreground wait in seconds before promotion.\nDefaults to 120 seconds, with a maximum of 600 seconds.\nBackground launches ignore this field."
-                  },
-                  "run_in_background": {
-                    "type": "boolean",
-                    "description": "Optional `arguments.run_in_background`. Defaults to false (foreground).\nSet true to start a job immediately. Completion is delivered automatically.",
-                    "default": false
+                    "description": "Optional command timeout in seconds. The configured tool hard deadline also applies."
                   }
                 },
                 "required": [
@@ -2726,7 +2716,7 @@
             },
             {
               "name": "bash",
-              "description": "Run one non-interactive Bash command in the workspace. Set arguments.command and optionally arguments.description for a short UI label. Put optional elevation_reason beside arguments. Foreground is the default. Set arguments.run_in_background to true for servers, watchers, or long builds whose results you do not need yet. A still-running foreground command becomes a background job after arguments.timeout seconds (default 120, maximum 600). Background jobs ignore timeout. Background completion arrives in the conversation automatically. Do not sleep or poll. For example, {\"arguments\":{\"command\":\"cargo build\",\"run_in_background\":true}}",
+              "description": "Run one non-interactive Bash command in the workspace and wait for it to finish.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
@@ -2746,12 +2736,7 @@
                     "type": "integer",
                     "format": "uint64",
                     "minimum": 1,
-                    "description": "Optional arguments.timeout sets the foreground wait in seconds before promotion.\nDefaults to 120 seconds, with a maximum of 600 seconds.\nBackground launches ignore this field."
-                  },
-                  "run_in_background": {
-                    "type": "boolean",
-                    "description": "Optional `arguments.run_in_background`. Defaults to false (foreground).\nSet true to start a job immediately. Completion is delivered automatically.",
-                    "default": false
+                    "description": "Optional command timeout in seconds. The configured tool hard deadline also applies."
                   }
                 },
                 "required": [
@@ -3083,7 +3068,7 @@
             },
             {
               "name": "bash",
-              "description": "Run one non-interactive Bash command in the workspace. Set arguments.command and optionally arguments.description for a short UI label. Put optional elevation_reason beside arguments. Foreground is the default. Set arguments.run_in_background to true for servers, watchers, or long builds whose results you do not need yet. A still-running foreground command becomes a background job after arguments.timeout seconds (default 120, maximum 600). Background jobs ignore timeout. Background completion arrives in the conversation automatically. Do not sleep or poll. For example, {\"arguments\":{\"command\":\"cargo build\",\"run_in_background\":true}}",
+              "description": "Run one non-interactive Bash command in the workspace and wait for it to finish.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
@@ -3103,12 +3088,7 @@
                     "type": "integer",
                     "format": "uint64",
                     "minimum": 1,
-                    "description": "Optional arguments.timeout sets the foreground wait in seconds before promotion.\nDefaults to 120 seconds, with a maximum of 600 seconds.\nBackground launches ignore this field."
-                  },
-                  "run_in_background": {
-                    "type": "boolean",
-                    "description": "Optional `arguments.run_in_background`. Defaults to false (foreground).\nSet true to start a job immediately. Completion is delivered automatically.",
-                    "default": false
+                    "description": "Optional command timeout in seconds. The configured tool hard deadline also applies."
                   }
                 },
                 "required": [
@@ -3440,7 +3420,7 @@
             },
             {
               "name": "bash",
-              "description": "Run one non-interactive Bash command in the workspace. Set arguments.command and optionally arguments.description for a short UI label. Put optional elevation_reason beside arguments. Foreground is the default. Set arguments.run_in_background to true for servers, watchers, or long builds whose results you do not need yet. A still-running foreground command becomes a background job after arguments.timeout seconds (default 120, maximum 600). Background jobs ignore timeout. Background completion arrives in the conversation automatically. Do not sleep or poll. For example, {\"arguments\":{\"command\":\"cargo build\",\"run_in_background\":true}}",
+              "description": "Run one non-interactive Bash command in the workspace and wait for it to finish.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
@@ -3460,12 +3440,7 @@
                     "type": "integer",
                     "format": "uint64",
                     "minimum": 1,
-                    "description": "Optional arguments.timeout sets the foreground wait in seconds before promotion.\nDefaults to 120 seconds, with a maximum of 600 seconds.\nBackground launches ignore this field."
-                  },
-                  "run_in_background": {
-                    "type": "boolean",
-                    "description": "Optional `arguments.run_in_background`. Defaults to false (foreground).\nSet true to start a job immediately. Completion is delivered automatically.",
-                    "default": false
+                    "description": "Optional command timeout in seconds. The configured tool hard deadline also applies."
                   }
                 },
                 "required": [
@@ -3797,7 +3772,7 @@
             },
             {
               "name": "bash",
-              "description": "Run one non-interactive Bash command in the workspace. Set arguments.command and optionally arguments.description for a short UI label. Put optional elevation_reason beside arguments. Foreground is the default. Set arguments.run_in_background to true for servers, watchers, or long builds whose results you do not need yet. A still-running foreground command becomes a background job after arguments.timeout seconds (default 120, maximum 600). Background jobs ignore timeout. Background completion arrives in the conversation automatically. Do not sleep or poll. For example, {\"arguments\":{\"command\":\"cargo build\",\"run_in_background\":true}}",
+              "description": "Run one non-interactive Bash command in the workspace and wait for it to finish.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
@@ -3817,12 +3792,7 @@
                     "type": "integer",
                     "format": "uint64",
                     "minimum": 1,
-                    "description": "Optional arguments.timeout sets the foreground wait in seconds before promotion.\nDefaults to 120 seconds, with a maximum of 600 seconds.\nBackground launches ignore this field."
-                  },
-                  "run_in_background": {
-                    "type": "boolean",
-                    "description": "Optional `arguments.run_in_background`. Defaults to false (foreground).\nSet true to start a job immediately. Completion is delivered automatically.",
-                    "default": false
+                    "description": "Optional command timeout in seconds. The configured tool hard deadline also applies."
                   }
                 },
                 "required": [
@@ -4154,7 +4124,7 @@
             },
             {
               "name": "bash",
-              "description": "Run one non-interactive Bash command in the workspace. Set arguments.command and optionally arguments.description for a short UI label. Put optional elevation_reason beside arguments. Foreground is the default. Set arguments.run_in_background to true for servers, watchers, or long builds whose results you do not need yet. A still-running foreground command becomes a background job after arguments.timeout seconds (default 120, maximum 600). Background jobs ignore timeout. Background completion arrives in the conversation automatically. Do not sleep or poll. For example, {\"arguments\":{\"command\":\"cargo build\",\"run_in_background\":true}}",
+              "description": "Run one non-interactive Bash command in the workspace and wait for it to finish.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
@@ -4174,12 +4144,7 @@
                     "type": "integer",
                     "format": "uint64",
                     "minimum": 1,
-                    "description": "Optional arguments.timeout sets the foreground wait in seconds before promotion.\nDefaults to 120 seconds, with a maximum of 600 seconds.\nBackground launches ignore this field."
-                  },
-                  "run_in_background": {
-                    "type": "boolean",
-                    "description": "Optional `arguments.run_in_background`. Defaults to false (foreground).\nSet true to start a job immediately. Completion is delivered automatically.",
-                    "default": false
+                    "description": "Optional command timeout in seconds. The configured tool hard deadline also applies."
                   }
                 },
                 "required": [

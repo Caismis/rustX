@@ -535,9 +535,11 @@ Context compaction adjusts automatically to the selected model. Remove the obsol
 `{ mode = "window", milliseconds = N }`. Meaningful progress can satisfy an
 idle window but cannot extend a hard deadline.
 
-For native Bash, a foreground call can move to the background if its handoff
-budget is at or below `hard_deadline_ms`. If the hard deadline comes first,
-the runtime terminates the call through the normal deadline settlement path.
+For native Bash in the Agent Loop, a foreground call can move to the
+background when its budget expires. With `timeout` omitted, the budget is
+120 seconds or `hard_deadline_ms`, whichever is shorter. An explicit
+`timeout` sets the budget in seconds, capped at 600, and can exceed the
+configured hard deadline.
 
 Initial MCP readiness uses a separate native policy in `rustx.toml`:
 

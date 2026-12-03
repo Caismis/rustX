@@ -118,6 +118,10 @@ impl WorkflowToolProjection {
 /// The builtin Tools a Workflow Tool node can select at all, in the native
 /// order. Authoring presents these as choices; admission against the
 /// adopted generation remains the only authority.
+///
+/// # Panics
+///
+/// Panics if the built-in Bash schema omits its command timeout property.
 #[must_use]
 pub fn selectable_builtin_tools() -> Vec<WorkflowToolChoice> {
     crate::tools::native::definitions(
@@ -132,13 +136,24 @@ pub fn selectable_builtin_tools() -> Vec<WorkflowToolChoice> {
             && definition.name != "ask_user"
             && eligible(definition)
     })
-    .map(|(definition, _)| WorkflowToolChoice {
-        result: tool_result_declared(
-            crate::tools::native::output_schema(&definition.name).as_ref(),
-        ),
-        name: definition.name,
-        description: definition.description,
-        input_schema: definition.input_schema,
+    .map(|(mut definition, _)| {
+        if definition.name == crate::tools::native::BASH_TOOL_NAME {
+            let properties = std::sync::Arc::make_mut(&mut definition.input_schema)["properties"]
+                .as_object_mut()
+                .expect("native Bash has a property schema");
+            properties.remove("run_in_background");
+            properties.get_mut("timeout").expect("Bash timeout schema")["description"] =
+                serde_json::json!("Optional command timeout in seconds. The configured tool hard deadline also applies.");
+            definition.description = "Run one non-interactive Bash command in the workspace and wait for it to finish.".into();
+        }
+        WorkflowToolChoice {
+            result: tool_result_declared(
+                crate::tools::native::output_schema(&definition.name).as_ref(),
+            ),
+            name: definition.name,
+            description: definition.description,
+            input_schema: definition.input_schema,
+        }
     })
     .collect()
 }

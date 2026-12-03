@@ -1486,6 +1486,19 @@ fn bash_compiles_an_optional_background_flag_inside_arguments() {
     crate::common::assert_compiled_bash_schema(&crate::common::compiled_bash().input_schema);
 }
 
+#[test]
+fn bash_describes_the_effective_foreground_budget() {
+    let bash = crate::common::compiled_bash();
+    assert!(
+        bash.description
+            .contains("120 seconds or the configured hard deadline, whichever is shorter")
+    );
+    assert!(
+        bash.description
+            .contains("explicit arguments.timeout sets the budget in seconds, capped at 600")
+    );
+}
+
 fn bash_definition(fixture: &crate::common::NativeFixture) -> rustx::tools::types::ToolDefinition {
     fixture
         .registry

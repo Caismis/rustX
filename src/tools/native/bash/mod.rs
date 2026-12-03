@@ -84,9 +84,10 @@ pub(super) fn definition(policy: ToolInvocationPolicy) -> crate::tools::types::T
         "Run one non-interactive Bash command in the workspace. Set arguments.command and optionally \
          arguments.description for a short UI label. Put optional elevation_reason beside arguments. \
          Foreground is the default. Set arguments.run_in_background to true for servers, watchers, or \
-         long builds whose results you do not need yet. A still-running foreground command becomes a \
-         background job after arguments.timeout seconds (default 120, maximum 600). Background jobs \
-         ignore timeout. Background completion arrives in the conversation automatically. Do not sleep or poll. \
+         long builds whose results you do not need yet. A still-running foreground command can move to \
+         the background after 120 seconds or the configured hard deadline, whichever is shorter. An \
+         explicit arguments.timeout sets the budget in seconds, capped at 600. Background jobs ignore it. \
+         Background completion arrives in the conversation automatically. Do not sleep or poll. \
          For example, {\"arguments\":{\"command\":\"cargo build\",\"run_in_background\":true}}",
         policy,
     )
