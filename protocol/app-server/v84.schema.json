@@ -30995,6 +30995,9 @@
         "source": {
           "$ref": "#/$defs/SourceScope"
         },
+        "source_file": {
+          "type": "string"
+        },
         "status": {
           "$ref": "#/$defs/CatalogStatus"
         }
@@ -31005,6 +31008,7 @@
         "phase",
         "handler",
         "source",
+        "source_file",
         "status"
       ]
     },

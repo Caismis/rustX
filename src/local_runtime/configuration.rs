@@ -6,6 +6,7 @@ pub mod application;
 pub(crate) mod capture;
 pub mod effective_observation;
 pub mod generation;
+mod hook_sources;
 pub mod observation;
 mod prospective;
 pub mod repair;

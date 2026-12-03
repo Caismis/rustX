@@ -21099,6 +21099,7 @@ export interface CatalogRule {
   handler: HandlerKind;
   tool_id?: ToolId | null;
   source: SourceScope;
+  source_file: string;
   status: CatalogStatus;
 }
 /**

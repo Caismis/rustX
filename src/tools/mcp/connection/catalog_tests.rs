@@ -854,5 +854,24 @@ async fn hook_mcp_leases_exact_contract_and_preserves_the_full_structured_reply(
             .is_err()
     );
     assert_eq!(fixture.peer.calls.load(Ordering::SeqCst), 1);
+    let checks = Arc::new(AtomicUsize::new(0));
+    let count = checks.clone();
+    let revoke_at_enqueue: crate::runtime::hooks::DispatchAuthority =
+        Arc::new(move || count.fetch_add(1, Ordering::SeqCst) < 2);
+    // Initial admission and post-readiness authorization both pass; revocation
+    // at the actual enqueue checkpoint must still prevent any tools/call.
+    assert!(
+        binding
+            .call_hook(
+                &declaration,
+                serde_json::json!({}),
+                &cancel,
+                &revoke_at_enqueue
+            )
+            .await
+            .is_err()
+    );
+    assert_eq!(checks.load(Ordering::SeqCst), 3);
+    assert_eq!(fixture.peer.calls.load(Ordering::SeqCst), 1);
     assert!(generation.retire_and_close().await.is_none());
 }

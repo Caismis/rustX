@@ -125,6 +125,7 @@ impl McpServerRuntime {
         // Polling the enqueue while holding the epoch guard makes a received
         // list_changed and the effect frontier choose exactly one winner.
         // Pending releases the guard; a later poll must validate again.
+        let mut authorization_changed = false;
         let enqueued = tokio::select! {
             biased;
             () = context.cancellation().cancelled(), if ownership.refused_by_cancellation() => {
@@ -133,6 +134,13 @@ impl McpServerRuntime {
                 };
             }
             enqueued = std::future::poll_fn(|cx| {
+                // Hook authority can change while readiness awaits or enqueue
+                // stays Pending. Recheck at every I/O poll, before acquiring
+                // invalidation: the callback may itself inspect the catalog.
+                if ownership.progress_of.is_some() && !context.authorize_call() {
+                    authorization_changed = true;
+                    return std::task::Poll::Ready(None);
+                }
                 let epoch = self.invalidation.lock();
                 if ownership
                     .catalog_epoch
@@ -144,10 +152,14 @@ impl McpServerRuntime {
             }) => enqueued,
         };
         let Some(enqueued) = enqueued else {
-            const STALE: &str = "MCP catalog changed before tools/call dispatch; refresh and adopt the validated catalog";
+            let detail = if authorization_changed {
+                "MCP hook authorization changed"
+            } else {
+                "MCP catalog changed before tools/call dispatch; refresh and adopt the validated catalog"
+            };
             return McpPhysicalOutcome::Refused {
-                result: Box::new(failed_mcp(STALE, started)),
-                detail: STALE.to_owned(),
+                result: Box::new(failed_mcp(detail, started)),
+                detail: detail.to_owned(),
             };
         };
         let mut handle = match enqueued {

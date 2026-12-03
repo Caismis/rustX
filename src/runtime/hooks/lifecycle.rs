@@ -71,6 +71,44 @@ fn scoped_id(rule: &HookRule) -> String {
     )
 }
 
+/// Restore runtime-only scope from the durable scoped identity, never from the
+/// current definition (which may now describe a different handler).
+fn frozen_rule(frozen: &FrozenHook, phase: HookPhase) -> Option<HookRule> {
+    let mut rule: HookRule = serde_json::from_value(frozen.authored_rule.clone()).ok()?;
+    rule.workspace = match frozen.scoped_rule_id.split_once(':')? {
+        ("workspace", id) if id == rule.id => true,
+        ("user", id) if id == rule.id => false,
+        _ => return None,
+    };
+    (rule.phase == phase
+        && rule.deadline_ms == frozen.deadline_ms
+        && fingerprint(&rule) == frozen.source_revision
+        && rule.validate().is_ok())
+    .then_some(rule)
+}
+
+fn has_scoped_rule(policy: &CurrentRuntimeConfig, frozen: &HookRule) -> bool {
+    policy
+        .hooks
+        .iter()
+        .any(|rule| rule.workspace == frozen.workspace && rule.id == frozen.id)
+}
+
+fn has_command_authority(
+    policy: &CurrentRuntimeConfig,
+    frozen: &HookRule,
+    workspace: &std::path::Path,
+    digest: &str,
+) -> bool {
+    has_scoped_rule(policy, frozen)
+        && (!frozen.workspace
+            || policy.hook_grants.iter().any(|grant| {
+                grant.rule_id == frozen.id
+                    && grant.workspace == workspace
+                    && grant.execution_digest == digest
+            }))
+}
+
 impl LifecycleHooks {
     pub(crate) fn new(
         policy: Arc<CurrentRuntimeConfig>,
@@ -322,6 +360,7 @@ impl LifecycleHooks {
                     ledger_anchor: identity.ledger_anchor.cloned(),
                     scoped_rule_id: scoped,
                     source_revision: revision,
+                    authored_rule: serde_json::to_value(rule).expect("serializable hook rule"),
                     target,
                     deadline_ms: rule.deadline_ms,
                     tool_call_id: input.call_id.clone(),
@@ -355,27 +394,14 @@ impl LifecycleHooks {
             return fail("hook input exceeds the allowed size");
         }
         let policy = self.policy();
-        let Some(authored) = policy.hooks.iter().find(|r| {
-            scoped_id(r) == rule.scoped_rule_id && fingerprint(r) == rule.source_revision
-        }) else {
-            return fail("frozen hook authority is no longer available");
+        let Some(authored) = frozen_rule(rule, phase) else {
+            return fail("frozen hook definition is invalid");
         };
-        let policy_owner = self.policy.clone();
-        let identity = rule.scoped_rule_id.clone();
-        let revision = rule.source_revision.clone();
-        let grants = fingerprint(&policy.hook_grants);
-        let expected_mcp = super::mcp_authority(&policy, authored);
-        let authorized: super::DispatchAuthority = Arc::new(move || {
-            let current = policy_owner.read().expect("hook authority");
-            fingerprint(&current.hook_grants) == grants
-                && current.hooks.iter().any(|r| {
-                    scoped_id(r) == identity
-                        && fingerprint(r) == revision
-                        && super::mcp_authority(&current, r) == expected_mcp
-                })
-        });
+        if !has_scoped_rule(&policy, &authored) {
+            return fail("frozen hook authority is no longer available");
+        }
         if let HookHandler::McpTool { arguments, .. } = &authored.handler {
-            let Ok(mcp) = super::mcp::McpHook::resolve(self.bindings.get(), &policy, authored)
+            let Ok(mcp) = super::mcp::McpHook::resolve(self.bindings.get(), &policy, &authored)
             else {
                 return fail("MCP hook lacks an authorized current tool contract");
             };
@@ -389,6 +415,15 @@ impl LifecycleHooks {
             {
                 return fail("frozen MCP target changed");
             }
+            let policy_owner = self.policy.clone();
+            let frozen = authored.clone();
+            let bindings = self.bindings.get().cloned();
+            let authorized: super::DispatchAuthority = Arc::new(move || {
+                let current = policy_owner.read().expect("hook authority").clone();
+                has_scoped_rule(&current, &frozen)
+                    && super::mcp::McpHook::resolve(bindings.as_ref(), &current, &frozen)
+                        .is_ok_and(|mcp| mcp.target() == target)
+            });
             return mcp
                 .run(phase, arguments, &rule.input, deadline, cancel, authorized)
                 .await;
@@ -407,22 +442,23 @@ impl LifecycleHooks {
                 Ok(op) => op,
                 Err(outcome) => return outcome.into(),
             };
-        let actual = fingerprint(&(&operation.target, authored.workspace, authored));
+        let actual = fingerprint(&(&operation.target, authored.workspace, &authored));
         let expected = rule.target["digest"]
             .as_str()
             .or_else(|| rule.target["grant_digest"].as_str());
         if expected.is_some_and(|digest| digest != actual)
             || operation.target.workspace != self.workspace
-            || authored.workspace
-                && (expected.is_none()
-                    || !policy.hook_grants.iter().any(|g| {
-                        g.rule_id == authored.id
-                            && g.workspace == operation.target.workspace
-                            && g.execution_digest == actual
-                    }))
+            || authored.workspace && expected.is_none()
+            || !has_command_authority(&policy, &authored, &self.workspace, &actual)
         {
             return fail("hook target authorization changed");
         }
+        let policy_owner = self.policy.clone();
+        let workspace = self.workspace.clone();
+        let authorized: super::DispatchAuthority = Arc::new(move || {
+            let current = policy_owner.read().expect("hook authority").clone();
+            has_command_authority(&current, &authored, &workspace, &actual)
+        });
         operation
             .run(
                 phase,
@@ -478,7 +514,7 @@ impl LifecycleHooks {
             .map_err(|e| e.to_string())?;
         let rows = store.read_hook_runs(key).map_err(|e| e.to_string())?;
         let remaining = store
-            .hook_budget_remaining(key, Utc::now())
+            .checkpoint_hook_budget(key, Utc::now())
             .map_err(|e| e.to_string())?;
         let started = Instant::now();
         let config = self.policy();
@@ -486,21 +522,20 @@ impl LifecycleHooks {
             .iter()
             .filter(|row| row.state == HookRunState::Pending)
             .any(|row| {
-                config
-                    .hooks
-                    .iter()
-                    .find(|rule| scoped_id(rule) == row.rule.scoped_rule_id)
-                    .is_some_and(|rule| match &rule.handler {
-                        HookHandler::Command { .. } => true,
-                        HookHandler::McpTool { server, .. } => {
-                            config.mcp_servers.get(server).is_some_and(|doc| {
-                                doc.url.is_none()
-                                    || doc.client_owned
-                                        && (!doc.sensitive_headers.is_empty()
-                                            || !doc.sensitive_env.is_empty())
-                            })
+                frozen_rule(&row.rule, plan.phase).is_some_and(|rule| {
+                    has_scoped_rule(&config, &rule)
+                        && match &rule.handler {
+                            HookHandler::Command { .. } => true,
+                            HookHandler::McpTool { server, .. } => {
+                                config.mcp_servers.get(server).is_some_and(|doc| {
+                                    doc.url.is_none()
+                                        || doc.client_owned
+                                            && (!doc.sensitive_headers.is_empty()
+                                                || !doc.sensitive_env.is_empty())
+                                })
+                            }
                         }
-                    })
+                })
             });
         if needs_client {
             let readiness = async {
@@ -723,6 +758,161 @@ mod tests {
             "hooks":[{"id":"open","phase":"session_start","deadline_ms":10000,"handler":{"type":"command","argv":["/bin/sh","-c",r#"cat >/dev/null && echo started >> session-starts && printf '%s' '{"version":1,"result":{"decision":"allow"}}'"#]}}]
         })).unwrap();
         Arc::new(layer.resolve().unwrap())
+    }
+
+    /// Recovery reads a durable snapshot even after the source rule, its timeout,
+    /// the phase defaults, and unrelated grants have all been edited.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn hook_pending_start_retains_its_admitted_handler_and_deadline_after_edits() {
+        for bound_at_admission in [false, true] {
+            let private = tempfile::tempdir().unwrap();
+            let workspace = tempfile::tempdir().unwrap();
+            let db = private.path().join("conversation.sqlite");
+            let id = ConversationId::generate();
+            let store = SqliteConversationStore::open(id.clone(), &db).unwrap();
+            store.initialize(&[]).unwrap();
+            let client = ExecutionFixture::new(workspace.path());
+            let policy = start_policy(10000);
+            let creation = LifecycleHooks::new(
+                policy.clone(),
+                CredentialSnapshot::default(),
+                bound_at_admission.then(|| client.scope.clone()),
+                workspace.path().into(),
+            );
+            assert!(creation.reserve_start(&id, &db).await.unwrap());
+            drop(store);
+            let mut changed = (*policy).clone();
+            changed.hooks[0].deadline_ms = 1;
+            changed.hooks[0].document = Some("/relocated/rustx.toml".into());
+            changed.hooks[0].document_revision = Some("new-document".into());
+            if let HookHandler::Command { argv, .. } = &mut changed.hooks[0].handler {
+                argv[2] = "touch edited-handler-ran".into();
+            }
+            changed.phase_budget_ms.insert(HookPhase::SessionStart, 1);
+            changed.hook_grants.push(super::super::WorkspaceHookGrant {
+                workspace: workspace.path().into(),
+                rule_id: "unrelated".into(),
+                execution_digest: "e".repeat(64),
+                tool_contract_digest: None,
+            });
+            let live = LifecycleHooks::new(
+                Arc::new(changed),
+                CredentialSnapshot::default(),
+                Some(client.scope.clone()),
+                workspace.path().into(),
+            );
+            let reopened = SqliteConversationStore::open(id, &db).unwrap();
+            reopened
+                .start_hook_budget("session-start", Utc::now())
+                .unwrap();
+            live.activate_start(&reopened, CancellationSignal::new())
+                .await
+                .unwrap();
+            assert_eq!(
+                std::fs::read_to_string(workspace.path().join("session-starts")).unwrap(),
+                "started\n"
+            );
+            assert!(!workspace.path().join("edited-handler-ran").exists());
+            let saved = reopened
+                .read_hook_occurrence("session-start")
+                .unwrap()
+                .unwrap();
+            assert_eq!(saved.phase_budget_ms, 10000);
+            assert_eq!(saved.rules[0].deadline_ms, 10000);
+            assert_eq!(
+                frozen_rule(&saved.rules[0], saved.phase).unwrap(),
+                policy.hooks[0]
+            );
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn hook_pending_workspace_start_requires_its_original_scoped_authority_and_grant() {
+        for revoke in ["unrelated", "grant", "scope"] {
+            let private = tempfile::tempdir().unwrap();
+            let workspace = tempfile::tempdir().unwrap();
+            let db = private.path().join("conversation.sqlite");
+            let id = ConversationId::generate();
+            let store = SqliteConversationStore::open(id.clone(), &db).unwrap();
+            store.initialize(&[]).unwrap();
+            let client = ExecutionFixture::new(workspace.path());
+            let mut policy = (*start_policy(10000)).clone();
+            policy.hooks[0].workspace = true;
+            let operation = CommandOperation::prepare(
+                &client.scope,
+                &policy.hooks[0].handler,
+                &CredentialSnapshot::default(),
+                Instant::now() + Duration::from_secs(10),
+            )
+            .await
+            .unwrap();
+            let digest = fingerprint(&(&operation.target, true, &policy.hooks[0]));
+            policy.hook_grants.push(super::super::WorkspaceHookGrant {
+                workspace: workspace.path().into(),
+                rule_id: "open".into(),
+                execution_digest: digest,
+                tool_contract_digest: None,
+            });
+            let hooks = LifecycleHooks::new(
+                Arc::new(policy.clone()),
+                CredentialSnapshot::default(),
+                Some(client.scope.clone()),
+                workspace.path().into(),
+            );
+            assert!(hooks.reserve_start(&id, &db).await.unwrap());
+            policy.hooks[0].deadline_ms = 1;
+            match revoke {
+                "unrelated" => policy.hook_grants.push(super::super::WorkspaceHookGrant {
+                    workspace: workspace.path().into(),
+                    rule_id: "different".into(),
+                    execution_digest: "e".repeat(64),
+                    tool_contract_digest: None,
+                }),
+                "grant" => policy.hook_grants.clear(),
+                "scope" => policy.hooks[0].workspace = false,
+                _ => unreachable!(),
+            }
+            hooks.publish(Arc::new(policy));
+            store
+                .start_hook_budget("session-start", Utc::now())
+                .unwrap();
+            let result = hooks
+                .activate_start(&store, CancellationSignal::new())
+                .await;
+            assert_eq!(result.is_ok(), revoke == "unrelated", "{revoke}");
+            assert_eq!(
+                workspace.path().join("session-starts").exists(),
+                revoke == "unrelated",
+                "{revoke}"
+            );
+        }
+    }
+
+    #[test]
+    fn hook_command_dispatch_fence_checks_only_the_frozen_scoped_authority_and_grant() {
+        let mut policy = (*start_policy(10000)).clone();
+        policy.hooks[0].workspace = true;
+        let frozen = policy.hooks[0].clone();
+        let workspace = std::path::Path::new("/workspace");
+        let grant = super::super::WorkspaceHookGrant {
+            workspace: workspace.into(),
+            rule_id: frozen.id.clone(),
+            execution_digest: "a".repeat(64),
+            tool_contract_digest: None,
+        };
+        let digest = grant.execution_digest.clone();
+        policy.hook_grants.push(grant.clone());
+        policy.hooks[0].deadline_ms = 1;
+        assert!(has_command_authority(&policy, &frozen, workspace, &digest));
+        policy.hook_grants.push(super::super::WorkspaceHookGrant {
+            rule_id: "unrelated".into(),
+            ..grant
+        });
+        assert!(has_command_authority(&policy, &frozen, workspace, &digest));
+        policy.hook_grants.remove(0);
+        assert!(!has_command_authority(&policy, &frozen, workspace, &digest));
+        policy.hooks[0].workspace = false;
+        assert!(!has_command_authority(&policy, &frozen, workspace, &digest));
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

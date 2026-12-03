@@ -55,10 +55,9 @@ impl Budget {
         .ok_or_else(|| Error::InvalidReference("hook phase is not runnable".into()))
     }
 
-    pub(super) fn elapsed(&self, clock: &HookClock, now: i64, monotonic: u64) -> u64 {
+    fn elapsed(&self, clock: &HookClock, tick: u64, now: i64, monotonic: u64) -> u64 {
         let elapsed = if self.owner == clock.owner {
-            self.offset
-                .saturating_add(clock.tick().saturating_sub(self.tick))
+            self.offset.saturating_add(tick.saturating_sub(self.tick))
         } else if now < self.last_wall {
             self.amount
         } else {
@@ -77,7 +76,8 @@ impl Budget {
         now: i64,
         monotonic: u64,
     ) -> Result<u64, Error> {
-        let elapsed = self.elapsed(clock, now, monotonic);
+        let tick = clock.tick();
+        let elapsed = self.elapsed(clock, tick, now, monotonic);
         tx.execute(
             "UPDATE hook_occurrences
                  SET spent_budget_ms=?2, last_wall_utc=MAX(last_wall_utc, ?3),
@@ -85,7 +85,7 @@ impl Budget {
                  END, budget_clock_offset=CASE WHEN budget_clock_owner=?4 THEN
                  budget_clock_offset ELSE ?2 END, budget_clock_owner=?4
                  WHERE occurrence_key=?1",
-            params![key, elapsed, now, clock.owner, clock.tick()],
+            params![key, elapsed, now, clock.owner, tick],
         )
         .map_err(sql)?;
         Ok(self.amount - elapsed)

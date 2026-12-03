@@ -27,6 +27,34 @@ pub struct HookRule {
     pub(crate) document_revision: Option<String>,
 }
 
+/// One standalone hook; its identity is exclusively the source file stem.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct HookFileDocument {
+    pub phase: HookPhase,
+    pub handler: HookHandler,
+    pub deadline_ms: u64,
+    #[serde(default)]
+    pub tool_id: Option<ToolId>,
+}
+
+impl HookFileDocument {
+    pub(crate) fn into_rule(self, id: String) -> Result<HookRule, String> {
+        let rule = HookRule {
+            id,
+            phase: self.phase,
+            handler: self.handler,
+            deadline_ms: self.deadline_ms,
+            tool_id: self.tool_id,
+            workspace: false,
+            document: None,
+            document_revision: None,
+        };
+        rule.validate()?;
+        Ok(rule)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum HookHandler {
@@ -109,6 +137,8 @@ pub struct CatalogRule {
     pub handler: HandlerKind,
     pub tool_id: Option<ToolId>,
     pub source: crate::runtime::resources::SourceScope,
+    #[schemars(with = "String")]
+    pub source_file: PathBuf,
     pub status: CatalogStatus,
 }
 
@@ -141,6 +171,10 @@ impl HookRule {
             handler,
             tool_id: self.tool_id.clone(),
             source: target.scope(),
+            source_file: self
+                .document
+                .clone()
+                .expect("admitted hook source document"),
             status,
         }
     }
@@ -312,25 +346,70 @@ pub(crate) fn observe_result(
     result: &crate::tools::types::ToolExecutionResult,
 ) {
     use rustx_bounded_json::encode_capped_bytes;
-    let limit = rustx_execution_protocol::process::MAX_PROCESS_DATA_BYTES;
-    let base = encode_capped_bytes(event, limit).map_or(limit, |bytes| bytes.len());
-    let header = serde_json::json!({"status":result.status,"duration_ms":result.duration_ms,"exit_code":result.exit_code});
-    let Some(room) = limit.checked_sub(base).and_then(|n| n.checked_sub(128)) else {
-        event["result"] = serde_json::json!({"omitted":"size"});
-        return;
+
+    #[derive(Serialize)]
+    struct Envelope<'a, T> {
+        #[serde(flatten)]
+        event: &'a serde_json::Value,
+        result: T,
+    }
+    #[derive(Serialize)]
+    struct ResultView<'a> {
+        status: &'a crate::tools::types::ToolExecutionStatus,
+        duration_ms: u64,
+        exit_code: Option<i32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        content: Option<&'a [crate::tools::types::ToolResultContent]>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        content_omitted: Option<bool>,
+    }
+    #[derive(Serialize)]
+    struct StatusOnly<'a> {
+        status: &'a crate::tools::types::ToolExecutionStatus,
+    }
+    fn bounded_event<T: Serialize>(
+        event: &serde_json::Value,
+        result: T,
+    ) -> Option<serde_json::Value> {
+        let bytes = encode_capped_bytes(
+            &Envelope { event, result },
+            rustx_execution_protocol::process::MAX_PROCESS_DATA_BYTES,
+        )
+        .ok()?;
+        serde_json::from_slice(&bytes).ok()
+    }
+
+    // Serialize borrowed content directly into the capped envelope. Neither a
+    // large result nor a large status is cloned before its actual size is known.
+    if let Some(object) = event.as_object_mut() {
+        object.remove("result");
+    }
+    let mut view = ResultView {
+        status: &result.status,
+        duration_ms: result.duration_ms,
+        exit_code: result.exit_code,
+        content: Some(&result.content),
+        content_omitted: None,
     };
-    let Ok(bytes) = encode_capped_bytes(&header, room) else {
-        event["result"] = serde_json::json!({"omitted":"status_size"});
+    if let Some(complete) = bounded_event(event, &view) {
+        *event = complete;
         return;
-    };
-    let content = encode_capped_bytes(&result.content, room - bytes.len())
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok());
-    event["result"] = header;
-    if let Some(content) = content {
-        event["result"]["content"] = content;
-    } else {
-        event["result"]["content_omitted"] = true.into();
+    }
+    view.content = None;
+    view.content_omitted = Some(true);
+    if let Some(with_status) = bounded_event(event, &view) {
+        *event = with_status;
+        return;
+    }
+    if let Some(with_status) = bounded_event(
+        event,
+        StatusOnly {
+            status: &result.status,
+        },
+    ) {
+        *event = with_status;
+    } else if let Some(omitted) = bounded_event(event, serde_json::json!({"omitted":"size"})) {
+        *event = omitted;
     }
 }
 
@@ -374,4 +453,82 @@ pub(crate) fn mcp_execution_digest(
         rule.workspace,
         rule,
     ))
+}
+
+#[cfg(test)]
+mod observation_tests {
+    use super::observe_result;
+    use crate::tools::types::{ToolExecutionResult, ToolExecutionStatus, ToolResultContent};
+    use rustx_execution_protocol::process::MAX_PROCESS_DATA_BYTES;
+    use serde_json::{Value, json};
+
+    fn result() -> ToolExecutionResult {
+        serde_json::from_value(json!({"status":{"type":"success"}, "duration_ms":1,
+            "exit_code":0, "content":[]}))
+        .unwrap()
+    }
+    fn event_with_size(size: usize) -> Value {
+        let mut event = json!({"version":1,"phase":"post_tool_use","arguments":{"text":""}});
+        let base = serde_json::to_vec(&event).unwrap().len();
+        event["arguments"]["text"] = "x".repeat(size - base).into();
+        event
+    }
+
+    #[test]
+    fn observer_preserves_complete_results_through_the_exact_envelope_cap() {
+        let result = result();
+        let result_value =
+            json!({"status":result.status,"duration_ms":1,"exit_code":0,"content":[]});
+        let overhead = serde_json::to_vec(&json!({"result":result_value}))
+            .unwrap()
+            .len()
+            - 1;
+        for spare in [0, 1, 25, 105] {
+            let mut event = event_with_size(MAX_PROCESS_DATA_BYTES - overhead - spare);
+            let mut expected = event.clone();
+            expected["result"] = result_value.clone();
+            assert_eq!(
+                serde_json::to_vec(&expected).unwrap().len(),
+                MAX_PROCESS_DATA_BYTES - spare
+            );
+            observe_result(&mut event, &result);
+            assert_eq!(event, expected);
+        }
+    }
+
+    #[test]
+    fn observer_keeps_status_when_oversized_content_is_omitted() {
+        let mut result = result();
+        result.content = vec![ToolResultContent::Json {
+            value: json!("x".repeat(MAX_PROCESS_DATA_BYTES * 8)),
+        }];
+        let mut event = event_with_size(MAX_PROCESS_DATA_BYTES - 100);
+        observe_result(&mut event, &result);
+        assert_eq!(event["result"]["status"], json!({"type":"success"}));
+        assert_eq!(event["result"]["content_omitted"], true);
+        assert!(event["result"].get("content").is_none());
+        assert!(serde_json::to_vec(&event).unwrap().len() <= MAX_PROCESS_DATA_BYTES);
+    }
+
+    #[test]
+    fn observer_preserves_status_when_only_the_status_fits() {
+        let result = result();
+        let mut event = event_with_size(MAX_PROCESS_DATA_BYTES - 40);
+        observe_result(&mut event, &result);
+        assert_eq!(event["result"], json!({"status":{"type":"success"}}));
+        assert!(serde_json::to_vec(&event).unwrap().len() <= MAX_PROCESS_DATA_BYTES);
+    }
+
+    #[test]
+    fn observer_never_overflows_the_event_for_an_omission_or_huge_status() {
+        for spare in [0, 1, 40, 100] {
+            let mut result = result();
+            result.status = ToolExecutionStatus::Failed {
+                error: "x".repeat(MAX_PROCESS_DATA_BYTES * 8),
+            };
+            let mut event = event_with_size(MAX_PROCESS_DATA_BYTES - spare);
+            observe_result(&mut event, &result);
+            assert!(serde_json::to_vec(&event).unwrap().len() <= MAX_PROCESS_DATA_BYTES);
+        }
+    }
 }

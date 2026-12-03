@@ -4,7 +4,7 @@ use super::super::authoring::{
     McpAuthoring, ModelLayer, RuntimeLayer, SubagentsLayer, TimeoutLayer, ToolDeadlineLayer,
 };
 use super::super::settings::{AdmittedSource, SourceDirectory, SourceReread};
-use super::UserConfigManager;
+use super::{LaunchFailure, UserConfigManager};
 use crate::model::authoring::{Model, Provider};
 use crate::model::catalog::{CredentialSource, CredentialSourceView};
 use crate::runtime::resources::SourceScope;
@@ -381,6 +381,10 @@ pub enum SettingsError {
         actual: String,
     },
     Invalid,
+    InvalidHookSource {
+        source_file: Option<PathBuf>,
+        reason: String,
+    },
     ExecutionUnavailable,
     /// A Workflow candidate the native parser or compiler rejected, with its
     /// bounded diagnostic. Nothing was staged.
@@ -389,6 +393,17 @@ pub enum SettingsError {
     Io(std::io::Error),
     Committed,
 }
+fn invalid_hook_source(error: LaunchFailure) -> SettingsError {
+    SettingsError::InvalidHookSource {
+        source_file: error.diagnostic.file,
+        reason: if error.diagnostic.reason.starts_with("duplicate hook id '") {
+            error.diagnostic.reason
+        } else {
+            "Invalid hook source. Check the schema, rule ID, and handler fields.".into()
+        },
+    }
+}
+
 fn read(path: &Path) -> Result<Option<Vec<u8>>, SettingsError> {
     super::super::settings::read_document(path)
         .map_err(|error| SettingsError::Io(std::io::Error::other(format!("{error:?}"))))
@@ -1180,26 +1195,39 @@ impl UserConfigManager {
         target: &SourceTarget,
         bound: Option<&crate::local_runtime::session_runtime_manager::LocalExecutionEndpoint>,
     ) -> Result<(Vec<crate::runtime::hooks::CatalogRule>, String), SettingsError> {
-        let read =
-            |bytes: Option<Vec<u8>>, workspace: bool| -> Result<RuntimeLayer, SettingsError> {
-                let Some(bytes) = bytes else {
-                    return Ok(RuntimeLayer::default());
-                };
-                let path = self.config_path(if workspace {
-                    target
-                } else {
-                    &SourceTarget::User
-                });
-                super::capture::parse_layer(&path, &bytes, workspace)
-                    .map_err(|_| SettingsError::Invalid)
-            };
+        if bound.is_some_and(|endpoint| target.workspace() != Some(endpoint.workspace())) {
+            return Err(SettingsError::Invalid);
+        }
+        let hooks = super::hook_sources::HookSources::capture(
+            &self.resource_root(&SourceTarget::User),
+            target.workspace(),
+            bound,
+        )
+        .map_err(invalid_hook_source)?;
+        let read = |path: &Path, bytes: Option<Vec<u8>>, workspace: bool| {
+            bytes.map_or_else(
+                || Ok(RuntimeLayer::default()),
+                |bytes| {
+                    super::capture::parse_layer(path, &bytes, workspace)
+                        .map_err(invalid_hook_source)
+                },
+            )
+        };
         let project = |user: RuntimeLayer, selected: Option<RuntimeLayer>| {
-            let rules = selected
-                .as_ref()
-                .unwrap_or(&user)
-                .hooks
-                .as_deref()
-                .unwrap_or_default();
+            // Use exactly the same per-scope parsing and uniqueness contract as CFG3.
+            let user_rules = hooks
+                .rules(
+                    user.hooks.as_deref(),
+                    &self.config_path(&SourceTarget::User),
+                    false,
+                )
+                .map_err(invalid_hook_source)?;
+            let rules = match &selected {
+                Some(selected) => hooks
+                    .rules(selected.hooks.as_deref(), &self.config_path(target), true)
+                    .map_err(invalid_hook_source)?,
+                None => user_rules,
+            };
             let grants = user.hook_grants.as_deref().unwrap_or_default();
             let user_mcp = (selected.is_none()
                 && rules.iter().any(|rule| {
@@ -1214,7 +1242,6 @@ impl UserConfigManager {
             let rows = rules
                 .iter()
                 .map(|rule| {
-                    rule.validate().map_err(|_| SettingsError::Invalid)?;
                     let mut row = rule.catalog(target, grants);
                     if let (
                         Some(catalog),
@@ -1224,27 +1251,46 @@ impl UserConfigManager {
                     {
                         row.status = crate::runtime::hooks::CatalogStatus::HandlerUnavailable;
                     }
-                    Ok(row)
+                    row
                 })
-                .collect::<Result<Vec<_>, SettingsError>>()?;
+                .collect();
+            hooks.verify().map_err(invalid_hook_source)?;
             Ok((rows, crate::runtime::hooks::lifecycle::fingerprint(&grants)))
         };
         if let Some(endpoint) = bound {
             let workspace = endpoint
-                .workspace_document(std::path::Path::new("rustx.toml"))
+                .workspace_document(Path::new("rustx.toml"))
                 .map_err(|_| SettingsError::ExecutionUnavailable)?;
-            let selected = read(workspace.document.map(|(bytes, _)| bytes), true)?;
+            let selected = read(
+                &self.config_path(target),
+                workspace.document.map(|(bytes, _)| bytes),
+                true,
+            )?;
             return self.with_source_documents(&SourceTarget::User, |user, _| {
                 project(
-                    read(user.read().map_err(|_| SettingsError::Invalid)?, false)?,
+                    read(
+                        user.path(),
+                        user.read().map_err(|_| SettingsError::Invalid)?,
+                        false,
+                    )?,
                     Some(selected.clone()),
                 )
             });
         }
         self.with_source_documents(target, |user, workspace| {
-            let user = read(user.read().map_err(|_| SettingsError::Invalid)?, false)?;
+            let user = read(
+                user.path(),
+                user.read().map_err(|_| SettingsError::Invalid)?,
+                false,
+            )?;
             let workspace = workspace
-                .map(|source| read(source.read().map_err(|_| SettingsError::Invalid)?, true))
+                .map(|source| {
+                    read(
+                        source.path(),
+                        source.read().map_err(|_| SettingsError::Invalid)?,
+                        true,
+                    )
+                })
                 .transpose()?;
             project(user, workspace)
         })

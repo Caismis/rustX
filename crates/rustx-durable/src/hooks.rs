@@ -13,6 +13,8 @@ pub struct FrozenHook {
     pub ledger_anchor: Option<rustx_types::runtime::identity::MessageId>,
     pub scoped_rule_id: String,
     pub source_revision: String,
+    /// Normalized authored rule; credential bindings remain unresolved references.
+    pub authored_rule: Value,
     pub target: Value,
     pub deadline_ms: u64,
     pub tool_call_id: Option<ToolCallId>,
@@ -192,7 +194,9 @@ pub trait HookStore: Send + Sync {
         &self,
         key: &str,
     ) -> Result<Option<HookOccurrence>, ConversationStoreError>;
-    fn hook_budget_remaining(
+    /// Checkpoint recovered elapsed time and anchor subsequent waits to this
+    /// writer's monotonic clock before returning the remaining phase budget.
+    fn checkpoint_hook_budget(
         &self,
         key: &str,
         now: DateTime<Utc>,

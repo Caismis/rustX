@@ -20,6 +20,7 @@ facts and keep unsaved drafts.
 │   ├── tools/<package>/server.py
 │   │                  /requirements.txt
 │   ├── agents/<name>.toml
+│   ├── hooks/<rule-id>.toml
 │   └── workflows/<name>.yaml
 └── runtime/
     └── sessions/
@@ -46,6 +47,7 @@ facts and keep unsaved drafts.
     ├── skills/<name>/SKILL.md
     ├── tools/<package>/...
     ├── agents/<name>.toml
+    ├── hooks/<rule-id>.toml
     └── workflows/<name>.yaml
 ```
 
@@ -612,9 +614,16 @@ Workspace authoring is rejected and application cannot rebind the process.
 
 ### Lifecycle hooks
 
-A User or Workspace `rustx.toml` declares one rule per `[[hooks]]` entry.
-The runtime matches User rules first and preserves declaration order within
-each source. A tool phase can select an exact native Tool ID. Rules without
+Declare a hook as a `[[hooks]]` entry in `rustx.toml` or as a standalone file
+at `~/rustx/.agents/hooks/<rule-id>.toml` or
+`<workspace>/.agents/hooks/<rule-id>.toml`. The filename stem supplies the
+standalone rule's ID. Write the remaining rule fields at the top level of the
+file. The editor schema is `schemas/hook.schema.json`.
+
+The runtime matches User rules first, then Workspace rules. Within each
+scope, it reads inline rules in declaration order, followed by standalone
+files in lexical filename order. IDs must be unique within a scope across
+both formats. A tool phase can select an exact native Tool ID. Rules without
 a selector match every eligible call in that phase.
 
 ```toml
@@ -628,12 +637,14 @@ phase = "pre_tool_use"
 tool_id = "builtin:bash"
 deadline_ms = 2000
 handler = { type = "command", argv = ["/opt/rustx-hooks/review-bash"], cwd = "." }
+```
 
-[[hooks]]
-id = "observe-result"
+This example defines a separate observer in `.agents/hooks/observe-result.toml`.
+
+```toml
 phase = "post_tool_use"
 deadline_ms = 1000
-[hooks.handler]
+[handler]
 type = "mcp_tool"
 server = "audit"
 tool = "record"
@@ -673,9 +684,10 @@ A grant identifies the canonical `workspace`, the `rule_id` and its
 runtime compares the Client executable and directory identity, argv, environment
 bindings and credential references for commands. For MCP it checks the effective
 transport definition before hook-only demand and the published tool contract
-before invocation. Configuration reload applies to later admissions. Existing
-obligations keep their recorded target. The Hooks sidebar lists configuration
-and authorization status. Conversation Trace contains the execution evidence.
+before invocation. Adding, editing, or removing a hook file applies to later
+admissions. Existing obligations keep their frozen rule and target, subject to
+current authorization. The Hooks sidebar lists each rule's declaring file and
+authorization status. Conversation Trace contains the execution evidence.
 
 Grant digests are lowercase SHA-256 of the compact JSON bytes emitted by
 the native typed serializer. For a command, hash the array containing the
@@ -685,8 +697,9 @@ canonical Workspace path, server ID, Client-owned and Workspace-source
 booleans, effective server document, rule scope boolean and rule document,
 in that order. Hash the exact negotiated `CanonicalMcpTool` separately for
 `tool_contract_digest`. Environment and header references keep their authored
-names in the digest. A replaced executable, changed rule or changed tool
-contract requires reviewing the new identity before granting it.
+names in the digest. Moving an unchanged rule between inline and standalone
+TOML preserves its execution digest. A replaced executable, changed rule or
+changed tool contract requires reviewing the new identity before granting it.
 
 ## Exact overlay matrix
 

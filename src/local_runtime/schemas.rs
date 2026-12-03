@@ -30,6 +30,13 @@ pub fn generate() -> BTreeMap<&'static str, Value> {
             .expect("schema serializes"),
         ),
         (
+            "hook.schema.json",
+            serde_json::to_value(crate::toml_authoring::source_schema::<
+                crate::runtime::hooks::HookFileDocument,
+            >())
+            .expect("schema serializes"),
+        ),
+        (
             "workflow.schema.json",
             serde_json::to_value(schemars::schema_for!(
                 crate::workflow_file::WorkflowFileDocument
@@ -40,7 +47,7 @@ pub fn generate() -> BTreeMap<&'static str, Value> {
     for (name, schema) in &mut schemas {
         if matches!(
             *name,
-            "rustx.schema.json" | "mcp.schema.json" | "agent.schema.json"
+            "rustx.schema.json" | "mcp.schema.json" | "agent.schema.json" | "hook.schema.json"
         ) {
             toml_domain(schema);
         }
@@ -147,9 +154,29 @@ mod tests {
     }
 
     #[test]
+    fn standalone_hook_schema_uses_file_identity_and_toml_values() {
+        let schema = super::generate()["hook.schema.json"].clone();
+        let validator = jsonschema::Validator::new(&schema).unwrap();
+        let document = json!({
+            "phase": "session_start", "deadline_ms": 10000,
+            "handler": {"type": "command", "argv": ["/bin/true"]}
+        });
+        assert!(validator.is_valid(&document));
+        let mut with_authored_id = document.clone();
+        with_authored_id["id"] = json!("not-file-owned");
+        assert!(!validator.is_valid(&with_authored_id));
+        let mut with_null = document;
+        with_null["tool_id"] = json!(null);
+        assert!(!validator.is_valid(&with_null));
+    }
+
+    #[test]
     fn source_request_parameter_schemas_are_json_strings() {
         for (name, schema) in super::generate() {
-            if matches!(name, "workflow.schema.json" | "mcp.schema.json") {
+            if matches!(
+                name,
+                "workflow.schema.json" | "mcp.schema.json" | "hook.schema.json"
+            ) {
                 continue;
             }
             let text = schema.to_string();

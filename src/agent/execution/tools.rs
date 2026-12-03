@@ -1736,6 +1736,13 @@ async fn authorize_owned(
                 .extend(decision.gates);
             decision.deny
         };
+        // The gate has settled its backend and retained its outcome above. Native
+        // cancellation still owns a call that has not crossed the start frontier.
+        if cancellation.is_cancelled() {
+            return Ok(Some(crate::tools::invocation::terminal(
+                cancellation.native_status(ToolCancellationPhase::BeforeStart),
+            )));
+        }
         if let Some(reason) = deny {
             return Ok(Some(crate::tools::invocation::terminal(
                 ToolExecutionStatus::Denied { reason },

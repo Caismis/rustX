@@ -22,6 +22,7 @@ fn rejection(store: &SqliteConversationStore, label: &str) {
             ledger_anchor: None,
             scoped_rule_id: format!("user:{label}"),
             source_revision: "r1".into(),
+            authored_rule: serde_json::json!({}),
             target: serde_json::json!({}),
             deadline_ms: 60_000,
             tool_call_id: None,

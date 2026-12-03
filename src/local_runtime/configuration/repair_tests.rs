@@ -5096,3 +5096,120 @@ fn unsupported_entries_and_oversized_documents_are_refused_without_effects() {
     );
     assert_eq!(std::fs::read_to_string(&elsewhere).unwrap(), EXTERNAL);
 }
+
+#[test]
+fn standalone_hooks_cfg3_policy_and_catalog_share_order_identity_and_validation() {
+    let fixture = Fixture::new();
+    let command =
+        "phase='pre_tool_use'\ndeadline_ms=1000\n[handler]\ntype='command'\nargv=['true']\n";
+    let inline_handler = command.replace("[handler]", "[hooks.handler]");
+    fixture.write(
+        &SourceTarget::User,
+        &format!("{USER}\n[[hooks]]\nid='inline-user'\n{inline_handler}"),
+    );
+    fixture.write(
+        &fixture.workspace,
+        &format!("[[hooks]]\nid='inline-workspace'\n{inline_handler}"),
+    );
+    let user_root = fixture
+        .manager
+        .resource_root(&SourceTarget::User)
+        .join("hooks");
+    let workspace_root = fixture
+        .manager
+        .resource_root(&fixture.workspace)
+        .join("hooks");
+    for root in [&user_root, &workspace_root] {
+        std::fs::create_dir_all(root).unwrap();
+        std::fs::write(root.join("z.toml"), command).unwrap();
+        std::fs::write(root.join("a.toml"), command).unwrap();
+    }
+    let prospective = fixture
+        .manager
+        .resolve_session(&session_input(&fixture))
+        .unwrap();
+    let application = fixture
+        .manager
+        .capture_application(&session_input(&fixture), None)
+        .unwrap();
+    assert_eq!(application.policy.hooks, prospective.config().hooks);
+    assert_eq!(
+        application
+            .policy
+            .hooks
+            .iter()
+            .map(|rule| rule.id.as_str())
+            .collect::<Vec<_>>(),
+        ["inline-user", "a", "z", "inline-workspace", "a", "z"]
+    );
+    for target in [&SourceTarget::User, &fixture.workspace] {
+        let (rows, _) = fixture.manager.hook_catalog(target, None).unwrap();
+        assert_eq!(rows.len(), 3);
+        assert_eq!(
+            rows[1].source_file,
+            fixture.manager.resource_root(target).join("hooks/a.toml")
+        );
+        assert_eq!(rows[1].source, target.scope());
+        assert!(
+            prospective
+                .source_revisions
+                .contains_key(&rows[1].source_file)
+        );
+    }
+    std::fs::write(user_root.join("inline-user.toml"), command).unwrap();
+    assert!(
+        fixture
+            .manager
+            .resolve_session(&session_input(&fixture))
+            .is_err()
+    );
+    assert!(
+        fixture
+            .manager
+            .capture_application(&session_input(&fixture), None)
+            .is_err()
+    );
+    let error = fixture
+        .manager
+        .hook_catalog(&SourceTarget::User, None)
+        .unwrap_err();
+    assert!(
+        matches!(error, SettingsError::InvalidHookSource { reason, .. } if reason.contains("duplicate hook id 'inline-user'"))
+    );
+}
+
+#[test]
+fn standalone_hooks_cfg3_capture_rejects_discovery_changes_after_policy_snapshot() {
+    for mutation in ["add", "edit", "delete"] {
+        let fixture = Fixture::new();
+        fixture.write(&SourceTarget::User, USER);
+        let root = fixture
+            .manager
+            .resource_root(&fixture.workspace)
+            .join("hooks");
+        std::fs::create_dir_all(&root).unwrap();
+        let command =
+            "phase='pre_tool_use'\ndeadline_ms=1000\n[handler]\ntype='command'\nargv=['true']\n";
+        let path = root.join("gate.toml");
+        std::fs::write(&path, command).unwrap();
+        let before = resolved(&fixture).unwrap();
+        let changed = path.clone();
+        let root_changed = root.clone();
+        assert!(
+            fixture
+                .manager
+                .capture_application_at_boundary(&session_input(&fixture), None, move || {
+                    match mutation {
+                        "add" => std::fs::write(root_changed.join("new.toml"), command).unwrap(),
+                        "edit" => std::fs::write(changed, command.replace("1000", "1001")).unwrap(),
+                        "delete" => std::fs::remove_file(changed).unwrap(),
+                        _ => unreachable!(),
+                    }
+                })
+                .is_err(),
+            "{mutation}"
+        );
+        let after = resolved(&fixture).unwrap();
+        assert_ne!(before, after, "{mutation}");
+    }
+}

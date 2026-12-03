@@ -141,9 +141,17 @@ impl SessionRuntimeManager {
         named(
             &mut plan,
             agents.clone(),
-            ["mcp.toml", "agents", "workflows", "skills", "tools"].map(Into::into),
+            [
+                "mcp.toml",
+                "agents",
+                "hooks",
+                "workflows",
+                "skills",
+                "tools",
+            ]
+            .map(Into::into),
         );
-        for name in ["agents", "workflows", "tools", "skills"] {
+        for name in ["agents", "hooks", "workflows", "tools", "skills"] {
             plan.entry(agents.join(name)).or_insert(None);
         }
         let mut incomplete_coverage =

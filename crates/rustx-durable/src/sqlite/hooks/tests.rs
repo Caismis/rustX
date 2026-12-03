@@ -19,6 +19,7 @@ fn occurrence() -> HookOccurrence {
                 ledger_anchor: None,
                 scoped_rule_id: format!("user:{index}"),
                 source_revision: "r1".into(),
+                authored_rule: serde_json::json!({}),
                 target: json!({"argv":["/bin/true"]}),
                 tool_call_id: None,
                 deadline_ms: 90,
@@ -262,4 +263,101 @@ fn rejected_prompt_and_retried_lookup_do_not_allocate_an_inbound_sequence() {
         .accept_inbound(crate::sqlite::test_support::draft("next"))
         .unwrap();
     assert_eq!(next.sequence.get(), 1);
+}
+
+#[test]
+fn recovered_readiness_budget_uses_monotonic_time_after_wall_clock_step() {
+    use crate::{CanonicalStore, ConversationStore};
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("conversation.sqlite");
+    let id = store().conversation_id().clone();
+    let writer = SqliteConversationStore::open(id.clone(), &path).unwrap();
+    writer.initialize(&[]).unwrap();
+    let plan = occurrence();
+    let now = Utc::now();
+    writer.reserve_hook_occurrence(&plan, Some(now)).unwrap();
+    drop(writer);
+
+    let recovered = SqliteConversationStore::open(id, &path).unwrap();
+    recovered
+        .recover_hook_owner(&plan.key, "recovered")
+        .unwrap();
+    let recovery_time = now + chrono::Duration::milliseconds(80);
+    assert_eq!(
+        recovered
+            .checkpoint_hook_budget(&plan.key, recovery_time)
+            .unwrap(),
+        20
+    );
+    // Readiness uses real monotonic time. Even a wall-clock rollback below the
+    // original runnable instant cannot give those 25 ms back to the phase.
+    std::thread::sleep(std::time::Duration::from_millis(25));
+    let claim = recovered
+        .claim_hook_run(
+            &plan.key,
+            0,
+            "recovered",
+            now - chrono::Duration::seconds(1),
+            25,
+        )
+        .unwrap();
+    assert_eq!(claim, HookClaimResult::BudgetExhausted);
+    assert!(
+        recovered
+            .read_hook_runs(&plan.key)
+            .unwrap()
+            .iter()
+            .all(|run| run.state == HookRunState::Settled)
+    );
+}
+
+#[test]
+fn recovered_unprovable_budget_stays_exhausted_after_clock_recovers() {
+    use crate::{CanonicalStore, ConversationStore};
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("conversation.sqlite");
+    let id = store().conversation_id().clone();
+    let writer = SqliteConversationStore::open(id.clone(), &path).unwrap();
+    writer.initialize(&[]).unwrap();
+    let plan = occurrence();
+    let now = Utc::now();
+    writer.reserve_hook_occurrence(&plan, Some(now)).unwrap();
+    drop(writer);
+    let recovered = SqliteConversationStore::open(id, &path).unwrap();
+    assert_eq!(
+        recovered
+            .checkpoint_hook_budget(&plan.key, now - chrono::Duration::milliseconds(1))
+            .unwrap(),
+        0
+    );
+    assert_eq!(recovered.checkpoint_hook_budget(&plan.key, now).unwrap(), 0);
+    assert_eq!(
+        recovered
+            .claim_hook_run(&plan.key, 0, "recovered", now, 0)
+            .unwrap(),
+        HookClaimResult::BudgetExhausted
+    );
+}
+
+#[test]
+fn live_writer_readiness_budget_ignores_wall_clock_steps() {
+    use crate::CanonicalStore;
+    let writer = store();
+    writer.initialize(&[]).unwrap();
+    let mut plan = occurrence();
+    plan.phase_budget_ms = 10_000;
+    let now = Utc::now();
+    writer.reserve_hook_occurrence(&plan, Some(now)).unwrap();
+    assert!(
+        writer
+            .checkpoint_hook_budget(&plan.key, now + chrono::Duration::hours(1))
+            .unwrap()
+            > 0
+    );
+    assert!(matches!(
+        writer
+            .claim_hook_run(&plan.key, 0, "live", now - chrono::Duration::hours(1), 0)
+            .unwrap(),
+        HookClaimResult::Claimed(_)
+    ));
 }

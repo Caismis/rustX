@@ -116,7 +116,7 @@ pub(crate) fn read_resource(
 }
 
 /// The entries of a resource root (`.agents`) that configuration reads.
-pub(crate) const SOURCE_ENTRIES: [&str; 4] = ["agents", "mcp.toml", "tools", "workflows"];
+pub(crate) const SOURCE_ENTRIES: [&str; 5] = ["agents", "hooks", "mcp.toml", "tools", "workflows"];
 
 /// The names, directly under a resource root, that configuration reads: the
 /// source entries and the guidance files. Anything else there — Session

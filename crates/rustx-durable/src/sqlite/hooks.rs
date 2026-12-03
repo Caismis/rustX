@@ -635,10 +635,13 @@ impl HookStore for SqliteConversationStore {
         })
     }
 
-    fn hook_budget_remaining(&self, key: &str, now: DateTime<Utc>) -> Result<u64, Error> {
-        let connection = self.lock()?;
-        let budget = Budget::read(&connection, key)?;
-        Ok(budget.amount - budget.elapsed(&self.conn.hook_clock, now.timestamp_millis(), 0))
+    fn checkpoint_hook_budget(&self, key: &str, now: DateTime<Utc>) -> Result<u64, Error> {
+        // Recovery must checkpoint the wall-clock estimate before waiting for
+        // readiness. Subsequent time belongs to this writer's monotonic clock;
+        // another wall-clock sample cannot grant that wait back to the phase.
+        self.hook_write(|tx| {
+            Budget::read(tx, key)?.charge(tx, key, &self.conn.hook_clock, now.timestamp_millis(), 0)
+        })
     }
 
     fn read_hook_occurrence(&self, key: &str) -> Result<Option<HookOccurrence>, Error> {

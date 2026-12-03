@@ -34,6 +34,7 @@ enum WorkspaceDocument<'a> {
 struct ConfigurationDocuments<'a> {
     user: AdmittedSource,
     workspace: WorkspaceDocument<'a>,
+    hooks: super::hook_sources::HookSources<'a>,
 }
 
 /// Canonical authoring identity determines the base of relative user bindings.
@@ -440,6 +441,17 @@ impl UserConfigManager {
                 .as_ref()
                 .map(|(bytes, _)| bytes.as_slice()),
         };
+        for source in std::iter::once(&user_document).chain(match &workspace_document {
+            WorkspaceDocument::Authored(source) => Some(source),
+            WorkspaceDocument::Bound { .. } => None,
+        }) {
+            if source.redirected() {
+                return Err(unavailable(
+                    source.path(),
+                    "its directory was replaced or redirected; rustX never follows it".into(),
+                ));
+            }
+        }
         let workspace_revision = super::super::settings::revision(project_bytes);
         let mut revisions = BTreeMap::from([
             (user_path.clone(), user_revision),
@@ -448,6 +460,13 @@ impl UserConfigManager {
         observed.clone_from(&revisions);
         let user = layer_of(&user_path, user_bytes.as_deref(), false)?;
         let project = layer_of(&project_path, project_bytes, true)?;
+        let hooks = super::hook_sources::HookSources::capture(
+            &host.home_directory.join("rustx/.agents"),
+            Some(&locations.workspace),
+            endpoint,
+        )?;
+        revisions.extend(hooks.revisions().clone());
+        observed.clone_from(&revisions);
         // Binding authoring remains strictly validated, but cannot rebind this manager.
 
         storage_disjoint(&locations.runtime_root, &locations.workspace)?;
@@ -480,7 +499,7 @@ impl UserConfigManager {
                 },
             ),
         ] {
-            merged.overlay(layer, &origin, &mut provenance);
+            hooks.overlay_scope(layer, &origin, &mut merged, &mut provenance)?;
         }
         if let Some(config) = &request.authoring.session_config {
             let bytes = config.0.as_bytes();
@@ -504,6 +523,15 @@ impl UserConfigManager {
             };
             merged.overlay(layer, &origin, &mut provenance);
         }
+        if let Some(rules) = &mut merged.hooks {
+            for rule in rules {
+                rule.document_revision = rule
+                    .document
+                    .as_ref()
+                    .and_then(|path| revisions.get(path))
+                    .cloned();
+            }
+        }
         Ok((
             LayerCapture {
                 revisions,
@@ -516,6 +544,7 @@ impl UserConfigManager {
             ConfigurationDocuments {
                 user: user_document,
                 workspace: workspace_document,
+                hooks,
             },
         ))
     }
@@ -572,7 +601,8 @@ impl UserConfigManager {
                 }
             }
         }?;
-        verify(&documents.user)
+        verify(&documents.user)?;
+        documents.hooks.verify()
     }
 
     fn resolve_captured_layers(
@@ -1242,6 +1272,10 @@ impl UserConfigManager {
             // fenced through their admitted directories by the capture.
             if path == &host.home_directory.join("rustx/.agents")
                 || path == &locations.workspace.join(".agents")
+                || path == &host.home_directory.join("rustx/.agents/hooks")
+                || path == &locations.workspace.join(".agents/hooks")
+                || path.parent() == Some(host.home_directory.join("rustx/.agents/hooks").as_path())
+                || path.parent() == Some(locations.workspace.join(".agents/hooks").as_path())
                 || workspace_endpoint.is_some()
                     && path == &locations.workspace.join(".agents/tools")
                 || path == &host.config_path
