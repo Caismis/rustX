@@ -10,7 +10,7 @@ import { Button } from '../../presentation/primitives/Button';
 import { parseJson, isJsonNumber } from '../../presentation/primitives/json';
 import type { Translate } from '../../locale/translation';
 import { useTranslation } from '../../locale/react';
-import { backgroundLaunch, bashOutput, bashPromotion } from '../../bindings/jobs';
+import { backgroundLaunch, bashOutput } from '../../bindings/jobs';
 import { READ_IMAGE_RECEIPT, READ_IMAGE_TOOL, readImageName } from '../../bindings/tools';
 import { traceStateLabel } from '../../bindings/status-labels';
 import { ToolDetails } from '../../presentation/agent/ToolDetails';
@@ -394,19 +394,17 @@ function ToolResult({ record, detail, preview = false }: { record: TraceRecord; 
   const imageName = imageRead ? readImageName(path) ?? tx('tools:tool-card.read-image') : undefined;
   const blocks = imageRead ? result.blocks.filter(block => block.type !== 'text' || block.text.truncated || block.text.text !== READ_IMAGE_RECEIPT) : result.blocks;
   const block = result.blocks.length === 1 ? result.blocks[0] : undefined;
-  const value = block?.type === 'json' && !block.value.truncated ? block.value.value : undefined;
+  const value = block?.type === 'json' ? block.value.value : undefined;
   const bash = record.tool?.tool_id === 'tool-bash';
-  const promotion = bash && !error && block?.type === 'text' ? bashPromotion(block.text.text) : undefined;
-  if (promotion) return <div>
-    <p>{tx('common:activity.background-promoted')}</p>
-    <p>{tx('common:activity.job-title', { id: promotion.jobId })}</p>
-    <pre className={trajectoryCss.payload}>{promotion.outputPath}</pre>
-    {promotion.truncated && <p>{tx('common:activity.job-output-truncated')}</p>}
-    {promotion.output && <pre className={trajectoryCss.resultBlockText}>{promotion.output}</pre>}
+  const launch = !error ? backgroundLaunch(value, record.tool?.name ?? '') : undefined;
+  if (launch) return <div>
+    <p>{tx(launch.promotion ? 'common:activity.background-promoted' : 'common:activity.background-started')}</p>
+    <p>{tx('common:activity.job-title', { id: launch.jobId })}</p>
+    <pre className={trajectoryCss.payload}>{launch.outputPath}</pre>
+    {launch.promotion && (launch.promotion.truncated || block?.type === 'json' && block.value.truncated) && <p>{tx('common:activity.job-output-truncated')}</p>}
+    {launch.promotion?.output && <pre className={trajectoryCss.resultBlockText}>{launch.promotion.output}</pre>}
     <Attachments artifacts={artifacts} preview={preview}/>
   </div>;
-  const launch = !error ? backgroundLaunch(value, record.tool?.name ?? '') : undefined;
-  if (launch) return <div><p>{tx('common:activity.background-started')}</p><p>{tx('common:activity.job-title', { id: launch.jobId })}</p><pre className={trajectoryCss.payload}>{launch.outputPath}</pre><Attachments artifacts={artifacts} preview={preview}/></div>;
   // The overview shares Chat's recorded details. Result keeps the original
   // content blocks in its existing JSON/text view, without a second disclosure.
   if (preview && !error) {

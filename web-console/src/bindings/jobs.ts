@@ -1,6 +1,7 @@
 import type { RuntimeClientJob, ToolExecutionResult, UserMessageBlock } from '../../../protocol/app-server/v83';
 import type { ToolDetailsModel } from '../presentation/agent/ToolDetails';
 import type { Translate } from '../locale/translation';
+import { isJsonNumber } from '../presentation/primitives/json';
 import { jobStateLabel } from './status-labels';
 
 const object = (value: unknown): Record<string, unknown> | undefined => value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
@@ -8,22 +9,10 @@ export const jobStates: readonly RuntimeClientJob['state'][] = ['starting', 'run
 export function jobState(value: unknown): RuntimeClientJob['state'] | undefined {
   return typeof value === 'string' && jobStates.includes(value as RuntimeClientJob['state']) ? value as RuntimeClientJob['state'] : undefined;
 }
-export interface BackgroundLaunch { jobId: string; tool: string; outputPath: string }
-export interface BashPromotion extends BackgroundLaunch { output?: string; truncated: boolean }
-
-/** Only native Bash call sites interpret the handoff header. Command output follows it verbatim. */
-export function bashPromotion(text: string): BashPromotion | undefined {
-  const match = /^\[still running after \d+ms; moved to background job (exec_[\w-]+)\]\nOutput file: ("[^\n]+")\n/.exec(text);
-  if (!match) return;
-  let outputPath: unknown;
-  try { outputPath = JSON.parse(match[2]!); } catch { return; }
-  if (typeof outputPath !== 'string' || !outputPath) return;
-  const rest = text.slice(match[0].length);
-  const delimiter = '\n\nOutput so far:\n';
-  const outputAt = rest.indexOf(delimiter);
-  return { jobId: match[1]!, tool: 'bash', outputPath,
-    truncated: (outputAt < 0 ? rest : rest.slice(0, outputAt)).endsWith('Earlier output was omitted from this preview.'),
-    output: outputAt < 0 ? undefined : rest.slice(outputAt + delimiter.length) };
+export interface BackgroundLaunch {
+  jobId: string;
+  outputPath: string;
+  promotion?: { outputPath: string; output?: string; truncated: boolean };
 }
 
 export function bashOutput(value: unknown): string | undefined {
@@ -33,11 +22,18 @@ export function bashOutput(value: unknown): string | undefined {
 /** The native acceptance receipt proves dispatch, never process exit. */
 export function backgroundLaunch(value: unknown, name: string): BackgroundLaunch | undefined {
   const data = object(value);
-  return typeof data?.job_id === 'string' && data.state === 'starting' && data.tool === name && typeof data.output_path === 'string'
-    ? { jobId: data.job_id, tool: name, outputPath: data.output_path } : undefined;
+  if (typeof data?.job_id !== 'string' || data.state !== 'starting' || data.tool !== name || typeof data.output_path !== 'string') return;
+  const outputPath = data.output_path;
+  const seconds = data.promoted_after_seconds;
+  const promotion = typeof seconds === 'number' || isJsonNumber(seconds) ? {
+    outputPath,
+    output: typeof data.output_so_far === 'string' ? data.output_so_far : undefined,
+    truncated: data.output_so_far_truncated === true,
+  } : undefined;
+  return { jobId: data.job_id, outputPath, promotion };
 }
 export function launchResult(result: ToolExecutionResult | undefined, name: string): BackgroundLaunch | undefined {
-  if (result?.status.type !== 'success') return;
+  if (result?.status.type !== 'success' || result.exit_code != null) return;
   const content = result.content;
   return content?.length === 1 && content[0]?.type === 'json' ? backgroundLaunch(content[0].value, name) : undefined;
 }

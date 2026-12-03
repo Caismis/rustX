@@ -1,7 +1,7 @@
 import type { ForegroundToolExecution } from '../../../protocol/app-server/v83';
 import type { ToolCardView } from '../presentation/agent/ToolCard';
 import { json } from './projection';
-import { bashOutput, bashPromotion, launchResult } from './jobs';
+import { bashOutput, launchResult } from './jobs';
 import { parseModelToolCall } from '../../../protocol/app-server/model-tool-call';
 export const READ_IMAGE_TOOL = 'tool-read-image';
 export const READ_IMAGE_RECEIPT = 'Read static PNG image';
@@ -42,9 +42,8 @@ export function toolCard(tool: ForegroundToolExecution): ToolCardView {
   // changes the body without rewriting a running or already settled state.
   const body = tool.committed_result ?? result;
   const content = body?.content ?? [];
-  const promotion = variant === 'bash' && body?.status.type === 'success' && body.exit_code == null && content.length === 1 && content[0]?.type === 'text'
-    ? bashPromotion(content[0].text) : undefined;
-  const launch = promotion ?? launchResult(body, tool.name);
+  const launch = launchResult(body, tool.name);
+  const promotion = launch?.promotion;
   const status = result?.status.type;
   const background = (status === undefined || status === 'success') && (launch !== undefined || tool.state.type !== 'settled' && variant === 'bash' && args.run_in_background === true);
   const state = status === 'outcome_unknown' ? 'uncertain' : status === 'success' ? 'success' : status === 'cancelled' ? 'cancelled' : status ? 'failure' : tool.state.type === 'running' ? 'running' : 'assembled';

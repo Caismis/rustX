@@ -640,22 +640,13 @@ impl PrivateBashStage {
         cancellation: &CancellationSignal,
         budget: std::time::Duration,
     ) -> Result<BackgroundDispatchOutcome, BackgroundDispatchError> {
-        // A timeout after sending a request retires the shared data lane. Bound only
-        // the wait for this optional preview and let an in-flight reply drain normally.
-        let registry = self.registry.clone();
-        let id = self.execution_id.clone();
-        let output = if cancellation.is_cancelled() {
-            None
-        } else {
-            let mut read = tokio::task::spawn_blocking(move || registry.live_output_tail(&id));
-            let preview = tokio::select! {
-                biased;
-                () = cancellation.cancelled() => None,
-                result = &mut read => result.ok().and_then(Result::ok),
-                () = tokio::time::sleep(PRIVATE_PROMOTION_TAIL_BUDGET) => None,
-            };
-            read.abort();
-            preview
+        // Bound the wait for the optional preview while letting any in-flight
+        // data exchange drain normally.
+        let output = tokio::select! {
+            biased;
+            () = cancellation.cancelled() => None,
+            preview = self.promotion_preview() => preview,
+            () = tokio::time::sleep(PRIVATE_PROMOTION_TAIL_BUDGET) => None,
         };
         let outcome = self
             .registry
@@ -675,6 +666,25 @@ impl PrivateBashStage {
             self.dispatch.committed = true;
         }
         outcome
+    }
+
+    async fn promotion_preview(&self) -> Option<(String, bool)> {
+        if let Some(capture) = &self.bash_capture {
+            return capture
+                .live_output_tail(self.registry.conversation_id())
+                .await;
+        }
+        #[cfg(test)]
+        {
+            let output = self.registry.resources.tool_output.clone();
+            let id = self.execution_id.clone();
+            tokio::task::spawn_blocking(move || output.live_tail(&id))
+                .await
+                .ok()
+                .and_then(Result::ok)
+        }
+        #[cfg(not(test))]
+        None
     }
 }
 
@@ -1133,13 +1143,6 @@ impl ConversationBackgroundRegistry {
                         .client_output
                         .clone()
                         .map(|path| (path, record.lifecycle.is_active()))
-                })
-                .or_else(|| {
-                    state
-                        .prepared
-                        .get(id)
-                        .and_then(|prepared| prepared.record.client_output.clone())
-                        .map(|path| (path, true))
                 })
         };
         if let Some((path, active)) = client_output {
@@ -3157,40 +3160,33 @@ fn accepted_result(
     promotion: Option<&BashPromotion>,
 ) -> ToolExecutionResult {
     let guidance = "Use job_status with the job_id to check status, job_wait if you need the result now, \
-                    or job_cancel to stop the job. Use read or grep on the output path for live output when produced. \
+                    or job_cancel to stop the job. Use read or grep on output_path for live output when produced. \
                     Completion is delivered to the conversation automatically. Do not sleep or poll.";
-    let output_path = output_path.to_string_lossy();
-    let receipt = if let Some(promotion) = promotion {
-        let path = serde_json::Value::String(output_path.into_owned());
-        let mut text = format!(
-            "[still running after {}ms; moved to background job {execution_id}]\nOutput file: {path}\n{guidance}",
-            promotion.budget.as_millis(),
-        );
+    let mut value = serde_json::json!({
+        "job_id": execution_id,
+        "state": "starting",
+        "tool": tool_name,
+        "output_path": output_path.to_string_lossy(),
+        "note": guidance,
+    });
+    if let Some(promotion) = promotion {
+        value["promoted_after_seconds"] = serde_json::json!(promotion.budget.as_secs_f64());
         if let Some((preview, truncated)) = &promotion.output {
-            if *truncated {
-                text.push_str("\nEarlier output was omitted from this preview.");
-            }
-            if !preview.is_empty() {
-                text.push_str("\n\nOutput so far:\n");
-                text.push_str(preview);
+            value["output_so_far"] = serde_json::json!(preview);
+            value["output_so_far_truncated"] = serde_json::json!(truncated);
+            // Escaping control characters can expand the tail by up to six times.
+            // Keep the receipt valid JSON within the model-facing result limit.
+            if value.to_string().len() > crate::tools::limits::MAX_MODEL_TOOL_RESULT_BYTES {
+                let start = preview.ceil_char_boundary(preview.len().saturating_sub(8 * 1024));
+                value["output_so_far"] = serde_json::json!(&preview[start..]);
+                value["output_so_far_truncated"] = serde_json::json!(true);
             }
         }
-        ToolResultContent::Text(TextBlock { text })
-    } else {
-        ToolResultContent::Json {
-            value: serde_json::json!({
-                "job_id": execution_id,
-                "state": "starting",
-                "tool": tool_name,
-                "output_path": output_path,
-                "note": guidance,
-            }),
-        }
-    };
+    }
     ToolExecutionResult {
         deliveries: Vec::new(),
         status: ToolExecutionStatus::Success,
-        content: vec![receipt],
+        content: vec![ToolResultContent::Json { value }],
         duration_ms: 0,
         exit_code: None,
         artifacts: Vec::new(),
@@ -3585,6 +3581,65 @@ mod tests {
     }
 
     #[test]
+    fn background_launch_receipts_share_one_json_shape() {
+        let id = ToolExecutionId::new("exec_01900000-0000-7000-8000-000000000009");
+        let path = std::path::Path::new("/output");
+        let receipt = |promotion: Option<super::BashPromotion>| {
+            let result = super::accepted_result(&id, "bash", path, promotion.as_ref());
+            let [ToolResultContent::Json { value }] = result.content.as_slice() else {
+                panic!("expected one JSON receipt");
+            };
+            assert_eq!(result.status, ToolExecutionStatus::Success);
+            assert_eq!(result.exit_code, None);
+            let projected = result.model_facing_projection().as_text();
+            assert_eq!(
+                serde_json::from_str::<serde_json::Value>(&projected).unwrap(),
+                *value
+            );
+            value.clone()
+        };
+        let explicit = receipt(None);
+        assert_eq!(explicit.as_object().unwrap().len(), 5);
+        assert_eq!(explicit["job_id"], id.as_str());
+        assert_eq!(explicit["state"], "starting");
+        assert_eq!(explicit["tool"], "bash");
+        assert_eq!(explicit["output_path"], "/output");
+        assert!(
+            explicit["note"]
+                .as_str()
+                .unwrap()
+                .contains("Do not sleep or poll.")
+        );
+
+        let budget = std::time::Duration::from_millis(250);
+        let mut expected = explicit;
+        expected["promoted_after_seconds"] = serde_json::json!(0.25);
+        assert_eq!(
+            receipt(Some(super::BashPromotion {
+                budget,
+                output: None,
+            })),
+            expected
+        );
+        expected["output_so_far"] = serde_json::json!("first line\nsecond line\n");
+        expected["output_so_far_truncated"] = serde_json::json!(true);
+        assert_eq!(
+            receipt(Some(super::BashPromotion {
+                budget,
+                output: Some(("first line\nsecond line\n".into(), true)),
+            })),
+            expected
+        );
+
+        let bounded = receipt(Some(super::BashPromotion {
+            budget,
+            output: Some(("\u{0001}".repeat(16 * 1024), false)),
+        }));
+        assert_eq!(bounded["output_so_far"], "\u{0001}".repeat(8 * 1024));
+        assert_eq!(bounded["output_so_far_truncated"], true);
+    }
+
+    #[test]
     fn native_bash_terminal_notice_contains_combined_output_and_exit_status() {
         let result = ToolExecutionResult {
             content: vec![ToolResultContent::Json {
@@ -3774,10 +3829,14 @@ mod tests {
             &RecordingProgress,
         )
         .await;
-        let text = result.model_facing_projection().as_text();
-        assert!(text.starts_with("[still running after 30ms; moved to background job exec_"));
-        assert!(text.contains("Output file: \"/"));
-        assert!(text.contains("job_status"));
+        let [ToolResultContent::Json { value }] = result.content.as_slice() else {
+            panic!("expected a JSON launch receipt");
+        };
+        assert_eq!(value["promoted_after_seconds"], serde_json::json!(0.03));
+        assert_eq!(value["state"], "starting");
+        assert_eq!(value["tool"], "bash");
+        assert!(value["output_path"].as_str().unwrap().starts_with('/'));
+        assert!(value["note"].as_str().unwrap().contains("job_status"));
         assert_eq!(fixture.registry.listing(true, 16).matched, 1);
         assert!(cancellation.request_cancel(CancellationReason::RuntimeShutdown));
         release.send_replace(true);

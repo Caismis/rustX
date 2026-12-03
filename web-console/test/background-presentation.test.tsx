@@ -34,10 +34,8 @@ it('renders a successful background launch as a static command receipt, without 
 });
 
 it('shows output at promotion without claiming that Bash exited', () => {
-  const launch = tool();
-  if (launch.state.type !== 'settled') throw new Error('Expected the foreground call to be settled');
-  launch.state.result = { status: { type: 'success' }, duration_ms: '120000', content: [{ type: 'text', text:
-    '[still running after 120000ms; moved to background job exec_one]\nOutput file: "/workspace/output.txt"\nUse job_status.\n\nOutput so far:\nfirst line\nsecond line\n' }] };
+  const launch = tool({ ...receipt, promoted_after_seconds: 120, output_so_far: 'first line\nsecond line\n', output_so_far_truncated: true });
+  launch.state.arguments = '{"arguments":{"command":"sleep 5"}}';
   const ui = render(<Tool tool={launch}/>);
   expect(ui.getByLabelText('Tool status').textContent).toBe('Moved to background');
   fireEvent.click(ui.getByRole('button', { expanded: false }));
@@ -47,7 +45,8 @@ it('shows output at promotion without claiming that Bash exited', () => {
   expect(terminal?.textContent).toContain('second line');
   expect(terminal?.querySelector('[data-state]')).toBeNull();
   expect(ui.getByText('/workspace/output.txt', { exact: true })).toBeTruthy();
-  expect(ui.queryByText('Use job_status.')).toBeNull();
+  expect(ui.getByText('Earlier output was truncated.')).toBeTruthy();
+  expect(ui.queryByText(receipt.note)).toBeNull();
 });
 
 it('agent messages disclose their recorded content without a separate View agent button', () => {

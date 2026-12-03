@@ -96,6 +96,27 @@ pub(crate) struct BashCaptureOwner {
 }
 
 impl BashCaptureOwner {
+    pub(crate) async fn live_output_tail(
+        &self,
+        conversation: &ConversationId,
+    ) -> Option<(String, bool)> {
+        match exchange(
+            &self.endpoint,
+            ProcessRequest::BashOutputTail {
+                key: self.key.clone(),
+                conversation: conversation.as_str().to_owned(),
+            },
+            None,
+        )
+        .await
+        {
+            Ok(ProcessReply::BashOutputTail {
+                text, truncated, ..
+            }) => Some((text, truncated)),
+            _ => None,
+        }
+    }
+
     pub(crate) fn publish(&self) {
         self.published.store(true, Ordering::Release);
     }

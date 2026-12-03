@@ -566,21 +566,39 @@ async fn launch_blocked_bash(
 }
 
 #[cfg(unix)]
-fn assert_background_launch_guidance(receipt: &str) {
+fn assert_background_launch_receipt<'a>(
+    result: &'a rustx::tools::types::ToolExecutionResult,
+    provider_request: &str,
+) -> &'a serde_json::Value {
+    let [rustx::tools::types::ToolResultContent::Json { value }] = result.content.as_slice() else {
+        panic!("expected one JSON launch receipt");
+    };
+    assert_eq!(value["state"], "starting");
+    assert_eq!(value["tool"], "bash");
+    assert!(std::path::Path::new(value["output_path"].as_str().unwrap()).is_absolute());
+    let request: serde_json::Value = serde_json::from_str(provider_request).unwrap();
+    let message = request["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|message| message["role"] == "tool" && message["tool_call_id"] == "call_bg")
+        .expect("the provider receives the launch receipt");
+    let projected: serde_json::Value =
+        serde_json::from_str(message["content"].as_str().unwrap()).unwrap();
+    assert_eq!(&projected, value);
+    let note = value["note"].as_str().unwrap();
     for expected in [
         "job_id",
         "job_status",
         "job_wait",
         "job_cancel",
-        "read or grep on the output path",
+        "read or grep on output_path",
         "Completion is delivered to the conversation automatically.",
         "Do not sleep or poll.",
     ] {
-        assert!(
-            receipt.contains(expected),
-            "missing {expected:?} in {receipt}"
-        );
+        assert!(note.contains(expected), "missing {expected:?} in {note}");
     }
+    value
 }
 
 #[cfg(unix)]
@@ -588,18 +606,13 @@ fn assert_background_launch_guidance(receipt: &str) {
 async fn explicit_bash_timeout_longer_than_hard_deadline_promotes() {
     let fixture = fixture();
     let (result, second_request, _) = launch_blocked_bash(&fixture, Some(1)).await;
-    let [rustx::tools::types::ToolResultContent::Text(block)] = &result.content[..] else {
-        panic!("expected a promoted Bash receipt");
-    };
+    let accepted = assert_background_launch_receipt(&result, &second_request);
+    assert_eq!(accepted["promoted_after_seconds"], 1.0);
     let background = fixture.runtime.background();
     let jobs = background.active_snapshot();
     assert_eq!(jobs.len(), 1);
     let id = &jobs[0].execution_id;
-    assert!(block.text.starts_with(&format!(
-        "[still running after 1000ms; moved to background job {id}]\nOutput file: \"/"
-    )));
-    assert_background_launch_guidance(&block.text);
-    assert_background_launch_guidance(&second_request);
+    assert_eq!(accepted["job_id"], id.as_str());
     assert!(background.cancel(id).is_some());
     tokio::time::timeout(
         std::time::Duration::from_secs(10),
@@ -617,14 +630,8 @@ async fn explicit_bash_timeout_longer_than_hard_deadline_promotes() {
 async fn the_background_live_output_path_reaches_the_provider_before_completion() {
     let fixture = fixture();
     let (result, second_request, fifo) = launch_blocked_bash(&fixture, None).await;
-    let accepted = result
-        .content
-        .iter()
-        .find_map(|block| match block {
-            rustx::tools::types::ToolResultContent::Json { value } => Some(value.clone()),
-            _ => None,
-        })
-        .expect("the accepted result JSON");
+    let accepted = assert_background_launch_receipt(&result, &second_request);
+    assert_eq!(accepted.as_object().unwrap().len(), 5);
     let output_path = accepted["output_path"]
         .as_str()
         .expect("the accepted result advertises the live-output locator")
@@ -633,12 +640,6 @@ async fn the_background_live_output_path_reaches_the_provider_before_completion(
     let execution_id: rustx::runtime::identity::ToolExecutionId =
         serde_json::from_value(accepted["job_id"].clone()).unwrap();
     assert!(!std::path::Path::new(&output_path).exists());
-    assert_background_launch_guidance(accepted["note"].as_str().expect("note"));
-
-    // The next provider request carries the locator and guidance while the
-    // process is still running behind the FIFO barrier.
-    assert!(second_request.contains(&output_path));
-    assert_background_launch_guidance(&second_request);
     let running = fixture
         .runtime
         .background()

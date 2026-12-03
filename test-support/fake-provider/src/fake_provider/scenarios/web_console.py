@@ -802,7 +802,7 @@ def web_bash_promotion() -> Scenario:
             "elevation_reason": "Record the shell PID in the test workspace",
         })), Finish("tool_calls"))),
         Step(Expect(protocol=OPENAI_CHAT_COMPLETIONS, model="console-model", body_contains=(
-            "still running after 120000ms; moved to background job", "Output so far:", "before pid=",
+            "promoted_after_seconds", "output_so_far", "before pid=",
         )), Stream(Text("The shell is continuing in the background."), Finish())),
         Step(expected("Continue while the shell runs"), Stream(Text("Chat continued while the shell ran."), Finish())),
         Step(expected("settled: cancelled"), Stream(Text("The shell has stopped."), Finish())))

@@ -2875,7 +2875,7 @@
           "treatment": "Render recorded image results in the shared inline gallery."
         }
       ],
-      "local_sha256": "d9946b4f42c9a7b0810117db80fdcf231d737a72078cc074e64765564e2babee"
+      "local_sha256": "f3a372696919903d54550fa495611013f55e937ac62cfbd29ff79b169aaf78b0"
     },
     {
       "commit": "477b4f420553e8a52c2fbccc464d7561b239c443",
@@ -6513,6 +6513,7 @@
         "../src/client/trace",
         "../src/locale/controller",
         "../src/locale/translation",
+        "../src/presentation/primitives/json",
         "./trace-fixture",
         "@testing-library/react",
         "react",
@@ -6535,7 +6536,7 @@
           "upstream_sha256": "8b0a7e2827df55d62aa456570d5fdc012964f94953edf1fbaa95c20b1842f225"
         }
       ],
-      "local_sha256": "bcd003a65594ba0cbcaec0d5609903e5514b5ccaf159feb696a311f8b8baa286"
+      "local_sha256": "5e5a9975cc477e9a8e20367a33629e1e00f23540cac777179c4df33de86f25f5"
     },
     {
       "upstream": "packages/client/ui-chat/tests/turn-navigator-fixture.ts",

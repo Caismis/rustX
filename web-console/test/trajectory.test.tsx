@@ -3,6 +3,7 @@ import { recordText } from '../src/app/trajectory/TrajectoryCell';
 import { traceStateLabel } from '../src/bindings/status-labels';
 import { localeController } from '../src/locale/controller';
 import { translator } from '../src/locale/translation';
+import { parseJson } from '../src/presentation/primitives/json';
 /* Copyright (c) 2026 DeepSeek. MIT. Adapted interaction contracts; see PROVENANCE.md. */
 import { timelineFocus, timelineProjectionRevision, trajectoryTimeline } from '../src/app/trajectory/timeline';
 import { useCallback, useState } from 'react';
@@ -62,6 +63,22 @@ it('background launch Trace output describes acceptance without claiming the com
   expect(screen.getByRole('tabpanel').textContent).toContain('Background task started');
   expect(screen.getByRole('tabpanel').textContent).toContain('job-background');
   expect(screen.getByRole('tabpanel').textContent).not.toContain('Raw continuation guidance');
+});
+it('renders a promoted background launch from bounded Trace JSON', () => {
+  const record = traceTool(1), detail = toolDetail(1);
+  const receipt = parseJson(`{
+    "job_id": "job-background", "state": "starting", "tool": "bash", "output_path": "/workspace/background.txt",
+    "promoted_after_seconds": 120.0, "output_so_far": "partial output", "output_so_far_truncated": false
+  }`);
+  detail.tool!.result!.blocks = [{ type: 'json', value: { value: receipt, truncated: true } }];
+  show(completeTraceDetail(cacheOf([record]), record.id, 1, detail));
+  fireEvent.click(row('RecordRow', record.id));
+  fireEvent.click(screen.getByRole('tab', { name: 'Result' }));
+  const output = screen.getByRole('tabpanel').textContent;
+  expect(output).toContain('Moved to background');
+  expect(output).toContain('/workspace/background.txt');
+  expect(output).toContain('Earlier output was truncated.');
+  expect(output).toContain('partial output');
 });
 const trajectoryItems = (records: readonly TraceRecord[]) => flattenTrajectory(translator('en'), projectTrajectory(translator('en'), records));
 const cacheOf = (records: TraceRecord[]) => replaceTrace({ records, next_cursor: null });

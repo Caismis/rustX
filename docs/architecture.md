@@ -1812,7 +1812,15 @@ runtime hard deadline is shorter.
 A command that finishes within the budget returns a normal foreground result
 without a job listing or a terminal inbound. A command still running at the
 budget can be adopted into the conversation-owned registry, at which point
-the call returns the handoff. Until that ownership commit, the foreground
+the call returns a launch receipt. Explicit background launches and promoted
+calls both return a JSON object with `job_id`, `state`, `tool`, `output_path`,
+and `note`. A promotion adds `promoted_after_seconds` and includes
+`output_so_far` and `output_so_far_truncated` when a preview is available.
+The receipt names `job_status`, `job_wait`, and `job_cancel`, and identifies
+`output_path` for live output via `read` or `grep`. Completion arrives
+automatically in the conversation.
+
+Until the ownership commit, the foreground
 invocation owns cancellation and collects the real terminal output if the
 handoff is refused. After commit, the job owns the same process. Progress
 reported before transfer stays on the foreground path. If Goal admission

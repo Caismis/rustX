@@ -415,12 +415,23 @@ const bashRenderer: ToolPresentationRenderer = {
     };
   },
   renderResult(result, _args) {
-    // Bash publishes `{exit_code, stdout, stderr, combined}`. The combined
-    // stream is what a person reads; the exit code is shown by the card
-    // shell, from the runtime's own `exit_code` field.
     const payload = record(resultJson(result));
     if (payload === undefined) {
       return undefined;
+    }
+    const jobId = text(payload["job_id"]);
+    const outputPath = text(payload["output_path"]);
+    if (jobId !== undefined && outputPath !== undefined && payload["state"] === "starting" && payload["tool"] === "bash") {
+      const promoted = typeof payload["promoted_after_seconds"] === "number";
+      const detail = [outputPath];
+      if (payload["output_so_far_truncated"] === true) {
+        detail.push(role.meta("Earlier output was truncated."));
+      }
+      detail.push(...toLines(text(payload["output_so_far"]) ?? ""));
+      return {
+        summary: [role.meta(`${promoted ? "Moved to background" : "Background task started"} (${jobId})`)],
+        detail,
+      };
     }
     const combined = text(payload["combined"]);
     const stdout = text(payload["stdout"]);
