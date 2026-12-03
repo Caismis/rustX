@@ -1426,6 +1426,59 @@ fn bash_recorded_argument_shapes() {
             "line {line}: {corrected_outcome:?}"
         );
     }
+    for (arguments, diagnostic, expected) in [
+        (
+            json!([{"command":"true"}]),
+            "must be an invocation envelope object",
+            json!({"arguments":{"command":"example"}}),
+        ),
+        (
+            json!({}),
+            "required arguments must be an object",
+            json!({"arguments":{"command":"example"}}),
+        ),
+        (
+            json!({"arguments":[]}),
+            "required arguments must be an object",
+            json!({"arguments":{"command":"example"}}),
+        ),
+        (
+            json!({"arguments":[],"elevation_reason":"Inspect outputs"}),
+            "required arguments must be an object",
+            json!({"arguments":{"command":"example"},"elevation_reason":"Inspect outputs"}),
+        ),
+        (
+            json!({"command":"true","typo":true,"elevation_reason":"Inspect outputs"}),
+            "Remove unknown outer field \"typo\".",
+            json!({"arguments":{"command":"true"},"elevation_reason":"Inspect outputs"}),
+        ),
+        (
+            json!({"arguments":{"command":"true","typo":true},"elevation_reason":"Inspect outputs"}),
+            "Remove unknown field \"typo\" inside \"arguments\".",
+            json!({"arguments":{"command":"true"},"elevation_reason":"Inspect outputs"}),
+        ),
+    ] {
+        let call = rustx::tools::types::ToolCall {
+            id: rustx::runtime::identity::ToolCallId::new("replay-malformed-envelope"),
+            tool_id: bash.id.clone(),
+            name: bash.name.clone(),
+            arguments,
+        };
+        let PreflightOutcome::Rejected { error, .. } = fixture.registry.preflight(&call).unwrap()
+        else {
+            panic!("expected preflight rejection for {:?}", call.arguments);
+        };
+        assert!(error.contains(diagnostic), "{error}");
+        let (_, example) = error.split_once(" Example: ").expect("corrected Bash call");
+        let arguments: serde_json::Value =
+            serde_json::from_str(example).expect("valid JSON example");
+        assert_eq!(arguments, expected);
+        let corrected = rustx::tools::types::ToolCall { arguments, ..call };
+        assert!(matches!(
+            fixture.registry.preflight(&corrected).unwrap(),
+            PreflightOutcome::Ready(_)
+        ));
+    }
 }
 
 #[test]

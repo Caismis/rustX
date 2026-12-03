@@ -3,6 +3,7 @@
 //! properties. Executors receive only `arguments`; authorization receives the
 //! separately decoded metadata.
 
+mod corrections;
 mod envelope;
 
 use std::sync::Arc;
@@ -10,8 +11,8 @@ use std::sync::Arc;
 use crate::tools::types::{
     ModelToolDefinition, ToolDefinition, ToolExecutionPolicy, ToolInvocationMode,
 };
-use jsonschema::{ValidationError, Validator, error::ValidationErrorKind};
-use serde_json::{Map, Value, json};
+use jsonschema::Validator;
+use serde_json::{Value, json};
 
 /// The runtime-reserved top-level property namespace of tool schemas.
 const RUNTIME_PROPERTY_PREFIX: &str = "__rustx_";
@@ -43,7 +44,7 @@ pub enum SchemaError {
     /// Elevation reason has invalid type or exceeds its byte budget.
     InvalidElevationReason(String),
     /// The invocation or business arguments violate their contract.
-    InvalidArguments(Vec<String>),
+    InvalidArguments(String),
 }
 
 impl core::fmt::Display for SchemaError {
@@ -51,15 +52,10 @@ impl core::fmt::Display for SchemaError {
         match self {
             Self::InvalidSchema(message) => write!(f, "invalid JSON Schema: {message}"),
             Self::NotRootObjectSchema(message) => write!(f, "{message}"),
-            Self::InvalidElevationReason(value) => write!(
-                f,
-                "elevation_reason must be a string of at most {ELEVATION_REASON_MAX_UTF8_BYTES} UTF-8 bytes or null, got {value}"
-            ),
-            Self::InvalidArguments(errors) => write!(
-                f,
-                "tool arguments violate the canonical schema: {}",
-                errors.join("; ")
-            ),
+            Self::InvalidElevationReason(message) => f.write_str(message),
+            Self::InvalidArguments(message) => {
+                write!(f, "tool arguments violate the canonical schema: {message}")
+            }
         }
     }
 }
@@ -164,99 +160,58 @@ pub fn resolve_invocation_metadata(
     call: &Value,
     supports_elevation: bool,
 ) -> Result<(ToolInvocationMode, Option<String>, Value), SchemaError> {
-    let policy = definition.execution_policy;
-    let object = call.as_object().ok_or_else(|| {
-        SchemaError::InvalidArguments(vec![
-            "tool call must be an invocation envelope object".into(),
-        ])
-    })?;
-    if let Some(error) = invocation_shape_error(definition, object, supports_elevation) {
+    let object = call.as_object();
+    let reason = object
+        .filter(|_| supports_elevation)
+        .and_then(|object| object.get(ELEVATION_REASON_FIELD));
+    let reason = match reason {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(value)) => {
+            let trimmed = value.trim();
+            if trimmed.len() > ELEVATION_REASON_MAX_UTF8_BYTES {
+                Err(format!("UTF-8 byte length {}", trimmed.len()))
+            } else {
+                Ok((!trimmed.is_empty()).then_some(trimmed))
+            }
+        }
+        Some(value) => Err(format!("JSON type {}", value_type(value))),
+    };
+    if let Some(error) = corrections::envelope_error(
+        &definition.input_schema,
+        object,
+        supports_elevation,
+        reason.as_ref().ok().copied().flatten(),
+    ) {
         return Err(error);
     }
-    let arguments = object
-        .get(ARGUMENTS_FIELD)
-        .filter(|value| value.is_object())
-        .ok_or_else(|| {
-            SchemaError::InvalidArguments(vec!["required arguments must be an object".into()])
-        })?;
-    let mode = match policy {
+    let arguments = &call[ARGUMENTS_FIELD];
+    let reason = reason.map_err(|actual| {
+        let schema = &definition.input_schema;
+        let mut example = corrections::Example::new(schema, arguments);
+        example.fill_required(schema);
+        SchemaError::InvalidElevationReason(
+            example.render(
+                &format!("elevation_reason must be a string of at most {ELEVATION_REASON_MAX_UTF8_BYTES} UTF-8 bytes or null, got {actual}."),
+                None,
+            ),
+        )
+    })?;
+    let mode = match definition.execution_policy {
         ToolExecutionPolicy::ForegroundOnly => ToolInvocationMode::Foreground,
         ToolExecutionPolicy::BackgroundOnly => ToolInvocationMode::Background,
     };
-    let reason = match object.get(ELEVATION_REASON_FIELD) {
-        None | Some(Value::Null) => None,
-        Some(Value::String(value)) => {
-            let trimmed = value.trim();
-            if trimmed.is_empty() {
-                None
-            } else if trimmed.len() > ELEVATION_REASON_MAX_UTF8_BYTES {
-                return Err(SchemaError::InvalidElevationReason(format!(
-                    "UTF-8 byte length {}",
-                    trimmed.len()
-                )));
-            } else {
-                Some(trimmed.to_owned())
-            }
-        }
-        Some(other) => return Err(SchemaError::InvalidElevationReason(other.to_string())),
-    };
-    Ok((mode, reason, arguments.clone()))
+    Ok((mode, reason.map(str::to_owned), arguments.clone()))
 }
 
-fn invocation_shape_error(
-    definition: &ToolDefinition,
-    object: &Map<String, Value>,
-    supports_elevation: bool,
-) -> Option<SchemaError> {
-    let accepted = if supports_elevation {
-        &[ARGUMENTS_FIELD, ELEVATION_REASON_FIELD][..]
-    } else {
-        &[ARGUMENTS_FIELD][..]
-    };
-    let mut outer_fields = object
-        .iter()
-        .filter(|(name, _)| !accepted.contains(&name.as_str()))
-        .peekable();
-    outer_fields.peek()?;
-
-    let mut details = Vec::new();
-    let flat = !object.contains_key(ARGUMENTS_FIELD);
-    let properties = definition.input_schema.get("properties");
-    let mut arguments = object
-        .get(ARGUMENTS_FIELD)
-        .and_then(Value::as_object)
-        .cloned()
-        .unwrap_or_default();
-    let mut has_unknown = false;
-    for (name, value) in outer_fields {
-        let business_property = properties.is_some_and(|properties| properties.get(name).is_some());
-        let reserved = name.starts_with(RUNTIME_PROPERTY_PREFIX);
-        if !reserved && (business_property || flat && name != ELEVATION_REASON_FIELD) {
-            if flat {
-                details.push(format!("Wrap {name:?} inside the \"arguments\" object."));
-            } else {
-                details.push(format!("Move {name:?} inside \"arguments\"."));
-            }
-            arguments.entry(name).or_insert_with(|| value.clone());
-        } else {
-            details.push(format!("Remove unknown outer field {name:?}."));
-            has_unknown = true;
-        }
+fn value_type(value: &Value) -> &'static str {
+    match value {
+        Value::Null => "null",
+        Value::Bool(_) => "boolean",
+        Value::Number(_) => "number",
+        Value::String(_) => "string",
+        Value::Array(_) => "array",
+        Value::Object(_) => "object",
     }
-    if has_unknown {
-        details.push(format!(
-            "Accepted outer fields: {}.",
-            quoted_fields(accepted.iter().copied())
-        ));
-    }
-    let mut example = json!({"arguments": arguments});
-    if supports_elevation && let Some(reason) = object.get(ELEVATION_REASON_FIELD) {
-        example[ELEVATION_REASON_FIELD] = reason.clone();
-    }
-    Some(SchemaError::InvalidArguments(vec![format!(
-        "{} Example: {example}",
-        details.join(" "),
-    )]))
 }
 
 /// Validates business arguments against an authored schema.
@@ -267,97 +222,16 @@ fn invocation_shape_error(
 pub fn validate_business_arguments(schema: &Value, arguments: &Value) -> Result<(), SchemaError> {
     let validator =
         build_validator(schema).map_err(|error| SchemaError::InvalidSchema(error.to_string()))?;
-    validate_with(&validator, schema, arguments)
+    validate_with(&validator, schema, arguments, None)
 }
 
 pub fn validate_with(
     validator: &Validator,
     schema: &Value,
     arguments: &Value,
+    elevation_reason: Option<&str>,
 ) -> Result<(), SchemaError> {
-    let errors: Vec<_> = validator
-        .iter_errors(arguments)
-        .map(|error| {
-            additional_properties_error(&error, schema, arguments)
-                .unwrap_or_else(|| error.to_string())
-        })
-        .collect();
-    if errors.is_empty() {
-        Ok(())
-    } else {
-        Err(SchemaError::InvalidArguments(errors))
-    }
-}
-
-fn additional_properties_error(
-    error: &ValidationError<'_>,
-    schema: &Value,
-    arguments: &Value,
-) -> Option<String> {
-    let ValidationErrorKind::AdditionalProperties { unexpected } = error.kind() else {
-        return None;
-    };
-    let schema_path = error
-        .schema_path()
-        .as_str()
-        .strip_suffix("/additionalProperties")?;
-    let object_schema = schema.pointer(schema_path)?;
-    if object_schema.get("additionalProperties") != Some(&Value::Bool(false)) {
-        return None;
-    }
-    let allowed = object_schema
-        .get("properties")
-        .and_then(Value::as_object)
-        .filter(|fields| !fields.is_empty());
-    let patterns = object_schema
-        .get("patternProperties")
-        .and_then(Value::as_object)
-        .filter(|patterns| !patterns.is_empty());
-    let instance_path = error.instance_path().as_str();
-    let mut example = arguments.clone();
-    let object = example.pointer_mut(instance_path)?.as_object_mut()?;
-    for name in unexpected {
-        object.remove(name);
-    }
-    let location = if instance_path.is_empty() {
-        "inside \"arguments\"".to_owned()
-    } else {
-        format!("at {instance_path:?} inside \"arguments\"")
-    };
-    let unknown = quoted_fields(unexpected.iter().map(String::as_str));
-    let noun = if unexpected.len() == 1 {
-        "field"
-    } else {
-        "fields"
-    };
-    let mut details = vec![format!("Remove unknown {noun} {unknown} {location}.")];
-    if let Some(allowed) = allowed {
-        details.push(format!(
-            "Allowed argument fields: {}.",
-            quoted_fields(allowed.keys().map(String::as_str))
-        ));
-    }
-    if let Some(patterns) = patterns {
-        details.push(format!(
-            "Allowed field name patterns: {}.",
-            quoted_fields(patterns.keys().map(String::as_str))
-        ));
-    }
-    if allowed.is_none() && patterns.is_none() {
-        details.push("This argument object accepts no fields.".into());
-    }
-    Some(format!(
-        "{} Example: {}",
-        details.join(" "),
-        json!({"arguments": example})
-    ))
-}
-
-fn quoted_fields<'a>(fields: impl Iterator<Item = &'a str>) -> String {
-    fields
-        .map(|field| format!("{field:?}"))
-        .collect::<Vec<_>>()
-        .join(", ")
+    corrections::validate(validator, schema, arguments, elevation_reason)
 }
 
 #[cfg(test)]

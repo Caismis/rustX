@@ -99,6 +99,64 @@ fn unknown_business_properties_name_allowed_fields_and_preserve_values() {
 }
 
 #[test]
+fn invocation_examples_and_validation_diagnostics_are_bounded() {
+    let schema = json!({
+        "type":"object", "additionalProperties":false,
+        "properties": {
+            "command":{"type":"string"},
+            "first":{"type":"object","properties":{"keep":{"type":"integer"}},"additionalProperties":false},
+            "second":{"type":"object","properties":{"keep":{"type":"integer"}},"additionalProperties":false}
+        },
+        "required":["command"]
+    });
+    let command = format!("echo {}", "é".repeat(10_000));
+    let reason = "Inspect generated output";
+    let tool = definition(ToolExecutionPolicy::ForegroundOnly, schema.clone());
+    let error = resolve_invocation_metadata(
+        &tool,
+        &json!({"command":command,"typo":command,"elevation_reason":reason}),
+        true,
+    )
+    .unwrap_err()
+    .to_string();
+    let example = |error: &str| {
+        assert!(error.len() < 4096, "{} bytes", error.len());
+        assert_eq!(error.matches(" Example: ").count(), 1);
+        let (_, example) = error.split_once(" Example: ").unwrap();
+        serde_json::from_str::<Value>(example).expect("complete JSON example")
+    };
+    let wrap = example(&error);
+    assert!(error.contains("Remove unknown outer field \"typo\"."));
+    assert_eq!(wrap["elevation_reason"], reason);
+    assert!(wrap["arguments"].get("typo").is_none());
+    let truncated = wrap["arguments"]["command"].as_str().unwrap();
+    assert!(truncated.starts_with("echo é") && truncated.ends_with("..."));
+    assert!(truncated.len() <= 203);
+    let arguments = json!({"command":command,"first":{"typo":command},"second":{"extra":true}});
+    let error = validate_business_arguments(&schema, &arguments)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("\"typo\" at \"/first\""), "{error}");
+    assert!(error.contains("\"extra\" at \"/second\""), "{error}");
+    let corrected = example(&error);
+    assert_eq!(
+        corrected,
+        json!({"arguments":{"command":truncated,"first":{},"second":{}}})
+    );
+    validate_business_arguments(&schema, &corrected["arguments"]).unwrap();
+
+    let schema = json!({"type":"object", "additionalProperties":{"type":"integer"}});
+    let many_errors = json!(serde_json::Map::from_iter(
+        (0..100).map(|index| (format!("field-{index}"), arguments.clone()))
+    ));
+    let error = validate_business_arguments(&schema, &many_errors)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("More violations omitted."));
+    let _ = example(&error);
+}
+
+#[test]
 fn static_tool_references_use_root_defs_for_provider_requests() {
     let canonical = json!({
         "$id": "https://example.test/tool",

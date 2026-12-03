@@ -1423,6 +1423,7 @@ impl ToolRegistry {
             &contract.validator,
             &entry.definition.input_schema,
             &normalized,
+            elevation_reason.as_deref(),
         ) {
             return PreflightOutcome::Rejected {
                 tool_id: entry.definition.id.clone(),
