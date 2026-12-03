@@ -189,6 +189,7 @@ impl ToolDeadlineArmedSignal {
     /// Creates the signal and its observation handle. The handle carries
     /// the absolute hard-deadline value, so a test can assert exactly
     /// which frontier it is about to cross.
+    #[cfg(all(unix, feature = "mcp-fixture"))]
     #[must_use]
     pub(crate) fn install() -> (Self, watch::Receiver<Option<u64>>) {
         let (armed, armed_rx) = watch::channel(None);
@@ -476,7 +477,7 @@ impl AgentExecution<'_> {
     }
 
     /// Installs the test-only foreground tool hard-deadline arming signal.
-    #[cfg(test)]
+    #[cfg(all(test, unix, feature = "mcp-fixture"))]
     pub(crate) fn install_tool_deadline_armed_signal(&mut self, signal: ToolDeadlineArmedSignal) {
         *self
             .pauses
