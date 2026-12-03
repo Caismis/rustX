@@ -1282,6 +1282,99 @@ fn wait_for_process_absence_macos(pid: i32) -> bool {
     false
 }
 
+// Replay the argument shapes from failing-session-messages.jsonl in transcript order.
+// Commands and labels are replaced with inert representative strings. The line numbers
+// record the old 7 failures and 4 successes without checking in the transcript.
+#[test]
+fn bash_recorded_argument_shapes() {
+    use serde_json::json;
+
+    use rustx::tools::native::NativeToolPolicies;
+    use rustx::tools::types::{ToolExecutionPolicy, ToolInvocationPolicy};
+
+    let fixture = crate::common::native_fixture_with(
+        Vec::new(),
+        NativeToolPolicies {
+            bash: ToolInvocationPolicy::new(ToolExecutionPolicy::ModelSelectable),
+            ..NativeToolPolicies::default()
+        },
+    );
+    let bash = selectable_bash(&fixture);
+    let cases = [
+        (
+            4,
+            json!({"arguments":{"command":"true","description":"Inspect workspace"}}),
+            Some("requires top-level"),
+        ),
+        (
+            7,
+            json!({"arguments":{"command":"true","description":"Inspect workspace","execution_mode":"foreground"}}),
+            Some("requires top-level"),
+        ),
+        (
+            9,
+            json!({"arguments":{"command":"true","description":"Inspect workspace","execution_mode":"foreground"}}),
+            Some("requires top-level"),
+        ),
+        (
+            11,
+            json!({"arguments":{"command":"true"},"execution_mode":"foreground"}),
+            None,
+        ),
+        (
+            13,
+            json!({"arguments":{"command":"true"},"description":"Inspect workspace","execution_mode":"foreground"}),
+            Some("unknown invocation envelope field \"description\""),
+        ),
+        (
+            15,
+            json!({"arguments":{"command":"true","description":"Inspect workspace","execution_mode":"foreground"}}),
+            Some("requires top-level"),
+        ),
+        (
+            17,
+            json!({"arguments":{"command":"true","description":"Inspect workspace"},"execution_mode":"foreground"}),
+            None,
+        ),
+        (
+            19,
+            json!({"arguments":{"command":"true","description":"Inspect workspace","execution_mode":"foreground"}}),
+            Some("requires top-level"),
+        ),
+        (
+            21,
+            json!({"arguments":{"command":"true"},"execution_mode":"foreground"}),
+            None,
+        ),
+        (
+            31,
+            json!({"arguments":{"command":"true","description":"Inspect workspace","execution_mode":"foreground"}}),
+            Some("requires top-level"),
+        ),
+        (
+            33,
+            json!({"arguments":{"command":"true","description":"Inspect workspace"},"execution_mode":"foreground"}),
+            None,
+        ),
+    ];
+    for (line, arguments, expected_error) in cases {
+        let call = rustx::tools::types::ToolCall {
+            id: rustx::runtime::identity::ToolCallId::new(format!("replay-{line}")),
+            tool_id: bash.id.clone(),
+            name: bash.name.clone(),
+            arguments,
+        };
+        let outcome = fixture.registry.preflight(&call).expect("known Bash tool");
+        match (expected_error, outcome) {
+            (Some(expected), rustx::tools::executor::PreflightOutcome::Rejected { error, .. }) => {
+                assert!(error.contains(expected), "line {line}: {error}");
+            }
+            (None, rustx::tools::executor::PreflightOutcome::Ready(_)) => {}
+            (expected, actual) => panic!("line {line}: expected {expected:?}, got {actual:?}"),
+        }
+    }
+}
+
 /// The `ModelSelectable` Bash definition the model receives: the canonical
 /// schema stays free of runtime metadata and the compiled model-facing schema
 /// carries the required `execution_mode` selector next to Bash's own
