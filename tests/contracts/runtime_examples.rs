@@ -294,7 +294,7 @@ fn plug641_p7_documented_example_loads_and_routes() {
         raw_server: "tools".into(),
         raw_tool: tools[0].clone(),
     };
-    let aliases = allocate(&Default::default(), &[identity]).unwrap();
+    let aliases = allocate(&std::collections::BTreeSet::default(), &[identity]).unwrap();
     assert_eq!(
         aliases[&(registration.clone(), "search".into())],
         "mcp__cad__tools__search"
