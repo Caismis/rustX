@@ -178,6 +178,7 @@ describe("command registry", () => {
         "/fork",
         "/tree",
         "/tools",
+        "/plugins",
         "/skills",
         "/todos",
         "/status",

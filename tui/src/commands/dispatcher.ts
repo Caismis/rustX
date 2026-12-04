@@ -105,6 +105,7 @@ export class CommandDispatcher {
    */
   async submit(line: string): Promise<CommandOutcome> {
     const globalCommand = parseCommandLine(line);
+    if (globalCommand?.name === "/plugins") return globalCommand.argument ? usage("/plugins") : { kind: "plugins" };
     if (globalCommand?.name === "/settings") {
       try { return await this.#settings(globalCommand.argument); } catch (error) { return failure(error); }
     }

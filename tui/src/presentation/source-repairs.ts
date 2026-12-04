@@ -101,7 +101,7 @@ const REMOVAL_REASONS: Record<Extract<ConfigRepairChange, { kind: "removed_nativ
   unknown: "unknown Native Tool",
   duplicate: "duplicate selection",
   agent_control: "Agent control composed automatically",
-  plugin_owned: "provided by a Plugin",
+  plugin_owned: "provided by an Extension",
 };
 
 /** One redacted `+`/`-`/`~` line per change; never an authored key, identity

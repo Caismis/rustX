@@ -106,11 +106,11 @@ export function renderTodoInspection(
   composed = true,
   deferredTasks?: string,
 ): string {
-  // A runtime that composes no Todo Plugin has no task list and no `todo`
+  // A runtime that composes no Todo Extension has no task list and no `todo`
   // tool, so "no tasks yet" would describe the wrong thing entirely: nothing
   // the agent could do would ever create one (Issue #259).
   if (!composed) {
-    return "The Todo Plugin is off for this generation. Enable agent.plugins.todo in rustx.toml, then reload.";
+    return "The Todo Extension is off for this generation. Enable agent.plugins.todo in rustx.toml, then reload.";
   }
   if (deferredTasks && snapshot !== undefined && visibleTasks(snapshot).length === 0) {
     return deferredTodoNotice(deferredTasks);

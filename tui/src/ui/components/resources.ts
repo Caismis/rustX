@@ -42,6 +42,7 @@ import { homedir } from "node:os";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 
 import type { PresentationState } from "../../presentation/state.ts";
+import { pluginOrigin, skillPlugin } from "../../presentation/plugins.ts";
 import { skills } from "../../presentation/selectors.ts";
 import { role, style } from "../theme.ts";
 
@@ -77,7 +78,10 @@ export function renderResourceBanner(
     sections.push(section("Context", contextFiles));
   }
 
-  const skillNames = skills(state).map((skill) => skill.name);
+  const skillNames = skills(state).map(skill => {
+    const origin = skillPlugin(state, skill);
+    return origin ? `${skill.name} (${pluginOrigin(origin)})` : skill.name;
+  });
   if (skillNames.length > 0) {
     sections.push(section("Skills", sorted(skillNames)));
   }
@@ -89,6 +93,8 @@ export function renderResourceBanner(
   }
   const inspection = state.resources.inspection;
   if(inspection == null)sections.push(`${style.heading('[Resources]')}\n${role.meta('  Inspection deferred · /observation resources reads bounded native fields')}`);
+  const definitions = inspection?.definitions.flatMap(item => item.plugin ? [`${item.name} (${pluginOrigin(item.plugin)})`] : []);
+  if (definitions?.length) sections.push(section("Plugin definitions", definitions));
   const main = inspection?.main;
   if (main != null) {
     if (main.agents.length) sections.push(section("Agents", main.agents));
@@ -102,7 +108,7 @@ export function renderResourceBanner(
   const groups = new Map<string, string[]>();
   for (const tool of state.capabilities.tools ?? []) {
     const origin = tool.origin;
-    const label = origin === "builtin" ? "Builtin" : "host" in origin ? [origin.host.namespace, origin.host.name].filter(Boolean).join("/") : "mcp" in origin ? `MCP · ${origin.mcp.server_id}` : `Managed Python · ${origin.managed_python.package}`;
+    const label = origin === "builtin" ? "Builtin" : "host" in origin ? [origin.host.namespace, origin.host.name].filter(Boolean).join("/") : "mcp" in origin ? `MCP · ${origin.mcp.server_id}${origin.mcp.plugin ? ` · ${pluginOrigin(origin.mcp.plugin.provenance)}` : ""}` : `Managed Python · ${origin.managed_python.package}`;
     const names = groups.get(label) ?? [];
     names.push(tool.name);
     groups.set(label, names);
