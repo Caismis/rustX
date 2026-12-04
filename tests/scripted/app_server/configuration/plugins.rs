@@ -482,6 +482,8 @@ async fn plug641_p4_saved_pending_applied_and_partial_failure_have_distinct_fact
         let after = list(&connection, &session).await;
         assert_eq!(row(&after, "demo")["application"]["state"], "applied");
         fixture.close().await;
+        fixture.manager.execution.close_session_admission(&fixture.sessions[0].id)
+            .unwrap().settle().await.unwrap();
         assert!(client.wait().await.unwrap().success());
     })).await;
 }

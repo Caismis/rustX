@@ -1181,6 +1181,12 @@ pub enum ClientRequest {
         /// Optional immediate installation under .agents/plugins, opened without following links.
         package_root: Option<PathBuf>,
     },
+    /// Resolve an import entry within an explicit, admitted Workspace subtree.
+    ResolvePluginImportEntry {
+        relative_directory: PathBuf,
+        relative_path: PathBuf,
+        workspace_authority: String,
+    },
     /// Get the stable opaque authority of the admitted Workspace plugin collection.
     PluginSourceAuthority,
     /// One bounded page of a directory under the binding workspace.

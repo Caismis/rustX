@@ -120,10 +120,12 @@ impl ImportSource {
             Self::Client { path, endpoint } => endpoint
                 .read_workspace_source(path, deadline(), |connection, relative| {
                     let deadline = deadline();
+                    let authority = connection.plugin_source_authority(deadline)?;
                     let (manifest_path, stamp) = connection
-                        .resolve_resource_in_root_until(
+                        .resolve_plugin_import_entry_until(
+                            relative,
                             Path::new(MANIFEST_PATH),
-                            Some(relative),
+                            &authority,
                             deadline,
                         )?
                         .entry
@@ -510,7 +512,7 @@ impl CopyBudget {
         destination: &PackageDirectory,
     ) -> io::Result<()> {
         let directory = connection
-            .resolve_resource_in_root_until(relative, Some(root), self.deadline)?
+            .resolve_plugin_import_entry_until(root, relative, authority, self.deadline)?
             .entry
             .ok_or(io::ErrorKind::InvalidData)?;
         if directory.1.kind != EntryKind::Directory {
@@ -532,7 +534,7 @@ impl CopyBudget {
                 let child = relative.join(&entry.name);
                 self.entry(&child)?;
                 let resolved = connection
-                    .resolve_resource_in_root_until(&child, Some(root), self.deadline)?
+                    .resolve_plugin_import_entry_until(root, &child, authority, self.deadline)?
                     .entry
                     .ok_or(io::ErrorKind::InvalidData)?;
                 match resolved.1.kind {

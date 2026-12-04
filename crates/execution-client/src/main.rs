@@ -1363,6 +1363,16 @@ fn serve_requests(
                 Some(path) => plugin_sources::resolve_entry(root, workspace, &path, &relative_path),
                 None => resolve_resource_entry(root, workspace, &relative_path),
             },
+            ClientRequest::ResolvePluginImportEntry {
+                relative_directory,
+                relative_path,
+                workspace_authority,
+            } => plugin_packages::resolve_import_entry(
+                workspace,
+                &relative_directory,
+                &relative_path,
+                &workspace_authority,
+            ),
             ClientRequest::PluginSourceAuthority => plugin_sources::authority(root, workspace)
                 .map_or_else(
                     |error| ClientReply::Error {

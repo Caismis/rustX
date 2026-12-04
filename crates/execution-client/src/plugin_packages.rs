@@ -17,6 +17,25 @@ pub(super) fn workspace_root(workspace: &Path, authority: &str) -> io::Result<Pa
     Ok(root)
 }
 
+pub(super) fn resolve_import_entry(
+    workspace: &Path,
+    directory: &Path,
+    path: &Path,
+    authority: &str,
+) -> ClientReply {
+    if !rustx_execution_protocol::skills::valid_package_path(directory) {
+        return ClientReply::Error {
+            kind: rustx_execution_protocol::ReadError::Invalid,
+        };
+    }
+    match workspace_root(workspace, authority).and_then(|root| root.descend(directory)) {
+        Ok(root) => super::resolve_resource_entry(&root, &workspace.join(directory), path),
+        Err(error) => ClientReply::Error {
+            kind: read_error(&error),
+        },
+    }
+}
+
 pub(super) fn workspace_file_mode(
     workspace: &Path,
     authority: &str,

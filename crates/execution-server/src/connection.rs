@@ -1833,6 +1833,44 @@ impl LocalConnection {
         package_root: Option<&Path>,
         deadline: Instant,
     ) -> io::Result<ResourceResolution> {
+        self.resolve_resource_until(
+            relative_path,
+            &ClientRequest::ResolveResourceEntry {
+                relative_path: relative_path.to_path_buf(),
+                package_root: package_root.map(Path::to_path_buf),
+            },
+            deadline,
+        )
+    }
+
+    /// Resolves an entry inside an explicitly selected Client import directory.
+    ///
+    /// # Errors
+    /// Returns the Client's typed read error or retires an invalid reply.
+    pub fn resolve_plugin_import_entry_until(
+        &mut self,
+        relative_directory: &Path,
+        relative_path: &Path,
+        authority: &str,
+        deadline: Instant,
+    ) -> io::Result<ResourceResolution> {
+        self.resolve_resource_until(
+            relative_path,
+            &ClientRequest::ResolvePluginImportEntry {
+                relative_directory: relative_directory.to_path_buf(),
+                relative_path: relative_path.to_path_buf(),
+                workspace_authority: authority.into(),
+            },
+            deadline,
+        )
+    }
+
+    fn resolve_resource_until(
+        &mut self,
+        relative_path: &Path,
+        request: &ClientRequest,
+        deadline: Instant,
+    ) -> io::Result<ResourceResolution> {
         if !self.capabilities.contains(&Capability::DirectoryMetadata) {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
@@ -1854,15 +1892,7 @@ impl LocalConnection {
                     .first()
                     .is_none_or(|first| relative_path.starts_with(first))
         };
-        match self.exchange_admitted(
-            &ClientRequest::ResolveResourceEntry {
-                relative_path: relative_path.to_path_buf(),
-                package_root: package_root.map(Path::to_path_buf),
-            },
-            Some(deadline),
-            || Ok(()),
-            || (),
-        )? {
+        match self.exchange_admitted(request, Some(deadline), || Ok(()), || ())? {
             ClientReply::Error { kind } => Err(read_error(kind)),
             ClientReply::ResourceEntry {
                 relative_path: resolved,
