@@ -2381,6 +2381,7 @@ pub async fn capability_projection_covers_mcp_origins(
             policy: rustx::tools::types::ToolInvocationPolicy::default(),
             permissions: None,
             tool_permissions: std::collections::BTreeMap::new(),
+            plugin: None,
         },
     )]);
     let fixture = ConformanceFixture::builder(&conversation(factory, "mcp"))

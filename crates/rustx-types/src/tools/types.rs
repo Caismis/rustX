@@ -148,9 +148,49 @@ pub enum ToolOrigin {
         /// Workspace origin for a workspace-authored MCP definition.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         source: Option<String>,
+        /// The Agent Plugins package that generated this registration.
+        ///
+        /// A plugin registration deliberately keeps three identities apart:
+        /// the plugin-qualified `server_id`, the model-visible exposed name in
+        /// [`ToolDefinition::name`], and the original raw server/tool names the
+        /// MCP peer actually routes and authorizes. This field carries the last
+        /// two, so no consumer ever has to parse an exposed alias.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        plugin: Option<Box<PluginToolOrigin>>,
     },
     /// A canonical package prepared by the Managed Python owner.
     ManagedPython { package: String },
+}
+
+/// The Agent Plugins provenance and raw routing names of one generated tool.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PluginToolOrigin {
+    /// The winning whole-package binding that generated this registration.
+    pub provenance: crate::plugins::PluginProvenance,
+    /// The original server name as the package's `mcp.json` declares it.
+    pub raw_server: String,
+    /// The original tool name the peer's `tools/call` routes.
+    pub raw_tool: String,
+}
+
+impl ToolDefinition {
+    /// The name this tool is addressed by **inside its own source**.
+    ///
+    /// Source-local selectors, exact-tool permission keys, MCP routing and the
+    /// cross-process tool identity all use the original name the server
+    /// publishes. For a plugin-generated MCP tool that is the raw remote tool
+    /// name, which is deliberately *not* the model-visible exposed name.
+    #[must_use]
+    pub fn source_local_name(&self) -> &str {
+        match &self.origin {
+            ToolOrigin::Mcp {
+                plugin: Some(plugin),
+                ..
+            } => &plugin.raw_tool,
+            _ => &self.name,
+        }
+    }
 }
 
 impl ToolOrigin {
@@ -1194,6 +1234,7 @@ mod tests {
             origin: crate::tools::types::ToolOrigin::Mcp {
                 server_id: McpServerId::new("mcp-fs"),
                 source: None,
+                plugin: None,
             },
         };
         let json = serde_json::to_string(&definition).expect("serialize definition");

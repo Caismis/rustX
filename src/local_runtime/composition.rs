@@ -146,8 +146,10 @@ mod subagent_child;
 mod tests;
 
 pub(crate) use resources::LocalRuntimeResourceLoader;
-pub(crate) use resources::captured_mcp_bindings;
 pub(in crate::local_runtime) use resources::{admitted_source_demand, delegated_skill_selections};
+pub(crate) use resources::{
+    capture_plugin_mcp_bindings, captured_mcp_bindings, session_mcp_bindings,
+};
 pub use runtimes::{
     HeadlessConversationRuntime, LocalConversationRuntime, LocalConversationShutdownError,
     LocalProjectionJoinFailure,
@@ -1000,7 +1002,7 @@ impl LocalConversationCore {
                         ),
                     },
                     skill_discovery,
-                    mcp_servers: captured_mcp_bindings(&runtime_config, &paths.credentials)?,
+                    mcp_servers: session_mcp_bindings(paths, &paths.credentials)?,
                     base_environment,
                     environment_store_root: product_root
                         .join("environments")

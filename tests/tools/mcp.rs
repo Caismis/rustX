@@ -72,6 +72,7 @@ mod unix_tests {
             policy: rustx::tools::types::ToolInvocationPolicy::default(),
             permissions: None,
             tool_permissions: std::collections::BTreeMap::new(),
+            plugin: None,
         };
         let runtime = rustx::tools::mcp::McpServerRuntime::connect_fixture(
             &server_id,
@@ -300,6 +301,7 @@ mod unix_tests {
                 policy: rustx::tools::types::ToolInvocationPolicy::default(),
                 permissions: None,
                 tool_permissions: std::collections::BTreeMap::new(),
+                plugin: None,
             };
             let runtime = rustx::tools::mcp::McpServerRuntime::connect_fixture(
                 &server_id,
@@ -493,6 +495,7 @@ mod unix_tests {
             policy: rustx::tools::types::ToolInvocationPolicy::default(),
             permissions: None,
             tool_permissions: std::collections::BTreeMap::new(),
+            plugin: None,
         };
         let runtime = rustx::tools::mcp::McpServerRuntime::connect_fixture(
             &server_id,
@@ -593,6 +596,7 @@ mod unix_tests {
             policy: rustx::tools::types::ToolInvocationPolicy::default(),
             permissions: None,
             tool_permissions: std::collections::BTreeMap::new(),
+            plugin: None,
         };
         let runtime = rustx::tools::mcp::McpServerRuntime::connect_fixture(
             &server_id,
@@ -780,6 +784,7 @@ mod unix_tests {
             policy: rustx::tools::types::ToolInvocationPolicy::default(),
             permissions: None,
             tool_permissions: std::collections::BTreeMap::new(),
+            plugin: None,
         };
         let runtime = rustx::tools::mcp::McpServerRuntime::connect_fixture(
             &server_id,
@@ -993,6 +998,7 @@ mod unix_tests {
             policy: rustx::tools::types::ToolInvocationPolicy::default(),
             permissions: None,
             tool_permissions: std::collections::BTreeMap::new(),
+            plugin: None,
         };
         let runtime = rustx::tools::mcp::McpServerRuntime::connect_fixture(
             &server_id,

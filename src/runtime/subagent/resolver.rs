@@ -81,7 +81,11 @@ pub enum ResolvedSubagentTool {
         source_id: crate::capabilities::ToolSourceId,
         /// The exact `ToolId` of the admitted definition.
         tool_id: ToolId,
-        /// The canonical tool name as the server publishes it.
+        /// The source-local tool name as the server publishes it.
+        ///
+        /// This is the raw routing and exact-permission identity. The
+        /// model-facing name is the frozen definition's name, which may be an
+        /// exposed alias allocated for a plugin registration.
         name: String,
         /// The exact admitted definition, which is the identity the child's
         /// physical MCP materialization must realize.
@@ -104,7 +108,8 @@ impl ResolvedSubagentTool {
     #[must_use]
     pub fn name(&self) -> &str {
         match self {
-            Self::Builtin { name, .. } | Self::Source { name, .. } => name,
+            Self::Builtin { name, .. } => name,
+            Self::Source { definition, .. } => &definition.name,
         }
     }
 
@@ -117,6 +122,9 @@ impl ResolvedSubagentTool {
     }
 
     /// The canonical selection text of this resolution, for diagnostics.
+    ///
+    /// A source resolution names its source-local identity, which is what a
+    /// selector and an exact permission bind to.
     #[must_use]
     pub fn canonical(&self) -> String {
         match self {
@@ -722,7 +730,7 @@ impl FrozenAgentComposition {
                     },
                     |source_id| AgentToolSelection::Source {
                         source_id,
-                        name: definition.name.clone(),
+                        name: definition.source_local_name().to_owned(),
                     },
                 );
                 freeze_tool(&selector, definition)
@@ -1011,7 +1019,7 @@ fn freeze_tool(
             identity: crate::tools::mcp::source_tool_identity(&source_id, definition),
             source_id,
             tool_id: definition.id.clone(),
-            name: definition.name.clone(),
+            name: definition.source_local_name().to_owned(),
             definition: definition.clone(),
         },
         None => ResolvedSubagentTool::Builtin {
@@ -1309,6 +1317,9 @@ fn compute_profile_digest(framing: &ProfileFraming<'_>) -> SubagentExecutionProf
         field(&mut hasher, "skill.description", description);
         field(&mut hasher, "skill.location", location);
         field(&mut hasher, "skill.source", provenance.source.as_str());
+        if let Some(plugin) = &provenance.plugin {
+            field(&mut hasher, "skill.plugin", &canonical_json(plugin));
+        }
     }
     // The project instruction chain's order is meaning, so it is framed
     // exactly as resolved, content included.
@@ -1340,6 +1351,13 @@ fn compute_profile_digest(framing: &ProfileFraming<'_>) -> SubagentExecutionProf
     );
     for (source, binding) in &framing.materialization.sources {
         field(&mut hasher, "materialization_source", &source.to_string());
+        if let Some(origin) = &binding.plugin {
+            field(
+                &mut hasher,
+                "materialization_source.plugin_key",
+                &origin.cache_key,
+            );
+        }
         if framing.resource_sources.contains(source) {
             for name in crate::tools::mcp::RESOURCE_TOOL_NAMES {
                 let permissions = binding
@@ -1450,7 +1468,11 @@ fn frame_tool_definition(hasher: &mut Sha256, prefix: &str, definition: &ToolDef
             field(hasher, &key("origin"), &format!("python:{package}"));
         }
         crate::tools::types::ToolOrigin::Builtin => field(hasher, &key("origin"), "builtin"),
-        crate::tools::types::ToolOrigin::Mcp { server_id, source } => {
+        crate::tools::types::ToolOrigin::Mcp {
+            server_id,
+            source,
+            plugin,
+        } => {
             field(
                 hasher,
                 &key("origin"),
@@ -1461,6 +1483,21 @@ fn frame_tool_definition(hasher: &mut Sha256, prefix: &str, definition: &ToolDef
                 &key("origin_source"),
                 source.as_deref().unwrap_or(""),
             );
+            // A plugin registration's provenance and raw names are part of
+            // the origin fact. A target lease is deliberately absent: this
+            // is the semantic package identity, not its physical location.
+            if let Some(plugin) = plugin {
+                field(hasher, &key("origin_plugin_raw_tool"), &plugin.raw_tool);
+                field(hasher, &key("origin_plugin_raw_server"), &plugin.raw_server);
+                field(
+                    hasher,
+                    &key("origin_plugin_provenance"),
+                    &crate::tools::mcp::identity::canonical_json(
+                        &serde_json::to_value(&plugin.provenance)
+                            .expect("plugin provenance serializes"),
+                    ),
+                );
+            }
         }
     }
     field(hasher, &key("description"), description);
@@ -1678,20 +1715,21 @@ mod tests {
         }
     }
 
-    pub(super) fn catalog(definitions: Vec<ToolDefinition>) -> AvailableToolCatalog {
-        struct UnusedExecutor;
-        impl crate::tools::executor::ToolExecutor for UnusedExecutor {
-            fn start<'a>(
-                &'a self,
-                _: crate::tools::types::ToolInvocation,
-                _: crate::tools::executor::ToolExecutionContext<'a>,
-            ) -> crate::tools::executor::ToolExecutionHandle<'a> {
-                panic!("selector tests never execute tools")
-            }
-            fn progress_capability(&self) -> crate::tools::deadline::ToolProgressCapability {
-                crate::tools::deadline::ToolProgressCapability::None
-            }
+    struct UnusedExecutor;
+    impl crate::tools::executor::ToolExecutor for UnusedExecutor {
+        fn start<'a>(
+            &'a self,
+            _: crate::tools::types::ToolInvocation,
+            _: crate::tools::executor::ToolExecutionContext<'a>,
+        ) -> crate::tools::executor::ToolExecutionHandle<'a> {
+            panic!("selector tests never execute tools")
         }
+        fn progress_capability(&self) -> crate::tools::deadline::ToolProgressCapability {
+            crate::tools::deadline::ToolProgressCapability::None
+        }
+    }
+
+    pub(super) fn catalog(definitions: Vec<ToolDefinition>) -> AvailableToolCatalog {
         AvailableToolCatalog::new(
             definitions
                 .into_iter()
@@ -1720,6 +1758,7 @@ mod tests {
                 ToolSourceId::Mcp(id) => ToolOrigin::Mcp {
                     server_id: id.clone(),
                     source: None,
+                    plugin: None,
                 },
                 ToolSourceId::ManagedPython(package) => ToolOrigin::ManagedPython {
                     package: package.clone(),
@@ -1782,6 +1821,7 @@ mod tests {
                 ToolOrigin::Mcp {
                     server_id: McpServerId::new("github"),
                     source: None,
+                    plugin: None,
                 },
             ),
             tool(
@@ -1905,6 +1945,7 @@ mod tests {
             policy: crate::tools::types::ToolInvocationPolicy::default(),
             permissions: None,
             tool_permissions: std::collections::BTreeMap::new(),
+            plugin: None,
         };
         let configured: crate::tools::mcp::McpServerBindings =
             [(github.clone(), binding()), (unrelated.clone(), binding())]
@@ -1928,6 +1969,7 @@ mod tests {
                     ToolOrigin::Mcp {
                         server_id: github.clone(),
                         source: None,
+                        plugin: None,
                     },
                 ),
             ),
@@ -2002,6 +2044,7 @@ mod tests {
                 policy: crate::tools::types::ToolInvocationPolicy::default(),
                 permissions: None,
                 tool_permissions: std::collections::BTreeMap::new(),
+                plugin: None,
             };
             let mut configured = [(server.clone(), binding.clone())].into();
             let frozen =
@@ -2073,6 +2116,7 @@ mod tests {
             ToolOrigin::Mcp {
                 server_id: McpServerId::new("github"),
                 source: None,
+                plugin: None,
             },
         );
         let frozen = freeze_tool(
@@ -2106,6 +2150,7 @@ mod tests {
                 ToolOrigin::Mcp {
                     server_id: McpServerId::new("github"),
                     source: None,
+                    plugin: None,
                 },
             ),
         ]);
@@ -2855,6 +2900,7 @@ mod tests {
             origin: ToolOrigin::Mcp {
                 server_id: server.clone(),
                 source: None,
+                plugin: None,
             },
         };
         let identity_of = |definition: &ToolDefinition| {
@@ -2961,6 +3007,7 @@ mod tests {
                 policy: crate::tools::types::ToolInvocationPolicy::default(),
                 permissions: None,
                 tool_permissions: std::collections::BTreeMap::new(),
+                plugin: None,
             },
         );
         spec
@@ -2982,6 +3029,7 @@ mod tests {
                 ToolOrigin::Mcp {
                     server_id: server.clone(),
                     source: None,
+                    plugin: None,
                 },
             ),
         )];
@@ -3126,6 +3174,7 @@ mod tests {
                     source: crate::skills::SkillSource::Workspace,
                     location: location.to_owned(),
                     shadowed: Vec::new(),
+                    plugin: None,
                 },
                 binding: crate::protocol::manifest::SkillBinding {
                     skill_id: SkillId::new("code-review"),
@@ -3178,5 +3227,128 @@ mod tests {
             digests.len(),
             "{what} must change the effective profile identity"
         );
+    }
+
+    fn plugin_provenance(plugin: &str) -> crate::plugins::PluginProvenance {
+        use crate::plugins::{
+            PluginBindingKey, PluginProvenance, PluginRef, PluginRelease, PluginSourceId,
+            PluginSourceScope,
+        };
+        let binding_key = PluginBindingKey::try_from(plugin.to_owned()).unwrap();
+        PluginProvenance {
+            binding: binding_key.clone(),
+            reference: PluginRef {
+                source: PluginSourceId {
+                    scope: PluginSourceScope::User,
+                    authority: "authority".to_owned(),
+                    binding: binding_key,
+                },
+                name: plugin.to_owned(),
+                release: PluginRelease::Version("1.0.0".to_owned()),
+                refresh: None,
+            },
+        }
+    }
+
+    #[test]
+    fn plug641_p2_permissions_and_child_digest_use_raw_name() {
+        use crate::runtime::permission::{ResourcePermissionSet, ResourcePermissionValue};
+        use crate::tools::mcp::{McpServerBinding, McpTransportConfig, PluginServerOrigin};
+        use crate::tools::types::PluginToolOrigin;
+
+        let plugin = "cad";
+        let raw_server = "tools";
+        let raw_tool = "search";
+        let exposed = "mcp__cad__tools__search";
+        let provenance = plugin_provenance(plugin);
+        let server_id = crate::tools::mcp::plugin_registration(plugin, raw_server);
+        let source_id = ToolSourceId::Mcp(server_id.clone());
+        let definition = tool(
+            exposed,
+            ToolOrigin::Mcp {
+                server_id: server_id.clone(),
+                source: None,
+                plugin: Some(Box::new(PluginToolOrigin {
+                    provenance: provenance.clone(),
+                    raw_server: raw_server.to_owned(),
+                    raw_tool: raw_tool.to_owned(),
+                })),
+            },
+        );
+        let frozen = freeze_tool(
+            &AgentToolSelection::All {
+                source_id: source_id.clone(),
+            },
+            &definition,
+        );
+        let ResolvedSubagentTool::Source { name, .. } = &frozen else {
+            panic!("a plugin tool freezes as a source tool");
+        };
+        assert_eq!(name, raw_tool);
+        assert_eq!(frozen.name(), exposed);
+        assert_eq!(frozen.canonical(), format!("source:{source_id}/{raw_tool}"));
+
+        let exact = ResourcePermissionSet {
+            plan: ResourcePermissionValue::Ask,
+            automatic: ResourcePermissionValue::Ask,
+            full_access: ResourcePermissionValue::Deny,
+        };
+        let binding = |tool_permissions| McpServerBinding {
+            credentials: crate::credentials::SourceCredentials::default(),
+            transport: McpTransportConfig::StreamableHttp {
+                endpoint: "https://example.invalid/mcp".to_owned(),
+                headers: std::collections::BTreeMap::new(),
+            },
+            policy: crate::tools::types::ToolInvocationPolicy::default(),
+            permissions: None,
+            tool_permissions,
+            plugin: Some(PluginServerOrigin {
+                provenance: provenance.clone(),
+                cache_key: crate::plugins::PluginCacheKey::for_binding(
+                    &provenance.reference,
+                    "test",
+                )
+                .storage_key(),
+                raw_server: raw_server.to_owned(),
+            }),
+        };
+        let spec_with = |tool_permissions| {
+            let mut spec = frozen_spec();
+            spec.tools = vec![frozen.clone()];
+            spec.materialization
+                .sources
+                .insert(source_id.clone(), binding(tool_permissions));
+            spec
+        };
+        let raw_keyed = spec_with(std::collections::BTreeMap::from([(
+            raw_tool.to_owned(),
+            exact,
+        )]));
+        let alias_keyed = spec_with(std::collections::BTreeMap::from([(
+            exposed.to_owned(),
+            exact,
+        )]));
+        let unpermissioned = spec_with(std::collections::BTreeMap::new());
+
+        assert_ne!(raw_keyed.profile_digest(), unpermissioned.profile_digest());
+        assert_eq!(
+            alias_keyed.profile_digest(),
+            unpermissioned.profile_digest()
+        );
+
+        // The registration seam binds the same raw key.
+        let executor = std::sync::Arc::new(UnusedExecutor);
+        let raw_registration = crate::tools::mcp::with_binding_permissions(
+            definition.clone(),
+            executor.clone(),
+            &raw_keyed.materialization.sources[&source_id],
+        );
+        assert_eq!(raw_registration.resource_permissions, Some(exact));
+        let alias_registration = crate::tools::mcp::with_binding_permissions(
+            definition,
+            executor,
+            &alias_keyed.materialization.sources[&source_id],
+        );
+        assert_eq!(alias_registration.resource_permissions, None);
     }
 }

@@ -185,6 +185,7 @@ pub(crate) struct SourceCapture {
     scoped_workflows: [Vec<crate::runtime::workflow::WorkflowId>; 2],
     plugin_catalogs: super::plugin_resources::PluginCatalogs,
     plugin_bindings: super::plugin_resources::PluginBindingSet,
+    plugin_mcp_servers: crate::tools::mcp::McpServerBindings,
 }
 
 /// Physical identity of the Server-side authored Workspace resource root.
@@ -209,6 +210,7 @@ pub struct ProspectiveSessionConfig {
     pub(crate) effective: RuntimeLayer,
     pub(crate) plugin_catalogs: super::plugin_resources::PluginCatalogs,
     pub(crate) plugin_bindings: super::plugin_resources::PluginBindingSet,
+    pub(crate) plugin_mcp_servers: crate::tools::mcp::McpServerBindings,
     pub(crate) skill_discovery: crate::skills::SkillDiscoveryOutcome,
     pub(crate) project_context_files: Vec<crate::runtime::resources::ProjectContextFile>,
     pub(crate) inspection: crate::runtime::capability_inspection::CapabilityInspection,

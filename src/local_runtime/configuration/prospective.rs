@@ -157,8 +157,8 @@ impl ProspectiveSessionConfig {
         };
         let (a, demand_a) = normalized(self);
         let (b, demand_b) = normalized(other);
-        if a != b
-            || demand_a != demand_b
+        if (&a, demand_a) != (&b, demand_b)
+            || self.plugin_mcp_servers != other.plugin_mcp_servers
             || !self
                 .plugin_bindings
                 .same_capabilities(&other.plugin_bindings)

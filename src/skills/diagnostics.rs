@@ -233,6 +233,13 @@ pub struct SkillProvenance {
     pub location: String,
     /// Valid same-identity packages that lost the merge, in canonical order.
     pub shadowed: Vec<ShadowedSkill>,
+    /// The Agent Plugins package that generated this identity, when one did.
+    ///
+    /// Plugin provenance sits beside the owning scope rather than replacing it:
+    /// the scope stays the physical authority, and this records which
+    /// whole-package binding produced the qualified runtime name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugin: Option<rustx_types::plugins::PluginProvenance>,
 }
 
 /// One valid package that a higher-precedence source shadowed.

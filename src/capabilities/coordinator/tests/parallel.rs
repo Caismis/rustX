@@ -205,6 +205,7 @@ impl Fixture {
                 policy: crate::tools::types::ToolInvocationPolicy::default(),
                 permissions: None,
                 tool_permissions: std::collections::BTreeMap::new(),
+                plugin: None,
             },
             cancellation,
             server,
@@ -296,7 +297,8 @@ fn selected_plan(fixtures: &[Fixture]) -> SelectedCapabilityPlan {
                 let policy = fixture.binding.policy;
                 SelectedSourceTool {
                     source_id: ToolSourceId::Mcp(fixture.id.clone()),
-                    name: fixture.peer.tool_name.clone(),
+                    raw_name: fixture.peer.tool_name.clone(),
+                    exposed_name: fixture.peer.tool_name.clone(),
                     identity: crate::tools::mcp::identity::mcp_tool_identity(
                         &fixture.id,
                         &fixture.peer.tool_name,
@@ -612,7 +614,7 @@ async fn selected_required_failure_settles_every_parallel_source_before_returnin
     let (coordinator, lifecycle) = coordinator(&dir, &fixtures, fixtures.len());
     let mut plan = selected_plan(&fixtures);
     plan.source_tools.truncate(3);
-    plan.source_tools[0].name = "removed".into();
+    plan.source_tools[0].raw_name = "removed".into();
     let preparing = coordinator.clone();
     let worker = tokio::spawn(async move {
         preparing
@@ -984,6 +986,7 @@ async fn cancelled_catalog_reconnect_retains_ownership_until_physical_settlement
         policy: crate::tools::types::ToolInvocationPolicy::default(),
         permissions: None,
         tool_permissions: std::collections::BTreeMap::new(),
+        plugin: None,
     };
     let generation = coordinator
         .inner

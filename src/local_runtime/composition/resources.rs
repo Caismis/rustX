@@ -103,7 +103,7 @@ impl LocalRuntimeResourceLoader {
             let skill_discovery = SkillDiscoveryConfig {
                 automatic: capture.skill_sources.clone(),
             };
-            let mcp_servers = captured_mcp_bindings(config, &self.paths.credentials)
+            let mcp_servers = session_mcp_bindings(&capture, &self.paths.credentials)
                 .map_err(|error| RuntimeResourceLoadError::new(error.to_string()))?;
             let inputs = CapabilityResourceInputs {
                 source_demand: admitted_source_demand(
@@ -308,6 +308,61 @@ pub(crate) fn captured_mcp_bindings(
         }
     }
     Ok(bindings)
+}
+
+pub(crate) fn session_mcp_bindings(
+    capture: &crate::local_runtime::configuration::ProspectiveSessionConfig,
+    credentials: &crate::credentials::CredentialSnapshot,
+) -> Result<crate::tools::mcp::McpServerBindings, CurrentRuntimeConfigError> {
+    let mut bindings = captured_mcp_bindings(&capture.config, credentials)?;
+    bindings.extend(capture.plugin_mcp_servers.clone());
+    Ok(bindings)
+}
+
+/// Adapts the winning plugin servers, reserving effective native keys even
+/// when their authored definitions are invalid.
+pub(crate) fn capture_plugin_mcp_bindings(
+    plugins: &super::super::plugin_resources::PluginBindingSet,
+    native_owns: impl Fn(&crate::runtime::identity::McpServerId) -> bool,
+) -> (
+    crate::tools::mcp::McpServerBindings,
+    Vec<crate::runtime::capability_inspection::ResourceDiagnostic>,
+) {
+    let mut bindings = crate::tools::mcp::McpServerBindings::new();
+    let mut diagnostics = Vec::new();
+    for plugin in plugins.enabled() {
+        let name = &plugin.provenance.reference.name;
+        for server in &plugin.descriptor.servers {
+            let server_id = crate::tools::mcp::plugin_registration(name, &server.raw_server);
+            if native_owns(&server_id) {
+                diagnostics.push(crate::runtime::capability_inspection::ResourceDiagnostic::resource(
+                    crate::runtime::capability_inspection::ResourceFamily::Mcp,
+                    server_id.as_str(),
+                    &RuntimeResourceLoadError::new(format!(
+                        "A native MCP registration already owns {server_id}; this plugin server is excluded"
+                    ))
+                    .because("A native MCP registration owns this key; this plugin server is excluded"),
+                ));
+                continue;
+            }
+            let origin = crate::tools::mcp::PluginServerOrigin {
+                provenance: plugin.provenance.clone(),
+                cache_key: plugin.cache_key.storage_key(),
+                raw_server: server.raw_server.clone(),
+            };
+            let policy = plugin
+                .mcp
+                .get(&server.raw_server)
+                .cloned()
+                .unwrap_or_default();
+            if let Some(binding) =
+                crate::tools::mcp::McpServerBinding::from_plugin(origin, &server.transport, &policy)
+            {
+                bindings.insert(server_id, binding);
+            }
+        }
+    }
+    (bindings, diagnostics)
 }
 
 /// Admits the prepared catalog against the very capability/Skill/model

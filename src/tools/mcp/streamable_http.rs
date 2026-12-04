@@ -2132,6 +2132,7 @@ mod tests {
             policy: crate::tools::types::ToolInvocationPolicy::default(),
             permissions: None,
             tool_permissions: BTreeMap::new(),
+            plugin: None,
         };
         McpServerRuntime::connect_fixture(
             &McpServerId::new("redirected"),

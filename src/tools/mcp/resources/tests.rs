@@ -62,6 +62,7 @@ impl HttpPeer {
                     endpoint: format!("http://{address}/mcp"),
                     headers: BTreeMap::new(),
                 },
+                plugin: None,
             },
         }
     }
@@ -481,6 +482,7 @@ async fn resource_only_stdio_negotiates_modern_and_legacy_without_tools_list() {
                 cwd: None,
                 environment,
             },
+            plugin: None,
         };
         let connected = McpServerRuntime::connect_fixture(
             &McpServerId::new("resource-stdio"),
@@ -829,6 +831,7 @@ async fn opaque_http_diagnostics_never_replay_debug_escaped_response_headers() {
                 policy: crate::tools::types::ToolInvocationPolicy::default(),
                 permissions: None,
                 tool_permissions: std::collections::BTreeMap::new(),
+                plugin: None,
             },
             tools.workspace().clone(),
             Arc::default(),
@@ -906,6 +909,8 @@ async fn repeated_redaction_keeps_tool_and_resource_final_diagnostics_bounded() 
         peer.binding.policy,
         &generation.binding(),
         catalog,
+        None,
+        None,
     )
     .into_iter()
     .map(|(definition, executor)| {

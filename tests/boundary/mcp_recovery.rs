@@ -78,6 +78,7 @@ fn recovery_binding(
         policy: rustx::tools::types::ToolInvocationPolicy::default(),
         permissions: None,
         tool_permissions: std::collections::BTreeMap::new(),
+        plugin: None,
     }
 }
 

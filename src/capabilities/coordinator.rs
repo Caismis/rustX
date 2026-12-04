@@ -249,10 +249,13 @@ fn select_verified_mcp_tools(
     use crate::capabilities::selected::SelectedMaterializationError;
     let mut materialized = Vec::with_capacity(selected.len());
     for wanted in selected {
-        let Some(candidate) = published.iter().find(|tool| tool.name == wanted.name) else {
+        // The child looks up and verifies the **raw** remote declaration. The
+        // parent-frozen exposed name is installed afterwards, so a colliding
+        // sibling absent from this child cannot change its alias.
+        let Some(candidate) = published.iter().find(|tool| tool.name == wanted.raw_name) else {
             return Err(SelectedMaterializationError::SourceToolMissing {
                 source_id: wanted.source_id.clone(),
-                name: wanted.name.clone(),
+                name: wanted.raw_name.clone(),
             });
         };
         let observed = crate::tools::mcp::identity::mcp_tool_identity(
@@ -265,11 +268,19 @@ fn select_verified_mcp_tools(
         if observed != wanted.identity {
             return Err(SelectedMaterializationError::SourceIdentityMismatch {
                 source_id: wanted.source_id.clone(),
-                name: wanted.name.clone(),
+                name: wanted.raw_name.clone(),
                 expected: wanted.identity.clone(),
                 observed,
             });
         }
+        let aliases = binding.plugin.as_ref().map(|_| {
+            let mut table = crate::tools::mcp::PluginAliasTable::new();
+            table.insert(
+                (server_id.clone(), wanted.raw_name.clone()),
+                wanted.exposed_name.clone(),
+            );
+            table
+        });
         // The executor is constructed only after verification, from a
         // child-owned runtime binding. No parent executor, lease, transport
         // handle, or process-local epoch is ever copied across the process
@@ -280,9 +291,67 @@ fn select_verified_mcp_tools(
             binding.policy,
             &generation.binding(),
             vec![candidate.clone()],
+            binding.plugin.as_ref(),
+            aliases.as_ref(),
         ));
     }
     Ok(materialized)
+}
+
+/// Allocates the model-visible exposed names of every plugin-generated MCP
+/// tool in one assembled candidate.
+///
+/// The reserved set is everything this generation already owns under a
+/// model-facing name: built-in, extension and host registrations, the
+/// generated MCP resource helpers, and every non-plugin MCP tool name. Only
+/// plugin names that actually collide or exceed the provider cap receive an
+/// identity suffix.
+fn allocate_plugin_aliases(
+    inputs: &CapabilityResourceInputs,
+    extensions: &[crate::tools::executor::ToolRegistration],
+    servers: &crate::tools::mcp::McpServerBindings,
+    prepared: &BTreeMap<McpServerId, McpPreparationOutcome>,
+) -> Result<Option<crate::tools::mcp::PluginAliasTable>, CapabilityPreparationError> {
+    let mut reserved: std::collections::BTreeSet<String> = crate::tools::mcp::RESOURCE_TOOL_NAMES
+        .iter()
+        .map(|name| (*name).to_owned())
+        .collect();
+    reserved.extend(
+        inputs
+            .base_tool_registry
+            .registrations()
+            .iter()
+            .chain(extensions)
+            .map(|registration| registration.definition.name.clone()),
+    );
+    let mut identities = Vec::new();
+    for (server_id, binding) in servers {
+        let Some(Ok((_, _, discovery))) = prepared.get(server_id) else {
+            continue;
+        };
+        match &binding.plugin {
+            None => reserved.extend(discovery.tools.iter().map(|tool| tool.name.clone())),
+            Some(origin) => identities.extend(discovery.tools.iter().map(|tool| {
+                crate::tools::mcp::PluginToolIdentity {
+                    registration: server_id.clone(),
+                    plugin: origin.provenance.reference.name.clone(),
+                    raw_server: origin.raw_server.clone(),
+                    raw_tool: tool.name.clone(),
+                }
+            })),
+        }
+    }
+    if identities.is_empty() {
+        return Ok(None);
+    }
+    crate::tools::mcp::names::allocate(&reserved, &identities)
+        .map(Some)
+        .map_err(|exhausted| {
+            CapabilityPreparationError::Mcp(format!(
+                "plugin server {} publishes tool {:?} with no available model-facing name",
+                exhausted.registration, exhausted.raw_tool
+            ))
+        })
 }
 
 /// Retires every MCP runtime a failed selected-only preparation connected.
@@ -1383,6 +1452,28 @@ impl CapabilityCoordinator {
         }
         let mut discovered_tools = Vec::<ToolRegistration>::new();
         discovered_tools.extend(inputs.base_tool_registry.registrations());
+        // Plugin exposed names are allocated once over the whole admitted
+        // catalog, before any root or child selection narrows it, so a
+        // colliding sibling that one selection never sees cannot change
+        // another selection's alias.
+        let plugin_aliases = match allocate_plugin_aliases(
+            &inputs,
+            self.inner.extension_tools.registrations(),
+            &effective_mcp_servers,
+            &prepared_mcp,
+        ) {
+            Ok(aliases) => aliases,
+            Err(error) => {
+                retire_candidate_runtimes(
+                    prepared_mcp
+                        .into_values()
+                        .filter_map(|outcome| outcome.ok().map(|(_, generation, _)| generation))
+                        .collect(),
+                )
+                .await;
+                return Err(error);
+            }
+        };
         let mut mcp_tools = Vec::new();
         let mut mcp_epochs = BTreeMap::new();
         let mut mcp_runtimes = Vec::new();
@@ -1420,6 +1511,8 @@ impl CapabilityCoordinator {
                             binding.policy,
                             &generation.binding(),
                             discovery.tools,
+                            binding.plugin.as_ref(),
+                            plugin_aliases.as_ref(),
                         )
                         .into_iter()
                         .map(|(definition, executor)| {
@@ -3037,6 +3130,10 @@ mod python_preparation_tests;
 #[path = "coordinator/tests/parallel.rs"]
 mod parallel_tests;
 
+#[cfg(all(test, feature = "mcp-fixture"))]
+#[path = "coordinator/tests/plugin_identity.rs"]
+pub(super) mod plugin_identity_tests;
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -3178,6 +3275,7 @@ body
                 policy: crate::tools::types::ToolInvocationPolicy::default(),
                 permissions: None,
                 tool_permissions: std::collections::BTreeMap::new(),
+                plugin: None,
             };
             candidate
                 .resource_inputs
@@ -3743,6 +3841,7 @@ body
                                     ToolSourceId::Mcp(id) => ToolOrigin::Mcp {
                                         server_id: id.clone(),
                                         source: None,
+                                        plugin: None,
                                     },
                                     ToolSourceId::ManagedPython(package) => {
                                         ToolOrigin::ManagedPython {
@@ -4322,6 +4421,7 @@ mod mcp_race_tests {
                     policy: crate::tools::types::ToolInvocationPolicy::default(),
                     permissions: None,
                     tool_permissions: std::collections::BTreeMap::new(),
+                    plugin: None,
                 },
             )]),
             base_environment: ToolEnvironment::new(),
@@ -4370,6 +4470,7 @@ mod mcp_race_tests {
                         policy: crate::tools::types::ToolInvocationPolicy::default(),
                         permissions: None,
                         tool_permissions: std::collections::BTreeMap::new(),
+                        plugin: None,
                     },
                 )
             })

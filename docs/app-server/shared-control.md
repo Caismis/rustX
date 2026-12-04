@@ -4,8 +4,8 @@ This is the implementation contract for issue #532. The implementation base is
 `4ecd28b8834d91566404ccc24a601ba7cf2e9b7d`. The reference is OpenAI Codex
 `rust-v0.166.0`, resolved to immutable commit
 `6ff1e1ca3b30fc8b914720681fcf5fe62e95f856`.
-The public protocol is App Server v84, with Runtime Client v90, Session catalog
-v22, SQLite v117 and Runtime Manifest v7. Earlier protocols and storage layouts
+The public protocol is App Server v84, with Runtime Client v91, Session catalog
+v22, SQLite v118 and Runtime Manifest v7. Earlier protocols and storage layouts
 are rejected; there is no compatibility reader or alternate gateway.
 
 ## Identity, methods and native owners

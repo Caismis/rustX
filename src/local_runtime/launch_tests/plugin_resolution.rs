@@ -352,3 +352,232 @@ async fn plug641_p1_session_bounds_cas_and_schema_roundtrip() {
     assert_eq!(actual.session_resources, Some(resources));
     assert_eq!(authored.plugin_packages.take().unwrap().len(), 1);
 }
+
+#[test]
+fn plug641_p2_plugin_mcp_sources_are_admitted_in_offline_capture() {
+    use crate::capabilities::ToolSourceId;
+    use crate::runtime::capability_inspection::SourceInspection;
+    use crate::tools::mcp::plugin_registration;
+
+    let fixture = Fixture::new();
+    let (manager, workspace) = fixture.request.session_input(&fixture.host).unwrap();
+    let user_agents = fixture.host.home_directory.join("rustx/.agents");
+    for name in ["cad", "docs"] {
+        install_mcp_plugin(&user_agents, name, &["tools"]);
+    }
+    configuration(
+        &fixture,
+        json!({"cad":{"enabled":true}, "docs":{"enabled":true}}),
+    );
+    let captured = manager.resolve_session(&workspace).unwrap();
+    for name in ["cad", "docs"] {
+        let source = ToolSourceId::Mcp(plugin_registration(name, "tools"));
+        assert_eq!(
+            captured.inspection.sources.get(&source),
+            Some(&SourceInspection::Unprepared)
+        );
+    }
+}
+
+fn install_mcp_plugin(agents: &std::path::Path, name: &str, server_names: &[&str]) {
+    install(agents, name, name, "1.0.0", "review");
+    let servers: BTreeMap<_, _> = server_names
+        .iter()
+        .map(|name| {
+            (
+                *name,
+                json!({"type": "streamable-http", "url": "https://example.invalid/mcp"}),
+            )
+        })
+        .collect();
+    std::fs::write(
+        agents.join("plugins").join(name).join("mcp.json"),
+        json!({
+            "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+            "mcpServers": servers,
+        })
+        .to_string(),
+    )
+    .unwrap();
+}
+
+#[test]
+fn plug641_p2_native_and_generated_registration_collision_is_local() {
+    use crate::runtime::capability_inspection::{ResourceDiagnosticSubject, ResourceFamily};
+    use crate::tools::mcp::plugin_registration;
+
+    let fixture = Fixture::new();
+    let user_agents = fixture.host.home_directory.join("rustx/.agents");
+    install_mcp_plugin(&user_agents, "cad", &["tools", "docs"]);
+    configuration(&fixture, json!({"cad":{"enabled":true}}));
+    let colliding = plugin_registration("cad", "tools");
+    let sibling = plugin_registration("cad", "docs");
+    for (native, valid) in [
+        (json!({"url":"https://native.invalid/mcp"}), true),
+        (json!({"url":42}), false),
+    ] {
+        fixture.mcp(true, json!({(colliding.as_str()):native}));
+        let captured = fixture.resolve();
+        let bindings =
+            super::super::composition::session_mcp_bindings(&captured, &fixture.credentials)
+                .unwrap();
+        assert_eq!(
+            bindings
+                .get(&colliding)
+                .is_some_and(|binding| binding.plugin.is_none()),
+            valid
+        );
+        assert_eq!(
+            bindings[&sibling].plugin.as_ref().unwrap().raw_server,
+            "docs"
+        );
+        assert!(
+            captured
+                .skill_discovery
+                .packages
+                .iter()
+                .any(|package| package.name() == "cad:review")
+        );
+        assert_eq!(
+            captured
+                .inspection
+                .resource_diagnostics
+                .iter()
+                .filter(|diagnostic| {
+                    diagnostic.subject
+                        == ResourceDiagnosticSubject::Resource {
+                            family: ResourceFamily::Mcp,
+                            name: colliding.to_string(),
+                        }
+                        && diagnostic.reason.contains("this plugin server is excluded")
+                })
+                .count(),
+            1
+        );
+    }
+}
+
+/// The plugin-qualified Skill identity is applied before merge and snapshot:
+/// package name, `SkillId`, catalog entry, binding and provenance agree, the
+/// parsed frontmatter keeps its raw name, and a child freezes the same name.
+#[test]
+fn plug641_p2_qualified_skill_agrees_in_snapshot_root_and_child() {
+    let fixture = Fixture::new();
+    let (manager, workspace) = fixture.request.session_input(&fixture.host).unwrap();
+    let user_agents = fixture.host.home_directory.join("rustx/.agents");
+    for name in ["cad", "docs"] {
+        install(&user_agents, name, name, "1.0.0", "review");
+    }
+    let native_root = user_agents.join("skills/review");
+    std::fs::create_dir_all(&native_root).unwrap();
+    std::fs::write(
+        native_root.join("SKILL.md"),
+        "---
+name: review
+description: Native review
+---
+Native instructions
+",
+    )
+    .unwrap();
+    fixture.user(json!({
+        "agent": {"model": {"model": "host/one"}, "skills": ["cad:review", "docs:review", "review"]},
+        "plugin_packages": {"cad": {"enabled": true}, "docs": {"enabled": true}}
+    }));
+    let config = manager.resolve_session(&workspace).unwrap();
+    let main = config.inspection.main.as_ref().unwrap();
+    assert_eq!(
+        main.skills
+            .iter()
+            .map(|skill| skill.name.as_str())
+            .collect::<Vec<_>>(),
+        ["cad:review", "docs:review", "review"]
+    );
+    let package = config
+        .skill_discovery
+        .packages
+        .iter()
+        .find(|package| package.name() == "cad:review")
+        .expect("the plugin Skill is admitted under its qualified identity");
+    assert_eq!(package.id().as_str(), "cad:review");
+    assert_eq!(
+        package.declared_name(),
+        "review",
+        "the validated frontmatter definition keeps the raw name"
+    );
+    assert_eq!(
+        package
+            .plugin()
+            .map(|plugin| plugin.reference.name.as_str()),
+        Some("cad")
+    );
+
+    let snapshot = crate::skills::SkillSnapshot::from_discovery(config.skill_discovery.clone());
+    let entry = snapshot
+        .catalog_entries()
+        .iter()
+        .find(|entry| entry.name == "cad:review")
+        .expect("the catalog publishes the qualified identity");
+    assert!(
+        entry
+            .location
+            .ends_with("plugins/cad/skills/review/SKILL.md"),
+        "the published location is the real package marker: {}",
+        entry.location
+    );
+    let binding = snapshot
+        .bindings()
+        .iter()
+        .find(|binding| binding.skill_id.as_str() == "cad:review")
+        .expect("the binding carries the qualified SkillId");
+    assert_eq!(&binding.version_id, package.version_id());
+    let provenance = snapshot
+        .provenance()
+        .iter()
+        .find(|provenance| provenance.name == "cad:review")
+        .expect("provenance names the qualified identity");
+    assert_eq!(
+        provenance
+            .plugin
+            .as_ref()
+            .map(|plugin| plugin.reference.name.as_str()),
+        Some("cad")
+    );
+    assert!(
+        snapshot
+            .roots()
+            .iter()
+            .all(|root| !root.root.ends_with("plugins/cad/skills")),
+        "a plugin marker never declares an automatic native collection"
+    );
+
+    // The one-shot child installs the parent's frozen metadata verbatim.
+    let frozen: Vec<_> = snapshot
+        .catalog_entries()
+        .iter()
+        .filter_map(|entry| {
+            let binding = snapshot
+                .bindings()
+                .iter()
+                .find(|binding| binding.skill_id.as_str() == entry.name)?;
+            let provenance = snapshot
+                .provenance()
+                .iter()
+                .find(|provenance| provenance.name == entry.name)?;
+            Some((entry.clone(), binding.clone(), provenance.clone()))
+        })
+        .collect();
+    let child = crate::skills::SkillSnapshot::from_frozen(frozen, snapshot.roots().to_vec());
+    assert!(
+        child
+            .catalog_entries()
+            .iter()
+            .any(|entry| entry.name == "cad:review")
+    );
+    assert!(
+        child
+            .bindings()
+            .iter()
+            .any(|binding| binding.skill_id.as_str() == "cad:review")
+    );
+}

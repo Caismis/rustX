@@ -64,6 +64,8 @@ pub use availability::{
     capability_failure_reason,
 };
 pub(crate) use coordinator::HookBindings;
+#[cfg(all(test, feature = "mcp-fixture"))]
+pub(crate) use coordinator::plugin_identity_tests::prepare_workflow_plugin;
 pub use coordinator::{
     AttemptCapabilityLease, CapabilityCoordinator, CapabilityCoordinatorConfig, CapabilityObserver,
     CapabilityResourceInputs, PreparedCapabilityCandidate,

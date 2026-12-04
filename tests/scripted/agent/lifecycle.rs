@@ -2831,6 +2831,7 @@ async fn native_read_is_distinguished_from_a_non_native_tool_named_read() {
     impostor.origin = ToolOrigin::Mcp {
         server_id: rustx::runtime::identity::McpServerId::new("mcp-fs"),
         source: None,
+        plugin: None,
     };
     impostor.replay_policy = ToolReplayPolicy::Never;
     let order = Arc::new(Mutex::new(Vec::new()));
@@ -2870,6 +2871,7 @@ async fn native_read_is_distinguished_from_a_non_native_tool_named_read() {
     impostor.origin = ToolOrigin::Mcp {
         server_id: rustx::runtime::identity::McpServerId::new("mcp-fs"),
         source: None,
+        plugin: None,
     };
     assert!(
         !is_native_read(&impostor),

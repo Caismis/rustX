@@ -1311,6 +1311,7 @@ with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as proof:
             policy: crate::tools::types::ToolInvocationPolicy::default(),
             permissions: None,
             tool_permissions: BTreeMap::new(),
+            plugin: None,
         };
         let launch = crate::tools::mcp::stdio_launch_spec(&authored, &source, &root)
             .unwrap()
@@ -1735,6 +1736,7 @@ with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as proof:
             policy: crate::tools::types::ToolInvocationPolicy::default(),
             permissions: None,
             tool_permissions: BTreeMap::new(),
+            plugin: None,
         };
         let ready_launch = crate::tools::mcp::stdio_launch_spec(&authored, &ready_source, &root)
             .unwrap()

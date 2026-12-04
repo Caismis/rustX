@@ -590,6 +590,7 @@ impl PreparedPythonPackage {
             policy: ToolInvocationPolicy::default(),
             permissions: self.permissions,
             tool_permissions: self.tool_permissions.clone(),
+            plugin: None,
         }
     }
 }

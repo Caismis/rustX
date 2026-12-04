@@ -11,8 +11,17 @@ use crate::runtime::identity::SourceToolIdentity;
 pub struct SelectedSourceTool {
     /// The server that publishes it.
     pub source_id: ToolSourceId,
-    /// The canonical tool name as the server publishes it.
-    pub name: String,
+    /// The original tool name the server publishes and routes.
+    ///
+    /// This is the name the child looks up in its own `tools/list`, the name
+    /// the cross-process identity is verified against, and the name exact-tool
+    /// permissions are keyed by.
+    pub raw_name: String,
+    /// The parent-frozen model-visible name.
+    ///
+    /// The child installs exactly this exposed name, even when the colliding
+    /// sibling that forced a suffix is absent from the child.
+    pub exposed_name: String,
     /// The parent-frozen expected canonical identity.
     pub identity: SourceToolIdentity,
 }
@@ -132,7 +141,8 @@ mod tests {
         let mut plan = SelectedCapabilityPlan {
             source_tools: vec![SelectedSourceTool {
                 source_id: source.clone(),
-                name: "find".into(),
+                raw_name: "find".into(),
+                exposed_name: "find".into(),
                 identity: SourceToolIdentity::new("sha256:frozen"),
             }],
             ..Default::default()

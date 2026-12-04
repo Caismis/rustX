@@ -8,7 +8,7 @@ lookup also reports durable hook decisions by the original input ID.
 Queued edits require a stable caller-provided `editId` in addition to the
 expected pending sequence and revision.
 
-App Server v84 / Runtime Client v90 exposes the exact committed Projection Head
+App Server v84 / Runtime Client v91 exposes the exact committed Projection Head
 in the finite Compaction inspection header. The native operation's completion
 must exist through that header's frozen journal cut and match its checkpoint
 and activation identity. Ready and future commits provide no checkpoint here.
@@ -37,7 +37,7 @@ operation ID. Both retain their actual end time after cold reads; neither
 supplies a successful checkpoint or projected Summary detail.
 
 Version 80 publishes cursor-relative typed projection edits. Runtime Client is
-v90. Metadata, bounded transcript rows and checkpoint fields reuse the exact
+v91. Metadata, bounded transcript rows and checkpoint fields reuse the exact
 previously published literals; unchanged fields are omitted. Earlier envelopes
 are rejected without a compatibility reader.
 
@@ -53,7 +53,7 @@ a separate protocol field. Resolved invocation views still report the actual
 protocol. The native document formats are Runtime schema 13 and catalog schema 2;
 clients and native servers must upgrade together.
 
-App Server v84 / Runtime Client v90 provide shared writable clients of one native
+App Server v84 / Runtime Client v91 provide shared writable clients of one native
 Conversation, exact Thread and native Attempt identities, instance authentication,
 start-or-steer admission, explicit Mailbox queueing, and bidirectional interaction
 and Host Tool callbacks. See the [method/identity/owner/test matrix](app-server/shared-control.md)
@@ -101,7 +101,7 @@ A subscription initializes its own domains. The first transition needing an
 uninitialized domain carries the original complete carrier, then subsequent
 records share the delta stream. Reconnect/replay and independent Child event
 batches establish their own bases. Complete carriers and checkpoints belong to
-the current v84/v90 vocabulary; no older protocol is decoded. When editing
+the current v84/v91 vocabulary; no older protocol is decoded. When editing
 overhead exceeds the finite frame budget, an admitted complete carrier is still
 valid. Transcript and descriptor display limits remain 32 and 8 rows; native
 display events remain bounded to 786432 encoded bytes. The native replay ring
@@ -127,7 +127,7 @@ After source repair, explicit refresh can obtain a serviceable checkpoint and ne
 subscription. Neither transition repeats a mutation or settles execution.
 
 
-App Server v84 and Runtime Client v90 implement separate attachment, observation
+App Server v84 and Runtime Client v91 implement separate attachment, observation
 and execution lifetimes. `thread/resume` returns only `attached { target,
 configuration_revision, attachment_kind, observation_source }`. The connection's
 `session/attachmentStatus { session_id }` returns its current Target/revision or
@@ -255,9 +255,9 @@ a bounded correlated error, retaining Delivery Access publication ownership and
 cancellation/revocation precedence; actual physical I/O failure closes the connection.
 
 
-App Server v50 adds exact Message-positioned windows and the immutable inherited transcript boundary. Runtime Client v90 carries the boundary independently. App Server v50 also exposes `session/node { session_id, node_id } → node { node: SessionNode }`, an exact native metadata read. v45/v66 peers are rejected before initialization.
+App Server v50 adds exact Message-positioned windows and the immutable inherited transcript boundary. Runtime Client v91 carries the boundary independently. App Server v50 also exposes `session/node { session_id, node_id } → node { node: SessionNode }`, an exact native metadata read. v45/v66 peers are rejected before initialization.
 
-App Server v84 / Runtime Client v90 share one Session workspace across Agents
+App Server v84 / Runtime Client v91 share one Session workspace across Agents
 and Workflows (#462). `RuntimeClientAgent.workspace` is the frozen Session
 binding path; the isolation, resource-state and handoff object is gone, and
 `subagent/disposeWorkspace` with its `workspace_disposed` result is removed.
@@ -276,7 +276,7 @@ the Harness turn navigation surface, including distant unloaded turns, previews,
 active marks and return to latest. Runtime Client's internal vocabulary also
 exposes the child reads; its version advances independently.
 
-App Server v84 / Runtime Client v90 distinguish adopted runtime, Agent and mixed
+App Server v84 / Runtime Client v91 distinguish adopted runtime, Agent and mixed
 inputs with `TraceKind::Context`. Only wholly human message batches are `User`.
 This classification is native and independent of preview text or adjacent records.
 There is no old-vocabulary fallback.
@@ -295,7 +295,7 @@ Trace. These asynchronous read-only methods neither resume nor settle a child,
 work after child process exit, and do not depend on its live inspection socket.
 `SubagentObservation.attempt_id` is the exact current child Attempt, cleared at
 settlement. Live repairs require that identity and exact request/tool identity;
-durable terminal facts always win. Clients must upgrade together to v84/v90.
+durable terminal facts always win. Clients must upgrade together to v84/v91.
 
 
 Child statistics remain available through `agent/statistics { target, agent_id }`.
@@ -339,10 +339,10 @@ per-connection `ServerCapabilities.delivery_access` report. In v84, successful
 connection authentication grants common ordinary API eligibility. See
 [Committed delivery access](#committed-delivery-access-v50).
 
-App Server v84 / Runtime Client v90 refresh retained Trace input ownership at the
+App Server v84 / Runtime Client v91 refresh retained Trace input ownership at the
 current read cut. See [Trace retained-input ownership](#trace-retained-input-ownership-v50).
 
-App Server v84 / Runtime Client v90 remove manual Session configuration adoption:
+App Server v84 / Runtime Client v91 remove manual Session configuration adoption:
 `session/adoptConfiguration`, the `configuration_adoption` error, the available
 candidate on `ConfigurationApplication` and the Runtime Client adoption
 eligibility are gone. Native commits prepared configuration automatically and
@@ -416,12 +416,12 @@ open across reconstruction and paging. `CompletedResponseView` retains finalized
 answer/TurnTail provenance and actions. Lineage remains selective: finalized
 completed-response provenance may cross into children; unsuccessful source
 execution outcomes do not. See [the ownership contract](issue-406/terminal-process-ownership.md).
-Only App Server v84 / Runtime Client v90 are supported. Earlier peers are rejected without compatibility paths.
+Only App Server v84 / Runtime Client v91 are supported. Earlier peers are rejected without compatibility paths.
 
 The earlier v22/v49 revision introduced native whole-conversation Turn/Step
 totals, measured request timing, the latest exact Attempt clock, and authored
 `SessionModelsView::Available.default_model` from the same creation capture as
-its catalog. The current v84/v90 pair retains these capabilities. A browser product preference can
+its catalog. The current v84/v91 pair retains these capabilities. A browser product preference can
 seed new Session intent; it does not alter authored configuration or existing
 Sessions.
 
@@ -1475,7 +1475,7 @@ nor Trace cursors advance a subscription cursor. See [Trace architecture](trace.
 for source authorities, ordering, read cuts, repair, bounds and unavailable facts.
 
 Generated Rust Schema/TypeScript, Web Console and TUI negotiate App Server v84
-and Runtime Client v90 in their independent version domains.
+and Runtime Client v91 in their independent version domains.
 Earlier versions are rejected; there are no aliases or dual-version paths.
 
 `session/trace` accepts optional `records: TraceCursor[]` (maximum 128) and returns
@@ -2168,7 +2168,7 @@ recovery uses existing idempotent cleanup/finalization and idempotent fence rele
 A client-side unknown outcome requires authoritative observation, not cleanup
 recovery or mutation replay. Only server-confirmed committed outcomes grant the
 explicit recovery action. These recovery semantics remain in App Server v84;
-native Runtime Client is v90.
+native Runtime Client is v91.
 
 ## Rich historical Trace inspection (#364)
 
@@ -2551,7 +2551,7 @@ it. An accepted response is never retracted. See
 [file delivery](file-delivery.md#delivery-access-for-app-server-clients) for
 the synchronization.
 
-The internal Runtime Client vocabulary is v90. Only App Server v84 clients
+The internal Runtime Client vocabulary is v91. Only App Server v84 clients
 are generated; earlier versions are rejected, with no aliases or compatibility
 decoder. The current storage/control formats are Event envelope 1, SQLite 116, Session
 catalog 21 and subagent IPC v40. The child specification freezes MCP Resource source
@@ -2585,7 +2585,7 @@ unallocated operation is Absent; consumed work survives control disconnect.
 
 ### Trace retained-input ownership (v52)
 
-App Server v84 / Runtime Client v90 require `TraceLifecycle.location` in each
+App Server v84 / Runtime Client v91 require `TraceLifecycle.location` in each
 retained-record refresh. An idle `InboundTurnAdopted` initially has no Attempt;
 its answering Attempt is resolved natively at the read cut after that Attempt
 starts. Summary pages and retained-record refreshes use the same resolution.
@@ -2710,7 +2710,7 @@ No older protocol files, alternate subprotocol or historical-page scan remain.
 App Server exposes `session/traceLocateTool` and `agent/traceLocateTool`.
 Both take the current parent `target` and a `locator` containing
 `occurrence: { assistant_message_id, block_index }`, `call_id`, and `tool_id`.
-The Agent method also takes the registered `agent_id`. Runtime Client v90 carries
+The Agent method also takes the registered `agent_id`. Runtime Client v91 carries
 `agent_trace_locate_tool` through the child inspection protocol.
 
 The native reader validates the canonical assistant block, then searches indexed
@@ -2743,7 +2743,7 @@ Tool associations in frozen request detail carry nullable `wire_id`. Null means
 both occurrences are covered by native continuation and this request transmits no
 correlation field for them. Stored Responses results retain the actual accepted
 output's native ID; stateless replay and full explicit history retain their encoded
-request-local IDs. This observation contract is App Server v84 / Runtime Client v90;
+request-local IDs. This observation contract is App Server v84 / Runtime Client v91;
 only the current schema generation is shipped.
 
 
@@ -2764,8 +2764,8 @@ wire upload recoverable through repeatable `session/uploadStatus` reads, includi
 after a lost carrier acknowledgment.
 
 Web and TUI negotiate only `rustx.app-server.v84`; v61 and older peers are
-rejected explicitly. The current native contracts are Runtime Client v90,
-Session catalog schema 22 and SQLite schema 117. There are no old policy fields, alternate upload paths
+rejected explicitly. The current native contracts are Runtime Client v91,
+Session catalog schema 22 and SQLite schema 118. There are no old policy fields, alternate upload paths
 or compatibility handlers. See [Session-owned workspace uploads](session-uploads.md).
 
 ## Workflow file authoring (Issue #491)

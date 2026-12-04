@@ -3627,7 +3627,7 @@ exec /usr/bin/bwrap --die-with-parent --ro-bind / / --dev /dev --tmpfs "${{4%/*}
         let runtime = fixture.manager.configuration_runtime(&fixture.sessions[0].id).unwrap();
         let tools = runtime.runtime_resources().capability().tool_registry().definitions();
         let tool = tools.iter().find(|tool| matches!(&tool.origin,
-            crate::tools::types::ToolOrigin::Mcp { server_id, source: Some(source) }
+            crate::tools::types::ToolOrigin::Mcp { server_id, source: Some(source), plugin: _ }
                 if server_id.as_str() == "inventory" && source == "workspace")).unwrap();
         let encoded = serde_json::to_string(tool).unwrap();
         assert!(!encoded.contains(&sentinel));
@@ -3638,7 +3638,7 @@ exec /usr/bin/bwrap --die-with-parent --ro-bind / / --dev /dev --tmpfs "${{4%/*}
         );
         exported.prepare();
         assert!(exported.header().tools.iter().any(|tool| matches!(&tool.origin,
-            crate::tools::types::ToolOrigin::Mcp { server_id, source: Some(source) }
+            crate::tools::types::ToolOrigin::Mcp { server_id, source: Some(source), plugin: _ }
                 if server_id.as_str() == "inventory" && source == "workspace")));
 
         // Reconciliation records the changed Tool definitions in the real

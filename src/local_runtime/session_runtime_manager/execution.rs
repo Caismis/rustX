@@ -6403,6 +6403,7 @@ sensitive_headers = { Authorization = "$DENIED_TOKEN" }
             policy: crate::tools::types::ToolInvocationPolicy::default(),
             permissions: None,
             tool_permissions: std::collections::BTreeMap::new(),
+            plugin: None,
         }
     }
 

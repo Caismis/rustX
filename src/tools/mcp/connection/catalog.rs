@@ -176,7 +176,7 @@ impl McpConnection {
         let result = self.fetch_catalog(&transport, context).await;
         let unavailable = transport.runtime().reject_unusable_transport().await;
         let result = result.and_then(|tools| {
-            Self::validate_catalog(&tools.tools)?;
+            Self::validate_catalog(&tools.tools, self.plugin_origin())?;
             if let Some(reason) = unavailable {
                 return Err(McpError::Discovery(format!(
                     "MCP transport became unavailable during catalog discovery: {reason}"
@@ -251,8 +251,19 @@ impl McpConnection {
         })
     }
 
-    fn validate_catalog(tools: &[CanonicalMcpTool]) -> Result<(), McpError> {
-        if !valid_catalog(tools) {
+    /// Whether this connection serves a plugin-generated registration.
+    ///
+    /// A plugin server is validated against the raw names the peer publishes;
+    /// the model-facing reserved-name rule applies to the exposed alias, which
+    /// is allocated separately and never to the raw routing name.
+    fn plugin_origin(&self) -> bool {
+        self.reconnect
+            .as_ref()
+            .is_some_and(|authority| authority.binding.plugin.is_some())
+    }
+
+    fn validate_catalog(tools: &[CanonicalMcpTool], plugin: bool) -> Result<(), McpError> {
+        if !valid_catalog(tools, plugin) {
             return Err(McpError::Discovery(
                 "invalid or duplicate MCP catalog declarations".into(),
             ));
@@ -325,12 +336,12 @@ impl McpConnection {
     }
 }
 
-fn valid_catalog(tools: &[CanonicalMcpTool]) -> bool {
+fn valid_catalog(tools: &[CanonicalMcpTool], plugin: bool) -> bool {
     let mut names = std::collections::BTreeSet::new();
     tools.iter().all(|tool| {
         names.insert(&tool.name)
             && !tool.name.is_empty()
-            && crate::tools::executor::validate_model_facing_name(&tool.name).is_ok()
+            && (plugin || crate::tools::executor::validate_model_facing_name(&tool.name).is_ok())
             && crate::tools::schema::validate_canonical_schema(&tool.input_schema).is_ok()
     })
 }

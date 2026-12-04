@@ -818,6 +818,7 @@ impl McpCallIdentity<'_> {
             None if self.standalone => crate::tools::types::ToolOrigin::Mcp {
                 server_id: server_id.clone(),
                 source: None,
+                plugin: None,
             },
             None => return None,
         };
@@ -853,6 +854,7 @@ mod identity_tests {
             ToolOrigin::Mcp {
                 server_id: McpServerId::new("authored-server"),
                 source: Some("workspace".into()),
+                plugin: None,
             },
             ToolOrigin::ManagedPython {
                 package: "python-package".into(),
@@ -882,7 +884,8 @@ mod identity_tests {
             identity.requester(&server).unwrap().origin,
             ToolOrigin::Mcp {
                 server_id: server,
-                source: None
+                source: None,
+                plugin: None,
             }
         );
     }

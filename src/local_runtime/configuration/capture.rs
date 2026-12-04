@@ -868,6 +868,11 @@ impl UserConfigManager {
                 },
             )
             .collect();
+        let (plugin_mcp_servers, plugin_diagnostics) =
+            super::super::composition::capture_plugin_mcp_bindings(&plugin_bindings, |id| {
+                config.mcp_servers.contains_key(id) || mcp.definitions.contains_key(id)
+            });
+        diagnostics.extend(plugin_diagnostics);
         for (source, selection) in &config.agent.tools.sources {
             if let crate::capabilities::ToolSourceId::Mcp(id) = source {
                 let demanded = match selection {
@@ -877,6 +882,7 @@ impl UserConfigManager {
                     }
                 };
                 if demanded
+                    && !plugin_mcp_servers.contains_key(id)
                     && !mcp.definitions.contains_key(id)
                     && let Some(error) = mcp.invalid_scopes.last()
                 {
@@ -943,6 +949,7 @@ impl UserConfigManager {
             scoped_workflows,
             plugin_catalogs,
             plugin_bindings,
+            plugin_mcp_servers,
         })
     }
 
@@ -969,6 +976,7 @@ impl UserConfigManager {
             scoped_workflows,
             plugin_catalogs,
             plugin_bindings,
+            plugin_mcp_servers,
         } = resolved;
         let host = &self.sources;
         let (workspace_endpoint, authored_identity) = match resource_source {
@@ -1096,7 +1104,7 @@ impl UserConfigManager {
                 error.to_string(),
             )
         };
-        let (skill_discovery, captured_skills) = if let Some(endpoint) = workspace_endpoint {
+        let (mut skill_discovery, captured_skills) = if let Some(endpoint) = workspace_endpoint {
             discovery
                 .discover_bound_observed(endpoint, &mut observed.skills)
                 .map_err(skill_error)?
@@ -1104,6 +1112,11 @@ impl UserConfigManager {
             let outcome = discovery.discover();
             (outcome.clone(), outcome)
         };
+        // Plugin identities join the already-merged native outcome, so every
+        // later consumer — exact selection, snapshot, subagent and Workflow
+        // resolution — sees one qualified name per plugin Skill.
+        skill_discovery
+            .admit_plugin_packages(plugin_skill_packages(&plugin_catalogs, &plugin_bindings));
         if let Some(crate::runtime::agent_profile::AgentSkillSelection::Exact(names)) =
             &config.agent.skills
         {
@@ -1174,7 +1187,13 @@ impl UserConfigManager {
             catalog: available_catalog,
             availability,
             native_leaves,
-        } = MetadataAdmission::compose(&config, &subagents, &workflows, &managed_python);
+        } = MetadataAdmission::compose(
+            &config,
+            &subagents,
+            &workflows,
+            &managed_python,
+            &plugin_mcp_servers,
+        );
         workflows.admit_metadata(
             &available_catalog,
             &availability,
@@ -1429,6 +1448,7 @@ impl UserConfigManager {
             effective,
             plugin_catalogs,
             plugin_bindings,
+            plugin_mcp_servers,
             skill_discovery,
             project_context_files,
             inspection,
@@ -1497,6 +1517,53 @@ pub(super) fn authored_workspace_identity(
         device: metadata.dev(),
         inode: metadata.ino(),
     })
+}
+
+/// The plugin-qualified Skill packages of every enabled whole-package binding.
+///
+/// Each package keeps its parsed frontmatter and marker bytes; only its
+/// runtime identity is qualified with the manifest name. The package root is
+/// the physical installation directory of the winning binding, so the
+/// published location is a real path that native Read reaches directly.
+///
+/// P3 owns the retained Client location of a bound Workspace package: this
+/// seam admits identity and provenance, and later phases replace the
+/// published location with the retained one at bind time.
+fn plugin_skill_packages(
+    catalogs: &super::super::plugin_resources::PluginCatalogs,
+    bindings: &super::super::plugin_resources::PluginBindingSet,
+) -> Vec<crate::skills::SkillPackage> {
+    let mut packages: Vec<_> = bindings
+        .enabled()
+        .filter_map(|plugin| {
+            let source_id = &plugin.provenance.reference.source;
+            let root = catalogs
+                .get(source_id.scope)?
+                .collection
+                .join(source_id.binding.as_str());
+            let source = match source_id.scope {
+                crate::plugins::PluginSourceScope::User => crate::skills::SkillSource::User,
+                crate::plugins::PluginSourceScope::Workspace => {
+                    crate::skills::SkillSource::Workspace
+                }
+            };
+            Some((plugin, root, source))
+        })
+        .flat_map(|(plugin, root, source)| {
+            plugin.descriptor.skills.iter().filter_map(move |skill| {
+                crate::skills::SkillPackage::from_plugin(&plugin.provenance, &root, skill, source)
+            })
+        })
+        .collect();
+    // Two package directories may declare one frontmatter name; the first
+    // marker in canonical order owns the qualified identity.
+    packages.sort_by(|left, right| {
+        left.name()
+            .cmp(right.name())
+            .then_with(|| left.location().cmp(right.location()))
+    });
+    packages.dedup_by(|right, left| left.name() == right.name());
+    packages
 }
 
 fn workspace_resource_failure(path: &Path, detail: impl std::fmt::Display) -> LaunchFailure {
@@ -1798,6 +1865,7 @@ impl MetadataAdmission {
         subagents: &crate::runtime::subagent::AgentCatalog,
         workflows: &crate::runtime::workflow::WorkflowCatalog,
         managed_python: &crate::runtime::resources::ManagedPythonCatalog,
+        plugin_mcp_servers: &crate::tools::mcp::McpServerBindings,
     ) -> Self {
         let main_subagents =
             subagents.selected_definitions(&config.agent.agents.iter().cloned().collect());
@@ -1824,6 +1892,7 @@ impl MetadataAdmission {
         let availability = config
             .mcp_servers
             .keys()
+            .chain(plugin_mcp_servers.keys())
             .cloned()
             .map(crate::capabilities::ToolSourceId::Mcp)
             .chain(managed_python.packages().keys().cloned())

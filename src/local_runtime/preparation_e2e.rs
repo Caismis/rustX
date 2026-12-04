@@ -536,6 +536,7 @@ fn workspace_http_subagent_spec(endpoint: String) -> SubagentStartSpec {
         policy: crate::tools::types::ToolInvocationPolicy::default(),
         permissions: None,
         tool_permissions: BTreeMap::new(),
+        plugin: None,
     };
     materialization.sources.insert(
         crate::capabilities::ToolSourceId::Mcp(server_id.clone()),

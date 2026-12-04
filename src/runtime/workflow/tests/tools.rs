@@ -1286,6 +1286,7 @@ fn tool_results_are_declared_by_the_tool() {
 fn scoped_context(
     plane: &WorkflowTestPlane,
     registrations: Vec<crate::tools::executor::ValidatedToolRegistration>,
+    availability: crate::capabilities::CapabilityAvailability,
     lifecycle: crate::agent::AttemptLifecycle,
     tool_runtime: crate::tools::runtime::ConversationToolRuntime,
 ) -> crate::runtime::subagent::NativeExecutionContext {
@@ -1326,7 +1327,8 @@ fn scoped_context(
             crate::context::ContextAssembly::new(),
             capability,
         )
-        .with_subagent_catalog(agents.resources().subagents().clone()),
+        .with_subagent_catalog(agents.resources().subagents().clone())
+        .with_capability_availability(availability),
     );
     let mut context = crate::runtime::subagent::NativeExecutionContext::test_context(
         crate::runtime::identity::AttemptId::new("workflow-test-attempt"),
@@ -1416,6 +1418,7 @@ fn bound_plane(
         scoped_context(
             plane,
             registry.validated_registrations(),
+            crate::capabilities::CapabilityAvailability::new(),
             lifecycle,
             tool_runtime,
         ),

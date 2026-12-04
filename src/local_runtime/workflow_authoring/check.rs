@@ -213,6 +213,7 @@ impl UserConfigManager {
             &prospective.subagents,
             &prospective.workflows,
             &prospective.managed_python,
+            &prospective.plugin_mcp_servers,
         );
         let skills =
             crate::skills::SkillSnapshot::from_discovery(prospective.skill_discovery.clone());

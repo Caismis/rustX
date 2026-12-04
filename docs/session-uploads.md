@@ -139,7 +139,7 @@ another Session's root.
 App Server v84 is mandatory (`rustx.app-server.v84`). Session catalog schema 22
 retains native upload operation correlation and known pre-ready failures alongside
 each allocation, and adds the execution-ownership generation described in
-[the App Server contract](app-server-protocol.md). SQLite schema 117 owns the current durable store.
+[the App Server contract](app-server-protocol.md). SQLite schema 118 owns the current durable store.
 
 ### Control and data contract
 

@@ -914,6 +914,7 @@ mod tests {
                 policy: crate::tools::types::ToolInvocationPolicy::default(),
                 permissions: None,
                 tool_permissions: std::collections::BTreeMap::new(),
+                plugin: None,
             };
             let cancellation = CancellationSignal::new();
             cancellation.cancel();
@@ -950,6 +951,7 @@ mod tests {
                 policy: ToolInvocationPolicy::new(policy),
                 permissions: None,
                 tool_permissions: std::collections::BTreeMap::new(),
+                plugin: None,
             };
             let result = McpServerRuntime::connect_fixture(
                 &id,

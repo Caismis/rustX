@@ -37,6 +37,7 @@ fn binding(source: &ToolSourceId) -> McpServerBinding {
         policy: ToolInvocationPolicy::default(),
         permissions: None,
         tool_permissions: std::collections::BTreeMap::new(),
+        plugin: None,
     }
 }
 

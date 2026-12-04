@@ -168,6 +168,7 @@ impl SkillSnapshot {
                 source: package.source(),
                 location: package.location().to_owned(),
                 shadowed: Vec::new(),
+                plugin: package.plugin().cloned(),
             })
             .collect();
         Self {
@@ -175,6 +176,9 @@ impl SkillSnapshot {
                 catalog
                     .iter()
                     .zip(packages.iter())
+                    // A plugin marker never declares an automatic native
+                    // collection: its directory belongs to the package.
+                    .filter(|(_, package)| package.plugin().is_none())
                     .map(|(entry, package)| (entry, package.source())),
             ),
             packages,
@@ -381,6 +385,7 @@ mod tests {
             source: SkillSource::Workspace,
             location: "/w/.agents/skills/foo/SKILL.md".to_owned(),
             shadowed,
+            plugin: None,
         }]
     }
 

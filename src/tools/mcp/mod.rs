@@ -146,6 +146,7 @@ pub mod identity;
 mod invalidation;
 mod invocation;
 mod mrtr;
+pub mod names;
 mod outcome;
 mod progress;
 mod request;
@@ -195,6 +196,10 @@ pub use invalidation::{McpInvalidationGuard, McpInvalidationState};
 /// in-crate boundary suite that proves both sides of it.
 #[cfg(all(test, feature = "mcp-fixture"))]
 pub(crate) use mrtr::MCP_MRTR_MAX_ROUNDS;
+pub use names::{
+    MAX_EXPOSED_TOOL_NAME_BYTES, PLUGIN_MCP_NAMESPACE, PluginAliasExhausted, PluginAliasTable,
+    PluginToolIdentity, plugin_registration,
+};
 pub(crate) use resources::McpResourceOperation;
 #[cfg(all(test, feature = "mcp-fixture"))]
 pub(crate) use resources::translate_fixture_resource;
@@ -400,9 +405,91 @@ pub struct McpServerBinding {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub tool_permissions:
         std::collections::BTreeMap<String, crate::runtime::permission::ResourcePermissionSet>,
+    /// The Agent Plugins package that generated this registration, when one did.
+    ///
+    /// The binding carries the normalized package origin so every downstream
+    /// seam — exposed-name generation, exact-tool permission binding, child
+    /// materialization and live catalog validation — reads one authoritative
+    /// fact instead of interpreting the registration key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugin: Option<PluginServerOrigin>,
+}
+
+/// The Agent Plugins origin of one generated MCP server registration.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PluginServerOrigin {
+    /// The winning whole-package binding that generated this registration.
+    pub provenance: rustx_types::plugins::PluginProvenance,
+    /// The semantic package cache key, independent of any Client lease.
+    pub cache_key: String,
+    /// The original server name as the package's `mcp.json` declares it.
+    pub raw_server: String,
+}
+
+impl std::fmt::Debug for PluginServerOrigin {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("PluginServerOrigin")
+            .field("binding", &self.provenance.binding)
+            .field("raw_server", &self.raw_server)
+            .finish_non_exhaustive()
+    }
 }
 
 impl McpServerBinding {
+    /// One generated registration for an Agent Plugins package server.
+    ///
+    /// The registration key is the plugin-qualified identity
+    /// `plugin:<plugin>:<raw-server>`; the package's own server and tool names
+    /// stay raw, so routing and exact-tool permissions never see an alias.
+    /// The transport keeps the package's declared command, arguments,
+    /// environment and working directory verbatim — the launch adaptation that
+    /// resolves `${PLUGIN_ROOT}`/`${PLUGIN_DATA}` and package-relative
+    /// programs against the materialized package root is owned by the Client
+    /// launch boundary, not by this registration.
+    ///
+    /// Returns `None` for a transport this adapter cannot register.
+    #[must_use]
+    pub(crate) fn from_plugin(
+        origin: PluginServerOrigin,
+        transport: &crate::plugins::PluginMcpTransport,
+        policy: &crate::local_runtime::plugin_resources::PluginMcpPolicy,
+    ) -> Option<Self> {
+        let transport = match transport {
+            crate::plugins::PluginMcpTransport::Stdio {
+                command,
+                args,
+                env,
+                cwd,
+            } => McpTransportConfig::Stdio {
+                program: command.clone(),
+                args: args.clone(),
+                cwd: cwd.as_ref().map(std::path::PathBuf::from),
+                environment: env.clone(),
+            },
+            crate::plugins::PluginMcpTransport::StreamableHttp { url, headers } => {
+                McpTransportConfig::StreamableHttp {
+                    endpoint: url.clone(),
+                    headers: headers.clone(),
+                }
+            }
+            crate::plugins::PluginMcpTransport::Sse { .. } => return None,
+        };
+        Some(Self {
+            credentials: crate::credentials::SourceCredentials::default(),
+            transport,
+            policy: ToolInvocationPolicy::default(),
+            permissions: policy.permissions,
+            tool_permissions: policy
+                .tools
+                .iter()
+                .map(|(raw_tool, tool)| (raw_tool.clone(), tool.permissions))
+                .collect(),
+            plugin: Some(origin),
+        })
+    }
+
     /// Expand Workspace headers identically for transport and redaction.
     fn http_header_value(&self, value: &str) -> Result<String, McpError> {
         if self.credentials.client_owned {
@@ -472,6 +559,7 @@ impl std::fmt::Debug for McpServerBinding {
             .field("policy", &self.policy)
             .field("permissions", &self.permissions)
             .field("tool_permissions", &self.tool_permissions)
+            .field("plugin", &self.plugin)
             .finish()
     }
 }

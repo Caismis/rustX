@@ -38,6 +38,7 @@ use crate::runtime::identity::{SkillId, SkillVersionId};
 use crate::skills::diagnostics::{ShadowedSkill, SkillDiagnostic, SkillProvenance};
 use crate::skills::identity::definition_version_id;
 use crate::skills::source::{AutomaticSkillRoot, SkillSource};
+use rustx_types::plugins::PluginProvenance;
 
 pub use rustx_types::skills::package::SKILL_MARKDOWN_FILE;
 
@@ -120,6 +121,7 @@ pub struct SkillPackage {
     id: SkillId,
     version_id: SkillVersionId,
     definition: Frontmatter,
+    plugin: Option<PluginProvenance>,
     location: String,
     offered_source: PathBuf,
     instruction_source: PathBuf,
@@ -130,6 +132,70 @@ pub struct SkillPackage {
 }
 
 impl SkillPackage {
+    /// The Agent Plugins package that owns this definition, when one does.
+    ///
+    /// Provenance, never identity: a plugin Skill keeps its original
+    /// frontmatter definition and marker bytes, and only its **runtime**
+    /// identity is plugin-qualified.
+    #[must_use]
+    pub fn plugin(&self) -> Option<&PluginProvenance> {
+        self.plugin.as_ref()
+    }
+
+    /// The original, unqualified Skill name declared by the package's
+    /// frontmatter. Native packages have no separate runtime name.
+    #[must_use]
+    pub fn declared_name(&self) -> &str {
+        &self.definition.name
+    }
+
+    /// Builds one plugin-qualified Skill package.
+    ///
+    /// The runtime identity is `<manifest.name>:<raw skill name>` and is
+    /// applied to the `SkillId`, the package name, the catalog entry and the
+    /// provenance together, so root, subagent and Workflow selection all see
+    /// one name. The validated frontmatter definition is preserved verbatim
+    /// and is never re-validated against the qualified name.
+    pub(crate) fn from_plugin(
+        provenance: &PluginProvenance,
+        root: &Path,
+        skill: &crate::plugins::PluginSkill,
+        source: SkillSource,
+    ) -> Option<Self> {
+        let marker = root.join(&skill.marker_relative);
+        let location = marker.to_str()?.to_owned();
+        let frontmatter = Frontmatter {
+            name: skill.frontmatter.name.clone(),
+            description: skill.frontmatter.description.clone(),
+            metadata: skill
+                .frontmatter
+                .metadata
+                .clone()
+                .unwrap_or_default()
+                .into_iter()
+                .map(|(key, value)| (key, serde_json::Value::String(value)))
+                .collect(),
+            license: skill.frontmatter.license.clone(),
+            compatibility: skill.frontmatter.compatibility.clone(),
+            allowed_tools: skill.frontmatter.allowed_tools.clone(),
+            disable_model_invocation: false,
+        };
+        let runtime_name = format!("{}:{}", provenance.reference.name, frontmatter.name);
+        let version_id = definition_version_id(&frontmatter);
+        Some(Self {
+            id: SkillId::new(runtime_name),
+            version_id,
+            definition: frontmatter,
+            plugin: Some(provenance.clone()),
+            location,
+            offered_source: marker.clone(),
+            instruction_source: marker,
+            source,
+            marker_revision: None,
+            client_lease: None,
+        })
+    }
+
     pub(crate) fn enabled_by_default(&self) -> bool {
         self.metadata()
             .get(super::frontmatter::DEFAULT_DISABLED_KEY)
@@ -159,10 +225,14 @@ impl SkillPackage {
         &self.version_id
     }
 
-    /// The discovered Skill name.
+    /// The canonical runtime Skill name.
+    ///
+    /// Native packages use their validated frontmatter name. A plugin package
+    /// uses its plugin-qualified runtime identity, which is also its `SkillId`,
+    /// catalog entry name and provenance name.
     #[must_use]
     pub fn name(&self) -> &str {
-        &self.definition.name
+        self.id.as_str()
     }
 
     /// The standard validated Skill description.
@@ -722,6 +792,40 @@ pub(crate) fn capture_user_skills(
 }
 
 impl SkillDiscoveryOutcome {
+    /// Admits the plugin-qualified packages of the enabled whole-package
+    /// bindings into this already-merged native outcome.
+    ///
+    /// A native identity that already owns the exact qualified name keeps it;
+    /// the plugin namespace itself is already resolved by the binding
+    /// precedence, so no second shadowing rule exists here.
+    pub(crate) fn admit_plugin_packages(&mut self, packages: Vec<SkillPackage>) {
+        for package in packages {
+            if self
+                .packages
+                .iter()
+                .any(|existing| existing.id() == package.id())
+                || self
+                    .provenance
+                    .iter()
+                    .any(|entry| entry.name == package.name())
+            {
+                continue;
+            }
+            self.provenance.push(SkillProvenance {
+                name: package.name().to_owned(),
+                source: package.source(),
+                location: package.location().to_owned(),
+                shadowed: Vec::new(),
+                plugin: package.plugin().cloned(),
+            });
+            self.packages.push(package);
+        }
+        self.packages
+            .sort_by(|left, right| left.name().cmp(right.name()));
+        self.provenance
+            .sort_by(|left, right| left.name.cmp(&right.name));
+    }
+
     fn project_user_locations(
         &mut self,
         client_root: &Path,
@@ -797,6 +901,7 @@ fn merge_candidates(
             source: winner.source,
             location: winner.location,
             shadowed,
+            plugin: None,
         };
         if let Some(package) = winner.package {
             packages.push(package);
@@ -1047,6 +1152,7 @@ fn discover_package(
         SkillPackage {
             id: SkillId::new(frontmatter.name.clone()),
             version_id,
+            plugin: None,
             definition: frontmatter,
             location,
             offered_source: offered.to_owned(),

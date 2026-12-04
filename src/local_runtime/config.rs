@@ -734,6 +734,7 @@ pub(super) fn resolve_mcp_bindings(
                                 .map(|permissions| (name.clone(), permissions))
                         })
                         .collect(),
+                    plugin: None,
                 },
             ))
         })
