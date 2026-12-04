@@ -680,7 +680,12 @@ impl UserConfigManager {
             scoped_plugins: [user_plugins, workspace_plugins],
             mut plugin_catalogs,
         } = capture;
-        let mut plugin_bindings = super::super::plugin_resources::PluginBindingSet::resolve(
+        let resolve = if workspace_endpoint.is_some() {
+            super::super::plugin_resources::PluginBindingSet::resolve_for_binding
+        } else {
+            super::super::plugin_resources::PluginBindingSet::resolve
+        };
+        let mut plugin_bindings = resolve(
             &plugin_catalogs,
             &user_plugins,
             &workspace_plugins,

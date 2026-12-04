@@ -117,6 +117,10 @@ pub(super) fn launch_binding(
     let (data_parent, _) = ensure_directory(&product_root, OsStr::new(PLUGIN_DATA))?;
     let (data, _) = ensure_directory(&data_parent, OsStr::new(&reference.authority))?;
     let data_path = product.join(PLUGIN_DATA).join(&reference.authority);
+    nix::unistd::access(
+        &data_path,
+        nix::unistd::AccessFlags::W_OK | nix::unistd::AccessFlags::X_OK,
+    )?;
     Ok(LaunchBinding {
         root,
         root_path,
@@ -205,11 +209,16 @@ fn launch_entry(root: &PackageDirectory, base: &Path, relative: &Path) -> Option
     use std::path::Component;
 
     let mut path = PathBuf::new();
-    for part in relative.components() {
+    let mut parts = relative.components().peekable();
+    while let Some(part) = parts.next() {
         match part {
             Component::Normal(name) => {
                 path.push(name);
-                path = resolve(root, base, &path).ok()?.relative_path;
+                let entry = resolve(root, base, &path).ok()?;
+                if parts.peek().is_some() && !entry.metadata.is_directory {
+                    return None;
+                }
+                path = entry.relative_path;
             }
             Component::CurDir => (),
             Component::ParentDir if path.pop() => (),
@@ -237,4 +246,106 @@ fn expand_placeholders(mut input: &str, root: &str, data: &str) -> String {
     }
     output.push_str(input);
     output
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rustx_execution_protocol::mcp::{Launch, McpLaunchRoot};
+
+    fn package(product: &Path, authority: char, release: char) -> (ClientPluginRef, LaunchBinding) {
+        let reference = ClientPluginRef {
+            authority: authority.to_string().repeat(64),
+            cache_key: release.to_string().repeat(64),
+            lease: "00000000-0000-4000-8000-000000000001".parse().unwrap(),
+        };
+        let path = product.join("${PLUGIN_DATA}").join(&reference.cache_key);
+        std::fs::create_dir_all(path.join("bin")).unwrap();
+        let program = path.join("bin/peer");
+        std::fs::write(program, "fixture").unwrap();
+        let directory = PackageDirectory::open(&path).unwrap();
+        let lease = Arc::new(File::open(&path).unwrap());
+        let binding = launch_binding(product, &reference, (directory, path, lease)).unwrap();
+        (reference, binding)
+    }
+
+    #[test]
+    fn plug641_p3_plugin_root_data_cwd_single_pass_and_opaque_args() {
+        let temp = tempfile::tempdir().unwrap();
+        let (reference, binding) = package(temp.path(), 'a', 'b');
+        let mut launch = Launch {
+            program: "./bin/peer".into(),
+            args: vec![
+                "${PLUGIN_ROOT}/${PLUGIN_DATA}/${OTHER}".into(),
+                "--input=missing/path".into(),
+            ],
+            cwd: "${PLUGIN_DATA}".into(),
+            environment: [("MESSAGE".into(), "${PLUGIN_ROOT}${PLUGIN_ROOT}".into())].into(),
+            versions: Vec::new(),
+            legacy_version: None,
+            root: McpLaunchRoot::Plugin(reference),
+        };
+        let spec = launch_spec(&binding, launch.clone()).unwrap();
+        assert_eq!(spec.program, binding.root_path.join("bin/peer"));
+        assert_eq!(spec.cwd, binding.data_path);
+        assert_eq!(
+            spec.args,
+            [
+                format!(
+                    "{}/{}/${{OTHER}}",
+                    binding.root_path.display(),
+                    binding.data_path.display()
+                ),
+                "--input=missing/path".into()
+            ]
+        );
+        let environment: std::collections::BTreeMap<_, _> = spec.environment.into_iter().collect();
+        assert_eq!(
+            environment["PLUGIN_ROOT"],
+            binding.root_path.to_str().unwrap()
+        );
+        assert_eq!(
+            environment["PLUGIN_DATA"],
+            binding.data_path.to_str().unwrap()
+        );
+        assert_eq!(
+            environment["MESSAGE"],
+            binding.root_path.to_str().unwrap().repeat(2)
+        );
+        assert!(environment["MESSAGE"].contains("${PLUGIN_DATA}"));
+        for cwd in [
+            "${PLUGIN_DATA}/..",
+            "${PLUGIN_ROOT}/bin/peer/..",
+            "./../escape",
+        ] {
+            launch.cwd = cwd.into();
+            assert!(launch_spec(&binding, launch.clone()).is_none());
+        }
+        launch.cwd = "${PLUGIN_ROOT}/bin/..".into();
+        assert_eq!(
+            launch_spec(&binding, launch.clone()).unwrap().cwd,
+            binding.root_path
+        );
+        launch
+            .environment
+            .insert("PLUGIN_DATA".into(), "override".into());
+        assert!(launch_spec(&binding, launch).is_none());
+    }
+
+    #[test]
+    fn plug641_p3_data_survives_update_and_separates_origins() {
+        let temp = tempfile::tempdir().unwrap();
+        let (_, old) = package(temp.path(), 'a', 'b');
+        std::fs::write(old.data_path.join("state"), "saved").unwrap();
+        let (_, updated) = package(temp.path(), 'a', 'c');
+        let (_, other) = package(temp.path(), 'd', 'c');
+        assert_ne!(old.root_path, updated.root_path);
+        assert_eq!(old.data_path, updated.data_path);
+        assert_eq!(
+            std::fs::read(updated.data_path.join("state")).unwrap(),
+            b"saved"
+        );
+        assert_ne!(updated.data_path, other.data_path);
+        assert!(!other.data_path.join("state").exists());
+    }
 }

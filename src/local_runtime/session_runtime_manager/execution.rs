@@ -111,6 +111,8 @@ pub struct LocalExecutionEndpoint {
     user_skill_flights: skill_sync::SyncFlights,
     plugins: Mutex<std::collections::BTreeMap<String, std::sync::Weak<RetainedPlugin>>>,
     plugin_pair_revision: Mutex<uuid::Uuid>,
+    #[cfg(test)]
+    pub(crate) plugin_io: package_sync::PluginIo,
     recovery_fence: Option<rustx_execution_server::RecoveryFence>,
 }
 
@@ -473,6 +475,8 @@ impl LocalExecutionEndpoint {
             user_skill_flights: skill_sync::SyncFlights::default(),
             plugins: Mutex::default(),
             plugin_pair_revision: Mutex::new(uuid::Uuid::nil()),
+            #[cfg(test)]
+            plugin_io: package_sync::PluginIo::default(),
             recovery_fence: None,
             workspace,
         }

@@ -2266,6 +2266,7 @@ pub(super) fn copy_plugin_package(
     path: &Path,
     signal: &crate::runtime::CancellationSignal,
     deadline: Instant,
+    #[cfg(test)] plugin_io: &super::package_sync::PluginIo,
 ) -> io::Result<()> {
     let parent = path
         .parent()
@@ -2287,8 +2288,22 @@ pub(super) fn copy_plugin_package(
         collection: &path,
         batch: EntryBatch::default(),
     };
-    copy_plugin_directory(connection, &source, &path, Path::new(""), &mut budget)?;
-    budget.flush(connection)?;
+    let result = copy_plugin_directory(
+        connection,
+        &source,
+        &path,
+        Path::new(""),
+        &mut budget,
+        #[cfg(test)]
+        plugin_io,
+    )
+    .and_then(|()| budget.flush(connection));
+    #[cfg(test)]
+    plugin_io.transferred_bytes.fetch_add(
+        MAX_SYNC_BYTES - flight.transfer_remaining(),
+        std::sync::atomic::Ordering::Relaxed,
+    );
+    result?;
     source.verify()
 }
 
@@ -2298,6 +2313,7 @@ fn copy_plugin_directory(
     path: &Path,
     relative: &Path,
     budget: &mut CopyBudget<'_>,
+    #[cfg(test)] plugin_io: &super::package_sync::PluginIo,
 ) -> io::Result<()> {
     let resolve = |relative: &Path| {
         root.resolve_resource(path, relative)?.entry.ok_or_else(|| {
@@ -2313,6 +2329,7 @@ fn copy_plugin_directory(
     let resolved = resolve(relative)?;
     let directory = root.descend(&resolved.relative_path)?;
     for name in directory.names(MAX_PACKAGE_ENTRIES.saturating_sub(budget.entries))? {
+        check_sync_budget(budget.signal, budget.deadline)?;
         budget.entry()?;
         let child = relative.join(name);
         budget.path_bytes(&child)?;
@@ -2345,8 +2362,24 @@ fn copy_plugin_directory(
                 },
                 0,
             )?;
-            copy_plugin_directory(connection, root, path, &child, budget)?;
+            copy_plugin_directory(
+                connection,
+                root,
+                path,
+                &child,
+                budget,
+                #[cfg(test)]
+                plugin_io,
+            )?;
         } else if entry.metadata.is_file {
+            #[cfg(test)]
+            if !matches!(child.to_str(), Some("plugin.json" | "mcp.json"))
+                && !(child.starts_with("skills") && child.ends_with("SKILL.md"))
+            {
+                plugin_io
+                    .asset_opens
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
             copy_file(connection, &parent, &name, &child, budget)?;
         } else {
             return Err(io::Error::new(

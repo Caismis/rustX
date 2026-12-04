@@ -326,6 +326,7 @@ pub(crate) fn read_retained_descriptor(
     reference: &super::PluginRef,
     signal: &CancellationSignal,
     deadline: Instant,
+    #[cfg(test)] marker_reads: &std::sync::atomic::AtomicU64,
 ) -> io::Result<super::PluginDescriptor> {
     let mut budget = ReadBudget::new(signal);
     budget.deadline = budget.deadline.min(deadline);
@@ -333,6 +334,8 @@ pub(crate) fn read_retained_descriptor(
         connection: RefCell::new(connection),
         package,
         budget: &budget,
+        #[cfg(test)]
+        marker_reads,
     };
     let (manifest, diagnostics) = super::loader::read_manifest(&reader);
     let manifest = manifest.ok_or_else(|| {
@@ -365,6 +368,8 @@ struct RetainedReader<'a, 'b> {
     connection: RefCell<&'a mut LocalConnection>,
     package: &'a ClientPluginRef,
     budget: &'b ReadBudget<'b>,
+    #[cfg(test)]
+    marker_reads: &'b std::sync::atomic::AtomicU64,
 }
 
 impl RetainedReader<'_, '_> {
@@ -391,6 +396,9 @@ impl RetainedReader<'_, '_> {
 
     fn read_file(&self, relative: &Path, prefix: bool) -> io::Result<Option<Vec<u8>>> {
         self.read(relative, EntryKind::RegularFile, |connection, stamp| {
+            #[cfg(test)]
+            self.marker_reads
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             read_wire_marker(&stamp.stamp, self.budget, prefix, |offset, limit| {
                 connection.plugin_range(
                     self.package,

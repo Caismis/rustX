@@ -1540,6 +1540,138 @@ mod tests {
     }
 
     #[test]
+    fn plug641_p3_forged_or_released_ref_is_refused() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().join("rustx");
+        let arbitration = Arbitration::new();
+        let mut transfer = Transfer::for_plugins();
+        let mut reference = ClientPluginRef {
+            authority: authority(),
+            cache_key: version('b'),
+            lease: "00000000-0000-4000-8000-000000000001".parse().unwrap(),
+        };
+        call(
+            &mut transfer,
+            &root,
+            &arbitration,
+            Request::BeginSync {
+                authority: reference.authority.clone(),
+            },
+        )
+        .unwrap();
+        transfer.begin_package(&reference.cache_key).unwrap();
+        transfer
+            .entries(
+                &[batch_file(
+                    "plugin.json",
+                    br#"{"name":"fixture","version":"1"}"#,
+                    false,
+                )],
+                &arbitration,
+            )
+            .unwrap();
+        call(
+            &mut transfer,
+            &root,
+            &arbitration,
+            Request::PublishPlugin {
+                name: "fixture".into(),
+                version: Some("1".into()),
+            },
+        )
+        .unwrap();
+        assert!(transfer.plugin_root(&root, &reference).is_err());
+        transfer.end_sync(Some(reference.lease)).unwrap();
+        let (directory, _, process_lease) = transfer.plugin_root(&root, &reference).unwrap();
+        let forged = ClientPluginRef {
+            cache_key: version('c'),
+            ..reference.clone()
+        };
+        assert!(transfer.plugin_root(&root, &forged).is_err());
+        let forged = ClientPluginRef {
+            authority: version('c'),
+            ..reference.clone()
+        };
+        assert!(transfer.plugin_root(&root, &forged).is_err());
+        transfer.release_lease(reference.lease);
+        assert!(transfer.plugin_root(&root, &reference).is_err());
+        directory.verify().unwrap();
+        assert_eq!(Arc::strong_count(&process_lease), 1);
+        reference.lease = "00000000-0000-4000-8000-000000000002".parse().unwrap();
+        assert!(transfer.plugin_root(&root, &reference).is_err());
+    }
+
+    #[test]
+    fn plug641_p3_cold_copy_bounds_modes_links_and_aborts() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().join("rustx");
+        let source = home.path().join("source");
+        fs::create_dir(&source).unwrap();
+        fs::write(source.join("plugin.json"), br#"{"name":"fixture"}"#).unwrap();
+        fs::write(source.join("peer"), b"fixture").unwrap();
+        fs::set_permissions(source.join("peer"), fs::Permissions::from_mode(0o755)).unwrap();
+        std::os::unix::fs::symlink("peer", source.join("alias")).unwrap();
+        std::os::unix::fs::symlink("../outside", source.join("escape")).unwrap();
+        fs::write(home.path().join("outside"), b"private").unwrap();
+        let directory = PackageDirectory::open(&source).unwrap();
+        let arbitration = Arbitration::new();
+        let mut transfer = Transfer::for_plugins();
+        let version = version('b');
+        call(
+            &mut transfer,
+            &root,
+            &arbitration,
+            Request::BeginSync {
+                authority: authority(),
+            },
+        )
+        .unwrap();
+        transfer.begin_package(&version).unwrap();
+        assert_eq!(
+            transfer
+                .capture_workspace(&directory, &source, &arbitration)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::PermissionDenied
+        );
+        assert!(transfer.sync.as_ref().unwrap().stage.is_none());
+        assert!(transfer.retain(&version).is_err());
+        fs::remove_file(source.join("escape")).unwrap();
+        let oversized = fs::File::create(source.join("too-large")).unwrap();
+        oversized.set_len(MAX_SKILL_BYTES + 1).unwrap();
+        transfer.begin_package(&version).unwrap();
+        assert!(
+            transfer
+                .capture_workspace(&directory, &source, &arbitration)
+                .is_err()
+        );
+        assert!(transfer.sync.as_ref().unwrap().stage.is_none());
+        fs::remove_file(source.join("too-large")).unwrap();
+        transfer.begin_package(&version).unwrap();
+        transfer
+            .capture_workspace(&directory, &source, &arbitration)
+            .unwrap();
+        let Reply::Published { package } = call(
+            &mut transfer,
+            &root,
+            &arbitration,
+            Request::PublishPlugin {
+                name: "fixture".into(),
+                version: None,
+            },
+        )
+        .unwrap() else {
+            panic!("plugin must publish");
+        };
+        let alias = root.join(PLUGIN_CACHE).join(package).join("alias");
+        assert_eq!(fs::read(&alias).unwrap(), b"fixture");
+        assert_eq!(
+            fs::symlink_metadata(alias).unwrap().permissions().mode() & 0o700,
+            0o700
+        );
+    }
+
+    #[test]
     fn missing_home_is_created_only_for_a_required_transfer_and_never_cleaned() {
         let temporary = tempfile::tempdir().unwrap();
         let home = temporary.path().join("missing/one/two/three");

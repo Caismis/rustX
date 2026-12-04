@@ -338,7 +338,7 @@ impl McpServerRuntime {
                         "stdio program must be non-empty".to_owned(),
                     ));
                 }
-                if !fixture_stdio {
+                if binding.plugin.is_some() || !fixture_stdio {
                     return Err(stdio_requires_binding());
                 }
                 let mut explicit_environment =

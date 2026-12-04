@@ -20,7 +20,16 @@ pub(crate) struct RetainedPlugin {
     pub(crate) reference: ClientPluginRef,
     pub(crate) lease: Arc<UserSkillLease>,
     pub(crate) descriptor: Arc<PluginDescriptor>,
-    pair: uuid::Uuid,
+    pub(crate) pair: uuid::Uuid,
+}
+
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct PluginIo {
+    pub(crate) marker_reads: std::sync::atomic::AtomicU64,
+    pub(crate) asset_opens: std::sync::atomic::AtomicU64,
+    pub(crate) transferred_bytes: std::sync::atomic::AtomicU64,
+    pub(crate) workspace_copies: std::sync::atomic::AtomicU64,
 }
 
 impl LocalExecutionEndpoint {
@@ -28,7 +37,7 @@ impl LocalExecutionEndpoint {
         self: &Arc<Self>,
         reference: &PluginRef,
         key: &PluginCacheKey,
-        source: &Path,
+        source: Option<&Path>,
         signal: &CancellationSignal,
         deadline: Instant,
     ) -> io::Result<Arc<RetainedPlugin>> {
@@ -58,7 +67,15 @@ impl LocalExecutionEndpoint {
             };
             begin(connection, &authority, signal, deadline)?;
             let result = retain_or_copy(
-                connection, reference, &package, &relative, source, signal, deadline,
+                connection,
+                reference,
+                &package,
+                &relative,
+                source,
+                signal,
+                deadline,
+                #[cfg(test)]
+                &self.plugin_io,
             );
             if result.as_ref().is_err_and(|error| {
                 error
@@ -94,7 +111,13 @@ impl LocalExecutionEndpoint {
                 collection: PackageCollection::Plugin,
             });
             let descriptor = crate::plugins::read_retained_descriptor(
-                connection, &package, reference, signal, deadline,
+                connection,
+                &package,
+                reference,
+                signal,
+                deadline,
+                #[cfg(test)]
+                &self.plugin_io.marker_reads,
             )?;
             let retained = Arc::new(RetainedPlugin {
                 root: root.clone(),
@@ -146,9 +169,10 @@ fn retain_or_copy(
     reference: &PluginRef,
     package: &ClientPluginRef,
     relative: &Path,
-    source: &Path,
+    source: Option<&Path>,
     signal: &CancellationSignal,
     deadline: Instant,
+    #[cfg(test)] plugin_io: &PluginIo,
 ) -> io::Result<()> {
     let version = &package.cache_key;
     let retain = Request::Retain {
@@ -160,19 +184,38 @@ fn retain_or_copy(
         Err(error) => return Err(error),
         Ok(_) => return Err(io::ErrorKind::InvalidData.into()),
     }
-    if exchange(
+    let source = source.ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::NotFound,
+            "exact retained plugin release is unavailable",
+        )
+    })?;
+    match exchange(
         connection,
         &Request::BeginPackage {
             version: version.clone(),
         },
         deadline,
-    )? != Reply::Accepted
-    {
-        return Err(io::ErrorKind::InvalidData.into());
+    )? {
+        Reply::Accepted => (),
+        Reply::VersionExists => {
+            return match exchange(connection, &retain, deadline)? {
+                Reply::Retained { package, .. } if package == relative => Ok(()),
+                _ => Err(io::ErrorKind::InvalidData.into()),
+            };
+        }
+        _ => return Err(io::ErrorKind::InvalidData.into()),
     }
     match reference.source.scope {
         PluginSourceScope::User => {
-            skill_sync::copy_plugin_package(connection, source, signal, deadline)?
+            skill_sync::copy_plugin_package(
+                connection,
+                source,
+                signal,
+                deadline,
+                #[cfg(test)]
+                plugin_io,
+            )?;
         }
         PluginSourceScope::Workspace => {
             let request = Request::CaptureWorkspace {
@@ -182,6 +225,10 @@ fn retain_or_copy(
             if exchange(connection, &request, deadline)? != Reply::Accepted {
                 return Err(io::ErrorKind::InvalidData.into());
             }
+            #[cfg(test)]
+            plugin_io
+                .workspace_copies
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
     }
     crate::package_io::check_cancelled(signal)?;

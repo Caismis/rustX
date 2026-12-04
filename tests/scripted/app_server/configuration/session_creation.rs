@@ -11,6 +11,9 @@ mod skill_root_identity;
 mod paired_release;
 
 #[cfg(target_os = "linux")]
+mod plugin_packages;
+
+#[cfg(target_os = "linux")]
 mod skill_review_regressions;
 
 #[cfg(target_os = "linux")]

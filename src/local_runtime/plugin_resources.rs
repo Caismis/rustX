@@ -124,6 +124,25 @@ impl PluginBindingSet {
         workspace: &PluginPackageLayers,
         session: Option<&BTreeMap<PluginBindingKey, SessionPluginOverride>>,
     ) -> Self {
+        Self::resolve_candidates(catalogs, user, workspace, session, false)
+    }
+
+    pub(crate) fn resolve_for_binding(
+        catalogs: &PluginCatalogs,
+        user: &PluginPackageLayers,
+        workspace: &PluginPackageLayers,
+        session: Option<&BTreeMap<PluginBindingKey, SessionPluginOverride>>,
+    ) -> Self {
+        Self::resolve_candidates(catalogs, user, workspace, session, true)
+    }
+
+    fn resolve_candidates(
+        catalogs: &PluginCatalogs,
+        user: &PluginPackageLayers,
+        workspace: &PluginPackageLayers,
+        session: Option<&BTreeMap<PluginBindingKey, SessionPluginOverride>>,
+        retained_pins: bool,
+    ) -> Self {
         let mut candidates: BTreeMap<_, Vec<_>> = BTreeMap::new();
         for (scope, layer) in [
             (PluginSourceScope::User, user),
@@ -150,7 +169,7 @@ impl PluginBindingSet {
             .filter_map(|(binding, mut shadowed)| {
                 let candidate = shadowed.pop()?;
                 let (state, diagnostics) =
-                    resolve_candidate(catalogs, &binding, &candidate, &shadowed);
+                    resolve_candidate(catalogs, &binding, &candidate, &shadowed, retained_pins);
                 shadowed.reverse();
                 Some((
                     binding,
@@ -224,12 +243,26 @@ impl PluginBindingSet {
                     .as_mut()
                     .ok_or(io::ErrorKind::NotConnected)?,
             };
-            let source = catalog.collection.join(reference.source.binding.as_str());
-            match endpoint.retain_plugin(reference, &plugin.cache_key, &source, signal, deadline) {
+            let live = catalog
+                .installations
+                .get(&reference.source.binding)
+                .and_then(|entry| entry.reference.as_ref())
+                == Some(reference);
+            let source = live.then(|| catalog.collection.join(reference.source.binding.as_str()));
+            match endpoint.retain_plugin(
+                reference,
+                &plugin.cache_key,
+                source.as_deref(),
+                signal,
+                deadline,
+            ) {
                 Ok(retained) => {
                     plugin.descriptor = retained.descriptor.clone();
                     binding.diagnostics = retained.descriptor.diagnostics.clone();
-                    if let Some(entry) = catalog.installations.get_mut(&reference.source.binding) {
+                    if live
+                        && let Some(entry) =
+                            catalog.installations.get_mut(&reference.source.binding)
+                    {
                         entry.descriptor = Some(retained.descriptor.clone());
                         entry.diagnostics = binding.diagnostics.clone();
                     }
@@ -269,8 +302,14 @@ impl PluginBindingSet {
             &PluginBindingKey,
             &PluginCacheKey,
             &BTreeMap<String, PluginMcpPolicy>,
+            Option<uuid::Uuid>,
         ) {
-            (&plugin.provenance.binding, &plugin.cache_key, &plugin.mcp)
+            (
+                &plugin.provenance.binding,
+                &plugin.cache_key,
+                &plugin.mcp,
+                plugin.retained.as_ref().map(|retained| retained.pair),
+            )
         }
         self.enabled()
             .map(identity)
@@ -283,6 +322,7 @@ fn resolve_candidate(
     binding: &PluginBindingKey,
     candidate: &PluginCandidate,
     shadowed: &[PluginCandidate],
+    retained_pins: bool,
 ) -> (PluginBindingState, Vec<PluginDiagnostic>) {
     let unavailable = |message| {
         (
@@ -348,13 +388,22 @@ fn resolve_candidate(
         };
         return (state, installation.diagnostics.clone());
     };
-    if pin.is_some_and(|pin| pin != reference)
-        || selector.is_some_and(|selector| !matches_selector(selector, reference))
+    let stale_pin = pin.filter(|pin| *pin != reference);
+    if stale_pin.is_some_and(|pin| {
+        !retained_pins
+            || pin.source != reference.source
+            || !matches!(pin.release, PluginRelease::Version(_))
+    }) || selector.is_some_and(|selector| !matches_selector(selector, reference))
     {
         return unavailable(
             "The selected source authority, version or refresh no longer matches the installation",
         );
     }
+    let reference = stale_pin.unwrap_or(reference);
+    let cache_key = stale_pin.map_or_else(
+        || cache_key.clone(),
+        |pin| PluginCacheKey::for_binding(pin, ""),
+    );
     // Session chooses bytes. The applicable host policy still belongs to the same installation.
     let policy = policy.or_else(|| {
         shadowed.iter().rev().find_map(|lower| {
@@ -373,7 +422,7 @@ fn resolve_candidate(
             binding: binding.clone(),
             reference: reference.clone(),
         },
-        cache_key: cache_key.clone(),
+        cache_key,
         descriptor: Arc::clone(descriptor),
         mcp: policy.cloned().unwrap_or_default(),
         retained: None,
