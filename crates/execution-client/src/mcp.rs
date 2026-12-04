@@ -50,7 +50,7 @@ const STARTUP_STDERR_BUDGET: Duration = Duration::from_millis(250);
 pub(crate) struct Sessions {
     entries: HashMap<OperationId, Entry>,
     lane: Arc<Lane>,
-    packages: Option<Arc<Mutex<crate::skills::UserSkills>>>,
+    packages: Option<crate::skills::PluginAccess>,
 }
 
 /// This owner never takes the data-lane Sessions lock or performs path admission.
@@ -156,7 +156,7 @@ enum Status {
 }
 
 impl Sessions {
-    pub(super) fn with_packages(packages: Arc<Mutex<crate::skills::UserSkills>>) -> Self {
+    pub(super) fn with_packages(packages: crate::skills::PluginAccess) -> Self {
         Self {
             packages: Some(packages),
             ..Self::default()
@@ -257,13 +257,10 @@ impl Sessions {
             return Reply::Failed(Failure::Capacity);
         }
         let plugin = if let McpLaunchRoot::Plugin(reference) = &launch.root {
-            let binding = self.packages.as_ref().and_then(|registry| {
-                registry
-                    .lock()
-                    .expect("Plugin packages")
-                    .plugin_launch(reference)
-                    .ok()
-            });
+            let binding = self
+                .packages
+                .as_ref()
+                .and_then(|packages| packages.launch(reference).ok());
             let Some(binding) = binding else {
                 return Reply::Failed(Failure::Unavailable);
             };
@@ -271,11 +268,11 @@ impl Sessions {
         } else {
             None
         };
-        let Some((spec, lifecycle, info)) =
-            launch_parameters(launch, operations, python, plugin.as_ref())
-        else {
-            return Reply::Failed(Failure::Invalid);
-        };
+        let (spec, lifecycle, info) =
+            match launch_parameters(launch, operations, python, plugin.as_ref()) {
+                Ok(parameters) => parameters,
+                Err(failure) => return Reply::Failed(failure),
+            };
         let (outgoing, requests) = mpsc::channel(MAX_PENDING_SENDS);
         let (replies, incoming) = mpsc::channel(1);
         let Some((signal, lane_task)) = self.lane.admit() else {
@@ -440,27 +437,28 @@ fn launch_parameters(
     operations: &Operations,
     python: &managed_python::Catalog,
     plugin: Option<&plugin_packages::LaunchBinding>,
-) -> Option<(InteractiveProcessSpec, ClientLifecycleMode, ClientInfo)> {
+) -> Result<(InteractiveProcessSpec, ClientLifecycleMode, ClientInfo), Failure> {
     if launch.versions.is_empty()
         || launch.versions.len() > ProtocolVersion::KNOWN_VERSIONS.len()
         || launch.args.len() > 128
         || launch.environment.len() > 128
         || operations.workspace_root().verify().is_err()
     {
-        return None;
+        return Err(Failure::Invalid);
     }
     let versions = launch
         .versions
         .iter()
         .map(|version| known_version(version))
-        .collect::<Option<Vec<_>>>()?;
+        .collect::<Option<Vec<_>>>()
+        .ok_or(Failure::Invalid)?;
     let legacy = launch.legacy_version.as_deref().map(known_version);
     let lifecycle = match legacy {
         Some(Some(version)) => ClientLifecycleMode::Auto {
             preferred_versions: versions,
             legacy_version: Some(version),
         },
-        Some(None) => return None,
+        Some(None) => return Err(Failure::Invalid),
         None => ClientLifecycleMode::Discover {
             preferred_versions: versions,
         },
@@ -479,30 +477,29 @@ fn launch_parameters(
             || !launch.cwd.as_os_str().is_empty()
             || launch.legacy_version.is_some()
         {
-            return None;
+            return Err(Failure::Invalid);
         }
-        return Some((python.prepared_launch(source, operations)?, lifecycle, info));
+        let spec = python
+            .prepared_launch(source, operations)
+            .ok_or(Failure::Invalid)?;
+        return Ok((spec, lifecycle, info));
     }
     if matches!(launch.root, McpLaunchRoot::Plugin(_)) {
-        return Some((
-            plugin_packages::launch_spec(plugin?, launch)?,
-            lifecycle,
-            info,
-        ));
+        let spec = plugin_packages::launch_spec(plugin.ok_or(Failure::Invalid)?, launch)?;
+        return Ok((spec, lifecycle, info));
     }
     if launch
         .cwd
         .components()
         .any(|part| !matches!(part, Component::Normal(_)))
     {
-        return None;
+        return Err(Failure::Invalid);
     }
     operations
         .workspace_root()
         .descend(&launch.cwd)
-        .ok()?
-        .verify()
-        .ok()?;
+        .and_then(|directory| directory.verify())
+        .map_err(|_| Failure::Invalid)?;
     let cwd = operations.workspace().join(&launch.cwd);
     // Classify the authored interpreter spelling on both sides, even when
     // the Client pins that executable through a Workspace symlink.
@@ -511,14 +508,16 @@ fn launch_parameters(
         operations.workspace(),
         &launch.program,
         launch.args,
-    )?;
+    )
+    .ok_or(Failure::Invalid)?;
     let program = client_program(
         operations.workspace_root(),
         operations.workspace(),
         &launch.cwd,
         launch.program,
-    )?;
-    Some((
+    )
+    .ok_or(Failure::Invalid)?;
+    Ok((
         InteractiveProcessSpec {
             cwd,
             program,
@@ -855,10 +854,12 @@ async fn run(
         None
     };
     *status.lock().expect("stdio MCP status") = Status::Settled {
-        failure: if proven {
-            failure
-        } else {
+        failure: if !proven {
             Some(Failure::SettlementUnconfirmed)
+        } else if startup_failed && process.spawn_failed() {
+            Some(Failure::Spawn)
+        } else {
+            failure
         },
         startup_stderr,
     };

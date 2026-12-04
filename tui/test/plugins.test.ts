@@ -15,7 +15,7 @@ const provenance = {binding: 'cad', reference};
 const registration = 'plugin:cad:tools';
 const components: PluginComponent[] = [
   {kind: 'skill', name: 'cad:check', raw_name: 'check', selected: true, provenance},
-  {kind: 'mcp', id: registration, raw_server: 'tools', transport: 'streamable_http', runs_on: 'server', preparation: 'ready', selection: [], selection_mode: 'exact', tool_count: 1, provenance},
+  {kind: 'mcp', id: registration, raw_server: 'tools', transport: 'streamable_http', runs_on: 'server', preparation: 'unavailable', preparation_diagnostic: 'Install missing-command on the Execution Client.', selection: [], selection_mode: 'exact', tool_count: 1, provenance},
   {kind: 'tool', id: registration, raw_tool: 'measure', exposed_name: 'cad__tools__measure', selected: false, provenance},
 ];
 
@@ -67,6 +67,12 @@ test('pre-Session Global inventory supports Server import and marks both missing
   assert.deepEqual(write.params, {target:{kind:'user'}, expected_revision:'directory', mutation:{kind:'plugin_directory',operation:{kind:'import',binding:'demo',source:{kind:'server',directory:'/incoming/demo'}}}});
   h.transport.respond(write.id, {type:'sources_written', revision:'new', configuration_revision:'1'}); await turn();
   h.key('\t'); await turn(); assert.match(h.screen(), /Choose a Session first/);
+});
+
+test('shows the MCP preparation diagnostic in plugin details', async t => {
+  const h = await openPanel(t);
+  await h.details();
+  assert.match(h.screen(), /Install missing-command on the Execution Client/);
 });
 
 test('list refresh, version check and force reload use distinct operations and receive fresh inventory', async t => {

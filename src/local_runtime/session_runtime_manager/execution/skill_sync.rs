@@ -1759,7 +1759,7 @@ fn sync_locked(
                         },
                         deadline.min(wire_deadline()),
                     )? {
-                        Reply::Retained { package, bytes } if package == path => {
+                        Reply::Retained { package, bytes, .. } if package == path => {
                             charge_retained(&mut total, bytes.get())?;
                             cached = Some(path);
                         }
@@ -1793,7 +1793,7 @@ fn sync_locked(
                 },
                 deadline.min(wire_deadline()),
             ) {
-                Ok(Reply::Retained { package, bytes })
+                Ok(Reply::Retained { package, bytes, .. })
                     if package == cache_path(authority, &version) =>
                 {
                     charge_retained(&mut total, bytes.get())?;
@@ -2267,7 +2267,7 @@ pub(super) fn copy_plugin_package(
     signal: &crate::runtime::CancellationSignal,
     deadline: Instant,
     #[cfg(test)] plugin_io: &super::package_sync::PluginIo,
-) -> io::Result<()> {
+) -> io::Result<Vec<PathBuf>> {
     let parent = path
         .parent()
         .ok_or(io::ErrorKind::InvalidInput)?
@@ -2288,12 +2288,14 @@ pub(super) fn copy_plugin_package(
         collection: &path,
         batch: EntryBatch::default(),
     };
+    let mut denied_paths = Vec::new();
     let result = copy_plugin_directory(
         connection,
         &source,
         &path,
         Path::new(""),
         &mut budget,
+        &mut denied_paths,
         #[cfg(test)]
         plugin_io,
     )
@@ -2304,7 +2306,8 @@ pub(super) fn copy_plugin_package(
         std::sync::atomic::Ordering::Relaxed,
     );
     result?;
-    source.verify()
+    source.verify()?;
+    Ok(denied_paths)
 }
 
 fn copy_plugin_directory(
@@ -2313,6 +2316,7 @@ fn copy_plugin_directory(
     path: &Path,
     relative: &Path,
     budget: &mut CopyBudget<'_>,
+    denied_paths: &mut Vec<PathBuf>,
     #[cfg(test)] plugin_io: &super::package_sync::PluginIo,
 ) -> io::Result<()> {
     let resolve = |relative: &Path| {
@@ -2333,7 +2337,16 @@ fn copy_plugin_directory(
         budget.entry()?;
         let child = relative.join(name);
         budget.path_bytes(&child)?;
-        let entry = resolve(&child)?;
+        let resolution = root.resolve_resource(path, &child)?;
+        let Some(entry) = resolution.entry else {
+            if resolution.link_paths.is_empty() {
+                return Err(io::ErrorKind::AlreadyExists.into());
+            }
+            if denied_paths.len() < rustx_execution_protocol::skills::MAX_PLUGIN_DENIALS {
+                denied_paths.push(child);
+            }
+            continue;
+        };
         let parent = std::sync::Arc::new(
             root.descend(
                 entry
@@ -2368,6 +2381,7 @@ fn copy_plugin_directory(
                 path,
                 &child,
                 budget,
+                denied_paths,
                 #[cfg(test)]
                 plugin_io,
             )?;

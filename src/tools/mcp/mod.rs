@@ -491,7 +491,6 @@ impl McpServerBinding {
                     headers: headers.clone(),
                 }
             }
-            crate::plugins::PluginMcpTransport::Sse { .. } => return None,
         };
         Some(Self {
             credentials: crate::credentials::SourceCredentials::default(),

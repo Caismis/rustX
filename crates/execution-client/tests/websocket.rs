@@ -846,6 +846,7 @@ fn websocket_skill_transfer_preserves_published_lease_after_recovery() {
         Reply::Retained {
             package,
             bytes: DecimalU64::new(1),
+            denied_paths: Vec::new(),
         }
     );
     assert_eq!(

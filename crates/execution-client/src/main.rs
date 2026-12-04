@@ -484,7 +484,9 @@ fn serve_session_with_cleanup(
         let result = match maintenance {
             Ok(_) => {
                 let mut state = DataState {
-                    mcp: mcp::Sessions::with_packages(skills.clone()),
+                    mcp: mcp::Sessions::with_packages(
+                        skills.lock().expect("Plugin packages").plugin_access(),
+                    ),
                     python: managed_python::Catalog::new(&admission.workspace),
                     changes: changes::Changes::default(),
                     workspace_observation: changes::WorkspaceObservation::default(),

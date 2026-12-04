@@ -1184,6 +1184,8 @@ pub enum Failure {
     Capacity,
     /// The session has closed or does not exist.
     Unavailable,
+    /// The executable or its interpreter could not be started.
+    Spawn,
     /// The peer negotiated no compatible revision.
     UnsupportedRevision,
     /// The handshake failed or expired.
@@ -1298,6 +1300,7 @@ impl Reply {
             Self::Closed
                 | Self::Failed(
                     Failure::Unavailable
+                        | Failure::Spawn
                         | Failure::Handshake
                         | Failure::UnsupportedRevision
                         | Failure::InvalidRecord

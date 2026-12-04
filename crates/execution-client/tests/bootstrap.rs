@@ -3153,7 +3153,8 @@ while IFS= read -r request; do :; done
     assert!(matches!(
         transfer(PackageRequest::PublishPlugin {
             name: "fixture".into(),
-            version: Some("1".into())
+            version: Some("1".into()),
+            denied_paths: Vec::new(),
         }),
         PackageReply::Published { .. }
     ));

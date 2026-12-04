@@ -535,7 +535,12 @@ async fn plug641_p4_four_machine_target_imports_publish_complete_packages() {
         let workspace = &fixture.workspaces[0];
         let project = json!({"kind":"workspace","directory":workspace});
         let host_source = plugin(&user_root(&fixture).join(".incoming"), "demo");
-        plugin(&workspace.join("incoming"), "demo");
+        let client_source = plugin(&workspace.join("incoming"), "demo");
+        for source in [&host_source, &client_source] {
+            std::fs::write(source.with_file_name("outside"), b"outside the package").unwrap();
+            std::os::unix::fs::symlink("absent", source.join("broken")).unwrap();
+            std::os::unix::fs::symlink("../outside", source.join("escape")).unwrap();
+        }
         let server = json!({"kind":"server","directory":host_source});
         let client =
             json!({"kind":"client","workspace":workspace,"relative_directory":"incoming/demo"});
@@ -555,6 +560,16 @@ async fn plug641_p4_four_machine_target_imports_publish_complete_packages() {
                 client,
             ),
         ] {
+            let manager = fixture.manager.clone();
+            fixture.manager.configuration.test_hooks.insert(
+                "before_plugin_import_copy",
+                move || {
+                    assert!(
+                        manager.applications.try_lock().is_some(),
+                        "package copying must allow unrelated application work"
+                    );
+                },
+            );
             let response = import(&connection, target, key, source).await;
             assert!(response.get("error").is_none(), "{key}: {response}");
             assert_eq!(
@@ -562,6 +577,14 @@ async fn plug641_p4_four_machine_target_imports_publish_complete_packages() {
                 b"complete package"
             );
             assert!(root.join(key).join("skills/check/SKILL.md").is_file());
+            for denied in ["broken", "escape"] {
+                assert_eq!(
+                    std::fs::symlink_metadata(root.join(key).join(denied))
+                        .unwrap_err()
+                        .kind(),
+                    std::io::ErrorKind::NotFound
+                );
+            }
             assert_eq!(
                 row(&list(&connection, target).await, key)["relationship"],
                 "unbound"
@@ -595,6 +618,136 @@ async fn plug641_p4_remove_vs_restore_vs_disable() {
         assert!(removed.get("error").is_none(), "{removed}");
         assert!(!path.exists());
         assert_eq!(row(&list(&connection, &user).await, "demo")["authored"]["enabled"], true);
+        fixture.close().await;
+    })).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn plug641_review_workspace_can_enable_a_user_installation() {
+    Box::pin(bounded(async {
+        let fixture = Fixture::with_session_count(None, 0).await;
+        fixture
+            .manager
+            .configure_local_sessions(vec![fixture.workspaces[0].clone()])
+            .unwrap();
+        let connection = connection(&fixture).await;
+        let workspace = json!({"kind":"workspace","directory":fixture.workspaces[0]});
+        let user = json!({"kind":"user"});
+        plugin(&user_root(&fixture), "demo");
+        for previously_enabled in [false, true] {
+            if previously_enabled {
+                binding(&connection, &workspace, "demo", Value::Null).await;
+                binding(&connection, &user, "demo", json!({"enabled":true})).await;
+                binding(&connection, &workspace, "demo", json!({"enabled":false})).await;
+            }
+            let references = result(
+                &connection,
+                "plugin/list",
+                json!({
+                    "target":workspace,"binding":"demo","section":"references","limit":32
+                }),
+            )
+            .await;
+            let reference = &references["page"]["data"][0]["item"];
+            assert_eq!(reference["source"]["scope"], "user");
+            binding(
+                &connection,
+                &workspace,
+                "demo",
+                json!({"enabled":true,"reference":reference["source"]}),
+            )
+            .await;
+            let page = list(&connection, &workspace).await;
+            let entry = row(&page, "demo");
+            assert_eq!(entry["effective_ref"], *reference, "{entry}");
+            assert_eq!(entry["desired_enabled"], true);
+        }
+        fixture.close().await;
+    }))
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn plug641_review_force_refresh_preserves_scope_authoring() {
+    Box::pin(bounded(async {
+        let fixture = Fixture::with_session_count(None, 0).await;
+        fixture
+            .manager
+            .configure_local_sessions(vec![fixture.workspaces[0].clone()])
+            .unwrap();
+        let connection = connection(&fixture).await;
+        let user = json!({"kind":"user"});
+        let workspace = json!({"kind":"workspace","directory":fixture.workspaces[0]});
+        plugin(&user_root(&fixture), "demo");
+        binding(&connection, &user, "demo", json!({"enabled":true})).await;
+        let before = list(&connection, &workspace).await;
+        let user_before = list(&connection, &user).await;
+        let token = &row(&before, "demo")["refresh_revision"];
+        let params =
+            json!({"target":workspace,"binding":"demo","expected_revision":token,"force":true});
+        let receipt = result(&connection, "plugin/refresh", params.clone()).await;
+        assert_eq!(receipt["result"]["changed"], true);
+        let after = list(&connection, &workspace).await;
+        assert_eq!(after["document_revision"], before["document_revision"]);
+        assert_eq!(
+            list(&connection, &user).await["document_revision"],
+            user_before["document_revision"]
+        );
+        assert_eq!(row(&after, "demo")["relationship"], "inherited");
+        assert!(row(&after, "demo")["authored"].is_null());
+        assert_ne!(
+            row(&after, "demo")["effective_ref"]["refresh"],
+            row(&before, "demo")["effective_ref"]["refresh"]
+        );
+        let replay = rpc(&connection, "plugin/refresh", params).await;
+        assert_eq!(replay["error"]["data"]["kind"], "source_conflict");
+        binding(&connection, &user, "demo", json!({"enabled":false})).await;
+        assert_eq!(
+            row(&list(&connection, &workspace).await, "demo")["relationship"],
+            "disabled"
+        );
+        fixture.close().await;
+    }))
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn plug641_review_force_refresh_advances_an_existing_workspace_pin() {
+    Box::pin(bounded(async {
+        let fixture = Fixture::with_session_count(None, 1).await;
+        let connection = connection(&fixture).await;
+        let project = &fixture.workspaces[0];
+        let path = plugin(&project.join(".agents/plugins"), "demo");
+        let config = project.join("rustx.toml");
+        let authored = std::fs::read_to_string(&config).unwrap()
+            + "\n[plugin_packages.demo]\nenabled = true\n";
+        std::fs::write(&config, &authored).unwrap();
+        let mut client = fixture.start_execution(0).await;
+        fixture.load(0).await.unwrap().unwrap();
+        let session = session_target(&fixture, 0);
+        let initial = list(&connection, &session).await;
+        let reference = &row(&initial, "demo")["effective_ref"];
+        let edit = edit_session(&connection, &session, &initial["session"]["settings_revision"],
+            json!({"kind":"bind","reference":reference})).await;
+        assert!(edit.get("error").is_none(), "{edit}");
+        let pinned = list(&connection, &session).await;
+        let refresh = result(&connection, "plugin/refresh", json!({
+            "target":session,"binding":"demo","expected_revision":row(&pinned, "demo")["refresh_revision"],"force":true
+        })).await;
+        assert_eq!(refresh["result"]["changed"], true);
+        let after = list(&connection, &session).await;
+        let pin = &row(&after, "demo")["local_override"]["reference"];
+        assert_eq!(pin["source"], reference["source"]);
+        assert_eq!(pin["release"], reference["release"]);
+        assert_ne!(pin["refresh"], reference["refresh"]);
+        assert_eq!(std::fs::read_to_string(&config).unwrap(), authored);
+        assert!(project.join(".agents/.rustx-plugin-state.json").is_file());
+        applied(&fixture, 0).await;
+        assert_eq!(row(&list(&connection, &session).await, "demo")["application"]["adopted_ref"], *pin);
+        assert!(path.is_dir());
+        fixture.manager.execution.close_session_admission(&fixture.sessions[0].id)
+            .unwrap().settle().await.unwrap();
+        assert!(client.wait().await.unwrap().success());
         fixture.close().await;
     })).await;
 }
@@ -649,6 +802,48 @@ async fn plug641_p4_source_write_rejects_wrong_client_and_stale_installation() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn plug641_review_inventory_explains_missing_client_dependencies() {
+    Box::pin(bounded(async {
+        let fixture = Fixture::with_session_count(None, 1).await;
+        let connection = connection(&fixture).await;
+        let path = plugin(&user_root(&fixture), "demo");
+        std::fs::write(path.join("mcp.json"), json!({
+            "$schema":"https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+            "mcpServers":{
+                "missing-bare":{"type":"stdio","command":"rustx-fixture-missing-executable"},
+                "missing-relative":{"type":"stdio","command":"./bin/missing"}
+            }
+        }).to_string()).unwrap();
+        let config = fixture.workspaces[0].join("rustx.toml");
+        let mut authored = std::fs::read_to_string(&config).unwrap();
+        authored.push_str("\n[agent.tools.sources]\n'plugin:demo:missing-bare' = 'all'\n'plugin:demo:missing-relative' = 'all'\n");
+        std::fs::write(config, authored).unwrap();
+        binding(&connection, &json!({"kind":"user"}), "demo", json!({"enabled":true})).await;
+        let mut client = fixture.start_execution(0).await;
+        fixture.load(0).await.unwrap().unwrap();
+        let page = result(&connection, "plugin/list", json!({
+            "target":session_target(&fixture, 0),"binding":"demo","section":"mcp","limit":32
+        })).await;
+        let components = page["page"]["data"].as_array().unwrap();
+        assert_eq!(components.len(), 2, "{page}");
+        for (server, command) in [
+            ("missing-bare", "rustx-fixture-missing-executable"),
+            ("missing-relative", "./bin/missing"),
+        ] {
+            let item = components.iter().map(|entry| &entry["item"])
+                .find(|item| item["raw_server"] == server).unwrap();
+            assert_eq!(item["preparation"], "unavailable", "{item}");
+            let diagnostic = item["preparation_diagnostic"].as_str().unwrap();
+            assert!(diagnostic.contains("Execution Client") && diagnostic.contains(command), "{diagnostic}");
+        }
+        fixture.manager.execution.close_session_admission(&fixture.sessions[0].id)
+            .unwrap().settle().await.unwrap();
+        assert!(client.wait().await.unwrap().success());
+        fixture.close().await;
+    })).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn plug641_p4_saved_pending_applied_and_partial_failure_have_distinct_facts() {
     Box::pin(bounded(async {
         let fixture = Fixture::with_session_count(None, 1).await;
@@ -671,7 +866,11 @@ async fn plug641_p4_saved_pending_applied_and_partial_failure_have_distinct_fact
         })).await;
         assert_eq!(refresh["result"]["changed"], true);
         probe.before_configuration_prepare.entered().await;
-        let pending = list(&connection, &session).await;
+        let refreshed = list(&connection, &session).await;
+        assert_eq!(refreshed["session"]["settings_revision"], before["session"]["settings_revision"]);
+        assert!(row(&refreshed, "demo")["local_override"].is_null());
+        assert_ne!(row(&refreshed, "demo")["refresh_revision"], row(&before, "demo")["refresh_revision"]);
+        let pending = refreshed;
         assert_eq!(row(&pending, "demo")["application"]["state"], "pending");
         probe.fail_configuration_once.store(true, std::sync::atomic::Ordering::SeqCst);
         probe.before_configuration_prepare.release();

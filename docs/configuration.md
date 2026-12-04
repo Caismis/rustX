@@ -541,7 +541,9 @@ schema. Bundled scripts and assets can live beside these files.
 
 Install a directory under `~/rustx/.agents/plugins/<binding>` on the Server
 for User scope, or `<workspace>/.agents/plugins/<binding>` on the Execution
-Client for Workspace scope. Installation makes a package available to enable.
+Client for Workspace scope. Use a real directory for the installation slot.
+Symlinks to installation directories are rejected. Installation makes a
+package available to enable.
 Sessions persist small choices under `SessionResources.plugins`. A Session
 has no package directory and its TOML rejects `plugin_packages`.
 
@@ -584,18 +586,25 @@ bindings claiming one manifest name, Session precedes Workspace, then User.
 The first binding in key order wins within a scope. Inventory identifies the
 collision. A bad manifest excludes the package, a malformed `mcp.json` excludes
 its MCP entries, and a bad Skill or server entry excludes only that component.
-Legacy HTTP+SSE entries receive an unsupported-transport diagnostic.
+Legacy HTTP+SSE entries receive an unsupported-transport diagnostic. Broken
+or escaping symlinks inside a package are skipped with a path diagnostic.
 
 A declared version can reuse the retained Client package across Sessions.
-Publish changed assets under a new version, or force reload at the affected
-scope. A normal refresh checks the manifest and reuses a matching version.
-Unversioned packages reuse the current binding incarnation and refresh to a new
-generation on explicit refresh. A fresh Client pairing also changes their key.
+Publish changed assets under a new version, or force reload the installation.
+Force reload advances the host-owned `.agents/.rustx-plugin-state.json`
+revision at the installation’s owning scope. User and Workspace TOML stay
+untouched, and inheriting Sessions continue to follow their source. An existing
+Session pin to the current release keeps that release and takes the new refresh
+revision. A normal refresh checks the manifest and reuses a matching version.
+Unversioned packages refresh to a new generation on explicit refresh. A fresh
+Client pairing also changes their key.
 A saved version pin can recover an older package while the selected Client
 retains the exact release. There is no permanent release archive.
 
 The stdio process sees the retained directory as `PLUGIN_ROOT` and writable
-installation data as `PLUGIN_DATA`. Updating, force reloading or pinning an
+installation data as `PLUGIN_DATA`. Install external commands and interpreters
+on the Execution Client. Plugin inventory shows launch failures for MCP servers
+in an adopted Session. Updating, force reloading or pinning an
 older release preserves that data. Different generations can run concurrently
 against it. The plugin author owns format compatibility and migration. Stop
 Sessions using the installation before a destructive migration. An operator

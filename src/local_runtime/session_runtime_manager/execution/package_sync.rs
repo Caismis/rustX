@@ -61,7 +61,7 @@ impl LocalExecutionEndpoint {
                 {
                     return Err(io::ErrorKind::AlreadyExists.into());
                 }
-                if let Some(path) = source.server_path() {
+                let denied_paths = if let Some(path) = source.server_path() {
                     skill_sync::copy_plugin_package(
                         connection,
                         path,
@@ -69,23 +69,29 @@ impl LocalExecutionEndpoint {
                         end,
                         #[cfg(test)]
                         &self.plugin_io,
-                    )?;
+                    )?
                 } else if let Some((path, endpoint)) = source.client_path() {
                     if !Arc::ptr_eq(self, endpoint) {
                         return Err(io::ErrorKind::PermissionDenied.into());
                     }
                     let relative_directory = super::workspace_entry(self.workspace(), path)?;
-                    if exchange(
+                    let Reply::PluginCaptured { denied_paths } = exchange(
                         connection,
                         &Request::CapturePluginImport {
                             relative_directory,
                             workspace_authority: authority.into(),
                         },
                         end,
-                    )? != Reply::Accepted
-                    {
+                    )?
+                    else {
                         return Err(io::ErrorKind::InvalidData.into());
-                    }
+                    };
+                    denied_paths
+                } else {
+                    return Err(io::ErrorKind::InvalidInput.into());
+                };
+                for path in denied_paths {
+                    crate::local_runtime::plugin_management::directory::log_denied_path(&path);
                 }
                 source.verify()?;
                 let request = Request::PublishPluginInstallation {
@@ -162,7 +168,7 @@ impl LocalExecutionEndpoint {
                     .get_ref()
                     .is_some_and(<dyn std::error::Error + Send + Sync>::is::<WriteOutcomeUnknown>)
             }) {
-                return result.map(|()| unreachable!());
+                return result.map(|_| unreachable!());
             }
             let cleanup_deadline = Instant::now() + Duration::from_secs(3);
             let ended = exchange(
@@ -172,7 +178,7 @@ impl LocalExecutionEndpoint {
                 },
                 cleanup_deadline,
             );
-            match ended {
+            let denied_paths = match ended {
                 Ok(Reply::SyncEnded) => result?,
                 Err(error) if connection.is_current() => {
                     connection.close();
@@ -183,14 +189,14 @@ impl LocalExecutionEndpoint {
                     connection.close();
                     return Err(io::Error::other(WriteOutcomeUnknown));
                 }
-            }
+            };
             let lease = Arc::new(UserSkillLease {
                 endpoint: self.clone(),
                 runtime: tokio::runtime::Handle::current(),
                 id: package.lease,
                 collection: PackageCollection::Plugin,
             });
-            let descriptor = crate::plugins::read_retained_descriptor(
+            let mut descriptor = crate::plugins::read_retained_descriptor(
                 connection,
                 &package,
                 reference,
@@ -199,6 +205,16 @@ impl LocalExecutionEndpoint {
                 #[cfg(test)]
                 &self.plugin_io.marker_reads,
             )?;
+            descriptor
+                .diagnostics
+                .extend(denied_paths.into_iter().map(|path| {
+                    crate::plugins::PluginDiagnostic::new(
+                        crate::plugins::PluginBoundary::PackagePath,
+                        crate::plugins::PluginDiagnosticCode::Invalid,
+                        path.to_string_lossy(),
+                        "Skipped a broken link or a link outside the plugin package",
+                    )
+                }));
             let retained = Arc::new(RetainedPlugin {
                 root: root.clone(),
                 reference: package,
@@ -257,13 +273,17 @@ fn retain_or_copy(
     signal: &CancellationSignal,
     deadline: Instant,
     #[cfg(test)] plugin_io: &PluginIo,
-) -> io::Result<()> {
+) -> io::Result<Vec<PathBuf>> {
     let version = &package.cache_key;
     let retain = Request::Retain {
         version: version.clone(),
     };
     match exchange(connection, &retain, deadline) {
-        Ok(Reply::Retained { package, .. }) if package == relative => return Ok(()),
+        Ok(Reply::Retained {
+            package,
+            denied_paths,
+            ..
+        }) if package == relative => return Ok(denied_paths),
         Err(error) if error.kind() == io::ErrorKind::NotFound => (),
         Err(error) => return Err(error),
         Ok(_) => return Err(io::ErrorKind::InvalidData.into()),
@@ -284,37 +304,41 @@ fn retain_or_copy(
         Reply::Accepted => (),
         Reply::VersionExists => {
             return match exchange(connection, &retain, deadline)? {
-                Reply::Retained { package, .. } if package == relative => Ok(()),
+                Reply::Retained {
+                    package,
+                    denied_paths,
+                    ..
+                } if package == relative => Ok(denied_paths),
                 _ => Err(io::ErrorKind::InvalidData.into()),
             };
         }
         _ => return Err(io::ErrorKind::InvalidData.into()),
     }
-    match reference.source.scope {
-        PluginSourceScope::User => {
-            skill_sync::copy_plugin_package(
-                connection,
-                source,
-                signal,
-                deadline,
-                #[cfg(test)]
-                plugin_io,
-            )?;
-        }
+    let denied_paths = match reference.source.scope {
+        PluginSourceScope::User => skill_sync::copy_plugin_package(
+            connection,
+            source,
+            signal,
+            deadline,
+            #[cfg(test)]
+            plugin_io,
+        )?,
         PluginSourceScope::Workspace => {
             let request = Request::CaptureWorkspace {
                 installation: reference.source.binding.as_str().to_owned(),
                 workspace_authority: reference.source.authority.clone(),
             };
-            if exchange(connection, &request, deadline)? != Reply::Accepted {
+            let Reply::PluginCaptured { denied_paths } = exchange(connection, &request, deadline)?
+            else {
                 return Err(io::ErrorKind::InvalidData.into());
-            }
+            };
             #[cfg(test)]
             plugin_io
                 .workspace_copies
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            denied_paths
         }
-    }
+    };
     crate::package_io::check_cancelled(signal)?;
     let publish = Request::PublishPlugin {
         name: reference.name.clone(),
@@ -322,11 +346,16 @@ fn retain_or_copy(
             PluginRelease::Version(version) => Some(version.clone()),
             PluginRelease::Unversioned => None,
         },
+        denied_paths: denied_paths.clone(),
     };
     match exchange(connection, &publish, deadline)? {
-        Reply::Published { package } if package == relative => Ok(()),
+        Reply::Published { package } if package == relative => Ok(denied_paths),
         Reply::VersionExists => match exchange(connection, &retain, deadline)? {
-            Reply::Retained { package, .. } if package == relative => Ok(()),
+            Reply::Retained {
+                package,
+                denied_paths,
+                ..
+            } if package == relative => Ok(denied_paths),
             _ => Err(io::ErrorKind::InvalidData.into()),
         },
         _ => Err(io::ErrorKind::InvalidData.into()),

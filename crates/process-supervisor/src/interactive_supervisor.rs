@@ -174,6 +174,7 @@ pub const ANCHOR_PID_FILE_ENV: &str = "RUSTX_INTERACTIVE_ANCHOR_PID_FILE";
 pub const INNER_EXIT_BEFORE_CONNECT_ENV: &str = "RUSTX_TEST_INTERACTIVE_INNER_EXIT_BEFORE_CONNECT";
 /// The inner supervisor's exit status for the test-only
 /// exits-before-connecting injection.
+pub(crate) const SERVER_SPAWN_FAILURE: &str = "cannot spawn the interactive server: ";
 const INNER_EXIT_BEFORE_CONNECT_STATUS: i32 = 43;
 /// Test-only injection: the inner supervisor's `setsid()` fails **after**
 /// its control connection is established and before `MSG_ANCHOR_READY`, so
@@ -1430,7 +1431,7 @@ pub fn run_inner(arguments: &[String]) -> i32 {
             let _ = write_frame(
                 &mut control,
                 MSG_PROCESS_CONTROL_FAILURE,
-                format!("cannot spawn the interactive server: {error}").as_bytes(),
+                format!("{SERVER_SPAWN_FAILURE}{error}").as_bytes(),
             );
             let _ = write_frame(&mut control, MSG_NO_OWNERSHIP, &[]);
             return INNER_EXIT_NORMAL;

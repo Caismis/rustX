@@ -166,7 +166,7 @@ export class PluginPanel implements PopupContent {
     if (this.#scope === 'session') return this.#sessionEdit({ kind: 'bind', reference: ref });
     const entry = this.#inventory!.entry!;
     this.#config({ unit: 'plugin_package', binding: entry.binding, authored: { ...entry.authored, enabled: true,
-      reference: { ...ref.source, ...(ref.release.kind === 'version' && { version: ref.release.version }) }, refresh: ref.refresh } });
+      reference: { ...ref.source, ...(ref.release.kind === 'version' && { version: ref.release.version }) } } });
   }
   #actions(): Choice[] {
     const inventory = this.#inventory;

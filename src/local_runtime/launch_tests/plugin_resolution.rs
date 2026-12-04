@@ -163,7 +163,7 @@ fn plug641_p1_session_disable_remove_pin_and_invalid_winner() {
         effective(&manager.resolve_session(&input).unwrap())[0].0,
         pin
     );
-    let token = force_local_plugin_refresh(&user_agents, key("cad")).unwrap();
+    let token = force_local_plugin_refresh(&user_agents, key("cad"), None).unwrap();
     let stale_pin = manager.resolve_session(&input).unwrap();
     assert!(matches!(
         stale_pin.plugin_bindings.bindings[&key("cad")].state,
@@ -236,7 +236,7 @@ fn plug641_p1_distinct_authorities_and_namespace_tie_are_deterministic() {
         selected.cache_key.storage_key()
     );
     let before = captured.source_revisions.clone();
-    force_local_plugin_refresh(&workspace_agents, key("b-local")).unwrap();
+    force_local_plugin_refresh(&workspace_agents, key("b-local"), None).unwrap();
     let refreshed = manager.resolve_session(&input).unwrap();
     assert_ne!(before, refreshed.source_revisions);
     assert!(!captured.same_capabilities(&refreshed));

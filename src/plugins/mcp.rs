@@ -42,11 +42,6 @@ pub enum PluginMcpTransport {
         #[serde(default)]
         headers: BTreeMap<String, String>,
     },
-    Sse {
-        url: String,
-        #[serde(default)]
-        headers: BTreeMap<String, String>,
-    },
 }
 
 #[derive(Deserialize)]
@@ -77,24 +72,34 @@ pub(super) fn parse_servers(
         .mcp_servers
         .into_iter()
         .filter_map(|(raw_server, value)| {
-            let result = serde_json::from_str::<PluginMcpTransport>(value.get())
-                .map_err(|_| "Invalid MCP server fields or transport")
-                .and_then(|transport| {
-                    transport.validate()?;
-                    Ok(transport)
-                });
-            let (code, message) = match result {
-                Ok(PluginMcpTransport::Sse { .. }) => (
+            #[derive(Deserialize)]
+            struct TransportKind<'a> {
+                #[serde(rename = "type")]
+                kind: &'a str,
+            }
+            let (code, message) = if serde_json::from_str::<TransportKind<'_>>(value.get())
+                .is_ok_and(|transport| transport.kind == "sse")
+            {
+                (
                     PluginDiagnosticCode::UnsupportedTransport,
                     "Legacy HTTP+SSE is unsupported",
-                ),
-                Ok(transport) => {
-                    return Some(PluginMcp {
-                        raw_server,
-                        transport,
+                )
+            } else {
+                let result = serde_json::from_str::<PluginMcpTransport>(value.get())
+                    .map_err(|_| "Invalid MCP server fields or transport")
+                    .and_then(|transport| {
+                        transport.validate()?;
+                        Ok(transport)
                     });
+                match result {
+                    Ok(transport) => {
+                        return Some(PluginMcp {
+                            raw_server,
+                            transport,
+                        });
+                    }
+                    Err(message) => (PluginDiagnosticCode::Invalid, message),
                 }
-                Err(message) => (PluginDiagnosticCode::Invalid, message),
             };
             diagnostics.push(PluginDiagnostic::new(
                 PluginBoundary::Server {
@@ -144,9 +149,7 @@ impl PluginMcpTransport {
                 }
                 Ok(())
             }
-            Self::StreamableHttp { url, headers } | Self::Sse { url, headers } => {
-                validate_http(url, headers)
-            }
+            Self::StreamableHttp { url, headers } => validate_http(url, headers),
         }
     }
 }

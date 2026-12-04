@@ -32,10 +32,13 @@ export function diagnosticLabel(item: PluginDiagnostic): string {
   return sanitizeField(`${item.severity} · ${item.code} · ${item.boundary.kind} ${item.relative_location} · ${item.message}`);
 }
 
-export function componentLabel(item: PluginComponent): string {
-  if (item.kind === 'mcp') return `${item.id} · ${item.transport} on ${item.runs_on} · ${item.preparation} · selection ${item.selection_mode ?? 'unknown'} · ${item.tool_count} tools`;
+function componentLines(item: PluginComponent): string[] {
+  if (item.kind === 'mcp') {
+    const summary = `${item.id} · ${item.transport} on ${item.runs_on} · ${item.preparation} · selection ${item.selection_mode ?? 'unknown'} · ${item.tool_count} tools`;
+    return item.preparation_diagnostic ? [summary, item.preparation_diagnostic] : [summary];
+  }
   const name = item.kind === 'skill' ? item.name : `${item.exposed_name} (${item.id}/${item.raw_tool})`;
-  return `${name} · ${item.selected == null ? 'selection unknown' : item.selected ? 'selected' : 'not selected'}`;
+  return [`${name} · ${item.selected == null ? 'selection unknown' : item.selected ? 'selected' : 'not selected'}`];
 }
 
 export function pluginDetail(inventory: PluginInventory, entry: PluginInventoryEntry): string {
@@ -46,6 +49,6 @@ export function pluginDetail(inventory: PluginInventory, entry: PluginInventoryE
     ...(entry.application?.adopted_ref ? [`Adopted · ${referenceLabel(entry.application.adopted_ref)}`] : []),
     ...(unit ? [`Capabilities · ${unit.status}${'diagnostic' in unit ? ` · ${unit.diagnostic}` : ''}`] : []),
     ...inventory.references.map(ref => `Installation · ${referenceLabel(ref)}`),
-    ...inventory.components.map(componentLabel), ...inventory.diagnostics.map(diagnosticLabel), ...inventory.page.diagnostics.map(diagnosticLabel)];
+    ...inventory.components.flatMap(componentLines), ...inventory.diagnostics.map(diagnosticLabel), ...inventory.page.diagnostics.map(diagnosticLabel)];
   return lines.filter(Boolean).map(line => sanitizeField(line)).join('\n\n');
 }

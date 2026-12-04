@@ -1560,11 +1560,7 @@ pub(super) fn authored_workspace_identity(
 ///
 /// Each package keeps its parsed frontmatter and marker bytes; only its
 /// runtime identity is qualified with the manifest name. The package root is
-/// the physical installation directory of the winning binding, so the
-/// published location is a real path that native Read reaches directly.
-///
-/// P3 owns the retained Client location of a bound Workspace package: this
-/// Admit plugin Skill identities from the same package as their instructions.
+/// the retained Client location when bound, or the physical installation.
 pub(in crate::local_runtime) fn plugin_skill_packages(
     catalogs: &super::super::plugin_resources::PluginCatalogs,
     bindings: &super::super::plugin_resources::PluginBindingSet,
@@ -1604,14 +1600,7 @@ pub(in crate::local_runtime) fn plugin_skill_packages(
             })
         })
         .collect();
-    // Two package directories may declare one frontmatter name; the first
-    // marker in canonical order owns the qualified identity.
-    packages.sort_by(|left, right| {
-        left.name()
-            .cmp(right.name())
-            .then_with(|| left.location().cmp(right.location()))
-    });
-    packages.dedup_by(|right, left| left.name() == right.name());
+    packages.sort_by(|left, right| left.name().cmp(right.name()));
     packages
 }
 

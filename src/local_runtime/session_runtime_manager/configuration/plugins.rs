@@ -15,10 +15,12 @@ use crate::local_runtime::{
         PluginSessionApplication, PluginSessionCut,
         directory::{self, ImportSource, LocalInstallation},
     },
-    plugin_resources::PluginSourceSelector,
     session_inputs::{SessionPluginEdit, SessionPluginOverride},
 };
-use crate::plugins::PluginRelease;
+use crate::plugins::{
+    PLUGIN_REFRESH_STATE, PluginRef, PluginRefreshState, PluginRelease, PluginSourceScope,
+    force_local_plugin_refresh,
+};
 use crate::runtime::identity::SessionId;
 
 impl SessionRuntimeManager {
@@ -161,9 +163,13 @@ impl SessionRuntimeManager {
         expected: &str,
         mutation: ConfigMutation,
     ) -> Result<SourceWriteReceipt, SettingsError> {
+        if endpoint.is_some() {
+            let result = self.commit_plugin_config(target, endpoint, expected, mutation);
+            return self.finish_plugin_transaction(target, true, self.applications.lock(), result);
+        }
         let application = self.applications.lock();
-        let result = self.commit_plugin_config(target, endpoint, expected, mutation);
-        self.finish_plugin_transaction(target, endpoint.is_some(), application, result)
+        let result = self.commit_plugin_config(target, None, expected, mutation);
+        self.finish_plugin_transaction(target, false, application, result)
     }
 
     fn commit_plugin_config(
@@ -238,7 +244,6 @@ impl SessionRuntimeManager {
         expected: &str,
         operation: PluginDirectoryOperation,
     ) -> Result<SourceWriteReceipt, SettingsError> {
-        let application = self.applications.lock();
         let endpoint = target_endpoint.map(Arc::as_ref);
         let inventory = self.scoped_plugin_inventory(target, endpoint)?;
         directory::check_directory(target, &inventory, expected)?;
@@ -252,6 +257,8 @@ impl SessionRuntimeManager {
         } else {
             &inventory.catalogs.user
         };
+        let transaction;
+        let mut application = None;
         let result = match operation {
             PluginDirectoryOperation::Import { binding, source } => {
                 let source = ImportSource::open(
@@ -274,21 +281,28 @@ impl SessionRuntimeManager {
                     Err(SettingsError::TransferRejected(
                         TransferRejection::NameTaken,
                     ))
-                } else if let Some(endpoint) = target_endpoint {
-                    let authority =
-                        directory::root_revision(target, &self.configuration, Some(endpoint))
-                            .map_err(directory::source_io)?;
-                    endpoint.import_plugin_installation(&source, &binding, &authority)
                 } else {
-                    let transaction = LocalInstallation::open(collection.clone())
-                        .map_err(directory::source_io)?;
-                    transaction.import(&source, &binding, || {
-                        directory::check_directory(
-                            target,
-                            &self.scoped_plugin_inventory(target, None)?,
-                            expected,
-                        )
-                    })
+                    #[cfg(test)]
+                    self.configuration
+                        .test_hooks
+                        .reach("before_plugin_import_copy");
+                    if let Some(endpoint) = target_endpoint {
+                        let authority =
+                            directory::root_revision(target, &self.configuration, Some(endpoint))
+                                .map_err(directory::source_io)?;
+                        endpoint.import_plugin_installation(&source, &binding, &authority)
+                    } else {
+                        transaction = LocalInstallation::open(collection.clone())
+                            .map_err(directory::source_io)?;
+                        transaction.import(&source, &binding, || {
+                            application = Some(self.applications.lock());
+                            directory::check_directory(
+                                target,
+                                &self.scoped_plugin_inventory(target, None)?,
+                                expected,
+                            )
+                        })
+                    }
                 }
             }
             PluginDirectoryOperation::Remove {
@@ -326,8 +340,9 @@ impl SessionRuntimeManager {
                         })
                         .map_err(directory::source_io)
                 } else {
-                    let transaction =
+                    transaction =
                         LocalInstallation::open(collection).map_err(directory::source_io)?;
+                    application = Some(self.applications.lock());
                     directory::check_directory(
                         target,
                         &self.scoped_plugin_inventory(target, None)?,
@@ -343,7 +358,12 @@ impl SessionRuntimeManager {
                 .and_then(|inventory| inventory.directory_revision)
                 .ok_or(SettingsError::Committed)
         });
-        self.finish_plugin_transaction(target, endpoint.is_some(), application, result)
+        self.finish_plugin_transaction(
+            target,
+            endpoint.is_some(),
+            application.unwrap_or_else(|| self.applications.lock()),
+            result,
+        )
     }
 
     fn finish_plugin_transaction(
@@ -392,6 +412,51 @@ impl SessionRuntimeManager {
         })
     }
 
+    fn advance_plugin_refresh(
+        &self,
+        source: &SourceTarget,
+        endpoint: Option<&LocalExecutionEndpoint>,
+        reference: &PluginRef,
+    ) -> std::io::Result<String> {
+        use std::io;
+
+        let binding = reference.source.binding.clone();
+        let expected = reference.refresh.as_deref();
+        let collection = directory::collection(source, &self.configuration);
+        let agents = collection.parent().expect("plugin collection parent");
+        let Some(endpoint) = endpoint else {
+            if source.workspace().is_some() {
+                return Err(io::ErrorKind::NotConnected.into());
+            }
+            return force_local_plugin_refresh(agents, binding, expected);
+        };
+        let path = agents.join(PLUGIN_REFRESH_STATE);
+        let relative = path
+            .strip_prefix(endpoint.workspace())
+            .map_err(io::Error::other)?;
+        let snapshot = endpoint.workspace_document(relative)?;
+        let mut state = snapshot
+            .document
+            .as_ref()
+            .map(|(bytes, _)| PluginRefreshState::decode(bytes))
+            .transpose()?
+            .unwrap_or_default();
+        let revision = state.advance(binding, expected)?;
+        let bytes = state.encode()?;
+        let original = snapshot
+            .document
+            .as_ref()
+            .map(|(_, stamp)| stamp.revision.as_str());
+        let deadline = directory::deadline();
+        endpoint.read_workspace_source(&path, deadline, |connection, relative| {
+            if connection.plugin_source_authority(deadline)? != reference.source.authority {
+                return Err(io::ErrorKind::AlreadyExists.into());
+            }
+            connection.write_file(relative, &bytes, original, |_| Ok(()))
+        })?;
+        Ok(revision)
+    }
+
     #[allow(clippy::too_many_lines)]
     pub(crate) fn refresh_plugin(
         &self,
@@ -408,7 +473,7 @@ impl SessionRuntimeManager {
         } else {
             self.scoped_plugin_inventory(target, endpoint)?
         };
-        let (mut reference, mut policy) = inventory
+        let (mut reference, local_policy) = inventory
             .refresh_source(&request.binding)
             .ok_or(SettingsError::Invalid)?;
         let current = inventory.refresh_token(&request.binding, &reference);
@@ -422,21 +487,81 @@ impl SessionRuntimeManager {
         }
         let release_changed = expected_release != current_release;
         let force = request.force || matches!(reference.release, PluginRelease::Unversioned);
-        if force {
-            reference.refresh = Some(format!("scope-{}", uuid::Uuid::new_v4().simple()));
+        let session = inventory.session();
+        let pin = session
+            .and_then(|session| session.settings.session_resources.as_ref())
+            .and_then(|resources| resources.plugins.get(&request.binding))
+            .and_then(|choice| match choice {
+                SessionPluginOverride::Bind(pin) => Some(pin),
+                SessionPluginOverride::Disabled => None,
+            });
+        let pin_release_changed =
+            pin.is_some_and(|pin| pin.name != reference.name || pin.release != reference.release);
+        let live_version = match &reference.release {
+            PluginRelease::Version(version) => Some(version),
+            PluginRelease::Unversioned => None,
+        };
+        let version_policy = local_policy.filter(|policy| {
+            policy.reference.as_ref().is_some_and(|selector| {
+                selector.version.is_some() && selector.version.as_ref() != live_version
+            })
+        });
+        if request.force && (pin_release_changed || version_policy.is_some()) {
+            return Err(SettingsError::Invalid.into());
         }
+
+        let session_endpoint = if let Some(session_id) = session_id
+            && reference.source.scope == PluginSourceScope::Workspace
+        {
+            self.configuration_endpoint(session_id)
+                .map_err(|_| SettingsError::ExecutionUnavailable)?
+        } else {
+            None
+        };
+        let workspace_endpoint = session_endpoint.as_deref().or(endpoint);
+        let observation_target = session.map_or_else(
+            || target.clone(),
+            |session| SourceTarget::Workspace {
+                directory: session.settings.cwd.clone(),
+            },
+        );
+        let source = match reference.source.scope {
+            PluginSourceScope::User => SourceTarget::User,
+            PluginSourceScope::Workspace => observation_target.clone(),
+        };
+        let source_endpoint = source.workspace().and(workspace_endpoint);
+        let document_revision = inventory.document.as_ref().map(|doc| doc.revision.clone());
         let mut changed = force || release_changed;
+        if force {
+            reference.refresh = Some(
+                self.advance_plugin_refresh(&source, source_endpoint, &reference)
+                    .map_err(|error| {
+                        if error.kind() == std::io::ErrorKind::AlreadyExists {
+                            let observed = if let Some(session_id) = session_id {
+                                self.session_plugin_inventory(session_id)
+                            } else {
+                                self.scoped_plugin_inventory(target, endpoint)
+                            };
+                            let actual = observed.ok().and_then(|inventory| {
+                                let (live, _) = inventory.refresh_source(&request.binding)?;
+                                Some(inventory.refresh_token(&request.binding, &live))
+                            });
+                            directory::conflict(
+                                target,
+                                &request.expected_revision,
+                                actual.as_deref().unwrap_or("unavailable"),
+                            )
+                        } else {
+                            directory::source_io(error)
+                        }
+                    })?,
+            );
+        }
         let mut settings_revision = None;
-        let application = if let Some(session) = inventory.session() {
+        let application = if let Some(session) = session {
             let session_id = &session.view.session_id;
-            let old = session
-                .settings
-                .session_resources
-                .as_ref()
-                .and_then(|resources| resources.plugins.get(&request.binding));
-            let change_pin = matches!(old, Some(SessionPluginOverride::Bind(pin)) if pin.release != reference.release);
-            changed |= change_pin;
-            settings_revision = Some(if force || change_pin {
+            settings_revision = Some(if pin.is_some() && (force || pin_release_changed) {
+                changed = true;
                 self.write_session_inputs_blocking(
                     session_id,
                     session.view.settings_revision,
@@ -448,61 +573,45 @@ impl SessionRuntimeManager {
                     }),
                 )?
             } else {
-                if release_changed {
-                    self.finish_plugin_transaction(
-                        &SourceTarget::Workspace {
-                            directory: session.settings.cwd.clone(),
-                        },
-                        true,
-                        self.applications.lock(),
-                        Ok(current.clone()),
-                    )?;
-                }
                 session.view.settings_revision
             });
+            if force || release_changed {
+                self.finish_plugin_transaction(
+                    &source,
+                    source_endpoint.is_some(),
+                    self.applications.lock(),
+                    Ok(current),
+                )?;
+            }
             self.configuration_application(session_id)
         } else {
-            let document = inventory
-                .document
-                .as_ref()
-                .ok_or(SettingsError::ExecutionUnavailable)?;
-            if force
-                || (release_changed
-                    && policy
-                        .reference
-                        .as_ref()
-                        .is_some_and(|selector| selector.version.is_some()))
+            let document_revision = document_revision.ok_or(SettingsError::ExecutionUnavailable)?;
+            if !request.force
+                && let Some(policy) = version_policy
             {
-                let version = policy
-                    .reference
-                    .as_ref()
-                    .and_then(|selector| selector.version.as_ref())
-                    .and_then(|_| match &reference.release {
+                let mut policy = policy.clone();
+                policy.reference.as_mut().expect("explicit version").version =
+                    match &reference.release {
                         PluginRelease::Version(version) => Some(version.clone()),
                         PluginRelease::Unversioned => None,
-                    });
-                policy.reference = Some(PluginSourceSelector {
-                    scope: reference.source.scope,
-                    binding: reference.source.binding,
-                    authority: Some(reference.source.authority),
-                    version,
-                });
-                policy.refresh = reference.refresh;
+                    };
+                changed = true;
                 self.write_plugin_config(
                     target,
                     endpoint,
-                    &document.revision,
+                    &document_revision,
                     ConfigMutation::PluginPackage {
                         binding: request.binding.clone(),
                         authored: Some(policy),
                     },
                 )?;
-            } else if release_changed {
+            }
+            if force || release_changed {
                 self.finish_plugin_transaction(
-                    target,
-                    endpoint.is_some(),
+                    &source,
+                    source_endpoint.is_some(),
                     self.applications.lock(),
-                    Ok(document.revision.clone()),
+                    Ok(document_revision),
                 )?;
             }
             self.applications.lock().view(&target.application_scope())

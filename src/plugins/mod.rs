@@ -23,7 +23,6 @@ pub use rustx_types::plugins::{
 };
 
 pub(crate) fn valid_refresh(value: &str) -> bool {
-    let value = value.strip_prefix("scope-").unwrap_or(value);
     value.len() == 32
         && value
             .bytes()

@@ -106,17 +106,29 @@ pub(super) struct Entry {
 }
 
 pub(super) fn resolve(root: &PackageDirectory, path: &Path, relative: &Path) -> io::Result<Entry> {
-    let entry = root
-        .resolve_resource(path, relative)?
-        .entry
-        .ok_or(io::ErrorKind::PermissionDenied)?;
+    resolve_copy_entry(root, path, relative)?.ok_or(io::ErrorKind::PermissionDenied.into())
+}
+
+pub(super) fn resolve_copy_entry(
+    root: &PackageDirectory,
+    path: &Path,
+    relative: &Path,
+) -> io::Result<Option<Entry>> {
+    let resolved = root.resolve_resource(path, relative)?;
+    let Some(entry) = resolved.entry else {
+        return if resolved.link_paths.is_empty() {
+            Err(io::ErrorKind::AlreadyExists.into())
+        } else {
+            Ok(None)
+        };
+    };
     if !entry.metadata.is_directory && !entry.metadata.is_file {
         return Err(io::ErrorKind::InvalidData.into());
     }
-    Ok(Entry {
+    Ok(Some(Entry {
         relative_path: entry.relative_path,
         metadata: entry.metadata,
-    })
+    }))
 }
 
 pub(super) fn verify_manifest(
@@ -204,29 +216,32 @@ pub(super) fn launch_binding(
 pub(super) fn launch_spec(
     package: &LaunchBinding,
     launch: rustx_execution_protocol::mcp::Launch,
-) -> Option<rustx_process_supervisor::interactive_process::InteractiveProcessSpec> {
+) -> Result<
+    rustx_process_supervisor::interactive_process::InteractiveProcessSpec,
+    rustx_execution_protocol::mcp::Failure,
+> {
+    use rustx_execution_protocol::mcp::Failure;
     use rustx_process_supervisor::interactive_process::InteractiveProcessSpec;
 
-    let root = package.root_path.to_str()?;
-    let data = package.data_path.to_str()?;
+    let root = package.root_path.to_str().ok_or(Failure::Invalid)?;
+    let data = package.data_path.to_str().ok_or(Failure::Invalid)?;
     let expand = |input: &str| expand_placeholders(input, root, data);
-    let program = launch.program.to_str()?;
+    let program = launch.program.to_str().ok_or(Failure::Invalid)?;
     let program = if let Some(path) = program.strip_prefix("./") {
-        let entry = launch_entry(&package.root, &package.root_path, Path::new(path))?;
-        if !entry.metadata.is_file {
-            return None;
-        }
+        let entry = launch_entry(&package.root, &package.root_path, Path::new(path))
+            .filter(|entry| entry.metadata.is_file)
+            .ok_or(Failure::Spawn)?;
         package.root_path.join(entry.relative_path)
     } else if program.is_empty()
         || matches!(program, "." | "..")
         || program.contains(['/', '\\', ':', '\0'])
         || program.chars().any(char::is_whitespace)
     {
-        return None;
+        return Err(Failure::Invalid);
     } else {
         launch.program
     };
-    let raw_cwd = launch.cwd.to_str()?;
+    let raw_cwd = launch.cwd.to_str().ok_or(Failure::Invalid)?;
     let expanded_cwd = expand(raw_cwd);
     let (base, base_path, relative) =
         if raw_cwd == "${PLUGIN_DATA}" || raw_cwd.starts_with("${PLUGIN_DATA}/") {
@@ -235,7 +250,7 @@ pub(super) fn launch_spec(
                 &package.data_path,
                 Path::new(&expanded_cwd)
                     .strip_prefix(&package.data_path)
-                    .ok()?,
+                    .map_err(|_| Failure::Invalid)?,
             )
         } else if raw_cwd == "${PLUGIN_ROOT}" || raw_cwd.starts_with("${PLUGIN_ROOT}/") {
             (
@@ -243,28 +258,27 @@ pub(super) fn launch_spec(
                 &package.root_path,
                 Path::new(&expanded_cwd)
                     .strip_prefix(&package.root_path)
-                    .ok()?,
+                    .map_err(|_| Failure::Invalid)?,
             )
         } else if raw_cwd.is_empty() || raw_cwd.starts_with("./") {
             (&package.root, &package.root_path, Path::new(&expanded_cwd))
         } else {
-            return None;
+            return Err(Failure::Invalid);
         };
-    let cwd = launch_entry(base, base_path, relative)?;
-    if !cwd.metadata.is_directory {
-        return None;
-    }
+    let cwd = launch_entry(base, base_path, relative)
+        .filter(|entry| entry.metadata.is_directory)
+        .ok_or(Failure::Invalid)?;
     let mut environment = launch
         .environment
         .into_iter()
         .map(|(key, value)| (key, expand(&value)))
         .collect::<std::collections::BTreeMap<_, _>>();
     if environment.contains_key("PLUGIN_ROOT") || environment.contains_key("PLUGIN_DATA") {
-        return None;
+        return Err(Failure::Invalid);
     }
     environment.insert("PLUGIN_ROOT".to_owned(), root.to_owned());
     environment.insert("PLUGIN_DATA".to_owned(), data.to_owned());
-    Some(InteractiveProcessSpec {
+    Ok(InteractiveProcessSpec {
         cwd: base_path.join(cwd.relative_path),
         program,
         args: launch
@@ -393,7 +407,7 @@ mod tests {
             "./../escape",
         ] {
             launch.cwd = cwd.into();
-            assert!(launch_spec(&binding, launch.clone()).is_none());
+            assert!(launch_spec(&binding, launch.clone()).is_err());
         }
         launch.cwd = "${PLUGIN_ROOT}/bin/..".into();
         assert_eq!(
@@ -403,7 +417,7 @@ mod tests {
         launch
             .environment
             .insert("PLUGIN_DATA".into(), "override".into());
-        assert!(launch_spec(&binding, launch).is_none());
+        assert!(launch_spec(&binding, launch).is_err());
     }
 
     #[test]

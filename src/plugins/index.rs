@@ -97,10 +97,17 @@ impl PluginRefreshState {
         Ok(state)
     }
 
-    /// Generate a replacement document for publication using the observed file revision as CAS.
+    /// Advance a refresh document only if this slot still has the observed generation.
     /// # Errors
-    /// Rejects attempts to exceed the bounded state document.
-    pub fn force(&mut self, binding: PluginBindingKey) -> io::Result<String> {
+    /// Rejects concurrent changes and attempts to exceed the document limit.
+    pub(crate) fn advance(
+        &mut self,
+        binding: PluginBindingKey,
+        expected: Option<&str>,
+    ) -> io::Result<String> {
+        if self.revisions.get(&binding).map(String::as_str) != expected {
+            return Err(io::ErrorKind::AlreadyExists.into());
+        }
         if self.revisions.len() >= MAX_INSTALLATIONS && !self.revisions.contains_key(&binding) {
             return Err(io::ErrorKind::FileTooLarge.into());
         }
@@ -108,13 +115,23 @@ impl PluginRefreshState {
         self.revisions.insert(binding, revision.clone());
         Ok(revision)
     }
+
+    pub(crate) fn encode(&self) -> io::Result<Vec<u8>> {
+        let limit =
+            usize::try_from(rustx_bounded_file::MAX_RESOURCE_BYTES).map_err(io::Error::other)?;
+        rustx_bounded_json::encode_capped_bytes(self, limit).map_err(io::Error::other)
+    }
 }
 
 /// Atomically advance the host-owned refresh revision for a local collection.
 /// The source transaction owns the surrounding collection revision check.
 /// # Errors
 /// Rejects invalid state and concurrent replacement of the refresh document.
-pub fn force_local_plugin_refresh(agents: &Path, binding: PluginBindingKey) -> io::Result<String> {
+pub fn force_local_plugin_refresh(
+    agents: &Path,
+    binding: PluginBindingKey,
+    expected: Option<&str>,
+) -> io::Result<String> {
     use std::io::Write;
 
     let directory = PackageDirectory::open(agents)?;
@@ -131,10 +148,8 @@ pub fn force_local_plugin_refresh(agents: &Path, binding: PluginBindingKey) -> i
     } else {
         PluginRefreshState::default()
     };
-    let revision = state.force(binding)?;
-    let limit =
-        usize::try_from(rustx_bounded_file::MAX_RESOURCE_BYTES).map_err(io::Error::other)?;
-    let bytes = rustx_bounded_json::encode_capped_bytes(&state, limit).map_err(io::Error::other)?;
+    let revision = state.advance(binding, expected)?;
+    let bytes = state.encode()?;
     target
         .stage(|file| file.write_all(&bytes))?
         .publish()?
@@ -362,7 +377,7 @@ impl PluginIndex {
                 PluginBoundary::PackagePath,
                 PluginDiagnosticCode::Invalid,
                 "",
-                "Installation must be a directory under the plugin collection",
+                "Installation must be a real directory under the plugin collection. Symlinked installation directories are unsupported.",
             ));
         }
         let reader = match PackageReader::open(access, path, budget) {

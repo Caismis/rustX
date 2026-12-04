@@ -882,11 +882,6 @@
               "$ref": "#/$defs/PluginSourceSelector"
             }
           ]
-        },
-        "refresh": {
-          "type": [
-            "string"
-          ]
         }
       },
       "required": [

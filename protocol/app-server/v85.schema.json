@@ -29846,12 +29846,6 @@
             }
           ]
         },
-        "refresh": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
         "mcp": {
           "type": "object",
           "additionalProperties": {
@@ -30067,6 +30061,12 @@
             "preparation": {
               "$ref": "#/$defs/PluginPreparation"
             },
+            "preparation_diagnostic": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "tool_count": {
               "type": "integer",
               "format": "uint",
@@ -30136,8 +30136,7 @@
       "type": "string",
       "enum": [
         "stdio",
-        "streamable_http",
-        "sse"
+        "streamable_http"
       ]
     },
     "PluginMachine": {

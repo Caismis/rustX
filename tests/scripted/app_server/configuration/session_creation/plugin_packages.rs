@@ -387,6 +387,7 @@ async fn plug641_p3_version_and_force_move_directory_and_adopted_binding() {
         force_local_plugin_refresh(
             &agents,
             PluginBindingKey::try_from("fixture".to_owned()).unwrap(),
+            None,
         )
         .unwrap();
         reconcile(&fixture, &SourceTarget::User).await;
@@ -628,6 +629,7 @@ async fn plug641_p3_nonversioned_reconnect_and_refresh_reload_once() {
         force_local_plugin_refresh(
             &agents,
             PluginBindingKey::try_from("fixture".to_owned()).unwrap(),
+            None,
         )
         .unwrap();
         let forced = copy(first_endpoint.clone(), capture(&first_endpoint), true)

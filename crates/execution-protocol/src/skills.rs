@@ -365,6 +365,8 @@ pub enum Request {
         name: String,
         /// Expected opaque version, if declared.
         version: Option<String>,
+        /// Bounded preview of uncontained paths omitted from the copy.
+        denied_paths: Vec<PathBuf>,
     },
     /// Discard a private stage, without deleting a published package.
     AbortPackage,
@@ -407,11 +409,23 @@ pub struct PackageIdentity {
     pub marker: EntryIdentity,
 }
 
+/// Maximum number of denied plugin paths retained for diagnostics.
+pub const MAX_PLUGIN_DENIALS: usize = 8;
+
+/// Validate the bounded preview of paths skipped during plugin capture.
+#[must_use]
+pub fn valid_plugin_denials(paths: &[PathBuf]) -> bool {
+    paths.len() <= MAX_PLUGIN_DENIALS && paths.iter().all(|path| valid_package_path(path))
+}
+
 /// The result of an inquiry.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub enum Reply {
     PluginInstallationChanged,
+    PluginCaptured {
+        denied_paths: Vec<PathBuf>,
+    },
     PluginFileMode {
         executable: bool,
     },
@@ -454,6 +468,8 @@ pub enum Reply {
     Retained {
         package: PathBuf,
         bytes: crate::DecimalU64,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        denied_paths: Vec<PathBuf>,
     },
     /// The immutable package was published; path is relative to the Client's
     /// official User Skill collection and names the package directory.

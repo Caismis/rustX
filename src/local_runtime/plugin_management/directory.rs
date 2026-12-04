@@ -226,6 +226,10 @@ pub(crate) fn conflict(target: &SourceTarget, expected: &str, actual: &str) -> S
     }
 }
 
+pub(crate) fn log_denied_path(path: &Path) {
+    tracing::warn!(relative_location = %path.display(), "Skipped a broken link or a link outside the plugin package");
+}
+
 fn import_source_denied() -> SettingsError {
     SettingsError::TransferRejected(
         crate::local_runtime::configuration::settings::TransferRejection::PluginImportSourceDenied,
@@ -456,7 +460,14 @@ impl CopyBudget {
         for name in source.names(self.entries)? {
             let path = relative.join(&name);
             self.entry(&path)?;
-            let observed = resolve(&path)?;
+            let resolution = root.resolve_resource(physical, &path)?;
+            let Some(observed) = resolution.entry else {
+                if resolution.link_paths.is_empty() {
+                    return Err(io::ErrorKind::AlreadyExists.into());
+                }
+                log_denied_path(&path);
+                continue;
+            };
             if observed.metadata.is_directory {
                 let child = create_directory(destination, name.as_os_str())?;
                 self.local(root, physical, &path, &child)?;
@@ -533,10 +544,16 @@ impl CopyBudget {
             for entry in page.entries {
                 let child = relative.join(&entry.name);
                 self.entry(&child)?;
-                let resolved = connection
+                let Some(resolved) = connection
                     .resolve_plugin_import_entry_until(root, &child, authority, self.deadline)?
                     .entry
-                    .ok_or(io::ErrorKind::InvalidData)?;
+                else {
+                    if entry.metadata.kind != EntryKind::Symlink {
+                        return Err(io::ErrorKind::AlreadyExists.into());
+                    }
+                    log_denied_path(&child);
+                    continue;
+                };
                 match resolved.1.kind {
                     EntryKind::Directory => {
                         let target = create_directory(destination, OsStr::new(&entry.name))?;

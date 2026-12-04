@@ -31,6 +31,23 @@ pub(super) struct UserSkills {
     panic_after_reply: bool,
 }
 
+/// A data-lane lookup only shares committed leases with the transfer worker.
+pub(super) struct PluginAccess {
+    root: Option<PathBuf>,
+    leases: Arc<Mutex<super::skill_transfer::LeaseRegistry>>,
+}
+
+impl PluginAccess {
+    pub(super) fn launch(
+        &self,
+        reference: &rustx_execution_protocol::skills::ClientPluginRef,
+    ) -> io::Result<super::plugin_packages::LaunchBinding> {
+        let root = self.root.as_deref().ok_or(io::ErrorKind::NotFound)?;
+        let retained = super::skill_transfer::Transfer::plugin_root(&self.leases, root, reference)?;
+        super::plugin_packages::launch_binding(root, reference, retained)
+    }
+}
+
 /// A Skill cleanup keeps its physical owner across bounded waits and lane recovery.
 #[derive(Default)]
 pub(super) struct SkillCleanup {
@@ -187,24 +204,21 @@ impl UserSkills {
         skills.and(plugins)
     }
 
+    pub(super) fn plugin_access(&self) -> PluginAccess {
+        PluginAccess {
+            root: self.root.clone(),
+            leases: self.plugins.plugin_leases(),
+        }
+    }
+
     pub(super) fn plugin_root(
         &self,
         reference: &rustx_execution_protocol::skills::ClientPluginRef,
     ) -> io::Result<(PackageDirectory, PathBuf, Arc<File>)> {
-        self.plugins.plugin_root(
+        super::skill_transfer::Transfer::plugin_root(
+            &self.plugins.plugin_leases(),
             self.root.as_deref().ok_or(io::ErrorKind::NotFound)?,
             reference,
-        )
-    }
-
-    pub(super) fn plugin_launch(
-        &self,
-        reference: &rustx_execution_protocol::skills::ClientPluginRef,
-    ) -> io::Result<super::plugin_packages::LaunchBinding> {
-        super::plugin_packages::launch_binding(
-            self.root.as_deref().ok_or(io::ErrorKind::NotFound)?,
-            reference,
-            self.plugin_root(reference)?,
         )
     }
 
@@ -1032,6 +1046,24 @@ mod tests {
     use super::*;
     use std::fs;
     use std::time::Duration;
+
+    #[test]
+    fn plug641_mcp_launch_checks_leases_while_transfer_is_locked() {
+        let home = tempfile::tempdir().unwrap();
+        let registry = Mutex::new(UserSkills::from_home(Some(home.path().to_path_buf())));
+        let transfer = registry.lock().unwrap();
+        let access = transfer.plugin_access();
+        let reference = rustx_execution_protocol::skills::ClientPluginRef {
+            authority: "a".repeat(64),
+            cache_key: "b".repeat(64),
+            lease: "00000000-0000-4000-8000-000000000001".parse().unwrap(),
+        };
+        assert_eq!(
+            access.launch(&reference).err().unwrap().kind(),
+            io::ErrorKind::PermissionDenied
+        );
+        drop(transfer);
+    }
 
     #[test]
     fn terminal_cleanup_does_not_start_after_an_expired_cutoff() {

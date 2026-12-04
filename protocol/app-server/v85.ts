@@ -7105,6 +7105,7 @@ export type PluginComponent =
       selection?: SourceToolSelection | null;
       selection_mode?: PluginSelectionMode | null;
       preparation: PluginPreparation;
+      preparation_diagnostic?: string | null;
       tool_count: number;
       probe_revision?: string | null;
       provenance: PluginProvenance;
@@ -7122,7 +7123,7 @@ export type PluginComponent =
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "PluginTransport".
  */
-export type PluginTransport = 'stdio' | 'streamable_http' | 'sse';
+export type PluginTransport = 'stdio' | 'streamable_http';
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "PluginMachine".
@@ -11245,7 +11246,6 @@ export interface ModelLayer {
 export interface PluginPackageLayer {
   enabled: boolean;
   reference?: PluginSourceSelector | null;
-  refresh?: string | null;
   mcp?: {
     [k: string]: PluginMcpPolicy;
   };

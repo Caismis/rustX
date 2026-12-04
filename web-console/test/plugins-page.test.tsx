@@ -17,7 +17,7 @@ const installed: PluginInventoryEntry = {
   installation_revision: 'install-1', refresh_revision: 'release-1', owner: 'user', relationship: 'owned', desired_enabled: true,
   effective_ref: reference, authored: { enabled: true }, shadowed_scopes: [], skill_count: 1, mcp_count: 1, diagnostics: [],
 };
-const open = async (globalEnabled = true) => {
+const open = async (globalEnabled = true, preparationDiagnostic?: string) => {
   let entry: PluginInventoryEntry | undefined = globalEnabled ? installed : {
     ...installed, authored: undefined, effective_ref: undefined, owner: undefined,
     relationship: 'unbound', desired_enabled: false,
@@ -51,7 +51,8 @@ const open = async (globalEnabled = true) => {
       kind: 'skill', name: 'cad:check', raw_name: 'check', selected: skillSelected, provenance,
     }}] : section === 'mcp' ? [{ kind: 'component', item: {
       kind: 'mcp', id: 'plugin:cad:tools', raw_server: 'tools', transport: 'stdio', runs_on: 'execution_client',
-      selection, selection_mode: 'exact', preparation: 'unprepared', tool_count: 0, provenance,
+      selection, selection_mode: 'exact', preparation: preparationDiagnostic ? 'unavailable' : 'unprepared',
+      preparation_diagnostic: preparationDiagnostic, tool_count: 0, provenance,
     }}] : !section && row ? [{ kind: 'entry', item: row }] : [];
     return { target: scope === 'user' ? { kind: 'user' } : { kind: 'workspace', directory: '/workspace/B' }, authority: 'server',
       revision: `cut-${revision}`, document_revision: `doc-${revision}`, directory_revision: `directory-${revision}`,
@@ -124,6 +125,14 @@ it.each([true, false])('binds the Global installation when enabling in Workspace
   }));
   await screen.findByRole('button', { name: 'Disable in this workspace' });
   expect(screen.queryByText('Unavailable', { exact: true })).toBeNull();
+});
+
+it('shows the Execution Client startup diagnostic next to the MCP server', async () => {
+  const message = 'Install missing-command on the Execution Client.';
+  await open(true, message);
+  await detail();
+  const server = screen.getByRole('heading', { name: 'tools' }).parentElement!;
+  expect(within(server).getByText(message)).toBeTruthy();
 });
 
 it('submits exact member and permission edits and keeps the three refresh actions separate', async () => {

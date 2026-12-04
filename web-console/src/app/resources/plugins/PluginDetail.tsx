@@ -169,6 +169,7 @@ function PluginMcp({ entry, server, tools, enabled, edit, loadTools }: {
     <div><code>{server.id}</code>{' · '}{tx(`resources:plugins.transport-${server.transport}`)}{' · '}{tx(`resources:plugins.${server.runs_on === 'server' ? 'server' : 'execution-client'}`)}</div>
     <div><span className={pluginBadge}>{tx(`resources:plugins.preparation-${server.preparation}`)}</span>{' '}
       <span className={pluginBadge}>{tx(`resources:plugins.selection-${server.selection_mode ?? 'unknown'}`)}</span></div>
+    {server.preparation_diagnostic && <p className="m-0">{server.preparation_diagnostic}</p>}
     <div className={actionRow}>
       {(['all', 'none', 'inherit'] as const).map(kind => <Button key={kind} size="sm" variant="outline" disabled={!enabled}
         onClick={() => void edit({ unit: 'plugin_tool_selection', id: server.id, edit: { kind } })}>{tx(`resources:plugins.tools-${kind}`)}</Button>)}

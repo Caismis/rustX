@@ -445,7 +445,7 @@ fn plug641_p1_versionless_binding_and_force_change_index_once() {
     assert_ne!(cache_key(&warm), cache_key(&fresh));
     assert_eq!(warm.revision, fresh.revision);
     put_skill(&package, "review", "name: review\ndescription: forced");
-    let token = force_local_plugin_refresh(&agents, key("cad")).unwrap();
+    let token = force_local_plugin_refresh(&agents, key("cad"), None).unwrap();
     let forced = capture(&index, "new binding");
     assert_ne!(forced.revision, fresh.revision);
     assert_ne!(cache_key(&forced), cache_key(&fresh));

@@ -649,8 +649,13 @@ impl LocalConnection {
                     && valid_cache_id(workspace_authority)
                     && valid_cache_id(revision)
             }
-            Request::PublishPlugin { name, version } => {
+            Request::PublishPlugin {
+                name,
+                version,
+                denied_paths,
+            } => {
                 collection == PackageCollection::Plugin
+                    && rustx_execution_protocol::skills::valid_plugin_denials(denied_paths)
                     && name.len() <= 1024
                     && version
                         .as_ref()
@@ -696,11 +701,21 @@ impl LocalConnection {
         let matched = match (request, &response) {
             (
                 Request::Retain { .. },
-                ClientReply::UserSkills(Reply::Retained { package, bytes }),
+                ClientReply::UserSkills(Reply::Retained {
+                    package,
+                    bytes,
+                    denied_paths,
+                }),
             ) => {
                 valid_package_path(package)
                     && bytes.get() <= rustx_execution_protocol::skills::MAX_SKILL_BYTES
+                    && (collection == PackageCollection::Plugin || denied_paths.is_empty())
+                    && rustx_execution_protocol::skills::valid_plugin_denials(denied_paths)
             }
+            (
+                Request::CaptureWorkspace { .. } | Request::CapturePluginImport { .. },
+                ClientReply::UserSkills(Reply::PluginCaptured { denied_paths }),
+            ) => rustx_execution_protocol::skills::valid_plugin_denials(denied_paths),
             (
                 Request::Publish | Request::PublishPlugin { .. },
                 ClientReply::UserSkills(Reply::Published { package }),
@@ -715,8 +730,6 @@ impl LocalConnection {
                 | Request::BeginFile { .. }
                 | Request::Chunk { .. }
                 | Request::EndFile
-                | Request::CaptureWorkspace { .. }
-                | Request::CapturePluginImport { .. }
                 | Request::AbortPackage,
                 ClientReply::UserSkills(Reply::Accepted),
             )
@@ -1362,7 +1375,8 @@ impl LocalConnection {
                     state
                         && matches!(
                             failure,
-                            Failure::Handshake
+                            Failure::Spawn
+                                | Failure::Handshake
                                 | Failure::UnsupportedRevision
                                 | Failure::InvalidRecord
                                 | Failure::Transport

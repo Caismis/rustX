@@ -236,6 +236,7 @@ pub enum PluginComponent {
         selection: Option<SourceToolSelection>,
         selection_mode: Option<PluginSelectionMode>,
         preparation: PluginPreparation,
+        preparation_diagnostic: Option<String>,
         tool_count: usize,
         probe_revision: Option<String>,
         provenance: PluginProvenance,
@@ -254,7 +255,6 @@ pub enum PluginComponent {
 pub enum PluginTransport {
     Stdio,
     StreamableHttp,
-    Sse,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -572,52 +572,49 @@ impl PluginInventory {
     pub(crate) fn refresh_source(
         &self,
         key: &PluginBindingKey,
-    ) -> Option<(PluginRef, PluginPackageLayer)> {
+    ) -> Option<(PluginRef, Option<&PluginPackageLayer>)> {
         if matches!(
             self.authority,
             PluginObservation::LastObserved | PluginObservation::Unavailable
         ) {
             return None;
         }
-        let entry = self.bindings.bindings.get(key);
-        let selector = match entry.map(|entry| &entry.candidate) {
-            Some(PluginCandidate::Authored { scope, policy }) => policy
+        let (scope, slot, authority) = match &self.bindings.bindings.get(key)?.candidate {
+            PluginCandidate::Authored { scope, policy } if policy.enabled => policy
                 .reference
                 .as_ref()
-                .map_or((*scope, key), |source| (source.scope, &source.binding)),
-            Some(PluginCandidate::Session(SessionPluginOverride::Bind(pin))) => {
-                (pin.source.scope, &pin.source.binding)
-            }
-            Some(PluginCandidate::Session(SessionPluginOverride::Disabled)) | None => return None,
+                .map_or((*scope, key, None), |source| {
+                    (source.scope, &source.binding, source.authority.as_ref())
+                }),
+            PluginCandidate::Session(SessionPluginOverride::Bind(pin)) => (
+                pin.source.scope,
+                &pin.source.binding,
+                Some(&pin.source.authority),
+            ),
+            _ => return None,
         };
         let live = self
             .catalogs
-            .get(selector.0)?
+            .get(scope)?
             .installations
-            .get(selector.1)?
+            .get(slot)?
             .reference
             .clone()?;
-        let policy = match entry.map(|entry| &entry.candidate) {
-            Some(PluginCandidate::Authored { policy, .. }) if policy.enabled => policy.clone(),
-            Some(PluginCandidate::Session(SessionPluginOverride::Bind(pin)))
-                if pin.source == live.source =>
-            {
-                PluginPackageLayer {
-                    enabled: true,
-                    reference: None,
-                    refresh: None,
-                    mcp: BTreeMap::new(),
-                }
-            }
-            _ => return None,
-        };
-        Some((live, policy))
+        if authority.is_some_and(|authority| *authority != live.source.authority) {
+            return None;
+        }
+        Some((live, self.local_authoring.get(key)))
     }
 
     pub(crate) fn refresh_token(&self, key: &PluginBindingKey, reference: &PluginRef) -> String {
         format!(
             "{}:{}",
-            evidence(&(&self.refresh_revision, key, &reference.source)),
+            evidence(&(
+                &self.refresh_revision,
+                key,
+                &reference.source,
+                &reference.refresh
+            )),
             evidence(&(&reference.name, &reference.release))
         )
     }
@@ -959,14 +956,14 @@ impl PluginInventory {
                     crate::tools::mcp::plugin_registration(&reference.name, &server.raw_server);
                 let source = ToolSourceId::Mcp(id.clone());
                 let adopted = adopted.filter(|cut| adopted_reference(cut, key) == Some(reference));
-                let preparation = match adopted
+                let (preparation, preparation_diagnostic) = match adopted
                     .and_then(|cut| cut.resources.capability_availability().get(&source))
                 {
-                    Some(CapabilitySourceState::Ready) => PluginPreparation::Ready,
-                    Some(CapabilitySourceState::Unavailable { .. }) => {
-                        PluginPreparation::Unavailable
+                    Some(CapabilitySourceState::Ready) => (PluginPreparation::Ready, None),
+                    Some(CapabilitySourceState::Unavailable { reason }) => {
+                        (PluginPreparation::Unavailable, Some(reason.clone()))
                     }
-                    _ => PluginPreparation::Unprepared,
+                    _ => (PluginPreparation::Unprepared, None),
                 };
                 let (transport, runs_on) = match server.transport {
                     PluginMcpTransport::Stdio { .. } => {
@@ -975,7 +972,6 @@ impl PluginInventory {
                     PluginMcpTransport::StreamableHttp { .. } => {
                         (PluginTransport::StreamableHttp, PluginMachine::Server)
                     }
-                    PluginMcpTransport::Sse { .. } => (PluginTransport::Sse, PluginMachine::Server),
                 };
                 let tools = adopted
                     .into_iter()
@@ -1033,6 +1029,7 @@ impl PluginInventory {
                     selection: selection.cloned(),
                     selection_mode,
                     preparation,
+                    preparation_diagnostic,
                     tool_count: tools.len(),
                     probe_revision: self
                         .bindings
