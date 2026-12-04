@@ -201,6 +201,8 @@ export interface PresentationState {
   capabilities: CapabilityView;
   /** The active runtime resource generation: context files, agent profile. */
   resources: RuntimeClientResourcesView;
+  /** Published origins for visible qualified Skills when the inspection is deferred. */
+  pluginSkillOrigins?: readonly import('../../../protocol/app-server/v85.ts').SkillProvenance[];
   /** The session's *desired* model configuration. */
   sessionModel: SessionModelView | null;
   /** Availability and deferral published by the native Session model owner. */

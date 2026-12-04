@@ -87,6 +87,15 @@ import { sameTarget } from "../../../protocol/app-server/attachment-identity.ts"
 import type { Request1 } from "../../../protocol/app-server/v85.ts";
 import { SessionReaders, TRANSCRIPT_PROJECTION_PAGE_LIMIT } from "./session-readers.ts";
 
+interface SkillOriginsRead {
+  epoch: number;
+  revision: string;
+  capabilities: string;
+  request: Promise<void>;
+  failed: boolean;
+  rows?: PresentationState['pluginSkillOrigins'];
+}
+
 type StateListener = (state: PresentationState) => void;
 type SnapshotListener = () => void;
 type ClosedListener = () => void;
@@ -301,9 +310,37 @@ export class AppServerSession {
     return this.#client.closed !== undefined || this.#client.callbacks.canAnswer(interaction);
   }
 
+  #skillOrigins?: SkillOriginsRead;
+
+  ensurePluginSkillOrigins(retry = false): Promise<void> {
+    const { resources, capabilities } = this.#state;
+    if (!this.controlReady || resources.inspection || resources.revision == null) return Promise.resolve();
+    const cached = this.#skillOrigins;
+    if (cached && this.#ownsSkillOrigins(cached) && !(retry && cached.failed)) return cached.request;
+    const names = new Set(capabilities.skills?.map(skill => skill.name).filter(name => name.includes(':')));
+    if (!names.size) return Promise.resolve();
+    const request = this.#reads.pluginSkillOrigins(names, resources.revision).then(rows => {
+      if (!this.#ownsSkillOrigins(read)) return;
+      read.rows = rows;
+      this.#publish();
+    }).catch(error => {
+      read.failed = true;
+      throw error;
+    });
+    const read: SkillOriginsRead = { epoch: this.#epoch, revision: resources.revision, capabilities: capabilities.revision, request, failed: false };
+    this.#skillOrigins = read;
+    return request;
+  }
+
+  #ownsSkillOrigins(read: SkillOriginsRead) {
+    return this.cancellationReady && this.#epoch === read.epoch && this.#state.resources.revision === read.revision && this.#state.capabilities.revision === read.capabilities;
+  }
+
   get state(): PresentationState {
-    const pendingInteractions = this.#state.pendingInteractions.filter(item => this.interactionVisible(item.interaction));
-    return pendingInteractions.length === this.#state.pendingInteractions.length ? this.#state : { ...this.#state, pendingInteractions };
+    const origins = this.#skillOrigins;
+    const state = origins?.rows && this.#ownsSkillOrigins(origins) ? { ...this.#state, pluginSkillOrigins: origins.rows } : this.#state;
+    const pendingInteractions = state.pendingInteractions.filter(item => this.interactionVisible(item.interaction));
+    return pendingInteractions.length === state.pendingInteractions.length ? state : { ...state, pendingInteractions };
   }
 
   /** How many authoritative repairs this attachment has performed. */

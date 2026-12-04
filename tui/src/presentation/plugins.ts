@@ -14,7 +14,8 @@ export function pluginOrigin(plugin: PluginProvenance): string {
 }
 
 export function skillPlugin(state: PresentationState, skill: { name: string; location: string }) {
-  return state.resources.inspection?.skills.find(item => item.name === skill.name && item.location === skill.location)?.plugin;
+  const origins = state.resources.inspection?.skills ?? state.pluginSkillOrigins;
+  return origins?.find(item => item.name === skill.name && item.location === skill.location)?.plugin;
 }
 
 export function pluginRow(entry: PluginInventoryEntry): string {

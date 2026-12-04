@@ -476,7 +476,7 @@ it("live profile selection crosses the real TUI/App Server boundary while the or
   }
 });
 
-it('imports, enables, checks and removes a Global plugin before opening a Session', { skip: SKIP }, async () => {
+it('manages a Global plugin before opening a Session and reads its adopted Skill provenance', { skip: SKIP }, async () => {
   const isolated = ServerFixture.create('rustx-global-plugin-', 'http://127.0.0.1:1/v1');
   const directory = join(isolated.home, 'rustx/.agents/plugins/.incoming/cad');
   mkdirSync(join(directory, 'skills/check'), { recursive: true });
@@ -508,6 +508,12 @@ it('imports, enables, checks and removes a Global plugin before opening a Sessio
     assert.ok(enabled.entry?.refresh_revision);
     const checked = await host.client.call('plugin/refresh', {target, binding: 'cad', expected_revision: enabled.entry.refresh_revision, force: false}, 'plugin_refreshed');
     assert.equal(checked.result.changed, false);
+    assert.equal((await host.client.call('session/list', {offset: 0, limit: 32}, 'sessions')).sessions.length, 0);
+    const session = await openSession(host, isolated.settings('plugin-workspace'));
+    assert.ok(session.state.capabilities.skills?.some(skill => skill.name === 'cad:check'));
+    await session.ensurePluginSkillOrigins();
+    const origins = session.state.resources.inspection?.skills ?? session.state.pluginSkillOrigins;
+    assert.equal(origins?.find(skill => skill.name === 'cad:check')?.plugin?.binding, 'cad');
     const current = await read();
     assert.ok(current.entry?.installation_revision && current.page.directory_revision);
     await host.client.call('configuration/sourceWrite', {
@@ -515,7 +521,6 @@ it('imports, enables, checks and removes a Global plugin before opening a Sessio
       mutation: {kind: 'plugin_directory', operation: {kind: 'remove', binding: 'cad', expected_installation: current.entry.installation_revision}},
     }, 'sources_written');
     assert.equal((await read()).entry?.installation == null, true);
-    assert.equal((await host.client.call('session/list', {offset: 0, limit: 32}, 'sessions')).sessions.length, 0);
   } finally { await host.shutdown(); isolated.cleanup(); }
 });
 

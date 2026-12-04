@@ -97,6 +97,7 @@ function fakeSession(
     get cancellationReady(): boolean { return !session.released && !session.serverClosed; },
     get controlReady(): boolean { return session.cancellationReady && session.observationPhase === 'following'; },
     resyncCount: 0,
+    ensurePluginSkillOrigins: async () => {},
     onState: (listener: (nextState: unknown) => void) => {
       stateListeners.add(listener);
       return () => stateListeners.delete(listener);

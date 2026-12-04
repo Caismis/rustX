@@ -7,7 +7,7 @@ import { PopupFrame } from '../src/ui/components/popup-frame.ts';
 import { plainText } from '../src/ui/theme.ts';
 import { summaryFor } from '../../protocol/app-server/testing.ts';
 import { harness } from './support/app-server-harness.ts';
-import { sessionView } from './support/fixtures.ts';
+import { applicationReceipt, sessionView } from './support/fixtures.ts';
 
 const turn = () => new Promise<void>(resolve => setImmediate(resolve));
 const reference: PluginRef = {source: {scope: 'user', authority: 'server-1', binding: 'cad'}, name: 'cad', release: {kind: 'version', version: '1.2'}, refresh: 'generation-1'};
@@ -27,7 +27,7 @@ async function openPanel(t: TestContext, connected = true) {
   function inventory(request: PluginList): MethodResult {
     const { section, target } = request;
     const data: PluginInventoryItem[] = !section ? [{kind: 'entry', item: entry}] : section === 'references' ? [{kind: 'reference', item: reference}] : components.filter(item => section === 'skills' ? item.kind === 'skill' : section === 'mcp' && item.kind !== 'skill').map(item => ({kind: 'component', item}));
-    return {type: 'plugins', page: { target, revision: 'cut', authority: target.kind === 'workspace' ? 'client' : 'server', document_revision: document, directory_revision: 'directory', diagnostics: [], data, skill_selection_mode: 'exact', session: target.kind === 'session' ? {session_id: target.session_id, settings_revision: 7} : null }};
+    return {type: 'plugins', page: { target, revision: 'cut', authority: target.kind === 'workspace' ? 'client' : 'server', document_revision: document, directory_revision: 'directory', diagnostics: [], data, skill_selection_mode: 'exact', session: target.kind === 'session' ? {session_id: target.session_id, settings_revision: 7, desired_application: {input_revision:'settings', attempt:'1'}} : null }};
   }
   h.transport.scriptedReply = request => {
     if (request.method === 'plugin/list' && !holdList) return inventory(request.params);
@@ -125,6 +125,22 @@ test('remove defaults to Cancel and submits the directory and installation fence
   const write = await h.transport.nextPending('configuration/sourceWrite');
   assert.deepEqual(write.params, {target:{kind:'user'},expected_revision:'directory',mutation:{kind:'plugin_directory',operation:{kind:'remove',binding:'cad',expected_installation:'installation'}}});
   assert.equal(h.transport.log.count('configuration/sourceWrite'),1);
+});
+
+test('Session application follows observed configuration changes from pending to applied', async t => {
+  const h = await openPanel(t);
+  h.entry.application = {state:'pending', applied_to_session:false};
+  h.key('\t'); h.key('\t'); await turn();
+  const application = {scope:h.session.sessionId, sources:[{kind:'user' as const}], version:'2', desired:{input_revision:'settings',attempt:'1'}, units:{capabilities:{status:'ready' as const}}};
+  h.transport.notify({jsonrpc:'2.0', method:'configuration/changed', params:{application:applicationReceipt(application)}});
+  await turn();
+  assert.match(h.screen(), /application pending/);
+  assert.match(h.screen(), /config applies after current work/);
+  h.entry.application = {state:'applied', applied_to_session:true, adopted_ref:reference};
+  h.transport.notify({jsonrpc:'2.0', method:'configuration/changed', params:{application:applicationReceipt({...application, version:'3', units:{capabilities:{status:'applied'}}})}});
+  await turn();
+  assert.match(h.screen(), /application applied/);
+  assert.doesNotMatch(h.screen(), /config applies after current work/);
 });
 
 test('a delayed inventory cannot replace the current scope', async t => {

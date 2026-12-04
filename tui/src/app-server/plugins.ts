@@ -13,6 +13,10 @@ export async function readPluginInventory(client: AppServerClient, target: Plugi
         const { page } = await client.call('plugin/list', {
           target, limit: 32, cursor, ...(section && { binding, section }),
         }, 'plugins');
+        const observed = page.target;
+        if (observed.kind !== target.kind || (target.kind === 'workspace' && observed.kind === 'workspace' && (observed.directory !== target.directory || observed.execution_session !== target.execution_session)) || (target.kind === 'session' && observed.kind === 'session' && observed.session_id !== target.session_id)) {
+          throw new Error('Plugin inventory belongs to a different scope.');
+        }
         if (head && head.revision !== page.revision) throw new ChangedInventory();
         head ??= page;
         data.push(...page.data);

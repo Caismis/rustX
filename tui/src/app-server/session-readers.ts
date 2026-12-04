@@ -486,6 +486,30 @@ export class SessionReaders {
     return page;
   }
 
+  /** Read provenance for the qualified Skills visible in this resource generation. */
+  async pluginSkillOrigins(names: Set<string>, revision: string) {
+    const reader = this.domainReader();
+    const current = await this.capabilitiesPage();
+    const head = await reader.page({ ...current, domain: 'resources' }, 0);
+    const header = head.items[0]?.value as { revision?: string } | null;
+    if (header?.revision !== revision || checkpointReadCutKey(current.read_cut) !== checkpointReadCutKey(head.read_cut)) throw new Error('Skill resource generation changed.');
+    const domain = 'resources.inspection.skills';
+    const origins: import('../../../protocol/app-server/v85.ts').SkillProvenance[] = [];
+    let offset = 0;
+    while (names.size) {
+      const page = await reader.page({ ...head, domain }, offset);
+      if (!reader.current() || page.domain !== domain || checkpointReadCutKey(page.read_cut) !== checkpointReadCutKey(head.read_cut)) throw new Error('Skill provenance observation was replaced.');
+      for (const row of await domainItems<typeof origins[number]>(page, reader)) {
+        if (row && names.delete(row.name) && row.plugin) origins.push(row);
+      }
+      if (page.next_offset == null) break;
+      const next = Number(page.next_offset);
+      if (!Number.isSafeInteger(next) || next <= offset) throw new Error('Skill provenance page did not advance.');
+      offset = next;
+    }
+    return origins;
+  }
+
   async projections(after = "0") {
     const epoch = this.#port.epoch(), target = this.#port.target();
     const {page} = await this.#port.call("session/projections", { target, after, limit:16 }, "projections");

@@ -2,6 +2,7 @@ import { traceFieldKey } from '../../../protocol/app-server/trace-identity.ts';
 import { attemptIdentityField, attemptIdentitySourceKey } from '../../../protocol/app-server/attempt-identity.ts';
 import { contentRefKey } from '../../../protocol/app-server/content-identity.ts';
 import { ContentCache } from '../../../protocol/app-server/content-cache.ts';
+import { compactDiagnostic } from '../diagnostic-text.ts';
 import { materializeSource } from '../../../protocol/app-server/source-observation.ts';
 import { isAttemptActive } from "../presentation/state.ts";
 import { archiveDestination } from "../app-server/archive.ts";
@@ -301,8 +302,11 @@ export class CommandDispatcher {
           return await this.#tree(session);
         case "/tools":
           return inspect("Tools", renderTools(state));
-        case "/skills":
-          return inspect("Skills", renderSkills(state));
+        case "/skills": {
+          try { await session.ensurePluginSkillOrigins(true); }
+          catch (error) { return inspect('Skills', `${renderSkills(session.state)}\nPlugin origins unavailable · ${compactDiagnostic(error)}`); }
+          return inspect('Skills', renderSkills(session.state));
+        }
         case "/todos":
           return inspect(
             "Todos",

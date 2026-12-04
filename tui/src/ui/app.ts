@@ -90,7 +90,7 @@ import { PluginPanel } from "./components/plugins.ts";
 import { PopupFrame, type PopupContent } from "./components/popup-frame.ts";
 import { TransientFeedbackSurface } from "./components/transient-feedback.ts";
 import { SourceRepairStatus } from "./components/source-repair-status.ts";
-import { FooterView } from "./components/status.ts";
+import { FooterView, startupVisible } from "./components/status.ts";
 import type { ConversationContext } from "./components/status.ts";
 import type { RuntimeClientProjectionHeadView } from '../protocol/app-server.ts';
 import { renderResourceBanner } from "./components/resources.ts";
@@ -767,7 +767,7 @@ export class RustxTuiApp {
           const command = new ComposerCommand(text => {
             this.#closeOverlay();
             void this.#onSubmit(text, false, true, true);
-          }, () => this.#closeOverlay());
+          }, () => this.#closeOverlay(), this.#session !== undefined);
           this.#showPopup(command, { width: "90%", heightPercent: 50 });
           return { consume: true };
         }
@@ -961,7 +961,10 @@ export class RustxTuiApp {
     if (!preserveDraft) this.#editor.setText(agentMessage ? text : "");
     try {
       if (line === "/capabilities") {
-        this.#showInspection("Agent capabilities", renderResourceBanner(session.state, { workspace: this.#workspace }), lease);
+        let diagnostic = '';
+        try { await session.ensurePluginSkillOrigins(true); }
+        catch (error) { diagnostic = `\nPlugin origins unavailable · ${compactDiagnostic(error)}`; }
+        if (this.#isCurrentPresentationLease(lease)) this.#showInspection('Agent capabilities', renderResourceBanner(session.state, { workspace: this.#workspace }) + diagnostic, lease);
         return;
       }
       if (line === "/queue") {
@@ -1606,6 +1609,7 @@ export class RustxTuiApp {
       this.#selectedAgentId = undefined;
       this.#subagentListFocused = false;
     }
+    if (startupVisible(state)) void this.#session?.ensurePluginSkillOrigins().catch(() => {});
     this.#view.render(state, {
       preferences: this.#preferences,
       threadStatus:this.#session?this.#host.threadStatus(this.#session.target.conversation_id):undefined,
