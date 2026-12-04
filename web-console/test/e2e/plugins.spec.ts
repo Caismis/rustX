@@ -121,6 +121,8 @@ test('Agent Plugins follow Global, Workspace and Session authority through the b
     await expect(plugins.getByText('Inherited', { exact: true })).toBeVisible();
     await button(plugins, 'Disable in this workspace').click();
     await expect(plugins.getByText('Explicitly disabled here')).toBeVisible();
+    await button(plugins, 'Plugins').press('Enter');
+    await expect(heading(plugins, 'Plugins')).toBeFocused();
 
     await openEmptySession(page, fixture, 'Workspace A');
     await page.getByRole('button', { name: /^Session panel/ }).click();
