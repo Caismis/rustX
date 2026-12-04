@@ -321,6 +321,28 @@ async fn plug641_p4_scoped_component_edits_preserve_unrelated_selectors() {
         )
         .await;
         assert_eq!(skills["page"]["data"][0]["item"]["selected"], true);
+        let mcp = result(&connection, "plugin/list", json!({
+            "target":target,"limit":32,"binding":"demo","section":"mcp"
+        })).await;
+        let server = &mcp["page"]["data"][0]["item"];
+        let page = list(&connection, &target).await;
+        let reply = write(&connection, &target, &page["document_revision"], json!({
+            "kind":"config","mutation":{"unit":"source_tools","id":server["id"],"authored":["measure"]}
+        })).await;
+        assert!(reply.get("error").is_none(), "{reply}");
+        let page = list(&connection, &target).await;
+        let permissions = json!({"plan":"deny","automatic":"ask","full_access":"allow"});
+        let reply = write(&connection, &target, &page["document_revision"], json!({
+            "kind":"config","mutation":{"unit":"plugin_mcp_policy","binding":"demo",
+                "raw_server":server["raw_server"],"raw_tool":"measure","permissions":permissions}
+        })).await;
+        assert!(reply.get("error").is_none(), "{reply}");
+        let page = list(&connection, &target).await;
+        assert_eq!(row(&page,"demo")["authored"]["mcp"]["fixture"]["tools"]["measure"]["permissions"], permissions);
+        let mcp = result(&connection, "plugin/list", json!({
+            "target":target,"limit":32,"binding":"demo","section":"mcp"
+        })).await;
+        assert_eq!(mcp["page"]["data"][0]["item"]["selection"], json!(["measure"]));
         fixture.close().await;
     }))
     .await;
@@ -477,13 +499,23 @@ async fn plug641_p4_saved_pending_applied_and_partial_failure_have_distinct_fact
         probe.before_configuration_prepare.entered().await;
         let pending = list(&connection, &session).await;
         assert_eq!(row(&pending, "demo")["application"]["state"], "pending");
+        probe.fail_configuration_once.store(true, std::sync::atomic::Ordering::SeqCst);
         probe.before_configuration_prepare.release();
+        settled(&fixture, 0).await;
+        let saved = list(&connection, &session).await;
+        assert_eq!(row(&saved, "demo")["application"]["state"], "saved");
+        assert_eq!(saved["session"]["capability_unit"]["status"], "failed");
+        result(&connection, "plugin/refresh", json!({
+            "target":session,"binding":"demo","expected_revision":row(&saved, "demo")["refresh_revision"],"force":true
+        })).await;
         applied(&fixture, 0).await;
         let after = list(&connection, &session).await;
         assert_eq!(row(&after, "demo")["application"]["state"], "applied");
-        fixture.close().await;
         fixture.manager.execution.close_session_admission(&fixture.sessions[0].id)
             .unwrap().settle().await.unwrap();
         assert!(client.wait().await.unwrap().success());
+        let disconnected = list(&connection, &session).await;
+        assert_eq!(row(&disconnected, "demo")["application"]["state"], "unknown");
+        fixture.close().await;
     })).await;
 }

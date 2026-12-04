@@ -62,7 +62,8 @@ impl SessionRuntimeManager {
                 }
             });
             let adopted = endpoint
-                .is_ok()
+                .as_ref()
+                .is_ok_and(Option::is_some)
                 .then(|| self.configuration_runtime(session))
                 .flatten()
                 .map(|runtime| runtime.configuration_cut());
