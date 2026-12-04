@@ -298,6 +298,7 @@ chat_reasoning_replay = "omit"
         resource_definitions: Vec::new(),
         resource_diagnostics: Vec::new(),
         authored: AuthoredConfiguration {
+            plugins: crate::local_runtime::plugin_management::AdoptedPlugins::default(),
             component_revisions: BTreeMap::new(),
             source_revisions: BTreeMap::new(),
             effective: crate::local_runtime::configuration::settings::SourceDocumentView::default(),

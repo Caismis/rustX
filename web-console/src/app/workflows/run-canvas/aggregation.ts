@@ -10,7 +10,7 @@ import type {
   WorkflowState,
   WorkflowTraceNode,
   WorkflowWait,
-} from '../../../../../protocol/app-server/v84';
+} from '../../../../../protocol/app-server/v85';
 import type { BlockPath } from '../document/model';
 import type { SceneNode } from '../ui/editor/scene';
 import {

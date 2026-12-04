@@ -729,6 +729,7 @@ async fn permission_reminder_ignores_modes_that_never_reached_a_request_start() 
                 resource_definitions: Vec::new(),
                 resource_diagnostics: Vec::new(),
                 authored: crate::local_runtime::configuration::generation::AuthoredConfiguration {
+                    plugins: crate::local_runtime::plugin_management::AdoptedPlugins::default(),
                     component_revisions: std::collections::BTreeMap::new(),
                     source_revisions: std::collections::BTreeMap::new(),
                     effective:

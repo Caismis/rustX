@@ -57,6 +57,14 @@ pub enum SessionPluginOverride {
     Disabled,
 }
 
+/// One binding edit in the Session settings transaction. A null value restores inheritance.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SessionPluginEdit {
+    pub binding: PluginBindingKey,
+    pub value: Option<SessionPluginOverride>,
+}
+
 impl SessionResources {
     pub(super) fn check_bounds(&self) -> Result<(), String> {
         if self.agents.len() + self.workflows.len() + self.mcp.len() + self.plugins.len()

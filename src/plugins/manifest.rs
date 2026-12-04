@@ -70,7 +70,7 @@ fn optional<T: DeserializeOwned>(
         })
 }
 
-pub(super) fn parse_manifest(
+pub(crate) fn parse_manifest(
     bytes: &[u8],
     diagnostics: &mut Vec<PluginDiagnostic>,
 ) -> Result<PluginManifest, PluginDiagnostic> {

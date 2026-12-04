@@ -806,6 +806,7 @@ async fn write_profiles(
         connection,
         id + 1,
         Method::SourcesWrite {
+            execution_session: None,
             target: SourceTarget::User,
             expected_revision: projection.user.revision,
             mutation: SourceMutation::Config {

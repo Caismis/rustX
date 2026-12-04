@@ -490,6 +490,7 @@ async fn an_unrepairable_workspace_is_announced_and_manual_repair_clears_it() {
             &connection,
             3,
             Method::SourcesWrite {
+                execution_session: None,
                 target: target.clone(),
                 expected_revision: read.workspace.unwrap().revision,
                 mutation: SourceMutation::RepairConfig {
@@ -661,6 +662,7 @@ async fn a_source_write_into_a_replaced_workspace_is_refused_before_application(
                 jsonrpc: JsonRpcVersion::V2,
                 id: RequestId::Integer(3),
                 call: Method::SourcesWrite {
+                    execution_session: None,
                     target: target.clone(),
                     expected_revision: read.workspace.unwrap().revision,
                     mutation: SourceMutation::Config {
@@ -1170,6 +1172,7 @@ async fn withdraw(connection: &AppServerConnection, id: i64, target: &SourceTarg
         connection,
         id + 1,
         Method::SourcesWrite {
+            execution_session: None,
             target: target.clone(),
             expected_revision: read.workspace.unwrap().revision,
             mutation: SourceMutation::RepairConfig {

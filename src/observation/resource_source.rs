@@ -147,6 +147,7 @@ pub(crate) enum ResourceNode<'a> {
     ShadowedSkills(&'a [crate::skills::ShadowedSkill]),
     ShadowedSkill(&'a crate::skills::ShadowedSkill),
     SkillSource(&'a crate::skills::SkillSource),
+    Plugin(&'a rustx_types::plugins::PluginProvenance),
     ToolOrigin(&'a crate::tools::types::ToolOrigin),
     Family(crate::runtime::capability_inspection::ResourceFamily),
     Location(&'a crate::runtime::resources::ResourceLocation),
@@ -197,7 +198,9 @@ impl ResourceNode<'_> {
             Self::Inspection(_) => 8,
             Self::Agent(_) => 10,
             Self::Tool(_) | Self::Location(_) => 3,
-            Self::Skill(_) | Self::Definition(_) | Self::Diagnostic(_) => 4,
+            Self::Diagnostic(_) => 4,
+            Self::Skill(value) => 4 + usize::from(value.plugin.is_some()),
+            Self::Definition(value) => 4 + usize::from(value.plugin.is_some()),
             Self::ShadowedSkill(_) | Self::SourceEntry(_) | Self::SourceIdentity(_) => 2,
             Self::Workflow(v) => match v {
                 crate::runtime::capability_inspection::WorkflowInspection::Enabled => 1,
@@ -299,13 +302,13 @@ impl ResourceReadSource {
             ResourceNode::Tool(_) => ["id", "name", "origin"]
                 .iter()
                 .position(|field| *field == name),
-            ResourceNode::Skill(_) => ["name", "source", "location", "shadowed"]
+            ResourceNode::Skill(_) => ["name", "source", "location", "shadowed", "plugin"]
                 .iter()
                 .position(|field| *field == name),
             ResourceNode::ShadowedSkill(_) => ["source", "location"]
                 .iter()
                 .position(|field| *field == name),
-            ResourceNode::Definition(_) => ["family", "name", "location", "valid"]
+            ResourceNode::Definition(_) => ["family", "name", "location", "valid", "plugin"]
                 .iter()
                 .position(|field| *field == name),
             ResourceNode::Diagnostic(_) => ["subject", "file", "field", "reason"]
@@ -552,6 +555,10 @@ fn metadata_child<'a>(
             1 => Some((Some("source"), Node::SkillSource(&v.source))),
             2 => Some((Some("location"), Node::Text(&v.location))),
             3 => Some((Some("shadowed"), Node::ShadowedSkills(&v.shadowed))),
+            4 => v
+                .plugin
+                .as_ref()
+                .map(|plugin| (Some("plugin"), Node::Plugin(plugin))),
             _ => None,
         },
         Node::ShadowedSkill(v) => match position {
@@ -564,6 +571,10 @@ fn metadata_child<'a>(
             1 => Some((Some("name"), Node::Text(&v.name))),
             2 => Some((Some("location"), Node::Location(&v.location))),
             3 => Some((Some("valid"), Node::Boolean(v.valid))),
+            4 => v
+                .plugin
+                .as_ref()
+                .map(|plugin| (Some("plugin"), Node::Plugin(plugin))),
             _ => None,
         },
         Node::Diagnostic(v) => match position {

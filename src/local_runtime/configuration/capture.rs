@@ -868,11 +868,12 @@ impl UserConfigManager {
                 )
             })
             .collect();
-        let definitions = mcp
+        let mut definitions: Vec<_> = mcp
             .locations
             .iter()
             .map(
                 |(id, location)| crate::runtime::capability_inspection::ResourceDefinition {
+                    plugin: None,
                     family: crate::runtime::capability_inspection::ResourceFamily::Mcp,
                     name: id.to_string(),
                     location: location.clone(),
@@ -885,6 +886,15 @@ impl UserConfigManager {
                 config.mcp_servers.contains_key(id) || mcp.definitions.contains_key(id)
             });
         diagnostics.extend(plugin_diagnostics);
+        definitions.extend(
+            super::super::plugin_management::mcp_definitions(&plugin_catalogs, &plugin_bindings)
+                .into_iter()
+                .filter(|definition| {
+                    plugin_mcp_servers
+                        .keys()
+                        .any(|id| id.as_str() == definition.name)
+                }),
+        );
         for (source, selection) in &config.agent.tools.sources {
             if let crate::capabilities::ToolSourceId::Mcp(id) = source {
                 let demanded = match selection {
@@ -1267,6 +1277,7 @@ impl UserConfigManager {
             role_sources
                 .iter()
                 .map(|(name, source)| ResourceDefinition {
+                    plugin: None,
                     family: ResourceFamily::Agent,
                     name: name.to_string(),
                     location: crate::runtime::resources::ResourceLocation {
@@ -1283,6 +1294,7 @@ impl UserConfigManager {
         );
         resource_definitions.extend(managed_python.locations.iter().map(|(id, location)| {
             ResourceDefinition {
+                plugin: None,
                 family: ResourceFamily::ManagedPython,
                 name: id.managed_python().expect("Python catalog identity").into(),
                 location: location.clone(),
@@ -1296,6 +1308,7 @@ impl UserConfigManager {
                 .map(|skill| (skill, true))
                 .chain(skill_discovery.invalid.iter().map(|skill| (skill, false)))
                 .map(|(skill, valid)| ResourceDefinition {
+                    plugin: skill.plugin.clone(),
                     family: ResourceFamily::Skill,
                     name: skill.name.clone(),
                     location: crate::runtime::resources::ResourceLocation {
@@ -1541,7 +1554,7 @@ pub(super) fn authored_workspace_identity(
 ///
 /// P3 owns the retained Client location of a bound Workspace package: this
 /// Admit plugin Skill identities from the same package as their instructions.
-fn plugin_skill_packages(
+pub(in crate::local_runtime) fn plugin_skill_packages(
     catalogs: &super::super::plugin_resources::PluginCatalogs,
     bindings: &super::super::plugin_resources::PluginBindingSet,
 ) -> Vec<crate::skills::SkillPackage> {

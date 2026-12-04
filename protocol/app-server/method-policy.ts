@@ -21,7 +21,7 @@
  *
  * Pure and browser-safe: generated types only.
  */
-import type { Request1 } from './v84.ts';
+import type { Request1 } from './v85.ts';
 
 export type MethodName = Request1['method'];
 export type MethodEffect = 'read' | 'side_effecting' | 'connection_local';
@@ -53,6 +53,8 @@ export const METHOD_POLICY: Readonly<Record<MethodName, MethodPolicy>> = Object.
   'fs/copy': { effect: 'side_effecting' },
   'fs/watch': { effect: 'connection_local' },
   'fs/unwatch': { effect: 'connection_local', lane: 'control' },
+  'plugin/list': { effect: 'read' },
+  'plugin/refresh': { effect: 'side_effecting', unbounded: true },
   'skills/list': { effect: 'read' },
   'skills/read': { effect: 'read' },
   'mcp/catalog': { effect: 'read', unbounded: true },

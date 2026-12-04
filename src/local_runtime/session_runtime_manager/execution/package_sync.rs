@@ -33,6 +33,86 @@ pub(crate) struct PluginIo {
 }
 
 impl LocalExecutionEndpoint {
+    pub(crate) fn import_plugin_installation(
+        self: &Arc<Self>,
+        source: &crate::local_runtime::plugin_management::directory::ImportSource,
+        binding: &crate::plugins::PluginBindingKey,
+        authority: &str,
+    ) -> Result<(), crate::local_runtime::configuration::settings::SettingsError> {
+        use crate::local_runtime::plugin_management::directory::{deadline, source_io};
+        let digest = source.manifest_digest()?;
+        let end = deadline();
+        let signal = CancellationSignal::default();
+        self.with_bounded_data_connection_cancellable(end, Some(&signal), |connection| {
+            if exchange(
+                connection,
+                &Request::BeginPluginInstallation {
+                    workspace_authority: authority.into(),
+                },
+                end,
+            )? != Reply::SyncStarted
+            {
+                return Err(io::ErrorKind::AlreadyExists.into());
+            }
+            let result = (|| {
+                let version =
+                    crate::local_runtime::plugin_management::evidence(&uuid::Uuid::new_v4());
+                if exchange(connection, &Request::BeginPackage { version }, end)? != Reply::Accepted
+                {
+                    return Err(io::ErrorKind::AlreadyExists.into());
+                }
+                if let Some(path) = source.server_path() {
+                    skill_sync::copy_plugin_package(
+                        connection,
+                        path,
+                        &signal,
+                        end,
+                        #[cfg(test)]
+                        &self.plugin_io,
+                    )?;
+                } else if let Some((path, endpoint)) = source.client_path() {
+                    if !Arc::ptr_eq(self, endpoint) {
+                        return Err(io::ErrorKind::PermissionDenied.into());
+                    }
+                    let relative_directory = super::workspace_entry(self.workspace(), path)?;
+                    if exchange(
+                        connection,
+                        &Request::CapturePluginImport {
+                            relative_directory,
+                            workspace_authority: authority.into(),
+                        },
+                        end,
+                    )? != Reply::Accepted
+                    {
+                        return Err(io::ErrorKind::InvalidData.into());
+                    }
+                }
+                source.verify()?;
+                let request = Request::PublishPluginInstallation {
+                    binding: binding.as_str().into(),
+                    workspace_authority: authority.into(),
+                    manifest_digest: digest.clone(),
+                };
+                if exchange(connection, &request, end)? != Reply::PluginInstallationChanged {
+                    return Err(io::ErrorKind::InvalidData.into());
+                }
+                Ok(())
+            })();
+            if connection.is_current() {
+                let finished = exchange(
+                    connection,
+                    &Request::EndSync { lease: None },
+                    Instant::now() + Duration::from_secs(4),
+                );
+                if !matches!(finished, Ok(Reply::SyncEnded)) {
+                    connection.close();
+                }
+            }
+            result
+        })
+        .map_err(source_io)
+    }
+
     pub(crate) fn retain_plugin(
         self: &Arc<Self>,
         reference: &PluginRef,

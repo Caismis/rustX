@@ -55,6 +55,7 @@ mod source_watch;
 pub(crate) use client::ConfigurationObservationSource;
 pub use client::ManagedRuntimeClient;
 pub use configuration::SourceSettingsError;
+pub(crate) use configuration::plugins::{PluginRefreshError, client_import, is_plugin_config};
 pub(crate) use model_selection::ModelSelectionError;
 
 /// Execution authority for a source catalog read. A private probe has no

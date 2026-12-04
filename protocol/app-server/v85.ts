@@ -1445,9 +1445,18 @@ export type Request1 =
       };
     }
   | {
+      method: 'plugin/list';
+      params: PluginList;
+    }
+  | {
+      method: 'plugin/refresh';
+      params: PluginRefresh;
+    }
+  | {
       method: 'configuration/sourceWrite';
       params: {
         target: SourceTarget;
+        execution_session?: SessionId | null;
         expected_revision: string;
         mutation: SourceMutation;
       };
@@ -1462,6 +1471,7 @@ export type Request1 =
       method: 'session/inputsWrite';
       params: {
         session_id: SessionId;
+        plugin_edit?: SessionPluginEdit | null;
         expected_revision: number;
         session_config?: SessionInputChange | null;
         session_resources?: SessionInputChange2 | null;
@@ -1961,6 +1971,44 @@ export type RuntimeClientCursor = string;
  */
 export type SessionConfigContent = string;
 /**
+ * An exact package choice or an explicit disable at Session scope.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SessionPluginOverride".
+ */
+export type SessionPluginOverride =
+  | {
+      kind: 'bind';
+      reference: PluginRef;
+    }
+  | {
+      kind: 'disabled';
+    };
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "PluginSourceScope".
+ */
+export type PluginSourceScope = 'user' | 'workspace';
+/**
+ * A host binding slot or immediate installation directory name.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "PluginBindingKey".
+ */
+export type PluginBindingKey = string;
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "PluginRelease".
+ */
+export type PluginRelease =
+  | {
+      kind: 'version';
+      version: string;
+    }
+  | {
+      kind: 'unversioned';
+    };
+/**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "ContentSource".
  */
@@ -2335,6 +2383,28 @@ export type WorkflowExpressionStep =
     };
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "PluginListTarget".
+ */
+export type PluginListTarget =
+  | {
+      kind: 'user';
+    }
+  | {
+      directory: string;
+      execution_session?: SessionId | null;
+      kind: 'workspace';
+    }
+  | {
+      session_id: SessionId;
+      kind: 'session';
+    };
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "PluginSection".
+ */
+export type PluginSection = 'references' | 'skills' | 'mcp' | 'diagnostics';
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "SourceMutation".
  */
 export type SourceMutation =
@@ -2375,6 +2445,10 @@ export type SourceMutation =
       operation: TransferOperation;
       resource: ResourceTransfer;
       kind: 'resource_transfer';
+    }
+  | {
+      operation: PluginDirectoryOperation;
+      kind: 'plugin_directory';
     }
   | {
       id: WorkflowId;
@@ -2426,6 +2500,22 @@ export type ConfigMutation =
       id: ToolSourceId;
       authored?: SourceToolSelection | null;
       unit: 'source_tools';
+    }
+  | {
+      binding: PluginBindingKey;
+      authored?: PluginPackageLayer | null;
+      unit: 'plugin_package';
+    }
+  | {
+      authored?: AgentSkillSelection | null;
+      unit: 'plugin_skills';
+    }
+  | {
+      binding: PluginBindingKey;
+      raw_server: string;
+      raw_tool?: string | null;
+      permissions?: ResourcePermissionSet | null;
+      unit: 'plugin_mcp_policy';
     }
   | {
       authored?: AgentSkillSelection | null;
@@ -2722,6 +2812,36 @@ export type ResourceTransfer =
       source: string;
       destination: string;
       family: 'skill';
+    };
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "PluginDirectoryOperation".
+ */
+export type PluginDirectoryOperation =
+  | {
+      binding: PluginBindingKey;
+      source: PluginDirectorySource;
+      kind: 'import';
+    }
+  | {
+      binding: PluginBindingKey;
+      expected_installation: string;
+      kind: 'remove';
+    };
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "PluginDirectorySource".
+ */
+export type PluginDirectorySource =
+  | {
+      directory: string;
+      kind: 'server';
+    }
+  | {
+      workspace: string;
+      execution_session?: SessionId | null;
+      relative_directory: string;
+      kind: 'client';
     };
 /**
  * One whole-file Workflow mutation of the exact file the mutation names.
@@ -3269,6 +3389,14 @@ export type MethodResult =
       type: 'configuration_receipt';
     }
   | {
+      page: PluginInventoryPage;
+      type: 'plugins';
+    }
+  | {
+      result: PluginRefreshResult;
+      type: 'plugin_refreshed';
+    }
+  | {
       revision: string;
       configuration_revision?: string | null;
       type: 'sources_written';
@@ -3291,6 +3419,8 @@ export type MethodResult =
     }
   | {
       authority: WorkspaceCatalogAuthority;
+      plugins?: ResourceDefinition[];
+      plugins_truncated?: boolean;
       source?: SourceView | null;
       type: 'mcp_source';
     }
@@ -5419,6 +5549,16 @@ export type ToolOrigin =
          * Workspace origin for a workspace-authored MCP definition.
          */
         source?: string | null;
+        /**
+         * The Agent Plugins package that generated this registration.
+         *
+         * A plugin registration deliberately keeps three identities apart:
+         * the plugin-qualified `server_id`, the model-visible exposed name in
+         * [`ToolDefinition::name`], and the original raw server/tool names the
+         * MCP peer actually routes and authorizes. This field carries the last
+         * two, so no consumer ever has to parse an exposed alias.
+         */
+        plugin?: PluginToolOrigin | null;
       };
     }
   | {
@@ -6798,6 +6938,11 @@ export type WorkflowNodeTraceState =
     };
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "PluginObservation".
+ */
+export type PluginObservation = 'server' | 'client' | 'last_observed' | 'unavailable';
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "UnitApplication".
  */
 export type UnitApplication =
@@ -6821,6 +6966,142 @@ export type UnitApplication =
   | {
       status: 'process_restart';
     };
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "PluginBoundary".
+ */
+export type PluginBoundary =
+  | {
+      kind: 'manifest';
+    }
+  | {
+      kind: 'skills';
+    }
+  | {
+      kind: 'mcp';
+    }
+  | {
+      directory: string;
+      kind: 'skill';
+    }
+  | {
+      raw_server: string;
+      kind: 'server';
+    }
+  | {
+      kind: 'package_path';
+    }
+  | {
+      kind: 'binding';
+    };
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "PluginDiagnosticCode".
+ */
+export type PluginDiagnosticCode =
+  | 'invalid'
+  | 'unknown_field'
+  | 'ignored_extensions'
+  | 'unsupported_transport'
+  | 'unavailable'
+  | 'disabled'
+  | 'namespace_collision';
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "PluginSeverity".
+ */
+export type PluginSeverity = 'error' | 'warning' | 'notice';
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "PluginInventoryItem".
+ */
+export type PluginInventoryItem =
+  | {
+      kind: 'entry';
+      item: PluginInventoryEntry;
+    }
+  | {
+      kind: 'reference';
+      item: PluginRef;
+    }
+  | {
+      kind: 'component';
+      item: PluginComponent;
+    }
+  | {
+      kind: 'diagnostic';
+      item: PluginDiagnostic;
+    };
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "PluginBindingScope".
+ */
+export type PluginBindingScope = 'user' | 'workspace' | 'session';
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "PluginRelationship".
+ */
+export type PluginRelationship =
+  | 'unbound'
+  | 'owned'
+  | 'inherited'
+  | 'override'
+  | 'disabled'
+  | 'unavailable'
+  | 'invalid'
+  | 'collision';
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "PluginApplicationState".
+ */
+export type PluginApplicationState = 'saved' | 'pending' | 'applied' | 'unknown';
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "PluginComponent".
+ */
+export type PluginComponent =
+  | {
+      name: string;
+      raw_name: string;
+      selected?: boolean | null;
+      provenance: PluginProvenance;
+      kind: 'skill';
+    }
+  | {
+      id: McpServerId;
+      raw_server: string;
+      transport: PluginTransport;
+      runs_on: PluginMachine;
+      selection?: SourceToolSelection | null;
+      preparation: PluginPreparation;
+      tool_count: number;
+      probe_revision?: string | null;
+      provenance: PluginProvenance;
+      kind: 'mcp';
+    }
+  | {
+      id: McpServerId;
+      raw_tool: string;
+      exposed_name: string;
+      selected: boolean;
+      provenance: PluginProvenance;
+      kind: 'tool';
+    };
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "PluginTransport".
+ */
+export type PluginTransport = 'stdio' | 'streamable_http' | 'sse';
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "PluginMachine".
+ */
+export type PluginMachine = 'server' | 'execution_client';
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "PluginPreparation".
+ */
+export type PluginPreparation = 'unprepared' | 'ready' | 'unavailable';
 /**
  * The redacted client-facing description of a credential source.
  *
@@ -7312,7 +7593,11 @@ export type SessionArchivePrepareError =
  * via the `definition` "TransferRejection".
  */
 export type TransferRejection =
-  'name_taken' | 'name_enabled' | 'protected_mcp_values' | 'same_directory';
+  | 'name_taken'
+  | 'name_enabled'
+  | 'protected_mcp_values'
+  | 'same_directory'
+  | 'plugin_import_source_denied';
 /**
  * Why the broker or incremental verifier refused an upload step.
  *
@@ -8435,6 +8720,16 @@ export type InteractionKind =
                * Workspace origin for a workspace-authored MCP definition.
                */
               source?: string | null;
+              /**
+               * The Agent Plugins package that generated this registration.
+               *
+               * A plugin registration deliberately keeps three identities apart:
+               * the plugin-qualified `server_id`, the model-visible exposed name in
+               * [`ToolDefinition::name`], and the original raw server/tool names the
+               * MCP peer actually routes and authorizes. This field carries the last
+               * two, so no consumer ever has to parse an exposed alias.
+               */
+              plugin?: PluginToolOrigin | null;
             };
           }
         | {
@@ -10411,6 +10706,32 @@ export interface SessionResources {
   mcp?: {
     [k: string]: string;
   };
+  plugins?: {
+    [k: string]: SessionPluginOverride;
+  };
+}
+/**
+ * Exact release selection at an authorized source.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "PluginRef".
+ */
+export interface PluginRef {
+  source: PluginSourceId;
+  name: string;
+  release: PluginRelease;
+  refresh?: string | null;
+}
+/**
+ * Stable physical source identity, independent of manifest metadata and Sessions.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "PluginSourceId".
+ */
+export interface PluginSourceId {
+  scope: PluginSourceScope;
+  authority: string;
+  binding: PluginBindingKey;
 }
 /**
  * Reference either input independently when creating a Session.
@@ -10710,6 +11031,27 @@ export interface WorkflowBlockStep {
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "PluginList".
+ */
+export interface PluginList {
+  target: PluginListTarget;
+  cursor?: string | null;
+  limit: number;
+  binding?: PluginBindingKey | null;
+  section?: PluginSection | null;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "PluginRefresh".
+ */
+export interface PluginRefresh {
+  target: PluginListTarget;
+  binding: PluginBindingKey;
+  expected_revision: string;
+  force: boolean;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "McpWrite".
  */
 export interface McpWrite {
@@ -10864,6 +11206,45 @@ export interface ModelLayer {
   request_params?: RequestParams | null;
   max_output_tokens?: ModelOutput | null;
   auxiliary?: AuxiliaryModelAuthoring | null;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "PluginPackageLayer".
+ */
+export interface PluginPackageLayer {
+  enabled: boolean;
+  reference?: PluginSourceSelector | null;
+  refresh?: string | null;
+  mcp?: {
+    [k: string]: PluginMcpPolicy;
+  };
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "PluginSourceSelector".
+ */
+export interface PluginSourceSelector {
+  scope: PluginSourceScope;
+  binding: PluginBindingKey;
+  authority?: string | null;
+  version?: string | null;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "PluginMcpPolicy".
+ */
+export interface PluginMcpPolicy {
+  permissions?: ResourcePermissionSet | null;
+  tools?: {
+    [k: string]: PluginToolPolicy;
+  };
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "PluginToolPolicy".
+ */
+export interface PluginToolPolicy {
+  permissions: ResourcePermissionSet;
 }
 /**
  * The authored Todo extension (Issue #259).
@@ -11162,6 +11543,16 @@ export interface WorkflowDisplay {
    * An Iconify icon name, `<prefix>:<name>` (e.g. `lucide:workflow`).
    */
   icon?: string | null;
+}
+/**
+ * One binding edit in the Session settings transaction. A null value restores inheritance.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SessionPluginEdit".
+ */
+export interface SessionPluginEdit {
+  binding: PluginBindingKey;
+  value?: SessionPluginOverride | null;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -11515,6 +11906,14 @@ export interface SkillProvenance {
    * Valid same-identity packages that lost the merge, in canonical order.
    */
   shadowed: ShadowedSkill[];
+  /**
+   * The Agent Plugins package that generated this identity, when one did.
+   *
+   * Plugin provenance sits beside the owning scope rather than replacing it:
+   * the scope stays the physical authority, and this records which
+   * whole-package binding produced the qualified runtime name.
+   */
+  plugin?: PluginProvenance | null;
 }
 /**
  * One valid package that a higher-precedence source shadowed.
@@ -11531,6 +11930,14 @@ export interface ShadowedSkill {
    * The shadowed package's `SKILL.md` location.
    */
   location: string;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "PluginProvenance".
+ */
+export interface PluginProvenance {
+  binding: PluginBindingKey;
+  reference: PluginRef;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -14447,6 +14854,16 @@ export interface InteractionRequester {
            * Workspace origin for a workspace-authored MCP definition.
            */
           source?: string | null;
+          /**
+           * The Agent Plugins package that generated this registration.
+           *
+           * A plugin registration deliberately keeps three identities apart:
+           * the plugin-qualified `server_id`, the model-visible exposed name in
+           * [`ToolDefinition::name`], and the original raw server/tool names the
+           * MCP peer actually routes and authorizes. This field carries the last
+           * two, so no consumer ever has to parse an exposed alias.
+           */
+          plugin?: PluginToolOrigin | null;
         };
       }
     | {
@@ -14454,6 +14871,30 @@ export interface InteractionRequester {
           package: string;
         };
       };
+}
+/**
+ * The Agent Plugins provenance and raw routing names of one generated tool.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "PluginToolOrigin".
+ */
+export interface PluginToolOrigin {
+  provenance: PluginProvenance1;
+  /**
+   * The original server name as the package's `mcp.json` declares it.
+   */
+  raw_server: string;
+  /**
+   * The original tool name the peer's `tools/call` routes.
+   */
+  raw_tool: string;
+}
+/**
+ * The winning whole-package binding that generated this registration.
+ */
+export interface PluginProvenance1 {
+  binding: PluginBindingKey;
+  reference: PluginRef;
 }
 /**
  * The exact immutable facts projected to the Runtime Client.
@@ -16065,6 +16506,16 @@ export interface InteractionRequest {
                  * Workspace origin for a workspace-authored MCP definition.
                  */
                 source?: string | null;
+                /**
+                 * The Agent Plugins package that generated this registration.
+                 *
+                 * A plugin registration deliberately keeps three identities apart:
+                 * the plugin-qualified `server_id`, the model-visible exposed name in
+                 * [`ToolDefinition::name`], and the original raw server/tool names the
+                 * MCP peer actually routes and authorizes. This field carries the last
+                 * two, so no consumer ever has to parse an exposed alias.
+                 */
+                plugin?: PluginToolOrigin | null;
               };
             }
           | {
@@ -16132,6 +16583,16 @@ export interface InteractionRequester1 {
            * Workspace origin for a workspace-authored MCP definition.
            */
           source?: string | null;
+          /**
+           * The Agent Plugins package that generated this registration.
+           *
+           * A plugin registration deliberately keeps three identities apart:
+           * the plugin-qualified `server_id`, the model-visible exposed name in
+           * [`ToolDefinition::name`], and the original raw server/tool names the
+           * MCP peer actually routes and authorizes. This field carries the last
+           * two, so no consumer ever has to parse an exposed alias.
+           */
+          plugin?: PluginToolOrigin | null;
         };
       }
     | {
@@ -16854,6 +17315,16 @@ export interface RuntimeClientTool {
            * Workspace origin for a workspace-authored MCP definition.
            */
           source?: string | null;
+          /**
+           * The Agent Plugins package that generated this registration.
+           *
+           * A plugin registration deliberately keeps three identities apart:
+           * the plugin-qualified `server_id`, the model-visible exposed name in
+           * [`ToolDefinition::name`], and the original raw server/tool names the
+           * MCP peer actually routes and authorizes. This field carries the last
+           * two, so no consumer ever has to parse an exposed alias.
+           */
+          plugin?: PluginToolOrigin | null;
         };
       }
     | {
@@ -16998,6 +17469,7 @@ export interface ResourceDefinition {
   family: ResourceFamily;
   name: string;
   location: ResourceLocation;
+  plugin?: PluginProvenance | null;
   valid: boolean;
 }
 /**
@@ -20647,6 +21119,108 @@ export interface EffectivePageItem {
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "PluginInventoryPage".
+ */
+export interface PluginInventoryPage {
+  target: PluginListTarget;
+  authority: PluginObservation;
+  revision: string;
+  document_revision?: string | null;
+  directory_revision?: string | null;
+  session?: PluginSessionApplication | null;
+  diagnostics: PluginDiagnostic[];
+  data: PluginInventoryItem[];
+  next_cursor?: string | null;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "PluginSessionApplication".
+ */
+export interface PluginSessionApplication {
+  session_id: SessionId;
+  settings_revision: number;
+  desired_application?: ApplicationIdentity | null;
+  capability_unit?: UnitApplication | null;
+  adopted_binding_revision?: string | null;
+}
+/**
+ * Source attempt identity is independent of both content and execution version.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "ApplicationIdentity".
+ */
+export interface ApplicationIdentity {
+  /**
+   * None means immutable input capture failed; no source revision is fabricated.
+   */
+  input_revision?: string | null;
+  attempt: string;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "PluginDiagnostic".
+ */
+export interface PluginDiagnostic {
+  boundary: PluginBoundary;
+  code: PluginDiagnosticCode;
+  severity: PluginSeverity;
+  relative_location: string;
+  field?: string | null;
+  message: string;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "PluginInventoryEntry".
+ */
+export interface PluginInventoryEntry {
+  binding: PluginBindingKey;
+  metadata?: PluginMetadata | null;
+  installation?: PluginRef | null;
+  installation_revision?: string | null;
+  refresh_revision?: string | null;
+  owner?: PluginBindingScope | null;
+  relationship: PluginRelationship;
+  shadowed_scopes: PluginBindingScope[];
+  desired_enabled: boolean;
+  effective_ref?: PluginRef | null;
+  authored?: PluginPackageLayer | null;
+  local_override?: SessionPluginOverride | null;
+  skill_count: number;
+  mcp_count: number;
+  diagnostics: PluginDiagnostic[];
+  application?: PluginBindingApplication | null;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "PluginMetadata".
+ */
+export interface PluginMetadata {
+  name: string;
+  version?: string | null;
+  description?: string | null;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "PluginBindingApplication".
+ */
+export interface PluginBindingApplication {
+  adopted_ref?: PluginRef | null;
+  applied_to_session?: boolean | null;
+  state: PluginApplicationState;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "PluginRefreshResult".
+ */
+export interface PluginRefreshResult {
+  revision: string;
+  changed: boolean;
+  desired_application?: ApplicationIdentity | null;
+  capability_unit?: UnitApplication | null;
+  settings_revision?: number | null;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "BoundedEffectiveConfiguration".
  */
 export interface BoundedEffectiveConfiguration {
@@ -20721,25 +21295,15 @@ export interface ConfigurationApplication {
   };
 }
 /**
- * Source attempt identity is independent of both content and execution version.
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "ApplicationIdentity".
- */
-export interface ApplicationIdentity {
-  /**
-   * None means immutable input capture failed; no source revision is fabricated.
-   */
-  input_revision?: string | null;
-  attempt: string;
-}
-/**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "RuntimeLayer".
  */
 export interface RuntimeLayer {
   providers?: {
     [k: string]: ProviderView;
+  } | null;
+  plugin_packages?: {
+    [k: string]: PluginPackageLayer;
   } | null;
   hooks?: HookRule[] | null;
   hook_grants?: WorkspaceHookGrant[] | null;
@@ -21038,6 +21602,16 @@ export interface ToolDefinition {
            * Workspace origin for a workspace-authored MCP definition.
            */
           source?: string | null;
+          /**
+           * The Agent Plugins package that generated this registration.
+           *
+           * A plugin registration deliberately keeps three identities apart:
+           * the plugin-qualified `server_id`, the model-visible exposed name in
+           * [`ToolDefinition::name`], and the original raw server/tool names the
+           * MCP peer actually routes and authorizes. This field carries the last
+           * two, so no consumer ever has to parse an exposed alias.
+           */
+          plugin?: PluginToolOrigin | null;
         };
       }
     | {
@@ -22892,6 +23466,16 @@ export interface InteractionRequest1 {
                  * Workspace origin for a workspace-authored MCP definition.
                  */
                 source?: string | null;
+                /**
+                 * The Agent Plugins package that generated this registration.
+                 *
+                 * A plugin registration deliberately keeps three identities apart:
+                 * the plugin-qualified `server_id`, the model-visible exposed name in
+                 * [`ToolDefinition::name`], and the original raw server/tool names the
+                 * MCP peer actually routes and authorizes. This field carries the last
+                 * two, so no consumer ever has to parse an exposed alias.
+                 */
+                plugin?: PluginToolOrigin | null;
               };
             }
           | {
@@ -22991,6 +23575,16 @@ export interface InteractionRequester2 {
            * Workspace origin for a workspace-authored MCP definition.
            */
           source?: string | null;
+          /**
+           * The Agent Plugins package that generated this registration.
+           *
+           * A plugin registration deliberately keeps three identities apart:
+           * the plugin-qualified `server_id`, the model-visible exposed name in
+           * [`ToolDefinition::name`], and the original raw server/tool names the
+           * MCP peer actually routes and authorizes. This field carries the last
+           * two, so no consumer ever has to parse an exposed alias.
+           */
+          plugin?: PluginToolOrigin | null;
         };
       }
     | {

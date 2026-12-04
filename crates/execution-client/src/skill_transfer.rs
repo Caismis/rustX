@@ -245,6 +245,27 @@ impl Transfer {
             PackageCollection::Plugin => ensure_directory(&product, OsStr::new(PLUGIN_CACHE))?.0,
         };
         product.verify()?;
+        self.begin_collection_sync(&collection, authority)
+    }
+
+    pub(super) fn begin_installation(
+        &mut self,
+        workspace: &PackageDirectory,
+        authority: &str,
+    ) -> io::Result<Reply> {
+        if self.sync.is_some() || !valid_cache_id(authority) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let (agents, _) = ensure_directory(workspace, OsStr::new(".agents"))?;
+        let stage = ensure_owned(&agents, OsStr::new(".rustx-plugin-install"))?;
+        self.begin_collection_sync(&stage, authority)
+    }
+
+    fn begin_collection_sync(
+        &mut self,
+        collection: &PackageDirectory,
+        authority: &str,
+    ) -> io::Result<Reply> {
         // Serialize creation and marker verification across Client processes.
         // Never truncate or unlink an existing file at this reserved name.
         let initializer = File::from(rustix::fs::openat(
@@ -261,7 +282,7 @@ impl Transfer {
             Err(rustix::io::Errno::AGAIN) => return Ok(Reply::Busy),
             Err(error) => return Err(error.into()),
         }
-        let cache = ensure_owned(&collection, OsStr::new(CACHE))?;
+        let cache = ensure_owned(collection, OsStr::new(CACHE))?;
         cleanup_owner_initializations(&cache)?;
         cleanup_retired_authorities(&cache)?;
         let authority_limit = if self.plugins {
@@ -285,6 +306,85 @@ impl Transfer {
             retained: BTreeMap::new(),
         });
         Ok(Reply::SyncStarted)
+    }
+
+    pub(super) fn publish_installation(
+        &mut self,
+        workspace: &PackageDirectory,
+        authority: &str,
+        binding: &str,
+        manifest_digest: &str,
+        arbitration: &Arbitration,
+    ) -> io::Result<Reply> {
+        let agents = workspace.child(OsStr::new(".agents"))?;
+        let owner = agents
+            .child(OsStr::new(".rustx-plugin-install"))?
+            .child(OsStr::new(CACHE))?
+            .child(OsStr::new(authority))?;
+        let sync = self.sync.as_ref().ok_or(io::ErrorKind::InvalidInput)?;
+        if owner.entry_metadata(Path::new(""))? != sync.owner.entry_metadata(Path::new(""))? {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        let stage = sync
+            .stage
+            .as_ref()
+            .filter(|stage| !stage.failed && stage.file.is_none())
+            .ok_or(io::ErrorKind::InvalidInput)?;
+        let digest = super::plugin_packages::manifest_digest(&stage.data)?;
+        if digest != manifest_digest {
+            return Err(io::ErrorKind::AlreadyExists.into());
+        }
+        let (collection, _) = ensure_directory(&agents, OsStr::new("plugins"))?;
+        let private = sync.owner.child(OsStr::new(&stage.name))?;
+        arbitration.with_grant(|| {
+            workspace.verify()?;
+            collection.verify()?;
+            private.verify()?;
+            stage.data.verify()?;
+            rustix::fs::renameat_with(
+                private.descriptor(),
+                "data",
+                collection.descriptor(),
+                binding,
+                rustix::fs::RenameFlags::NOREPLACE,
+            )?;
+            Ok(())
+        })?;
+        let _ = self.abort();
+        Ok(Reply::PluginInstallationChanged)
+    }
+
+    pub(super) fn remove_installation(
+        workspace: &PackageDirectory,
+        binding: &str,
+        expected: &str,
+        arbitration: &Arbitration,
+    ) -> io::Result<Reply> {
+        let agents = workspace.child(OsStr::new(".agents"))?;
+        let collection = agents.child(OsStr::new("plugins"))?;
+        let retired = ensure_owned(&agents, OsStr::new(".rustx-plugin-retired"))?;
+        let name = reserve_work(&retired, ".stage-")?;
+        let result = arbitration.with_grant(|| {
+            collection.verify()?;
+            retired.verify()?;
+            let stamp = collection.entry_metadata(Path::new(binding))?;
+            if !stamp.is_directory || stamp.revision != expected {
+                return Err(io::ErrorKind::AlreadyExists.into());
+            }
+            rustix::fs::renameat_with(
+                collection.descriptor(),
+                binding,
+                retired.descriptor(),
+                name.as_str(),
+                rustix::fs::RenameFlags::NOREPLACE,
+            )?;
+            Ok(())
+        });
+        if result.is_ok() {
+            let _ = remove_tree(&retired, OsStr::new(&name), &mut (MAX_PACKAGE_ENTRIES + 1));
+        }
+        let _ = remove_intent(&retired, &name);
+        result.map(|()| Reply::PluginInstallationChanged)
     }
 
     pub(super) fn capture_workspace(

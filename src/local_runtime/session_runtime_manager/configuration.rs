@@ -2,6 +2,8 @@
 //! gates, process limits, configuration hosts and applications,
 //! reconciliation, and source repair/read/write.
 
+pub(crate) mod plugins;
+
 use super::super::{configuration::application::BoundObservationMode, session::SessionId};
 use super::Entry;
 use super::SessionRuntimeManager;

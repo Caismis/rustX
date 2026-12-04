@@ -2716,7 +2716,7 @@ enum DataCapacity {
 
 #[derive(PartialEq, Eq)]
 pub(crate) struct WorkspaceDocumentSnapshot {
-    directory_identity: String,
+    pub(crate) directory_identity: String,
     pub(crate) document: Option<(Vec<u8>, FileStamp)>,
 }
 
@@ -4127,7 +4127,7 @@ impl SessionRuntimeManager {
 
     /// A restart loses its in-memory slots. Only a Session without a
     /// durable physical claim may use authored Workspace configuration.
-    pub(super) fn configuration_endpoint(
+    pub(in crate::local_runtime) fn configuration_endpoint(
         &self,
         session: &SessionId,
     ) -> Result<Option<Arc<LocalExecutionEndpoint>>, RuntimeManagerError> {

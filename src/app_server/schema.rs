@@ -146,6 +146,7 @@ pub fn fixtures() -> Vec<ProtocolMessage> {
             jsonrpc: JsonRpcVersion::V2,
             id: RequestId::String("edit-session-inputs".into()),
             call: Method::SessionInputsWrite {
+                plugin_edit: None,
                 session_id: target.session_id.clone(),
                 expected_revision: 2,
                 session_config: Some(crate::local_runtime::session_inputs::SessionInputChange::Replace(
@@ -944,6 +945,7 @@ fn reasoning_order_fixtures(fixtures: &mut Vec<ProtocolMessage>) {
                 .into(),
             ),
             call: Method::SourcesWrite {
+                execution_session: None,
                 target: SourceTarget::User,
                 expected_revision: "source-cut".into(),
                 mutation: SourceMutation::Config {
@@ -1292,6 +1294,7 @@ fn workflow_fixtures(fixtures: &mut Vec<ProtocolMessage>) {
     fixtures.push(request(
         "workflow-save",
         Method::SourcesWrite {
+            execution_session: None,
             target: target.clone(),
             expected_revision: revision.clone(),
             mutation: SourceMutation::Workflow {
@@ -1802,6 +1805,31 @@ fn environment_fixtures(fixtures: &mut Vec<ProtocolMessage>) {
             max_bytes: 65536,
             expected_revision: None,
         },
+        Method::PluginList(crate::local_runtime::plugin_management::PluginList {
+            target: crate::local_runtime::plugin_management::PluginListTarget::User,
+            cursor: None,
+            limit: 32,
+            binding: None,
+            section: None,
+        }),
+        Method::PluginRefresh(crate::local_runtime::plugin_management::PluginRefresh {
+            target: crate::local_runtime::plugin_management::PluginListTarget::User,
+            binding: "example".to_owned().try_into().unwrap(),
+            expected_revision: "source-revision:release-revision".into(),
+            force: true,
+        }),
+        Method::SessionInputsWrite {
+            session_id: crate::local_runtime::session::SessionId::new(
+                "ses_00000000-0000-7000-8000-000000000001",
+            ),
+            expected_revision: 3,
+            session_config: None,
+            session_resources: None,
+            plugin_edit: Some(crate::local_runtime::session_inputs::SessionPluginEdit {
+                binding: "example".to_owned().try_into().unwrap(),
+                value: Some(crate::local_runtime::session_inputs::SessionPluginOverride::Disabled),
+            }),
+        },
         Method::McpCatalog {
             target: source,
             execution_session: Some(crate::local_runtime::session::SessionId::new(
@@ -2061,9 +2089,9 @@ mod tests {
             })
             .collect();
         generations.sort();
-        assert_eq!(generations, ["v84.schema.json", "v84.ts"]);
+        assert_eq!(generations, ["v85.schema.json", "v85.ts"]);
         assert_eq!(
-            std::fs::read_to_string(root.join("v84.schema.json")).unwrap(),
+            std::fs::read_to_string(root.join("v85.schema.json")).unwrap(),
             format!(
                 "{}\n",
                 serde_json::to_string_pretty(&protocol_schema()).unwrap()

@@ -222,6 +222,72 @@ impl UserSkills {
             let root = self.root.as_deref().ok_or(io::ErrorKind::NotFound)?;
             match request {
                 Request::ReleaseLease { lease } => Ok(self.plugins.release_lease(*lease)),
+                Request::BeginPluginInstallation {
+                    workspace_authority,
+                } => {
+                    let workspace =
+                        super::plugin_packages::workspace_root(workspace, workspace_authority)?;
+                    arbitration.check_grant()?;
+                    self.plugins
+                        .begin_installation(&workspace, workspace_authority)
+                }
+                Request::CapturePluginImport {
+                    relative_directory,
+                    workspace_authority,
+                } => {
+                    if !rustx_execution_protocol::skills::valid_package_path(relative_directory) {
+                        return Err(io::ErrorKind::InvalidInput.into());
+                    }
+                    let source =
+                        super::plugin_packages::workspace_root(workspace, workspace_authority)?
+                            .descend(relative_directory)?;
+                    self.plugins.capture_workspace(
+                        &source,
+                        &workspace.join(relative_directory),
+                        arbitration,
+                    )
+                }
+                Request::PublishPluginInstallation {
+                    binding,
+                    workspace_authority,
+                    manifest_digest,
+                } => {
+                    super::plugin_packages::validate_binding(binding)?;
+                    let workspace =
+                        super::plugin_packages::workspace_root(workspace, workspace_authority)?;
+                    self.plugins.publish_installation(
+                        &workspace,
+                        workspace_authority,
+                        binding,
+                        manifest_digest,
+                        arbitration,
+                    )
+                }
+                Request::RemovePluginInstallation {
+                    binding,
+                    workspace_authority,
+                    installation_revision,
+                } => {
+                    super::plugin_packages::validate_binding(binding)?;
+                    let workspace =
+                        super::plugin_packages::workspace_root(workspace, workspace_authority)?;
+                    super::skill_transfer::Transfer::remove_installation(
+                        &workspace,
+                        binding,
+                        installation_revision,
+                        arbitration,
+                    )
+                }
+                Request::WorkspacePluginFileMode {
+                    path,
+                    workspace_authority,
+                    revision,
+                } => super::plugin_packages::workspace_file_mode(
+                    workspace,
+                    workspace_authority,
+                    path,
+                    revision,
+                ),
                 Request::CaptureWorkspace {
                     installation,
                     workspace_authority,

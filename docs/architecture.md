@@ -5093,7 +5093,7 @@ canonical runtime state / internal RuntimeEvent
  RuntimeClientEvent / RuntimeClientSnapshot
                 |
                 v
-       App Server protocol v84
+       App Server protocol v85
 ```
 
 The governing invariant is that all authoritative execution and
@@ -5114,14 +5114,14 @@ carry optional Model-owned reasoning Profile order; selection ordinals and froze
 invocation snapshots are unchanged. It also distinguishes incomplete historical
 Workflow nodes from proven current activity. It retains Workflow
 data-node observation kinds and the removal of speculative cached-Connecting
-source state; App Server v84 records first-submission intent
+source state; App Server v85 records first-submission intent
 before MCP-dependent loading and attachment. Successful adopted-source runtime
 readiness publishes under native admission ownership, independently of authored
 configuration adoption.
 
 The following version history describes the Runtime Client envelope contract.
 Since #428 no process exposes it as a client protocol: `rustx-tui` and the Web
-console speak App Server v84, the only external product control protocol, and
+console speak App Server v85, the only external product control protocol, and
 `src/runtime_client` is the internal projection foundation App Server reuses.
 The envelopes remain the typed request surface of one native host and the wire
 of a running child's read-only live inspection socket. App Server clients never
@@ -7729,7 +7729,7 @@ See [Model contracts and examples](workflow-programs.md#direct-model-nodes-issue
 
 ## Scheduler product projection
 
-App Server v84 provides a bounded, read-only task catalog over the existing
+App Server v85 provides a bounded, read-only task catalog over the existing
 Session catalog and exact-node schedule readers. Keyset traversal, instruction
 search and unavailable-source reporting stay native; the browser does not walk
 Session trees or load runtimes to discover tasks. A coalesced native watch hint
@@ -7819,7 +7819,7 @@ a smaller 512 KiB byte ceiling. Graph, value, presentation and run protections
 remain separate. Counting/bounded serialization stops before oversized encoded
 buffers grow; an expanded-JSON-footprint preflight protects typed YAML allocation.
 
-App Server v84 carries Workflow document references, not inline documents.
+App Server v85 carries Workflow document references, not inline documents.
 Connection-owned anonymous scratch receives/serves 64 KiB chunks and verifies
 length, SHA-256 and the native document before use. Content uses the same
 lossless numeric/unique-field codec; a 32 MiB encoded allowance preserves the
@@ -7910,7 +7910,7 @@ metadata and journals gain no execution flags. Status watches retain scalars and
 weak owners; addressed reads capture bounded native facts outside the residency
 registry lock, then validate the exact resident allocation before publication.
 A per-process revision orders snapshots and lightweight notifications without
-transcript attachment. See [status derivation and publication](app-server/shared-control.md#thread-runtime-status-v84-amendment).
+transcript attachment. See [status derivation and publication](app-server/shared-control.md#thread-runtime-status-v85-amendment).
 
 ## Admission-bound Workflow run definition snapshots (Issue #552)
 
@@ -7926,7 +7926,7 @@ When a native Workflow run starts, `JournalStore::publish_workflow_start` commit
 16 MiB ceiling), and the `workflow_run_snapshots` binding (foreign-keyed `ON DELETE
 CASCADE` to `events(sequence)`) in one SQLite transaction with no staging rows or
 mutable disk fallback. Best-effort start observability failures never change execution
-outcomes. Reads flow through authorized v84 `conversation/workflowRunSnapshotHeader|Chunk`
+outcomes. Reads flow through authorized v85 `conversation/workflowRunSnapshotHeader|Chunk`
 (`Family::Runtime`) and cold `session/workflowRunSnapshotHeader|Chunk`
 (`Family::History`, enforcing `ObservationReadCut` and conversation binding).
 

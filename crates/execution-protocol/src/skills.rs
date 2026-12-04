@@ -273,28 +273,46 @@ pub enum Request {
     /// Return the Client's local `~/rustx` and, if requested, inspect one
     /// freshly generated root-identity probe. Only the reserved probe name
     /// form is accepted; this is not an arbitrary file reader.
-    Root { probe: Option<String> },
+    Root {
+        probe: Option<String>,
+    },
     /// Inspect the Client-selected root directory itself, without reading files.
     RootIdentity,
     /// Return the locally resolved official collection and inspect only a
     /// reserved, fresh probe directly beneath it when requested.
-    Collection { probe: Option<String> },
+    Collection {
+        probe: Option<String>,
+    },
     /// Inspect package directory identities and their fixed `SKILL.md` files
     /// when the Client can rule out nested mounts. No arbitrary leaf path or
     /// file contents can be requested.
-    Packages { packages: Vec<PathBuf> },
+    Packages {
+        packages: Vec<PathBuf>,
+    },
     /// Inspect only named, collection-root Markdown files; no file body is read.
-    Standalone { names: Vec<String> },
+    Standalone {
+        names: Vec<String>,
+    },
     /// Hash only the named package's `SKILL.md`, with a fixed byte budget.
-    Digest { package: PathBuf },
+    Digest {
+        package: PathBuf,
+    },
     /// Enter one authority's owned cache and acquire its nonblocking sync lock.
-    BeginSync { authority: String },
+    BeginSync {
+        authority: String,
+    },
     /// Start a private stage if the opaque version key is still available.
-    BeginPackage { version: String },
+    BeginPackage {
+        version: String,
+    },
     /// Provisionally pin an existing immutable version in the current sync.
-    Retain { version: String },
+    Retain {
+        version: String,
+    },
     /// Create a bounded ordered group of directories and complete small files.
-    Entries { entries: Vec<BatchEntry> },
+    Entries {
+        entries: Vec<BatchEntry>,
+    },
     /// Open one new package-relative file in the private stage.
     BeginFile {
         path: PathBuf,
@@ -317,6 +335,28 @@ pub enum Request {
         /// Standing authority of the admitted Workspace.
         workspace_authority: String,
     },
+    BeginPluginInstallation {
+        workspace_authority: String,
+    },
+    CapturePluginImport {
+        relative_directory: PathBuf,
+        workspace_authority: String,
+    },
+    PublishPluginInstallation {
+        binding: String,
+        workspace_authority: String,
+        manifest_digest: String,
+    },
+    RemovePluginInstallation {
+        binding: String,
+        workspace_authority: String,
+        installation_revision: String,
+    },
+    WorkspacePluginFileMode {
+        path: PathBuf,
+        workspace_authority: String,
+        revision: String,
+    },
     /// Publish the complete stage under its immutable version key.
     Publish,
     /// Publish a plugin only after checking the manifest identity in the stage.
@@ -330,9 +370,13 @@ pub enum Request {
     AbortPackage,
     /// Release the authority lock, keeping provisional pins only for a
     /// successful catalog capture identified by its lease.
-    EndSync { lease: Option<LeaseId> },
+    EndSync {
+        lease: Option<LeaseId>,
+    },
     /// Release every version pinned by this completed capture.
-    ReleaseLease { lease: LeaseId },
+    ReleaseLease {
+        lease: LeaseId,
+    },
 }
 
 /// Evidence from opening the fresh identity probe as a regular file.
@@ -367,8 +411,15 @@ pub struct PackageIdentity {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub enum Reply {
+    PluginInstallationChanged,
+    PluginFileMode {
+        executable: bool,
+    },
     /// The Client-local `~/rustx` and optional proof for the requested probe.
-    Root { path: PathBuf, probe: Option<Probe> },
+    Root {
+        path: PathBuf,
+        probe: Option<Probe>,
+    },
     /// The locally selected root and its optional no-follow directory identity.
     RootIdentity {
         path: PathBuf,
@@ -390,7 +441,9 @@ pub enum Reply {
         identities: Vec<Option<EntryIdentity>>,
     },
     /// The digest, or `None` when the instruction file is missing or too big.
-    Digest { digest: Option<Sha256Hex> },
+    Digest {
+        digest: Option<Sha256Hex>,
+    },
     /// The authority lock is held by this binding.
     SyncStarted,
     /// Another binding is synchronizing the same authority; no work started.
@@ -404,7 +457,9 @@ pub enum Reply {
     },
     /// The immutable package was published; path is relative to the Client's
     /// official User Skill collection and names the package directory.
-    Published { package: PathBuf },
+    Published {
+        package: PathBuf,
+    },
     /// An immutable version already exists; no published bytes were changed.
     VersionExists,
     /// The authority lock and private stage were released.

@@ -5,7 +5,7 @@ use crate::local_runtime::configuration::application::{ApplicationState, BoundSo
 use crate::local_runtime::session::{SessionCatalog, SessionError, SessionPersistentState};
 use crate::local_runtime::session_inputs::{
     SessionConfigContent, SessionInputChange, SessionInputReference, SessionInputReferences,
-    SessionResources,
+    SessionPluginEdit, SessionResources,
 };
 use crate::runtime::identity::SessionId;
 use std::sync::Arc;
@@ -100,24 +100,26 @@ impl SessionRuntimeManager {
         expected: u64,
         config: Option<SessionInputChange<SessionConfigContent>>,
         resources: Option<SessionInputChange<SessionResources>>,
+        plugin_edit: Option<SessionPluginEdit>,
         request: crate::app_server::host::ServerOperation,
     ) -> Result<u64, SessionInputError> {
         let owner = self.clone();
         tokio::task::spawn_blocking(move || {
             let _request = request;
-            owner.write_session_inputs_blocking(&session, expected, config, resources)
+            owner.write_session_inputs_blocking(&session, expected, config, resources, plugin_edit)
         })
         .await
         .map_err(|_| SessionInputError::Unconfirmed)?
     }
 
     #[allow(clippy::too_many_lines)] // One transaction with a validation gap between its two catalog cuts.
-    fn write_session_inputs_blocking(
+    pub(crate) fn write_session_inputs_blocking(
         &self,
         session: &SessionId,
         expected: u64,
         config: Option<SessionInputChange<SessionConfigContent>>,
         resources: Option<SessionInputChange<SessionResources>>,
+        plugin_edit: Option<SessionPluginEdit>,
     ) -> Result<u64, SessionInputError> {
         let (settings, endpoint, retained_model, source_cut, bound_cut) = {
             let application = self.applications.lock();
@@ -127,7 +129,10 @@ impl SessionRuntimeManager {
                 return Err(SessionError::StaleSettings { expected, actual }.into());
             }
             let (_, mut settings) = catalog.lineage(session, None)?;
-            if config.is_none() && resources.is_none() {
+            if (config.is_none() && resources.is_none() && plugin_edit.is_none())
+                || (resources.is_some() && plugin_edit.is_some())
+                || expected > 9_007_199_254_740_991
+            {
                 return Err(SessionInputError::Invalid);
             }
             if let Some(config) = config {
@@ -141,6 +146,17 @@ impl SessionRuntimeManager {
                     resolve_change(&catalog, &settings.cwd, resources, |source| {
                         source.session_resources
                     })?;
+            }
+            if let Some(SessionPluginEdit { binding, value }) = plugin_edit {
+                if let Some(value) = value {
+                    settings
+                        .session_resources
+                        .get_or_insert_with(Default::default)
+                        .plugins
+                        .insert(binding, value);
+                } else if let Some(resources) = &mut settings.session_resources {
+                    resources.plugins.remove(&binding);
+                }
             }
             let source_cut = application.source_cut(&settings.cwd);
             let endpoint = self

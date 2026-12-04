@@ -1126,6 +1126,7 @@ async fn issue456_raw_request_param_literals_are_judged_before_any_rounding() {
             model
         };
         let write = |mutation: ConfigMutation| Method::SourcesWrite {
+            execution_session: None,
             target: user.clone(),
             expected_revision: source.user.revision.clone(),
             mutation: SourceMutation::Config { mutation },
@@ -1161,6 +1162,7 @@ async fn issue456_raw_request_param_literals_are_judged_before_any_rounding() {
                 )),
             }),
             Method::SourcesWrite {
+                execution_session: None,
                 target: user.clone(),
                 expected_revision: source.user.revision.clone(),
                 mutation: SourceMutation::Agent {

@@ -8292,6 +8292,17 @@
                     "string",
                     "null"
                   ]
+                },
+                "plugin": {
+                  "description": "The Agent Plugins package that generated this registration.\n\nA plugin registration deliberately keeps three identities apart:\nthe plugin-qualified `server_id`, the model-visible exposed name in\n[`ToolDefinition::name`], and the original raw server/tool names the\nMCP peer actually routes and authorizes. This field carries the last\ntwo, so no consumer ever has to parse an exposed alias.",
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/PluginToolOrigin"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
                 }
               },
               "required": [
@@ -8330,6 +8341,139 @@
     "McpServerId": {
       "description": "Identifies an MCP server bound to the runtime.",
       "type": "string"
+    },
+    "PluginToolOrigin": {
+      "description": "The Agent Plugins provenance and raw routing names of one generated tool.",
+      "type": "object",
+      "properties": {
+        "provenance": {
+          "description": "The winning whole-package binding that generated this registration.",
+          "$ref": "#/$defs/PluginProvenance"
+        },
+        "raw_server": {
+          "description": "The original server name as the package's `mcp.json` declares it.",
+          "type": "string"
+        },
+        "raw_tool": {
+          "description": "The original tool name the peer's `tools/call` routes.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "provenance",
+        "raw_server",
+        "raw_tool"
+      ]
+    },
+    "PluginProvenance": {
+      "type": "object",
+      "properties": {
+        "binding": {
+          "$ref": "#/$defs/PluginBindingKey"
+        },
+        "reference": {
+          "$ref": "#/$defs/PluginRef"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "binding",
+        "reference"
+      ]
+    },
+    "PluginBindingKey": {
+      "description": "A host binding slot or immediate installation directory name.",
+      "type": "string"
+    },
+    "PluginRef": {
+      "description": "Exact release selection at an authorized source.",
+      "type": "object",
+      "properties": {
+        "source": {
+          "$ref": "#/$defs/PluginSourceId"
+        },
+        "name": {
+          "type": "string"
+        },
+        "release": {
+          "$ref": "#/$defs/PluginRelease"
+        },
+        "refresh": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "source",
+        "name",
+        "release"
+      ]
+    },
+    "PluginSourceId": {
+      "description": "Stable physical source identity, independent of manifest metadata and Sessions.",
+      "type": "object",
+      "properties": {
+        "scope": {
+          "$ref": "#/$defs/PluginSourceScope"
+        },
+        "authority": {
+          "type": "string"
+        },
+        "binding": {
+          "$ref": "#/$defs/PluginBindingKey"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "scope",
+        "authority",
+        "binding"
+      ]
+    },
+    "PluginSourceScope": {
+      "type": "string",
+      "enum": [
+        "user",
+        "workspace"
+      ]
+    },
+    "PluginRelease": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "version"
+            },
+            "version": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "version"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "unversioned"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        }
+      ]
     },
     "ToolInvocationMode": {
       "description": "The resolved execution ownership of one canonical invocation.\n\nThe runtime resolves ownership before dispatch from the tool's declared\npolicy or the native Bash background argument.",
@@ -10841,6 +10985,40 @@
         {
           "type": "object",
           "properties": {
+            "page": {
+              "$ref": "#/$defs/PluginInventoryPage"
+            },
+            "type": {
+              "type": "string",
+              "const": "plugins"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "page"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "result": {
+              "$ref": "#/$defs/PluginRefreshResult"
+            },
+            "type": {
+              "type": "string",
+              "const": "plugin_refreshed"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "result"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
             "revision": {
               "type": "string"
             },
@@ -10939,6 +11117,15 @@
           "properties": {
             "authority": {
               "$ref": "#/$defs/WorkspaceCatalogAuthority"
+            },
+            "plugins": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/ResourceDefinition"
+              }
+            },
+            "plugins_truncated": {
+              "type": "boolean"
             },
             "source": {
               "anyOf": [
@@ -11432,6 +11619,17 @@
           "items": {
             "$ref": "#/$defs/ShadowedSkill"
           }
+        },
+        "plugin": {
+          "description": "The Agent Plugins package that generated this identity, when one did.\n\nPlugin provenance sits beside the owning scope rather than replacing it:\nthe scope stays the physical authority, and this records which\nwhole-package binding produced the qualified runtime name.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PluginProvenance"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
@@ -21865,6 +22063,16 @@
         "location": {
           "$ref": "#/$defs/ResourceLocation"
         },
+        "plugin": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PluginProvenance"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "valid": {
           "type": "boolean"
         }
@@ -28931,6 +29139,1057 @@
         "index"
       ]
     },
+    "PluginInventoryPage": {
+      "type": "object",
+      "properties": {
+        "target": {
+          "$ref": "#/$defs/PluginListTarget"
+        },
+        "authority": {
+          "$ref": "#/$defs/PluginObservation"
+        },
+        "revision": {
+          "type": "string"
+        },
+        "document_revision": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "directory_revision": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "session": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PluginSessionApplication"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "diagnostics": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PluginDiagnostic"
+          }
+        },
+        "data": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PluginInventoryItem"
+          }
+        },
+        "next_cursor": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "target",
+        "authority",
+        "revision",
+        "diagnostics",
+        "data"
+      ]
+    },
+    "PluginListTarget": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "user"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "directory": {
+              "type": "string"
+            },
+            "execution_session": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/SessionId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "kind": {
+              "type": "string",
+              "const": "workspace"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "directory"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "session_id": {
+              "$ref": "#/$defs/SessionId"
+            },
+            "kind": {
+              "type": "string",
+              "const": "session"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "session_id"
+          ]
+        }
+      ]
+    },
+    "PluginObservation": {
+      "type": "string",
+      "enum": [
+        "server",
+        "client",
+        "last_observed",
+        "unavailable"
+      ]
+    },
+    "PluginSessionApplication": {
+      "type": "object",
+      "properties": {
+        "session_id": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "settings_revision": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "desired_application": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ApplicationIdentity"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "capability_unit": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UnitApplication"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "adopted_binding_revision": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "session_id",
+        "settings_revision"
+      ]
+    },
+    "ApplicationIdentity": {
+      "description": "Source attempt identity is independent of both content and execution version.",
+      "type": "object",
+      "properties": {
+        "input_revision": {
+          "description": "None means immutable input capture failed; no source revision is fabricated.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "attempt": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,18}|18446744073709551615|1[0-7][0-9]{18}|18[0-3][0-9]{17}|184[0-3][0-9]{16}|1844[0-5][0-9]{15}|18446[0-6][0-9]{14}|184467[0-3][0-9]{13}|1844674[0-3][0-9]{12}|184467440[0-6][0-9]{10}|1844674407[0-2][0-9]{9}|18446744073[0-6][0-9]{8}|1844674407370[0-8][0-9]{6}|18446744073709[0-4][0-9]{5}|184467440737095[0-4][0-9]{4}|1844674407370955[0-0][0-9]{3}|18446744073709551[0-5][0-9]{2}|184467440737095516[0-0][0-9]{1}|1844674407370955161[0-4][0-9]{0})$(?![\\s\\S])"
+        }
+      },
+      "required": [
+        "attempt"
+      ]
+    },
+    "UnitApplication": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "status": {
+              "type": "string",
+              "const": "applied"
+            }
+          },
+          "required": [
+            "status"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "status": {
+              "type": "string",
+              "const": "preparing"
+            }
+          },
+          "required": [
+            "status"
+          ]
+        },
+        {
+          "description": "Prepared and staged; the runtime commits it automatically once the\nexecution that owns the current configuration settles.",
+          "type": "object",
+          "properties": {
+            "status": {
+              "type": "string",
+              "const": "ready"
+            }
+          },
+          "required": [
+            "status"
+          ]
+        },
+        {
+          "description": "The previous configuration of this unit remains in use.",
+          "type": "object",
+          "properties": {
+            "diagnostic": {
+              "type": "string"
+            },
+            "status": {
+              "type": "string",
+              "const": "failed"
+            }
+          },
+          "required": [
+            "status",
+            "diagnostic"
+          ]
+        },
+        {
+          "description": "The resources were published but the commit could not be recorded;\nnative recovery reconciles from durable authority.",
+          "type": "object",
+          "properties": {
+            "diagnostic": {
+              "type": "string"
+            },
+            "status": {
+              "type": "string",
+              "const": "uncertain"
+            }
+          },
+          "required": [
+            "status",
+            "diagnostic"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "status": {
+              "type": "string",
+              "const": "process_restart"
+            }
+          },
+          "required": [
+            "status"
+          ]
+        }
+      ]
+    },
+    "PluginDiagnostic": {
+      "type": "object",
+      "properties": {
+        "boundary": {
+          "$ref": "#/$defs/PluginBoundary"
+        },
+        "code": {
+          "$ref": "#/$defs/PluginDiagnosticCode"
+        },
+        "severity": {
+          "$ref": "#/$defs/PluginSeverity"
+        },
+        "relative_location": {
+          "type": "string"
+        },
+        "field": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "message": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "boundary",
+        "code",
+        "severity",
+        "relative_location",
+        "message"
+      ]
+    },
+    "PluginBoundary": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "manifest"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "skills"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "mcp"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "directory": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "skill"
+            }
+          },
+          "required": [
+            "kind",
+            "directory"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "raw_server": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "server"
+            }
+          },
+          "required": [
+            "kind",
+            "raw_server"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "package_path"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "binding"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        }
+      ]
+    },
+    "PluginDiagnosticCode": {
+      "type": "string",
+      "enum": [
+        "invalid",
+        "unknown_field",
+        "ignored_extensions",
+        "unsupported_transport",
+        "unavailable",
+        "disabled",
+        "namespace_collision"
+      ]
+    },
+    "PluginSeverity": {
+      "type": "string",
+      "enum": [
+        "error",
+        "warning",
+        "notice"
+      ]
+    },
+    "PluginInventoryItem": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "entry"
+            },
+            "item": {
+              "$ref": "#/$defs/PluginInventoryEntry"
+            }
+          },
+          "required": [
+            "kind",
+            "item"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "reference"
+            },
+            "item": {
+              "$ref": "#/$defs/PluginRef"
+            }
+          },
+          "required": [
+            "kind",
+            "item"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "component"
+            },
+            "item": {
+              "$ref": "#/$defs/PluginComponent"
+            }
+          },
+          "required": [
+            "kind",
+            "item"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "diagnostic"
+            },
+            "item": {
+              "$ref": "#/$defs/PluginDiagnostic"
+            }
+          },
+          "required": [
+            "kind",
+            "item"
+          ]
+        }
+      ]
+    },
+    "PluginInventoryEntry": {
+      "type": "object",
+      "properties": {
+        "binding": {
+          "$ref": "#/$defs/PluginBindingKey"
+        },
+        "metadata": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PluginMetadata"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "installation": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PluginRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "installation_revision": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "refresh_revision": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "owner": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PluginBindingScope"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "relationship": {
+          "$ref": "#/$defs/PluginRelationship"
+        },
+        "shadowed_scopes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PluginBindingScope"
+          }
+        },
+        "desired_enabled": {
+          "type": "boolean"
+        },
+        "effective_ref": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PluginRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "authored": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PluginPackageLayer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "local_override": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionPluginOverride"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "skill_count": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "mcp_count": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "diagnostics": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PluginDiagnostic"
+          }
+        },
+        "application": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PluginBindingApplication"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "binding",
+        "relationship",
+        "shadowed_scopes",
+        "desired_enabled",
+        "skill_count",
+        "mcp_count",
+        "diagnostics"
+      ]
+    },
+    "PluginMetadata": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "name"
+      ]
+    },
+    "PluginBindingScope": {
+      "type": "string",
+      "enum": [
+        "user",
+        "workspace",
+        "session"
+      ]
+    },
+    "PluginRelationship": {
+      "type": "string",
+      "enum": [
+        "unbound",
+        "owned",
+        "inherited",
+        "override",
+        "disabled",
+        "unavailable",
+        "invalid",
+        "collision"
+      ]
+    },
+    "PluginPackageLayer": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "reference": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PluginSourceSelector"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "refresh": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "mcp": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/PluginMcpPolicy"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "enabled"
+      ]
+    },
+    "PluginSourceSelector": {
+      "type": "object",
+      "properties": {
+        "scope": {
+          "$ref": "#/$defs/PluginSourceScope"
+        },
+        "binding": {
+          "$ref": "#/$defs/PluginBindingKey"
+        },
+        "authority": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "scope",
+        "binding"
+      ]
+    },
+    "PluginMcpPolicy": {
+      "type": "object",
+      "properties": {
+        "permissions": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ResourcePermissionSet"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "tools": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/PluginToolPolicy"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "PluginToolPolicy": {
+      "type": "object",
+      "properties": {
+        "permissions": {
+          "$ref": "#/$defs/ResourcePermissionSet"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "permissions"
+      ]
+    },
+    "SessionPluginOverride": {
+      "description": "An exact package choice or an explicit disable at Session scope.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "bind"
+            },
+            "reference": {
+              "$ref": "#/$defs/PluginRef"
+            }
+          },
+          "required": [
+            "kind",
+            "reference"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "disabled"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "PluginBindingApplication": {
+      "type": "object",
+      "properties": {
+        "adopted_ref": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PluginRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "applied_to_session": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "state": {
+          "$ref": "#/$defs/PluginApplicationState"
+        }
+      },
+      "required": [
+        "state"
+      ]
+    },
+    "PluginApplicationState": {
+      "type": "string",
+      "enum": [
+        "saved",
+        "pending",
+        "applied",
+        "unknown"
+      ]
+    },
+    "PluginComponent": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "raw_name": {
+              "type": "string"
+            },
+            "selected": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "provenance": {
+              "$ref": "#/$defs/PluginProvenance"
+            },
+            "kind": {
+              "type": "string",
+              "const": "skill"
+            }
+          },
+          "required": [
+            "kind",
+            "name",
+            "raw_name",
+            "provenance"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/McpServerId"
+            },
+            "raw_server": {
+              "type": "string"
+            },
+            "transport": {
+              "$ref": "#/$defs/PluginTransport"
+            },
+            "runs_on": {
+              "$ref": "#/$defs/PluginMachine"
+            },
+            "selection": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/SourceToolSelection"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "preparation": {
+              "$ref": "#/$defs/PluginPreparation"
+            },
+            "tool_count": {
+              "type": "integer",
+              "format": "uint",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "probe_revision": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "provenance": {
+              "$ref": "#/$defs/PluginProvenance"
+            },
+            "kind": {
+              "type": "string",
+              "const": "mcp"
+            }
+          },
+          "required": [
+            "kind",
+            "id",
+            "raw_server",
+            "transport",
+            "runs_on",
+            "preparation",
+            "tool_count",
+            "provenance"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/McpServerId"
+            },
+            "raw_tool": {
+              "type": "string"
+            },
+            "exposed_name": {
+              "type": "string"
+            },
+            "selected": {
+              "type": "boolean"
+            },
+            "provenance": {
+              "$ref": "#/$defs/PluginProvenance"
+            },
+            "kind": {
+              "type": "string",
+              "const": "tool"
+            }
+          },
+          "required": [
+            "kind",
+            "id",
+            "raw_tool",
+            "exposed_name",
+            "selected",
+            "provenance"
+          ]
+        }
+      ]
+    },
+    "PluginTransport": {
+      "type": "string",
+      "enum": [
+        "stdio",
+        "streamable_http",
+        "sse"
+      ]
+    },
+    "PluginMachine": {
+      "type": "string",
+      "enum": [
+        "server",
+        "execution_client"
+      ]
+    },
+    "SourceToolSelection": {
+      "description": "Exactly two trust granularities for one source. This is also the authoring\nboundary: only the literal \"all\" or an exact array is accepted. `All`\ngrants source-wide Tools and negotiated Resources; `Exact` grants only\nthe named ordinary Tools and never source-wide Resources access.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/AllTools"
+        },
+        {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      ]
+    },
+    "AllTools": {
+      "type": "string",
+      "enum": [
+        "all"
+      ]
+    },
+    "PluginPreparation": {
+      "type": "string",
+      "enum": [
+        "unprepared",
+        "ready",
+        "unavailable"
+      ]
+    },
+    "PluginRefreshResult": {
+      "type": "object",
+      "properties": {
+        "revision": {
+          "type": "string"
+        },
+        "changed": {
+          "type": "boolean"
+        },
+        "desired_application": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ApplicationIdentity"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "capability_unit": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UnitApplication"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "settings_revision": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "revision",
+        "changed"
+      ]
+    },
     "BoundedEffectiveConfiguration": {
       "type": "object",
       "properties": {
@@ -29167,113 +30426,6 @@
         }
       ]
     },
-    "ApplicationIdentity": {
-      "description": "Source attempt identity is independent of both content and execution version.",
-      "type": "object",
-      "properties": {
-        "input_revision": {
-          "description": "None means immutable input capture failed; no source revision is fabricated.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "attempt": {
-          "type": "string",
-          "pattern": "^(0|[1-9][0-9]{0,18}|18446744073709551615|1[0-7][0-9]{18}|18[0-3][0-9]{17}|184[0-3][0-9]{16}|1844[0-5][0-9]{15}|18446[0-6][0-9]{14}|184467[0-3][0-9]{13}|1844674[0-3][0-9]{12}|184467440[0-6][0-9]{10}|1844674407[0-2][0-9]{9}|18446744073[0-6][0-9]{8}|1844674407370[0-8][0-9]{6}|18446744073709[0-4][0-9]{5}|184467440737095[0-4][0-9]{4}|1844674407370955[0-0][0-9]{3}|18446744073709551[0-5][0-9]{2}|184467440737095516[0-0][0-9]{1}|1844674407370955161[0-4][0-9]{0})$(?![\\s\\S])"
-        }
-      },
-      "required": [
-        "attempt"
-      ]
-    },
-    "UnitApplication": {
-      "oneOf": [
-        {
-          "type": "object",
-          "properties": {
-            "status": {
-              "type": "string",
-              "const": "applied"
-            }
-          },
-          "required": [
-            "status"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "status": {
-              "type": "string",
-              "const": "preparing"
-            }
-          },
-          "required": [
-            "status"
-          ]
-        },
-        {
-          "description": "Prepared and staged; the runtime commits it automatically once the\nexecution that owns the current configuration settles.",
-          "type": "object",
-          "properties": {
-            "status": {
-              "type": "string",
-              "const": "ready"
-            }
-          },
-          "required": [
-            "status"
-          ]
-        },
-        {
-          "description": "The previous configuration of this unit remains in use.",
-          "type": "object",
-          "properties": {
-            "diagnostic": {
-              "type": "string"
-            },
-            "status": {
-              "type": "string",
-              "const": "failed"
-            }
-          },
-          "required": [
-            "status",
-            "diagnostic"
-          ]
-        },
-        {
-          "description": "The resources were published but the commit could not be recorded;\nnative recovery reconciles from durable authority.",
-          "type": "object",
-          "properties": {
-            "diagnostic": {
-              "type": "string"
-            },
-            "status": {
-              "type": "string",
-              "const": "uncertain"
-            }
-          },
-          "required": [
-            "status",
-            "diagnostic"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "status": {
-              "type": "string",
-              "const": "process_restart"
-            }
-          },
-          "required": [
-            "status"
-          ]
-        }
-      ]
-    },
     "RuntimeLayer": {
       "type": "object",
       "properties": {
@@ -29284,6 +30436,15 @@
           ],
           "additionalProperties": {
             "$ref": "#/$defs/ProviderView"
+          }
+        },
+        "plugin_packages": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": {
+            "$ref": "#/$defs/PluginPackageLayer"
           }
         },
         "hooks": {
@@ -30243,26 +31404,6 @@
         }
       },
       "additionalProperties": false
-    },
-    "SourceToolSelection": {
-      "description": "Exactly two trust granularities for one source. This is also the authoring\nboundary: only the literal \"all\" or an exact array is accepted. `All`\ngrants source-wide Tools and negotiated Resources; `Exact` grants only\nthe named ordinary Tools and never source-wide Resources access.",
-      "anyOf": [
-        {
-          "$ref": "#/$defs/AllTools"
-        },
-        {
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
-        }
-      ]
-    },
-    "AllTools": {
-      "type": "string",
-      "enum": [
-        "all"
-      ]
     },
     "AgentSkillSelection": {
       "description": "Prompt visibility within a frozen Skill catalog; never filesystem authority.",
@@ -34042,6 +35183,12 @@
           "additionalProperties": {
             "type": "string"
           }
+        },
+        "plugins": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/SessionPluginOverride"
+          }
         }
       },
       "additionalProperties": false
@@ -35035,7 +36182,8 @@
         "name_taken",
         "name_enabled",
         "protected_mcp_values",
-        "same_directory"
+        "same_directory",
+        "plugin_import_source_denied"
       ]
     },
     "HostUploadRefusal": {
@@ -41919,6 +43067,38 @@
           "properties": {
             "method": {
               "type": "string",
+              "const": "plugin/list"
+            },
+            "params": {
+              "$ref": "#/$defs/PluginList"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "method": {
+              "type": "string",
+              "const": "plugin/refresh"
+            },
+            "params": {
+              "$ref": "#/$defs/PluginRefresh"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "method": {
+              "type": "string",
               "const": "configuration/sourceWrite"
             },
             "params": {
@@ -41926,6 +43106,16 @@
               "properties": {
                 "target": {
                   "$ref": "#/$defs/SourceTarget"
+                },
+                "execution_session": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/SessionId"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
                 },
                 "expected_revision": {
                   "type": "string"
@@ -41985,6 +43175,16 @@
               "properties": {
                 "session_id": {
                   "$ref": "#/$defs/SessionId"
+                },
+                "plugin_edit": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/SessionPluginEdit"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
                 },
                 "expected_revision": {
                   "type": "integer",
@@ -43432,6 +44632,84 @@
         }
       ]
     },
+    "PluginList": {
+      "type": "object",
+      "properties": {
+        "target": {
+          "$ref": "#/$defs/PluginListTarget"
+        },
+        "cursor": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "limit": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 1,
+          "maximum": 32
+        },
+        "binding": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PluginBindingKey"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "section": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PluginSection"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "target",
+        "limit"
+      ]
+    },
+    "PluginSection": {
+      "type": "string",
+      "enum": [
+        "references",
+        "skills",
+        "mcp",
+        "diagnostics"
+      ]
+    },
+    "PluginRefresh": {
+      "type": "object",
+      "properties": {
+        "target": {
+          "$ref": "#/$defs/PluginListTarget"
+        },
+        "binding": {
+          "$ref": "#/$defs/PluginBindingKey"
+        },
+        "expected_revision": {
+          "type": "string"
+        },
+        "force": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "target",
+        "binding",
+        "expected_revision",
+        "force"
+      ]
+    },
     "SourceMutation": {
       "oneOf": [
         {
@@ -43614,6 +44892,23 @@
             "from",
             "operation",
             "resource"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "operation": {
+              "$ref": "#/$defs/PluginDirectoryOperation"
+            },
+            "kind": {
+              "type": "string",
+              "const": "plugin_directory"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "operation"
           ]
         },
         {
@@ -43809,6 +45104,93 @@
           "required": [
             "unit",
             "id"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "binding": {
+              "$ref": "#/$defs/PluginBindingKey"
+            },
+            "authored": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PluginPackageLayer"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "unit": {
+              "type": "string",
+              "const": "plugin_package"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "unit",
+            "binding"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "authored": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/AgentSkillSelection"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "unit": {
+              "type": "string",
+              "const": "plugin_skills"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "unit"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "binding": {
+              "$ref": "#/$defs/PluginBindingKey"
+            },
+            "raw_server": {
+              "type": "string"
+            },
+            "raw_tool": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "permissions": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ResourcePermissionSet"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "unit": {
+              "type": "string",
+              "const": "plugin_mcp_policy"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "unit",
+            "binding",
+            "raw_server"
           ]
         },
         {
@@ -44351,6 +45733,104 @@
         }
       ]
     },
+    "PluginDirectoryOperation": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "binding": {
+              "$ref": "#/$defs/PluginBindingKey"
+            },
+            "source": {
+              "$ref": "#/$defs/PluginDirectorySource"
+            },
+            "kind": {
+              "type": "string",
+              "const": "import"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "binding",
+            "source"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "binding": {
+              "$ref": "#/$defs/PluginBindingKey"
+            },
+            "expected_installation": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "remove"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "binding",
+            "expected_installation"
+          ]
+        }
+      ]
+    },
+    "PluginDirectorySource": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "directory": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "server"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "directory"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "workspace": {
+              "type": "string"
+            },
+            "execution_session": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/SessionId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "relative_directory": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "client"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "workspace",
+            "relative_directory"
+          ]
+        }
+      ]
+    },
     "WorkflowEdit": {
       "description": "One whole-file Workflow mutation of the exact file the mutation names.\n\nThe surrounding source write carries the destination's expected\nrevision: the absent revision for `create` and `copy`, the exact current\nrevision for `replace` and `delete`.",
       "oneOf": [
@@ -44437,6 +45917,29 @@
           ],
           "additionalProperties": false
         }
+      ]
+    },
+    "SessionPluginEdit": {
+      "description": "One binding edit in the Session settings transaction. A null value restores inheritance.",
+      "type": "object",
+      "properties": {
+        "binding": {
+          "$ref": "#/$defs/PluginBindingKey"
+        },
+        "value": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionPluginOverride"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "binding"
       ]
     },
     "SessionInputChange": {

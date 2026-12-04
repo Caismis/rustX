@@ -2,6 +2,12 @@
 
 use super::*;
 
+fn valid_installation_name(name: &str) -> bool {
+    let path = Path::new(name);
+    rustx_execution_protocol::skills::valid_package_path(path)
+        && path.file_name() == Some(path.as_os_str())
+}
+
 /// One admitted local connection. Dropping it disconnects the binding.
 ///
 /// The only flows are typed exchanges the Server initiates: [`ping`](Self::ping)
@@ -607,6 +613,42 @@ impl LocalConnection {
                     && valid_package_path(Path::new(installation))
                     && Path::new(installation).file_name() == Some(installation.as_ref())
             }
+            Request::BeginPluginInstallation {
+                workspace_authority,
+            } => collection == PackageCollection::Plugin && valid_cache_id(workspace_authority),
+            Request::CapturePluginImport {
+                relative_directory,
+                workspace_authority,
+            } => {
+                collection == PackageCollection::Plugin
+                    && valid_cache_id(workspace_authority)
+                    && valid_package_path(relative_directory)
+            }
+            Request::PublishPluginInstallation {
+                binding,
+                workspace_authority,
+                manifest_digest,
+            }
+            | Request::RemovePluginInstallation {
+                binding,
+                workspace_authority,
+                installation_revision: manifest_digest,
+            } => {
+                collection == PackageCollection::Plugin
+                    && valid_installation_name(binding)
+                    && valid_cache_id(workspace_authority)
+                    && valid_cache_id(manifest_digest)
+            }
+            Request::WorkspacePluginFileMode {
+                path,
+                workspace_authority,
+                revision,
+            } => {
+                collection == PackageCollection::Plugin
+                    && valid_package_path(path)
+                    && valid_cache_id(workspace_authority)
+                    && valid_cache_id(revision)
+            }
             Request::PublishPlugin { name, version } => {
                 collection == PackageCollection::Plugin
                     && name.len() <= 1024
@@ -664,7 +706,7 @@ impl LocalConnection {
                 ClientReply::UserSkills(Reply::Published { package }),
             ) => valid_package_path(package),
             (
-                Request::BeginSync { .. },
+                Request::BeginSync { .. } | Request::BeginPluginInstallation { .. },
                 ClientReply::UserSkills(Reply::SyncStarted | Reply::Busy),
             )
             | (
@@ -674,6 +716,7 @@ impl LocalConnection {
                 | Request::Chunk { .. }
                 | Request::EndFile
                 | Request::CaptureWorkspace { .. }
+                | Request::CapturePluginImport { .. }
                 | Request::AbortPackage,
                 ClientReply::UserSkills(Reply::Accepted),
             )
@@ -682,6 +725,15 @@ impl LocalConnection {
                 ClientReply::UserSkills(Reply::VersionExists),
             )
             | (Request::EndSync { .. }, ClientReply::UserSkills(Reply::SyncEnded))
+            | (
+                Request::PublishPluginInstallation { .. }
+                | Request::RemovePluginInstallation { .. },
+                ClientReply::UserSkills(Reply::PluginInstallationChanged),
+            )
+            | (
+                Request::WorkspacePluginFileMode { .. },
+                ClientReply::UserSkills(Reply::PluginFileMode { .. }),
+            )
             | (Request::ReleaseLease { .. }, ClientReply::UserSkills(Reply::LeaseReleased))
             | (_, ClientReply::Error { .. }) => true,
             _ => false,

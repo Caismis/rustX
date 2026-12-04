@@ -23,6 +23,8 @@ pub struct PluginPackageLayer {
     pub enabled: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reference: Option<PluginSourceSelector>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) refresh: Option<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub mcp: BTreeMap<String, PluginMcpPolicy>,
 }
@@ -53,7 +55,10 @@ pub struct PluginToolPolicy {
     pub permissions: ResourcePermissionSet,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, schemars::JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
 pub enum PluginBindingScope {
     User,
     Workspace,
@@ -70,7 +75,7 @@ pub enum PluginCandidate {
 }
 
 impl PluginCandidate {
-    fn scope(&self) -> PluginBindingScope {
+    pub(crate) fn scope(&self) -> PluginBindingScope {
         match self {
             Self::Authored {
                 scope: PluginSourceScope::User,
@@ -247,7 +252,9 @@ impl PluginBindingSet {
                 .installations
                 .get(&reference.source.binding)
                 .and_then(|entry| entry.reference.as_ref())
-                == Some(reference);
+                .is_some_and(|observed| {
+                    observed == reference || scoped_refresh_matches(reference, observed)
+                });
             let source = live.then(|| catalog.collection.join(reference.source.binding.as_str()));
             match endpoint.retain_plugin(
                 reference,
@@ -396,20 +403,32 @@ fn resolve_candidate(
     };
     let stale_pin = pin.filter(|pin| *pin != reference);
     if stale_pin.is_some_and(|pin| {
-        !retained_pins
-            || pin.source != reference.source
-            || !matches!(pin.release, PluginRelease::Version(_))
+        !scoped_refresh_matches(pin, reference)
+            && (!retained_pins
+                || pin.source != reference.source
+                || !matches!(pin.release, PluginRelease::Version(_)))
     }) || selector.is_some_and(|selector| !matches_selector(selector, reference))
     {
         return unavailable(
             "The selected source authority, version or refresh no longer matches the installation",
         );
     }
-    let reference = stale_pin.unwrap_or(reference);
-    let cache_key = stale_pin.map_or_else(
-        || cache_key.clone(),
-        |pin| PluginCacheKey::for_binding(pin, ""),
-    );
+    let mut reference = pin.unwrap_or(reference).clone();
+    if let PluginCandidate::Authored { policy, .. } = candidate
+        && let Some(refresh) = policy
+            .refresh
+            .as_ref()
+            .filter(|refresh| crate::plugins::valid_refresh(refresh))
+    {
+        reference.refresh = Some(refresh.clone());
+    }
+    let mut cache_key = cache_key.clone();
+    if stale_pin.is_some_and(|pin| {
+        pin.name != cache_key.name || pin.release != cache_key_reference_release(&cache_key)
+    }) {
+        cache_key = PluginCacheKey::for_binding(&reference, "");
+    }
+    cache_key.refresh.clone_from(&reference.refresh);
     // Session chooses bytes. The applicable host policy still belongs to the same installation.
     let policy = policy.or_else(|| {
         shadowed.iter().rev().find_map(|lower| {
@@ -418,7 +437,7 @@ fn resolve_candidate(
             };
             let matches = policy.reference.as_ref().map_or(
                 *scope == reference.source.scope && binding == &reference.source.binding,
-                |selector| matches_selector(selector, reference),
+                |selector| matches_selector(selector, &reference),
             );
             (policy.enabled && matches).then_some(&policy.mcp)
         })
@@ -437,6 +456,25 @@ fn resolve_candidate(
         PluginBindingState::Enabled(Box::new(effective)),
         installation.diagnostics.clone(),
     )
+}
+
+fn cache_key_reference_release(key: &PluginCacheKey) -> PluginRelease {
+    match &key.release {
+        crate::plugins::PluginCacheRelease::Declared(version) => {
+            PluginRelease::Version(version.clone())
+        }
+        crate::plugins::PluginCacheRelease::Binding(_) => PluginRelease::Unversioned,
+    }
+}
+
+fn scoped_refresh_matches(reference: &PluginRef, observed: &PluginRef) -> bool {
+    reference
+        .refresh
+        .as_ref()
+        .is_some_and(|refresh| refresh.starts_with("scope-"))
+        && reference.source == observed.source
+        && reference.name == observed.name
+        && reference.release == observed.release
 }
 
 fn matches_selector(selector: &PluginSourceSelector, reference: &PluginRef) -> bool {
@@ -479,8 +517,17 @@ impl UserConfigManager {
         endpoint: Option<&LocalExecutionEndpoint>,
         incarnation: Option<&str>,
     ) -> PluginCatalogs {
+        self.capture_plugin_catalogs(workspace, endpoint, incarnation, endpoint.is_some())
+    }
+
+    pub(crate) fn capture_plugin_catalogs(
+        &self,
+        workspace: Option<&Path>,
+        endpoint: Option<&LocalExecutionEndpoint>,
+        incarnation: Option<&str>,
+        deferred: bool,
+    ) -> PluginCatalogs {
         let home = &self.source_bindings().home_directory;
-        let deferred = endpoint.is_some();
         let collection = |path, scope, endpoint| {
             let source = PluginCollection {
                 path,

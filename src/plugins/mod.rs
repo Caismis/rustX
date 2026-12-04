@@ -14,7 +14,7 @@ pub use index::{
 };
 pub(crate) use index::{PluginCollection, local_manifest_watch_paths};
 pub use loader::{PluginDescriptor, PluginSkill, PluginSkillFrontmatter};
-pub(crate) use manifest::MANIFEST_PATH;
+pub(crate) use manifest::{MANIFEST_PATH, parse_manifest};
 pub use manifest::{PluginAuthor, PluginManifest};
 pub use mcp::{PluginMcp, PluginMcpTransport};
 pub(crate) use reader::read_retained_descriptor;
@@ -23,6 +23,7 @@ pub use rustx_types::plugins::{
 };
 
 pub(crate) fn valid_refresh(value: &str) -> bool {
+    let value = value.strip_prefix("scope-").unwrap_or(value);
     value.len() == 32
         && value
             .bytes()

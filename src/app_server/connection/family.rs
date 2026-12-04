@@ -174,6 +174,8 @@ impl Family<'_> {
             | Method::SessionStatistics { .. }
             | Method::SessionEditorRead { .. } => Family::History,
             Method::McpCatalog { .. }
+            | Method::PluginList(_)
+            | Method::PluginRefresh(_)
             | Method::SkillsList { .. }
             | Method::SkillsRead { .. }
             | Method::SourcesRead { .. }

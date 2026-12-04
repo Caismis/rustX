@@ -8,7 +8,7 @@ import { schedulerModel, taskKey, taskRef } from '../src/app/scheduler/model';
 import { CreatedTasks, createdReceipt } from '../src/app/scheduler/CreatedTasks';
 import { JournalSourceProvider } from '../src/app/agent/ObservationSource';
 import { checkpoint, snapshot } from './fixture';
-import type { ForegroundToolExecution } from '../../protocol/app-server/v84';
+import type { ForegroundToolExecution } from '../../protocol/app-server/v85';
 import { timingDraft, timingValue, TimingInputError, type TimingDraft } from '../src/app/scheduler/timing';
 import { TimingEditor } from '../src/app/scheduler/TimingEditor';
 import type { TaskManagerKey } from '../src/app/scheduler/copy';

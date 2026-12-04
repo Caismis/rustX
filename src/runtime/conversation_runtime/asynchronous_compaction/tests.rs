@@ -1418,6 +1418,7 @@ async fn detached_waiter_preserves_ready_identity_and_shutdown_joins() {
             resource_definitions: Vec::new(),
             resource_diagnostics: Vec::new(),
             authored: crate::local_runtime::configuration::generation::AuthoredConfiguration {
+                plugins: crate::local_runtime::plugin_management::AdoptedPlugins::default(),
                 component_revisions: std::collections::BTreeMap::new(),
                 source_revisions: std::collections::BTreeMap::new(),
                 effective:

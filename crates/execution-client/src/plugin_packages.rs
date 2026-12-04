@@ -9,6 +9,61 @@ use rustx_execution_protocol::skills::{ClientPluginRef, PLUGIN_DATA, PluginRead}
 
 use super::{ClientReply, get_metadata, read_directory, read_error, read_range};
 
+pub(super) fn workspace_root(workspace: &Path, authority: &str) -> io::Result<PackageDirectory> {
+    let root = PackageDirectory::open(workspace)?;
+    if super::plugin_sources::authority(&root, workspace)? != authority {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    Ok(root)
+}
+
+pub(super) fn workspace_file_mode(
+    workspace: &Path,
+    authority: &str,
+    path: &Path,
+    revision: &str,
+) -> io::Result<rustx_execution_protocol::skills::Reply> {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    if !rustx_execution_protocol::skills::valid_package_path(path) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let file = workspace_root(workspace, authority)?.file(path)?;
+    if FileMetadata::of(&file)?.revision != revision {
+        return Err(io::ErrorKind::AlreadyExists.into());
+    }
+    Ok(rustx_execution_protocol::skills::Reply::PluginFileMode {
+        executable: file.metadata()?.permissions().mode() & 0o111 != 0,
+    })
+}
+
+pub(super) fn validate_binding(binding: &str) -> io::Result<()> {
+    let path = Path::new(binding);
+    if !rustx_execution_protocol::skills::valid_package_path(path)
+        || binding.len() > 255
+        || path.file_name() != Some(path.as_os_str())
+        || binding.to_ascii_lowercase().starts_with(".rustx-")
+        || binding.contains('\\')
+    {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    Ok(())
+}
+
+pub(super) fn manifest_digest(root: &PackageDirectory) -> io::Result<String> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read as _;
+    let mut bytes = Vec::new();
+    let limit = 1024 * 1024;
+    root.file(Path::new("plugin.json"))?
+        .take(limit + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > limit {
+        return Err(io::ErrorKind::FileTooLarge.into());
+    }
+    Ok(format!("{:x}", Sha256::digest(bytes)))
+}
+
 pub(super) fn workspace_package(
     workspace: &Path,
     installation: &str,
@@ -20,10 +75,7 @@ pub(super) fn workspace_package(
     {
         return Err(io::ErrorKind::InvalidInput.into());
     }
-    let root = PackageDirectory::open(workspace)?;
-    if super::plugin_sources::authority(&root, workspace)? != authority {
-        return Err(io::ErrorKind::PermissionDenied.into());
-    }
+    let root = workspace_root(workspace, authority)?;
     let relative = Path::new(".agents/plugins").join(name);
     Ok((root.descend(&relative)?, workspace.join(relative)))
 }
