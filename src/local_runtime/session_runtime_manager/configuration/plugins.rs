@@ -187,7 +187,24 @@ impl SessionRuntimeManager {
         if document.revision != expected {
             return Err(directory::conflict(target, expected, &document.revision));
         }
-        settings::apply(&mut document.layer, mutation)?;
+        let inherited = if matches!(
+            mutation,
+            ConfigMutation::PluginSkillSelected { .. }
+                | ConfigMutation::PluginToolSelection {
+                    edit: settings::PluginToolSelectionEdit::Tool { .. },
+                    ..
+                }
+        ) {
+            self.configuration
+                .plugin_document(&SourceTarget::User, None)?
+                .layer
+                .agent
+        } else {
+            None
+        };
+        if !settings::apply(&mut document.layer, mutation, inherited.as_ref())? {
+            return Ok(document.revision);
+        }
         let candidate = settings::encode(document.layer)?;
         let path = endpoint.workspace().join("rustx.toml");
         let deadline = directory::deadline();
@@ -534,8 +551,9 @@ pub(crate) fn is_plugin_config(mutation: &ConfigMutation) -> bool {
         mutation,
         ConfigMutation::PluginPackage { .. }
             | ConfigMutation::PluginMcpPolicy { .. }
-            | ConfigMutation::PluginSkills { .. }
-    ) || matches!(mutation, ConfigMutation::SourceTools { id: crate::capabilities::ToolSourceId::Mcp(id), .. } if id.as_ref().starts_with(crate::tools::mcp::names::PLUGIN_MCP_NAMESPACE))
+            | ConfigMutation::PluginSkillSelected { .. }
+            | ConfigMutation::PluginToolSelection { .. }
+    )
 }
 
 pub(crate) fn client_import(

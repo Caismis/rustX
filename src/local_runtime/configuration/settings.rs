@@ -1,12 +1,16 @@
 //! Typed semantic-unit authoring. Native writers canonicalize rustX-owned documents.
 //! Typed CAS persistence transfers application responsibility to the native coordinator.
 use super::super::authoring::{
-    McpAuthoring, ModelLayer, RuntimeLayer, SubagentsLayer, TimeoutLayer, ToolDeadlineLayer,
+    AgentProfileLayer, McpAuthoring, ModelLayer, RuntimeLayer, SubagentsLayer, TimeoutLayer,
+    ToolDeadlineLayer,
 };
 use super::super::settings::{AdmittedSource, SourceDirectory, SourceReread};
 use super::{LaunchFailure, UserConfigManager};
+use crate::capabilities::{ToolSourceId, selection::SourceToolSelection};
 use crate::model::authoring::{Model, Provider};
 use crate::model::catalog::{CredentialSource, CredentialSourceView};
+use crate::runtime::agent_profile::AgentSkillSelection;
+use crate::runtime::identity::McpServerId;
 use crate::runtime::resources::SourceScope;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -272,8 +276,13 @@ pub enum ConfigMutation {
         binding: crate::plugins::PluginBindingKey,
         authored: Option<super::super::plugin_resources::PluginPackageLayer>,
     },
-    PluginSkills {
-        authored: Option<crate::runtime::agent_profile::AgentSkillSelection>,
+    PluginSkillSelected {
+        name: String,
+        selected: bool,
+    },
+    PluginToolSelection {
+        id: McpServerId,
+        edit: PluginToolSelectionEdit,
     },
     PluginMcpPolicy {
         binding: crate::plugins::PluginBindingKey,
@@ -331,6 +340,15 @@ pub enum ConfigMutation {
         authored: Option<super::super::app_server_policy::AppServerPolicy>,
     },
 }
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum PluginToolSelectionEdit {
+    Tool { raw_tool: String, selected: bool },
+    All,
+    None,
+    Inherit,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 #[allow(clippy::large_enum_variant)] // Finite wire command; parsed and consumed once per CAS operation.
@@ -671,11 +689,98 @@ fn identity_unit<K: Ord, V>(map: &mut Option<BTreeMap<K, V>>, key: K, value: Opt
         map.remove(&key);
     }
 }
+/// `None` for `exact` denotes `all`, which cannot represent one exclusion.
+fn edit_member(
+    exact: Option<&[String]>,
+    name: String,
+    selected: bool,
+) -> Result<Option<Vec<String>>, SettingsError> {
+    if name.is_empty() {
+        return Err(SettingsError::Invalid);
+    }
+    let Some(exact) = exact else {
+        return if selected {
+            Ok(None)
+        } else {
+            Err(SettingsError::Invalid)
+        };
+    };
+    if exact.contains(&name) == selected {
+        return Ok(None);
+    }
+    let mut names = exact.to_vec();
+    if selected {
+        names.push(name);
+    } else {
+        names.retain(|item| item != &name);
+    }
+    Ok(Some(names))
+}
+
+fn source_tools(agent: &AgentProfileLayer) -> Option<&BTreeMap<ToolSourceId, SourceToolSelection>> {
+    agent.tools.as_ref()?.sources.as_ref()
+}
+
+fn apply_plugin_tool_selection(
+    document: &mut RuntimeLayer,
+    inherited: Option<&AgentProfileLayer>,
+    id: McpServerId,
+    edit: PluginToolSelectionEdit,
+) -> Result<bool, SettingsError> {
+    if !id
+        .as_ref()
+        .strip_prefix(crate::tools::mcp::PLUGIN_MCP_NAMESPACE)
+        .and_then(|rest| rest.split_once(':'))
+        .is_some_and(|(plugin, server)| !plugin.is_empty() && !server.is_empty())
+    {
+        return Err(SettingsError::Invalid);
+    }
+    let id = ToolSourceId::Mcp(id);
+    let local = document
+        .agent
+        .as_ref()
+        .and_then(source_tools)
+        .and_then(|sources| sources.get(&id));
+    let authored = match edit {
+        PluginToolSelectionEdit::Tool { raw_tool, selected } => {
+            let effective = local.or_else(|| inherited.and_then(source_tools)?.get(&id));
+            let exact: Option<&[String]> = match effective {
+                Some(SourceToolSelection::All) => None,
+                Some(SourceToolSelection::Exact(names)) => Some(names.as_slice()),
+                None => Some(&[]),
+            };
+            let Some(names) = edit_member(exact, raw_tool, selected)? else {
+                return Ok(false);
+            };
+            Some(SourceToolSelection::Exact(names))
+        }
+        PluginToolSelectionEdit::All => Some(SourceToolSelection::All),
+        PluginToolSelectionEdit::None => Some(SourceToolSelection::Exact(Vec::new())),
+        PluginToolSelectionEdit::Inherit => None,
+    };
+    if local == authored.as_ref() {
+        return Ok(false);
+    }
+    identity_unit(
+        &mut document
+            .agent
+            .get_or_insert_default()
+            .tools
+            .get_or_insert_default()
+            .sources,
+        id,
+        authored,
+    );
+    Ok(true)
+}
+
+/// Returns whether the document needs to be written.
 #[allow(clippy::too_many_lines)] // Exhaustive semantic-unit writer, with no recursive merge.
 pub(in crate::local_runtime) fn apply(
     document: &mut RuntimeLayer,
     mutation: ConfigMutation,
-) -> Result<(), SettingsError> {
+    inherited: Option<&AgentProfileLayer>,
+) -> Result<bool, SettingsError> {
     use ConfigMutation as M;
     match mutation {
         M::Provider { id, authored } => {
@@ -760,16 +865,22 @@ pub(in crate::local_runtime) fn apply(
                 .get_or_insert_default()
                 .builtin = authored;
         }
-        M::SourceTools { id, authored } => identity_unit(
-            &mut document
-                .agent
-                .get_or_insert_default()
-                .tools
-                .get_or_insert_default()
-                .sources,
-            id,
-            authored,
-        ),
+        M::SourceTools { id, authored } => {
+            if matches!(&id, ToolSourceId::Mcp(id) if id.as_ref().starts_with(crate::tools::mcp::PLUGIN_MCP_NAMESPACE))
+            {
+                return Err(SettingsError::Invalid);
+            }
+            identity_unit(
+                &mut document
+                    .agent
+                    .get_or_insert_default()
+                    .tools
+                    .get_or_insert_default()
+                    .sources,
+                id,
+                authored,
+            );
+        }
         M::PluginPackage { binding, authored } => {
             let bindings = document
                 .plugin_packages
@@ -811,7 +922,30 @@ pub(in crate::local_runtime) fn apply(
                 package.mcp.remove(&raw_server);
             }
         }
-        M::Skills { authored } | M::PluginSkills { authored } => {
+        M::PluginSkillSelected { name, selected } => {
+            if !name.split_once(':').is_some_and(|(plugin, skill)| {
+                !plugin.is_empty() && !skill.is_empty() && !skill.contains(':')
+            }) {
+                return Err(SettingsError::Invalid);
+            }
+            let effective = document
+                .agent
+                .as_ref()
+                .and_then(|agent| agent.skills.as_ref())
+                .or_else(|| inherited.and_then(|agent| agent.skills.as_ref()));
+            let exact = match effective {
+                Some(AgentSkillSelection::Exact(names)) => Some(names.as_slice()),
+                Some(AgentSkillSelection::All) | None => None,
+            };
+            let Some(names) = edit_member(exact, name, selected)? else {
+                return Ok(false);
+            };
+            document.agent.get_or_insert_default().skills = Some(AgentSkillSelection::Exact(names));
+        }
+        M::PluginToolSelection { id, edit } => {
+            return apply_plugin_tool_selection(document, inherited, id, edit);
+        }
+        M::Skills { authored } => {
             document.agent.get_or_insert_default().skills = authored;
         }
         M::Todo { authored } => {
@@ -872,7 +1006,7 @@ pub(in crate::local_runtime) fn apply(
             document.app_server = authored;
         }
     }
-    Ok(())
+    Ok(true)
 }
 /// Private serialization is the only place authored literal credentials are emitted.
 pub(in crate::local_runtime) fn encode(
@@ -1803,7 +1937,9 @@ impl UserConfigManager {
                     .map_err(|_| SettingsError::Invalid)?;
                     super::semantics::source_semantics(&document)
                         .map_err(|_| SettingsError::Invalid)?;
-                    apply(&mut document, mutation)?;
+                    if !apply(&mut document, mutation, None)? {
+                        return Ok(actual);
+                    }
                     Some(encode(document)?)
                 }
                 SourceMutation::Agent { name, authored, .. } => authored
@@ -2102,6 +2238,7 @@ mod mcp_write_tests {
             ConfigMutation::Description {
                 authored: Some("updated description".into()),
             },
+            None,
         )
         .unwrap();
         let encoded = encode(document).unwrap();

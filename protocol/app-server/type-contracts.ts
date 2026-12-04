@@ -56,6 +56,12 @@ void after; void before;
 
 // Job pages require exact source cuts/counts; abandonment is a typed failure.
 import type { MethodResult, ErrorData } from './v85.js';
+
+// Plugin inventory supplies the scope and revision for targeted selection edits.
+const pluginSkillEdit = { kind: 'config', mutation: { unit: 'plugin_skill_selected', name: 'demo:check', selected: true } } satisfies Extract<Request1, { method: 'configuration/sourceWrite' }>['params']['mutation'];
+const pluginToolEdit = { kind: 'config', mutation: { unit: 'plugin_tool_selection', id: 'plugin:demo:tools', edit: { kind: 'tool', raw_tool: 'measure', selected: false } } } satisfies Extract<Request1, { method: 'configuration/sourceWrite' }>['params']['mutation'];
+const selectionMode: Extract<MethodResult, { type: 'plugins' }>['page']['skill_selection_mode'] = 'exact';
+void pluginSkillEdit; void pluginToolEdit; void selectionMode;
 const jobs = { type: 'checkpoint_page', page:{domain:'jobs',items:[],read_cut:{conversation_id:'conversation',revision:'0',through:'0',domain_revisions:{},collection_cuts:{}},cursor:'0',total:'0',collections:[],next_offset:null} } satisfies MethodResult;
 // @ts-expect-error A bounded list cannot silently omit its discovery metadata.
 const dishonestJobs: MethodResult = { type:'checkpoint_page',page:{domain:'jobs',items:[]} };

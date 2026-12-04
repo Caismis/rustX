@@ -120,6 +120,8 @@ pub struct PluginInventoryPage {
     pub document_revision: Option<String>,
     pub directory_revision: Option<String>,
     pub session: Option<PluginSessionApplication>,
+    /// Merged root Agent Skill selector at this scope. Null means unavailable.
+    pub skill_selection_mode: Option<PluginSelectionMode>,
     pub diagnostics: Vec<PluginDiagnostic>,
     pub data: Vec<PluginInventoryItem>,
     pub next_cursor: Option<String>,
@@ -209,6 +211,14 @@ pub enum PluginApplicationState {
     Unknown,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PluginSelectionMode {
+    Absent,
+    All,
+    Exact,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum PluginComponent {
@@ -224,6 +234,7 @@ pub enum PluginComponent {
         transport: PluginTransport,
         runs_on: PluginMachine,
         selection: Option<SourceToolSelection>,
+        selection_mode: Option<PluginSelectionMode>,
         preparation: PluginPreparation,
         tool_count: usize,
         probe_revision: Option<String>,
@@ -711,6 +722,13 @@ impl PluginInventory {
             data.push(item);
             bytes += size;
         }
+        let skill_selection_mode = self.selection_observed().then(|| {
+            match self.agent.as_ref().and_then(|agent| agent.skills.as_ref()) {
+                None => PluginSelectionMode::Absent,
+                Some(AgentSkillSelection::All) => PluginSelectionMode::All,
+                Some(AgentSkillSelection::Exact(_)) => PluginSelectionMode::Exact,
+            }
+        });
         Ok(PluginInventoryPage {
             target: request.target,
             authority: self.authority,
@@ -718,6 +736,7 @@ impl PluginInventory {
             document_revision: self.document.map(|doc| doc.revision),
             directory_revision: self.directory_revision,
             session: self.session.map(|session| session.view),
+            skill_selection_mode,
             diagnostics: self
                 .catalogs
                 .user
@@ -889,6 +908,13 @@ impl PluginInventory {
         }
     }
 
+    fn selection_observed(&self) -> bool {
+        matches!(
+            self.authority,
+            PluginObservation::Server | PluginObservation::Client
+        )
+    }
+
     #[allow(clippy::too_many_lines)]
     fn components(&self, key: &PluginBindingKey, skills: bool) -> Vec<PluginComponent> {
         let Some((descriptor, reference)) = self.descriptor(key) else {
@@ -920,9 +946,7 @@ impl PluginInventory {
                                 .iter()
                                 .any(|entry| entry.name == name),
                         )
-                    } else if self.authority == PluginObservation::Unavailable
-                        || self.authority == PluginObservation::LastObserved
-                    {
+                    } else if !self.selection_observed() {
                         None
                     } else {
                         Some(match authored.and_then(|agent| agent.skills.as_ref()) {
@@ -1007,14 +1031,19 @@ impl PluginInventory {
                     .collect::<Vec<_>>();
                 let selection = authored
                     .and_then(|agent| agent.tools.as_ref())
-                    .and_then(|tools| tools.sources.as_ref()?.get(&source))
-                    .cloned();
+                    .and_then(|tools| tools.sources.as_ref()?.get(&source));
+                let selection_mode = self.selection_observed().then_some(match selection {
+                    None => PluginSelectionMode::Absent,
+                    Some(SourceToolSelection::All) => PluginSelectionMode::All,
+                    Some(SourceToolSelection::Exact(_)) => PluginSelectionMode::Exact,
+                });
                 std::iter::once(PluginComponent::Mcp {
                     id,
                     raw_server: server.raw_server.clone(),
                     transport,
                     runs_on,
-                    selection,
+                    selection: selection.cloned(),
+                    selection_mode,
                     preparation,
                     tool_count: tools.len(),
                     probe_revision: self

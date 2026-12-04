@@ -29173,6 +29173,17 @@
             }
           ]
         },
+        "skill_selection_mode": {
+          "description": "Merged root Agent Skill selector at this scope. Null means unavailable.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PluginSelectionMode"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "diagnostics": {
           "type": "array",
           "items": {
@@ -29419,6 +29430,14 @@
             "status"
           ]
         }
+      ]
+    },
+    "PluginSelectionMode": {
+      "type": "string",
+      "enum": [
+        "absent",
+        "all",
+        "exact"
       ]
     },
     "PluginDiagnostic": {
@@ -30029,6 +30048,16 @@
               "anyOf": [
                 {
                   "$ref": "#/$defs/SourceToolSelection"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "selection_mode": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PluginSelectionMode"
                 },
                 {
                   "type": "null"
@@ -45136,24 +45165,43 @@
         {
           "type": "object",
           "properties": {
-            "authored": {
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/AgentSkillSelection"
-                },
-                {
-                  "type": "null"
-                }
-              ]
+            "name": {
+              "type": "string"
+            },
+            "selected": {
+              "type": "boolean"
             },
             "unit": {
               "type": "string",
-              "const": "plugin_skills"
+              "const": "plugin_skill_selected"
             }
           },
           "additionalProperties": false,
           "required": [
-            "unit"
+            "unit",
+            "name",
+            "selected"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/McpServerId"
+            },
+            "edit": {
+              "$ref": "#/$defs/PluginToolSelectionEdit"
+            },
+            "unit": {
+              "type": "string",
+              "const": "plugin_tool_selection"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "unit",
+            "id",
+            "edit"
           ]
         },
         {
@@ -45619,6 +45667,70 @@
             "kind",
             "value"
           ]
+        }
+      ]
+    },
+    "PluginToolSelectionEdit": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "raw_tool": {
+              "type": "string"
+            },
+            "selected": {
+              "type": "boolean"
+            },
+            "kind": {
+              "type": "string",
+              "const": "tool"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "raw_tool",
+            "selected"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "all"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "none"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "inherit"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
         }
       ]
     },

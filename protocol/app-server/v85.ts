@@ -2507,8 +2507,14 @@ export type ConfigMutation =
       unit: 'plugin_package';
     }
   | {
-      authored?: AgentSkillSelection | null;
-      unit: 'plugin_skills';
+      name: string;
+      selected: boolean;
+      unit: 'plugin_skill_selected';
+    }
+  | {
+      id: McpServerId;
+      edit: PluginToolSelectionEdit;
+      unit: 'plugin_tool_selection';
     }
   | {
       binding: PluginBindingKey;
@@ -2735,6 +2741,25 @@ export type SourceToolSelection = AllTools | string[];
  * via the `definition` "AllTools".
  */
 export type AllTools = 'all';
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "PluginToolSelectionEdit".
+ */
+export type PluginToolSelectionEdit =
+  | {
+      raw_tool: string;
+      selected: boolean;
+      kind: 'tool';
+    }
+  | {
+      kind: 'all';
+    }
+  | {
+      kind: 'none';
+    }
+  | {
+      kind: 'inherit';
+    };
 /**
  * Prompt visibility within a frozen Skill catalog; never filesystem authority.
  *
@@ -6968,6 +6993,11 @@ export type UnitApplication =
     };
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "PluginSelectionMode".
+ */
+export type PluginSelectionMode = 'absent' | 'all' | 'exact';
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "PluginBoundary".
  */
 export type PluginBoundary =
@@ -7073,6 +7103,7 @@ export type PluginComponent =
       transport: PluginTransport;
       runs_on: PluginMachine;
       selection?: SourceToolSelection | null;
+      selection_mode?: PluginSelectionMode | null;
       preparation: PluginPreparation;
       tool_count: number;
       probe_revision?: string | null;
@@ -21128,6 +21159,10 @@ export interface PluginInventoryPage {
   document_revision?: string | null;
   directory_revision?: string | null;
   session?: PluginSessionApplication | null;
+  /**
+   * Merged root Agent Skill selector at this scope. Null means unavailable.
+   */
+  skill_selection_mode?: PluginSelectionMode | null;
   diagnostics: PluginDiagnostic[];
   data: PluginInventoryItem[];
   next_cursor?: string | null;
