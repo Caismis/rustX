@@ -2876,7 +2876,7 @@
           "treatment": "Render recorded image results in the shared inline gallery."
         }
       ],
-      "local_sha256": "e72bb048aabc52de53d32e02a40fa85c9fc582095204074a018689ac20595afd"
+      "local_sha256": "6b33826793589aa83e5246e91a719c6f1296931f5ad25701163772dbcf2038d3"
     },
     {
       "commit": "477b4f420553e8a52c2fbccc464d7561b239c443",
@@ -3384,7 +3384,7 @@
           "treatment": "Selected bilingual wording adapted to rustX presentation semantics; no upstream runtime or plugin machinery."
         }
       ],
-      "local_sha256": "4d2bf3242637381c4c5ffcbb9ebee5eb53f29645250ba12f229fa6a253c4bcd8"
+      "local_sha256": "0ae3c0478b84d38aa225d8732fd98aa23a2cec245af60ee0f0b9601edbe47b71"
     },
     {
       "upstream": "packages/client/ui-sidebar/src/client/locales.ts",
@@ -6514,6 +6514,7 @@
         "../src/client/trace",
         "../src/locale/controller",
         "../src/locale/translation",
+        "../src/presentation/primitives/json",
         "./trace-fixture",
         "@testing-library/react",
         "react",
@@ -6536,7 +6537,7 @@
           "upstream_sha256": "8b0a7e2827df55d62aa456570d5fdc012964f94953edf1fbaa95c20b1842f225"
         }
       ],
-      "local_sha256": "c0cbafc317c1e50a114238a58394010d8d83b892519f6734b80feea64a0a5391"
+      "local_sha256": "90c52c65a4c1809c07c0670eae079abbfdc4f43d73cd4e01cd23aa935678ccbb"
     },
     {
       "upstream": "packages/client/ui-chat/tests/turn-navigator-fixture.ts",

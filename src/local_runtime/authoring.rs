@@ -936,7 +936,7 @@ tokens = 1024
         for text in [
             "native_tools = {}",
             "mcp_tool_policies = {}",
-            "[native_tools.bash]\nexecution = 'model_selectable'",
+            "[native_tools.bash]\nexecution = 'background_only'",
             "[mcp_tool_policies.docs]\nexecution = 'foreground_only'",
         ] {
             for workspace in [false, true] {

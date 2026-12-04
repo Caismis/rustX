@@ -41,7 +41,7 @@ class InstalledProvider:
         else:
             calls = [
                 ("read", {"arguments": {"path": "seed.txt"}}),
-                ("bash", {"execution_mode": "foreground", "arguments": {
+                ("bash", {"arguments": {
                     "command": f"printf 'bash-{name}'; pwd > bash-cwd.txt",
                 }}),
                 ("write", {"arguments": {"path": "written.txt", "content": f"write-{name}\n"}}),

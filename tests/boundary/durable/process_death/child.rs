@@ -1221,10 +1221,18 @@ async fn scenario_body(root: &Path, scenario: &str) {
         HOOK_MIXED_BATCH => {
             let mut steps = vec![started()];
             steps.extend(call_steps(0, &read_call("gate-A", "note.txt")));
-            steps.extend(call_steps(1,&ScriptedCall {
-                id:"sibling-B",name:"bash",tool_id:"tool-bash",
-                arguments:serde_json::json!({"command":"echo started > hook-sibling-start; while test -f hook-hold; do sleep 0.02; done","execution_mode":"foreground","description":"mark sibling dispatch"}),
-            }));
+            steps.extend(call_steps(
+                1,
+                &ScriptedCall {
+                    id: "sibling-B",
+                    name: "bash",
+                    tool_id: "tool-bash",
+                    arguments: serde_json::json!({
+                        "command": "echo started > hook-sibling-start; while test -f hook-hold; do sleep 0.02; done",
+                        "description": "mark sibling dispatch",
+                    }),
+                },
+            ));
             steps.push(done(ModelFinishReason::ToolCalls));
             let child = Child::require(root, vec![steps, short_text_turn()], false, true).await;
             child.submit("run the tool batch");
@@ -1258,10 +1266,8 @@ async fn scenario_body(root: &Path, scenario: &str) {
                 arguments: serde_json::json!({
                     // `true` is proven read-only and would Allow under Plan;
                     // a mutating command stays Unproven so elevation Asks.
-                    // Bash is ModelSelectable: execution_mode is required metadata.
                     "command": "touch approval-probe.flag",
                     "description": "Process-death approval probe",
-                    "execution_mode": "foreground",
                     "elevation_reason": "process-death approval interaction fixture"
                 }),
             };
@@ -1330,7 +1336,7 @@ async fn scenario_body(root: &Path, scenario: &str) {
                 name: "bash",
                 arguments: serde_json::json!({
                     "command": "sleep 300",
-                    "execution_mode": "background"
+                    "run_in_background": true
                 }),
             };
             let child = Child::require(
@@ -1616,7 +1622,7 @@ async fn scenario_body(root: &Path, scenario: &str) {
                 name: "bash",
                 arguments: serde_json::json!({
                     "command": "sleep 300",
-                    "execution_mode": "background"
+                    "run_in_background": true
                 }),
             };
             let child = Child::require(
@@ -1679,7 +1685,7 @@ async fn scenario_body(root: &Path, scenario: &str) {
                 name: "bash",
                 arguments: serde_json::json!({
                     "command": "sleep 300",
-                    "execution_mode": "background"
+                    "run_in_background": true
                 }),
             };
             let delegate = ScriptedCall {

@@ -50,7 +50,6 @@ Defaults are allowed without Auxiliary or ordinary human review. Effective expli
 const EXPECTED_TOOL_NAMES: [&str; 7] = ["read", "write", "edit", "glob", "grep", "bash", "todo"];
 const ARGUMENTS_DESCRIPTION_SUFFIX: &str =
     "Pass business tool inputs inside the required arguments object.";
-const EXECUTION_MODE_REMINDER_SUFFIX: &str = "Execution ownership: every call to this tool must include the top-level \"execution_mode\" field, set to \"foreground\" when the agent needs this call's terminal result before it can continue, or \"background\" when the work should keep running independently while the agent proceeds.";
 
 pub(super) fn expected_replay_binding(provider: &str, endpoint: &str) -> String {
     let mut hash = Sha256::new();
@@ -139,34 +138,17 @@ fn assert_tool_envelope_contract(tools: &[Value]) {
             .get("required")
             .and_then(Value::as_array)
             .expect("envelope required fields");
+        assert_eq!(required, &[json!("arguments")], "tool {name} envelope");
+        assert_eq!(
+            properties.len(),
+            if matches!(name, "write" | "edit" | "bash") {
+                2
+            } else {
+                1
+            }
+        );
         if name == "bash" {
-            assert!(
-                description.ends_with(EXECUTION_MODE_REMINDER_SUFFIX),
-                "bash description missing execution_mode reminder"
-            );
-            assert!(
-                properties.contains_key("execution_mode"),
-                "bash must expose execution_mode on invocation envelope"
-            );
-            assert_eq!(
-                required,
-                &[json!("arguments"), json!("execution_mode")],
-                "bash requires arguments and execution_mode"
-            );
-        } else {
-            assert!(
-                !description.contains(EXECUTION_MODE_REMINDER_SUFFIX),
-                "tool {name} must not append model-selectable execution_mode reminder"
-            );
-            assert!(
-                !properties.contains_key("execution_mode"),
-                "tool {name} is foreground-only and must not expose execution_mode"
-            );
-            assert_eq!(
-                required,
-                &[json!("arguments")],
-                "tool {name} requires arguments only"
-            );
+            crate::common::assert_compiled_bash_schema(&function["parameters"]);
         }
     }
 }
@@ -663,9 +645,13 @@ mod tests {
             json!(true);
         assert_rejected("short-small", 0, &permissive_outer);
 
-        let mut missing_bash_mode = good_wire;
-        missing_bash_mode["tools"][5]["function"]["parameters"]["required"] = json!(["arguments"]);
-        assert_rejected("short-small", 0, &missing_bash_mode);
+        let mut missing_bash_background_flag = good_wire;
+        missing_bash_background_flag["tools"][5]["function"]["parameters"]["properties"]["arguments"]
+            ["properties"]
+            .as_object_mut()
+            .unwrap()
+            .remove("run_in_background");
+        assert_rejected("short-small", 0, &missing_bash_background_flag);
 
         let mut flat_call = wire("tool", 1);
         flat_call["messages"][4]["tool_calls"][0]["function"]["arguments"] =

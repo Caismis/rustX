@@ -1844,12 +1844,7 @@ pub async fn parallel_tools_keep_independent_identities(factory: &dyn DriverFact
 /// `background_cancel` is acceptance rather than settlement.
 #[allow(clippy::too_many_lines)] // one complete background lifecycle
 pub async fn background_execution_lifecycle(factory: &dyn DriverFactory) {
-    let call = scripted_call(
-        "call-bg",
-        "tool-bg",
-        "bg",
-        serde_json::json!({"execution_mode": "background"}),
-    );
+    let call = scripted_call("call-bg", "tool-bg", "bg", serde_json::json!({}));
     let mut first = vec![FakeStep::Emit(ModelEvent::Started)];
     for event in super::fake::tool_call_events(0, &call) {
         first.push(FakeStep::Emit(event));
@@ -1860,7 +1855,7 @@ pub async fn background_execution_lifecycle(factory: &dyn DriverFactory) {
     }));
 
     let (tool, _release) = FakeTool::parking(
-        common::tool_policies("bg", "tool-bg", ToolExecutionPolicy::ModelSelectable),
+        common::tool_policies("bg", "tool-bg", ToolExecutionPolicy::BackgroundOnly),
         success_result("bg"),
     );
     let mut tools = ToolRegistry::new();

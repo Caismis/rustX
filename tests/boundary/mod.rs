@@ -59,9 +59,6 @@
 //!   `LD_PRELOAD` recorder counts `posix_spawn` and `exec` attempts, including
 //!   a probe that has already exited, and discovery of dependency metadata
 //!   records none.
-//! - [`tool_deadline`] — the generic Issue #204 hard deadline bounding a
-//!   real foreground Bash process: process-group kill and reap are the
-//!   physical settlement behind the proven `TimedOut`.
 //!
 //! See `tests/README.md` for the full test architecture.
 
@@ -93,4 +90,3 @@ mod mcp_tasks_managed;
 mod runtime_client;
 mod skill_launch;
 mod subagent;
-mod tool_deadline;

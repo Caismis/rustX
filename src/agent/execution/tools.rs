@@ -126,16 +126,10 @@ fn concurrent_group_end(slots: &[CallSlot], index: usize) -> usize {
     end
 }
 
-fn promotes_native_bash(registry: &ToolRegistry, prepared: &PreparedInvocation) -> bool {
-    prepared.invocation.tool_name == crate::tools::native::BASH_TOOL_NAME
+fn is_native_bash(prepared: &PreparedInvocation) -> bool {
+    prepared.invocation.tool_id.as_str() == "tool-bash"
+        && prepared.invocation.tool_name == crate::tools::native::BASH_TOOL_NAME
         && matches!(prepared.origin, ToolOrigin::Builtin)
-        && registry
-            .definition_ordinal(&prepared.invocation.tool_id)
-            .and_then(|ordinal| registry.definition_at(ordinal))
-            .is_some_and(|definition| {
-                definition.execution_policy
-                    == crate::tools::types::ToolExecutionPolicy::ModelSelectable
-            })
 }
 
 fn explicit_bash_timeout(arguments: &serde_json::Value) -> Option<u64> {
@@ -145,7 +139,7 @@ fn explicit_bash_timeout(arguments: &serde_json::Value) -> Option<u64> {
 /// One foreground operation that can hand its process to the Job registry.
 /// The normal foreground driver still owns its cancellation and settlement.
 struct BashHandoff<'a> {
-    registry: &'a crate::tools::background::ConversationBackgroundRegistry,
+    registry: &'a ConversationBackgroundRegistry,
     capability: &'a crate::capabilities::AttemptCapabilityLease,
     handoff: crate::tools::invocation::ForegroundHandoff,
 }
@@ -158,7 +152,7 @@ impl ToolExecutor for BashHandoff<'_> {
     fn start<'a>(
         &'a self,
         invocation: ToolInvocation,
-        mut context: ToolExecutionContext<'a>,
+        context: ToolExecutionContext<'a>,
     ) -> ToolExecutionHandle<'a> {
         let cancellation = context.cancellation.clone();
         let operation = async move {
@@ -182,10 +176,9 @@ impl ToolExecutor for BashHandoff<'_> {
                 }
                 Err(error) => return failed_result(&error.to_string()),
             };
-            let prepared = Arc::new(prepared);
             match self.registry.stage_private_bash(
                 &job,
-                prepared.clone(),
+                Arc::new(prepared),
                 context.environment.clone(),
                 leases,
                 context.cancellation.clone(),
@@ -198,27 +191,6 @@ impl ToolExecutor for BashHandoff<'_> {
                         context.progress,
                     )
                     .await
-                }
-                Err(crate::tools::background::BackgroundDispatchError::GoalAdmissionInProgress) => {
-                    // Continue the same registration under foreground ownership.
-                    let (trigger, cancellation) = context.cancellation.child_execution();
-                    context.cancellation = cancellation;
-                    let completion = prepared.start(context).completion;
-                    tokio::pin!(completion);
-                    let result = tokio::select! {
-                        biased;
-                        result = &mut completion => result,
-                        () = tokio::time::sleep(self.handoff.budget) => {
-                            trigger.cancel(crate::tools::deadline::ToolCancellationCause::Deadline(
-                                crate::tools::deadline::ToolDeadlineKind::Hard,
-                            ));
-                            completion.await
-                        }
-                    };
-                    ConversationBackgroundRegistry::finish_unpromoted_bash(
-                        result,
-                        Some(prepared.capture_owner()),
-                    )
                 }
                 Err(crate::tools::background::BackgroundDispatchError::ConversationInactive {
                     ..
@@ -457,7 +429,17 @@ impl AgentExecution<'_> {
         let mut outcomes = Vec::with_capacity(calls.len());
         for call in calls {
             match self.tool_registry().preflight(call) {
-                Ok(outcome) => outcomes.push(outcome),
+                Ok(mut outcome) => {
+                    if let PreflightOutcome::Ready(prepared) = &mut outcome
+                        && is_native_bash(prepared)
+                        && let Some(arguments) = prepared.invocation.arguments.as_object_mut()
+                        && arguments.remove("run_in_background")
+                            == Some(serde_json::Value::Bool(true))
+                    {
+                        prepared.invocation.mode = ToolInvocationMode::Background;
+                    }
+                    outcomes.push(outcome);
+                }
                 Err(error) => {
                     return Err(match error {
                         crate::tools::executor::ToolPreflightError::UnknownTool { name } => {
@@ -1438,17 +1420,22 @@ impl AgentExecution<'_> {
         let completion_won = || self.park_after_tool_physical_settlement();
         let registration = self.tool_registry().foreground_policy(&invocation.tool_id);
         let mut invocation_to_execute = invocation.clone();
-        let handoff = if promotes_native_bash(self.tool_registry(), prepared) {
-            let budget = crate::tools::limits::bash_foreground_budget(explicit_bash_timeout(
-                &invocation_to_execute.arguments,
-            ));
+        let handoff = if is_native_bash(prepared) {
+            let explicit_timeout = explicit_bash_timeout(&invocation_to_execute.arguments);
+            let budget = crate::tools::limits::bash_foreground_budget(explicit_timeout);
+            let budget = if explicit_timeout.is_none() {
+                budget.min(
+                    registration
+                        .resolve(self.tool_deadline_policy)
+                        .hard_deadline,
+                )
+            } else {
+                budget
+            };
             if let Some(object) = invocation_to_execute.arguments.as_object_mut() {
                 object.remove("timeout");
             }
-            let hard_deadline = registration
-                .resolve(self.tool_deadline_policy)
-                .hard_deadline;
-            (budget <= hard_deadline).then_some(BashHandoff {
+            Some(BashHandoff {
                 registry: self.tool_runtime.background(),
                 capability: &self.capability,
                 handoff: crate::tools::invocation::ForegroundHandoff::new(budget),

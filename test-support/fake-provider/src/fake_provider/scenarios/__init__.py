@@ -94,8 +94,10 @@ def _compile_calls(scenario: Scenario | AdaptiveScenario) -> Scenario | Adaptive
                     chunks.append(chunk)  # Deliberately malformed argument fixture.
                     continue
                 if isinstance(business, dict):
-                    metadata = {key: business.pop(key) for key in ("execution_mode", "elevation_reason") if key in business}
-                    chunk = dataclasses.replace(chunk, arguments=json.dumps({"arguments": business, **metadata}, separators=(",", ":")))
+                    envelope = {"arguments": business}
+                    if "elevation_reason" in business:
+                        envelope["elevation_reason"] = business.pop("elevation_reason")
+                    chunk = dataclasses.replace(chunk, arguments=json.dumps(envelope, separators=(",", ":")))
             chunks.append(chunk)
         return dataclasses.replace(step, respond=Stream(*chunks))
 

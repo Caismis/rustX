@@ -540,9 +540,11 @@ Context compaction adjusts automatically to the selected model. Remove the obsol
 `{ mode = "window", milliseconds = N }`. Meaningful progress can satisfy an
 idle window but cannot extend a hard deadline.
 
-For native Bash, a foreground call can move to the background if its handoff
-budget is at or below `hard_deadline_ms`. If the hard deadline comes first,
-the runtime terminates the call through the normal deadline settlement path.
+For native Bash in the Agent Loop, a foreground call can move to the
+background when its budget expires. With `timeout` omitted, the budget is
+120 seconds or `hard_deadline_ms`, whichever is shorter. An explicit
+`timeout` sets the budget in seconds, capped at 600, and can exceed the
+configured hard deadline.
 
 Initial MCP readiness uses a separate native policy in `rustx.toml`:
 
@@ -597,8 +599,8 @@ every projection that leaves native authority carries the identities alone, so a
 client can discover, attribute and override an environment variable without ever
 reading its value.
 
-Native and MCP invocation policies are product defaults (Issue #544): Bash is
-`model_selectable`, other native tools and MCP bindings are `foreground_only`.
+Native tools and MCP bindings default to foreground ownership. Bash model
+calls can request background execution with `arguments.run_in_background`.
 Tool-level `native_tools` / `mcp_tool_policies` execution overlays are removed
 and rejected as unknown fields. Permission is owned by `approval_mode` plus
 resource three-mode overrides. Python uses the same invocation engine with

@@ -11,22 +11,23 @@ use crate::tools::native::input::decode;
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(super) struct BashInput {
-    /// The command handed to one `/bin/bash -c` invocation.
+    /// Required arguments.command for one /bin/bash -c invocation.
     #[schemars(length(min = 1))]
     pub command: String,
-    /// A concise, active-voice explanation of why this command is being run,
-    /// shown beside Bash in the UI. Supply description before command, e.g.
-    /// "Check installed spreadsheet libraries" or "Run the UI regression tests".
-    /// One to 160 Unicode scalar values; whitespace-only values are rejected.
-    /// Presentation only, never execution or approval authority.
+    /// Optional arguments.description to explain the command in the UI.
+    /// Supply 1 to 160 Unicode scalar values with at least one non-whitespace character.
     #[schemars(length(min = 1, max = 160))]
     pub description: Option<String>,
-    /// Foreground wait in seconds before the command moves to a background job
-    /// instead of being killed. Omitted uses the 120 second default. An explicit
-    /// value overrides that budget and is capped at 600 seconds. A background
-    /// execution has no foreground budget. Cancellation still stops the command.
+    /// Optional arguments.timeout sets the foreground wait in seconds before promotion.
+    /// If omitted, the budget is 120 seconds or the configured hard deadline, whichever is shorter.
+    /// An explicit value sets the budget and is capped at 600 seconds.
+    /// Background launches ignore this field.
     #[schemars(range(min = 1))]
     pub timeout: Option<u64>,
+    /// Optional `arguments.run_in_background`. Defaults to false (foreground).
+    /// Set true to start a job immediately. Completion is delivered automatically.
+    #[serde(default, rename = "run_in_background")]
+    pub _run_in_background: bool,
 }
 
 impl BashInput {

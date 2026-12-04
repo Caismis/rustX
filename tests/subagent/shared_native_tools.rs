@@ -146,7 +146,7 @@ fn route_native_tools(body: &str) -> crate::common::FixtureReply {
             );
             tool_reply(
                 "bash",
-                &json!({"command":"read -r ready < .python-probe-ready && test \"$(cat child.txt)\" = after && printf 'NATIVE-BASH-OK\\n'", "execution_mode":"foreground"}),
+                &json!({"command":"read -r ready < .python-probe-ready && test \"$(cat child.txt)\" = after && printf 'NATIVE-BASH-OK\\n'"}),
             )
         }
         4 => {

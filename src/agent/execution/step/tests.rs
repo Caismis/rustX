@@ -837,7 +837,7 @@ impl ParkingBackgroundTool {
                     name: "bg".to_owned(),
                     description: String::new(),
                     input_schema: serde_json::json!({"type": "object"}).into(),
-                    execution_policy: ToolExecutionPolicy::ModelSelectable,
+                    execution_policy: ToolExecutionPolicy::BackgroundOnly,
                     replay_policy: ToolReplayPolicy::Never,
                     origin: ToolOrigin::Builtin,
                 },
@@ -944,9 +944,7 @@ async fn terminal_inbound_after_snapshot_can_never_join_the_first_batch() {
         id: ToolCallId::new("call-bg"),
         tool_id: ToolId::new("tool-bg"),
         name: "bg".to_owned(),
-        arguments: crate::scripted_suites::common::tool_call_envelope(
-            serde_json::json!({"execution_mode": "background"}),
-        ),
+        arguments: crate::scripted_suites::common::tool_call_envelope(serde_json::json!({})),
     };
     let adapter = Arc::new(ScriptedAdapter::new(vec![
         tool_call_script(&call),

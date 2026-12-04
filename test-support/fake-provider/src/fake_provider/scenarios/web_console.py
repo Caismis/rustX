@@ -26,7 +26,6 @@ def web_console_dogfood() -> Scenario:
         Step(expected("Use B while A runs"), Stream(Text("B stayed responsive."), Finish())),
         Step(expected("Approval please"), Stream(ToolCall("console-bash", "bash", json.dumps({
             "command": "printf console-approved; printf x >> console-effect",
-            "execution_mode": "foreground",
             "elevation_reason": "integration fixture escalates mutating bash under Plan mode",
         }, separators=(",", ":"))), Finish("tool_calls"))),
         Step(expected("console-approved"), Stream(Text("Approval completed."), Finish())),
@@ -204,7 +203,6 @@ def web_upload_conformance() -> Scenario:
                         body_contains=("Use my uploaded files", "<user_uploaded_files>", "acceptance.txt")),
                  Stream(ToolCall(f"upload-{phase.lower()}", "bash", json.dumps({
                      "command": command,
-                     "execution_mode": "foreground",
                      "elevation_reason": "integration fixture escalates unproven upload bash under Plan mode",
                  }, separators=(",", ":"))), Finish("tool_calls"))),
             Step(Expect(protocol=OPENAI_CHAT_COMPLETIONS, model="console-model",
@@ -314,7 +312,7 @@ def web_harness_convergence() -> Scenario:
                                   "elevation_reason": "integration fixture escalates write under Plan mode",
                               }, separators=(",", ":"))), Finish("tool_calls"))),
         Step(expected, Stream(Reasoning("Verify the committed file before answering."),
-                              ToolCall("bash-402", "bash", json.dumps({"command": "cat hello.txt", "execution_mode": "foreground"})), Finish("tool_calls"))),
+                              ToolCall("bash-402", "bash", json.dumps({"command": "cat hello.txt"})), Finish("tool_calls"))),
         Step(expected, Stream(ToolCall("read-402", "read", json.dumps({"path": "hello.txt"})), Finish("tool_calls"))),
         Step(expected, Stream(Text("## Workspace ready\n\nThe file was written and verified through native Tools."), Finish())),
     )
@@ -435,7 +433,6 @@ printf '%s\n' '{"deliveries": [{"path": "a/report.md"}]}'
         })),
         Step(expected, tool('delivery-bash', 'bash', {
             'command': script,
-            'execution_mode': 'foreground',
             'elevation_reason': 'integration fixture escalates mutating bash under Plan mode',
         })),
         Step(expected, Stream(Text('I created report.md and 报告 file.md.'), Gate('delivery-before-declaration'),
@@ -495,7 +492,6 @@ def web_stop() -> Scenario:
         # would Allow under Plan without the Ask this Stop-while-running case needs.
         Step(expected("Stop running tool"), Stream(ToolCall("stopped-bash", "bash", json.dumps({
             "command": "sleep 30; printf must-not-run >> stop-effect",
-            "execution_mode": "foreground",
             "elevation_reason": "integration fixture escalates unproven bash under Plan mode",
         }, separators=(",", ":"))), Finish("tool_calls"))),
         Step(expected("Continue after all stops"), Stream(Text("The conversation continued after all stops."), Finish())))
@@ -803,11 +799,10 @@ def web_bash_promotion() -> Scenario:
         Step(expected("Run the foreground promotion probe"), Stream(ToolCall("promotion-bash", "bash", json.dumps({
             "description": "Record the running Bash process",
             "command": command,
-            "execution_mode": "foreground",
             "elevation_reason": "Record the shell PID in the test workspace",
         })), Finish("tool_calls"))),
         Step(Expect(protocol=OPENAI_CHAT_COMPLETIONS, model="console-model", body_contains=(
-            "still running after 120000ms; moved to background job", "Output file:", "Use job_status",
+            "promoted_after_seconds", "job_id", "output_path",
         )), Stream(Text("The shell is continuing in the background."), Finish())),
         Step(expected("Continue while the shell runs"), Stream(Text("Chat continued while the shell ran."), Finish())),
         Step(expected("settled: cancelled"), Stream(Text("The shell has stopped."), Finish())))

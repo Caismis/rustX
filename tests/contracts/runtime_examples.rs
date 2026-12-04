@@ -163,13 +163,10 @@ fn committed_runtime_config_selects_a_catalog_model_and_configures_runtime_polic
     );
 
     // Issue #544: composition uses product-default NativeToolPolicies; Bash
-    // remains ModelSelectable without authored native_tools overlays.
+    // remains ForegroundOnly without authored native_tools overlays.
     let policies = rustx::tools::NativeToolPolicies::default();
     assert_eq!(policies.read.execution, ToolExecutionPolicy::ForegroundOnly);
-    assert_eq!(
-        policies.bash.execution,
-        ToolExecutionPolicy::ModelSelectable
-    );
+    assert_eq!(policies.bash.execution, ToolExecutionPolicy::ForegroundOnly);
     assert_eq!(policies.grep.execution, ToolExecutionPolicy::ForegroundOnly);
     assert_eq!(policies.edit.execution, ToolExecutionPolicy::ForegroundOnly);
 }

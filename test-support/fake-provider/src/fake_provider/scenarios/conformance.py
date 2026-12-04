@@ -869,7 +869,6 @@ def app_server_user(marker: str) -> Scenario:
                     body_contains=(f"host user {marker}",)),
              Stream(ToolCall(f"host-{marker}", "bash", json.dumps({
                  "command": "printf '%s:%s\\n' \"$RUSTX_HOST_MARKER\" \"${TEST_KEY-unset}\"; pwd; printf x >> host-effect",
-                 "execution_mode": "foreground",
              })), Finish("tool_calls"))),
         Step(Expect(protocol=OPENAI_CHAT_COMPLETIONS, model=f"user-{marker}",
                     body_contains=(f"{marker}:unset",),

@@ -63,9 +63,17 @@ test('default foreground Bash promotes the original process after 120 seconds an
     const toolReply = observed.requests[1].body.messages.find(
       (message: { role: string; tool_call_id?: string }) => message.role === 'tool' && message.tool_call_id === 'promotion-bash',
     )?.content;
-    expect(toolReply).toEqual(expect.stringContaining('moved to background job'));
-    const preview = toolReply.includes('\n\nOutput so far:\n');
-    if (preview) expect(toolReply).toContain(`before pid=${pid}`);
+    expect(typeof toolReply).toBe('string');
+    const receipt = JSON.parse(toolReply);
+    expect(receipt).toMatchObject({
+      job_id: expect.any(String),
+      tool: 'bash',
+      state: 'running',
+      output_path: expect.stringMatching(/\.output$/),
+      promoted_after_seconds: 120,
+    });
+    const preview = receipt.output_so_far;
+    if (preview !== undefined) expect(preview).toContain(`before pid=${pid}`);
     const turn = page.locator('[data-turn-process][aria-expanded]').first();
     if (await turn.getAttribute('aria-expanded') === 'false') await turn.click();
     const call = page.locator('[data-tool-name="bash"][data-tool-call-id]').first();

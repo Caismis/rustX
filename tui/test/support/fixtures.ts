@@ -224,7 +224,7 @@ export function capabilities(revision: number): CapabilityView {
       name: "bash",
       description: "Run a shell command in the workspace.",
       input_schema: { type: "object" },
-      execution_policy: "model_selectable" as const,
+      execution_policy: "foreground_only" as const,
       replay_policy: "never" as const,
       origin: "builtin" as const,
     },

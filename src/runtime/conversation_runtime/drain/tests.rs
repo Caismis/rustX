@@ -2147,95 +2147,98 @@ async fn runtime_shutdown_rejects_unproven_child_physical_settlement() {
     assert!(!runtime.is_quiescent());
 }
 
-/// M9c: the foreground Bash path composes its existing physical process
-/// proof into runtime quiescence. Drain requests cancellation while the
-/// supervised process is owned; the test observes the real process-group
-/// terminal frame, parks before the direct supervisor-child reap, and
-/// proves shutdown cannot complete until that native settlement handoff
-/// is released.
+#[cfg(unix)]
+fn open_bash_test_fifo(path: &std::path::Path) -> std::fs::File {
+    use std::os::unix::fs::OpenOptionsExt as _;
+
+    nix::unistd::mkfifo(
+        path,
+        nix::sys::stat::Mode::S_IRUSR | nix::sys::stat::Mode::S_IWUSR,
+    )
+    .expect("create Bash gate");
+    // Open both directions without blocking so a failed assertion cannot
+    // leave a test thread stuck opening a FIFO.
+    std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)
+        .expect("open Bash gate")
+}
+
+#[cfg(unix)]
+async fn read_bash_test_event(events: &tokio::io::unix::AsyncFd<std::fs::File>) -> u8 {
+    use std::io::Read as _;
+
+    loop {
+        let mut ready = events.readable().await.expect("Bash event readiness");
+        let mut event = [0];
+        if let Ok(result) = ready.try_io(|fd| fd.get_ref().read_exact(&mut event)) {
+            result.expect("read Bash event");
+            return event[0];
+        }
+    }
+}
+
+#[cfg(unix)]
+fn foreground_bash_script(command: &str) -> Vec<FakeStep> {
+    use crate::model::{event::ModelEvent, finish::ModelFinishReason};
+    use crate::scripted_suites::support::fake::{ScriptedCall, tool_call_events};
+
+    let mut script = vec![FakeStep::Emit(ModelEvent::Started)];
+    script.extend(
+        tool_call_events(
+            0,
+            &ScriptedCall {
+                id: "call-m9c-process",
+                tool_id: "tool-bash",
+                name: "bash",
+                arguments: serde_json::json!({"command": command}),
+            },
+        )
+        .into_iter()
+        .map(FakeStep::Emit),
+    );
+    script.push(FakeStep::Emit(ModelEvent::Completed {
+        finish_reason: ModelFinishReason::ToolCalls,
+        usage: None,
+    }));
+    script
+}
+
+/// A real foreground Bash process parks in its TERM handler while runtime
+/// drain waits for the Execution Client to confirm physical settlement.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[allow(clippy::too_many_lines)]
 async fn runtime_shutdown_waits_for_foreground_process_terminality() {
     use crate::runtime::types::ConversationLifecycleState;
-    use crate::tools::executor::ToolRegistry;
-    use crate::tools::native::{BashTestControl, FixtureBashTool};
-    use crate::tools::types::{ToolDefinition, ToolExecutionPolicy, ToolOrigin, ToolReplayPolicy};
-    use rustx_process_supervisor::process_runner::RunnerLifecycleHook;
+    use crate::tools::native::{register_subagent_child_tools, subagent_child_definition};
+    use crate::tools::types::ToolInvocationPolicy;
+    use std::io::Write as _;
+    use tokio::io::unix::AsyncFd;
 
-    let control = BashTestControl::new().hold_terminal_event();
-    let process_lifecycle: RunnerLifecycleHook = control.runner_control().lifecycle.clone();
-    let terminal_hold = control
-        .terminal_hold()
-        .expect("terminal hold is armed")
-        .clone();
-    let definition = ToolDefinition {
-        id: crate::runtime::identity::ToolId::new("tool-bash"),
-        name: "bash".to_owned(),
-        description: "run one supervised bash command".to_owned(),
-        input_schema: serde_json::json!({
-            "type": "object",
-            "properties": {
-                "command": {"type": "string", "minLength": 1},
-                "timeout": {"type": "integer", "minimum": 1}
-            },
-            "required": ["command"],
-            "additionalProperties": false
-        })
-        .into(),
-        execution_policy: ToolExecutionPolicy::ForegroundOnly,
-        replay_policy: ToolReplayPolicy::Never,
-        origin: ToolOrigin::Builtin,
-    };
-    let mut registry = ToolRegistry::new();
-    registry
-        .register(
-            definition.clone(),
-            Arc::new(FixtureBashTool::with_test_control(control.clone())),
-        )
-        .expect("test Bash registration");
-    let call_id = crate::runtime::identity::ToolCallId::new("call-m9c-process");
-    let first_request = vec![
-        FakeStep::Emit(crate::model::event::ModelEvent::Started),
-        FakeStep::Emit(crate::model::event::ModelEvent::ToolCallStarted {
-            block_index: crate::message::types::ContentBlockIndex::new(0),
-            call: crate::tools::types::ToolCallStart {
-                id: call_id.clone(),
-                tool_id: definition.id.clone(),
-                name: definition.name.clone(),
-            },
-        }),
-        FakeStep::Emit(crate::model::event::ModelEvent::ToolCallArgumentsDelta {
-            block_index: crate::message::types::ContentBlockIndex::new(0),
-            call_id: call_id.clone(),
-            arguments_delta: r#"{"command":"sleep 30"}"#.to_owned(),
-        }),
-        FakeStep::Emit(crate::model::event::ModelEvent::ToolCallCompleted {
-            block_index: crate::message::types::ContentBlockIndex::new(0),
-            call: crate::tools::types::ToolCall {
-                id: call_id,
-                tool_id: definition.id,
-                name: definition.name,
-                arguments: crate::scripted_suites::common::tool_call_envelope(
-                    serde_json::json!({"command": "sleep 30"}),
-                ),
-            },
-        }),
-        FakeStep::Emit(crate::model::event::ModelEvent::Completed {
-            finish_reason: crate::model::finish::ModelFinishReason::ToolCalls,
-            usage: None,
-        }),
-    ];
     let dir = tempfile::tempdir().expect("temp dir");
-    let drain_linearization = Arc::new(tokio::sync::Notify::new());
-    let (runtime, _model) = headless_runtime(
+    let workspace = dir.path().join("workspace");
+    std::fs::create_dir(&workspace).expect("workspace");
+    let execution = crate::session_execution_support::ExecutionFixture::new(&workspace);
+    let events =
+        AsyncFd::new(open_bash_test_fifo(&workspace.join("events"))).expect("async Bash events");
+    let mut release = open_bash_test_fifo(&workspace.join("release"));
+    let command = "trap 'printf T > events; read -r _ < release; exit 0' TERM; \
+                   printf '%s\\n' \"$$\" > bash.pid; printf R > events; while :; do sleep 30; done";
+    let definition =
+        subagent_child_definition("bash", ToolInvocationPolicy::default()).expect("native Bash");
+    let mut registry = ToolRegistry::new();
+    register_subagent_child_tools(&mut registry, &[definition]).expect("native Bash registration");
+    let (runtime, _model) = headless_runtime_with_options(
         &dir,
-        vec![first_request, one_turn_script()],
+        vec![foreground_bash_script(command), one_turn_script()],
         Some(registry),
-        Some(CoordinatorProbe {
-            drain_linearization: Some(drain_linearization.clone()),
-            ..CoordinatorProbe::default()
-        }),
+        None,
+        HeadlessRuntimeOptions {
+            execution_scope: Some(execution.scope.clone()),
+            ..HeadlessRuntimeOptions::default()
+        },
     )
     .await;
     runtime.activate();
@@ -2244,53 +2247,62 @@ async fn runtime_shutdown_waits_for_foreground_process_terminality() {
         .await
         .expect("accepted");
 
-    tokio::time::timeout(
-        std::time::Duration::from_secs(30),
-        process_lifecycle.await_ownership_established(),
-    )
-    .await
-    .expect("the foreground process reaches physical ownership");
-
-    let (done_tx, mut done_rx) = tokio::sync::oneshot::channel();
-    let shutdown_runtime = runtime.clone();
-    tokio::spawn(async move {
-        let _ = done_tx.send(shutdown_runtime.shutdown().await);
-    });
-    drain_linearization.notified().await;
-
-    tokio::time::timeout(
-        std::time::Duration::from_secs(30),
-        terminal_hold.await_held(),
-    )
-    .await
-    .expect("TERM/KILL and process-group terminality are observed");
+    assert_eq!(
+        within_liveness_guard(
+            "Bash to install its TERM handler",
+            read_bash_test_event(&events)
+        )
+        .await,
+        b'R'
+    );
+    let pid = std::fs::read_to_string(workspace.join("bash.pid"))
+        .expect("Bash PID file")
+        .trim()
+        .parse()
+        .expect("Bash PID");
+    let pid = nix::unistd::Pid::from_raw(pid);
+    let shutdown = runtime.shutdown();
+    tokio::pin!(shutdown);
+    let event = within_liveness_guard("runtime cancellation to reach Bash", async {
+        tokio::select! {
+            biased;
+            result = &mut shutdown => panic!("shutdown completed before Bash handled TERM: {result:?}"),
+            event = read_bash_test_event(&events) => event,
+        }
+    })
+    .await;
+    assert_eq!(event, b'T');
     assert_eq!(
         runtime.lifecycle_state(),
         ConversationLifecycleState::Draining
     );
+    nix::sys::signal::kill(pid, None).expect("Bash is alive inside its TERM handler");
     assert!(
-        matches!(
-            done_rx.try_recv(),
-            Err(tokio::sync::oneshot::error::TryRecvError::Empty)
-        ),
-        "group terminality without direct-child reap is not runtime quiescence"
-    );
-    assert!(
-        control
-            .recorded_signals()
-            .iter()
-            .any(|signal| signal.signal == "SIGTERM" && signal.emitted),
-        "runtime cancellation reaches the owned process group"
+        futures_util::poll!(&mut shutdown).is_pending(),
+        "shutdown must wait for the live Bash process"
     );
 
-    terminal_hold.release();
-    done_rx
+    release
+        .write_all(b"release\n")
+        .expect("release the TERM handler");
+    within_liveness_guard("foreground Bash drain", shutdown)
         .await
-        .expect("shutdown result channel")
         .expect("foreground process drain completes");
+    assert_eq!(
+        nix::sys::signal::kill(pid, None),
+        Err(nix::errno::Errno::ESRCH)
+    );
     assert_eq!(
         runtime.lifecycle_state(),
         ConversationLifecycleState::Quiescent
+    );
+    assert_eq!(
+        runtime
+            .tool_runtime()
+            .background()
+            .all_snapshots()
+            .as_slice(),
+        &[]
     );
 }
 

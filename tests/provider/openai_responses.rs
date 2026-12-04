@@ -1622,7 +1622,7 @@ async fn request_serialization_is_model_facing_only() {
     let tool = &body["tools"][0];
     assert_eq!(tool["type"], "function");
     assert_eq!(tool["name"], "list_directory");
-    for runtime_field in ["execution_mode", "replay_policy", "origin", "id"] {
+    for runtime_field in ["execution_policy", "replay_policy", "origin", "id"] {
         assert!(
             tool.get(runtime_field).is_none(),
             "runtime-only field {runtime_field} must not reach the provider"
@@ -1792,18 +1792,15 @@ async fn continuation_no_tool_tail_preserves_both_users() {
     assert_eq!(input[1]["content"][0]["text"], "B");
 }
 
-/// Provider adapters translate the compiled `ModelSelectable` definition
-/// verbatim: the required `execution_mode` selector reaches the provider
-/// inside the tool's parameter schema, and no adapter implements
-/// policy-specific logic to put it there.
+/// Provider adapters preserve the compiled Bash parameter schema.
 #[tokio::test]
-async fn model_selectable_execution_mode_schema_reaches_the_provider_verbatim() {
+async fn bash_background_flag_schema_reaches_the_provider_verbatim() {
     let server = crate::common::FixtureServer::start(|_attempt, _head| {
         sse_fixture("openai_responses", "plain_text.sse")
     })
     .await;
     let mut request = request_with_tools("List");
-    request.tools = vec![crate::common::model_selectable_tool("bash", "tool-bash")];
+    request.tools = vec![crate::common::compiled_bash()];
     let expected_schema = request.tools[0].input_schema.clone();
     let events = collect_events(
         &adapter(&server),
@@ -1819,17 +1816,10 @@ async fn model_selectable_execution_mode_schema_reaches_the_provider_verbatim() 
         tool["strict"], false,
         "authored optional parameters must keep their meaning"
     );
-    assert!(
-        tool["description"]
-            .as_str()
-            .expect("description")
-            .contains("execution_mode"),
-        "the compiled reminder is translated verbatim: {tool}"
-    );
     assert_eq!(
         &tool["parameters"],
         expected_schema.as_ref(),
         "the adapter preserves the entire compiled schema"
     );
-    crate::common::assert_compiled_execution_mode_schema(&tool["parameters"], "command");
+    crate::common::assert_compiled_bash_schema(&tool["parameters"]);
 }

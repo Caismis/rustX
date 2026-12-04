@@ -59,7 +59,7 @@ const waitReceipt = { job_id: 'job-launched', tool: 'bash', state: 'outcome_unkn
 const backgroundNotice = 'Background execution job-launched (bash) settled: outcome_unknown';
 const backgroundNoticeId = 'background-job-launched-terminal';
 const backgroundRecords = [
-  traceTool(20, { preview: text(JSON.stringify(launchReceipt)), tool: { ...traceTool(20).tool!, arguments: text('{"arguments":{"command":"sleep 5"},"execution_mode":"background"}') } }),
+  traceTool(20, { preview: text(JSON.stringify(launchReceipt)), tool: { ...traceTool(20).tool!, arguments: text('{"arguments":{"command":"sleep 5","run_in_background":true}}') } }),
   traceRecord(21, { kind: 'background', request: null, native_id: 'job-launched', originating_tool_call_id: 'call-20', state: 'outcome_unknown', preview: text('Internal execution audit') }),
   traceRecord(22, { kind: 'context', request: null, message_id: backgroundNoticeId, preview: { text: backgroundNotice, truncated: true } }),
   traceTool(23, { preview: text(JSON.stringify(waitReceipt)), tool: { ...traceTool(23).tool!, tool_id: 'tool-job_wait', name: 'job_wait', arguments: text('{"arguments":{"job_id":"job-launched"}}') } }),
@@ -118,7 +118,7 @@ function Fixture() {
           const n = Number(id.split(':')[1]); const record = current.page.records.find(record => record.id === id)!;
           const detail = record.kind === 'tool' ? toolDetail(n) : record.kind === 'request' ? requestDetail(n) : requestDetail(n, { kind: record.kind, request: null, messages: [] });
           if (backgroundJobs && n === 20) {
-            detail.tool!.arguments = { value: { arguments: { command: 'sleep 5' }, execution_mode: 'background' }, truncated: false };
+            detail.tool!.arguments = { value: { arguments: { command: 'sleep 5', run_in_background: true } }, truncated: false };
             detail.tool!.source!.text = text('sleep 5');
             detail.tool!.result!.blocks = [{ type: 'json', value: { value: launchReceipt, truncated: false } }];
           }
@@ -152,10 +152,10 @@ function Fixture() {
             if (record.kind === 'assistant') detail.messages = [{ message_id: record.message_id!, role: 'assistant', truncated: false, blocks: [
               {type:'reasoning',text:text('I will **inspect the working tree**, then check the implementation.\n\nThis keeps the review focused.')},
               {type:'text',text:text('I’ll inspect the **working tree**.\n\n- Read the changes\n- Run the relevant checks')},
-              {type:'tool_call',call_id:'call-5',tool_id:'tool-bash',name:'bash',arguments:{value:{arguments:{command:'git diff --stat'},execution_mode:'foreground'},truncated:false}},
+              {type:'tool_call',call_id:'call-5',tool_id:'tool-bash',name:'bash',arguments:{value:{arguments:{command:'git diff --stat'}},truncated:false}},
             ] }];
             if (record.kind === 'user') detail.messages = [{message_id:'original-user',role:'user',truncated:false,blocks:[{type:'text',text:record.preview!}]}];
-            if (detail.tool?.source && detail.tool.arguments) detail.tool.arguments.value={arguments:{command:detail.tool.source.text.text},execution_mode:'foreground'};
+            if (detail.tool?.source && detail.tool.arguments) detail.tool.arguments.value={arguments:{command:detail.tool.source.text.text}};
             if (params.has('native') && ['request','tool','assistant','user','context'].includes(record.kind)) {
               const native=nativeTraceFixture(record,detail);
               return completeTraceDetail(current,id,current.epoch,undefined,undefined,undefined,undefined,native.page,native.reader);

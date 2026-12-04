@@ -8,13 +8,15 @@
 
 use crate::runtime::cancellation::ExecutionCancellation;
 use crate::runtime::types::CancellationReason;
-use crate::tools::background::{BackgroundDispatchOutcome, PrivateBashStage};
+use crate::tools::background::{
+    BackgroundDispatchError, BackgroundDispatchOutcome, PrivateBashStage,
+};
 use crate::tools::executor::ProgressReporter;
 use crate::tools::invocation::ForegroundHandoff;
 use crate::tools::types::ToolExecutionResult;
 
-/// Drives one private Bash stage until it finishes, the caller cancels, or the
-/// foreground budget expires.
+/// Drives one private Bash stage to physical settlement or a successful
+/// ownership transfer. The foreground budget controls when to try promotion.
 pub(crate) async fn drive_private_bash(
     mut stage: PrivateBashStage,
     handoff: &ForegroundHandoff,
@@ -29,6 +31,7 @@ pub(crate) async fn drive_private_bash(
         }
     };
     let mut stopping = false;
+    let mut budget_elapsed = false;
     loop {
         if let Some(result) = stage.take_result() {
             flush_progress(&mut stage);
@@ -40,7 +43,8 @@ pub(crate) async fn drive_private_bash(
                 stopping = true;
                 stage.cancel(cancellation.reason());
             }
-            () = &mut sleep, if !stopping => {
+            () = &mut sleep, if !stopping && !budget_elapsed => {
+                budget_elapsed = true;
                 match stage.adopt(cancellation.signal(), handoff.budget).await {
                     Ok(BackgroundDispatchOutcome::Accepted { result, .. }) => {
                         handoff.record_transfer();
@@ -50,6 +54,9 @@ pub(crate) async fn drive_private_bash(
                     Ok(BackgroundDispatchOutcome::ForegroundFinished(result)) => {
                         flush_progress(&mut stage);
                         return result;
+                    }
+                    Err(BackgroundDispatchError::GoalAdmissionInProgress) => {
+                        // Keep the same process in the foreground until it settles.
                     }
                     Ok(BackgroundDispatchOutcome::RolledBack) | Err(_) => {
                         // Ownership is still here. Ask the process to stop,

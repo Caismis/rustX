@@ -5271,12 +5271,8 @@ export type RuntimeClientInteractionKind = 'approval' | 'questionnaire' | 'revie
 /**
  * The resolved execution ownership of one canonical invocation.
  *
- * The runtime resolves the effective mode from the tool's declared
- * [`ToolExecutionPolicy`] and (for `ModelSelectable`) the required
- * `execution_mode` invocation field, and delivers it to the executor as
- * canonical invocation data. The field is consumed before business-argument
- * validation and never reaches an executor. No policy resolution happens
- * inside executors.
+ * The runtime resolves ownership before dispatch from the tool's declared
+ * policy or the native Bash background argument.
  *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "ToolInvocationMode".
@@ -8449,12 +8445,8 @@ export type InteractionKind =
       /**
        * The resolved execution ownership of one canonical invocation.
        *
-       * The runtime resolves the effective mode from the tool's declared
-       * [`ToolExecutionPolicy`] and (for `ModelSelectable`) the required
-       * `execution_mode` invocation field, and delivers it to the executor as
-       * canonical invocation data. The field is consumed before business-argument
-       * validation and never reaches an executor. No policy resolution happens
-       * inside executors.
+       * The runtime resolves ownership before dispatch from the tool's declared
+       * policy or the native Bash background argument.
        */
       mode: 'foreground' | 'background';
       /**
@@ -9620,15 +9612,11 @@ export type SubagentWaitReason =
  * - `BackgroundOnly` — every invocation is detached from the current
  *   attempt after successful background dispatch; the conversation owns the
  *   execution.
- * - `ModelSelectable` — the model must explicitly choose foreground or
- *   background execution for each invocation through the required
- *   outer `execution_mode` invocation field. Runtime metadata is separate
- *   from the business object, whose same-named properties stay tool-owned.
  *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "ToolExecutionPolicy".
  */
-export type ToolExecutionPolicy = 'foreground_only' | 'background_only' | 'model_selectable';
+export type ToolExecutionPolicy = 'foreground_only' | 'background_only';
 /**
  * Whether the runtime may automatically re-execute a tool after a crash.
  *
@@ -16087,12 +16075,8 @@ export interface InteractionRequest {
         /**
          * The resolved execution ownership of one canonical invocation.
          *
-         * The runtime resolves the effective mode from the tool's declared
-         * [`ToolExecutionPolicy`] and (for `ModelSelectable`) the required
-         * `execution_mode` invocation field, and delivers it to the executor as
-         * canonical invocation data. The field is consumed before business-argument
-         * validation and never reaches an executor. No policy resolution happens
-         * inside executors.
+         * The runtime resolves ownership before dispatch from the tool's declared
+         * policy or the native Bash background argument.
          */
         mode: 'foreground' | 'background';
         /**
@@ -16847,7 +16831,7 @@ export interface RuntimeClientTool {
    * Who owns an invocation: attempt (foreground) or conversation
    * (background).
    */
-  execution_policy: 'foreground_only' | 'background_only' | 'model_selectable';
+  execution_policy: 'foreground_only' | 'background_only';
   /**
    * The replay policy.
    */
@@ -21000,7 +20984,7 @@ export interface SubagentsDocument {
  *
  * The `input_schema` is the original canonical JSON Schema document owned by
  * the tool. The runtime validates it at registration and never mutates it:
- * model-selectable invocation metadata is added only to the compiled
+ * invocation metadata is added only to the compiled
  * model-facing definition.
  *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -21031,7 +21015,7 @@ export interface ToolDefinition {
    * conversation (background). Required: a missing policy is never
    * silently interpreted.
    */
-  execution_policy: 'foreground_only' | 'background_only' | 'model_selectable';
+  execution_policy: 'foreground_only' | 'background_only';
   /**
    * Replay policy; `Never` is the safe default.
    */
@@ -22918,12 +22902,8 @@ export interface InteractionRequest1 {
         /**
          * The resolved execution ownership of one canonical invocation.
          *
-         * The runtime resolves the effective mode from the tool's declared
-         * [`ToolExecutionPolicy`] and (for `ModelSelectable`) the required
-         * `execution_mode` invocation field, and delivers it to the executor as
-         * canonical invocation data. The field is consumed before business-argument
-         * validation and never reaches an executor. No policy resolution happens
-         * inside executors.
+         * The runtime resolves ownership before dispatch from the tool's declared
+         * policy or the native Bash background argument.
          */
         mode: 'foreground' | 'background';
         /**

@@ -1089,7 +1089,7 @@ async fn a_product_default_builtin_policy_survives_child_materialization_exactly
     use rustx::tools::types::ToolExecutionPolicy;
 
     let lab = Lab::new();
-    // Issue #544: Bash keeps product-default ModelSelectable without config overlays.
+    // Bash keeps its ForegroundOnly default without config overlays.
     let mut document = serde_json::json!({"schema_version": 14, "agent_id": "agent-issue144", "subagents": explore(&["bash"]), "agent": {"model": {"model": "local/model-a"}, "tools": {"builtin": ["read"]}}});
     document["agent"]["agents"] = document["subagents"]
         .as_object_mut()
@@ -1122,8 +1122,8 @@ async fn a_product_default_builtin_policy_survives_child_materialization_exactly
     };
     assert_eq!(
         frozen.execution_policy,
-        ToolExecutionPolicy::ModelSelectable,
-        "Bash product default is ModelSelectable"
+        ToolExecutionPolicy::ForegroundOnly,
+        "Bash product default is ForegroundOnly"
     );
 
     // Cross the real wire, then materialize the child registry.

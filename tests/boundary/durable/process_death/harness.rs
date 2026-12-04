@@ -90,7 +90,6 @@ fn runtime_json(force_ask: bool, include_todo: bool) -> String {
         "models": {MODEL: {"provider": "fixture", "id": "fnd06", "context_window": 1_000_000, "max_output_tokens": 4096, "capabilities": {"input_modalities": ["text"], "output_modalities": ["text"]}, "compat": {"chat_reasoning_replay": "omit"}}},
         "agent": {"model": {"model": MODEL}, "tools": {"builtin": builtin_tools}, "plugins": {"agent_status": {"enabled": true}, "todo": {"enabled": include_todo}}, "agents": ["explore"], "skills": "all"},
         "approval_mode": if force_ask { "plan" } else { "full_access" },
-        // Issue #544: Bash ModelSelectable is the product default; no native_tools overlay.
         "subagents": {"max_concurrent": 4}
     }))
     .unwrap()

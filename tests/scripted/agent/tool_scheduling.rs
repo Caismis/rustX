@@ -151,50 +151,12 @@ fn next_request(
 }
 
 /// Both real Bash calls share the Session binding. The first waits on a TCP
-/// barrier until the second's Client-confirmed result has reached its executor.
+/// barrier until the second's Client-confirmed result wins physical settlement.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn client_bash_reversed_settlement_keeps_canonical_order() {
-    use rustx::tools::deadline::ToolProgressCapability;
-    use rustx::tools::executor::{ToolExecutionContext, ToolExecutionHandle, ToolExecutor};
-    use rustx::tools::types::{ToolInvocation, ToolInvocationPolicy};
+    use crate::agent::execution::test_sync::ToolPhysicalSettlementPause;
+    use rustx::tools::types::ToolInvocationPolicy;
     use tokio::io::AsyncWriteExt as _;
-
-    struct ObserveSecond {
-        bash: Arc<dyn ToolExecutor>,
-        completed: tokio::sync::watch::Sender<bool>,
-    }
-
-    impl ToolExecutor for ObserveSecond {
-        fn start<'a>(
-            &'a self,
-            invocation: ToolInvocation,
-            context: ToolExecutionContext<'a>,
-        ) -> ToolExecutionHandle<'a> {
-            let second = invocation
-                .id
-                .canonical_call_id()
-                .is_some_and(|id| id.as_str() == "call-b");
-            let ToolExecutionHandle {
-                completion,
-                settlement,
-            } = self.bash.start(invocation, context);
-            ToolExecutionHandle {
-                completion: Box::pin(async move {
-                    let result = completion.await;
-                    if second {
-                        assert_eq!(result.status, ToolExecutionStatus::Success);
-                        self.completed.send_replace(true);
-                    }
-                    result
-                }),
-                settlement,
-            }
-        }
-
-        fn progress_capability(&self) -> ToolProgressCapability {
-            self.bash.progress_capability()
-        }
-    }
 
     let private = tempfile::tempdir().unwrap();
     let workspace = private.path().join("workspace");
@@ -212,9 +174,9 @@ async fn client_bash_reversed_settlement_keeps_canonical_order() {
         },
     )
     .unwrap();
-    let mut native = ToolRegistry::new();
+    let mut tools = ToolRegistry::new();
     rustx::tools::native::register_native_tools(
-        &mut native,
+        &mut tools,
         rustx::tools::native::NativeToolResources {
             subagent_catalog: rustx::runtime::subagent::AgentCatalog::empty(),
             background: tool_runtime.background().clone(),
@@ -225,17 +187,6 @@ async fn client_bash_reversed_settlement_keeps_canonical_order() {
         )),
     )
     .unwrap();
-    let definition = native
-        .definitions()
-        .into_iter()
-        .find(|d| d.name == "bash")
-        .unwrap();
-    let (completed, mut second) = tokio::sync::watch::channel(false);
-    let bash = native.executor(&definition.id);
-    let mut tools = ToolRegistry::new();
-    tools
-        .register(definition, Arc::new(ObserveSecond { bash, completed }))
-        .unwrap();
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -261,19 +212,24 @@ async fn client_bash_reversed_settlement_keeps_canonical_order() {
         .await
         .into_lease_and_coordinator();
     let store = tool_runtime.durable_store();
-    let release = async {
+    let (pause, mut settled, release_pause) = ToolPhysicalSettlementPause::install();
+    let mut execution = prepared_execution(&model, lease, &cancellation, &tool_runtime);
+    execution.install_tool_physical_settlement_pause(pause);
+    let release = tokio::spawn(async move {
+        // The first call cannot complete without the TCP reply, so the
+        // second call reaches the pause first. Dropping the sender also
+        // releases any later arrival at the same pause.
+        settled.wait_for(|done| *done).await.unwrap();
+        drop(release_pause);
         let (mut socket, _) = listener.accept().await.unwrap();
-        second.wait_for(|done| *done).await.unwrap();
         socket.write_all(b"go\n").await.unwrap();
-    };
-    let (result, ()) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
-        tokio::join!(
-            prepared_execution(&model, lease, &cancellation, &tool_runtime).run(),
-            release
-        )
+    });
+    let (result, released) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        tokio::join!(execution.run(), release)
     })
     .await
     .expect("both Client operations settle");
+    released.unwrap();
     let result = common::durable_agent_result(result, store.as_ref());
     assert!(matches!(result.outcome, AttemptOutcome::Completed { .. }));
     assert_eq!(std::fs::read(workspace.join("first-starts")).unwrap(), b"A");
@@ -289,6 +245,11 @@ async fn client_bash_reversed_settlement_keeps_canonical_order() {
             .map(|message| message.tool_call_id.as_str())
             .collect::<Vec<_>>(),
         ["call-a", "call-b"],
+    );
+    assert!(
+        messages
+            .iter()
+            .all(|message| message.result.status == ToolExecutionStatus::Success)
     );
     assert_eq!(
         result
@@ -540,12 +501,7 @@ async fn three_independent_calls_may_overlap_without_a_tool_barrier() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn mixed_foreground_background_group_does_not_wait_for_detached_terminal() {
     let call_a = scripted("call-a", "tool-alpha", "alpha", serde_json::json!({}));
-    let call_b = scripted(
-        "call-b",
-        "tool-beta",
-        "beta",
-        serde_json::json!({"execution_mode": "background"}),
-    );
+    let call_b = scripted("call-b", "tool-beta", "beta", serde_json::json!({}));
     let call_c = scripted("call-c", "tool-gamma", "gamma", serde_json::json!({}));
     let model = fake_model(tool_turn_then_stop(&[&call_a, &call_b, &call_c]));
     let (tool_a, release_a) = FakeTool::parking(
@@ -555,7 +511,7 @@ async fn mixed_foreground_background_group_does_not_wait_for_detached_terminal()
     // The background tool parks forever: the originating attempt must not
     // wait for its detached terminal settlement.
     let (tool_b, _never_released) = FakeTool::parking(
-        common::tool_policies("beta", "tool-beta", ToolExecutionPolicy::ModelSelectable),
+        common::tool_policies("beta", "tool-beta", ToolExecutionPolicy::BackgroundOnly),
         success_result("b"),
     );
     let (tool_c, release_c) = FakeTool::parking(
@@ -637,12 +593,7 @@ async fn mixed_foreground_background_group_does_not_wait_for_detached_terminal()
 #[allow(clippy::too_many_lines)]
 async fn cancellation_during_mixed_batch_settles_structurally() {
     let call_a = scripted("call-a", "tool-alpha", "alpha", serde_json::json!({}));
-    let call_b = scripted(
-        "call-b",
-        "tool-beta",
-        "beta",
-        serde_json::json!({"execution_mode": "background"}),
-    );
+    let call_b = scripted("call-b", "tool-beta", "beta", serde_json::json!({}));
     let call_c = scripted("call-c", "tool-gamma", "gamma", serde_json::json!({}));
     let call_d = scripted("call-d", "tool-delta", "delta", serde_json::json!({}));
     let model = fake_model(vec![vec![
@@ -669,7 +620,7 @@ async fn cancellation_during_mixed_batch_settles_structurally() {
         success_result("a"),
     );
     let (tool_b, _never_released) = FakeTool::parking(
-        common::tool_policies("beta", "tool-beta", ToolExecutionPolicy::ModelSelectable),
+        common::tool_policies("beta", "tool-beta", ToolExecutionPolicy::BackgroundOnly),
         success_result("b"),
     );
     let (tool_c, release_c) = FakeTool::parking(
@@ -877,38 +828,6 @@ async fn business_schema_violation_is_a_normal_failed_result_slot() {
         .await
         .is_err(),
         "the executor must never run for a rejected invocation"
-    );
-}
-
-/// A missing `ModelSelectable` execution field is a rejected result slot,
-/// not a structural failure.
-#[tokio::test]
-async fn missing_model_selectable_field_is_rejected_without_executor() {
-    let call = scripted("call-1", "tool-sel", "sel", serde_json::json!({}));
-    let model = fake_model(tool_turn_then_stop(&[&call]));
-    let tool = FakeTool::new(
-        common::tool_policies("sel", "tool-sel", ToolExecutionPolicy::ModelSelectable),
-        success_result("unexpected"),
-    );
-    let mut calls_seen = tool.calls();
-    let mut tools = ToolRegistry::new();
-    tool.register(&mut tools);
-    let cancellation = AgentCancellation::new(CancellationReason::UserRequested);
-    let (result, _capability) = run(&model, tools, &cancellation).await;
-    let messages = tool_messages(&result);
-    assert_eq!(messages.len(), 1);
-    assert!(matches!(
-        messages[0].result.status,
-        ToolExecutionStatus::Failed { .. }
-    ));
-    assert!(
-        tokio::time::timeout(
-            std::time::Duration::from_millis(200),
-            calls_seen.wait_for(|calls| !calls.is_empty()),
-        )
-        .await
-        .is_err(),
-        "the executor must never run"
     );
 }
 

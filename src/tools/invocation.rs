@@ -249,11 +249,12 @@ impl ForegroundInvocation<'_> {
         let ingress = tokio::time::Instant::now();
         let started = self.clock.now_millis();
         let policy = self.registration.resolve(self.policy);
-        // At equal budgets the handoff owns the boundary. A later hard
-        // deadline can still settle a foreground operation awaiting transfer.
-        let hard_deadline = (self.handoff.map(|handoff| handoff.budget)
-            != Some(policy.hard_deadline))
-        .then(|| policy.hard_deadline_millis(started));
+        // The handoff budget covers the foreground wait. Ownership commit
+        // can still be in progress after that budget expires.
+        let hard_deadline = self
+            .handoff
+            .is_none()
+            .then(|| policy.hard_deadline_millis(started));
         #[cfg(test)]
         if let (Some(armed), Some(hard_deadline)) = (self.deadline_armed, hard_deadline) {
             armed(hard_deadline);

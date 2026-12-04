@@ -622,9 +622,9 @@ mod tests {
                 serde_json::json!({
                     "type": "object", "properties": {
                         "elevation_reason": {"type": "integer"},
-                        "execution_mode": {"type": "string"},
+                        "business_mode": {"type": "string"},
                     },
-                    "required": ["elevation_reason", "execution_mode"],
+                    "required": ["elevation_reason", "business_mode"],
                     "additionalProperties": false,
                 })
                 .to_string(),
@@ -676,7 +676,7 @@ mod tests {
             std::fs::remove_file(path).unwrap();
             let (available, active) = select_tools(&[registration], &[], &intent).unwrap();
             let business = serde_json::json!({
-                "elevation_reason": 1, "execution_mode": "authored business value",
+                "elevation_reason": 1, "business_mode": "authored business value",
             });
             let invocation_id = ToolInvocationId::Workflow {
                 node: Box::new(crate::runtime::workflow::test_instance("review", "search")),
@@ -693,7 +693,7 @@ mod tests {
             assert_eq!(prepared.invocation.arguments, business);
             assert_eq!(prepared.elevation_reason, None);
             let invalid = serde_json::json!({
-                "elevation_reason": "not an integer", "execution_mode": "authored business value",
+                "elevation_reason": "not an integer", "business_mode": "authored business value",
             });
             assert!(matches!(
                 available

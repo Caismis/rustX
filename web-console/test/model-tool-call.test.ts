@@ -5,8 +5,8 @@ import { toolCard } from '../src/bindings/tools';
 import { nativeTool } from './native-tool-cases';
 
 it('projects one model envelope while preserving identically named business fields', () => {
-  const business = { arguments: { query: 'source' }, elevation_reason: 'business value', execution_mode: 'business mode' };
-  const wire = { arguments: business, elevation_reason: 'runtime reason', execution_mode: 'foreground' };
+  const business = { arguments: { query: 'source' }, elevation_reason: 'business value' };
+  const wire = { arguments: business, elevation_reason: 'runtime reason' };
   expect(modelToolCall(wire)?.arguments).toBe(business);
   expect(parseModelToolCall(JSON.stringify(wire))).toEqual(wire);
   expect(modelToolCall({ command: 'flat invocation' })).toBeUndefined();
@@ -14,10 +14,10 @@ it('projects one model envelope while preserving identically named business fiel
 });
 
 it('keeps source and diff fields inside business arguments and metadata outside them', () => {
-  const bash = nativeTool('tool-bash', 'bash', { command: 'printf actual', description: 'Actual source', execution_mode: 'background' }, []);
-  bash.state = { type: 'running', arguments: JSON.stringify({ arguments: { command: 'printf actual', description: 'Actual source', execution_mode: 'background' }, execution_mode: 'foreground' }) };
+  const bash = nativeTool('tool-bash', 'bash', { command: 'printf actual', description: 'Actual source', run_in_background: true }, []);
+  bash.state = { type: 'running', arguments: JSON.stringify({ arguments: { command: 'printf actual', description: 'Actual source', run_in_background: false } }) };
   expect(toolCard(bash)).toMatchObject({ input: 'printf actual', summary: 'Actual source', background: false });
-  bash.state = { type: 'running', arguments: JSON.stringify({ arguments: { command: 'printf actual' }, execution_mode: 'background' }) };
+  bash.state = { type: 'running', arguments: JSON.stringify({ arguments: { command: 'printf actual', run_in_background: true } }) };
   expect(toolCard(bash).background).toBe(true);
   const edit = nativeTool('tool-edit', 'edit', { path: 'report.md', edits: [{ oldText: 'before', newText: 'after' }] }, []);
   expect(toolCard(edit)).toMatchObject({ path: 'report.md', diffs: [{ path: 'report.md', oldText: 'before', newText: 'after' }] });

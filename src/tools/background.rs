@@ -461,8 +461,8 @@ pub enum BackgroundDispatchOutcome {
 pub enum BackgroundDispatchError {
     /// The invocation is not a background invocation.
     NotBackgroundInvocation,
-    /// An autonomous Goal admission owns the idle frontier. No Job resources
-    /// were allocated; a later dispatch may try after that admission settles.
+    /// An autonomous Goal admission owns the idle frontier. No Job was
+    /// admitted. A private Bash process keeps its foreground owner.
     GoalAdmissionInProgress,
     /// The conversation mailbox of this registry is bound to a
     /// `ConversationRuntime` that has not been activated yet (Issue #61).
@@ -520,7 +520,7 @@ impl core::fmt::Display for BackgroundDispatchError {
             ),
             Self::GoalAdmissionInProgress => write!(
                 f,
-                "an autonomous Goal admission owns the idle frontier; no background Job was staged"
+                "an autonomous Goal admission owns the idle frontier and deferred background ownership"
             ),
             Self::ConversationInactive { conversation_id } => write!(
                 f,
@@ -568,18 +568,14 @@ impl Drop for PreparedBackgroundDispatch {
     }
 }
 
-enum BackgroundOwnershipTransfer {
-    Parked(Box<PreparedBackgroundDispatch>),
-    Handoff(ToolExecutionId),
+struct BashPromotion {
+    budget: std::time::Duration,
+    output: Option<(String, bool)>,
 }
 
-impl BackgroundOwnershipTransfer {
-    fn execution_id(&self) -> &ToolExecutionId {
-        match self {
-            Self::Parked(dispatch) => &dispatch.execution_id,
-            Self::Handoff(id) => id,
-        }
-    }
+enum BackgroundOwnershipTransfer {
+    Parked(Box<PreparedBackgroundDispatch>),
+    Handoff(ToolExecutionId, BashPromotion),
 }
 
 /// A Bash process running before any background job is visible.
@@ -644,54 +640,24 @@ impl PrivateBashStage {
         cancellation: &CancellationSignal,
         budget: std::time::Duration,
     ) -> Result<BackgroundDispatchOutcome, BackgroundDispatchError> {
-        // A timeout after sending a request retires the shared data lane. Bound only
-        // the wait for this optional preview and let an in-flight reply drain normally.
-        let registry = self.registry.clone();
-        let id = self.execution_id.clone();
-        let output = if cancellation.is_cancelled() {
-            None
-        } else {
-            let mut read = tokio::task::spawn_blocking(move || registry.live_output_tail(&id));
-            let preview = tokio::select! {
-                biased;
-                () = cancellation.cancelled() => None,
-                result = &mut read => result.ok().and_then(Result::ok),
-                () = tokio::time::sleep(PRIVATE_PROMOTION_TAIL_BUDGET) => None,
-            };
-            read.abort();
-            preview
+        // Bound the wait for the optional preview while letting any in-flight
+        // data exchange drain normally.
+        let output = tokio::select! {
+            biased;
+            () = cancellation.cancelled() => None,
+            preview = self.promotion_preview() => preview,
+            () = tokio::time::sleep(PRIVATE_PROMOTION_TAIL_BUDGET) => None,
         };
-        let mut outcome = self
+        let outcome = self
             .registry
             .commit_ownership(
-                BackgroundOwnershipTransfer::Handoff(self.execution_id.clone()),
+                BackgroundOwnershipTransfer::Handoff(
+                    self.execution_id.clone(),
+                    BashPromotion { budget, output },
+                ),
                 cancellation,
             )
             .await;
-        if let Ok(BackgroundDispatchOutcome::Accepted {
-            execution_id,
-            result,
-        }) = &mut outcome
-        {
-            let path = self.registry.output_locator(execution_id);
-            let path = serde_json::Value::String(path.to_string_lossy().into_owned());
-            let mut text = format!(
-                "[still running after {}ms; moved to background job {execution_id}]\nOutput file: {path}\n\
-                 Use job_status to inspect the job, job_wait if you need to wait, or job_cancel to stop it. \
-                 Use read on the output file for more output.",
-                budget.as_millis(),
-            );
-            if let Some((preview, truncated)) = output {
-                if truncated {
-                    text.push_str("\nEarlier output was omitted from this preview.");
-                }
-                if !preview.is_empty() {
-                    text.push_str("\n\nOutput so far:\n");
-                    text.push_str(&preview);
-                }
-            }
-            result.content = vec![ToolResultContent::Text(TextBlock { text })];
-        }
         if matches!(
             outcome,
             Ok(BackgroundDispatchOutcome::Accepted { .. }
@@ -700,6 +666,25 @@ impl PrivateBashStage {
             self.dispatch.committed = true;
         }
         outcome
+    }
+
+    async fn promotion_preview(&self) -> Option<(String, bool)> {
+        if let Some(capture) = &self.bash_capture {
+            return capture
+                .live_output_tail(self.registry.conversation_id())
+                .await;
+        }
+        #[cfg(test)]
+        {
+            let output = self.registry.resources.tool_output.clone();
+            let id = self.execution_id.clone();
+            tokio::task::spawn_blocking(move || output.live_tail(&id))
+                .await
+                .ok()
+                .and_then(Result::ok)
+        }
+        #[cfg(not(test))]
+        None
     }
 }
 
@@ -978,6 +963,11 @@ impl ConversationBackgroundRegistry {
     }
 
     #[cfg(test)]
+    pub(crate) fn notify_on_ownership_wait(&self, notify: Arc<Notify>) {
+        self.state().ownership_wait = Some(notify);
+    }
+
+    #[cfg(test)]
     pub(crate) fn install_publication_hook(&self, hook: Arc<test_sync::CommitBoundaryHook>) {
         self.state().publication_hook = Some(hook);
     }
@@ -1146,22 +1136,6 @@ impl ConversationBackgroundRegistry {
         &self.conversation_id
     }
 
-    /// The published output locator of an accepted job.
-    fn output_locator(&self, id: &ToolExecutionId) -> std::path::PathBuf {
-        let state = self.state();
-        state
-            .index
-            .get(id)
-            .and_then(|index| state.records.get(*index))
-            .and_then(|record| record.client_output.clone())
-            .unwrap_or_else(|| {
-                #[cfg(any(test, feature = "test-support"))]
-                return self.resources.tool_output.background_output_path(id);
-                #[cfg(not(any(test, feature = "test-support")))]
-                unreachable!("an accepted Bash job owns one Client capture");
-            })
-    }
-
     pub(crate) fn live_output_tail(&self, id: &ToolExecutionId) -> std::io::Result<(String, bool)> {
         let client_output = {
             let state = self.state();
@@ -1174,13 +1148,6 @@ impl ConversationBackgroundRegistry {
                         .client_output
                         .clone()
                         .map(|path| (path, record.lifecycle.is_active()))
-                })
-                .or_else(|| {
-                    state
-                        .prepared
-                        .get(id)
-                        .and_then(|prepared| prepared.record.client_output.clone())
-                        .map(|path| (path, true))
                 })
         };
         if let Some((path, active)) = client_output {
@@ -1265,6 +1232,7 @@ impl ConversationBackgroundRegistry {
             BackgroundExecutor::Tool(executor.clone()),
             environment,
             mcp_leases,
+            false,
         )
     }
 
@@ -1320,6 +1288,7 @@ impl ConversationBackgroundRegistry {
             BackgroundExecutor::Bash(Arc::new(prepared)),
             environment,
             leases,
+            false,
         )
     }
 
@@ -1329,6 +1298,7 @@ impl ConversationBackgroundRegistry {
         executor: BackgroundExecutor,
         environment: ToolEnvironment,
         mcp_leases: McpRuntimeLeaseSet,
+        private: bool,
     ) -> Result<PreparedBackgroundDispatch, BackgroundDispatchError> {
         if invocation.mode != ToolInvocationMode::Background {
             return Err(BackgroundDispatchError::NotBackgroundInvocation);
@@ -1346,10 +1316,9 @@ impl ConversationBackgroundRegistry {
                 conversation_id: self.conversation_id.clone(),
             })?;
         let mut state = self.state();
-        // This check and prepared insertion share the Goal claim's mutex cut.
-        // A winning Goal admits no Job resource; a winning preparation makes
-        // the Goal wait until that exact preparation rolls back or settles.
-        if state.goal_idle_claimed {
+        // A Goal claim excludes new jobs. A private Bash remains part of its
+        // foreground invocation and checks the claim at ownership commit.
+        if state.goal_idle_claimed && !private {
             return Err(BackgroundDispatchError::GoalAdmissionInProgress);
         }
         let execution_id = self
@@ -1521,10 +1490,15 @@ impl ConversationBackgroundRegistry {
         let cancellation = attempt_cancellation.clone();
         tokio::task::spawn_blocking(move || {
             let _admission = admission;
+            let (execution_id, promotion) = match &transfer {
+                BackgroundOwnershipTransfer::Parked(prepared) => (&prepared.execution_id, None),
+                BackgroundOwnershipTransfer::Handoff(id, promotion) => (id, Some(promotion)),
+            };
             let outcome = registry.commit_dispatch_with_permission(
-                transfer.execution_id(),
+                execution_id,
                 &cancellation,
                 permission.as_ref(),
+                promotion,
             );
             if let BackgroundOwnershipTransfer::Parked(prepared) = &mut transfer {
                 prepared.committed =
@@ -1555,6 +1529,7 @@ impl ConversationBackgroundRegistry {
             &prepared.execution_id,
             attempt_cancellation,
             permission.as_ref(),
+            None,
         );
         prepared.committed = matches!(outcome, Ok(BackgroundDispatchOutcome::Accepted { .. }));
         outcome
@@ -1583,8 +1558,8 @@ impl ConversationBackgroundRegistry {
     /// the boundary — no published record, no accepted result, and the
     /// runner is aborted and never begins. Otherwise conversation
     /// ownership commits exactly once: the record is published as
-    /// `Starting`, the runner gate is released, and the accepted
-    /// attempt-facing result is produced. No await or cancellation
+    /// `Starting` or as `Running` for private Bash promotion, the runner gate
+    /// is released, and the accepted attempt-facing result is produced. No await or cancellation
     /// checkpoint can split the ownership commit from the accepted result.
     ///
     /// # Errors
@@ -1597,6 +1572,7 @@ impl ConversationBackgroundRegistry {
         execution_id: &ToolExecutionId,
         attempt_cancellation: &CancellationSignal,
         ownership_permission: Option<&Result<DurabilityCommitGuard, OwnershipCommitRefused>>,
+        promotion: Option<&BashPromotion>,
     ) -> Result<BackgroundDispatchOutcome, BackgroundDispatchError> {
         // Hold the shared lifecycle admission guard across the prepared
         // registry transfer. This keeps a parked ownership attempt inside
@@ -1672,6 +1648,9 @@ impl ConversationBackgroundRegistry {
                 self.discard_parked_record(&mut state, execution_id);
                 return Ok(BackgroundDispatchOutcome::RolledBack);
             }
+            if promotion.is_some() && state.goal_idle_claimed {
+                return Err(BackgroundDispatchError::GoalAdmissionInProgress);
+            }
             let Some(mut prepared_record) = state.prepared.remove(execution_id) else {
                 return Ok(BackgroundDispatchOutcome::RolledBack);
             };
@@ -1732,13 +1711,19 @@ impl ConversationBackgroundRegistry {
                     #[cfg(not(any(test, feature = "test-support")))]
                     unreachable!("an accepted Bash job owns one Client capture");
                 });
-            let result = accepted_result(execution_id, &prepared_record.record.tool_name, &output);
-            let execution_id = execution_id.clone();
-            let gate = prepared_record.gate.clone();
             if prepared_record.private_owner.is_some() {
                 prepared_record.record.executor_started = true;
                 prepared_record.record.lifecycle = BackgroundLifecycle::Running;
             }
+            let result = accepted_result(
+                execution_id,
+                &prepared_record.record.tool_name,
+                prepared_record.record.lifecycle,
+                &output,
+                promotion,
+            );
+            let execution_id = execution_id.clone();
+            let gate = prepared_record.gate.clone();
             let next_index = state.records.len();
             state.index.insert(execution_id.clone(), next_index);
             state.records.push(prepared_record.record);
@@ -1843,7 +1828,7 @@ impl ConversationBackgroundRegistry {
             BackgroundExecutor::Tool(_) => None,
         };
         let bash_capture = bash.as_ref().map(|bash| bash.capture_owner().clone());
-        let dispatch = self.prepare_runner(invocation, executor, environment, mcp_leases)?;
+        let dispatch = self.prepare_runner(invocation, executor, environment, mcp_leases, true)?;
         let (progress_tx, progress_rx) = tokio::sync::mpsc::channel(32);
         let settled = {
             let mut state = self.state();
@@ -1911,7 +1896,7 @@ impl ConversationBackgroundRegistry {
         Self::finish_unpromoted_bash(result, bash_capture)
     }
 
-    pub(crate) fn finish_unpromoted_bash(
+    fn finish_unpromoted_bash(
         mut result: ToolExecutionResult,
         bash_capture: Option<&BashCaptureOwner>,
     ) -> ToolExecutionResult {
@@ -2666,10 +2651,9 @@ impl ConversationBackgroundRegistry {
     /// Claims the Goal's idle frontier without holding this mutex across the
     /// callback's child recovery probes or durable Goal-round admission.
     ///
-    /// The claim and Job preparation are ordered under one mutex cut: existing
-    /// preparations prevent the claim, and a claim prevents preparation before
-    /// any resource is allocated. Therefore no ownership commit can cross the
-    /// callback's idle decision. Reads, cancellation and drain stay available.
+    /// Existing preparations prevent the claim. A claim prevents new Job
+    /// preparation and private Bash promotion. No ownership commit can cross
+    /// the callback's idle decision. Reads, cancellation and drain stay available.
     pub(crate) fn with_goal_idle<T>(&self, operation: impl FnOnce() -> T) -> Option<T> {
         {
             let mut state = self.state();
@@ -3176,40 +3160,44 @@ fn snapshot_of(record: &BackgroundRecord) -> BackgroundExecutionSnapshot {
 
 /// The deterministic accepted result of a successful background dispatch.
 ///
-/// The result is the model-facing creation result of the dispatched
-/// execution: it returns the typed execution handle (kind `tool` plus the
-/// execution id) as the canonical continuation affordance — the same handle
-/// the `execution` intrinsic accepts — and advertises the stable read-only
-/// live-output locator of the execution (Issue #86): the file was allocated
-/// at dispatch time and the executor appends decoded textual output to it
-/// from the first byte on, so the model may Read/Grep it while the
-/// execution runs. The locator is ordinary textual metadata, never a
-/// `File` modality.
+/// Renders the job ID and the stable read-only output path for either launch.
+/// The executor appends decoded text to the file from the first byte. The
+/// receipt exposes its locator as ordinary textual metadata.
 fn accepted_result(
     execution_id: &ToolExecutionId,
     tool_name: &str,
+    state: BackgroundLifecycle,
     output_path: &std::path::Path,
+    promotion: Option<&BashPromotion>,
 ) -> ToolExecutionResult {
+    let guidance = "Use job_status with the job_id to check status, job_wait if you need the result now, \
+                    or job_cancel to stop the job. Use read or grep on output_path for live output when produced. \
+                    Completion is delivered to the conversation automatically. Do not sleep or poll.";
+    let mut value = serde_json::json!({
+        "job_id": execution_id,
+        "state": state,
+        "tool": tool_name,
+        "output_path": output_path.to_string_lossy(),
+        "note": guidance,
+    });
+    if let Some(promotion) = promotion {
+        value["promoted_after_seconds"] = serde_json::json!(promotion.budget.as_secs_f64());
+        if let Some((preview, truncated)) = &promotion.output {
+            value["output_so_far"] = serde_json::json!(preview);
+            value["output_so_far_truncated"] = serde_json::json!(truncated);
+            // Escaping control characters can expand the tail by up to six times.
+            // Keep the receipt valid JSON within the model-facing result limit.
+            if value.to_string().len() > crate::tools::limits::MAX_MODEL_TOOL_RESULT_BYTES {
+                let start = preview.ceil_char_boundary(preview.len().saturating_sub(8 * 1024));
+                value["output_so_far"] = serde_json::json!(&preview[start..]);
+                value["output_so_far_truncated"] = serde_json::json!(true);
+            }
+        }
+    }
     ToolExecutionResult {
         deliveries: Vec::new(),
         status: ToolExecutionStatus::Success,
-        content: vec![ToolResultContent::Json {
-            value: serde_json::json!({
-                "job_id": execution_id,
-                "state": "starting",
-                "tool": tool_name,
-                "output_path": output_path.to_string_lossy(),
-                "note": format!(
-                    "Background execution {} started. Use the execution tool with the \
-                     returned execution handle (kind tool, id {}) to inspect or cancel it. \
-                     Live textual output, when produced, is appended to the absolute path in \
-                     output_path as the execution runs; use Read or Grep with this absolute \
-                     path to inspect committed output while the execution is running.",
-                    execution_id.as_str(),
-                    execution_id.as_str(),
-                ),
-            }),
-        }],
+        content: vec![ToolResultContent::Json { value }],
         duration_ms: 0,
         exit_code: None,
         artifacts: Vec::new(),
@@ -3604,6 +3592,60 @@ mod tests {
     }
 
     #[test]
+    fn background_launch_receipts_share_one_json_shape() {
+        let id = ToolExecutionId::new("exec_01900000-0000-7000-8000-000000000009");
+        let path = std::path::Path::new("/output");
+        let receipt = |state, promotion: Option<super::BashPromotion>| {
+            let result = super::accepted_result(&id, "bash", state, path, promotion.as_ref());
+            let [ToolResultContent::Json { value }] = result.content.as_slice() else {
+                panic!("expected one JSON receipt");
+            };
+            assert_eq!(result.status, ToolExecutionStatus::Success);
+            assert_eq!(result.exit_code, None);
+            let projected = result.model_facing_projection().as_text();
+            assert_eq!(
+                serde_json::from_str::<serde_json::Value>(&projected).unwrap(),
+                *value
+            );
+            value.clone()
+        };
+        let explicit = receipt(BackgroundLifecycle::Starting, None);
+        assert_eq!(explicit.as_object().unwrap().len(), 5);
+        assert_eq!(explicit["job_id"], id.as_str());
+        assert_eq!(explicit["state"], "starting");
+        assert_eq!(explicit["tool"], "bash");
+        assert_eq!(explicit["output_path"], "/output");
+        assert!(
+            explicit["note"]
+                .as_str()
+                .unwrap()
+                .contains("Do not sleep or poll.")
+        );
+
+        let budget = std::time::Duration::from_millis(250);
+        let mut expected = explicit;
+        expected["state"] = serde_json::json!("running");
+        expected["promoted_after_seconds"] = serde_json::json!(0.25);
+        let promoted = |output| {
+            receipt(
+                BackgroundLifecycle::Running,
+                Some(super::BashPromotion { budget, output }),
+            )
+        };
+        assert_eq!(promoted(None), expected);
+        expected["output_so_far"] = serde_json::json!("first line\nsecond line\n");
+        expected["output_so_far_truncated"] = serde_json::json!(true);
+        assert_eq!(
+            promoted(Some(("first line\nsecond line\n".into(), true))),
+            expected
+        );
+
+        let bounded = promoted(Some(("\u{0001}".repeat(16 * 1024), false)));
+        assert_eq!(bounded["output_so_far"], "\u{0001}".repeat(8 * 1024));
+        assert_eq!(bounded["output_so_far_truncated"], true);
+    }
+
+    #[test]
     fn native_bash_terminal_notice_contains_combined_output_and_exit_status() {
         let result = ToolExecutionResult {
             content: vec![ToolResultContent::Json {
@@ -3793,10 +3835,14 @@ mod tests {
             &RecordingProgress,
         )
         .await;
-        let text = result.model_facing_projection().as_text();
-        assert!(text.starts_with("[still running after 30ms; moved to background job exec_"));
-        assert!(text.contains("Output file: \"/"));
-        assert!(text.contains("job_status"));
+        let [ToolResultContent::Json { value }] = result.content.as_slice() else {
+            panic!("expected a JSON launch receipt");
+        };
+        assert_eq!(value["promoted_after_seconds"], serde_json::json!(0.03));
+        assert_eq!(value["state"], "running");
+        assert_eq!(value["tool"], "bash");
+        assert!(value["output_path"].as_str().unwrap().starts_with('/'));
+        assert!(value["note"].as_str().unwrap().contains("job_status"));
         assert_eq!(fixture.registry.listing(true, 16).matched, 1);
         assert!(cancellation.request_cancel(CancellationReason::RuntimeShutdown));
         release.send_replace(true);
@@ -3880,7 +3926,9 @@ mod tests {
                 .expect("park the handoff without taking the registry lock");
             fixture.registry.install_durability_gate(gate.clone());
             let adoption_wait = Arc::new(Notify::new());
-            fixture.registry.state().ownership_wait = Some(adoption_wait.clone());
+            fixture
+                .registry
+                .notify_on_ownership_wait(adoption_wait.clone());
             let mut completion = success();
             completion.status = status.clone();
             completion.content.push(ToolResultContent::Text(
@@ -3923,6 +3971,46 @@ mod tests {
             assert_eq!(fixture.registry.listing(false, 16).matched, 0);
             assert!(fixture.mailbox.select_pending_batch().unwrap().is_none());
         }
+    }
+
+    #[tokio::test]
+    async fn bash_stays_private_when_a_goal_still_holds_the_idle_claim() {
+        let fixture = registry("conv_5229248d-eb62-70e9-8cd9-7c339ef1e621");
+        let (executor, mut started, release_executor) = IgnoreCancellationExecutor::new(success());
+        let executor: Arc<dyn ToolExecutor> = Arc::new(executor);
+        let (entered, entrance) = tokio::sync::oneshot::channel();
+        let (release_goal, released) = std::sync::mpsc::channel();
+        let claiming = fixture.registry.clone();
+        let goal = tokio::task::spawn_blocking(move || {
+            claiming.with_goal_idle(|| {
+                entered.send(()).unwrap();
+                let _ = released.recv();
+            })
+        });
+        entrance.await.unwrap();
+        let cancellation =
+            crate::agent::cancellation::AgentCancellation::new(CancellationReason::UserRequested);
+        let mut stage = stage_bash(&fixture, &executor, &cancellation);
+        await_test_started(&mut started, "Bash runs during Goal admission").await;
+        assert!(matches!(
+            stage
+                .adopt(&cancellation.signal(), std::time::Duration::ZERO)
+                .await,
+            Err(super::BackgroundDispatchError::GoalAdmissionInProgress)
+        ));
+        assert_eq!(fixture.registry.listing(false, 16).matched, 0);
+        release_executor.send_replace(true);
+        tokio::time::timeout(TEST_LIVENESS_GUARD, stage.settled.notified())
+            .await
+            .unwrap();
+        let result = stage.take_result().expect("foreground settlement");
+        assert_eq!(
+            stage.release_finished(result).status,
+            ToolExecutionStatus::Success
+        );
+        assert!(fixture.mailbox.select_pending_batch().unwrap().is_none());
+        release_goal.send(()).unwrap();
+        assert_eq!(goal.await.unwrap(), Some(()));
     }
 
     /// The shared stale-owner prologue of the first-poll regression tests.
@@ -6006,8 +6094,8 @@ mod tests {
             accepted["note"]
                 .as_str()
                 .expect("note")
-                .contains("Read or Grep"),
-            "the accepted result carries the Read/Grep continuation guidance"
+                .contains("read or grep"),
+            "the accepted result carries the read/grep continuation guidance"
         );
         // A non-streaming executor produces no output; the file exists and
         // stays empty, and the execution still settles normally.
@@ -6143,6 +6231,7 @@ mod tests {
                     BackgroundExecutor::Bash(Arc::new(bash)),
                     ToolEnvironment::new(),
                     crate::tools::mcp::McpRuntimeLeaseSet::default(),
+                    false,
                 )
                 .unwrap();
             (prepared, Some(hold))

@@ -36,8 +36,7 @@ use rustx::tools::executor::{PreflightOutcome, ToolExecutor, ToolRegistry};
 use rustx::tools::native::{NativeToolPolicies, NativeToolResources, register_native_tools};
 use rustx::tools::runtime::{ConversationRuntimeConfig, ConversationToolRuntime};
 use rustx::tools::types::{
-    ToolCall, ToolExecutionPolicy, ToolExecutionResult, ToolExecutionStatus, ToolInvocation,
-    ToolInvocationMode, ToolInvocationPolicy,
+    ToolCall, ToolExecutionResult, ToolExecutionStatus, ToolInvocation, ToolInvocationMode,
 };
 
 /// A background Bash command whose combined output provably crosses the
@@ -46,8 +45,7 @@ use rustx::tools::types::{
 /// the complete output is never duplicated into it.
 const BIG_OUTPUT_COMMAND: &str = "for i in $(seq 1 300000); do echo line-$i; done";
 
-/// One conversation runtime with the native tool plane registered under a
-/// model-selectable policy, so a scripted call can choose background Bash.
+/// One conversation runtime with the native tool plane registered.
 struct IssueFixture {
     runtime: ConversationToolRuntime,
     registry: ToolRegistry,
@@ -83,6 +81,10 @@ fn execution_cancellation() -> ExecutionCancellation {
 }
 
 fn fixture() -> IssueFixture {
+    fixture_with_policies(NativeToolPolicies::default())
+}
+
+fn fixture_with_policies(policies: NativeToolPolicies) -> IssueFixture {
     let dir = tempfile::tempdir().expect("temp dir");
     let workspace_root = dir.path().join("workspace");
     std::fs::create_dir_all(&workspace_root).expect("workspace");
@@ -104,9 +106,7 @@ fn fixture() -> IssueFixture {
             background: runtime.background().clone(),
             subagents: None,
         },
-        NativeToolPolicies::uniform(ToolInvocationPolicy::new(
-            ToolExecutionPolicy::ModelSelectable,
-        )),
+        policies,
     )
     .expect("native tools");
     IssueFixture {
@@ -129,14 +129,14 @@ async fn dispatch_big_background_bash(
         tool_id: ToolId::new("tool-bash"),
         name: "bash".to_owned(),
         arguments: common::tool_call_envelope(serde_json::json!({
-            "execution_mode": "background",
             "command": BIG_OUTPUT_COMMAND,
         })),
     };
     let outcome = fixture.registry.preflight(&call).expect("preflight");
-    let PreflightOutcome::Ready(prepared) = outcome else {
-        panic!("the background bash call preflights as ready");
+    let PreflightOutcome::Ready(mut prepared) = outcome else {
+        panic!("the Bash call preflights as ready");
     };
+    prepared.invocation.mode = ToolInvocationMode::Background;
     let prepared_dispatch = fixture
         .runtime
         .background()
@@ -442,17 +442,8 @@ async fn adopted_textual_terminal_inbound_reaches_the_provider_for_a_text_only_m
     );
 }
 
-/// The provider-boundary regression of the background live-output contract
-/// (Issue #86): the model requests a background Bash execution; the rustX
-/// tool result of that tool call — sent into the NEXT provider turn —
-/// carries the exact absolute live-output path plus the Read/Grep
-/// continuation guidance while the process is still running behind a FIFO
-/// barrier. After the barrier releases, the terminal runtime message
-/// references the exact same path.
 #[cfg(unix)]
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn the_background_live_output_path_reaches_the_provider_before_completion() {
-    let fixture = fixture();
+fn blocked_bash(fixture: &IssueFixture) -> (String, std::path::PathBuf) {
     // The deterministic barrier: the command prints marker A, blocks on a
     // FIFO read, and prints marker B only after the test releases it.
     let fifo = fixture.runtime.workspace().root().join("turn.fifo");
@@ -465,13 +456,38 @@ async fn the_background_live_output_path_reaches_the_provider_before_completion(
         "printf 'turn-marker-A\\n'; read -r _ < '{}'; printf 'turn-marker-B\\n'",
         fifo.display()
     );
-    let arguments = serde_json::json!({
-        "execution_mode": "background",
-        "arguments": {"command": command},
-    })
-    .to_string();
-    // A dynamically built SSE turn-one reply: one background Bash tool
-    // call, then the tool_calls finish reason.
+    (command, fifo)
+}
+
+#[cfg(unix)]
+async fn launch_blocked_bash(
+    fixture: &IssueFixture,
+    run_in_background: bool,
+) -> (Arc<ToolExecutionResult>, String, std::path::PathBuf) {
+    let (command, fifo) = blocked_bash(fixture);
+    let bash = serde_json::json!({"command": command, "run_in_background": run_in_background});
+    let (result, request) = run_agent_bash(
+        fixture,
+        bash,
+        std::time::Duration::from_millis(100),
+        support::default_monotonic_clock(),
+    )
+    .await;
+    (result, request, fifo)
+}
+
+#[cfg(unix)]
+async fn run_agent_bash(
+    fixture: &IssueFixture,
+    bash: serde_json::Value,
+    hard_deadline: std::time::Duration,
+    clock: Arc<dyn rustx::runtime::MonotonicClock>,
+) -> (Arc<ToolExecutionResult>, String) {
+    let mut policy = support::default_execution_policy();
+    policy.tool_deadline_policy.hard_deadline = hard_deadline;
+    policy.monotonic_clock = clock.clone();
+    let arguments = serde_json::json!({"arguments": bash}).to_string();
+    // A dynamically built SSE turn-one reply with the Bash call.
     let chunk = |delta: serde_json::Value, finish: serde_json::Value| {
         serde_json::json!({
             "id": "chatcmpl-bg",
@@ -521,7 +537,7 @@ async fn the_background_live_output_path_reaches_the_provider_before_completion(
         Some(rustx::context::AgentStatusEngine::default()),
         &model,
         rustx::model::ModelTimeoutPolicy::default(),
-        support::default_monotonic_clock(),
+        clock,
     )
     .expect("context runtime");
     let result = AgentExecution::new(
@@ -546,14 +562,15 @@ async fn the_background_live_output_path_reaches_the_provider_before_completion(
         },
         capability.into_lease(),
         &cancellation,
-        support::default_execution_policy(),
+        policy,
         context_runtime,
         &fixture.runtime,
         support::full_access_lifecycle(),
     )
-    .expect("conversation identity matches the tool runtime")
-    .run()
-    .await;
+    .expect("conversation identity matches the tool runtime");
+    let result = tokio::time::timeout(std::time::Duration::from_secs(10), result.run())
+        .await
+        .expect("Bash returns while the FIFO is blocked");
     assert!(
         matches!(result.outcome, AttemptOutcome::Completed { .. }),
         "the attempt completes while the background execution runs: {:?}",
@@ -561,24 +578,301 @@ async fn the_background_live_output_path_reaches_the_provider_before_completion(
     );
     assert_eq!(server.attempt_count(), 2, "exactly two provider turns");
 
-    // The tool result rustX sent into the second provider turn.
-    let canonical_messages = result.messages();
-    let tool_message = canonical_messages
+    let tool_result = result
+        .messages()
         .iter()
         .find_map(|message| match message {
-            MessageBlock::Tool(tool) => Some(tool),
+            MessageBlock::Tool(tool) => Some(tool.result.clone()),
             _ => None,
         })
-        .expect("the background dispatch tool message");
-    let accepted = tool_message
-        .result
-        .content
+        .expect("the Bash tool result");
+    assert_eq!(tool_result.status, ToolExecutionStatus::Success);
+    (tool_result, server.request_body(1))
+}
+
+#[cfg(unix)]
+fn assert_background_launch_receipt<'a>(
+    result: &'a rustx::tools::types::ToolExecutionResult,
+    provider_request: &str,
+) -> &'a serde_json::Value {
+    let [rustx::tools::types::ToolResultContent::Json { value }] = result.content.as_slice() else {
+        panic!("expected one JSON launch receipt");
+    };
+    assert!(value["job_id"].is_string());
+    assert_eq!(value["tool"], "bash");
+    assert!(std::path::Path::new(value["output_path"].as_str().unwrap()).is_absolute());
+    let request: serde_json::Value = serde_json::from_str(provider_request).unwrap();
+    let message = request["messages"]
+        .as_array()
+        .unwrap()
         .iter()
-        .find_map(|block| match block {
-            rustx::tools::types::ToolResultContent::Json { value } => Some(value.clone()),
-            _ => None,
+        .find(|message| message["role"] == "tool" && message["tool_call_id"] == "call_bg")
+        .expect("the provider receives the launch receipt");
+    let projected: serde_json::Value =
+        serde_json::from_str(message["content"].as_str().unwrap()).unwrap();
+    assert_eq!(&projected, value);
+    let note = value["note"].as_str().unwrap();
+    for expected in [
+        "job_id",
+        "job_status",
+        "job_wait",
+        "job_cancel",
+        "read or grep on output_path",
+        "Completion is delivered to the conversation automatically.",
+        "Do not sleep or poll.",
+    ] {
+        assert!(note.contains(expected), "missing {expected:?} in {note}");
+    }
+    value
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn bash_handoff_survives_a_hard_deadline_during_promotion() {
+    use std::time::Duration;
+
+    let fixture = fixture();
+    let background = fixture.runtime.background();
+    let first_poll = Arc::new(rustx::tools::background::test_sync::FirstPollGate::default());
+    background.install_first_poll_hook(first_poll.clone());
+    let gate = Arc::new(rustx::runtime::types::DurabilityGate::new());
+    let hold = gate.enter_ownership_commit().unwrap();
+    background.install_durability_gate(gate.clone());
+    let adoption_wait = Arc::new(tokio::sync::Notify::new());
+    background.notify_on_ownership_wait(adoption_wait.clone());
+    let (command, _) = blocked_bash(&fixture);
+    let clock = Arc::new(rustx::runtime::ManualMonotonicClock::new());
+    let run = run_agent_bash(
+        &fixture,
+        serde_json::json!({"command":command,"timeout":1,"run_in_background":false}),
+        Duration::from_millis(1_100),
+        clock.clone(),
+    );
+    tokio::pin!(run);
+    tokio::select! {
+        () = first_poll.wait_entered() => {},
+        _ = &mut run => panic!("Bash returned before reaching its private runner"),
+    }
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_millis(500)).await;
+    assert!(futures_util::poll!(&mut run).is_pending());
+    assert!(futures_util::poll!(std::pin::pin!(adoption_wait.notified())).is_pending());
+    assert_eq!(background.listing(false, 16).matched, 0);
+    first_poll.resume();
+    tokio::time::resume();
+    tokio::select! {
+        () = adoption_wait.notified() => {},
+        _ = &mut run => panic!("Bash returned before promotion was attempted"),
+    }
+    assert_eq!(background.listing(false, 16).matched, 0);
+    clock.advance(1_100);
+    assert!(futures_util::poll!(&mut run).is_pending());
+    drop(hold);
+    let (result, request) = run.await;
+    let receipt = assert_background_launch_receipt(&result, &request);
+    assert_eq!(receipt["promoted_after_seconds"], 1.0);
+    let job = &background.active_snapshot()[0];
+    assert_eq!(receipt["job_id"], job.execution_id.as_str());
+    background.cancel(&job.execution_id).unwrap();
+    background
+        .wait_until_terminal(&job.execution_id)
+        .await
+        .unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn bash_promotes_if_the_goal_claim_releases_before_the_budget() {
+    use std::time::Duration;
+
+    let fixture = fixture();
+    let background = fixture.runtime.background();
+    let first_poll = Arc::new(rustx::tools::background::test_sync::FirstPollGate::default());
+    background.install_first_poll_hook(first_poll.clone());
+    let (entered, entrance) = tokio::sync::oneshot::channel();
+    let (release, released) = std::sync::mpsc::channel();
+    let claiming = background.clone();
+    let goal = tokio::task::spawn_blocking(move || {
+        claiming.with_goal_idle(|| {
+            entered.send(()).unwrap();
+            let _ = released.recv();
         })
-        .expect("the accepted result JSON");
+    });
+    entrance.await.unwrap();
+    let (command, _) = blocked_bash(&fixture);
+    let run = run_agent_bash(
+        &fixture,
+        serde_json::json!({"command":command,"timeout":1}),
+        Duration::from_millis(100),
+        support::default_monotonic_clock(),
+    );
+    tokio::pin!(run);
+    tokio::select! {
+        () = first_poll.wait_entered() => {},
+        _ = &mut run => panic!("Bash did not stage during an active Goal claim"),
+    }
+    assert_eq!(background.listing(false, 16).matched, 0);
+    release.send(()).unwrap();
+    assert_eq!(goal.await.unwrap(), Some(()));
+    first_poll.resume();
+    let (result, request) = run.await;
+    let receipt = assert_background_launch_receipt(&result, &request);
+    assert_eq!(receipt["promoted_after_seconds"], 1.0);
+    let job = &background.active_snapshot()[0];
+    background.cancel(&job.execution_id).unwrap();
+    background
+        .wait_until_terminal(&job.execution_id)
+        .await
+        .unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn bash_preserves_background_only_policy_for_an_omitted_or_false_flag() {
+    use rustx::tools::types::{ToolExecutionPolicy, ToolInvocationPolicy};
+
+    for flag in [None, Some(false)] {
+        let fixture = fixture_with_policies(NativeToolPolicies {
+            bash: ToolInvocationPolicy::new(ToolExecutionPolicy::BackgroundOnly),
+            ..NativeToolPolicies::default()
+        });
+        let mut bash = serde_json::json!({"command":"printf background"});
+        if let Some(flag) = flag {
+            bash["run_in_background"] = serde_json::json!(flag);
+        }
+        let (result, request) = run_agent_bash(
+            &fixture,
+            bash,
+            std::time::Duration::from_secs(10),
+            support::default_monotonic_clock(),
+        )
+        .await;
+        let receipt = assert_background_launch_receipt(&result, &request);
+        assert!(receipt.get("promoted_after_seconds").is_none());
+        let id = serde_json::from_value(receipt["job_id"].clone()).unwrap();
+        fixture
+            .runtime
+            .background()
+            .wait_until_terminal(&id)
+            .await
+            .unwrap();
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn bash_accepts_explicit_false_in_the_foreground() {
+    let fixture = fixture();
+    let (result, _) = run_agent_bash(
+        &fixture,
+        serde_json::json!({"command":"printf foreground", "run_in_background":false}),
+        std::time::Duration::from_secs(10),
+        support::default_monotonic_clock(),
+    )
+    .await;
+    let [rustx::tools::types::ToolResultContent::Json { value }] = result.content.as_slice() else {
+        panic!("expected a foreground Bash result");
+    };
+    assert_eq!(value["stdout"], "foreground");
+    assert_eq!(fixture.runtime.background().listing(false, 16).matched, 0);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn explicit_bash_timeout_longer_than_hard_deadline_promotes() {
+    use std::time::Duration;
+
+    let fixture = fixture();
+    let background = fixture.runtime.background();
+    let first_poll = Arc::new(rustx::tools::background::test_sync::FirstPollGate::default());
+    background.install_first_poll_hook(first_poll.clone());
+    let (command, _) = blocked_bash(&fixture);
+    let run = run_agent_bash(
+        &fixture,
+        serde_json::json!({"command":command,"timeout":1,"run_in_background":false}),
+        Duration::from_millis(100),
+        support::default_monotonic_clock(),
+    );
+    tokio::pin!(run);
+    tokio::select! {
+        () = first_poll.wait_entered() => {},
+        _ = &mut run => panic!("Bash returned before reaching its private runner"),
+    }
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_millis(900)).await;
+    assert!(futures_util::poll!(&mut run).is_pending());
+    assert_eq!(background.listing(false, 16).matched, 0);
+    first_poll.resume();
+    tokio::time::resume();
+    let (result, second_request) = run.await;
+    let accepted = assert_background_launch_receipt(&result, &second_request);
+    assert_eq!(accepted["promoted_after_seconds"], 1.0);
+    assert_eq!(accepted["state"], "running");
+    let jobs = background.active_snapshot();
+    assert_eq!(jobs.len(), 1);
+    let id = &jobs[0].execution_id;
+    assert_eq!(accepted["job_id"], id.as_str());
+    assert!(background.cancel(id).is_some());
+    tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        background.wait_until_terminal(id),
+    )
+    .await
+    .expect("the promoted job settles on cancellation")
+    .expect("the conversation owns the promoted job");
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn bash_without_timeout_promotes_at_the_shorter_configured_hard_deadline() {
+    use std::io::Write as _;
+
+    let fixture = fixture();
+    let (result, provider_request, fifo) = launch_blocked_bash(&fixture, false).await;
+    let accepted = assert_background_launch_receipt(&result, &provider_request);
+    assert_eq!(accepted["promoted_after_seconds"], 0.1);
+    let background = fixture.runtime.background();
+    let jobs = background.active_snapshot();
+    assert_eq!(jobs.len(), 1);
+    let id = &jobs[0].execution_id;
+    assert_eq!(accepted["job_id"], id.as_str());
+
+    // Opening both ends avoids waiting for the reader on the test thread.
+    // Keep the write open until Bash consumes the release and settles.
+    let mut release = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(fifo)
+        .unwrap();
+    release.write_all(b"go\n").unwrap();
+    let terminal = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        background.wait_until_terminal(id),
+    )
+    .await
+    .expect("the released job settles")
+    .expect("the conversation owns the promoted job");
+    assert_eq!(
+        terminal.state,
+        rustx::tools::background::BackgroundLifecycle::Succeeded
+    );
+    let path = accepted["output_path"].as_str().unwrap();
+    assert_eq!(
+        fixture.read_output(path, 1, 3).await.text,
+        "turn-marker-A\nturn-marker-B\n"
+    );
+}
+
+/// The provider receives the live output locator while an explicit Bash job
+/// is still running. Its terminal message references the same locator.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_background_live_output_path_reaches_the_provider_before_completion() {
+    let fixture = fixture();
+    let (result, second_request, fifo) = launch_blocked_bash(&fixture, true).await;
+    let accepted = assert_background_launch_receipt(&result, &second_request);
+    assert_eq!(accepted.as_object().unwrap().len(), 5);
+    assert_eq!(accepted["state"], "starting");
     let output_path = accepted["output_path"]
         .as_str()
         .expect("the accepted result advertises the live-output locator")
@@ -587,26 +881,6 @@ async fn the_background_live_output_path_reaches_the_provider_before_completion(
     let execution_id: rustx::runtime::identity::ToolExecutionId =
         serde_json::from_value(accepted["job_id"].clone()).unwrap();
     assert!(!std::path::Path::new(&output_path).exists());
-    assert!(
-        accepted["note"]
-            .as_str()
-            .expect("note")
-            .contains("Read or Grep"),
-        "the continuation guidance travels with the locator"
-    );
-
-    // The exact absolute path and the Read/Grep guidance are in the SECOND
-    // provider request — the model turn immediately after the dispatch —
-    // while the process is still running behind the FIFO barrier.
-    let second_request = server.request_body(1);
-    assert!(
-        second_request.contains(&output_path),
-        "the provider request of the next turn carries the live-output path"
-    );
-    assert!(
-        second_request.contains("Read or Grep"),
-        "the provider request carries the continuation guidance"
-    );
     let running = fixture
         .runtime
         .background()

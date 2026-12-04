@@ -81,13 +81,14 @@ pub(super) fn definition(policy: ToolInvocationPolicy) -> crate::tools::types::T
     native_definition::<BashInput>(
         "tool-bash",
         NAME,
-        "Run one non-interactive /bin/bash command inside the workspace. Provide description \
-             before command: a concise explanation of why you are running it, shown in the UI. No shell state \
-             survives between calls. A foreground command still running after 120 seconds, or after its \
-             timeout if set, moves to a background job instead of being killed. The optional timeout is in \
-             seconds, overrides that 120 second budget, and is capped at 600 seconds. Promotion returns \
-             the job ID, live output file, and any output captured so far. Use job_status to check the job, \
-             or Read or Grep on the absolute output path to inspect the output while it runs.",
+        "Run one non-interactive Bash command in the workspace. Set arguments.command and optionally \
+         arguments.description for a short UI label. Put optional elevation_reason beside arguments. \
+         Foreground is the default. Set arguments.run_in_background to true for servers, watchers, or \
+         long builds whose results you do not need yet. A still-running foreground command can move to \
+         the background after 120 seconds or the configured hard deadline, whichever is shorter. An \
+         explicit arguments.timeout sets the budget in seconds, capped at 600. Background jobs ignore it. \
+         Background completion arrives in the conversation automatically. Do not sleep or poll. \
+         For example, {\"arguments\":{\"command\":\"cargo build\",\"run_in_background\":true}}",
         policy,
     )
 }

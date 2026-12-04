@@ -239,8 +239,8 @@ bindings, object arguments, and the closed result schema. The invoking
 resource generation resolves the actual capability and native input schema;
 normalization and complete input validation remain authoritative at invocation.
 Arguments use only the existing value AST. Selector, mode, identity, approval,
-and deadlines are never model input. A model-selectable ordinary leaf is
-prepared as foreground without changing its canonical definition.
+and deadlines are fixed by the program and runtime. Ordinary Tool leaves
+execute in the foreground.
 
 Workflow authority comes from the invoking attempt's immutable available
 capability registrations, **not** its model-visible registry. Source availability,

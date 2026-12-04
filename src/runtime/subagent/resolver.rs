@@ -1420,7 +1420,7 @@ fn compute_profile_digest(framing: &ProfileFraming<'_>) -> SubagentExecutionProf
 ///
 /// Nothing is excluded: [`ToolDefinition`] carries no physical, secret, or
 /// execution-correlation field. Physical materialization detail lives in
-/// [`ResolvedSubagentMaterialization`], and the model-selectable invocation
+/// [`ResolvedSubagentMaterialization`], and the invocation
 /// metadata the runtime adds is added to the *compiled* model-facing
 /// definition, never to this canonical one.
 fn frame_tool_definition(hasher: &mut Sha256, prefix: &str, definition: &ToolDefinition) {
@@ -2751,10 +2751,6 @@ mod tests {
         let mut backgrounded = base.clone();
         backgrounded.execution_policy = ToolExecutionPolicy::BackgroundOnly;
         variants.push(spec_with_builtin(backgrounded));
-
-        let mut model_selected = base.clone();
-        model_selected.execution_policy = ToolExecutionPolicy::ModelSelectable;
-        variants.push(spec_with_builtin(model_selected));
 
         // `replay_policy` participates deliberately: it is the frozen
         // declaration of whether re-execution after an unknown outcome is

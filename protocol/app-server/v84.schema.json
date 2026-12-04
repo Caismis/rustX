@@ -8332,7 +8332,7 @@
       "type": "string"
     },
     "ToolInvocationMode": {
-      "description": "The resolved execution ownership of one canonical invocation.\n\nThe runtime resolves the effective mode from the tool's declared\n[`ToolExecutionPolicy`] and (for `ModelSelectable`) the required\n`execution_mode` invocation field, and delivers it to the executor as\ncanonical invocation data. The field is consumed before business-argument\nvalidation and never reaches an executor. No policy resolution happens\ninside executors.",
+      "description": "The resolved execution ownership of one canonical invocation.\n\nThe runtime resolves ownership before dispatch from the tool's declared\npolicy or the native Bash background argument.",
       "oneOf": [
         {
           "description": "Attempt-owned execution: settles before the attempt continues.",
@@ -21565,7 +21565,7 @@
       ]
     },
     "ToolExecutionPolicy": {
-      "description": "Who owns one execution of a tool.\n\nThis axis decides ownership and settlement, never batch scheduling:\n\n- `ForegroundOnly` — every invocation settles before the current agent\n  attempt may continue past that tool result. The execution is\n  attempt-owned and observable attempt cancellation physically reaches\n  it.\n- `BackgroundOnly` — every invocation is detached from the current\n  attempt after successful background dispatch; the conversation owns the\n  execution.\n- `ModelSelectable` — the model must explicitly choose foreground or\n  background execution for each invocation through the required\n  outer `execution_mode` invocation field. Runtime metadata is separate\n  from the business object, whose same-named properties stay tool-owned.",
+      "description": "Who owns one execution of a tool.\n\nThis axis decides ownership and settlement, never batch scheduling:\n\n- `ForegroundOnly` — every invocation settles before the current agent\n  attempt may continue past that tool result. The execution is\n  attempt-owned and observable attempt cancellation physically reaches\n  it.\n- `BackgroundOnly` — every invocation is detached from the current\n  attempt after successful background dispatch; the conversation owns the\n  execution.",
       "oneOf": [
         {
           "description": "Every invocation settles before the attempt continues; attempt-owned.",
@@ -21576,11 +21576,6 @@
           "description": "Every invocation is detached after accepted dispatch; conversation-owned.",
           "type": "string",
           "const": "background_only"
-        },
-        {
-          "description": "The model selects foreground or background per invocation.",
-          "type": "string",
-          "const": "model_selectable"
         }
       ]
     },
@@ -30827,7 +30822,7 @@
       ]
     },
     "ToolDefinition": {
-      "description": "The canonical runtime/tool contract of one registered tool.\n\nThe definition is owned by the tool plane's registry, which pairs it with\nan executor. Execution ownership is tool-declared; permission (whether an\neligible invocation may start) is decided by the built-in mode matrix and\nresource overrides, never by a per-tool never/always authoring axis.\nPrepared slots in one batch may run concurrently; domain owners keep their\nown synchronization.\n\nThe `input_schema` is the original canonical JSON Schema document owned by\nthe tool. The runtime validates it at registration and never mutates it:\nmodel-selectable invocation metadata is added only to the compiled\nmodel-facing definition.",
+      "description": "The canonical runtime/tool contract of one registered tool.\n\nThe definition is owned by the tool plane's registry, which pairs it with\nan executor. Execution ownership is tool-declared; permission (whether an\neligible invocation may start) is decided by the built-in mode matrix and\nresource overrides, never by a per-tool never/always authoring axis.\nPrepared slots in one batch may run concurrently; domain owners keep their\nown synchronization.\n\nThe `input_schema` is the original canonical JSON Schema document owned by\nthe tool. The runtime validates it at registration and never mutates it:\ninvocation metadata is added only to the compiled\nmodel-facing definition.",
       "type": "object",
       "properties": {
         "id": {

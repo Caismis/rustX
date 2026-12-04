@@ -2308,7 +2308,7 @@ fn workspace_authors_approval_mode_without_granting_root_tools() {
 fn obsolete_native_tools_execution_overlay_is_rejected() {
     let f = Fixture::new();
     f.user(json!({"agent":{"model":{"model":"host/one"}}}));
-    f.project(json!({"native_tools":{"bash":{"execution":"model_selectable"}}}));
+    f.project(json!({"native_tools":{"bash":{"execution":"background_only"}}}));
     let error = resolve(&f.request, &f.host).unwrap_err();
     assert!(
         error.contains("native_tools") || error.contains("unknown field"),

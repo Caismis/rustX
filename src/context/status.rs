@@ -2003,7 +2003,7 @@ mod tests {
             crate::scripted_suites::common::tool_policies(
                 "background",
                 "tool-background",
-                crate::tools::types::ToolExecutionPolicy::ModelSelectable,
+                crate::tools::types::ToolExecutionPolicy::BackgroundOnly,
             ),
             crate::scripted_suites::support::fake::success_result("done"),
         );
@@ -2587,7 +2587,7 @@ mod tests {
             crate::scripted_suites::common::tool_policies(
                 "background",
                 "tool-background",
-                crate::tools::types::ToolExecutionPolicy::ModelSelectable,
+                crate::tools::types::ToolExecutionPolicy::BackgroundOnly,
             ),
             crate::scripted_suites::support::fake::success_result("done"),
         );

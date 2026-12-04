@@ -97,7 +97,7 @@ fn definition() -> ToolDefinition {
             &["passed", "label"],
         )
         .into(),
-        execution_policy: ToolExecutionPolicy::ModelSelectable,
+        execution_policy: ToolExecutionPolicy::ForegroundOnly,
         replay_policy: ToolReplayPolicy::Never,
         origin: ToolOrigin::Builtin,
     }
@@ -1206,6 +1206,22 @@ fn tool_failure_handling_is_validated_at_compile() {
     assert!(compile(json!({"on_error":{"type":"default_value","value":{"passed":false}}})).is_ok());
     let error = compile(json!({"on_error":{"type":"fail_branch"}})).unwrap_err();
     assert!(error.to_string().contains("no fail connection"), "{error}");
+}
+
+#[test]
+fn workflow_bash_advertises_foreground_arguments() {
+    let bash = crate::runtime::workflow::selectable_builtin_tools()
+        .into_iter()
+        .find(|tool| tool.name == "bash")
+        .expect("Bash is a workflow tool");
+    assert!(bash.input_schema["properties"].get("command").is_some());
+    assert!(bash.input_schema["properties"].get("timeout").is_some());
+    assert!(
+        bash.input_schema["properties"]
+            .get("run_in_background")
+            .is_none()
+    );
+    assert!(!bash.description.contains("run_in_background"));
 }
 
 /// As Dify's tool outputs: a node's result is fixed by its Tool. A Workflow

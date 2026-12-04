@@ -27,7 +27,7 @@ use rustx_identity::{McpServerId, ToolCallId, ToolId};
 ///
 /// The `input_schema` is the original canonical JSON Schema document owned by
 /// the tool. The runtime validates it at registration and never mutates it:
-/// model-selectable invocation metadata is added only to the compiled
+/// invocation metadata is added only to the compiled
 /// model-facing definition.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct ToolDefinition {
@@ -62,10 +62,6 @@ pub struct ToolDefinition {
 /// - `BackgroundOnly` — every invocation is detached from the current
 ///   attempt after successful background dispatch; the conversation owns the
 ///   execution.
-/// - `ModelSelectable` — the model must explicitly choose foreground or
-///   background execution for each invocation through the required
-///   outer `execution_mode` invocation field. Runtime metadata is separate
-///   from the business object, whose same-named properties stay tool-owned.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[derive(schemars::JsonSchema)]
@@ -74,8 +70,6 @@ pub enum ToolExecutionPolicy {
     ForegroundOnly,
     /// Every invocation is detached after accepted dispatch; conversation-owned.
     BackgroundOnly,
-    /// The model selects foreground or background per invocation.
-    ModelSelectable,
 }
 
 /// Foreground/background ownership attached to an external tool configuration.
@@ -104,12 +98,8 @@ impl ToolInvocationPolicy {
 
 /// The resolved execution ownership of one canonical invocation.
 ///
-/// The runtime resolves the effective mode from the tool's declared
-/// [`ToolExecutionPolicy`] and (for `ModelSelectable`) the required
-/// `execution_mode` invocation field, and delivers it to the executor as
-/// canonical invocation data. The field is consumed before business-argument
-/// validation and never reaches an executor. No policy resolution happens
-/// inside executors.
+/// The runtime resolves ownership before dispatch from the tool's declared
+/// policy or the native Bash background argument.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[derive(schemars::JsonSchema)]
@@ -1143,9 +1133,7 @@ pub enum ToolResultContent {
 /// One model request receives these compiled definitions, never the
 /// canonical [`ToolDefinition`]: runtime execution, replay, and origin
 /// policy never reach provider adapters. The compiled schema wraps business
-/// inputs in `arguments`, separate from runtime metadata. `ModelSelectable`
-/// requires the outer `execution_mode`; the stored canonical business schema
-/// remains untouched.
+/// inputs in `arguments`, separate from runtime metadata.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ModelToolDefinition {
     /// Identity of the tool within the capability set.
@@ -1155,7 +1143,7 @@ pub struct ModelToolDefinition {
     /// Human-readable description shown to the model.
     pub description: String,
     /// The compiled model-facing JSON Schema, including the reserved
-    /// runtime invocation metadata for `ModelSelectable` tools.
+    /// runtime invocation metadata.
     pub input_schema: Arc<serde_json::Value>,
 }
 
@@ -1201,7 +1189,7 @@ mod tests {
             name: "bash".to_owned(),
             description: "Run a shell command".to_owned(),
             input_schema: json!({"type": "object"}).into(),
-            execution_policy: ToolExecutionPolicy::ModelSelectable,
+            execution_policy: ToolExecutionPolicy::BackgroundOnly,
             replay_policy: ToolReplayPolicy::Never,
             origin: crate::tools::types::ToolOrigin::Mcp {
                 server_id: McpServerId::new("mcp-fs"),

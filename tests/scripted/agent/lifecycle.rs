@@ -2115,7 +2115,6 @@ async fn native_mutation_defaults_gate_start_allow_deny_cancel_and_full_access()
                     let port = business.as_ref().unwrap().local_addr().unwrap().port();
                     serde_json::json!({
                         "command":format!("printf x >> bash-approval-marker; exec 3<>/dev/tcp/127.0.0.1/{port}; read -r -u 3"),
-                        "execution_mode":"foreground",
                         "elevation_reason":"lifecycle approval fixture"
                     })
                 }
@@ -2225,7 +2224,6 @@ async fn native_mutation_defaults_gate_start_allow_deny_cancel_and_full_access()
                 assert_eq!(observed.mode, ToolInvocationMode::Foreground);
                 // Runtime metadata was stripped at frozen preflight.
                 let mut business = arguments.clone();
-                business.as_object_mut().unwrap().remove("execution_mode");
                 business.as_object_mut().unwrap().remove("elevation_reason");
                 assert_eq!(observed.arguments, business);
                 if decision == "cancel" {
