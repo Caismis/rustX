@@ -195,6 +195,7 @@ mod tests {
             },
         };
         let root = PackageDirectory::open(home).unwrap();
+        let plugin_access = skills.plugin_access();
         assert_eq!(
             crate::serve_session_with_cleanup(
                 pair,
@@ -202,6 +203,7 @@ mod tests {
                 |_| panic!("a replacement cannot precede the admitted request's settlement"),
                 crate::mcp_environment::Grants::default(),
                 Arc::new(Mutex::new(skills)),
+                plugin_access,
                 &Arc::new(crate::ClientRevocation::default()),
                 Duration::from_millis(150),
                 || Ok(()),

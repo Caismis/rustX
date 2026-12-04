@@ -440,12 +440,15 @@ fn serve_session(
     reconnect: impl Fn(Instant) -> Result<Pair, PairFailure>,
     grants: mcp_environment::Grants,
 ) -> Result<(), String> {
+    let skills = skills::UserSkills::from_environment();
+    let plugin_access = skills.plugin_access();
     serve_session_with_cleanup(
         pair,
         root,
         reconnect,
         grants,
-        Arc::new(Mutex::new(skills::UserSkills::from_environment())),
+        Arc::new(Mutex::new(skills)),
+        plugin_access,
         &Arc::new(ClientRevocation::default()),
         rustx_execution_protocol::DETACHED_CLIENT_RETENTION,
         rustx_execution_client::workspace_python::cleanup_process_scratch,
@@ -463,6 +466,7 @@ fn serve_session_with_cleanup(
     reconnect: impl Fn(Instant) -> Result<Pair, PairFailure>,
     grants: mcp_environment::Grants,
     skills: Arc<Mutex<skills::UserSkills>>,
+    plugin_access: skills::PluginAccess,
     revocation: &Arc<ClientRevocation>,
     recovery_retention: Duration,
     cleanup_scratch: impl FnOnce() -> io::Result<()>,
@@ -484,9 +488,7 @@ fn serve_session_with_cleanup(
         let result = match maintenance {
             Ok(_) => {
                 let mut state = DataState {
-                    mcp: mcp::Sessions::with_packages(
-                        skills.lock().expect("Plugin packages").plugin_access(),
-                    ),
+                    mcp: mcp::Sessions::with_packages(plugin_access),
                     python: managed_python::Catalog::new(&admission.workspace),
                     changes: changes::Changes::default(),
                     workspace_observation: changes::WorkspaceObservation::default(),

@@ -1190,7 +1190,7 @@ mod tests {
 
         let home = tempfile::tempdir().unwrap();
         let workspace = home.path().canonicalize().unwrap();
-        let skills = Arc::new(Mutex::new(UserSkills::from_home(Some(workspace.clone()))));
+        let mut skills = UserSkills::from_home(Some(workspace.clone()));
         let authority = "a".repeat(64);
         let arbitration = super::super::mutation::Arbitration::new();
         for request in [
@@ -1211,11 +1211,7 @@ mod tests {
                 version: "b".repeat(64),
             },
         ] {
-            skills
-                .lock()
-                .unwrap()
-                .dispatch(&request, &arbitration)
-                .unwrap();
+            skills.dispatch(&request, &arbitration).unwrap();
         }
         let owner = workspace
             .join("rustx/.agents/skills/.rustx-sync")
@@ -1235,10 +1231,11 @@ mod tests {
             })
             .unwrap();
         if expired {
-            let mut registry = skills.lock().unwrap();
-            assert!(registry.close());
-            *registry = UserSkills::from_home(Some(workspace.clone()));
+            assert!(skills.close());
+            skills = UserSkills::from_home(Some(workspace.clone()));
         }
+        let plugin_access = skills.plugin_access();
+        let skills = Arc::new(Mutex::new(skills));
         let scratch = workspace.join("python-scratch");
         fs::create_dir(&scratch).unwrap();
         fs::write(scratch.join("owned"), b"private scratch").unwrap();
@@ -1325,6 +1322,7 @@ mod tests {
                 },
                 crate::mcp_environment::Grants::default(),
                 skills,
+                plugin_access,
                 &revocation,
                 if matches!(scenario, SessionCleanupCase::TerminalUnstarted) {
                     Duration::ZERO
