@@ -566,8 +566,9 @@ permission set, use `[plugin_packages.cad.mcp.tools.permissions]`. The complete
 three-mode object follows ordinary MCP permission rules. An optional
 `reference = { scope = "user", binding = "cad", version = "1.0.0" }` under
 `[plugin_packages.cad]` selects a physical installation. Omit `reference` to
-use the same binding in the authoring scope. A selector can constrain the
-observed authority. User bindings can select only User installations.
+use the same binding in the authoring scope. To enable a User installation
+from Workspace scope, supply its User `reference`. A selector can constrain
+the observed authority. User bindings can select only User installations.
 
 | Operation on binding `cad` | Effective behavior |
 | --- | --- |

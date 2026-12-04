@@ -68,6 +68,15 @@ export function PluginDetail({ entry, page, details, enabled, scope, scopeLabel,
     ...(globalSource ? [{ id: 'global', label: tx('resources:plugins.manage-global') }] : []),
     ...(entry.installation_revision ? [{ id: 'remove', label: tx('resources:plugins.remove'), disabled: !canRemove }] : []),
   ];
+  const userReference = details?.find(row => row.kind === 'reference' && row.item.source.scope === 'user');
+  const inheritedSource = scope === 'workspace' && entry.effective_ref?.source.scope === 'user'
+    ? entry.effective_ref.source : undefined;
+  const reference = entry.authored?.reference ?? inheritedSource ?? (scope === 'workspace' && !entry.installation
+    && userReference?.kind === 'reference' ? userReference.item.source : undefined);
+  const toggleReference = entry.desired_enabled
+    ? entry.authored?.reference ?? (entry.installation || inheritedSource?.binding !== entry.binding ? inheritedSource : undefined)
+    : reference;
+  const canToggle = canEdit && (entry.desired_enabled || !!entry.installation || !!reference);
   const components = details?.flatMap(row => row.kind === 'component' ? [row.item] : []) ?? [];
   const diagnostics = details?.flatMap(row => row.kind === 'diagnostic' ? [row.item] : []) ?? entry.diagnostics;
   const skills = components.filter(row => row.kind === 'skill');
@@ -83,8 +92,9 @@ export function PluginDetail({ entry, page, details, enabled, scope, scopeLabel,
         <PluginFacts entry={entry} scope={scope} />
       </div>
       <div className={actionRow}>
-        <Button variant="primary" disabled={!canEdit} onClick={() => void edit({ unit: 'plugin_package', binding: entry.binding,
-          authored: { ...entry.authored, enabled: !entry.desired_enabled } })}>
+        <Button variant="primary" disabled={!canToggle} onClick={() => void edit({ unit: 'plugin_package', binding: entry.binding,
+          authored: { ...entry.authored, enabled: !entry.desired_enabled,
+            ...(toggleReference ? { reference: toggleReference } : {}) } })}>
           {tx(entry.desired_enabled ? scope === 'workspace' ? 'resources:plugins.disable-workspace' : 'resources:plugins.disable-global'
             : scope === 'workspace' ? 'resources:plugins.enable-workspace' : 'resources:plugins.enable-global')}
         </Button>

@@ -20,7 +20,7 @@ import { PluginDetail, PluginDiagnostics, PluginFacts } from './PluginDetail';
 import { PluginDirectoryForm, type PluginClientSource } from './PluginDirectoryForm';
 import { pluginList, usePluginCatalog, usePluginConnection } from './usePluginCatalog';
 
-const sections: readonly PluginSection[] = ['skills', 'mcp', 'diagnostics'];
+const sections: readonly PluginSection[] = ['references', 'skills', 'mcp', 'diagnostics'];
 const user = { kind: 'user' } as const;
 type Scope = 'global' | 'workspace';
 type PluginOperation = WorkspacePluginOperation extends infer Operation

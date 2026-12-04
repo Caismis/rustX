@@ -17,12 +17,15 @@ const installed: PluginInventoryEntry = {
   installation_revision: 'install-1', refresh_revision: 'release-1', owner: 'user', relationship: 'owned', desired_enabled: true,
   effective_ref: reference, authored: { enabled: true }, shadowed_scopes: [], skill_count: 1, mcp_count: 1, diagnostics: [],
 };
-const open = async () => {
-  let entry: PluginInventoryEntry | undefined = installed;
+const open = async (globalEnabled = true) => {
+  let entry: PluginInventoryEntry | undefined = globalEnabled ? installed : {
+    ...installed, authored: undefined, effective_ref: undefined, owner: undefined,
+    relationship: 'unbound', desired_enabled: false,
+  };
   let revision = 1;
   let selection: string[] = ['measure'];
   let skillSelected = true;
-  let disabled = false;
+  let authored: PluginInventoryEntry['authored'];
   const subject = cfg3Client(async op => {
     if (op.method === 'plugin/list') return { type: 'plugins', page: page('user', op.params.section) };
     if (op.method === 'plugin/refresh') return { type: 'plugin_refreshed', result: { revision: 'release-2', changed: op.params.force ?? false } };
@@ -38,9 +41,13 @@ const open = async () => {
   });
   function page(scope: 'user' | 'workspace', section?: string | null): PluginInventoryPage {
     const provenance = { binding: 'cad', reference };
-    const row = scope === 'workspace' && entry ? { ...entry, installation_revision: undefined, authored: disabled ? { enabled: false } : undefined,
-      relationship: disabled ? 'disabled' as const : 'inherited' as const, desired_enabled: !disabled, owner: disabled ? 'workspace' as const : 'user' as const } : entry;
-    const data: PluginInventoryPage['data'] = section === 'skills' ? [{ kind: 'component', item: {
+    const effective = authored?.enabled ? authored.reference ? reference : undefined : authored ? undefined : entry?.effective_ref;
+    const row = scope === 'workspace' && entry ? { ...entry, installation: undefined, installation_revision: undefined, authored,
+      effective_ref: effective, desired_enabled: authored?.enabled ?? entry.desired_enabled, owner: authored ? 'workspace' as const : entry.owner,
+      relationship: authored ? !authored.enabled ? 'disabled' as const : !effective ? 'unavailable' as const
+        : globalEnabled ? 'override' as const : 'owned' as const : globalEnabled ? 'inherited' as const : 'unbound' as const } : entry;
+    const data: PluginInventoryPage['data'] = section === 'references' && entry ? [{ kind: 'reference', item: reference }]
+      : section === 'skills' ? [{ kind: 'component', item: {
       kind: 'skill', name: 'cad:check', raw_name: 'check', selected: skillSelected, provenance,
     }}] : section === 'mcp' ? [{ kind: 'component', item: {
       kind: 'mcp', id: 'plugin:cad:tools', raw_server: 'tools', transport: 'stdio', runs_on: 'execution_client',
@@ -53,7 +60,7 @@ const open = async () => {
   const workspace = vi.fn(async (_id: string, _endpoint: string, op: WorkspacePluginOperation): Promise<WorkspacePluginResult> => {
     if (op.kind === 'plugin_list') return { kind: 'plugin_list', page: page('workspace', op.query.section) };
     if (op.kind === 'plugin_write' && op.mutation.kind === 'config' && op.mutation.mutation.unit === 'plugin_package') {
-      disabled = op.mutation.mutation.authored?.enabled === false;
+      authored = op.mutation.mutation.authored;
       return { kind: 'plugin_write', revision: `doc-${++revision}` };
     }
     throw Error(`Unexpected workspace action ${op.kind}`);
@@ -98,6 +105,25 @@ it('routes Workspace edits through the selected Host and restores the inherited 
   ]);
   await action('Manage global installation');
   await screen.findByRole('button', { name: 'Disable globally' });
+});
+
+it.each([true, false])('binds the Global installation when enabling in Workspace (previously enabled: %s)', async globalEnabled => {
+  const { workspace } = await open(globalEnabled);
+  fireEvent.click(screen.getByRole('tab', { name: 'Workspace' }));
+  fireEvent.click(button('Choose Workspace'));
+  fireEvent.click(await screen.findByRole('menuitem', { name: 'B' }));
+  await screen.findByRole('button', { name: 'CAD helper' });
+  await detail();
+  if (globalEnabled) {
+    fireEvent.click(button('Disable in this workspace'));
+    await screen.findByText('Explicitly disabled here');
+  }
+  fireEvent.click(button('Enable in this workspace'));
+  await waitFor(() => expect(workspace.mock.calls.filter(([, , op]) => op.kind === 'plugin_write').at(-1)?.[2]).toMatchObject({
+    mutation: { mutation: { authored: { enabled: true, reference: reference.source } } },
+  }));
+  await screen.findByRole('button', { name: 'Disable in this workspace' });
+  expect(screen.queryByText('Unavailable', { exact: true })).toBeNull();
 });
 
 it('submits exact member and permission edits and keeps the three refresh actions separate', async () => {
