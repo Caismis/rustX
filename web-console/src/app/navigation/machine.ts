@@ -16,14 +16,14 @@ import type { WorkspaceAuthority } from '../../workspaces/authority';
 import type { ProductHostWorkspaces } from '../../workspaces/host';
 import { sameEndpoint } from '../../workspaces/endpoint';
 import type { WorkflowSurfaceActor } from '../workflows/machines/surface';
-import type { ResourceModule } from '../resources/types';
+import type { PluginFocus, ResourceModule } from '../resources/types';
 
 class RetiredPreparation extends Error {}
 export type ConversationRoute = { kind: 'new-conversation'; workspaceId?: string } | { kind: 'session'; sessionId: string } | { kind: 'session-draft'; sessionId: string };
 export interface WorkflowsRoute { kind: 'workflows' }
 export interface SchedulesRoute { kind: 'schedules' }
 export interface SettingsRoute { kind: 'settings' }
-export type ShellRoute = ConversationRoute | WorkflowsRoute | SchedulesRoute | SettingsRoute | {kind:ResourceModule};
+export type ShellRoute = ConversationRoute | WorkflowsRoute | SchedulesRoute | SettingsRoute | {kind:ResourceModule; pluginFocus?: PluginFocus};
 export function isHomeRoute(route: ShellRoute): route is ConversationRoute {
   return route.kind === 'new-conversation' || route.kind === 'session' || route.kind === 'session-draft';
 }
@@ -83,7 +83,7 @@ export type ShellNavigationEvent =
   | { type: 'WORKFLOW.CANCELLED'; intent: WorkflowLeave }
   | { type: 'WORKFLOWS' }
   | { type: 'SCHEDULES' }
-  | { type: 'RESOURCES'; module:ResourceModule }
+  | { type: 'RESOURCES'; module:ResourceModule; pluginFocus?: PluginFocus }
   | { type: 'SIDEBAR.DISMISS' | 'DISMISS.ERROR' }
   | { type: 'CANCEL'; pending?: Pending }
   | { type: 'SESSION.RESUME'; intent: Pending; generation: number; authority: number | undefined }
@@ -392,7 +392,7 @@ export const shellNavigationMachine = setup({
     finishLeave: assign({ leaving: () => undefined, approvedLeave: () => undefined }),
     cancelWorkflowLeave: ({ context }) => { if (context.leaving) context.workflows.send({ type: 'CANCEL' }); },
     suspendSettings: ({ context }) => context.settings.send({ type: 'SUSPEND' }),
-    page: assign(({ event }) => ({ route: { kind: event.type === 'RESOURCES' ? event.module : event.type === 'SETTINGS' ? 'settings' as const : event.type === 'WORKFLOWS' ? 'workflows' as const : 'schedules' as const }, pending: undefined, command: undefined, retry: undefined, error: undefined, dismissedSidebar: undefined })),
+    page: assign(({ event }) => ({ route: { kind: event.type === 'RESOURCES' ? event.module : event.type === 'SETTINGS' ? 'settings' as const : event.type === 'WORKFLOWS' ? 'workflows' as const : 'schedules' as const, ...(event.type === 'RESOURCES' && event.module === 'plugins' && event.pluginFocus ? { pluginFocus: event.pluginFocus } : {}) }, pending: undefined, command: undefined, retry: undefined, error: undefined, dismissedSidebar: undefined })),
     home: assign(({ context }) => ({ pending: { destination: { kind: 'home' as const, route: context.home, binding: context.binding }, route: context.route, generation: context.client.getSnapshot().generation, authority: context.client.getSnapshot().authorityRevision }, command: undefined, retry: undefined, error: undefined })),
     resumeSession: assign(({ context, event }) => {
       if (event.type !== 'SESSION.RESUME' || event.intent.destination.kind !== 'session' && event.intent.destination.kind !== 'restore-session') return {};

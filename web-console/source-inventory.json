@@ -567,6 +567,7 @@
         "../../client/app-server",
         "../../locale/react",
         "../../presentation/primitives/keyboard-composition",
+        "../resources/plugins/SessionPlugins",
         "./BackgroundJobs",
         "./SessionPanelSubagents",
         "./WorkingDirectory",
@@ -574,7 +575,7 @@
         "react"
       ],
       "excluded_dependencies": [],
-      "local_sha256": "ec87a7523bd77877081a5b94c8bd1cef208d59f9198c93f60e03005b2b395278"
+      "local_sha256": "93c220bc29911167dd6604f1f51678960d451d77a9ac390051021ee84b7904b4"
     },
     {
       "commit": "ca33fd6843b205e279c7ccb6cb73a472c78f5760",

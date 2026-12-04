@@ -3,7 +3,7 @@ import { carrierFetch } from '../carrier/http.ts';
 import { fileResponse } from './file-response';
 import { FILE_PREVIEW_LIMITS } from '../../shared/file-preview.ts';
 import { FileObservationFeed } from './file-observation';
-import { WorkspaceHostError, settlementFailureKind, validateLocations, type ProductHostWorkspaces, type WorkspaceAuthorityScope, type WorkspaceCatalog, type WorkspaceConfigurationOperation, type WorkspaceConfigurationResult, type DeliveryRead, type DeliveryBytes, type WorkflowHostOperation, type WorkflowHostResult } from './host.ts';
+import { WorkspaceHostError, settlementFailureKind, validateLocations, type ProductHostWorkspaces, type WorkspaceAuthorityScope, type WorkspaceCatalog, type WorkspaceConfigurationOperation, type WorkspaceConfigurationResult, type WorkspacePluginOperation, type WorkspacePluginResult, type DeliveryRead, type DeliveryBytes, type WorkflowHostOperation, type WorkflowHostResult } from './host.ts';
 
 export class HttpWorkspaceHost implements ProductHostWorkspaces {
   private observations?: FileObservationFeed;
@@ -147,6 +147,13 @@ export class HttpWorkspaceHost implements ProductHostWorkspaces {
     catch (cause) {
       if (cause instanceof WorkspaceHostError || operation.kind !== 'transfer') throw cause;
       throw new WorkspaceHostError('Resource transfer acknowledgement lost', undefined, true);
+    }
+  };
+  configureWorkspacePlugins = async (id: string, endpoint: string, operation: WorkspacePluginOperation) => {
+    try { return await this.call<WorkspacePluginResult>('plugin-configuration', { id, endpoint, operation }); }
+    catch (cause) {
+      if (cause instanceof WorkspaceHostError || (operation.kind !== 'plugin_write' && operation.kind !== 'plugin_refresh')) throw cause;
+      throw new WorkspaceHostError('Plugin operation acknowledgement lost', undefined, true);
     }
   };
   workflowWorkspace = async (scope: WorkspaceAuthorityScope, native: string, id: string, operation: WorkflowHostOperation, signal?: AbortSignal) => {

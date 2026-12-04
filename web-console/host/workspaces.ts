@@ -11,7 +11,7 @@ import { basename, isAbsolute, join, relative, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { sameEndpoint } from '../src/workspaces/endpoint.ts';
 import { settlementFailureKind, WorkspaceHostError } from '../src/workspaces/host.ts';
-import type { ProductHostWorkspaces, WorkspaceAuthorityScope, WorkspaceCatalog, WorkspaceFolderSelection, SessionLocation, WorkspaceConfigurationOperation, WorkspaceConfigurationResult, WorkspaceConfigurationReread, WorkflowHostOperation, WorkflowHostResult, WorkflowReread } from '../src/workspaces/host.ts';
+import type { ProductHostWorkspaces, WorkspaceAuthorityScope, WorkspaceCatalog, WorkspaceFolderSelection, SessionLocation, WorkspaceConfigurationOperation, WorkspaceConfigurationResult, WorkspaceConfigurationReread, WorkspacePluginOperation, WorkspacePluginResult, WorkflowHostOperation, WorkflowHostResult, WorkflowReread } from '../src/workspaces/host.ts';
 import { AppServerClient, AppServerRequestError } from '../../tui/src/app-server/client.ts';
 import { WebSocketTransport } from '../../tui/src/app-server/websocket-transport.ts';
 import { DesktopAdapter } from './desktop.ts';
@@ -697,6 +697,53 @@ export class LocalWorkspaceHost implements ProductHostWorkspaces {
       return await run(client, cwd, async () => await resolve() === cwd);
     } finally { signal?.removeEventListener('abort', abort); await transport.close(); }
   }
+  async configureWorkspacePlugins(id: string, endpoint: string, plugin: WorkspacePluginOperation): Promise<WorkspacePluginResult> {
+    if (typeof plugin.native !== 'string' || !plugin.native || typeof plugin.scope?.endpoint !== 'string'
+      || !sameEndpoint(plugin.scope.endpoint, endpoint)) throw new WorkspaceHostError('Invalid Workspace configuration authority');
+    if ((plugin.execution_session !== undefined && (!plugin.expected_directory || typeof plugin.execution_session !== 'string' || !plugin.execution_session))
+      || (plugin.kind !== 'plugin_list' && !plugin.expected_directory)) {
+      throw new WorkspaceHostError('Missing Workspace directory or Execution Session');
+    }
+    return this.nativeLane(id, () => {
+      this.mutationScope(plugin.scope);
+      return this.resolveExpectedDirectory(id, endpoint, plugin.expected_directory);
+    }, async (client, cwd, current) => {
+      const target = { kind: 'workspace' as const, directory: cwd };
+      const execution_session = plugin.execution_session;
+      const listTarget = { ...target, execution_session };
+      switch (plugin.kind) {
+        case 'plugin_list': {
+          const { page } = await client.call('plugin/list', { ...plugin.query, target: listTarget }, 'plugins');
+          if (!await current()) throw new WorkspaceHostError('Workspace authority changed', 'workspace_unavailable');
+          return { kind: 'plugin_list', page };
+        }
+        case 'plugin_refresh': {
+          const { result } = await client.call('plugin/refresh', { ...plugin.refresh, target: listTarget }, 'plugin_refreshed');
+          return { kind: 'plugin_refresh', result };
+        }
+        case 'plugin_write': {
+          const { mutation, expected_revision } = plugin;
+          if (mutation?.kind === 'plugin_directory') {
+            const source = mutation.operation?.kind === 'import' ? mutation.operation.source : undefined;
+            if (source?.kind === 'client' && (!execution_session || source.workspace !== cwd || source.execution_session !== execution_session)) {
+              throw new WorkspaceHostError('Import source is outside the admitted Workspace', 'workspace_unavailable');
+            }
+          } else if (mutation?.kind !== 'config' || !['plugin_package', 'plugin_skill_selected', 'plugin_tool_selection', 'plugin_mcp_policy'].includes(mutation.mutation?.unit)) {
+            throw new WorkspaceHostError('Expected a Plugin mutation');
+          }
+          const { revision } = await client.call('configuration/sourceWrite', { target, execution_session, expected_revision, mutation }, 'sources_written');
+          return { kind: 'plugin_write', revision };
+        }
+        case 'plugin_mcp_catalog': {
+          const { result } = await client.call('mcp/catalog', { ...plugin.query, target, execution_session }, 'mcp_probe');
+          if (!await current()) throw new WorkspaceHostError('Workspace authority changed', 'workspace_unavailable');
+          return { kind: 'plugin_mcp_catalog', result };
+        }
+      }
+      throw new WorkspaceHostError('Unknown Plugin operation');
+    }, plugin.native);
+  }
+
   async configureWorkspace(id: string, endpoint: string, operation: WorkspaceConfigurationOperation): Promise<WorkspaceConfigurationResult> {
     const transfer = operation.kind === 'transfer' ? operation : undefined;
     if (transfer && (typeof transfer.native !== 'string' || !transfer.native || !transfer.expected_directory

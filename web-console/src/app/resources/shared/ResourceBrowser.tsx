@@ -17,6 +17,8 @@ import { ResourceAvailability, SkillSelectionPolicy } from './ResourceAvailabili
 import { ResourceCard, ResourceGroup } from './ResourceCards';
 import type { CatalogView } from '../../../presentation/catalog/CatalogControls';
 import { transferActions } from './ResourceTransfer';
+import { PluginProvenanceLink } from '../plugins/PluginProvenanceLink';
+import type { PluginFocus } from '../types';
 
 const userTarget = { kind: 'user' } as const;
 const rowKey = (scope: SourceScope, name: string) => `${scope}:${name}`;
@@ -30,7 +32,7 @@ export function defaultEnabledSkillNames(catalog: { pending?: boolean; error?: s
 }
 
 export function ResourceBrowser({ active, client, source: observedSource, target, scope, revision, query, view, refresh, onRefresh, workspaceLabel, executionSession,
-  bindDisplayWrite, bindDelete, onTransfer, transferDisabled, onCatalogState, onFocusChange, bodyDisabled = false }: {
+  bindDisplayWrite, bindDelete, onTransfer, transferDisabled, onCatalogState, onFocusChange, bodyDisabled = false, openPlugin }: {
   active: boolean; client: AppServerClient; source?: SourceSettings; target: SourceTarget; scope: SourceScope; revision?: string;
   bindDisplayWrite: (skill: SkillDescriptor) => SkillDisplayWriter | undefined;
   bindDelete: (skill: SkillDescriptor) => (() => Promise<void>) | undefined;
@@ -38,7 +40,7 @@ export function ResourceBrowser({ active, client, source: observedSource, target
   transferDisabled: boolean; workspaceLabel?: string; executionSession?: string;
   query: string; view: CatalogView; refresh: number; onRefresh: () => void;
   onCatalogState?: (state: { status: 'loading' | 'ready' | 'failed'; authority?: WorkspaceCatalogAuthority; clientAuthority?: boolean }) => void;
-  onFocusChange?: (focused: boolean) => void; bodyDisabled?: boolean;
+  onFocusChange?: (focused: boolean) => void; bodyDisabled?: boolean; openPlugin?: (focus: PluginFocus) => void;
 }) {
   const tx = useTranslation();
   const [localRefresh, setLocalRefresh] = useState(0);
@@ -110,7 +112,8 @@ export function ResourceBrowser({ active, client, source: observedSource, target
     const display = skill?.display;
     const operationRevision = skill?.operation_revision;
     const name = display?.authored.display_name ?? row.name;
-    const items: CardMenuItems = !canEditCatalog ? [] : [
+    const plugin = skill?.provenance.plugin ?? row.plugin;
+    const items: CardMenuItems = !canEditCatalog || plugin ? [] : [
       ...(display?.revision ? [{ id: 'edit', label: tx('resources:skills.edit-display'), icon: <IconEditOutline16 /> }] : []),
       ...(operationRevision && onTransfer ? transferActions(tx, row.owner, transferDisabled || !effective || !!effective.error
         || effective.pending || !global || !!global.error || global.pending) : []),
@@ -133,7 +136,8 @@ export function ResourceBrowser({ active, client, source: observedSource, target
             onTransfer(row.owner, row.name, operationRevision, id === 'copy-scope' ? 'copy' : 'move', taken);
           }
         }} />}
-      availability={source && revision !== undefined && selectable.has(key) && skill?.disable_model_invocation === false
+      actions={plugin && <PluginProvenanceLink provenance={plugin} open={openPlugin} />}
+      availability={!plugin && source && revision !== undefined && selectable.has(key) && skill?.disable_model_invocation === false
         && <ResourceAvailability family="skill" name={row.name} valid={row.valid} source={source} scope={scope} revision={revision}
           skillNames={skillNames} skillEnabledByDefault={skill.enabled_by_default} />} />;
   };
@@ -151,18 +155,19 @@ export function ResourceBrowser({ active, client, source: observedSource, target
 
   if (active && focus) {
     const skill = descriptors.get(rowKey(focus.owner, focus.name));
-    const writer = canEditCatalog && skill ? bindDisplayWrite(skill) : undefined;
+    const plugin = skill?.provenance.plugin ?? entries.get(rowKey(focus.owner, focus.name))?.plugin;
+    const writer = canEditCatalog && skill && !plugin ? bindDisplayWrite(skill) : undefined;
     return <>
       <PageTransactionProvider>
         <SkillDetail key={JSON.stringify([focus.owner, focus.name, executionSession])} client={client}
           target={focus.owner === 'user' ? userTarget : target} executionSession={focus.owner === 'workspace' ? executionSession : undefined}
-          name={focus.name} display={skill?.display} owner={focus.owner}
+          name={focus.name} display={skill?.display} owner={focus.owner} provenance={plugin} openPlugin={openPlugin}
           bodyDisabled={bodyDisabled}
           write={writer ? async (authored, upload, expected_revision) => {
             try { await writer(authored, upload, expected_revision); }
             finally { setLocalRefresh(value => value + 1); }
           } : undefined}
-          onDelete={canEditCatalog && skill && bindDelete(skill) ? () => setDeleting({ title: focus.name, owner: focus.owner,
+          onDelete={!plugin && canEditCatalog && skill && bindDelete(skill) ? () => setDeleting({ title: focus.name, owner: focus.owner,
             path: skill.catalog.location.replace(/\/SKILL\.md$/, ''), remove: bindDelete(skill)! }) : undefined}
           close={() => setFocus(undefined)} />
       </PageTransactionProvider>
