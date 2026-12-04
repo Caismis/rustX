@@ -226,6 +226,72 @@ async fn plug641_p4_list_is_paged_passive_and_session_specific() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn plug641_p4_global_plugin_projects_components_without_execution_session() {
+    Box::pin(bounded(async {
+        let fixture = Fixture::with_session_count(None, 0).await;
+        let connection = connection(&fixture).await;
+        let target = json!({"kind":"user"});
+        let source = plugin(&user_root(&fixture).join(".incoming"), "cad");
+        let imported = import(
+            &connection,
+            &target,
+            "cad",
+            json!({"kind":"server","directory":source}),
+        )
+        .await;
+        assert!(imported.get("error").is_none(), "{imported}");
+        binding(&connection, &target, "cad", json!({"enabled":true})).await;
+
+        let package = list(&connection, &target).await;
+        let reference = &row(&package, "cad")["effective_ref"];
+        assert_eq!(reference["source"]["scope"], "user");
+        let skills = result(
+            &connection,
+            "skills/list",
+            json!({"target":target,"offset":0,"limit":32}),
+        )
+        .await;
+        let skill = &skills["page"]["data"][0];
+        assert_eq!(skill["catalog"]["name"], "cad:check", "{skills}");
+        assert_eq!(skill["provenance"]["plugin"]["reference"], *reference);
+        let instructions = result(
+            &connection,
+            "skills/read",
+            json!({"target":target,"name":"cad:check","kind":"instructions","offset":0,"max_bytes":4096}),
+        )
+        .await;
+        assert_eq!(instructions["content"]["skill"], *skill);
+        assert!(instructions["content"]["data_base64"].is_string());
+
+        let sources = result(
+            &connection,
+            "configuration/sourcesRead",
+            json!({"target":target}),
+        )
+        .await;
+        let projection = &sources["projection"];
+        let resources = projection["inline"]["prospective_resources"]
+            .as_object()
+            .or_else(|| {
+                projection["fields"]
+                    .as_array()?
+                    .iter()
+                    .find(|field| field["name"] == "prospective_resources")?["value"]
+                    .as_object()
+            })
+            .unwrap_or_else(|| panic!("missing prospective resources: {projection}"));
+        let definitions = resources["definitions"].as_array().unwrap();
+        for name in ["cad:check", "plugin:cad:fixture"] {
+            let definition = definitions.iter().find(|item| item["name"] == name);
+            let definition = definition.unwrap_or_else(|| panic!("missing {name}: {definitions:?}"));
+            assert_eq!(definition["plugin"]["reference"], *reference);
+        }
+        fixture.close().await;
+    }))
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn plug641_p4_inactive_or_disconnected_is_unknown() {
     Box::pin(bounded(async {
         let fixture = Fixture::with_session_count(None, 1).await;

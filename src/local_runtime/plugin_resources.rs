@@ -520,7 +520,19 @@ impl UserConfigManager {
         self.capture_plugin_catalogs(workspace, endpoint, incarnation, endpoint.is_some())
     }
 
-    pub(crate) fn capture_plugin_catalogs(
+    pub(crate) fn inspect_plugin_catalogs(
+        &self,
+        workspace: Option<&Path>,
+        endpoint: Option<&LocalExecutionEndpoint>,
+    ) -> PluginCatalogs {
+        let incarnation = endpoint.map_or_else(
+            || "authored".to_owned(),
+            |endpoint| endpoint.plugin_pair_revision().to_string(),
+        );
+        self.capture_plugin_catalogs(workspace, endpoint, Some(&incarnation), false)
+    }
+
+    fn capture_plugin_catalogs(
         &self,
         workspace: Option<&Path>,
         endpoint: Option<&LocalExecutionEndpoint>,

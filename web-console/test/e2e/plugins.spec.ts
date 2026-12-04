@@ -5,7 +5,7 @@ import { createConnection, createServer } from 'node:net';
 import { join } from 'node:path';
 import { startDogfood, stopDogfoodPage } from './dogfood-server';
 import { startHttpMcpPeer } from './http-mcp-startup-gate';
-import { choose, connectRemote, createBoundSession, openExistingSession, openResourceModule, openSettingsPage } from './shell-actions';
+import { choose, connectRemote, openEmptySession, openResourceModule, openSettingsPage } from './shell-actions';
 import { routeWorkspaceHost } from './workspace-host';
 
 function writePackage(directory: string, identity: string, url?: string) {
@@ -45,7 +45,9 @@ const heading = (owner: Locator | Page, name: string) => owner.getByRole('headin
 
 async function more(surface: Locator, name: string) {
   await button(surface, 'More actions').press('Enter');
-  await surface.page().getByRole('menuitem', { name, exact: true }).press('Enter');
+  const menu = surface.page().getByRole('menu');
+  await expect(menu.getByRole('menuitem', { disabled: false }).first()).toBeFocused();
+  await menu.getByRole('menuitem', { name, exact: true }).press('Enter');
 }
 
 async function importDirectory(page: Page, surface: Locator, binding: string, directory: string, client = false) {
@@ -60,7 +62,7 @@ async function importDirectory(page: Page, surface: Locator, binding: string, di
 }
 
 test('Agent Plugins follow Global, Workspace and Session authority through the browser', async ({ page }) => {
-  const fixture = await startDogfood('web_console_dogfood', undefined, { localWorkspacePicker: true });
+  const fixture = await startDogfood('web_console_dogfood', undefined, { localWorkspacePicker: true, localSessionRoots: true });
   const lifetime = new AbortController();
   const mcp = await startHttpMcpPeer(lifetime.signal, undefined, 'measure');
   let browserSocket: WebSocketRoute | undefined;
@@ -71,7 +73,6 @@ test('Agent Plugins follow Global, Workspace and Session authority through the b
     const serverSource = join(fixture.workspaceB, 'incoming/cad');
     writePackage(serverSource, 'cad', loopback.url);
     writePackage(join(fixture.workspaceA, 'incoming/local-check'), 'local-check');
-    const id = await createBoundSession(fixture);
     await page.routeWebSocket(new URL(fixture.endpoint).href, route => {
       if (disconnected) { void route.close(); return; }
       route.connectToServer();
@@ -121,7 +122,7 @@ test('Agent Plugins follow Global, Workspace and Session authority through the b
     await button(plugins, 'Disable in this workspace').click();
     await expect(plugins.getByText('Explicitly disabled here')).toBeVisible();
 
-    await openExistingSession(page, id);
+    await openEmptySession(page, fixture, 'Workspace A');
     await page.getByRole('button', { name: /^Session panel/ }).click();
     const picker = page.getByRole('region', { name: 'Session plugins' });
     await button(picker, 'cad').click();

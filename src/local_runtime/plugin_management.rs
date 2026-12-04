@@ -396,13 +396,7 @@ impl UserConfigManager {
             .workspace()
             .map(|_| self.plugin_document(target, endpoint))
             .transpose()?;
-        let incarnation = endpoint.map(|endpoint| endpoint.plugin_pair_revision().to_string());
-        let catalogs = self.capture_plugin_catalogs(
-            target.workspace(),
-            endpoint,
-            incarnation.as_deref(),
-            false,
-        );
+        let catalogs = self.inspect_plugin_catalogs(target.workspace(), endpoint);
         let bindings = PluginBindingSet::resolve(
             &catalogs,
             &user.layer.plugin_packages.unwrap_or_default(),
@@ -436,19 +430,13 @@ impl UserConfigManager {
         } else {
             PluginObservation::Server
         };
-        let incarnation = endpoint.map_or_else(
-            || "authored".to_owned(),
-            |endpoint| endpoint.plugin_pair_revision().to_string(),
-        );
         let catalogs = if unavailable {
             session
                 .as_mut()
                 .and_then(|session| session.observed_catalogs.take())
-                .unwrap_or_else(|| {
-                    self.capture_plugin_catalogs(None, None, Some(&incarnation), false)
-                })
+                .unwrap_or_else(|| self.inspect_plugin_catalogs(None, None))
         } else {
-            self.capture_plugin_catalogs(target.workspace(), endpoint, Some(&incarnation), false)
+            self.inspect_plugin_catalogs(target.workspace(), endpoint)
         };
         let user = self.plugin_document(&SourceTarget::User, None)?;
         let workspace = if unavailable || target.workspace().is_none() {

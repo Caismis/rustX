@@ -727,12 +727,7 @@ fn apply_plugin_tool_selection(
     id: McpServerId,
     edit: PluginToolSelectionEdit,
 ) -> Result<bool, SettingsError> {
-    if !id
-        .as_ref()
-        .strip_prefix(crate::tools::mcp::PLUGIN_MCP_NAMESPACE)
-        .and_then(|rest| rest.split_once(':'))
-        .is_some_and(|(plugin, server)| !plugin.is_empty() && !server.is_empty())
-    {
+    if !crate::tools::mcp::names::is_plugin_registration(&id) {
         return Err(SettingsError::Invalid);
     }
     let id = ToolSourceId::Mcp(id);
@@ -1601,7 +1596,7 @@ impl UserConfigManager {
         // trees are the inputs of this source transaction. Bound process roots
         // and derived/presentation fields are not mutable source inputs.
         let mut manifest = resource_revisions.clone();
-        let plugin_catalogs = self.capture_plugins(target.workspace(), None, None);
+        let plugin_catalogs = self.inspect_plugin_catalogs(target.workspace(), None);
         let plugin_revisions = plugin_catalogs.revisions();
         manifest.extend(plugin_revisions.clone());
         manifest.insert(user.clone(), revision(user_bytes.as_deref()));

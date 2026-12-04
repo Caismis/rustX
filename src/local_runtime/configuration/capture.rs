@@ -895,6 +895,17 @@ impl UserConfigManager {
                         .any(|id| id.as_str() == definition.name)
                 }),
         );
+        // Authored plugin selections survive disable, removal, and replacement.
+        // Only demand their registrations in the runtime when this cut supplies them.
+        config.agent.tools.sources.retain(|source, _| {
+            let crate::capabilities::ToolSourceId::Mcp(id) = source else {
+                return true;
+            };
+            !crate::tools::mcp::names::is_plugin_registration(id)
+                || plugin_mcp_servers.contains_key(id)
+                || config.mcp_servers.contains_key(id)
+                || mcp.definitions.contains_key(id)
+        });
         for (source, selection) in &config.agent.tools.sources {
             if let crate::capabilities::ToolSourceId::Mcp(id) = source {
                 let demanded = match selection {
