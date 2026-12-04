@@ -19,6 +19,10 @@ mod mcp;
 mod output;
 mod sibling;
 mod skill_sync;
+
+pub(crate) fn standing_plugin_authority(home: &Path) -> io::Result<[u8; 32]> {
+    skill_sync::standing_root_authority(home)
+}
 pub(crate) use mcp::{ReceiveExchange, StdioMcpBinding};
 pub(crate) use output::OutputBinding;
 use sibling::SiblingClient;
@@ -103,6 +107,7 @@ pub struct LocalExecutionEndpoint {
     managed_output: std::sync::OnceLock<bool>,
     stdio_mcp: std::sync::OnceLock<bool>,
     user_skill_flights: skill_sync::SyncFlights,
+    plugin_pair_revision: Mutex<uuid::Uuid>,
     recovery_fence: Option<rustx_execution_server::RecoveryFence>,
 }
 
@@ -458,6 +463,7 @@ impl LocalExecutionEndpoint {
             managed_output: std::sync::OnceLock::new(),
             stdio_mcp: std::sync::OnceLock::new(),
             user_skill_flights: skill_sync::SyncFlights::default(),
+            plugin_pair_revision: Mutex::new(uuid::Uuid::nil()),
             recovery_fence: None,
             workspace,
         }
@@ -619,6 +625,10 @@ impl LocalExecutionEndpoint {
                     .set(connection.supports(Capability::StdioMcp));
                 let _ = self.user_root.set(connection.user_root().to_owned());
                 let _ = self.admission.set(connection.admission().clone());
+                *self
+                    .plugin_pair_revision
+                    .lock()
+                    .expect("plugin pair revision") = uuid::Uuid::new_v4();
                 let retired = slot.replace(connection);
                 drop(slot);
                 drop(retired);
@@ -921,6 +931,13 @@ impl LocalExecutionEndpoint {
             }
             _ => Err(io::ErrorKind::InvalidData.into()),
         }
+    }
+
+    pub(crate) fn plugin_pair_revision(&self) -> uuid::Uuid {
+        *self
+            .plugin_pair_revision
+            .lock()
+            .expect("plugin pair revision")
     }
 
     pub(crate) fn read_workspace_source<T>(
@@ -6104,7 +6121,7 @@ mod tests {
             while let Ok(request) = read_record::<ClientRequest>(&mut client) {
                 let reply = match request {
                     ClientRequest::Ping => ClientReply::Pong,
-                    ClientRequest::ResolveResourceEntry { relative_path } => {
+                    ClientRequest::ResolveResourceEntry { relative_path, .. } => {
                         if relative_path == Path::new(".agents/mcp.toml") {
                             ClientReply::ResourceEntry {
                                 relative_path,

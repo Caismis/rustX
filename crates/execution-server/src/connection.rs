@@ -1610,6 +1610,19 @@ impl LocalConnection {
         relative_path: &Path,
         deadline: Instant,
     ) -> io::Result<ResourceResolution> {
+        self.resolve_resource_in_root_until(relative_path, None, deadline)
+    }
+
+    /// Resolves a resource inside an optionally narrower Workspace plugin root.
+    ///
+    /// # Errors
+    /// Returns the Client's typed read error or retires an invalid reply.
+    pub fn resolve_resource_in_root_until(
+        &mut self,
+        relative_path: &Path,
+        package_root: Option<&Path>,
+        deadline: Instant,
+    ) -> io::Result<ResourceResolution> {
         if !self.capabilities.contains(&Capability::DirectoryMetadata) {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
@@ -1634,6 +1647,7 @@ impl LocalConnection {
         match self.exchange_admitted(
             &ClientRequest::ResolveResourceEntry {
                 relative_path: relative_path.to_path_buf(),
+                package_root: package_root.map(Path::to_path_buf),
             },
             Some(deadline),
             || Ok(()),
@@ -1677,6 +1691,30 @@ impl LocalConnection {
                 io::ErrorKind::InvalidData,
                 "invalid resource entry reply",
             ))),
+        }
+    }
+
+    /// Reads the opaque physical Workspace plugin authority.
+    ///
+    /// # Errors
+    /// Returns the Client's typed read error or retires an invalid reply.
+    pub fn plugin_source_authority(&mut self, deadline: Instant) -> io::Result<String> {
+        match self.exchange_admitted(
+            &ClientRequest::PluginSourceAuthority,
+            Some(deadline),
+            || Ok(()),
+            || (),
+        )? {
+            ClientReply::PluginSourceAuthority { authority }
+                if authority.len() == 64
+                    && authority
+                        .bytes()
+                        .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)) =>
+            {
+                Ok(authority)
+            }
+            ClientReply::Error { kind } => Err(read_error(kind)),
+            _ => Err(self.retire(io::ErrorKind::InvalidData.into())),
         }
     }
 

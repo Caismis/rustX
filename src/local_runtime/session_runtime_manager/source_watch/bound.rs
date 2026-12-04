@@ -1,6 +1,7 @@
 //! The authenticated Client owns native Workspace watches. Hints trigger a
 //! fresh capture on the exact binding that delivered them.
 use super::super::{LocalExecutionEndpoint, SessionRuntimeManager};
+use crate::plugins::{PLUGIN_COLLECTION, PLUGIN_REFRESH_STATE, PluginBindingKey};
 use crate::runtime::identity::SessionId;
 use rustx_execution_protocol::watch::{MAX_CONFIGURATION_WATCHES, WatchId};
 use rustx_execution_server::ControlHandle;
@@ -148,6 +149,8 @@ impl SessionRuntimeManager {
                 "workflows",
                 "skills",
                 "tools",
+                PLUGIN_COLLECTION,
+                PLUGIN_REFRESH_STATE,
             ]
             .map(Into::into),
         );
@@ -156,6 +159,21 @@ impl SessionRuntimeManager {
         }
         let mut incomplete_coverage =
             observed_skills.is_some_and(|observation| !observation.complete);
+        let plugins = latest_source
+            .or_else(|| bindings.get(session).map(std::ops::Deref::deref))
+            .and_then(|source| source.plugin_catalogs.workspace.as_ref());
+        if let Some(plugins) = plugins {
+            incomplete_coverage |= !plugins.complete;
+            for (directory, filter) in &plugins.watch_paths {
+                if let Some(names) = filter {
+                    named(&mut plan, directory.clone(), names.iter().cloned());
+                } else {
+                    plan.insert(directory.clone(), None);
+                }
+            }
+        } else {
+            plan.insert(agents.join(PLUGIN_COLLECTION), None);
+        }
         let mut incomplete_python = BTreeSet::new();
         let python = latest_source
             .map(|source| &source.managed_python)
@@ -297,7 +315,15 @@ impl Watches {
                     changed |= notice.resync_required
                         || notice.changed_paths.iter().any(|entry| {
                             let Some(Some(filter)) = self.plan.get(path) else {
-                                return true;
+                                return !path
+                                    .ends_with(Path::new(".agents").join(PLUGIN_COLLECTION))
+                                    || entry == relative
+                                    || entry
+                                        .file_name()
+                                        .and_then(|name| name.to_str())
+                                        .is_some_and(|name| {
+                                            PluginBindingKey::try_from(name.to_owned()).is_ok()
+                                        });
                             };
                             // On folding volumes the name reported by the watcher
                             // can differ from the exact name read by the loader.

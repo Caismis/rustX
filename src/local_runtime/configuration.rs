@@ -78,6 +78,7 @@ pub struct UserConfigManager {
     pub(super) resource_io: crate::runtime::CancellationSignal,
     /// Process-local automatic repair observations, shared by every clone.
     repairs: repair::RepairLedger,
+    pub(super) plugin_index: std::sync::Arc<crate::plugins::PluginIndex>,
     #[cfg(test)]
     pub(crate) test_hooks: ConfigurationHooks,
 }
@@ -166,6 +167,8 @@ struct LayerCapture {
     /// The `agent.workflows` of the User and the Workspace document: each
     /// enables only its own scope's files.
     scoped_workflows: [Vec<crate::runtime::workflow::WorkflowId>; 2],
+    scoped_plugins: [super::plugin_resources::PluginPackageLayers; 2],
+    plugin_catalogs: super::plugin_resources::PluginCatalogs,
 }
 
 /// Canonical source/configuration capture before any launch resource preparation.
@@ -180,6 +183,8 @@ pub(crate) struct SourceCapture {
     pub(crate) models: ModelCatalog,
     pub(crate) provenance: BTreeMap<String, Origin>,
     scoped_workflows: [Vec<crate::runtime::workflow::WorkflowId>; 2],
+    plugin_catalogs: super::plugin_resources::PluginCatalogs,
+    plugin_bindings: super::plugin_resources::PluginBindingSet,
 }
 
 /// Physical identity of the Server-side authored Workspace resource root.
@@ -202,6 +207,8 @@ pub struct ProspectiveSessionConfig {
     pub(crate) component_revisions: BTreeMap<application::ApplyUnit, String>,
     pub(crate) source_revisions: BTreeMap<PathBuf, String>,
     pub(crate) effective: RuntimeLayer,
+    pub(crate) plugin_catalogs: super::plugin_resources::PluginCatalogs,
+    pub(crate) plugin_bindings: super::plugin_resources::PluginBindingSet,
     pub(crate) skill_discovery: crate::skills::SkillDiscoveryOutcome,
     pub(crate) project_context_files: Vec<crate::runtime::resources::ProjectContextFile>,
     pub(crate) inspection: crate::runtime::capability_inspection::CapabilityInspection,

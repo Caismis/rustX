@@ -25,6 +25,7 @@ mod client;
 mod configuration;
 mod drain;
 mod execution;
+pub(crate) use execution::standing_plugin_authority;
 mod lifecycle;
 mod model_selection;
 #[cfg(feature = "issue-387-profile")]

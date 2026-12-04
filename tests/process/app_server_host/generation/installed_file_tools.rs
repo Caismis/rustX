@@ -48,9 +48,10 @@ fn carries_tool_work(request: &ClientRequest) -> bool {
         // of how the tool chooses to obtain its content.
         ClientRequest::GetMetadata { relative_path }
         | ClientRequest::ReadRange { relative_path, .. }
-        | ClientRequest::ResolveResourceEntry { relative_path } => {
-            relative_path == Path::new("large.txt") || relative_path == Path::new("small.txt")
-        }
+        | ClientRequest::ResolveResourceEntry {
+            relative_path,
+            package_root: None,
+        } => relative_path == Path::new("large.txt") || relative_path == Path::new("small.txt"),
         ClientRequest::Process(_)
         | ClientRequest::Save(_)
         | ClientRequest::ReadSavedOutput { .. }

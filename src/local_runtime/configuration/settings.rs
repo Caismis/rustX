@@ -1383,6 +1383,10 @@ impl UserConfigManager {
         // trees are the inputs of this source transaction. Bound process roots
         // and derived/presentation fields are not mutable source inputs.
         let mut manifest = resource_revisions.clone();
+        let plugin_revisions = self
+            .capture_plugins(target.workspace(), None, None)
+            .revisions();
+        manifest.extend(plugin_revisions.clone());
         manifest.insert(user.clone(), revision(user_bytes.as_deref()));
         if let Some(path) = &workspace {
             manifest.insert(path.clone(), revision(workspace_bytes.as_deref()));
@@ -1515,6 +1519,16 @@ impl UserConfigManager {
                     actual,
                 });
             }
+        }
+        let actual_plugins = self
+            .capture_plugins(target.workspace(), None, None)
+            .revisions();
+        if plugin_revisions != actual_plugins {
+            return Err(SettingsError::Conflict {
+                scope: target.scope(),
+                expected: super::capture::source_manifest_revision(&plugin_revisions),
+                actual: super::capture::source_manifest_revision(&actual_plugins),
+            });
         }
         let actual = self
             .discover_skills(target.workspace())

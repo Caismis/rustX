@@ -18,6 +18,7 @@ pub mod message;
 pub mod model;
 pub mod observation;
 pub(crate) use rustx_types::package_io;
+pub mod plugins;
 pub mod protocol;
 pub mod publication;
 pub mod runtime;

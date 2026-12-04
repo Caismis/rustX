@@ -28,6 +28,7 @@ enum WorkspaceDocument<'a> {
         endpoint: &'a LocalExecutionEndpoint,
         path: PathBuf,
         captured: WorkspaceDocumentSnapshot,
+        plugin_pair_revision: uuid::Uuid,
     },
 }
 
@@ -81,6 +82,7 @@ impl UserConfigManager {
             runtime_root_origin: explicit,
             resource_io: crate::runtime::CancellationSignal::new(),
             repairs: repair::RepairLedger::default(),
+            plugin_index: std::sync::Arc::default(),
             #[cfg(test)]
             test_hooks: ConfigurationHooks::default(),
         })
@@ -419,11 +421,13 @@ impl UserConfigManager {
         let workspace_document = match endpoint {
             None => WorkspaceDocument::Authored(admit_source(&project_path)?),
             Some(endpoint) => {
+                let plugin_pair_revision = endpoint.plugin_pair_revision();
                 let captured = read_bound_document(endpoint, &project_path, "rustx.toml")?;
                 WorkspaceDocument::Bound {
                     endpoint,
                     path: project_path.clone(),
                     captured,
+                    plugin_pair_revision,
                 }
             }
         };
@@ -476,6 +480,8 @@ impl UserConfigManager {
             ..RuntimeLayer::default()
         };
         let mut provenance = BTreeMap::new();
+        let scoped_plugins =
+            [&user, &project].map(|layer| layer.plugin_packages.clone().unwrap_or_default());
         let scoped_workflows = [&user, &project].map(|layer| {
             layer
                 .agent
@@ -516,6 +522,15 @@ impl UserConfigManager {
                     "hook policy has User and Workspace source identities".into(),
                 ));
             }
+            if layer.plugin_packages.is_some() {
+                return Err(LaunchFailure::at(
+                    Some(document),
+                    "plugin_packages",
+                    "Session TOML cannot author plugin package bindings",
+                    "use SessionResources.plugins",
+                    "plugin package choices use Session resource overrides".into(),
+                ));
+            }
             revisions.insert(document.clone(), revision);
             let origin = Origin::Session {
                 document,
@@ -534,6 +549,17 @@ impl UserConfigManager {
                 }
             }
         }
+        let incarnation = match &workspace_document {
+            WorkspaceDocument::Authored(_) => "authored".to_owned(),
+            WorkspaceDocument::Bound {
+                plugin_pair_revision,
+                ..
+            } => plugin_pair_revision.to_string(),
+        };
+        let plugin_catalogs =
+            self.capture_plugins(Some(&locations.workspace), endpoint, Some(&incarnation));
+        revisions.extend(plugin_catalogs.revisions());
+        observed.clone_from(&revisions);
         Ok((
             LayerCapture {
                 revisions,
@@ -542,6 +568,8 @@ impl UserConfigManager {
                 merged,
                 provenance,
                 scoped_workflows,
+                scoped_plugins,
+                plugin_catalogs,
             },
             ConfigurationDocuments {
                 user: user_document,
@@ -584,6 +612,7 @@ impl UserConfigManager {
                 endpoint,
                 path,
                 captured,
+                ..
             } => {
                 let verified = read_bound_document(endpoint, path, "rustx.toml")?;
                 #[cfg(test)]
@@ -604,7 +633,32 @@ impl UserConfigManager {
             }
         }?;
         verify(&documents.user)?;
-        documents.hooks.verify()
+        documents.hooks.verify()?;
+        let (workspace_document, endpoint) = match &documents.workspace {
+            WorkspaceDocument::Authored(source) => (source.path(), None),
+            WorkspaceDocument::Bound { endpoint, path, .. } => (path.as_path(), Some(*endpoint)),
+        };
+        let checked_plugins = self.capture_plugins(workspace_document.parent(), endpoint, None);
+        if checked_plugins
+            .revisions()
+            .iter()
+            .any(|(path, checked)| revisions.get(path) != Some(checked))
+        {
+            return Err("plugin collection changed during capture; rescan to retry".into());
+        }
+        if let WorkspaceDocument::Bound {
+            endpoint,
+            plugin_pair_revision,
+            ..
+        } = documents.workspace
+            && checked_plugins
+                .workspace
+                .is_some_and(|catalog| !catalog.installations.is_empty())
+            && endpoint.plugin_pair_revision() != plugin_pair_revision
+        {
+            return Err("plugin execution Client changed during capture; rescan to retry".into());
+        }
+        Ok(())
     }
 
     fn resolve_captured_layers(
@@ -622,7 +676,15 @@ impl UserConfigManager {
             merged,
             mut provenance,
             scoped_workflows,
+            scoped_plugins: [user_plugins, workspace_plugins],
+            plugin_catalogs,
         } = capture;
+        let plugin_bindings = super::super::plugin_resources::PluginBindingSet::resolve(
+            &plugin_catalogs,
+            &user_plugins,
+            &workspace_plugins,
+            session_resources.map(|resources| &resources.plugins),
+        );
         for (root, scope) in [(
             self.sources.home_directory.join("rustx/.agents"),
             SourceScope::User,
@@ -879,6 +941,8 @@ impl UserConfigManager {
             models,
             provenance,
             scoped_workflows,
+            plugin_catalogs,
+            plugin_bindings,
         })
     }
 
@@ -903,6 +967,8 @@ impl UserConfigManager {
             models,
             provenance,
             scoped_workflows,
+            plugin_catalogs,
+            plugin_bindings,
         } = resolved;
         let host = &self.sources;
         let (workspace_endpoint, authored_identity) = match resource_source {
@@ -1271,10 +1337,12 @@ impl UserConfigManager {
         }
         crate::package_io::check_cancelled(&self.resource_io)
             .map_err(|error| LaunchFailure::from(error.to_string()))?;
+        let plugin_revisions = plugin_catalogs.revisions();
         for (path, expected) in &revisions {
             // Resource roots were compared above; the two documents are
             // fenced through their admitted directories by the capture.
-            if path == &host.home_directory.join("rustx/.agents")
+            if plugin_revisions.contains_key(path)
+                || path == &host.home_directory.join("rustx/.agents")
                 || path == &locations.workspace.join(".agents")
                 || path == &user_resource_root.join("hooks")
                 || path == &locations.workspace.join(".agents/hooks")
@@ -1359,6 +1427,8 @@ impl UserConfigManager {
             .collect(),
             source_revisions: revisions,
             effective,
+            plugin_catalogs,
+            plugin_bindings,
             skill_discovery,
             project_context_files,
             inspection,

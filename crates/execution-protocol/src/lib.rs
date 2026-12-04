@@ -30,7 +30,7 @@ pub mod watch;
 
 /// The only protocol revision this implementation speaks. Incompatible
 /// versions are explicitly rejected; there is no implicit downgrade.
-pub const PROTOCOL_VERSION: u16 = 11;
+pub const PROTOCOL_VERSION: u16 = 12;
 
 /// WebSocket path for this wire revision.
 pub const EXECUTION_PATH: &str = "/execution/v10";
@@ -1165,9 +1165,13 @@ pub enum ClientRequest {
     },
     /// Read one Workspace resource entry, resolving only contained links.
     ResolveResourceEntry {
-        /// Normal Workspace-relative components, or empty for the root.
+        /// Normal components relative to the Workspace or the supplied package root.
         relative_path: PathBuf,
+        /// Optional immediate installation under .agents/plugins, opened without following links.
+        package_root: Option<PathBuf>,
     },
+    /// Get the stable opaque authority of the admitted Workspace plugin collection.
+    PluginSourceAuthority,
     /// One bounded page of a directory under the binding workspace.
     ReadDirectory {
         /// The workspace-relative directory path: normal components only,
@@ -1416,6 +1420,11 @@ pub enum EditRefusal {
 pub enum ClientReply {
     /// The reply to a `Ping`.
     Pong,
+    /// Stable opaque authority for the admitted Workspace plugin collection.
+    PluginSourceAuthority {
+        /// Lowercase SHA-256 digest.
+        authority: String,
+    },
     /// The result of a Client User Skill inquiry.
     UserSkills(crate::skills::Reply),
     /// The reply to a `Process` request.

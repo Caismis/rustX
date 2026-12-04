@@ -63,6 +63,8 @@ pub struct CurrentRuntimeConfig {
     /// The root Agent profile, including its named Agent allowlist.
     #[serde(default)]
     pub agent: AgentProfileDocument,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub plugin_packages: super::plugin_resources::PluginPackageLayers,
     /// The finite runtime-owned deadline policy shared by primary and
     /// summarizer model requests. This is published generation policy resolved
     /// atomically from User < Workspace, frozen into admitted requests.
@@ -441,6 +443,7 @@ impl CurrentRuntimeConfig {
             phase_budget_ms: BTreeMap::new(),
             mcp_startup_policy: McpStartupPolicyDocument::default(),
             mcp_servers: BTreeMap::default(),
+            plugin_packages: BTreeMap::new(),
             environment: BTreeMap::default(),
             subagents: SubagentsDocument::default(),
         }

@@ -1568,7 +1568,7 @@ fn authority_unavailable(error: rustix::io::Errno) -> bool {
         )
 }
 
-fn standing_root_authority(path: &Path) -> io::Result<[u8; 32]> {
+pub(super) fn standing_root_authority(path: &Path) -> io::Result<[u8; 32]> {
     let root = PackageDirectory::open(&path.canonicalize()?)?;
     match read_authority(&root) {
         Ok(value) => return Ok(value),

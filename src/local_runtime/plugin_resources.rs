@@ -1,0 +1,404 @@
+//! Whole-package bindings for User, Workspace and Session plugin authoring.
+use super::configuration::{UserConfigManager, UserConfigSources};
+use super::session_inputs::SessionPluginOverride;
+use super::session_runtime_manager::LocalExecutionEndpoint;
+use crate::plugins::{
+    PLUGIN_COLLECTION, PluginBindingKey, PluginBoundary, PluginCacheKey, PluginCatalog,
+    PluginCollection, PluginDescriptor, PluginDiagnostic, PluginDiagnosticCode, PluginProvenance,
+    PluginRef, PluginRelease, PluginSourceScope,
+};
+use crate::runtime::permission::ResourcePermissionSet;
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+pub type PluginPackageLayers = BTreeMap<PluginBindingKey, PluginPackageLayer>;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PluginPackageLayer {
+    pub enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference: Option<PluginSourceSelector>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub mcp: BTreeMap<String, PluginMcpPolicy>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PluginSourceSelector {
+    pub scope: PluginSourceScope,
+    pub binding: PluginBindingKey,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub authority: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PluginMcpPolicy {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permissions: Option<ResourcePermissionSet>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub tools: BTreeMap<String, PluginToolPolicy>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PluginToolPolicy {
+    pub permissions: ResourcePermissionSet,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum PluginBindingScope {
+    User,
+    Workspace,
+    Session,
+}
+
+#[derive(Debug, Clone)]
+pub enum PluginCandidate {
+    Authored {
+        scope: PluginSourceScope,
+        policy: PluginPackageLayer,
+    },
+    Session(SessionPluginOverride),
+}
+
+impl PluginCandidate {
+    fn scope(&self) -> PluginBindingScope {
+        match self {
+            Self::Authored {
+                scope: PluginSourceScope::User,
+                ..
+            } => PluginBindingScope::User,
+            Self::Authored {
+                scope: PluginSourceScope::Workspace,
+                ..
+            } => PluginBindingScope::Workspace,
+            Self::Session(_) => PluginBindingScope::Session,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct EffectivePlugin {
+    pub provenance: PluginProvenance,
+    pub cache_key: PluginCacheKey,
+    pub descriptor: Arc<PluginDescriptor>,
+    pub mcp: BTreeMap<String, PluginMcpPolicy>,
+}
+
+#[derive(Debug, Clone)]
+pub enum PluginBindingState {
+    Enabled(Box<EffectivePlugin>),
+    Disabled,
+    Invalid,
+    Unavailable,
+    Collision { winner: PluginProvenance },
+}
+
+#[derive(Debug, Clone)]
+pub struct PluginBinding {
+    pub candidate: PluginCandidate,
+    pub shadowed: Vec<PluginCandidate>,
+    pub state: PluginBindingState,
+    pub diagnostics: Vec<PluginDiagnostic>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct PluginBindingSet {
+    pub bindings: BTreeMap<PluginBindingKey, PluginBinding>,
+}
+
+impl PluginBindingSet {
+    #[must_use]
+    pub fn resolve(
+        catalogs: &PluginCatalogs,
+        user: &PluginPackageLayers,
+        workspace: &PluginPackageLayers,
+        session: Option<&BTreeMap<PluginBindingKey, SessionPluginOverride>>,
+    ) -> Self {
+        let mut candidates: BTreeMap<_, Vec<_>> = BTreeMap::new();
+        for (scope, layer) in [
+            (PluginSourceScope::User, user),
+            (PluginSourceScope::Workspace, workspace),
+        ] {
+            for (binding, policy) in layer {
+                candidates
+                    .entry(binding.clone())
+                    .or_default()
+                    .push(PluginCandidate::Authored {
+                        scope,
+                        policy: policy.clone(),
+                    });
+            }
+        }
+        for (binding, value) in session.into_iter().flatten() {
+            candidates
+                .entry(binding.clone())
+                .or_default()
+                .push(PluginCandidate::Session(value.clone()));
+        }
+        let mut bindings: BTreeMap<_, _> = candidates
+            .into_iter()
+            .filter_map(|(binding, mut shadowed)| {
+                let candidate = shadowed.pop()?;
+                let (state, diagnostics) =
+                    resolve_candidate(catalogs, &binding, &candidate, &shadowed);
+                shadowed.reverse();
+                Some((
+                    binding,
+                    PluginBinding {
+                        candidate,
+                        shadowed,
+                        state,
+                        diagnostics,
+                    },
+                ))
+            })
+            .collect();
+        let mut claimed: BTreeMap<String, PluginProvenance> = BTreeMap::new();
+        for scope in [
+            PluginBindingScope::Session,
+            PluginBindingScope::Workspace,
+            PluginBindingScope::User,
+        ] {
+            for binding in bindings
+                .values_mut()
+                .filter(|binding| binding.candidate.scope() == scope)
+            {
+                let PluginBindingState::Enabled(plugin) = &binding.state else {
+                    continue;
+                };
+                let name = &plugin.provenance.reference.name;
+                if let Some(winner) = claimed.get(name) {
+                    binding.state = PluginBindingState::Collision {
+                        winner: winner.clone(),
+                    };
+                    binding.diagnostics.push(binding_diagnostic(
+                        PluginDiagnosticCode::NamespaceCollision,
+                        "A higher precedence binding owns this plugin namespace",
+                    ));
+                } else {
+                    claimed.insert(name.clone(), plugin.provenance.clone());
+                }
+            }
+        }
+        Self { bindings }
+    }
+
+    pub fn enabled(&self) -> impl Iterator<Item = &EffectivePlugin> {
+        self.bindings
+            .values()
+            .filter_map(|binding| match &binding.state {
+                PluginBindingState::Enabled(plugin) => Some(plugin.as_ref()),
+                _ => None,
+            })
+    }
+
+    #[must_use]
+    pub fn same_capabilities(&self, other: &Self) -> bool {
+        fn identity(
+            plugin: &EffectivePlugin,
+        ) -> (
+            &PluginBindingKey,
+            &PluginCacheKey,
+            &BTreeMap<String, PluginMcpPolicy>,
+        ) {
+            (&plugin.provenance.binding, &plugin.cache_key, &plugin.mcp)
+        }
+        self.enabled()
+            .map(identity)
+            .eq(other.enabled().map(identity))
+    }
+}
+
+fn resolve_candidate(
+    catalogs: &PluginCatalogs,
+    binding: &PluginBindingKey,
+    candidate: &PluginCandidate,
+    shadowed: &[PluginCandidate],
+) -> (PluginBindingState, Vec<PluginDiagnostic>) {
+    let unavailable = |message| {
+        (
+            PluginBindingState::Unavailable,
+            vec![binding_diagnostic(
+                PluginDiagnosticCode::Unavailable,
+                message,
+            )],
+        )
+    };
+    let (scope, slot, policy, selector, pin) = match candidate {
+        PluginCandidate::Session(SessionPluginOverride::Disabled)
+        | PluginCandidate::Authored {
+            policy: PluginPackageLayer { enabled: false, .. },
+            ..
+        } => {
+            return (
+                PluginBindingState::Disabled,
+                vec![binding_diagnostic(
+                    PluginDiagnosticCode::Disabled,
+                    "Plugin is disabled at the winning scope",
+                )],
+            );
+        }
+        PluginCandidate::Authored { scope, policy } => {
+            let selector = policy.reference.as_ref();
+            if *scope == PluginSourceScope::User
+                && selector.is_some_and(|selector| selector.scope == PluginSourceScope::Workspace)
+            {
+                return unavailable("A User binding cannot refer to a Workspace installation");
+            }
+            (
+                selector.map_or(*scope, |selector| selector.scope),
+                selector.map_or(binding, |selector| &selector.binding),
+                Some(&policy.mcp),
+                selector,
+                None,
+            )
+        }
+        PluginCandidate::Session(SessionPluginOverride::Bind(pin)) => {
+            (pin.source.scope, &pin.source.binding, None, None, Some(pin))
+        }
+    };
+    let Some(installation) = catalogs
+        .get(scope)
+        .and_then(|catalog| catalog.installations.get(slot))
+    else {
+        return unavailable("The selected installation is unavailable at its owning scope");
+    };
+    let (Some(reference), Some(cache_key), Some(descriptor)) = (
+        &installation.reference,
+        &installation.cache_key,
+        &installation.descriptor,
+    ) else {
+        let state = if installation
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.code == PluginDiagnosticCode::Unavailable)
+        {
+            PluginBindingState::Unavailable
+        } else {
+            PluginBindingState::Invalid
+        };
+        return (state, installation.diagnostics.clone());
+    };
+    if pin.is_some_and(|pin| pin != reference)
+        || selector.is_some_and(|selector| !matches_selector(selector, reference))
+    {
+        return unavailable(
+            "The selected source authority, version or refresh no longer matches the installation",
+        );
+    }
+    // Session chooses bytes. The applicable host policy still belongs to the same installation.
+    let policy = policy.or_else(|| {
+        shadowed.iter().rev().find_map(|lower| {
+            let PluginCandidate::Authored { scope, policy } = lower else {
+                return None;
+            };
+            let matches = policy.reference.as_ref().map_or(
+                *scope == reference.source.scope && binding == &reference.source.binding,
+                |selector| matches_selector(selector, reference),
+            );
+            (policy.enabled && matches).then_some(&policy.mcp)
+        })
+    });
+    let effective = EffectivePlugin {
+        provenance: PluginProvenance {
+            binding: binding.clone(),
+            reference: reference.clone(),
+        },
+        cache_key: cache_key.clone(),
+        descriptor: Arc::clone(descriptor),
+        mcp: policy.cloned().unwrap_or_default(),
+    };
+    (
+        PluginBindingState::Enabled(Box::new(effective)),
+        installation.diagnostics.clone(),
+    )
+}
+
+fn matches_selector(selector: &PluginSourceSelector, reference: &PluginRef) -> bool {
+    selector.scope == reference.source.scope && selector.binding == reference.source.binding
+        && selector.authority.as_ref().is_none_or(|authority| authority == &reference.source.authority)
+        && selector.version.as_ref().is_none_or(|version| matches!(&reference.release, PluginRelease::Version(actual) if version == actual))
+}
+
+fn binding_diagnostic(code: PluginDiagnosticCode, message: &str) -> PluginDiagnostic {
+    PluginDiagnostic::new(PluginBoundary::Binding, code, "", message)
+}
+
+#[derive(Debug, Clone)]
+pub struct PluginCatalogs {
+    pub user: PluginCatalog,
+    pub workspace: Option<PluginCatalog>,
+}
+
+impl PluginCatalogs {
+    #[must_use]
+    pub fn get(&self, scope: PluginSourceScope) -> Option<&PluginCatalog> {
+        match scope {
+            PluginSourceScope::User => Some(&self.user),
+            PluginSourceScope::Workspace => self.workspace.as_ref(),
+        }
+    }
+
+    pub(crate) fn revisions(&self) -> BTreeMap<PathBuf, String> {
+        std::iter::once(&self.user)
+            .chain(&self.workspace)
+            .map(|catalog| (catalog.collection.clone(), catalog.revision.clone()))
+            .collect()
+    }
+}
+
+impl UserConfigManager {
+    pub(crate) fn capture_plugins(
+        &self,
+        workspace: Option<&Path>,
+        endpoint: Option<&LocalExecutionEndpoint>,
+        incarnation: Option<&str>,
+    ) -> PluginCatalogs {
+        let home = &self.source_bindings().home_directory;
+        let collection = |path, scope, endpoint| {
+            self.plugin_index.observe(
+                &PluginCollection {
+                    path,
+                    scope,
+                    host_home: home,
+                    endpoint,
+                },
+                incarnation,
+                &self.resource_io,
+            )
+        };
+        let user = collection(
+            user_plugin_root(self.source_bindings()),
+            PluginSourceScope::User,
+            None,
+        );
+        let workspace = workspace.map(|workspace| {
+            collection(
+                workspace_plugin_root(workspace),
+                PluginSourceScope::Workspace,
+                endpoint,
+            )
+        });
+        PluginCatalogs { user, workspace }
+    }
+}
+
+pub(crate) fn user_plugin_root(sources: &UserConfigSources) -> PathBuf {
+    sources
+        .home_directory
+        .join("rustx/.agents")
+        .join(PLUGIN_COLLECTION)
+}
+
+pub(crate) fn workspace_plugin_root(workspace: &Path) -> PathBuf {
+    workspace.join(".agents").join(PLUGIN_COLLECTION)
+}

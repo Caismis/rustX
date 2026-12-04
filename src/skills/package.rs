@@ -1096,7 +1096,7 @@ struct Frontmatter {
 }
 
 /// Reads the YAML block using Pi's delimiter and newline conventions.
-fn parse_frontmatter(markdown: &str) -> Result<Frontmatter, String> {
+pub(crate) fn parse_frontmatter_yaml(markdown: &str) -> Result<serde_yaml_ng::Value, String> {
     let markdown = markdown.strip_prefix('\u{feff}').unwrap_or(markdown);
     let normalized;
     let markdown = if markdown.contains('\r') {
@@ -1112,8 +1112,11 @@ fn parse_frontmatter(markdown: &str) -> Result<Frontmatter, String> {
         .find("\n---")
         .ok_or("SKILL.md frontmatter is missing its closing delimiter")?;
     let yaml = remainder.get(1..closing).unwrap_or_default();
-    let value: serde_yaml_ng::Value = serde_yaml_ng::from_str(yaml)
-        .map_err(|error| format!("frontmatter is not valid YAML: {error}"))?;
+    serde_yaml_ng::from_str(yaml).map_err(|error| format!("frontmatter is not valid YAML: {error}"))
+}
+
+fn parse_frontmatter(markdown: &str) -> Result<Frontmatter, String> {
+    let value = parse_frontmatter_yaml(markdown)?;
     let string = |key| value[key].as_str().map(str::to_owned);
     let metadata = value["metadata"]
         .as_mapping()

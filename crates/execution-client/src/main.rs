@@ -50,6 +50,7 @@ mod managed_python;
 mod mcp;
 mod mcp_environment;
 mod mutation;
+mod plugin_sources;
 mod process;
 mod saves;
 mod search;
@@ -1318,9 +1319,20 @@ fn serve_requests(
                 expected_revision.as_deref(),
             ),
             ClientRequest::GetMetadata { relative_path } => get_metadata(root, &relative_path),
-            ClientRequest::ResolveResourceEntry { relative_path } => {
-                resolve_resource_entry(root, workspace, &relative_path)
-            }
+            ClientRequest::ResolveResourceEntry {
+                relative_path,
+                package_root,
+            } => match package_root {
+                Some(path) => plugin_sources::resolve_entry(root, workspace, &path, &relative_path),
+                None => resolve_resource_entry(root, workspace, &relative_path),
+            },
+            ClientRequest::PluginSourceAuthority => plugin_sources::authority(root, workspace)
+                .map_or_else(
+                    |error| ClientReply::Error {
+                        kind: read_error(&error),
+                    },
+                    |authority| ClientReply::PluginSourceAuthority { authority },
+                ),
             ClientRequest::WorkspaceChanges(request) => ClientReply::WorkspaceChanges(
                 state
                     .changes
