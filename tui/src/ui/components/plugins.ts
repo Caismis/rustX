@@ -145,8 +145,8 @@ export class PluginPanel implements PopupContent {
     if (target.kind === 'session') return;
     void this.#mutate(async () => {
       const address = target.kind === 'workspace' ? {target: {kind: target.kind, directory: target.directory}, execution_session: target.execution_session} : {target};
-      await this.#options.client.call('configuration/sourceWrite', { ...address, expected_revision: revision, mutation }, 'sources_written');
-      return message;
+      const { diagnostics } = await this.#options.client.call('configuration/sourceWrite', { ...address, expected_revision: revision, mutation }, 'sources_written');
+      return [message, ...(diagnostics ?? []).map(diagnosticLabel)].join('  ');
     }, importDraft);
   }
   #config(mutation: ConfigMutation) {
@@ -163,10 +163,12 @@ export class PluginPanel implements PopupContent {
     });
   }
   #bind(ref: PluginRef) {
-    if (this.#scope === 'session') return this.#sessionEdit({ kind: 'bind', reference: ref });
+    const { source, name, release } = ref;
+    if (this.#scope === 'session') return this.#sessionEdit({ kind: 'bind', reference: { source, name, release } });
     const entry = this.#inventory!.entry!;
+    const { scope, binding } = source;
     this.#config({ unit: 'plugin_package', binding: entry.binding, authored: { ...entry.authored, enabled: true,
-      reference: { ...ref.source, ...(ref.release.kind === 'version' && { version: ref.release.version }) } } });
+      reference: { scope, binding, ...(release.kind === 'version' && { version: release.version }) } } });
   }
   #actions(): Choice[] {
     const inventory = this.#inventory;
@@ -176,7 +178,13 @@ export class PluginPanel implements PopupContent {
     const choices: Choice[] = [];
     const add = (label: string, choose: () => void) => choices.push({ label, choose });
     if (this.#scope === 'session' ? page.session?.session_id === this.#options.session?.sessionId : page.document_revision) {
-      if (this.#scope !== 'session' && (entry.installation || entry.authored?.reference)) add(`Enable in ${scope}`, () => this.#config({ unit: 'plugin_package', binding: entry.binding, authored: { ...entry.authored, enabled: true } }));
+      if (this.#scope !== 'session') {
+        const user = this.#scope === 'workspace' && inventory.references.find(ref => ref.source.scope === 'user');
+        const reference = entry.authored?.reference ?? (!entry.installation && user
+          ? { scope: user.source.scope, binding: user.source.binding } : undefined);
+        if (entry.installation || reference) add(`Enable in ${scope}`, () => this.#config({ unit: 'plugin_package', binding: entry.binding,
+          authored: { ...entry.authored, enabled: true, ...(reference && { reference }) } }));
+      }
       for (const ref of inventory.references) add(`Bind in ${scope} · ${referenceLabel(ref)}`, () => this.#bind(ref));
       add(`Disable in ${scope}`, () => this.#scope === 'session' ? this.#sessionEdit({kind: 'disabled'}) : this.#config({unit: 'plugin_package', binding: entry.binding, authored: {...entry.authored, enabled: false}}));
       if (entry.local_override || entry.authored) add(`Restore inheritance in ${scope}`, () => this.#scope === 'session' ? this.#sessionEdit(null) : this.#config({unit: 'plugin_package', binding: entry.binding, authored: null}));

@@ -15,7 +15,8 @@ use rustx_confined_fs::PackageDirectory;
 use rustx_execution_protocol::{
     EntryKind,
     skills::{
-        MAX_PACKAGE_ENTRIES, MAX_SKILL_BYTES, PackageCollection, Reply, Request, valid_package_path,
+        MAX_PACKAGE_ENTRIES, MAX_PLUGIN_DENIALS, MAX_SKILL_BYTES, PLUGIN_IMPORT_DENIALS,
+        PackageCollection, Reply, Request, valid_package_path,
     },
 };
 use rustx_execution_server::{LocalConnection, WriteOutcomeUnknown};
@@ -226,10 +227,6 @@ pub(crate) fn conflict(target: &SourceTarget, expected: &str, actual: &str) -> S
     }
 }
 
-pub(crate) fn log_denied_path(path: &Path) {
-    tracing::warn!(relative_location = %path.display(), "Skipped a broken link or a link outside the plugin package");
-}
-
 fn import_source_denied() -> SettingsError {
     SettingsError::TransferRejected(
         crate::local_runtime::configuration::settings::TransferRejection::PluginImportSourceDenied,
@@ -280,8 +277,7 @@ fn manifest_bytes(root: &PackageDirectory, path: &Path) -> io::Result<Vec<u8>> {
 }
 
 pub(crate) struct LocalInstallation {
-    collection: SourceDirectory,
-    _lock: File,
+    owner: SourceDirectory,
     stage: tempfile::TempDir,
     private: PackageDirectory,
     path: PathBuf,
@@ -299,11 +295,8 @@ impl LocalInstallation {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
         let private = PackageDirectory::open(stage.path())?;
-        let lock = owner.lock(OsStr::new("plugins"))?;
-        let collection = SourceDirectory::create_directory(&path)?;
         Ok(Self {
-            collection,
-            _lock: lock,
+            owner,
             stage,
             private,
             path,
@@ -315,7 +308,7 @@ impl LocalInstallation {
         source: &ImportSource,
         binding: &PluginBindingKey,
         authorize: impl FnOnce() -> Result<(), SettingsError>,
-    ) -> Result<(), SettingsError> {
+    ) -> Result<Vec<PathBuf>, SettingsError> {
         let manifest = source.manifest_digest()?;
         mkdirat(
             self.private.descriptor(),
@@ -329,6 +322,7 @@ impl LocalInstallation {
             remaining: MAX_SKILL_BYTES,
             entries: MAX_PACKAGE_ENTRIES,
             deadline: deadline(),
+            denied: Vec::new(),
         };
         match source {
             ImportSource::Server { root, path, .. } => {
@@ -354,13 +348,27 @@ impl LocalInstallation {
         {
             return Err(SettingsError::Invalid);
         }
+        if !budget.denied.is_empty() {
+            let mut report = create_file(&destination, OsStr::new(PLUGIN_IMPORT_DENIALS), false)
+                .map_err(source_io)?;
+            serde_json::to_writer(&mut report, &budget.denied)
+                .map_err(io::Error::other)
+                .map_err(source_io)?;
+            report.sync_all().map_err(source_io)?;
+            rustix::fs::fsync(destination.descriptor())
+                .map_err(io::Error::from)
+                .map_err(source_io)?;
+        }
+        let _lock = self.owner.lock(OsStr::new("plugins")).map_err(source_io)?;
+        let collection_directory =
+            SourceDirectory::create_directory(&self.path).map_err(source_io)?;
         authorize()?;
         let publish = || {
             source.verify()?;
             self.private.verify()?;
             destination.verify()?;
             let collection = PackageDirectory::open(&self.path)?;
-            if !self.collection.holds() {
+            if !collection_directory.holds() {
                 return Err(io::ErrorKind::PermissionDenied.into());
             }
             renameat_with(
@@ -381,22 +389,28 @@ impl LocalInstallation {
             _ => publish(),
         };
         result.map_err(source_io)?;
-        self.collection
+        collection_directory
             .confirm()
-            .map_err(|_| SettingsError::Committed)
+            .map_err(|_| SettingsError::Committed)?;
+        Ok(budget.denied)
     }
 
     pub(crate) fn remove(
         &self,
         binding: &PluginBindingKey,
         expected: &str,
+        authorize: impl FnOnce() -> Result<(), SettingsError>,
     ) -> Result<(), SettingsError> {
+        let _lock = self.owner.lock(OsStr::new("plugins")).map_err(source_io)?;
+        let collection_directory =
+            SourceDirectory::create_directory(&self.path).map_err(source_io)?;
+        authorize()?;
         let collection = PackageDirectory::open(&self.path).map_err(source_io)?;
         self.private.verify().map_err(source_io)?;
         let stamp = collection
             .entry_metadata(Path::new(binding.as_str()))
             .map_err(source_io)?;
-        if stamp.revision != expected || !stamp.is_directory || !self.collection.holds() {
+        if stamp.revision != expected || !stamp.is_directory || !collection_directory.holds() {
             return Err(SettingsError::Invalid);
         }
         renameat_with(
@@ -408,7 +422,7 @@ impl LocalInstallation {
         )
         .map_err(io::Error::from)
         .map_err(source_io)?;
-        self.collection
+        collection_directory
             .confirm()
             .map_err(|_| SettingsError::Committed)
     }
@@ -418,9 +432,15 @@ struct CopyBudget {
     remaining: u64,
     entries: usize,
     deadline: Instant,
+    denied: Vec<PathBuf>,
 }
 
 impl CopyBudget {
+    fn deny(&mut self, path: PathBuf) {
+        if self.denied.len() < MAX_PLUGIN_DENIALS {
+            self.denied.push(path);
+        }
+    }
     fn entry(&mut self, name: &Path) -> io::Result<()> {
         self.entries = self
             .entries
@@ -459,13 +479,16 @@ impl CopyBudget {
         let source = root.descend(&directory.relative_path)?;
         for name in source.names(self.entries)? {
             let path = relative.join(&name);
+            if path == Path::new(PLUGIN_IMPORT_DENIALS) {
+                continue;
+            }
             self.entry(&path)?;
             let resolution = root.resolve_resource(physical, &path)?;
             let Some(observed) = resolution.entry else {
                 if resolution.link_paths.is_empty() {
                     return Err(io::ErrorKind::AlreadyExists.into());
                 }
-                log_denied_path(&path);
+                self.deny(path);
                 continue;
             };
             if observed.metadata.is_directory {
@@ -543,6 +566,9 @@ impl CopyBudget {
             listing = Some(page.revision);
             for entry in page.entries {
                 let child = relative.join(&entry.name);
+                if child == Path::new(PLUGIN_IMPORT_DENIALS) {
+                    continue;
+                }
                 self.entry(&child)?;
                 let Some(resolved) = connection
                     .resolve_plugin_import_entry_until(root, &child, authority, self.deadline)?
@@ -551,7 +577,7 @@ impl CopyBudget {
                     if entry.metadata.kind != EntryKind::Symlink {
                         return Err(io::ErrorKind::AlreadyExists.into());
                     }
-                    log_denied_path(&child);
+                    self.deny(child);
                     continue;
                 };
                 match resolved.1.kind {

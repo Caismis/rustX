@@ -1,5 +1,5 @@
 import { useRef, useState, type ReactNode } from 'react';
-import type { PluginComponent, PluginDiagnostic, PluginInventoryEntry, PluginInventoryPage, McpProbeResult, ResourcePermissionSet } from '../../../../../protocol/app-server/v85';
+import type { PluginComponent, PluginDiagnostic, PluginInventoryEntry, PluginInventoryPage, PluginSourceId, McpProbeResult, ResourcePermissionSet } from '../../../../../protocol/app-server/v85';
 import { useTranslation } from '../../../locale/react';
 import { catalogCss } from '../../../presentation/catalog/catalogCss';
 import { Button } from '../../../presentation/primitives/Button';
@@ -69,10 +69,11 @@ export function PluginDetail({ entry, page, details, enabled, scope, scopeLabel,
     ...(entry.installation_revision ? [{ id: 'remove', label: tx('resources:plugins.remove'), disabled: !canRemove }] : []),
   ];
   const userReference = details?.find(row => row.kind === 'reference' && row.item.source.scope === 'user');
+  const relativeSource = ({ scope, binding }: PluginSourceId) => ({ scope, binding });
   const inheritedSource = scope === 'workspace' && entry.effective_ref?.source.scope === 'user'
-    ? entry.effective_ref.source : undefined;
+    ? relativeSource(entry.effective_ref.source) : undefined;
   const reference = entry.authored?.reference ?? inheritedSource ?? (scope === 'workspace' && !entry.installation
-    && userReference?.kind === 'reference' ? userReference.item.source : undefined);
+    && userReference?.kind === 'reference' ? relativeSource(userReference.item.source) : undefined);
   const toggleReference = entry.desired_enabled
     ? entry.authored?.reference ?? (entry.installation || inheritedSource?.binding !== entry.binding ? inheritedSource : undefined)
     : reference;

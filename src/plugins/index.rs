@@ -25,6 +25,8 @@ use std::{
 pub const PLUGIN_COLLECTION: &str = "plugins";
 pub const PLUGIN_REFRESH_STATE: &str = ".rustx-plugin-state.json";
 const MAX_INSTALLATIONS: usize = 128;
+// Fixed-size digest and generation pairs keep the entire state below the source file limit.
+const MAX_RELOADED_RELEASES: usize = 64;
 const MAX_CACHE_ENTRIES: usize = 512;
 const MAX_CACHE_BYTES: usize = 32 * 1024 * 1024;
 
@@ -77,7 +79,29 @@ impl PluginCacheKey {
 #[serde(deny_unknown_fields)]
 pub struct PluginRefreshState {
     #[serde(deserialize_with = "crate::runtime::workflow::deserialize_unique_map")]
-    pub revisions: BTreeMap<PluginBindingKey, String>,
+    revisions: BTreeMap<PluginBindingKey, PluginRefreshHistory>,
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub(crate) struct PluginRefreshHistory(Vec<(String, String)>);
+
+impl PluginRefreshHistory {
+    pub(crate) fn latest(&self) -> Option<&str> {
+        self.0.last().map(|(_, revision)| revision.as_str())
+    }
+
+    pub(crate) fn revision(&self, name: &str, release: &PluginRelease) -> Option<&str> {
+        let key = release_key(name, release);
+        self.0
+            .iter()
+            .find(|(id, _)| *id == key)
+            .map(|(_, revision)| revision.as_str())
+    }
+}
+
+fn release_key(name: &str, release: &PluginRelease) -> String {
+    evidence(b"rustx plugin refresh release v1\0", &(name, release))
 }
 
 impl PluginRefreshState {
@@ -87,10 +111,13 @@ impl PluginRefreshState {
     pub fn decode(bytes: &[u8]) -> io::Result<Self> {
         let state: Self = serde_json::from_slice(bytes).map_err(io::Error::other)?;
         if state.revisions.len() > MAX_INSTALLATIONS
-            || state
-                .revisions
-                .values()
-                .any(|value| !super::valid_refresh(value))
+            || state.revisions.values().any(|history| {
+                history.0.len() > MAX_RELOADED_RELEASES
+                    || history.0.iter().any(|(key, revision)| {
+                        !rustx_execution_protocol::skills::valid_cache_id(key)
+                            || !super::valid_refresh(revision)
+                    })
+            })
         {
             return Err(io::ErrorKind::InvalidData.into());
         }
@@ -102,17 +129,44 @@ impl PluginRefreshState {
     /// Rejects concurrent changes and attempts to exceed the document limit.
     pub(crate) fn advance(
         &mut self,
-        binding: PluginBindingKey,
+        reference: &PluginRef,
         expected: Option<&str>,
+        collection: &Path,
+        endpoint: Option<&LocalExecutionEndpoint>,
     ) -> io::Result<String> {
-        if self.revisions.get(&binding).map(String::as_str) != expected {
+        let binding = &reference.source.binding;
+        if self
+            .revisions
+            .get(binding)
+            .and_then(PluginRefreshHistory::latest)
+            != expected
+        {
             return Err(io::ErrorKind::AlreadyExists.into());
         }
-        if self.revisions.len() >= MAX_INSTALLATIONS && !self.revisions.contains_key(&binding) {
+        let signal = CancellationSignal::default();
+        let access = endpoint.map_or(CollectionAccess::Local, CollectionAccess::Workspace);
+        let children = access.children(collection, &ReadBudget::new(&signal))?;
+        let live: BTreeSet<_> = children
+            .iter()
+            .filter(|(_, kind)| *kind == EntryKind::Directory)
+            .map(|(name, _)| name.as_str())
+            .collect();
+        if !live.contains(binding.as_str()) {
+            return Err(io::ErrorKind::AlreadyExists.into());
+        }
+        self.revisions
+            .retain(|slot, _| live.contains(slot.as_str()));
+        if self.revisions.len() >= MAX_INSTALLATIONS && !self.revisions.contains_key(binding) {
             return Err(io::ErrorKind::FileTooLarge.into());
         }
+        let release = release_key(&reference.name, &reference.release);
         let revision = uuid::Uuid::new_v4().simple().to_string();
-        self.revisions.insert(binding, revision.clone());
+        let history = &mut self.revisions.entry(binding.clone()).or_default().0;
+        history.retain(|(key, _)| *key != release);
+        if history.len() == MAX_RELOADED_RELEASES {
+            history.remove(0);
+        }
+        history.push((release, revision.clone()));
         Ok(revision)
     }
 
@@ -129,7 +183,7 @@ impl PluginRefreshState {
 /// Rejects invalid state and concurrent replacement of the refresh document.
 pub fn force_local_plugin_refresh(
     agents: &Path,
-    binding: PluginBindingKey,
+    reference: &PluginRef,
     expected: Option<&str>,
 ) -> io::Result<String> {
     use std::io::Write;
@@ -148,7 +202,7 @@ pub fn force_local_plugin_refresh(
     } else {
         PluginRefreshState::default()
     };
-    let revision = state.advance(binding, expected)?;
+    let revision = state.advance(reference, expected, &agents.join(PLUGIN_COLLECTION), None)?;
     let bytes = state.encode()?;
     target
         .stage(|file| file.write_all(&bytes))?
@@ -161,6 +215,7 @@ pub fn force_local_plugin_refresh(
 pub struct PluginInstallation {
     pub reference: Option<PluginRef>,
     pub cache_key: Option<PluginCacheKey>,
+    pub(crate) refreshes: PluginRefreshHistory,
     pub descriptor: Option<Arc<PluginDescriptor>>,
     pub diagnostics: Vec<PluginDiagnostic>,
 }
@@ -285,7 +340,7 @@ impl PluginIndex {
                     return Err(io::ErrorKind::FileTooLarge.into());
                 }
                 let state = access
-                    .read_host_state(&state_path, &budget)?
+                    .read_host_state(&state_path, &budget, rustx_bounded_file::MAX_RESOURCE_BYTES)?
                     .as_deref()
                     .map(PluginRefreshState::decode)
                     .transpose()?
@@ -310,7 +365,7 @@ impl PluginIndex {
                             authority: authority.clone().unwrap_or_default(),
                             binding: binding.clone(),
                         },
-                        state.revisions.get(&binding).cloned(),
+                        state.revisions.get(&binding).cloned().unwrap_or_default(),
                         incarnation.map(|id| (id, load_components)),
                         &mut catalog.watch_paths,
                     );
@@ -362,13 +417,14 @@ impl PluginIndex {
         path: PathBuf,
         kind: EntryKind,
         source: PluginSourceId,
-        refresh: Option<String>,
+        refreshes: PluginRefreshHistory,
         incarnation: Option<(&str, bool)>,
         watch_paths: &mut PluginWatchPaths,
     ) -> PluginInstallation {
         let unavailable = |diagnostic| PluginInstallation {
             reference: None,
             cache_key: None,
+            refreshes: PluginRefreshHistory::default(),
             descriptor: None,
             diagnostics: vec![diagnostic],
         };
@@ -380,6 +436,7 @@ impl PluginIndex {
                 "Installation must be a real directory under the plugin collection. Symlinked installation directories are unsupported.",
             ));
         }
+        let report = path.join(rustx_execution_protocol::skills::PLUGIN_IMPORT_DENIALS);
         let reader = match PackageReader::open(access, path, budget) {
             Ok(reader) => reader,
             Err(error) => {
@@ -391,28 +448,34 @@ impl PluginIndex {
                 ));
             }
         };
-        let (manifest, diagnostics) = read_manifest(&reader);
+        let (manifest, mut diagnostics) = read_manifest(&reader);
         for path in &*reader.manifest_paths.borrow() {
             watch_file(watch_paths, path);
         }
+        diagnostics.extend(import_diagnostics(access, budget, &report));
         let Some(manifest) = manifest else {
             return PluginInstallation {
                 reference: None,
                 cache_key: None,
+                refreshes,
                 descriptor: None,
                 diagnostics,
             };
         };
+        let release = manifest.version.clone().into();
         let reference = PluginRef {
             source,
             name: manifest.name.clone(),
-            release: manifest.version.clone().into(),
-            refresh,
+            refresh: refreshes
+                .revision(&manifest.name, &release)
+                .map(str::to_owned),
+            release,
         };
         let Some((incarnation, load_components)) = incarnation else {
             return PluginInstallation {
                 reference: Some(reference),
                 cache_key: None,
+                refreshes,
                 descriptor: None,
                 diagnostics,
             };
@@ -422,6 +485,7 @@ impl PluginIndex {
             return PluginInstallation {
                 reference: Some(reference),
                 cache_key: Some(key),
+                refreshes,
                 descriptor: Some(Arc::new(PluginDescriptor {
                     manifest,
                     skills: Vec::new(),
@@ -447,6 +511,7 @@ impl PluginIndex {
         PluginInstallation {
             reference: Some(reference),
             cache_key: Some(key),
+            refreshes,
             diagnostics: descriptor.diagnostics.clone(),
             descriptor: Some(descriptor),
         }
@@ -489,6 +554,25 @@ impl PluginIndex {
         });
         descriptor
     }
+}
+
+fn import_diagnostics(
+    access: CollectionAccess<'_>,
+    budget: &ReadBudget<'_>,
+    report: &Path,
+) -> Vec<PluginDiagnostic> {
+    use rustx_execution_protocol::skills::{MAX_PLUGIN_DENIAL_BYTES, valid_plugin_denials};
+
+    access
+        .read_host_state(report, budget, MAX_PLUGIN_DENIAL_BYTES)
+        .ok()
+        .flatten()
+        .and_then(|bytes| serde_json::from_slice::<Vec<PathBuf>>(&bytes).ok())
+        .filter(|paths| valid_plugin_denials(paths))
+        .unwrap_or_default()
+        .iter()
+        .map(|path| PluginDiagnostic::skipped_link(path))
+        .collect()
 }
 
 pub(crate) fn local_manifest_watch_paths(collection: &Path) -> PluginWatchPaths {

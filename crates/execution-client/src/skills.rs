@@ -265,6 +265,7 @@ impl UserSkills {
                     binding,
                     workspace_authority,
                     manifest_digest,
+                    denied_paths,
                 } => {
                     super::plugin_packages::validate_binding(binding)?;
                     let workspace =
@@ -273,7 +274,7 @@ impl UserSkills {
                         &workspace,
                         workspace_authority,
                         binding,
-                        manifest_digest,
+                        (manifest_digest, denied_paths),
                         arbitration,
                     )
                 }

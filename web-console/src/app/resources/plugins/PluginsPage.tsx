@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import clsx from 'clsx';
-import type { PluginDirectoryOperation, PluginListTarget, PluginSection } from '../../../../../protocol/app-server/v85';
+import type { PluginDiagnostic, PluginDirectoryOperation, PluginListTarget, PluginSection } from '../../../../../protocol/app-server/v85';
 import type { AppServerClient } from '../../../client/app-server';
 import { useTranslation } from '../../../locale/react';
 import { CatalogSearch, CatalogViewSwitch, type CatalogView } from '../../../presentation/catalog/CatalogControls';
@@ -143,6 +143,7 @@ function PluginInventory({ client, visible, read, hostCall, directTarget, scope,
   const [view, setView] = useState<CatalogView>('cards');
   const [importing, setImporting] = useState(false);
   const [notice, setNotice] = useState<'saved' | 'imported' | 'removed' | 'refreshed' | 'same-version'>();
+  const [importDiagnostics, setImportDiagnostics] = useState<PluginDiagnostic[]>([]);
   const heading = useRef<HTMLHeadingElement>(null);
   const detail = useRef<HTMLDivElement>(null);
   useEffect(() => { if (entry) detail.current?.querySelector<HTMLButtonElement>('header button')?.focus(); }, [entry?.binding]);
@@ -151,19 +152,22 @@ function PluginInventory({ client, visible, read, hostCall, directTarget, scope,
   useEffect(() => {
     if (!binding && returnFocus.current) { returnFocus.current = false; heading.current?.focus(); }
   }, [binding]);
-  const write = (mutation: PluginSourceMutation, after: () => void) => {
+  const write = (mutation: PluginSourceMutation, after: (diagnostics: PluginDiagnostic[]) => void) => {
     const revision = mutation.kind === 'config' ? page?.document_revision : page?.directory_revision;
     if (!page || !revision) return Promise.resolve(false);
     return catalog.run(async current => {
       if (hostCall && page.target.kind === 'workspace') {
-        await hostCall({ kind: 'plugin_write', expected_directory: page.target.directory, expected_revision: revision, mutation }, current);
+        const result = await hostCall({ kind: 'plugin_write', expected_directory: page.target.directory, expected_revision: revision, mutation }, current);
+        if (result.kind === 'plugin_write') return result.diagnostics ?? [];
       } else if (directTarget && directTarget.kind !== 'session') {
         const { execution_session, ...target } = directTarget.kind === 'workspace' ? directTarget : { ...directTarget, execution_session: undefined };
-        await client.request({ method: 'configuration/sourceWrite', params: { target, execution_session, expected_revision: revision, mutation } }, 'sources_written', undefined, current);
+        const result = await client.request({ method: 'configuration/sourceWrite', params: { target, execution_session, expected_revision: revision, mutation } }, 'sources_written', undefined, current);
+        return result.diagnostics ?? [];
       }
+      throw new Error(tx('resources:scope.unavailable'));
     }, after);
   };
-  const directory = (operation: PluginDirectoryOperation, after: () => void) => write({ kind: 'plugin_directory', operation }, after);
+  const directory = (operation: PluginDirectoryOperation, after: (diagnostics: PluginDiagnostic[]) => void) => write({ kind: 'plugin_directory', operation }, after);
   const refresh = (binding: string, expected_revision: string, force: boolean) => {
     const params = { binding, expected_revision, force };
     void catalog.run(async current => {
@@ -193,7 +197,10 @@ function PluginInventory({ client, visible, read, hostCall, directTarget, scope,
     {catalog.stale && (!catalog.connected || catalog.readError || page?.authority === 'last_observed') && <p role="status" className={catalogCss.banner}>{tx('resources:plugins.last-observed')}</p>}
     {page?.authority === 'unavailable' && <p role="status" className={catalogCss.banner}>{tx('resources:scope.unavailable')}</p>}
     {catalog.error && <p role="alert" className={catalogCss.banner}>{catalog.uncertain && <>{tx('resources:plugins.write-failed')}{' '}</>}{catalog.error}</p>}
-    {!catalog.error && notice && <p role="status" className={catalogCss.banner}>{tx(`resources:plugins.notice-${notice}`)}</p>}
+    <div role="status">{!catalog.error && notice && <>
+      <p className={catalogCss.banner}>{tx(`resources:plugins.notice-${notice}`)}</p>
+      {notice === 'imported' && <PluginDiagnostics diagnostics={importDiagnostics} />}
+    </>}</div>
   </>;
   const needle = query.trim().toLocaleLowerCase();
   const matches = rows.filter(row => {
@@ -242,7 +249,9 @@ function PluginInventory({ client, visible, read, hostCall, directTarget, scope,
       </div>
       {importing && <PluginDirectoryForm scope={scopeLabel} clientSource={clientSource} busy={catalog.busy} editable={editable && !!page?.directory_revision}
         close={() => setImporting(false)} submit={async (binding, source) => {
-          if (!await directory({ kind: 'import', binding, source }, () => { setNotice('imported'); setImporting(false); })) throw new Error();
+          if (!await directory({ kind: 'import', binding, source }, diagnostics => {
+            setImportDiagnostics(diagnostics); setNotice('imported'); setImporting(false);
+          })) throw new Error();
         }} />}
     </div>}
   </section>;

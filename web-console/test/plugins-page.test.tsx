@@ -37,7 +37,10 @@ const open = async (globalEnabled = true, preparationDiagnostic?: string) => {
     if (mutation.kind === 'config' && mutation.mutation.unit === 'plugin_tool_selection' && mutation.mutation.edit.kind === 'tool') {
       selection = [...selection, mutation.mutation.edit.raw_tool];
     }
-    return { type: 'sources_written', revision: `doc-${revision}`, configuration_revision: String(revision) };
+    const diagnostics = mutation.kind === 'plugin_directory' && mutation.operation.kind === 'import' ? [
+      { boundary: { kind: 'package_path' as const }, code: 'invalid' as const, severity: 'warning' as const, relative_location: 'assets/broken', message: 'Skipped a broken link' },
+    ] : undefined;
+    return { type: 'sources_written', revision: `doc-${revision}`, configuration_revision: String(revision), diagnostics };
   });
   function page(scope: 'user' | 'workspace', section?: string | null): PluginInventoryPage {
     const provenance = { binding: 'cad', reference };
@@ -120,9 +123,11 @@ it.each([true, false])('binds the Global installation when enabling in Workspace
     await screen.findByText('Explicitly disabled here');
   }
   fireEvent.click(button('Enable in this workspace'));
-  await waitFor(() => expect(workspace.mock.calls.filter(([, , op]) => op.kind === 'plugin_write').at(-1)?.[2]).toMatchObject({
-    mutation: { mutation: { authored: { enabled: true, reference: reference.source } } },
+  const write = () => workspace.mock.calls.filter(([, , op]) => op.kind === 'plugin_write').at(-1)?.[2];
+  await waitFor(() => expect(write()).toMatchObject({
+    mutation: { mutation: { authored: { enabled: true, reference: { scope: 'user', binding: 'cad' } } } },
   }));
+  expect(write()).toHaveProperty('mutation.mutation.authored.reference', { scope: 'user', binding: 'cad' });
   await screen.findByRole('button', { name: 'Disable in this workspace' });
   expect(screen.queryByText('Unavailable', { exact: true })).toBeNull();
 });
@@ -187,6 +192,7 @@ it('confirms server directory changes and restores focus after removal', async (
   fireEvent.change(form.getByLabelText('Installation name'), { target: { value: 'cad' } });
   fireEvent.click(form.getByRole('button', { name: 'Import plugin directory' }));
   await screen.findByRole('listitem', { name: 'CAD helper' });
+  expect(await screen.findByText('assets/broken')).toBeTruthy();
   expect(request.mock.calls.flatMap(([op]) => op.method === 'configuration/sourceWrite' ? [op.params] : [])).toMatchObject([
     { target: { kind: 'user' }, expected_revision: 'directory-1', mutation: { kind: 'plugin_directory', operation: { kind: 'remove', binding: 'cad', expected_installation: 'install-1' } } },
     { target: { kind: 'user' }, expected_revision: 'directory-2', mutation: { kind: 'plugin_directory', operation: { kind: 'import', binding: 'cad', source: { kind: 'server', directory: '/home/user/cad' } } } },

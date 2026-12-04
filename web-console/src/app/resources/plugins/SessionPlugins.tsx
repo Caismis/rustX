@@ -1,5 +1,5 @@
 import { useId, useMemo, useState } from 'react';
-import type { PluginInventoryEntry, PluginRef, PluginSection, SessionPluginOverride } from '../../../../../protocol/app-server/v85';
+import type { PluginInventoryEntry, PluginPin, PluginRef, PluginSection, SessionPluginOverride } from '../../../../../protocol/app-server/v85';
 import type { AppServerClient } from '../../../client/app-server';
 import { useTranslation } from '../../../locale/react';
 import { Button } from '../../../presentation/primitives/Button';
@@ -8,8 +8,8 @@ import { pluginInput } from './PluginDirectoryForm';
 import { pluginList, usePluginCatalog, usePluginConnection } from './usePluginCatalog';
 
 const referenceSection: readonly PluginSection[] = ['references'];
-const referenceKey = (ref: PluginRef) => JSON.stringify([ref.source.scope, ref.source.authority, ref.source.binding,
-  ref.name, ref.release.kind === 'version' ? ref.release.version : null, ref.refresh ?? null]);
+const referenceKey = (ref: PluginPin) => JSON.stringify([ref.source.scope, ref.source.authority, ref.source.binding,
+  ref.name, ref.release.kind === 'version' ? ref.release.version : null]);
 
 export function SessionPlugins({ client, sessionId }: { client: AppServerClient; sessionId: string }) {
   const { state } = usePluginConnection(client);
@@ -78,7 +78,8 @@ function SessionChoice({ entry, refs, enabled, save }: {
   return <form className="grid gap-2" onSubmit={event => {
     event.preventDefault();
     if (enabled && choice !== authored && (ref || choice === 'inherit' || choice === 'disabled')) {
-      save(ref ? { kind: 'bind', reference: ref } : choice === 'disabled' ? { kind: 'disabled' } : null);
+      save(ref ? { kind: 'bind', reference: { source: ref.source, name: ref.name, release: ref.release } }
+        : choice === 'disabled' ? { kind: 'disabled' } : null);
     }
   }}>
     <label className="grid gap-1">{tx('resources:plugins.session-choose', { p0: entry.binding })}

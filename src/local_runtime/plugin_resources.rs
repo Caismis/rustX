@@ -261,9 +261,11 @@ impl PluginBindingSet {
             ) {
                 Ok(retained) => {
                     plugin.descriptor = retained.descriptor.clone();
-                    binding
-                        .diagnostics
-                        .clone_from(&retained.descriptor.diagnostics);
+                    for diagnostic in &retained.descriptor.diagnostics {
+                        if !binding.diagnostics.contains(diagnostic) {
+                            binding.diagnostics.push(diagnostic.clone());
+                        }
+                    }
                     if live
                         && let Some(entry) =
                             catalog.installations.get_mut(&reference.source.binding)
@@ -397,7 +399,11 @@ fn resolve_candidate(
         };
         return (state, installation.diagnostics.clone());
     };
-    let stale_pin = pin.filter(|pin| *pin != reference);
+    let stale_pin = pin.filter(|pin| {
+        pin.source != reference.source
+            || pin.name != reference.name
+            || pin.release != reference.release
+    });
     if stale_pin.is_some_and(|pin| {
         !retained_pins
             || pin.source != reference.source
@@ -405,17 +411,25 @@ fn resolve_candidate(
     }) || selector.is_some_and(|selector| !matches_selector(selector, reference))
     {
         return unavailable(
-            "The selected source authority, version or refresh no longer matches the installation",
+            "The selected source authority or version no longer matches the installation",
         );
     }
-    let reference = pin.unwrap_or(reference).clone();
-    let mut cache_key = cache_key.clone();
-    if stale_pin.is_some_and(|pin| {
-        pin.name != cache_key.name || pin.release != cache_key_reference_release(&cache_key)
-    }) {
-        cache_key = PluginCacheKey::for_binding(&reference, "");
-    }
-    cache_key.refresh.clone_from(&reference.refresh);
+    let (reference, cache_key) = stale_pin.map_or_else(
+        || (reference.clone(), cache_key.clone()),
+        |pin| {
+            let reference = PluginRef {
+                source: pin.source.clone(),
+                name: pin.name.clone(),
+                release: pin.release.clone(),
+                refresh: installation
+                    .refreshes
+                    .revision(&pin.name, &pin.release)
+                    .map(str::to_owned),
+            };
+            let cache_key = PluginCacheKey::for_binding(&reference, "");
+            (reference, cache_key)
+        },
+    );
     // Session chooses bytes. The applicable host policy still belongs to the same installation.
     let policy = policy.or_else(|| {
         shadowed.iter().rev().find_map(|lower| {
@@ -443,15 +457,6 @@ fn resolve_candidate(
         PluginBindingState::Enabled(Box::new(effective)),
         installation.diagnostics.clone(),
     )
-}
-
-fn cache_key_reference_release(key: &PluginCacheKey) -> PluginRelease {
-    match &key.release {
-        crate::plugins::PluginCacheRelease::Declared(version) => {
-            PluginRelease::Version(version.clone())
-        }
-        crate::plugins::PluginCacheRelease::Binding(_) => PluginRelease::Unversioned,
-    }
 }
 
 fn matches_selector(selector: &PluginSourceSelector, reference: &PluginRef) -> bool {

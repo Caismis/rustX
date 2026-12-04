@@ -65,7 +65,10 @@ test('pre-Session Global inventory supports Server import and marks both missing
   h.text('demo'); h.key('\r'); h.text('/incoming/demo'); h.key('\r');
   const write = await h.transport.nextPending('configuration/sourceWrite');
   assert.deepEqual(write.params, {target:{kind:'user'}, expected_revision:'directory', mutation:{kind:'plugin_directory',operation:{kind:'import',binding:'demo',source:{kind:'server',directory:'/incoming/demo'}}}});
-  h.transport.respond(write.id, {type:'sources_written', revision:'new', configuration_revision:'1'}); await turn();
+  h.transport.respond(write.id, {type:'sources_written', revision:'new', configuration_revision:'1', diagnostics: [
+    {boundary:{kind:'package_path'},code:'invalid',severity:'warning',relative_location:'assets/broken',message:'Skipped a broken link'},
+  ]}); await turn();
+  assert.match(h.screen(), /assets\/broken/);
   h.key('\t'); await turn(); assert.match(h.screen(), /Choose a Session first/);
 });
 
@@ -113,10 +116,25 @@ test('Workspace member edits and package actions use the listed document CAS. Co
   assert.deepEqual(write.params, {...address,expected_revision:'directory',mutation:{kind:'plugin_directory',operation:{kind:'import',binding:'demo',source:{kind:'client',workspace:'/work/project',execution_session:h.session.sessionId,relative_directory:'incoming/demo'}}}});
 });
 
+test('Workspace enable follows the User installation without pinning it', async t => {
+  const h = await openPanel(t);
+  delete h.entry.installation;
+  h.entry.desired_enabled = false;
+  h.key('\t'); await turn(); await h.details();
+  await h.action('Enable in Workspace');
+  const write = await h.transport.nextPending('configuration/sourceWrite');
+  const mutation = {
+    kind:'config', mutation:{unit:'plugin_package',binding:'cad',authored:{enabled:true,reference:{scope:'user',binding:'cad'}}},
+  };
+  assert.equal(write.method, 'configuration/sourceWrite');
+  assert.deepEqual(write.params.mutation, mutation);
+});
+
 test('Session bind, disable and restore send one choice under the Session settings revision', async t => {
   const h = await openPanel(t);
   h.key('\t'); h.key('\t'); await turn(); await h.details();
-  for (const [label, value] of [['Bind in Session',{kind:'bind',reference}],['Disable in Session',{kind:'disabled'}],['Restore inheritance',null]] as const) {
+  const pin = {source:reference.source,name:reference.name,release:reference.release};
+  for (const [label, value] of [['Bind in Session',{kind:'bind',reference:pin}],['Disable in Session',{kind:'disabled'}],['Restore inheritance',null]] as const) {
     await h.action(label); const write = await h.transport.nextPending('session/inputsWrite');
     assert.deepEqual(write.params, {session_id:h.session.sessionId, expected_revision:7, plugin_edit:{binding:'cad',value}});
     h.entry.local_override = value; h.transport.respond(write.id,{type:'session_inputs_written',revision:8}); await turn();

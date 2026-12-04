@@ -70,6 +70,20 @@ impl PluginDiagnostic {
         }
     }
 
+    pub(crate) fn skipped_link(path: &std::path::Path) -> Self {
+        let path = path.to_string_lossy();
+        let location = match path.char_indices().nth(512) {
+            Some((at, _)) => format!("{}…", &path[..at]),
+            None => path.into_owned(),
+        };
+        Self::new(
+            PluginBoundary::PackagePath,
+            PluginDiagnosticCode::Invalid,
+            location,
+            "Skipped a broken link or a link outside the plugin package",
+        )
+    }
+
     pub(crate) fn at_field(mut self, field: &str) -> Self {
         self.field = Some(field.chars().take(128).collect());
         self

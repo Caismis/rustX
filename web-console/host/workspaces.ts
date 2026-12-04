@@ -731,8 +731,8 @@ export class LocalWorkspaceHost implements ProductHostWorkspaces {
           } else if (mutation?.kind !== 'config' || !['plugin_package', 'plugin_skill_selected', 'plugin_tool_selection', 'plugin_mcp_policy'].includes(mutation.mutation?.unit)) {
             throw new WorkspaceHostError('Expected a Plugin mutation');
           }
-          const { revision } = await client.call('configuration/sourceWrite', { target, execution_session, expected_revision, mutation }, 'sources_written');
-          return { kind: 'plugin_write', revision };
+          const { revision, diagnostics } = await client.call('configuration/sourceWrite', { target, execution_session, expected_revision, mutation }, 'sources_written');
+          return { kind: 'plugin_write', revision, diagnostics };
         }
         case 'plugin_mcp_catalog': {
           const { result } = await client.call('mcp/catalog', { ...plugin.query, target, execution_session }, 'mcp_probe');

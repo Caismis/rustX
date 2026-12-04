@@ -2,9 +2,7 @@ use super::{ApplyUnit, Fixture, UnitApplication, applied, bounded};
 use crate::local_runtime::configuration::settings::SourceTarget;
 use crate::local_runtime::session_runtime_manager::LocalExecutionEndpoint;
 use crate::local_runtime::session_runtime_manager::RetainedPlugin;
-use crate::plugins::{
-    PluginBindingKey, PluginCacheKey, PluginRef, PluginRelease, force_local_plugin_refresh,
-};
+use crate::plugins::{PluginCacheKey, PluginRef, PluginRelease, force_local_plugin_refresh};
 use crate::runtime::{CancellationSignal, RuntimeResourceSnapshot};
 use rustx_execution_protocol::skills::PLUGIN_DATA;
 use std::os::unix::fs::{PermissionsExt as _, symlink};
@@ -384,12 +382,14 @@ async fn plug641_p3_version_and_force_move_directory_and_adopted_binding() {
         assert_executed(&second, "second");
 
         package(&agents, Some("2"), "forced");
-        force_local_plugin_refresh(
-            &agents,
-            PluginBindingKey::try_from("fixture".to_owned()).unwrap(),
-            None,
-        )
-        .unwrap();
+        let registration = crate::tools::mcp::plugin_registration("fixture", "tools");
+        let reference = &second.capability().mcp_servers()[&registration]
+            .plugin
+            .as_ref()
+            .unwrap()
+            .provenance
+            .reference;
+        force_local_plugin_refresh(&agents, reference, None).unwrap();
         reconcile(&fixture, &SourceTarget::User).await;
         let forced = resources(&fixture);
         assert_ne!(forced.revision(), second.revision());
@@ -515,8 +515,11 @@ async fn plug641_p3_restart_restores_exact_pin_or_reports_missing() {
                 .capture_plugins(None, None, Some("fixture"))
         };
         let row = capture().user.installations.into_values().next().unwrap();
+        force_local_plugin_refresh(&agents, row.reference.as_ref().unwrap(), None).unwrap();
+        let row = capture().user.installations.into_values().next().unwrap();
         let reference = row.reference.unwrap();
         let key = row.cache_key.unwrap();
+        assert!(reference.refresh.is_some());
         let old = retain_request(endpoint(&fixture), reference.clone(), key, Some(source))
             .await
             .unwrap()
@@ -537,7 +540,11 @@ async fn plug641_p3_restart_restores_exact_pin_or_reports_missing() {
             ..reference.clone()
         };
         for (reference, expected) in [(reference, true), (missing, false)] {
-            let pins = [(binding.clone(), SessionPluginOverride::Bind(reference))].into();
+            let pins = [(
+                binding.clone(),
+                SessionPluginOverride::Bind((&reference).into()),
+            )]
+            .into();
             let mut resolved = PluginBindingSet::resolve_for_binding(
                 &catalogs,
                 &std::collections::BTreeMap::new(),
@@ -626,12 +633,7 @@ async fn plug641_p3_nonversioned_reconnect_and_refresh_reload_once() {
             std::fs::read(second.root.join("bin/sibling.txt")).unwrap(),
             b"new Client"
         );
-        force_local_plugin_refresh(
-            &agents,
-            PluginBindingKey::try_from("fixture".to_owned()).unwrap(),
-            None,
-        )
-        .unwrap();
+        force_local_plugin_refresh(&agents, &capture(&first_endpoint).0, None).unwrap();
         let forced = copy(first_endpoint.clone(), capture(&first_endpoint), true)
             .await
             .unwrap()

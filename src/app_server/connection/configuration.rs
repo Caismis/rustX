@@ -109,7 +109,7 @@ impl AppServerConnection {
                 let client_source = client_import(&operation).is_some();
                 tokio::task::spawn_blocking(move || {
                     let _owner = owner;
-                    let receipt = manager
+                    let (receipt, diagnostics) = manager
                         .write_plugin_directory(
                             &target,
                             target.workspace().and(endpoint.as_ref()),
@@ -121,6 +121,7 @@ impl AppServerConnection {
                     Ok(MethodResult::SourcesWritten {
                         revision: receipt.revision,
                         configuration_revision: receipt.configuration_revision,
+                        diagnostics,
                     })
                 })
                 .await
@@ -924,6 +925,7 @@ impl AppServerConnection {
                                         Ok(MethodResult::SourcesWritten {
                                             revision: receipt.revision,
                                             configuration_revision: receipt.configuration_revision,
+                                            diagnostics: Vec::new(),
                                         })
                                     })
                                     .await
@@ -1000,6 +1002,7 @@ impl AppServerConnection {
                 Ok(MethodResult::SourcesWritten {
                     revision: receipt.revision,
                     configuration_revision: receipt.configuration_revision,
+                    diagnostics: Vec::new(),
                 })
             }
             Method::SessionInputsWrite {

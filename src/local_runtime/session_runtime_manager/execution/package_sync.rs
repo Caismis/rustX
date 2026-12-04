@@ -38,7 +38,7 @@ impl LocalExecutionEndpoint {
         source: &crate::local_runtime::plugin_management::directory::ImportSource,
         binding: &crate::plugins::PluginBindingKey,
         authority: &str,
-    ) -> Result<(), crate::local_runtime::configuration::settings::SettingsError> {
+    ) -> Result<Vec<PathBuf>, crate::local_runtime::configuration::settings::SettingsError> {
         use crate::local_runtime::plugin_management::directory::{deadline, source_io};
         let digest = source.manifest_digest()?;
         let end = deadline();
@@ -90,19 +90,17 @@ impl LocalExecutionEndpoint {
                 } else {
                     return Err(io::ErrorKind::InvalidInput.into());
                 };
-                for path in denied_paths {
-                    crate::local_runtime::plugin_management::directory::log_denied_path(&path);
-                }
                 source.verify()?;
                 let request = Request::PublishPluginInstallation {
                     binding: binding.as_str().into(),
                     workspace_authority: authority.into(),
                     manifest_digest: digest.clone(),
+                    denied_paths: denied_paths.clone(),
                 };
                 if exchange(connection, &request, end)? != Reply::PluginInstallationChanged {
                     return Err(io::ErrorKind::InvalidData.into());
                 }
-                Ok(())
+                Ok(denied_paths)
             })();
             if connection.is_current() {
                 let finished = exchange(
@@ -205,16 +203,11 @@ impl LocalExecutionEndpoint {
                 #[cfg(test)]
                 &self.plugin_io.marker_reads,
             )?;
-            descriptor
-                .diagnostics
-                .extend(denied_paths.into_iter().map(|path| {
-                    crate::plugins::PluginDiagnostic::new(
-                        crate::plugins::PluginBoundary::PackagePath,
-                        crate::plugins::PluginDiagnosticCode::Invalid,
-                        path.to_string_lossy(),
-                        "Skipped a broken link or a link outside the plugin package",
-                    )
-                }));
+            descriptor.diagnostics.extend(
+                denied_paths
+                    .iter()
+                    .map(|path| crate::plugins::PluginDiagnostic::skipped_link(path)),
+            );
             let retained = Arc::new(RetainedPlugin {
                 root: root.clone(),
                 reference: package,

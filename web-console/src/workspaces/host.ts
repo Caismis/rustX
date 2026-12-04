@@ -1,4 +1,4 @@
-import type { McpProbeResult, ModelProbeOutcome, ModelProbeSource, PluginInventoryPage, PluginList, PluginRefresh, PluginRefreshResult, Request1, SourceMutation, SourceScope, SourceSettings, SourceTarget } from '../../../protocol/app-server/v85.ts';
+import type { McpProbeResult, ModelProbeOutcome, ModelProbeSource, PluginDiagnostic, PluginInventoryPage, PluginList, PluginRefresh, PluginRefreshResult, Request1, SourceMutation, SourceScope, SourceSettings, SourceTarget } from '../../../protocol/app-server/v85.ts';
 import type { AttachmentTarget, CanonicalContentLocator, SessionFileReference } from '../../../protocol/app-server/v85.ts';
 import type { ErrorData, WorkflowAnalysisReport, WorkflowAnalysisQuery, WorkflowCheckReport, WorkflowFileDocument, WorkflowLibrary, WorkflowModelChoices, WorkflowModelChoicesQuery, WorkflowToolCatalog, WorkflowToolCatalogCursor } from '../../../protocol/app-server/v85.ts';
 import type { WorkflowEdit, WorkflowSource } from '../../../protocol/app-server/workflow-documents.ts';
@@ -40,7 +40,7 @@ export interface WorkspaceConfigurationCommit {
 export type WorkspacePluginResult =
   | { kind: 'plugin_list'; page: PluginInventoryPage }
   | { kind: 'plugin_refresh'; result: PluginRefreshResult }
-  | { kind: 'plugin_write'; revision: string }
+  | { kind: 'plugin_write'; revision: string; diagnostics?: PluginDiagnostic[] }
   | { kind: 'plugin_mcp_catalog'; result: McpProbeResult };
 export type WorkspaceConfigurationResult =
   | { kind: 'transfer' }

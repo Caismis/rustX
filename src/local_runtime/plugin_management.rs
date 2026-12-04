@@ -624,6 +624,15 @@ impl PluginInventory {
         Some((live, self.local_authoring.get(key)))
     }
 
+    pub(crate) fn refresh_generation(&self, reference: &PluginRef) -> Option<&str> {
+        self.catalogs
+            .get(reference.source.scope)?
+            .installations
+            .get(&reference.source.binding)?
+            .refreshes
+            .latest()
+    }
+
     pub(crate) fn refresh_token(&self, key: &PluginBindingKey, reference: &PluginRef) -> String {
         format!(
             "{}:{}",
@@ -631,7 +640,7 @@ impl PluginInventory {
                 &self.refresh_revision,
                 key,
                 &reference.source,
-                &reference.refresh
+                self.refresh_generation(reference)
             )),
             evidence(&(&reference.name, &reference.release))
         )

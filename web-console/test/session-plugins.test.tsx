@@ -56,7 +56,7 @@ it('writes a single full reference with the Session CAS and waits for observed a
   await screen.findByText('Pending application');
   expect(screen.getByText('Session reference selected')).toBeTruthy();
   expect(screen.queryByText('Applied to this Session')).toBeNull();
-  expect(writes(s)).toEqual([{ session_id: cfg3Session, expected_revision: 7, plugin_edit: { binding: 'cad', value: { kind: 'bind', reference: ref } } }]);
+  expect(writes(s)).toEqual([{ session_id: cfg3Session, expected_revision: 7, plugin_edit: { binding: 'cad', value: { kind: 'bind', reference: { source: ref.source, name: ref.name, release: ref.release } } } }]);
   s.adopt();
   fireEvent.click(screen.getByRole('button', { name: 'Reload Session plugins' }));
   await screen.findByText('Applied to this Session');

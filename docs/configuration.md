@@ -569,14 +569,16 @@ three-mode object follows ordinary MCP permission rules. An optional
 `reference = { scope = "user", binding = "cad", version = "1.0.0" }` under
 `[plugin_packages.cad]` selects a physical installation. Omit `reference` to
 use the same binding in the authoring scope. To enable a User installation
-from Workspace scope, supply its User `reference`. A selector can constrain
-the observed authority. User bindings can select only User installations.
+from Workspace scope, use `reference = { scope = "user", binding = "cad" }`.
+The App Server resolves the current User authority when it captures the binding.
+Add `version` to select a declared release explicitly. User bindings can select
+only User installations.
 
 | Operation on binding `cad` | Effective behavior |
 | --- | --- |
 | Enable in User `rustx.toml` | Workspaces and Sessions inherit the whole package. An unbound installation contributes no capabilities. |
 | Enable in Workspace `rustx.toml` | Replaces the User binding for this Workspace, including its component policy. The two packages' Skills and servers never merge. |
-| Bind an exact reference in Session inputs | Overrides both lower scopes for this Session. The reference identifies the source, manifest name, release and optional refresh token. |
+| Bind an exact reference in Session inputs | Overrides both lower scopes for this Session. The reference identifies the source, manifest name and release. |
 | Disable | `enabled = false` shadows lower bindings. A Session uses the explicit `disabled` choice. Installed files and data survive. |
 | Restore inheritance | Remove the local TOML binding or clear the Session choice. The next lower binding takes effect. |
 | Remove an installation | Removes the owning User or Workspace directory. Saved bindings survive and can become unavailable. Removal preserves existing leases and plugin data. |
@@ -587,15 +589,16 @@ The first binding in key order wins within a scope. Inventory identifies the
 collision. A bad manifest excludes the package, a malformed `mcp.json` excludes
 its MCP entries, and a bad Skill or server entry excludes only that component.
 Legacy HTTP+SSE entries receive an unsupported-transport diagnostic. Broken
-or escaping symlinks inside a package are skipped with a path diagnostic.
+or escaping symlinks inside a package are skipped. Directory imports report
+a bounded list of skipped relative paths in the receipt and plugin inventory.
 
 A declared version can reuse the retained Client package across Sessions.
 Publish changed assets under a new version, or force reload the installation.
 Force reload advances the host-owned `.agents/.rustx-plugin-state.json`
-revision at the installation’s owning scope. User and Workspace TOML stay
-untouched, and inheriting Sessions continue to follow their source. An existing
-Session pin to the current release keeps that release and takes the new refresh
-revision. A normal refresh checks the manifest and reuses a matching version.
+revision for the release at the installation’s owning scope. All Sessions using
+that release take the new generation at their application boundary. Their
+saved pins and User and Workspace TOML stay untouched. A normal refresh checks
+the manifest and reuses a matching version.
 Unversioned packages refresh to a new generation on explicit refresh. A fresh
 Client pairing also changes their key.
 A saved version pin can recover an older package while the selected Client

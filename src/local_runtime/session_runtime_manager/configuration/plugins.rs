@@ -18,8 +18,8 @@ use crate::local_runtime::{
     session_inputs::{SessionPluginEdit, SessionPluginOverride},
 };
 use crate::plugins::{
-    PLUGIN_REFRESH_STATE, PluginRef, PluginRefreshState, PluginRelease, PluginSourceScope,
-    force_local_plugin_refresh,
+    PLUGIN_REFRESH_STATE, PluginDiagnostic, PluginRef, PluginRefreshState, PluginRelease,
+    PluginSourceScope, force_local_plugin_refresh,
 };
 use crate::runtime::identity::SessionId;
 
@@ -177,8 +177,19 @@ impl SessionRuntimeManager {
         target: &SourceTarget,
         endpoint: Option<&LocalExecutionEndpoint>,
         expected: &str,
-        mutation: ConfigMutation,
+        mut mutation: ConfigMutation,
     ) -> Result<String, SettingsError> {
+        if target.workspace().is_some()
+            && let ConfigMutation::PluginPackage {
+                authored: Some(policy),
+                ..
+            } = &mut mutation
+            && policy.enabled
+            && let Some(selector) = policy.reference.as_mut()
+            && selector.scope == PluginSourceScope::User
+        {
+            selector.authority = None;
+        }
         let Some(endpoint) = endpoint else {
             if target.workspace().is_some() {
                 return Err(SettingsError::ExecutionUnavailable);
@@ -243,7 +254,7 @@ impl SessionRuntimeManager {
         source_endpoint: Option<Arc<LocalExecutionEndpoint>>,
         expected: &str,
         operation: PluginDirectoryOperation,
-    ) -> Result<SourceWriteReceipt, SettingsError> {
+    ) -> Result<(SourceWriteReceipt, Vec<PluginDiagnostic>), SettingsError> {
         let endpoint = target_endpoint.map(Arc::as_ref);
         let inventory = self.scoped_plugin_inventory(target, endpoint)?;
         directory::check_directory(target, &inventory, expected)?;
@@ -276,7 +287,7 @@ impl SessionRuntimeManager {
                             && directory == destination
                     });
                 if catalog.installations.contains_key(&binding) && registered {
-                    source.manifest_digest().map(|_| ())
+                    source.manifest_digest().map(|_| Vec::new())
                 } else if catalog.installations.contains_key(&binding) {
                     Err(SettingsError::TransferRejected(
                         TransferRejection::NameTaken,
@@ -292,8 +303,8 @@ impl SessionRuntimeManager {
                                 .map_err(directory::source_io)?;
                         endpoint.import_plugin_installation(&source, &binding, &authority)
                     } else {
-                        transaction = LocalInstallation::open(collection.clone())
-                            .map_err(directory::source_io)?;
+                        transaction =
+                            LocalInstallation::open(collection).map_err(directory::source_io)?;
                         transaction.import(&source, &binding, || {
                             application = Some(self.applications.lock());
                             directory::check_directory(
@@ -342,17 +353,24 @@ impl SessionRuntimeManager {
                 } else {
                     transaction =
                         LocalInstallation::open(collection).map_err(directory::source_io)?;
-                    application = Some(self.applications.lock());
-                    directory::check_directory(
-                        target,
-                        &self.scoped_plugin_inventory(target, None)?,
-                        expected,
-                    )?;
-                    transaction.remove(&binding, &expected_installation)
+                    transaction.remove(&binding, &expected_installation, || {
+                        application = Some(self.applications.lock());
+                        directory::check_directory(
+                            target,
+                            &self.scoped_plugin_inventory(target, None)?,
+                            expected,
+                        )
+                    })
                 }
+                .map(|()| Vec::new())
             }
         };
-        let result = result.and_then(|()| {
+        let mut diagnostics = Vec::new();
+        let result = result.and_then(|denied| {
+            diagnostics = denied
+                .iter()
+                .map(|path| PluginDiagnostic::skipped_link(path))
+                .collect();
             self.scoped_plugin_inventory(target, endpoint)
                 .ok()
                 .and_then(|inventory| inventory.directory_revision)
@@ -364,6 +382,7 @@ impl SessionRuntimeManager {
             application.unwrap_or_else(|| self.applications.lock()),
             result,
         )
+        .map(|receipt| (receipt, diagnostics))
     }
 
     fn finish_plugin_transaction(
@@ -417,18 +436,16 @@ impl SessionRuntimeManager {
         source: &SourceTarget,
         endpoint: Option<&LocalExecutionEndpoint>,
         reference: &PluginRef,
+        expected: Option<&str>,
     ) -> std::io::Result<String> {
         use std::io;
-
-        let binding = reference.source.binding.clone();
-        let expected = reference.refresh.as_deref();
         let collection = directory::collection(source, &self.configuration);
         let agents = collection.parent().expect("plugin collection parent");
         let Some(endpoint) = endpoint else {
             if source.workspace().is_some() {
                 return Err(io::ErrorKind::NotConnected.into());
             }
-            return force_local_plugin_refresh(agents, binding, expected);
+            return force_local_plugin_refresh(agents, reference, expected);
         };
         let path = agents.join(PLUGIN_REFRESH_STATE);
         let relative = path
@@ -441,7 +458,7 @@ impl SessionRuntimeManager {
             .map(|(bytes, _)| PluginRefreshState::decode(bytes))
             .transpose()?
             .unwrap_or_default();
-        let revision = state.advance(binding, expected)?;
+        let revision = state.advance(reference, expected, &collection, Some(endpoint))?;
         let bytes = state.encode()?;
         let original = snapshot
             .document
@@ -473,7 +490,7 @@ impl SessionRuntimeManager {
         } else {
             self.scoped_plugin_inventory(target, endpoint)?
         };
-        let (mut reference, local_policy) = inventory
+        let (reference, local_policy) = inventory
             .refresh_source(&request.binding)
             .ok_or(SettingsError::Invalid)?;
         let current = inventory.refresh_token(&request.binding, &reference);
@@ -533,34 +550,37 @@ impl SessionRuntimeManager {
         let document_revision = inventory.document.as_ref().map(|doc| doc.revision.clone());
         let mut changed = force || release_changed;
         if force {
-            reference.refresh = Some(
-                self.advance_plugin_refresh(&source, source_endpoint, &reference)
-                    .map_err(|error| {
-                        if error.kind() == std::io::ErrorKind::AlreadyExists {
-                            let observed = if let Some(session_id) = session_id {
-                                self.session_plugin_inventory(session_id)
-                            } else {
-                                self.scoped_plugin_inventory(target, endpoint)
-                            };
-                            let actual = observed.ok().and_then(|inventory| {
-                                let (live, _) = inventory.refresh_source(&request.binding)?;
-                                Some(inventory.refresh_token(&request.binding, &live))
-                            });
-                            directory::conflict(
-                                target,
-                                &request.expected_revision,
-                                actual.as_deref().unwrap_or("unavailable"),
-                            )
-                        } else {
-                            directory::source_io(error)
-                        }
-                    })?,
-            );
+            self.advance_plugin_refresh(
+                &source,
+                source_endpoint,
+                &reference,
+                inventory.refresh_generation(&reference),
+            )
+            .map_err(|error| {
+                if error.kind() == std::io::ErrorKind::AlreadyExists {
+                    let observed = if let Some(session_id) = session_id {
+                        self.session_plugin_inventory(session_id)
+                    } else {
+                        self.scoped_plugin_inventory(target, endpoint)
+                    };
+                    let actual = observed.ok().and_then(|inventory| {
+                        let (live, _) = inventory.refresh_source(&request.binding)?;
+                        Some(inventory.refresh_token(&request.binding, &live))
+                    });
+                    directory::conflict(
+                        target,
+                        &request.expected_revision,
+                        actual.as_deref().unwrap_or("unavailable"),
+                    )
+                } else {
+                    directory::source_io(error)
+                }
+            })?;
         }
         let mut settings_revision = None;
         let application = if let Some(session) = session {
             let session_id = &session.view.session_id;
-            settings_revision = Some(if pin.is_some() && (force || pin_release_changed) {
+            settings_revision = Some(if pin_release_changed {
                 changed = true;
                 self.write_session_inputs_blocking(
                     session_id,
@@ -569,7 +589,7 @@ impl SessionRuntimeManager {
                     None,
                     Some(SessionPluginEdit {
                         binding: request.binding.clone(),
-                        value: Some(SessionPluginOverride::Bind(reference)),
+                        value: Some(SessionPluginOverride::Bind((&reference).into())),
                     }),
                 )?
             } else {

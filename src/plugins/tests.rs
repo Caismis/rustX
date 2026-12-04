@@ -445,7 +445,8 @@ fn plug641_p1_versionless_binding_and_force_change_index_once() {
     assert_ne!(cache_key(&warm), cache_key(&fresh));
     assert_eq!(warm.revision, fresh.revision);
     put_skill(&package, "review", "name: review\ndescription: forced");
-    let token = force_local_plugin_refresh(&agents, key("cad"), None).unwrap();
+    let reference = fresh.installations[&key("cad")].reference.as_ref().unwrap();
+    let token = force_local_plugin_refresh(&agents, reference, None).unwrap();
     let forced = capture(&index, "new binding");
     assert_ne!(forced.revision, fresh.revision);
     assert_ne!(cache_key(&forced), cache_key(&fresh));
@@ -460,6 +461,36 @@ fn plug641_p1_versionless_binding_and_force_change_index_once() {
     assert!(
         matches!(cache_key(&updated).release, PluginCacheRelease::Declared(version) if version == "not semver")
     );
+}
+
+#[test]
+fn plug641_review_refresh_prunes_removed_installations() {
+    let root = temp_root();
+    let agents = root.path().join(".agents");
+    let collection = agents.join("plugins");
+    fs::create_dir_all(&collection).unwrap();
+    for index in 0..130 {
+        let binding = key(&format!("plugin-{index}"));
+        let path = collection.join(binding.as_str());
+        fs::create_dir(&path).unwrap();
+        let reference = PluginRef {
+            source: PluginSourceId {
+                scope: PluginSourceScope::User,
+                authority: "fixture".into(),
+                binding,
+            },
+            name: "cad".into(),
+            release: PluginRelease::Unversioned,
+            refresh: None,
+        };
+        force_local_plugin_refresh(&agents, &reference, None).unwrap();
+        fs::remove_dir(path).unwrap();
+    }
+    let bytes = fs::read(agents.join(PLUGIN_REFRESH_STATE)).unwrap();
+    let document: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    let revisions = document["revisions"].as_object().unwrap();
+    assert_eq!(revisions.len(), 1);
+    assert!(revisions.contains_key("plugin-129"));
 }
 
 fn temp_root() -> tempfile::TempDir {

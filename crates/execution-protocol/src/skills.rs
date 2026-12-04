@@ -346,6 +346,7 @@ pub enum Request {
         binding: String,
         workspace_authority: String,
         manifest_digest: String,
+        denied_paths: Vec<PathBuf>,
     },
     RemovePluginInstallation {
         binding: String,
@@ -411,6 +412,11 @@ pub struct PackageIdentity {
 
 /// Maximum number of denied plugin paths retained for diagnostics.
 pub const MAX_PLUGIN_DENIALS: usize = 8;
+/// Host-owned report stored inside an imported installation.
+pub const PLUGIN_IMPORT_DENIALS: &str = ".rustx-plugin-import-denials.json";
+/// JSON may escape quotes and backslashes in each relative path.
+pub const MAX_PLUGIN_DENIAL_BYTES: u64 =
+    (MAX_PLUGIN_DENIALS * (2 * MAX_PACKAGE_PATH_BYTES + 3) + 2) as u64;
 
 /// Validate the bounded preview of paths skipped during plugin capture.
 #[must_use]

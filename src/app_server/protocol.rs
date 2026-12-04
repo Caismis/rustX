@@ -2048,6 +2048,8 @@ pub enum MethodResult {
     SourcesWritten {
         revision: String,
         configuration_revision: Option<u64>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        diagnostics: Vec<crate::plugins::PluginDiagnostic>,
     },
     ModelSet {
         settings_revision: u64,

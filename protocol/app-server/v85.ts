@@ -1979,7 +1979,7 @@ export type SessionConfigContent = string;
 export type SessionPluginOverride =
   | {
       kind: 'bind';
-      reference: PluginRef;
+      reference: PluginPin;
     }
   | {
       kind: 'disabled';
@@ -3424,6 +3424,7 @@ export type MethodResult =
   | {
       revision: string;
       configuration_revision?: string | null;
+      diagnostics?: PluginDiagnostic[];
       type: 'sources_written';
     }
   | {
@@ -10743,16 +10744,15 @@ export interface SessionResources {
   };
 }
 /**
- * Exact release selection at an authorized source.
+ * A persisted source and release selection. Reload generations belong to the installation.
  *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "PluginRef".
+ * via the `definition` "PluginPin".
  */
-export interface PluginRef {
+export interface PluginPin {
   source: PluginSourceId;
   name: string;
   release: PluginRelease;
-  refresh?: string | null;
 }
 /**
  * Stable physical source identity, independent of manifest metadata and Sessions.
@@ -11969,6 +11969,18 @@ export interface ShadowedSkill {
 export interface PluginProvenance {
   binding: PluginBindingKey;
   reference: PluginRef;
+}
+/**
+ * Exact release selection at an authorized source.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "PluginRef".
+ */
+export interface PluginRef {
+  source: PluginSourceId;
+  name: string;
+  release: PluginRelease;
+  refresh?: string | null;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema

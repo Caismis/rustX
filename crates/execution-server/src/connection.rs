@@ -628,8 +628,15 @@ impl LocalConnection {
                 binding,
                 workspace_authority,
                 manifest_digest,
+                denied_paths,
+            } => {
+                collection == PackageCollection::Plugin
+                    && valid_installation_name(binding)
+                    && valid_cache_id(workspace_authority)
+                    && valid_cache_id(manifest_digest)
+                    && rustx_execution_protocol::skills::valid_plugin_denials(denied_paths)
             }
-            | Request::RemovePluginInstallation {
+            Request::RemovePluginInstallation {
                 binding,
                 workspace_authority,
                 installation_revision: manifest_digest,

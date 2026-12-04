@@ -1,6 +1,6 @@
 import { expect, test, type Locator, type Page, type WebSocketRoute } from '@playwright/test';
 import { once } from 'node:events';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createConnection, createServer } from 'node:net';
 import { join } from 'node:path';
 import { startDogfood, stopDogfoodPage } from './dogfood-server';
@@ -72,6 +72,7 @@ test('Agent Plugins follow Global, Workspace and Session authority through the b
     loopback = await loopbackEndpoint(mcp.url);
     const serverSource = join(fixture.workspaceB, 'incoming/cad');
     writePackage(serverSource, 'cad', loopback.url);
+    symlinkSync('missing.txt', join(serverSource, 'broken-link'));
     writePackage(join(fixture.workspaceA, 'incoming/local-check'), 'local-check');
     await page.routeWebSocket(new URL(fixture.endpoint).href, route => {
       if (disconnected) { void route.close(); return; }
@@ -85,6 +86,15 @@ test('Agent Plugins follow Global, Workspace and Session authority through the b
 
     const plugins = await openResourceModule(page, 'plugins', 'Global');
     await importDirectory(page, plugins, 'cad', serverSource);
+    await expect(plugins.getByRole('status').filter({ hasText: 'broken-link' })).toBeVisible();
+    await openResourceModule(page, 'plugins', 'Workspace A');
+    await button(plugins, 'cad').click();
+    await button(plugins, 'Enable in this workspace').click();
+    await expect(plugins.getByText('Owned here', { exact: true })).toBeVisible();
+    await more(plugins, 'Restore global settings');
+    await expect(plugins.getByText('Installed · unbound', { exact: true })).toBeVisible();
+    await button(plugins, 'Plugins').click();
+    await openResourceModule(page, 'plugins', 'Global');
     await button(plugins, 'cad').press('Enter');
     await expect(button(plugins, 'Plugins')).toBeFocused();
     await expect(plugins.getByText('Disabled', { exact: true })).toBeVisible();
@@ -117,6 +127,8 @@ test('Agent Plugins follow Global, Workspace and Session authority through the b
     await expect(plugins.getByText('Inherited', { exact: true })).toBeVisible();
     await button(plugins, 'Disable in this workspace').click();
     await expect(plugins.getByText('Explicitly disabled here')).toBeVisible();
+    await button(plugins, 'Enable in this workspace').click();
+    await expect(plugins.getByText('Overrides inherited settings', { exact: true })).toBeVisible();
     await more(plugins, 'Restore global settings');
     await expect(plugins.getByText('Inherited', { exact: true })).toBeVisible();
     await button(plugins, 'Disable in this workspace').click();

@@ -332,9 +332,14 @@ impl Transfer {
         workspace: &PackageDirectory,
         authority: &str,
         binding: &str,
-        manifest_digest: &str,
+        (manifest_digest, denied_paths): (&str, &[PathBuf]),
         arbitration: &Arbitration,
     ) -> io::Result<Reply> {
+        use rustx_execution_protocol::skills::{PLUGIN_IMPORT_DENIALS, valid_plugin_denials};
+
+        if !valid_plugin_denials(denied_paths) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
         let agents = workspace.child(OsStr::new(".agents"))?;
         let owner = agents
             .child(OsStr::new(".rustx-plugin-install"))?
@@ -352,6 +357,12 @@ impl Transfer {
         let digest = super::plugin_packages::manifest_digest(&stage.data)?;
         if digest != manifest_digest {
             return Err(io::ErrorKind::AlreadyExists.into());
+        }
+        if !denied_paths.is_empty() {
+            let mut report = open_new(&stage.data, PLUGIN_IMPORT_DENIALS)?;
+            serde_json::to_writer(&mut report, denied_paths).map_err(io::Error::other)?;
+            report.sync_all()?;
+            rustix::fs::fsync(stage.data.descriptor())?;
         }
         let (collection, _) = ensure_directory(&agents, OsStr::new("plugins"))?;
         let private = sync.owner.child(OsStr::new(&stage.name))?;
@@ -443,6 +454,9 @@ impl Transfer {
         for name in directory.names(MAX_PACKAGE_ENTRIES.saturating_sub(stage.entries))? {
             arbitration.check_grant()?;
             let child = relative.join(name);
+            if child == Path::new(rustx_execution_protocol::skills::PLUGIN_IMPORT_DENIALS) {
+                continue;
+            }
             if !valid_package_path(&child) {
                 return Err(io::ErrorKind::InvalidInput.into());
             }

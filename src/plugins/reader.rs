@@ -104,19 +104,22 @@ impl CollectionAccess<'_> {
         self,
         path: &Path,
         budget: &ReadBudget<'_>,
+        limit: u64,
     ) -> io::Result<Option<Vec<u8>>> {
         budget.check()?;
         let result = match self {
             Self::Local => {
                 let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
                 match PackageDirectory::open(parent) {
-                    Ok(root) => local_file(
-                        &root,
-                        Path::new(path.file_name().ok_or(io::ErrorKind::InvalidInput)?),
-                        budget,
-                        false,
-                        None,
-                    ),
+                    Ok(root) => {
+                        let name = Path::new(path.file_name().ok_or(io::ErrorKind::InvalidInput)?);
+                        root.entry_metadata(name).and_then(|metadata| {
+                            if metadata.size > limit {
+                                return Err(io::ErrorKind::FileTooLarge.into());
+                            }
+                            local_file(&root, name, budget, false, Some(&stamp(metadata).stamp))
+                        })
+                    }
                     Err(error) => Err(error),
                 }
             }
@@ -124,6 +127,9 @@ impl CollectionAccess<'_> {
                 endpoint.read_workspace_source(path, budget.deadline, |connection, relative| {
                     let metadata = connection.entry_metadata_until(relative, budget.deadline)?;
                     require_kind(&metadata, EntryKind::RegularFile)?;
+                    if metadata.stamp.size.get() > limit {
+                        return Err(io::ErrorKind::FileTooLarge.into());
+                    }
                     wire_file(connection, relative, &metadata.stamp, budget, false)
                 })
             }

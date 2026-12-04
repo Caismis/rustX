@@ -572,6 +572,29 @@ async fn plug641_p4_four_machine_target_imports_publish_complete_packages() {
             );
             let response = import(&connection, target, key, source).await;
             assert!(response.get("error").is_none(), "{key}: {response}");
+            let receipt = response["result"]["diagnostics"].as_array().unwrap();
+            assert_eq!(receipt.len(), 2);
+            let details = result(
+                &connection,
+                "plugin/list",
+                json!({
+                    "target":target,"binding":key,"section":"diagnostics","limit":32
+                }),
+            )
+            .await;
+            let diagnostics = details["page"]["data"].as_array().unwrap();
+            assert_eq!(diagnostics.len(), 2);
+            for path in ["broken", "escape"] {
+                let recorded = receipt
+                    .iter()
+                    .find(|item| item["relative_location"] == path)
+                    .unwrap();
+                assert_eq!(recorded["boundary"]["kind"], "package_path");
+                assert!(
+                    diagnostics.iter().any(|item| item["item"] == *recorded),
+                    "{details}"
+                );
+            }
             assert_eq!(
                 std::fs::read(root.join(key).join("asset.txt")).unwrap(),
                 b"complete package"
@@ -654,14 +677,23 @@ async fn plug641_review_workspace_can_enable_a_user_installation() {
                 &connection,
                 &workspace,
                 "demo",
-                json!({"enabled":true,"reference":reference["source"]}),
+                json!({"enabled":true,"reference":{"scope":"user","binding":"demo"}}),
             )
             .await;
             let page = list(&connection, &workspace).await;
             let entry = row(&page, "demo");
             assert_eq!(entry["effective_ref"], *reference, "{entry}");
             assert_eq!(entry["desired_enabled"], true);
+            assert_eq!(entry["authored"]["reference"], json!({"scope":"user","binding":"demo"}));
         }
+        let root = user_root(&fixture);
+        let old_authority = row(&list(&connection, &workspace).await, "demo")["effective_ref"]["source"]["authority"].clone();
+        std::fs::rename(&root, root.with_file_name("previous-plugins")).unwrap();
+        plugin(&root, "demo");
+        let page = list(&connection, &workspace).await;
+        let entry = row(&page, "demo");
+        assert_eq!(entry["effective_ref"]["source"]["scope"], "user");
+        assert_ne!(entry["effective_ref"]["source"]["authority"], old_authority);
         fixture.close().await;
     }))
     .await;
@@ -747,17 +779,89 @@ async fn plug641_review_force_refresh_advances_an_existing_workspace_pin() {
         let pin = &row(&after, "demo")["local_override"]["reference"];
         assert_eq!(pin["source"], reference["source"]);
         assert_eq!(pin["release"], reference["release"]);
-        assert_ne!(pin["refresh"], reference["refresh"]);
+        assert!(pin.get("refresh").is_none(), "{pin}");
+        assert_eq!(after["session"]["settings_revision"], pinned["session"]["settings_revision"]);
+        let reloaded = &row(&after, "demo")["effective_ref"];
+        assert_ne!(reloaded["refresh"], reference["refresh"]);
         assert_eq!(std::fs::read_to_string(&config).unwrap(), authored);
         assert!(project.join(".agents/.rustx-plugin-state.json").is_file());
         applied(&fixture, 0).await;
-        assert_eq!(row(&list(&connection, &session).await, "demo")["application"]["adopted_ref"], *pin);
+        assert_eq!(row(&list(&connection, &session).await, "demo")["application"]["adopted_ref"], *reloaded);
         assert!(path.is_dir());
         fixture.manager.execution.close_session_admission(&fixture.sessions[0].id)
             .unwrap().settle().await.unwrap();
         assert!(client.wait().await.unwrap().success());
         fixture.close().await;
     })).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn plug641_review_reload_reaches_two_bound_session_pins() {
+    Box::pin(bounded(async {
+        for version in [Some("1.0.0"), None] {
+            let fixture = Fixture::with_session_count(None, 2).await;
+            let connection = connection(&fixture).await;
+            let user = json!({"kind":"user"});
+            let source = plugin(&user_root(&fixture), "demo");
+            if version.is_none() {
+                let manifest = source.join("plugin.json");
+                let mut data: Value = serde_json::from_slice(&std::fs::read(&manifest).unwrap()).unwrap();
+                data.as_object_mut().unwrap().remove("version");
+                std::fs::write(manifest, data.to_string()).unwrap();
+            }
+            binding(&connection, &user, "demo", json!({"enabled":true})).await;
+            let mut sessions = Vec::new();
+            for index in 0..2 {
+                let client = fixture.start_execution(index).await;
+                fixture.load(index).await.unwrap().unwrap();
+                let target = session_target(&fixture, index);
+                let initial = list(&connection, &target).await;
+                let reference = &row(&initial, "demo")["effective_ref"];
+                let edit = edit_session(&connection, &target, &initial["session"]["settings_revision"],
+                    json!({"kind":"bind","reference":reference})).await;
+                assert!(edit.get("error").is_none(), "{edit}");
+                applied(&fixture, index).await;
+                let pinned = list(&connection, &target).await;
+                sessions.push((target, client, pinned));
+            }
+            let registration = crate::tools::mcp::plugin_registration("demo", "fixture");
+            let asset = |index: usize| {
+                let runtime = fixture.manager.configuration_runtime(&fixture.sessions[index].id).unwrap();
+                let resources = runtime.runtime_resources();
+                let package = resources.capability().mcp_servers()[&registration]
+                    .plugin.as_ref().unwrap().retained.as_ref().unwrap();
+                std::fs::read(package.root.join("asset.txt")).unwrap()
+            };
+            assert_eq!(asset(0), b"complete package");
+            assert_eq!(asset(1), b"complete package");
+            std::fs::write(source.join("asset.txt"), b"reloaded package").unwrap();
+            let (first, _, before) = &sessions[0];
+            let reload = result(&connection, "plugin/refresh", json!({
+                "target": first, "binding":"demo", "expected_revision":row(before, "demo")["refresh_revision"],
+                "force":version.is_some()
+            })).await;
+            assert_eq!(reload["result"]["changed"], true);
+            let mut generation = None;
+            for (index, (target, mut client, before)) in sessions.into_iter().enumerate() {
+                applied(&fixture, index).await;
+                let after = list(&connection, &target).await;
+                let entry = row(&after, "demo");
+                let previous = row(&before, "demo");
+                assert_eq!(after["session"]["settings_revision"], before["session"]["settings_revision"]);
+                assert_eq!(entry["local_override"], previous["local_override"]);
+                assert_eq!(entry["effective_ref"]["release"], previous["effective_ref"]["release"]);
+                let refreshed = entry["effective_ref"]["refresh"].as_str().expect("live generation");
+                assert_eq!(generation.get_or_insert_with(|| refreshed.to_owned()).as_str(), refreshed);
+                assert_eq!(entry["application"]["adopted_ref"], entry["effective_ref"]);
+                assert_eq!(asset(index), b"reloaded package");
+                fixture.manager.execution.close_session_admission(&fixture.sessions[index].id)
+                    .unwrap().settle().await.unwrap();
+                assert!(client.wait().await.unwrap().success());
+            }
+            fixture.close().await;
+        }
+    }))
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

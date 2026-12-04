@@ -2336,6 +2336,9 @@ fn copy_plugin_directory(
         check_sync_budget(budget.signal, budget.deadline)?;
         budget.entry()?;
         let child = relative.join(name);
+        if child == Path::new(rustx_execution_protocol::skills::PLUGIN_IMPORT_DENIALS) {
+            continue;
+        }
         budget.path_bytes(&child)?;
         let resolution = root.resolve_resource(path, &child)?;
         let Some(entry) = resolution.entry else {

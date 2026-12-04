@@ -158,26 +158,19 @@ fn plug641_p1_session_disable_remove_pin_and_invalid_winner() {
         effective(&manager.resolve_session(&input).unwrap())[0].1,
         ["local"]
     );
-    input.authoring.session_resources = choice(SessionPluginOverride::Bind(pin.clone()));
+    input.authoring.session_resources = choice(SessionPluginOverride::Bind((&pin).into()));
     assert_eq!(
         effective(&manager.resolve_session(&input).unwrap())[0].0,
         pin
     );
-    let token = force_local_plugin_refresh(&user_agents, key("cad"), None).unwrap();
-    let stale_pin = manager.resolve_session(&input).unwrap();
-    assert!(matches!(
-        stale_pin.plugin_bindings.bindings[&key("cad")].state,
-        PluginBindingState::Unavailable
-    ));
-    assert_eq!(stale_pin.plugin_bindings.enabled().count(), 0);
+    let token = force_local_plugin_refresh(&user_agents, &pin, None).unwrap();
+    let reloaded = effective(&manager.resolve_session(&input).unwrap());
     assert_eq!(
-        stale_pin.plugin_catalogs.user.installations[&key("cad")]
-            .reference
-            .as_ref()
-            .unwrap()
-            .refresh
-            .as_deref(),
-        Some(token.as_str())
+        reloaded[0].0,
+        PluginRef {
+            refresh: Some(token),
+            ..pin
+        }
     );
     input.authoring.session_resources = None;
     fs::write(
@@ -236,7 +229,7 @@ fn plug641_p1_distinct_authorities_and_namespace_tie_are_deterministic() {
         selected.cache_key.storage_key()
     );
     let before = captured.source_revisions.clone();
-    force_local_plugin_refresh(&workspace_agents, key("b-local"), None).unwrap();
+    force_local_plugin_refresh(&workspace_agents, &selected.provenance.reference, None).unwrap();
     let refreshed = manager.resolve_session(&input).unwrap();
     assert_ne!(before, refreshed.source_revisions);
     assert!(!captured.same_capabilities(&refreshed));
@@ -281,7 +274,7 @@ async fn plug641_p1_session_bounds_cas_and_schema_roundtrip() {
     let resources = SessionResources {
         plugins: BTreeMap::from([(
             key("CAD installation"),
-            SessionPluginOverride::Bind(reference.clone()),
+            SessionPluginOverride::Bind((&reference).into()),
         )]),
         ..SessionResources::default()
     };
@@ -308,7 +301,7 @@ async fn plug641_p1_session_bounds_cas_and_schema_roundtrip() {
     assert!(
         bounded(BTreeMap::from([(
             key("cad"),
-            SessionPluginOverride::Bind(oversized)
+            SessionPluginOverride::Bind((&oversized).into())
         )]))
         .validate_bounds()
         .is_err()

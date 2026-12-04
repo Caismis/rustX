@@ -1,6 +1,6 @@
 //! Persisted Session authoring is content, with publication owned by the
 //! configuration application. It never describes process or private storage.
-use crate::plugins::{PluginBindingKey, PluginRef, valid_refresh};
+use crate::plugins::{PluginBindingKey, PluginRef, PluginRelease, PluginSourceId};
 use crate::runtime::identity::McpServerId;
 use crate::runtime::subagent::SubagentName;
 use crate::runtime::workflow::WorkflowId;
@@ -53,8 +53,27 @@ pub struct SessionResources {
     deny_unknown_fields
 )]
 pub enum SessionPluginOverride {
-    Bind(PluginRef),
+    Bind(PluginPin),
     Disabled,
+}
+
+/// A persisted source and release selection. Reload generations belong to the installation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PluginPin {
+    pub source: PluginSourceId,
+    pub name: String,
+    pub release: PluginRelease,
+}
+
+impl From<&PluginRef> for PluginPin {
+    fn from(reference: &PluginRef) -> Self {
+        Self {
+            source: reference.source.clone(),
+            name: reference.name.clone(),
+            release: reference.release.clone(),
+        }
+    }
 }
 
 /// One binding edit in the Session settings transaction. A null value restores inheritance.
@@ -97,11 +116,7 @@ impl SessionResources {
                         .source
                         .authority
                         .bytes()
-                        .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-                    || reference
-                        .refresh
-                        .as_ref()
-                        .is_some_and(|value| !valid_refresh(value)))
+                        .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)))
             {
                 return Err("SessionResources contains an invalid plugin reference".into());
             }
