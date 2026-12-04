@@ -360,11 +360,12 @@ pub(crate) fn capture_plugin_mcp_bindings(
                 .get(&server.raw_server)
                 .cloned()
                 .unwrap_or_default();
-            if let Some(binding) =
-                crate::tools::mcp::McpServerBinding::from_plugin(origin, &server.transport, &policy)
-            {
-                bindings.insert(server_id, binding);
-            }
+            let binding = crate::tools::mcp::McpServerBinding::from_plugin(
+                origin,
+                &server.transport,
+                &policy,
+            );
+            bindings.insert(server_id, binding);
         }
     }
     (bindings, diagnostics)

@@ -14,8 +14,8 @@ use super::session_inputs::SessionPluginOverride;
 use super::session_runtime_manager::LocalExecutionEndpoint;
 use crate::capabilities::{CapabilitySourceState, ToolSourceId, selection::SourceToolSelection};
 use crate::plugins::{
-    PluginBindingKey, PluginDescriptor, PluginDiagnostic, PluginMcpTransport, PluginProvenance,
-    PluginRef,
+    PluginBindingKey, PluginBoundary, PluginDescriptor, PluginDiagnostic, PluginMcpTransport,
+    PluginProvenance, PluginRef,
 };
 use crate::runtime::{
     agent_profile::AgentSkillSelection,
@@ -271,7 +271,13 @@ pub enum PluginPreparation {
 }
 
 #[derive(Clone, Default, PartialEq)]
-pub(crate) struct AdoptedPlugins(BTreeMap<PluginBindingKey, AdoptedPlugin>);
+pub(crate) struct AdoptedPlugins(BTreeMap<PluginBindingKey, AdoptedPluginObservation>);
+
+#[derive(Clone, PartialEq)]
+struct AdoptedPluginObservation {
+    binding: AdoptedPlugin,
+    path_diagnostics: Vec<PluginDiagnostic>,
+}
 
 #[derive(Clone, PartialEq)]
 enum AdoptedPlugin {
@@ -286,8 +292,20 @@ impl AdoptedPlugins {
                 .bindings
                 .iter()
                 .filter_map(|(key, binding)| {
-                    let state = adopted_plugin(binding)?;
-                    Some((key.clone(), state))
+                    Some((
+                        key.clone(),
+                        AdoptedPluginObservation {
+                            binding: adopted_plugin(binding)?,
+                            path_diagnostics: binding
+                                .diagnostics
+                                .iter()
+                                .filter(|diagnostic| {
+                                    diagnostic.boundary == PluginBoundary::PackagePath
+                                })
+                                .cloned()
+                                .collect(),
+                        },
+                    ))
                 })
                 .collect(),
         )
@@ -773,12 +791,26 @@ impl PluginInventory {
     }
 
     fn diagnostics(&self, key: &PluginBindingKey) -> Vec<PluginDiagnostic> {
-        let mut diagnostics = self
-            .bindings
-            .bindings
-            .get(key)
-            .map_or_else(Vec::new, |binding| binding.diagnostics.clone());
-        for diagnostic in self.installations(key).flat_map(|entry| &entry.diagnostics) {
+        let binding = self.bindings.bindings.get(key);
+        let mut diagnostics = binding.map_or_else(Vec::new, |binding| binding.diagnostics.clone());
+        let adopted = self
+            .session
+            .as_ref()
+            .and_then(|session| session.adopted.as_ref())
+            .and_then(|cut| adopted_plugin_observation(cut, key))
+            .filter(|adopted| {
+                matches!(adopted.binding, AdoptedPlugin::Enabled(_))
+                    && binding.and_then(adopted_plugin).as_ref() == Some(&adopted.binding)
+            });
+        for diagnostic in self
+            .installations(key)
+            .flat_map(|entry| &entry.diagnostics)
+            .chain(
+                adopted
+                    .into_iter()
+                    .flat_map(|adopted| &adopted.path_diagnostics),
+            )
+        {
             if !diagnostics.contains(diagnostic) {
                 diagnostics.push(diagnostic.clone());
             }
@@ -1048,11 +1080,18 @@ impl PluginInventory {
     }
 }
 
+fn adopted_plugin_observation<'a>(
+    cut: &'a ConfigurationCut,
+    key: &PluginBindingKey,
+) -> Option<&'a AdoptedPluginObservation> {
+    cut.resources.configuration()?.authored.plugins.0.get(key)
+}
+
 fn adopted_reference<'a>(
     cut: &'a ConfigurationCut,
     key: &PluginBindingKey,
 ) -> Option<&'a PluginRef> {
-    match cut.resources.configuration()?.authored.plugins.0.get(key)? {
+    match &adopted_plugin_observation(cut, key)?.binding {
         AdoptedPlugin::Enabled(reference) => Some(reference),
         AdoptedPlugin::Disabled => None,
     }
@@ -1074,9 +1113,15 @@ fn application(
         .and_then(|cut| adopted_reference(cut, key))
         .cloned();
     let applied_to_session = match (&desired, adopted) {
-        (Some(desired), Some(adopted)) => {
-            Some(adopted.authored.plugins.0.get(key) == Some(desired))
-        }
+        (Some(desired), Some(adopted)) => Some(
+            adopted
+                .authored
+                .plugins
+                .0
+                .get(key)
+                .map(|entry| &entry.binding)
+                == Some(desired),
+        ),
         _ => None,
     };
     let state = match applied_to_session {

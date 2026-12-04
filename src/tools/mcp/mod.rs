@@ -465,14 +465,12 @@ impl McpServerBinding {
     /// resolves `${PLUGIN_ROOT}`/`${PLUGIN_DATA}` and package-relative
     /// programs against the materialized package root is owned by the Client
     /// launch boundary, not by this registration.
-    ///
-    /// Returns `None` for a transport this adapter cannot register.
     #[must_use]
     pub(crate) fn from_plugin(
         origin: PluginServerOrigin,
         transport: &crate::plugins::PluginMcpTransport,
         policy: &crate::local_runtime::plugin_resources::PluginMcpPolicy,
-    ) -> Option<Self> {
+    ) -> Self {
         let transport = match transport {
             crate::plugins::PluginMcpTransport::Stdio {
                 command,
@@ -492,7 +490,7 @@ impl McpServerBinding {
                 }
             }
         };
-        Some(Self {
+        Self {
             credentials: crate::credentials::SourceCredentials::default(),
             transport,
             policy: ToolInvocationPolicy::default(),
@@ -503,7 +501,7 @@ impl McpServerBinding {
                 .map(|(raw_tool, tool)| (raw_tool.clone(), tool.permissions))
                 .collect(),
             plugin: Some(origin),
-        })
+        }
     }
 
     /// Expand Workspace headers identically for transport and redaction.

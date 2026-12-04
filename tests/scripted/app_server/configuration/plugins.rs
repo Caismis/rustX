@@ -718,6 +718,7 @@ async fn plug641_review_force_refresh_advances_an_existing_workspace_pin() {
         let connection = connection(&fixture).await;
         let project = &fixture.workspaces[0];
         let path = plugin(&project.join(".agents/plugins"), "demo");
+        std::os::unix::fs::symlink("absent", path.join("broken-asset")).unwrap();
         let config = project.join("rustx.toml");
         let authored = std::fs::read_to_string(&config).unwrap()
             + "\n[plugin_packages.demo]\nenabled = true\n";
@@ -726,6 +727,13 @@ async fn plug641_review_force_refresh_advances_an_existing_workspace_pin() {
         fixture.load(0).await.unwrap().unwrap();
         let session = session_target(&fixture, 0);
         let initial = list(&connection, &session).await;
+        let diagnostics = result(&connection, "plugin/list", json!({
+            "target":session,"binding":"demo","section":"diagnostics","limit":32
+        })).await;
+        assert!(diagnostics["page"]["data"].as_array().unwrap().iter().any(|entry| {
+            entry["item"]["boundary"]["kind"] == "package_path"
+                && entry["item"]["relative_location"] == "broken-asset"
+        }), "{diagnostics}");
         let reference = &row(&initial, "demo")["effective_ref"];
         let edit = edit_session(&connection, &session, &initial["session"]["settings_revision"],
             json!({"kind":"bind","reference":reference})).await;

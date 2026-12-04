@@ -202,8 +202,7 @@ fn plugin_binding(plugin: &str, endpoint: &str) -> (McpServerId, McpServerBindin
             headers: BTreeMap::new(),
         },
         &crate::local_runtime::plugin_resources::PluginMcpPolicy::default(),
-    )
-    .expect("a Streamable HTTP plugin server registers");
+    );
     (id, binding)
 }
 
