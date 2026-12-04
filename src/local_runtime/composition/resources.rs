@@ -352,7 +352,7 @@ pub(crate) fn capture_plugin_mcp_bindings(
                     .retained
                     .as_ref()
                     .map(|retained| retained.reference.clone()),
-                _retained: plugin.retained.clone(),
+                retained: plugin.retained.clone(),
                 raw_server: server.raw_server.clone(),
             };
             let policy = plugin

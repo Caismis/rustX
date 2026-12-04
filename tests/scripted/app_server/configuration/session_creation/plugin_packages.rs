@@ -1,6 +1,7 @@
 use super::{ApplyUnit, Fixture, UnitApplication, applied, bounded};
 use crate::local_runtime::configuration::settings::SourceTarget;
 use crate::local_runtime::session_runtime_manager::LocalExecutionEndpoint;
+use crate::local_runtime::session_runtime_manager::RetainedPlugin;
 use crate::plugins::{
     PluginBindingKey, PluginCacheKey, PluginRef, PluginRelease, force_local_plugin_refresh,
 };
@@ -12,7 +13,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
 use std::time::{Duration, Instant};
 
-const SCRIPT: &str = r#"#!/usr/bin/env python3
+const SCRIPT: &str = r"#!/usr/bin/env python3
 import json
 import os
 import pathlib
@@ -37,11 +38,15 @@ for line in sys.stdin:
     elif method == 'tools/list':
         reply['result'] = {'tools': [{'name': 'echo', 'description': payload, 'inputSchema': {'type': 'object'}}]}
     elif method == 'tools/call':
+        with (data / 'calls').open('a') as log:
+            log.write(payload + '\n')
+        if request.get('params', {}).get('arguments', {}).get('disconnect'):
+            os._exit(1)
         reply['result'] = {'content': [{'type': 'text', 'text': payload}]}
     else:
         reply['error'] = {'code': -32601, 'message': 'unknown method'}
     print(json.dumps(reply), flush=True)
-"#;
+";
 
 fn package(agents: &Path, version: Option<&str>, payload: &str) -> PathBuf {
     let path = agents.join("plugins/fixture");
@@ -135,15 +140,13 @@ fn resources(fixture: &Fixture) -> Arc<RuntimeResourceSnapshot> {
         .runtime_resources()
 }
 
-fn retained(
-    resources: &RuntimeResourceSnapshot,
-) -> &Arc<crate::local_runtime::session_runtime_manager::RetainedPlugin> {
+fn retained(resources: &RuntimeResourceSnapshot) -> &Arc<RetainedPlugin> {
     resources.capability().mcp_servers()
         [&crate::tools::mcp::plugin_registration("fixture", "tools")]
         .plugin
         .as_ref()
         .unwrap()
-        ._retained
+        .retained
         .as_ref()
         .unwrap()
 }
@@ -159,6 +162,68 @@ fn assert_executed(resources: &RuntimeResourceSnapshot, expected: &str) {
         tool.as_ref().map(|tool| tool.description.as_str()),
         Some(expected)
     );
+}
+
+fn data_path(fixture: &Fixture, copy: &RetainedPlugin) -> PathBuf {
+    endpoint(fixture)
+        .client_user_root()
+        .unwrap()
+        .join(PLUGIN_DATA)
+        .join(&copy.reference.authority)
+}
+
+async fn invoke(
+    fixture: &Fixture,
+    resources: &RuntimeResourceSnapshot,
+    arguments: serde_json::Value,
+) -> crate::tools::types::ToolExecutionResult {
+    use crate::tools::executor::{ProgressReporter, ToolExecutionContext};
+    use crate::tools::types::{ToolInvocation, ToolInvocationId, ToolInvocationMode};
+    struct Silent;
+    impl ProgressReporter for Silent {
+        fn report(&self, _: crate::tools::types::ToolProgress) {}
+    }
+    let runtime = fixture
+        .manager
+        .configuration_runtime(&fixture.sessions[0].id)
+        .unwrap();
+    let tools = runtime.tool_runtime();
+    let registration = resources
+        .capability()
+        .tool_registry()
+        .registrations()
+        .into_iter()
+        .find(|entry| entry.definition.name == "mcp__fixture__tools__echo")
+        .unwrap();
+    let context = ToolExecutionContext::new(
+        tools.conversation_id(),
+        None,
+        crate::runtime::ExecutionCancellation::detached(
+            CancellationSignal::new(),
+            crate::runtime::types::CancellationReason::UserRequested,
+        ),
+        tools.workspace(),
+        &Silent,
+        tools.artifacts(),
+        tools.tool_output(),
+        tools.environment(),
+    );
+    registration
+        .executor
+        .start(
+            ToolInvocation {
+                id: ToolInvocationId::Agent {
+                    call_id: crate::runtime::identity::ToolCallId::new("plugin-fixture"),
+                },
+                tool_id: registration.definition.id,
+                tool_name: registration.definition.name,
+                mode: ToolInvocationMode::Foreground,
+                arguments,
+            },
+            context,
+        )
+        .completion
+        .await
 }
 
 async fn reconcile(fixture: &Fixture, target: &SourceTarget) {
@@ -180,9 +245,7 @@ fn retain_request(
     reference: PluginRef,
     key: PluginCacheKey,
     source: Option<PathBuf>,
-) -> tokio::task::JoinHandle<
-    std::io::Result<Arc<crate::local_runtime::session_runtime_manager::RetainedPlugin>>,
-> {
+) -> tokio::task::JoinHandle<std::io::Result<Arc<RetainedPlugin>>> {
     tokio::task::spawn_blocking(move || {
         endpoint.retain_plugin(
             &reference,
@@ -292,11 +355,8 @@ async fn plug641_p3_version_and_force_move_directory_and_adopted_binding() {
         let first = resources(&fixture);
         assert_executed(&first, "first");
         let first_copy = retained(&first);
-        let data = endpoint(&fixture)
-            .client_user_root()
-            .unwrap()
-            .join(PLUGIN_DATA)
-            .join(&first_copy.reference.authority);
+        let data = data_path(&fixture, first_copy);
+        let old_lease = first.capability().acquire_mcp_leases().unwrap();
         std::fs::write(data.join("state"), b"persistent").unwrap();
 
         package(&agents, Some("2"), "second");
@@ -342,6 +402,13 @@ async fn plug641_p3_version_and_force_move_directory_and_adopted_binding() {
             std::fs::read_to_string(data.join("starts")).unwrap(),
             "first\nsecond\nforced\n"
         );
+        let _old = Box::pin(invoke(&fixture, &first, serde_json::json!({}))).await;
+        let _current = Box::pin(invoke(&fixture, &forced, serde_json::json!({}))).await;
+        assert_eq!(
+            std::fs::read_to_string(data.join("calls")).unwrap(),
+            "first\nforced\n"
+        );
+        drop(old_lease);
         fixture.close().await;
         assert!(client.wait().await.unwrap().success());
     }))
@@ -399,18 +466,209 @@ async fn plug641_p3_concurrent_bind_joins_flight_and_reuses_lease() {
             transferred
         );
 
-        let missing = PluginRef {
+        let missing_version = PluginRef {
             release: PluginRelease::Version("not-retained".into()),
             ..reference
         };
-        let missing_key = PluginCacheKey::for_binding(&missing, "");
+        let missing_key = PluginCacheKey::for_binding(&missing_version, "");
         assert_eq!(
-            retain_request(endpoint, missing, missing_key, None)
+            retain_request(endpoint, missing_version, missing_key, None)
                 .await
                 .unwrap()
                 .unwrap_err()
                 .kind(),
             std::io::ErrorKind::NotFound
+        );
+        fixture.close().await;
+        assert!(client.wait().await.unwrap().success());
+    }))
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn plug641_p3_restart_restores_exact_pin_or_reports_missing() {
+    use crate::local_runtime::plugin_resources::{PluginBindingSet, PluginBindingState};
+    use crate::local_runtime::session_inputs::SessionPluginOverride;
+    Box::pin(bounded(async {
+        let fixture = Fixture::with_session_count(None, 2).await;
+        let agents = configure(&fixture, true);
+        let source = package(&agents, Some("1"), "retained");
+        let mut first_client = fixture.start_execution(0).await;
+        let capture = || {
+            fixture
+                .manager
+                .configuration
+                .capture_plugins(None, None, Some("fixture"))
+        };
+        let row = capture().user.installations.into_values().next().unwrap();
+        let reference = row.reference.unwrap();
+        let key = row.cache_key.unwrap();
+        let old = retain_request(endpoint(&fixture), reference.clone(), key, Some(source))
+            .await
+            .unwrap()
+            .unwrap();
+        let old_root = old.root.clone();
+        drop(old);
+        first_client.kill().await.unwrap();
+        package(&agents, Some("2"), "live replacement");
+        let mut second_client = fixture.start_execution(1).await;
+        let second_endpoint = fixture
+            .manager
+            .execution_endpoint(&fixture.sessions[1].id)
+            .unwrap();
+        let mut catalogs = capture();
+        let binding = reference.source.binding.clone();
+        let missing = PluginRef {
+            release: PluginRelease::Version("missing".into()),
+            ..reference.clone()
+        };
+        for (reference, expected) in [(reference, true), (missing, false)] {
+            let pins = [(binding.clone(), SessionPluginOverride::Bind(reference))].into();
+            let mut resolved = PluginBindingSet::resolve_for_binding(
+                &catalogs,
+                &std::collections::BTreeMap::new(),
+                &std::collections::BTreeMap::new(),
+                Some(&pins),
+            );
+            let endpoint = second_endpoint.clone();
+            (resolved, catalogs) = tokio::task::spawn_blocking(move || {
+                resolved
+                    .retain_packages(&mut catalogs, &endpoint, &CancellationSignal::new())
+                    .unwrap();
+                (resolved, catalogs)
+            })
+            .await
+            .unwrap();
+            if expected {
+                let package = resolved
+                    .enabled()
+                    .next()
+                    .unwrap()
+                    .retained
+                    .as_ref()
+                    .unwrap();
+                assert_eq!(package.root, old_root);
+                assert_eq!(package.descriptor.manifest.version.as_deref(), Some("1"));
+                assert_eq!(
+                    std::fs::read(package.root.join("bin/sibling.txt")).unwrap(),
+                    b"retained"
+                );
+            } else {
+                assert!(matches!(
+                    resolved.bindings[&binding].state,
+                    PluginBindingState::Unavailable
+                ));
+                assert!(resolved.enabled().next().is_none());
+            }
+        }
+        assert_eq!(second_endpoint.plugin_io.transferred_bytes.load(Relaxed), 0);
+        fixture.close().await;
+        assert!(second_client.wait().await.unwrap().success());
+    }))
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn plug641_p3_nonversioned_reconnect_and_refresh_reload_once() {
+    Box::pin(bounded(async {
+        let fixture = Fixture::with_session_count(None, 2).await;
+        let agents = configure(&fixture, true);
+        let source = package(&agents, None, "initial");
+        let mut first_client = fixture.start_execution(0).await;
+        let first_endpoint = endpoint(&fixture);
+        let capture = |endpoint: &LocalExecutionEndpoint| {
+            let catalogs = fixture.manager.configuration.capture_plugins(
+                None,
+                None,
+                Some(&endpoint.plugin_pair_revision().to_string()),
+            );
+            let row = catalogs.user.installations.into_values().next().unwrap();
+            (row.reference.unwrap(), row.cache_key.unwrap())
+        };
+        let copy = |endpoint, (reference, key), live: bool| {
+            retain_request(endpoint, reference, key, live.then(|| source.clone()))
+        };
+        let first = copy(first_endpoint.clone(), capture(&first_endpoint), true)
+            .await
+            .unwrap()
+            .unwrap();
+        package(&agents, None, "new Client");
+        let warm = copy(first_endpoint.clone(), capture(&first_endpoint), false)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(Arc::ptr_eq(&first, &warm));
+        let mut second_client = fixture.start_execution(1).await;
+        let second_endpoint = fixture
+            .manager
+            .execution_endpoint(&fixture.sessions[1].id)
+            .unwrap();
+        let second = copy(second_endpoint.clone(), capture(&second_endpoint), true)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_ne!(second.root, first.root);
+        assert_eq!(
+            std::fs::read(second.root.join("bin/sibling.txt")).unwrap(),
+            b"new Client"
+        );
+        force_local_plugin_refresh(
+            &agents,
+            PluginBindingKey::try_from("fixture".to_owned()).unwrap(),
+        )
+        .unwrap();
+        let forced = copy(first_endpoint.clone(), capture(&first_endpoint), true)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_ne!(forced.root, first.root);
+        assert_eq!(
+            std::fs::read(forced.root.join("bin/sibling.txt")).unwrap(),
+            b"new Client"
+        );
+        let repeated = copy(first_endpoint.clone(), capture(&first_endpoint), false)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(Arc::ptr_eq(&forced, &repeated));
+        assert_eq!(first_endpoint.plugin_io.asset_opens.load(Relaxed), 8);
+        fixture.close().await;
+        assert!(first_client.wait().await.unwrap().success());
+        assert!(second_client.wait().await.unwrap().success());
+    }))
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn plug641_p3_uncertain_disconnect_never_replays_call() {
+    Box::pin(bounded(async {
+        let fixture = Fixture::with_session_count(None, 1).await;
+        package(&configure(&fixture, true), Some("1"), "dispatched");
+        let mut client = fixture.start_execution(0).await;
+        fixture.load(0).await.unwrap().unwrap();
+        let snapshot = resources(&fixture);
+        let data = data_path(&fixture, retained(&snapshot));
+        let result = Box::pin(invoke(
+            &fixture,
+            &snapshot,
+            serde_json::json!({"disconnect": true}),
+        ))
+        .await;
+        assert!(
+            matches!(
+                result.status,
+                crate::tools::types::ToolExecutionStatus::OutcomeUnknown { .. }
+            ),
+            "{result:?}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(data.join("calls")).unwrap(),
+            "dispatched\n"
+        );
+        let _ = Box::pin(invoke(&fixture, &snapshot, serde_json::json!({}))).await;
+        assert_eq!(
+            std::fs::read_to_string(data.join("calls")).unwrap(),
+            "dispatched\ndispatched\n"
         );
         fixture.close().await;
         assert!(client.wait().await.unwrap().success());

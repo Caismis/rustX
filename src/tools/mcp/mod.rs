@@ -428,7 +428,7 @@ pub struct PluginServerOrigin {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) reference: Option<rustx_execution_protocol::skills::ClientPluginRef>,
     #[serde(skip)]
-    pub(crate) _retained:
+    pub(crate) retained:
         Option<std::sync::Arc<crate::local_runtime::session_runtime_manager::RetainedPlugin>>,
 }
 
@@ -437,6 +437,8 @@ impl PartialEq for PluginServerOrigin {
         self.provenance == other.provenance
             && self.cache_key == other.cache_key
             && self.raw_server == other.raw_server
+            && self.retained.as_ref().map(|package| package.pair)
+                == other.retained.as_ref().map(|package| package.pair)
     }
 }
 

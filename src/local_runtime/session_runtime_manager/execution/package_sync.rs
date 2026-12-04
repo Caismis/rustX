@@ -164,6 +164,10 @@ fn begin(
     }
 }
 
+#[cfg_attr(
+    test,
+    allow(clippy::too_many_arguments, reason = "test-only transfer counters")
+)]
 fn retain_or_copy(
     connection: &mut LocalConnection,
     reference: &PluginRef,

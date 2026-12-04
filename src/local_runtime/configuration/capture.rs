@@ -306,10 +306,10 @@ impl UserConfigManager {
         });
         self.verify_documents(&documents, &revisions)
             .map_err(|error| error.to_string())?;
-        let manifest = context
-            .as_ref()
-            .map_or(&revisions, |capture| &capture.source_revisions);
-        let revision = source_manifest_revision(manifest);
+        let revision = context.as_ref().map_or_else(
+            |_| source_manifest_revision(&revisions),
+            |capture| capture.component_revisions[&application::ApplyUnit::Capabilities].clone(),
+        );
         let policy = IndependentPolicy {
             config: policy,
             effective: policy_effective,
@@ -1444,7 +1444,8 @@ impl UserConfigManager {
         diagnostics.dedup();
         diagnostics.truncate(256);
         inspection.resource_diagnostics = diagnostics;
-        let revision = source_manifest_revision(&revisions);
+        let revision =
+            plugin_binding_revision(source_manifest_revision(&revisions), &plugin_bindings);
         Ok(ProspectiveSessionConfig {
             component_revisions: [
                 application::ApplyUnit::ExecutionPolicy,
@@ -1866,6 +1867,30 @@ pub(in crate::local_runtime) fn source_manifest_revision(
             hash.update((bytes.len() as u64).to_be_bytes());
             hash.update(bytes);
         }
+    }
+    format!("{:x}", hash.finalize())
+}
+
+fn plugin_binding_revision(
+    source_revision: String,
+    bindings: &super::super::plugin_resources::PluginBindingSet,
+) -> String {
+    let mut retained = bindings
+        .enabled()
+        .filter_map(|plugin| Some((plugin, plugin.retained.as_ref()?)))
+        .peekable();
+    if retained.peek().is_none() {
+        return source_revision;
+    }
+    let mut hash = Sha256::new();
+    hash.update(b"rustx-bound-plugin-revision-v1");
+    hash.update(source_revision);
+    for (plugin, package) in retained {
+        let binding = plugin.provenance.binding.as_str().as_bytes();
+        hash.update((binding.len() as u64).to_be_bytes());
+        hash.update(binding);
+        hash.update(plugin.cache_key.storage_key());
+        hash.update(package.pair.as_bytes());
     }
     format!("{:x}", hash.finalize())
 }

@@ -3311,7 +3311,7 @@ mod tests {
                 .storage_key(),
                 raw_server: raw_server.to_owned(),
                 reference: None,
-                _retained: None,
+                retained: None,
             }),
         };
         let spec_with = |tool_permissions| {

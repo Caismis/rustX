@@ -103,13 +103,13 @@ pub(crate) fn launch_spec(
         ));
     }
     let root = match &binding.plugin {
-        Some(plugin) => rustx_execution_protocol::mcp::McpLaunchRoot::Plugin(
+        Some(plugin) => rustx_execution_protocol::mcp::McpLaunchRoot::Plugin(Box::new(
             plugin.reference.clone().ok_or_else(|| {
                 McpError::Configuration(
                     "Plugin stdio requires a retained package on the Execution Client".into(),
                 )
             })?,
-        ),
+        )),
         None => rustx_execution_protocol::mcp::McpLaunchRoot::Workspace,
     };
     let cwd = if binding.plugin.is_some() {

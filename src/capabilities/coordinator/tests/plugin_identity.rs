@@ -92,6 +92,7 @@ impl ServerHandler for Peer {
 pub(crate) struct PeerServer {
     endpoint: String,
     calls: Arc<std::sync::Mutex<Vec<String>>>,
+    literal_headers: Arc<std::sync::Mutex<Vec<String>>>,
     cancellation: tokio_util::sync::CancellationToken,
     server: tokio::task::JoinHandle<()>,
 }
@@ -123,14 +124,28 @@ impl PeerServer {
             .await
             .expect("fixture listener");
         let address = listener.local_addr().unwrap();
+        let literal_headers = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = literal_headers.clone();
+        let router =
+            axum::Router::new()
+                .nest_service("/mcp", service)
+                .layer(axum::middleware::from_fn(
+                    move |request: axum::extract::Request, next: axum::middleware::Next| {
+                        if let Some(value) = request.headers().get("x-plugin-fixture") {
+                            seen.lock()
+                                .unwrap()
+                                .push(value.to_str().unwrap().to_owned());
+                        }
+                        next.run(request)
+                    },
+                ));
         let server = tokio::spawn(async move {
-            axum::serve(listener, axum::Router::new().nest_service("/mcp", service))
-                .await
-                .unwrap();
+            axum::serve(listener, router).await.unwrap();
         });
         Self {
             endpoint: format!("http://{address}/mcp"),
             calls,
+            literal_headers,
             cancellation,
             server,
         }
@@ -177,7 +192,7 @@ fn plugin_binding(plugin: &str, endpoint: &str) -> (McpServerId, McpServerBindin
             cache_key: cache_key.storage_key(),
             raw_server: RAW_SERVER.to_owned(),
             reference: None,
-            _retained: None,
+            retained: None,
         },
         &PluginMcpTransport::StreamableHttp {
             url: endpoint.to_owned(),
@@ -274,6 +289,53 @@ pub(crate) async fn prepare_workflow_plugin(
         .await
         .unwrap();
     (peer, candidate)
+}
+
+#[tokio::test]
+async fn plug641_p3_http_literal_and_policy_failures_are_per_entry() {
+    let peer = PeerServer::start(RAW_TOOL).await;
+    let (user_id, mut user) = plugin_binding("server-user", &peer.endpoint);
+    let McpTransportConfig::StreamableHttp { headers, .. } = &mut user.transport else {
+        unreachable!();
+    };
+    headers.insert(
+        "x-plugin-fixture".into(),
+        "${PLUGIN_ROOT}:${env.TEST_KEY}".into(),
+    );
+    let (workspace_id, mut workspace) = plugin_binding("client-workspace", &peer.endpoint);
+    workspace
+        .plugin
+        .as_mut()
+        .unwrap()
+        .provenance
+        .reference
+        .source
+        .scope = PluginSourceScope::Workspace;
+    let dir = tempfile::tempdir().unwrap();
+    let (coordinator, input) = build_coordinator(
+        &dir,
+        &[(user_id.clone(), user), (workspace_id.clone(), workspace)],
+    );
+    let candidate = coordinator
+        .prepare_captured_inputs(input, empty_discovery(), &CancellationSignal::new())
+        .await
+        .unwrap();
+    let user = ToolSourceId::Mcp(user_id);
+    let workspace = ToolSourceId::Mcp(workspace_id);
+    assert!(matches!(
+        candidate.availability().get(&user),
+        Some(crate::capabilities::CapabilitySourceState::Ready)
+    ));
+    let unavailable = candidate.availability().get(&workspace);
+    assert!(format!("{unavailable:?}").contains("denied by Workspace network policy"));
+    let received = peer.literal_headers.lock().unwrap().clone();
+    assert_ne!(received, [] as [String; 0]);
+    assert!(
+        received
+            .iter()
+            .all(|value| value == "${PLUGIN_ROOT}:${env.TEST_KEY}")
+    );
+    candidate.retire_uncommitted().await;
 }
 
 fn empty_discovery() -> crate::skills::SkillDiscoveryOutcome {

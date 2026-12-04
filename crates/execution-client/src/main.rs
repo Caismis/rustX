@@ -204,6 +204,10 @@ fn main() -> ExitCode {
     }
 }
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "validates bootstrap and binds one Execution Client"
+)]
 fn run(
     binding_file: &Path,
     workspace: &Path,

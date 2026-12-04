@@ -561,6 +561,10 @@ impl LocalConnection {
     ///
     /// # Errors
     /// Returns refusal, typed Client errors, or an unknown dispatched outcome.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "validates one complete package wire exchange"
+    )]
     pub fn package_transfer_until(
         &mut self,
         collection: rustx_execution_protocol::skills::PackageCollection,

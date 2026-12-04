@@ -258,13 +258,15 @@ impl PluginBindingSet {
             ) {
                 Ok(retained) => {
                     plugin.descriptor = retained.descriptor.clone();
-                    binding.diagnostics = retained.descriptor.diagnostics.clone();
+                    binding
+                        .diagnostics
+                        .clone_from(&retained.descriptor.diagnostics);
                     if live
                         && let Some(entry) =
                             catalog.installations.get_mut(&reference.source.binding)
                     {
                         entry.descriptor = Some(retained.descriptor.clone());
-                        entry.diagnostics = binding.diagnostics.clone();
+                        entry.diagnostics.clone_from(&binding.diagnostics);
                     }
                     plugin.retained = Some(retained);
                 }
@@ -317,6 +319,10 @@ impl PluginBindingSet {
     }
 }
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "resolves one winning binding and its source policy"
+)]
 fn resolve_candidate(
     catalogs: &PluginCatalogs,
     binding: &PluginBindingKey,

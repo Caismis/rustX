@@ -2373,8 +2373,8 @@ fn copy_plugin_directory(
             )?;
         } else if entry.metadata.is_file {
             #[cfg(test)]
-            if !matches!(child.to_str(), Some("plugin.json" | "mcp.json"))
-                && !(child.starts_with("skills") && child.ends_with("SKILL.md"))
+            if !(matches!(child.to_str(), Some("plugin.json" | "mcp.json"))
+                || child.starts_with("skills") && child.ends_with("SKILL.md"))
             {
                 plugin_io
                     .asset_opens

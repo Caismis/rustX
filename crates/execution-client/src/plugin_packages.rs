@@ -283,7 +283,7 @@ mod tests {
             environment: [("MESSAGE".into(), "${PLUGIN_ROOT}${PLUGIN_ROOT}".into())].into(),
             versions: Vec::new(),
             legacy_version: None,
-            root: McpLaunchRoot::Plugin(reference),
+            root: McpLaunchRoot::Plugin(Box::new(reference)),
         };
         let spec = launch_spec(&binding, launch.clone()).unwrap();
         assert_eq!(spec.program, binding.root_path.join("bin/peer"));

@@ -1044,7 +1044,7 @@ pub enum McpLaunchRoot {
     /// The admitted Session Workspace.
     Workspace,
     /// A previously accepted package lease on this Client.
-    Plugin(crate::skills::ClientPluginRef),
+    Plugin(Box<crate::skills::ClientPluginRef>),
     /// An exact prepared Client Python source.
     ManagedPython(Box<ProcessOperationKey>),
 }
