@@ -125,6 +125,19 @@ exec /usr/bin/bwrap --die-with-parent --ro-bind / / --dev /dev --bind /tmp /tmp 
     fixture.start_execution_via(0, Some(&launcher)).await
 }
 
+async fn stop_client(fixture: &Fixture, index: usize, client: &mut tokio::process::Child) {
+    // The fixture launches its Clients independently of conversation residency.
+    fixture
+        .manager
+        .execution
+        .close_session_admission(&fixture.sessions[index].id)
+        .unwrap()
+        .settle()
+        .await
+        .unwrap();
+    assert!(client.wait().await.unwrap().success());
+}
+
 fn endpoint(fixture: &Fixture) -> Arc<LocalExecutionEndpoint> {
     fixture
         .manager
@@ -318,7 +331,7 @@ async fn plug641_p3_new_client_gets_one_full_copy_and_hot_retain_reads_zero_asse
         assert_eq!(endpoint.plugin_io.asset_opens.load(Relaxed), 4);
         assert_eq!(endpoint.plugin_io.marker_reads.load(Relaxed), 2);
         fixture.close().await;
-        assert!(client.wait().await.unwrap().success());
+        stop_client(&fixture, 0, &mut client).await;
     }))
     .await;
 }
@@ -339,7 +352,7 @@ async fn plug641_p3_workspace_copy_uses_no_wire_asset_chunks() {
         assert_eq!(endpoint.plugin_io.asset_opens.load(Relaxed), 0);
         assert_eq!(endpoint.plugin_io.marker_reads.load(Relaxed), 2);
         fixture.close().await;
-        assert!(client.wait().await.unwrap().success());
+        stop_client(&fixture, 0, &mut client).await;
     }))
     .await;
 }
@@ -410,7 +423,7 @@ async fn plug641_p3_version_and_force_move_directory_and_adopted_binding() {
         );
         drop(old_lease);
         fixture.close().await;
-        assert!(client.wait().await.unwrap().success());
+        stop_client(&fixture, 0, &mut client).await;
     }))
     .await;
 }
@@ -480,7 +493,7 @@ async fn plug641_p3_concurrent_bind_joins_flight_and_reuses_lease() {
             std::io::ErrorKind::NotFound
         );
         fixture.close().await;
-        assert!(client.wait().await.unwrap().success());
+        stop_client(&fixture, 0, &mut client).await;
     }))
     .await;
 }
@@ -563,7 +576,7 @@ async fn plug641_p3_restart_restores_exact_pin_or_reports_missing() {
         }
         assert_eq!(second_endpoint.plugin_io.transferred_bytes.load(Relaxed), 0);
         fixture.close().await;
-        assert!(second_client.wait().await.unwrap().success());
+        stop_client(&fixture, 1, &mut second_client).await;
     }))
     .await;
 }
@@ -633,8 +646,8 @@ async fn plug641_p3_nonversioned_reconnect_and_refresh_reload_once() {
         assert!(Arc::ptr_eq(&forced, &repeated));
         assert_eq!(first_endpoint.plugin_io.asset_opens.load(Relaxed), 8);
         fixture.close().await;
-        assert!(first_client.wait().await.unwrap().success());
-        assert!(second_client.wait().await.unwrap().success());
+        stop_client(&fixture, 0, &mut first_client).await;
+        stop_client(&fixture, 1, &mut second_client).await;
     }))
     .await;
 }
@@ -671,7 +684,7 @@ async fn plug641_p3_uncertain_disconnect_never_replays_call() {
             "dispatched\ndispatched\n"
         );
         fixture.close().await;
-        assert!(client.wait().await.unwrap().success());
+        stop_client(&fixture, 0, &mut client).await;
     }))
     .await;
 }

@@ -12,7 +12,10 @@ use rmcp::model::{
 use rmcp::service::RequestContext;
 use rmcp::{RoleServer, ServerHandler};
 
-use super::{CapabilityCoordinator, CapabilityCoordinatorConfig, CapabilityResourceInputs};
+use super::{
+    CapabilityCoordinator, CapabilityCoordinatorConfig, CapabilityResourceInputs,
+    RuntimeCapabilityPublication,
+};
 use crate::capabilities::selected::{SelectedCapabilityPlan, SelectedSourceTool};
 use crate::capabilities::{AgentActivation, ToolSourceId};
 use crate::plugins::{
@@ -255,7 +258,11 @@ fn inputs(
 fn build_coordinator(
     dir: &tempfile::TempDir,
     servers: &[(McpServerId, McpServerBinding)],
-) -> (CapabilityCoordinator, CapabilityResourceInputs) {
+) -> (
+    CapabilityCoordinator,
+    CapabilityResourceInputs,
+    RuntimeCapabilityPublication,
+) {
     let workspace_root = dir.path().join("workspace");
     std::fs::create_dir_all(&workspace_root).unwrap();
     let workspace = Workspace::new(&workspace_root).unwrap();
@@ -274,16 +281,16 @@ fn build_coordinator(
     })
     .unwrap();
     let lifecycle = ConversationLifecycle::new();
-    assert!(coordinator.claim_conversation_runtime(&lifecycle).is_some());
+    let publication = coordinator.claim_conversation_runtime(&lifecycle).unwrap();
     assert!(lifecycle.activate());
-    (coordinator, resource_inputs)
+    (coordinator, resource_inputs, publication)
 }
 
 pub(crate) async fn prepare_workflow_plugin(
     dir: &tempfile::TempDir,
 ) -> (PeerServer, super::PreparedCapabilityCandidate) {
     let peer = PeerServer::start(RAW_TOOL).await;
-    let (coordinator, inputs) = build_coordinator(dir, &[plugin_binding("cad", &peer.endpoint)]);
+    let (coordinator, inputs, _) = build_coordinator(dir, &[plugin_binding("cad", &peer.endpoint)]);
     let candidate = coordinator
         .prepare_captured_inputs(inputs, empty_discovery(), &CancellationSignal::new())
         .await
@@ -304,7 +311,7 @@ async fn plug641_p3_http_literal_and_policy_failures_are_per_entry() {
     );
     let (workspace_id, workspace) = plugin_binding("client-workspace", &peer.endpoint);
     let dir = tempfile::tempdir().unwrap();
-    let (coordinator, mut input) = build_coordinator(
+    let (coordinator, mut input, publication) = build_coordinator(
         &dir,
         &[(user_id.clone(), user), (workspace_id.clone(), workspace)],
     );
@@ -319,7 +326,7 @@ async fn plug641_p3_http_literal_and_policy_failures_are_per_entry() {
             .get(&ToolSourceId::Mcp(workspace_id.clone())),
         Some(crate::capabilities::CapabilitySourceState::Ready)
     ));
-    coordinator.commit(initial).unwrap();
+    coordinator.commit_runtime(&publication, initial).unwrap();
     input
         .mcp_servers
         .get_mut(&workspace_id)
@@ -440,7 +447,7 @@ async fn plug641_p2_same_raw_tools_have_distinct_ids_and_remote_calls() {
         plugin_binding("cad", &cad.endpoint),
         plugin_binding("docs", &docs.endpoint),
     ];
-    let (coordinator, resource_inputs) = build_coordinator(&dir, &servers);
+    let (coordinator, resource_inputs, _) = build_coordinator(&dir, &servers);
     let candidate = coordinator
         .prepare_captured_inputs(
             resource_inputs,
@@ -501,7 +508,7 @@ async fn plug641_p2_child_verifies_remote_contract_and_freezes_parent_alias() {
     let dir = tempfile::tempdir().unwrap();
     let cad = PeerServer::start(RAW_TOOL).await;
     let servers = vec![plugin_binding("cad", &cad.endpoint)];
-    let (coordinator, _) = build_coordinator(&dir, &servers);
+    let (coordinator, _, _) = build_coordinator(&dir, &servers);
     let (cad_id, cad_binding) = servers[0].clone();
     let tool = crate::tools::mcp::fixture::fixture_tool_named(RAW_TOOL);
     let identity = crate::tools::mcp::identity::mcp_tool_identity(
@@ -562,7 +569,7 @@ async fn plug641_p2_reserved_raw_name_routes_through_safe_alias() {
     let dir = tempfile::tempdir().unwrap();
     let peer = PeerServer::start(RESERVED_RAW_TOOL).await;
     let (plugin_id, binding) = plugin_binding("cad", &peer.endpoint);
-    let (coordinator, resource_inputs) =
+    let (coordinator, resource_inputs, _) =
         build_coordinator(&dir, &[(plugin_id.clone(), binding.clone())]);
     let candidate = coordinator
         .prepare_captured_inputs(
@@ -587,7 +594,7 @@ async fn plug641_p2_reserved_raw_name_routes_through_safe_alias() {
     // The same peer registered natively is still refused by the unchanged
     // native reserved-name rule.
     let native = McpServerId::new("native-tools");
-    let (native_coordinator, native_inputs) =
+    let (native_coordinator, native_inputs, _) =
         build_coordinator(&dir, &[(native, native_binding(&peer.endpoint))]);
     let native_candidate = native_coordinator
         .prepare_captured_inputs(native_inputs, empty_discovery(), &CancellationSignal::new())
