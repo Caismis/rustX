@@ -69,6 +69,17 @@ impl Lane {
         request: Request,
         grant: Arc<Arbitration>,
     ) -> io::Result<ClientReply> {
+        self.dispatch_work(worker, grant, move |grant| {
+            registry.lock().expect("User Skills").reply(&request, grant)
+        })
+    }
+
+    pub(super) fn dispatch_work(
+        self: &Arc<Self>,
+        worker: &Worker,
+        grant: Arc<Arbitration>,
+        dispatch: impl FnOnce(&Arbitration) -> ClientReply + Send + 'static,
+    ) -> io::Result<ClientReply> {
         let mut state = self.state.lock().expect("Skill lane");
         if state.disconnected.is_some() || state.pending {
             return Err(io::ErrorKind::ConnectionAborted.into());
@@ -82,10 +93,7 @@ impl Lane {
                         kind: ReadError::Unavailable,
                     };
                 }
-                registry
-                    .lock()
-                    .expect("User Skills")
-                    .reply(&request, &grant)
+                dispatch(&grant)
             }));
             // A panic may follow an irreversible publication. Retire the lane
             // without a logical reply so a mutating Host exchange stays unknown.

@@ -40,7 +40,7 @@ pub(crate) use execution::maintain_local_client;
 pub(crate) use execution::{AdmittedTestExecution, admitted_scope_for_workspace};
 pub(crate) use execution::{
     ChildExecutionGrant, ChildExecutionRelay, ChildExecutionSettlement, LocalClient, OutputBinding,
-    ReceiveExchange, StandaloneExecution, StdioMcpBinding, UserSkillLease,
+    ReceiveExchange, RetainedPlugin, StandaloneExecution, StdioMcpBinding, UserSkillLease,
     WorkspaceDocumentSnapshot, workspace_entry,
 };
 pub use execution::{

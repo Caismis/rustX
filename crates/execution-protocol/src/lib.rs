@@ -491,6 +491,8 @@ pub enum Capability {
     ManagedPython,
     /// Inquiry and bounded synchronization of the Client's global User Skills.
     UserSkills,
+    /// Retained Agent Plugin package transfer and launch roots.
+    PluginPackages,
     /// Bounded byte-chunk content transfer and upload staging.
     ContentTransfer,
     /// Client-owned managed output: private allocation, unpublished
@@ -1085,6 +1087,15 @@ pub enum ClientRequest {
     Ping,
     /// A narrowly scoped inquiry about the Client's official User Skill root.
     UserSkills(crate::skills::Request),
+    /// Package transfer to the Client-owned plugin cache.
+    PluginPackages(crate::skills::Request),
+    /// Bounded operations under a retained plugin package.
+    ReadPluginPackage {
+        /// Exact package lease on this Client.
+        reference: crate::skills::ClientPluginRef,
+        /// A bounded read relative to the package.
+        request: crate::skills::PluginRead,
+    },
     /// One managed-process operation request — register, start, query,
     /// ordered output paging, stdin, resize, close, release.
     Process(crate::process::ProcessRequest),
@@ -1427,6 +1438,8 @@ pub enum ClientReply {
     },
     /// The result of a Client User Skill inquiry.
     UserSkills(crate::skills::Reply),
+    /// The result of a plugin package transfer operation.
+    PluginPackages(crate::skills::Reply),
     /// The reply to a `Process` request.
     Process(crate::process::ProcessReply),
     /// A reply from the Client-owned stdio MCP session.

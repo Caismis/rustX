@@ -78,7 +78,9 @@ pub(crate) fn launch_spec(
                 .map(ToString::to_string)
                 .collect(),
             legacy_version: None,
-            python_source: Some(Box::new(source.key.clone())),
+            root: rustx_execution_protocol::mcp::McpLaunchRoot::ManagedPython(Box::new(
+                source.key.clone(),
+            )),
         }));
     }
     let McpTransportConfig::Stdio {
@@ -100,7 +102,21 @@ pub(crate) fn launch_spec(
             "Host credentials cannot be sent to a Client stdio MCP process".into(),
         ));
     }
-    let cwd = client_relative_cwd(workspace, cwd.as_deref())?;
+    let root = match &binding.plugin {
+        Some(plugin) => rustx_execution_protocol::mcp::McpLaunchRoot::Plugin(
+            plugin.reference.clone().ok_or_else(|| {
+                McpError::Configuration(
+                    "Plugin stdio requires a retained package on the Execution Client".into(),
+                )
+            })?,
+        ),
+        None => rustx_execution_protocol::mcp::McpLaunchRoot::Workspace,
+    };
+    let cwd = if binding.plugin.is_some() {
+        cwd.clone().unwrap_or_default()
+    } else {
+        client_relative_cwd(workspace, cwd.as_deref())?
+    };
     let credentials = binding
         .credentials
         .resolve()
@@ -131,7 +147,7 @@ pub(crate) fn launch_spec(
         environment: explicit_environment,
         versions: preferred.iter().map(ToString::to_string).collect(),
         legacy_version: legacy.map(|version| version.to_string()),
-        python_source: None,
+        root,
     }))
 }
 

@@ -3103,7 +3103,7 @@ fn detaching_client_connection_stops_the_stdio_process_group() {
         environment: std::collections::BTreeMap::new(),
         versions: vec![rmcp::model::ProtocolVersion::V_2025_06_18.as_str().into()],
         legacy_version: None,
-        python_source: None,
+        root: rustx_execution_protocol::mcp::McpLaunchRoot::Workspace,
     };
     let deadline = Instant::now() + Duration::from_secs(10);
     assert!(matches!(
@@ -3217,7 +3217,7 @@ fn stdio_combined_shell_flags_allow_a_new_output_but_reject_missing_inputs() {
             environment: std::collections::BTreeMap::new(),
             versions: vec![rmcp::model::ProtocolVersion::V_2025_06_18.as_str().into()],
             legacy_version: None,
-            python_source: None,
+            root: rustx_execution_protocol::mcp::McpLaunchRoot::Workspace,
         };
         let deadline = Instant::now() + Duration::from_secs(10);
         assert!(matches!(
@@ -3251,7 +3251,7 @@ fn stdio_combined_shell_flags_allow_a_new_output_but_reject_missing_inputs() {
             environment: std::collections::BTreeMap::new(),
             versions: vec![rmcp::model::ProtocolVersion::V_2025_06_18.as_str().into()],
             legacy_version: None,
-            python_source: None,
+            root: rustx_execution_protocol::mcp::McpLaunchRoot::Workspace,
         };
         let missing_key = ProcessOperationKey {
             operation: OperationId::new(),
@@ -3366,7 +3366,7 @@ fn node_path_option_spellings_start_and_require_the_script() {
             environment: std::collections::BTreeMap::new(),
             versions: vec!["2025-06-18".into()],
             legacy_version: None,
-            python_source: None,
+            root: rustx_execution_protocol::mcp::McpLaunchRoot::Workspace,
         };
         let deadline = Instant::now() + Duration::from_secs(10);
         assert!(matches!(

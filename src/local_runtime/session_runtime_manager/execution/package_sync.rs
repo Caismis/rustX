@@ -1,0 +1,203 @@
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Weak};
+use std::time::{Duration, Instant};
+
+use rustx_execution_protocol::skills::{
+    CACHE_DIRECTORY, ClientPluginRef, PLUGIN_CACHE, PackageCollection, Reply, Request,
+};
+use rustx_execution_server::{LocalConnection, WriteOutcomeUnknown};
+
+use super::{LocalExecutionEndpoint, UserSkillLease, skill_sync};
+use crate::plugins::{
+    PluginCacheKey, PluginDescriptor, PluginRef, PluginRelease, PluginSourceScope,
+};
+use crate::runtime::CancellationSignal;
+
+#[derive(Debug)]
+pub(crate) struct RetainedPlugin {
+    pub(crate) root: PathBuf,
+    pub(crate) reference: ClientPluginRef,
+    pub(crate) lease: Arc<UserSkillLease>,
+    pub(crate) descriptor: Arc<PluginDescriptor>,
+    pair: uuid::Uuid,
+}
+
+impl LocalExecutionEndpoint {
+    pub(crate) fn retain_plugin(
+        self: &Arc<Self>,
+        reference: &PluginRef,
+        key: &PluginCacheKey,
+        source: &Path,
+        signal: &CancellationSignal,
+        deadline: Instant,
+    ) -> io::Result<Arc<RetainedPlugin>> {
+        let key_id = key.storage_key();
+        let authority = key.installation_key();
+        let relative = Path::new(CACHE_DIRECTORY)
+            .join(&authority)
+            .join(&key_id)
+            .join("data");
+        let root = self.client_user_root()?.join(PLUGIN_CACHE).join(&relative);
+        self.with_bounded_data_connection_cancellable(deadline, Some(signal), |connection| {
+            let pair = self.plugin_pair_revision();
+            if let Some(retained) = self
+                .plugins
+                .lock()
+                .expect("Plugin package cache")
+                .get(&key_id)
+                .and_then(Weak::upgrade)
+                .filter(|retained| retained.pair == pair)
+            {
+                return Ok(retained);
+            }
+            let package = ClientPluginRef {
+                authority: authority.clone(),
+                cache_key: key_id.clone(),
+                lease: uuid::Uuid::new_v4(),
+            };
+            begin(connection, &authority, signal, deadline)?;
+            let result = retain_or_copy(
+                connection, reference, &package, &relative, source, signal, deadline,
+            );
+            if result.as_ref().is_err_and(|error| {
+                error
+                    .get_ref()
+                    .is_some_and(<dyn std::error::Error + Send + Sync>::is::<WriteOutcomeUnknown>)
+            }) {
+                return result.map(|()| unreachable!());
+            }
+            let cleanup_deadline = Instant::now() + Duration::from_secs(3);
+            let ended = exchange(
+                connection,
+                &Request::EndSync {
+                    lease: result.is_ok().then_some(package.lease),
+                },
+                cleanup_deadline,
+            );
+            match ended {
+                Ok(Reply::SyncEnded) => result?,
+                Err(error) if connection.is_current() => {
+                    connection.close();
+                    return Err(error);
+                }
+                Err(error) => return Err(error),
+                Ok(_) => {
+                    connection.close();
+                    return Err(io::Error::other(WriteOutcomeUnknown));
+                }
+            }
+            let lease = Arc::new(UserSkillLease {
+                endpoint: self.clone(),
+                runtime: tokio::runtime::Handle::current(),
+                id: package.lease,
+                collection: PackageCollection::Plugin,
+            });
+            let descriptor = crate::plugins::read_retained_descriptor(
+                connection, &package, reference, signal, deadline,
+            )?;
+            let retained = Arc::new(RetainedPlugin {
+                root: root.clone(),
+                reference: package,
+                lease,
+                descriptor: Arc::new(descriptor),
+                pair,
+            });
+            let mut plugins = self.plugins.lock().expect("Plugin package cache");
+            plugins.retain(|_, entry| entry.strong_count() != 0);
+            plugins.insert(key_id.clone(), Arc::downgrade(&retained));
+            Ok(retained)
+        })
+    }
+}
+
+fn exchange(
+    connection: &mut LocalConnection,
+    request: &Request,
+    deadline: Instant,
+) -> io::Result<Reply> {
+    connection.package_transfer_until(PackageCollection::Plugin, request, deadline)
+}
+
+fn begin(
+    connection: &mut LocalConnection,
+    authority: &str,
+    signal: &CancellationSignal,
+    deadline: Instant,
+) -> io::Result<()> {
+    let request = Request::BeginSync {
+        authority: authority.to_owned(),
+    };
+    loop {
+        crate::package_io::check_cancelled(signal)?;
+        if Instant::now() >= deadline {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        match exchange(connection, &request, deadline)? {
+            Reply::SyncStarted => return Ok(()),
+            Reply::Busy => std::thread::sleep(Duration::from_millis(25)),
+            _ => return Err(io::ErrorKind::InvalidData.into()),
+        }
+    }
+}
+
+fn retain_or_copy(
+    connection: &mut LocalConnection,
+    reference: &PluginRef,
+    package: &ClientPluginRef,
+    relative: &Path,
+    source: &Path,
+    signal: &CancellationSignal,
+    deadline: Instant,
+) -> io::Result<()> {
+    let version = &package.cache_key;
+    let retain = Request::Retain {
+        version: version.clone(),
+    };
+    match exchange(connection, &retain, deadline) {
+        Ok(Reply::Retained { package, .. }) if package == relative => return Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => (),
+        Err(error) => return Err(error),
+        Ok(_) => return Err(io::ErrorKind::InvalidData.into()),
+    }
+    if exchange(
+        connection,
+        &Request::BeginPackage {
+            version: version.clone(),
+        },
+        deadline,
+    )? != Reply::Accepted
+    {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    match reference.source.scope {
+        PluginSourceScope::User => {
+            skill_sync::copy_plugin_package(connection, source, signal, deadline)?
+        }
+        PluginSourceScope::Workspace => {
+            let request = Request::CaptureWorkspace {
+                installation: reference.source.binding.as_str().to_owned(),
+                workspace_authority: reference.source.authority.clone(),
+            };
+            if exchange(connection, &request, deadline)? != Reply::Accepted {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+        }
+    }
+    crate::package_io::check_cancelled(signal)?;
+    let publish = Request::PublishPlugin {
+        name: reference.name.clone(),
+        version: match &reference.release {
+            PluginRelease::Version(version) => Some(version.clone()),
+            PluginRelease::Unversioned => None,
+        },
+    };
+    match exchange(connection, &publish, deadline)? {
+        Reply::Published { package } if package == relative => Ok(()),
+        Reply::VersionExists => match exchange(connection, &retain, deadline)? {
+            Reply::Retained { package, .. } if package == relative => Ok(()),
+            _ => Err(io::ErrorKind::InvalidData.into()),
+        },
+        _ => Err(io::ErrorKind::InvalidData.into()),
+    }
+}

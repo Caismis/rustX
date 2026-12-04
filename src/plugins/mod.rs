@@ -17,6 +17,7 @@ pub use loader::{PluginDescriptor, PluginSkill, PluginSkillFrontmatter};
 pub(crate) use manifest::MANIFEST_PATH;
 pub use manifest::{PluginAuthor, PluginManifest};
 pub use mcp::{PluginMcp, PluginMcpTransport};
+pub(crate) use reader::read_retained_descriptor;
 pub use rustx_types::plugins::{
     PluginBindingKey, PluginProvenance, PluginRef, PluginRelease, PluginSourceId, PluginSourceScope,
 };

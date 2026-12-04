@@ -22,6 +22,7 @@ pub(super) struct UserSkills {
     root: Option<PathBuf>,
     selected_collection: Option<PathBuf>,
     transfer: super::skill_transfer::Transfer,
+    plugins: super::skill_transfer::Transfer,
     // Preserve failed terminal cleanup across authenticated recovery.
     closed: Option<bool>,
     #[cfg(test)]
@@ -91,6 +92,7 @@ impl SkillCleanup {
                 .into_inner()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             skills.transfer.abandon();
+            skills.plugins.abandon();
         }
     }
 
@@ -172,13 +174,77 @@ impl UserSkills {
     }
 
     pub(super) fn close(&mut self) -> bool {
-        *self
-            .closed
-            .get_or_insert_with(|| self.transfer.close().is_ok())
+        *self.closed.get_or_insert_with(|| {
+            let skills = self.transfer.close();
+            let plugins = self.plugins.close();
+            skills.and(plugins).is_ok()
+        })
     }
 
     pub(super) fn lane_lost(&mut self) -> io::Result<()> {
-        self.transfer.lane_lost()
+        let skills = self.transfer.lane_lost();
+        let plugins = self.plugins.lane_lost();
+        skills.and(plugins)
+    }
+
+    pub(super) fn plugin_root(
+        &self,
+        reference: &rustx_execution_protocol::skills::ClientPluginRef,
+    ) -> io::Result<(PackageDirectory, PathBuf, Arc<File>)> {
+        self.plugins.plugin_root(
+            self.root.as_deref().ok_or(io::ErrorKind::NotFound)?,
+            reference,
+        )
+    }
+
+    pub(super) fn plugin_launch(
+        &self,
+        reference: &rustx_execution_protocol::skills::ClientPluginRef,
+    ) -> io::Result<super::plugin_packages::LaunchBinding> {
+        super::plugin_packages::launch_binding(
+            self.root.as_deref().ok_or(io::ErrorKind::NotFound)?,
+            reference,
+            self.plugin_root(reference)?,
+        )
+    }
+
+    pub(super) fn plugin_reply(
+        &mut self,
+        request: &Request,
+        workspace: &Path,
+        arbitration: &super::mutation::Arbitration,
+    ) -> rustx_execution_protocol::ClientReply {
+        use rustx_execution_protocol::ClientReply;
+        let mut dispatch = || -> io::Result<Reply> {
+            if self.closed.is_some() {
+                return Err(io::ErrorKind::NotConnected.into());
+            }
+            let root = self.root.as_deref().ok_or(io::ErrorKind::NotFound)?;
+            match request {
+                Request::ReleaseLease { lease } => Ok(self.plugins.release_lease(*lease)),
+                Request::CaptureWorkspace {
+                    installation,
+                    workspace_authority,
+                } => {
+                    let (source, path) = super::plugin_packages::workspace_package(
+                        workspace,
+                        installation,
+                        workspace_authority,
+                    )?;
+                    self.plugins.capture_workspace(&source, &path, arbitration)
+                }
+                _ => self.plugins.dispatch(
+                    root,
+                    &root.join(rustx_execution_protocol::skills::PLUGIN_CACHE),
+                    request,
+                    arbitration,
+                ),
+            }
+        };
+        dispatch().map_or_else(
+            |error| super::plugin_packages::error_reply(&error),
+            ClientReply::PluginPackages,
+        )
     }
 
     pub(super) fn reply(
@@ -225,6 +291,7 @@ impl UserSkills {
             root,
             selected_collection: None,
             transfer: super::skill_transfer::Transfer::default(),
+            plugins: super::skill_transfer::Transfer::for_plugins(),
             closed: None,
             #[cfg(test)]
             dispatch_hold: None,

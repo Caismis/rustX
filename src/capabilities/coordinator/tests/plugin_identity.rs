@@ -176,6 +176,8 @@ fn plugin_binding(plugin: &str, endpoint: &str) -> (McpServerId, McpServerBindin
             provenance,
             cache_key: cache_key.storage_key(),
             raw_server: RAW_SERVER.to_owned(),
+            reference: None,
+            _retained: None,
         },
         &PluginMcpTransport::StreamableHttp {
             url: endpoint.to_owned(),

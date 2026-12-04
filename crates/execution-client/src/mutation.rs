@@ -344,6 +344,7 @@ impl FileWritePolicy {
         let mut protected_roots = Vec::new();
         if let Some(user_root) = crate::client_user_root() {
             protected_roots.push(user_root.join(".agents/skills"));
+            protected_roots.push(user_root.join(rustx_execution_protocol::skills::PLUGIN_CACHE));
         }
         if let Some(home) = crate::client_home_directory() {
             let authored = home.join("rustx/.agents/skills");

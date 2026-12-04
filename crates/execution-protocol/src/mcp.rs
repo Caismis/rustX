@@ -1032,7 +1032,24 @@ impl fmt::Debug for PythonSourceReply {
     }
 }
 
-/// Immutable Client-side launch parameters. Cwd is relative to the bound root.
+/// The Client resource that authorizes a stdio launch.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "kind",
+    content = "reference",
+    rename_all = "kebab-case",
+    deny_unknown_fields
+)]
+pub enum McpLaunchRoot {
+    /// The admitted Session Workspace.
+    Workspace,
+    /// A previously accepted package lease on this Client.
+    Plugin(crate::skills::ClientPluginRef),
+    /// An exact prepared Client Python source.
+    ManagedPython(Box<ProcessOperationKey>),
+}
+
+/// Immutable Client-side launch parameters.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub struct Launch {
@@ -1049,9 +1066,8 @@ pub struct Launch {
     /// The authorized legacy handshake version for an external source.
     /// A managed package uses discovery only.
     pub legacy_version: Option<String>,
-    /// Optional exact Client capture. A managed launch supplies no caller
-    /// program, argv, cwd or environment overrides.
-    pub python_source: Option<Box<ProcessOperationKey>>,
+    /// Resource authorization and interpretation of program, cwd and arguments.
+    pub root: McpLaunchRoot,
 }
 
 impl fmt::Debug for Launch {
@@ -1067,7 +1083,7 @@ impl fmt::Debug for Launch {
             )
             .field("versions", &self.versions)
             .field("legacy_version", &self.legacy_version)
-            .field("python_source", &self.python_source)
+            .field("root", &self.root)
             .finish()
     }
 }

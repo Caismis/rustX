@@ -58,7 +58,9 @@ use super::super::session::SessionId;
 use super::{RuntimeManagerError, SessionRuntimeManager, error};
 
 mod delegation;
+mod package_sync;
 pub(crate) use delegation::{ChildExecutionGrant, ChildExecutionRelay, ChildExecutionSettlement};
+pub(crate) use package_sync::RetainedPlugin;
 
 /// One Session's local execution endpoint, published once.
 ///
@@ -107,6 +109,7 @@ pub struct LocalExecutionEndpoint {
     managed_output: std::sync::OnceLock<bool>,
     stdio_mcp: std::sync::OnceLock<bool>,
     user_skill_flights: skill_sync::SyncFlights,
+    plugins: Mutex<std::collections::BTreeMap<String, std::sync::Weak<RetainedPlugin>>>,
     plugin_pair_revision: Mutex<uuid::Uuid>,
     recovery_fence: Option<rustx_execution_server::RecoveryFence>,
 }
@@ -117,6 +120,7 @@ pub(crate) struct UserSkillLease {
     endpoint: Arc<LocalExecutionEndpoint>,
     runtime: tokio::runtime::Handle,
     id: uuid::Uuid,
+    collection: rustx_execution_protocol::skills::PackageCollection,
 }
 
 impl UserSkillLease {
@@ -125,6 +129,7 @@ impl UserSkillLease {
             endpoint,
             runtime: tokio::runtime::Handle::current(),
             id: uuid::Uuid::new_v4(),
+            collection: rustx_execution_protocol::skills::PackageCollection::Skill,
         }
     }
 }
@@ -142,8 +147,11 @@ impl Eq for UserSkillLease {}
 impl Drop for UserSkillLease {
     fn drop(&mut self) {
         let endpoint = Arc::clone(&self.endpoint);
-        self.runtime
-            .spawn(endpoint.release_user_skill_lease(self.id, RETAINED_RELEASE_WAIT));
+        self.runtime.spawn(endpoint.release_package_lease(
+            self.collection,
+            self.id,
+            RETAINED_RELEASE_WAIT,
+        ));
     }
 }
 
@@ -463,6 +471,7 @@ impl LocalExecutionEndpoint {
             managed_output: std::sync::OnceLock::new(),
             stdio_mcp: std::sync::OnceLock::new(),
             user_skill_flights: skill_sync::SyncFlights::default(),
+            plugins: Mutex::default(),
             plugin_pair_revision: Mutex::new(uuid::Uuid::nil()),
             recovery_fence: None,
             workspace,
@@ -1038,14 +1047,23 @@ impl LocalExecutionEndpoint {
         }
     }
 
-    async fn release_user_skill_lease(self: Arc<Self>, lease: uuid::Uuid, wait: Duration) {
+    async fn release_package_lease(
+        self: Arc<Self>,
+        collection: rustx_execution_protocol::skills::PackageCollection,
+        lease: uuid::Uuid,
+        wait: Duration,
+    ) {
         use rustx_execution_protocol::skills::{Reply, Request};
 
         while self.dispatch_open() {
             match self
                 .release_retained_record(wait, move |connection, deadline| {
                     connection
-                        .user_skill_transfer_until(&Request::ReleaseLease { lease }, deadline)
+                        .package_transfer_until(
+                            collection,
+                            &Request::ReleaseLease { lease },
+                            deadline,
+                        )
                         .map(|reply| reply == Reply::LeaseReleased)
                 })
                 .await
@@ -5176,11 +5194,11 @@ mod tests {
             RetainedRelease::Busy
         );
         let lease = uuid::Uuid::new_v4();
-        let cleanup = tokio::spawn(
-            endpoint
-                .clone()
-                .release_user_skill_lease(lease, Duration::from_secs(3)),
-        );
+        let cleanup = tokio::spawn(endpoint.clone().release_package_lease(
+            rustx_execution_protocol::skills::PackageCollection::Skill,
+            lease,
+            Duration::from_secs(3),
+        ));
         release.send(()).unwrap();
         busy.await.unwrap().unwrap();
         let client = tokio::task::spawn_blocking(move || {

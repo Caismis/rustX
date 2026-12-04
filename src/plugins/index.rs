@@ -59,6 +59,12 @@ impl PluginCacheKey {
         }
     }
 
+    /// Stable Client data directory identity shared by every release of this installation.
+    #[must_use]
+    pub fn installation_key(&self) -> String {
+        evidence(b"rustx plugin installation v1\0", &self.source)
+    }
+
     /// SHA-256 over the typed key, using JSON's unambiguous string framing.
     #[must_use]
     pub fn storage_key(&self) -> String {
@@ -212,6 +218,25 @@ impl PluginIndex {
         incarnation: Option<&str>,
         signal: &CancellationSignal,
     ) -> PluginCatalog {
+        self.observe_inner(collection, incarnation, signal, true)
+    }
+
+    pub(crate) fn observe_binding(
+        &self,
+        collection: &PluginCollection<'_>,
+        incarnation: Option<&str>,
+        signal: &CancellationSignal,
+    ) -> PluginCatalog {
+        self.observe_inner(collection, incarnation, signal, false)
+    }
+
+    fn observe_inner(
+        &self,
+        collection: &PluginCollection<'_>,
+        incarnation: Option<&str>,
+        signal: &CancellationSignal,
+        load_components: bool,
+    ) -> PluginCatalog {
         let mut catalog = PluginCatalog {
             collection: collection.path.clone(),
             revision: String::new(),
@@ -271,7 +296,7 @@ impl PluginIndex {
                             binding: binding.clone(),
                         },
                         state.revisions.get(&binding).cloned(),
-                        incarnation,
+                        incarnation.map(|id| (id, load_components)),
                         &mut catalog.watch_paths,
                     );
                     catalog.complete &= installation
@@ -323,7 +348,7 @@ impl PluginIndex {
         kind: EntryKind,
         source: PluginSourceId,
         refresh: Option<String>,
-        incarnation: Option<&str>,
+        incarnation: Option<(&str, bool)>,
         watch_paths: &mut PluginWatchPaths,
     ) -> PluginInstallation {
         let unavailable = |diagnostic| PluginInstallation {
@@ -369,7 +394,7 @@ impl PluginIndex {
             release: manifest.version.clone().into(),
             refresh,
         };
-        let Some(incarnation) = incarnation else {
+        let Some((incarnation, load_components)) = incarnation else {
             return PluginInstallation {
                 reference: Some(reference),
                 cache_key: None,
@@ -378,6 +403,19 @@ impl PluginIndex {
             };
         };
         let key = PluginCacheKey::for_binding(&reference, incarnation);
+        if !load_components {
+            return PluginInstallation {
+                reference: Some(reference),
+                cache_key: Some(key),
+                descriptor: Some(Arc::new(PluginDescriptor {
+                    manifest,
+                    skills: Vec::new(),
+                    servers: Vec::new(),
+                    diagnostics: diagnostics.clone(),
+                })),
+                diagnostics,
+            };
+        }
         let descriptor = self.cached(&key).unwrap_or_else(|| {
             let descriptor = Arc::new(load_descriptor(&reader, manifest, diagnostics));
             if budget.check().is_ok()

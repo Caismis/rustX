@@ -93,6 +93,7 @@ impl ChildExecutionGrant {
             managed_output: std::sync::OnceLock::from(false),
             stdio_mcp: std::sync::OnceLock::from(stdio_mcp),
             user_skill_flights: super::skill_sync::SyncFlights::default(),
+            plugins: Mutex::default(),
             plugin_pair_revision: Mutex::new(uuid::Uuid::new_v4()),
             recovery_fence: None,
             workspace: workspace.to_path_buf(),
@@ -1151,7 +1152,7 @@ mod tests {
             environment: BTreeMap::new(),
             versions: vec!["2025-11-25".into()],
             legacy_version: None,
-            python_source: None,
+            root: rustx_execution_protocol::mcp::McpLaunchRoot::Workspace,
         };
         let authority = Authority {
             conversation: "child".into(),

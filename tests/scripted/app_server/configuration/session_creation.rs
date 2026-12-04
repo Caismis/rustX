@@ -1347,7 +1347,7 @@ args = ["--", "server.py"]
                         environment: std::collections::BTreeMap::new(),
                         versions: vec!["2025-03-26".into()],
                         legacy_version: None,
-                        python_source: None,
+                        root: rustx_execution_protocol::mcp::McpLaunchRoot::Workspace,
                     },
                 },
                 std::time::Instant::now() + std::time::Duration::from_secs(10),

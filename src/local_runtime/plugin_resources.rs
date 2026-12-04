@@ -91,6 +91,7 @@ pub struct EffectivePlugin {
     pub cache_key: PluginCacheKey,
     pub descriptor: Arc<PluginDescriptor>,
     pub mcp: BTreeMap<String, PluginMcpPolicy>,
+    pub(crate) retained: Option<Arc<super::session_runtime_manager::RetainedPlugin>>,
 }
 
 #[derive(Debug, Clone)]
@@ -199,6 +200,65 @@ impl PluginBindingSet {
                 PluginBindingState::Enabled(plugin) => Some(plugin.as_ref()),
                 _ => None,
             })
+    }
+
+    pub(crate) fn retain_packages(
+        &mut self,
+        catalogs: &mut PluginCatalogs,
+        endpoint: &Arc<LocalExecutionEndpoint>,
+        signal: &crate::runtime::CancellationSignal,
+    ) -> std::io::Result<()> {
+        use std::io;
+        use std::time::{Duration, Instant};
+
+        let deadline = Instant::now() + Duration::from_secs(120);
+        for binding in self.bindings.values_mut() {
+            let PluginBindingState::Enabled(plugin) = &mut binding.state else {
+                continue;
+            };
+            let reference = &plugin.provenance.reference;
+            let catalog = match reference.source.scope {
+                PluginSourceScope::User => &mut catalogs.user,
+                PluginSourceScope::Workspace => catalogs
+                    .workspace
+                    .as_mut()
+                    .ok_or(io::ErrorKind::NotConnected)?,
+            };
+            let source = catalog.collection.join(reference.source.binding.as_str());
+            match endpoint.retain_plugin(reference, &plugin.cache_key, &source, signal, deadline) {
+                Ok(retained) => {
+                    plugin.descriptor = retained.descriptor.clone();
+                    binding.diagnostics = retained.descriptor.diagnostics.clone();
+                    if let Some(entry) = catalog.installations.get_mut(&reference.source.binding) {
+                        entry.descriptor = Some(retained.descriptor.clone());
+                        entry.diagnostics = binding.diagnostics.clone();
+                    }
+                    plugin.retained = Some(retained);
+                }
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::Interrupted
+                            | io::ErrorKind::TimedOut
+                            | io::ErrorKind::NotConnected
+                    ) || error.get_ref().is_some_and(
+                        <dyn std::error::Error + Send + Sync>::is::<
+                            rustx_execution_server::WriteOutcomeUnknown,
+                        >,
+                    ) =>
+                {
+                    return Err(error);
+                }
+                Err(error) => {
+                    binding.diagnostics.push(binding_diagnostic(
+                        PluginDiagnosticCode::Unavailable,
+                        &format!("Cannot retain plugin package on the Execution Client: {error}"),
+                    ));
+                    binding.state = PluginBindingState::Unavailable;
+                }
+            }
+        }
+        Ok(())
     }
 
     #[must_use]
@@ -316,6 +376,7 @@ fn resolve_candidate(
         cache_key: cache_key.clone(),
         descriptor: Arc::clone(descriptor),
         mcp: policy.cloned().unwrap_or_default(),
+        retained: None,
     };
     (
         PluginBindingState::Enabled(Box::new(effective)),
@@ -364,17 +425,21 @@ impl UserConfigManager {
         incarnation: Option<&str>,
     ) -> PluginCatalogs {
         let home = &self.source_bindings().home_directory;
+        let deferred = endpoint.is_some();
         let collection = |path, scope, endpoint| {
-            self.plugin_index.observe(
-                &PluginCollection {
-                    path,
-                    scope,
-                    host_home: home,
-                    endpoint,
-                },
-                incarnation,
-                &self.resource_io,
-            )
+            let source = PluginCollection {
+                path,
+                scope,
+                host_home: home,
+                endpoint,
+            };
+            if deferred {
+                self.plugin_index
+                    .observe_binding(&source, incarnation, &self.resource_io)
+            } else {
+                self.plugin_index
+                    .observe(&source, incarnation, &self.resource_io)
+            }
         };
         let user = collection(
             user_plugin_root(self.source_bindings()),

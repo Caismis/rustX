@@ -207,6 +207,65 @@ pub fn valid_entry_batch(entries: &[BatchEntry]) -> bool {
 /// The Server's unique identifier for one completed catalog capture.
 pub type LeaseId = uuid::Uuid;
 
+/// Client-owned storage for the shared package exchange.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PackageCollection {
+    /// The native User Skill collection.
+    Skill,
+    /// Product-owned plugin storage, outside plugin discovery.
+    Plugin,
+}
+
+/// Fixed Client product directory for retained plugin packages.
+pub const PLUGIN_CACHE: &str = ".rustx-plugin-cache";
+/// Fixed Client product directory for writable installation data.
+pub const PLUGIN_DATA: &str = ".rustx-plugin-data";
+
+/// The exact package pinned by a completed exchange on this Client.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClientPluginRef {
+    /// Digest of the stable installation identity.
+    pub authority: String,
+    /// Digest of the exact release and refresh identity.
+    pub cache_key: String,
+    /// Lease accepted by the Client before a launch can use it.
+    pub lease: LeaseId,
+}
+
+/// The metadata operations needed to read a retained plugin descriptor.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub enum PluginRead {
+    /// A standard package marker's metadata.
+    Metadata {
+        /// Path relative to the retained root.
+        path: PathBuf,
+    },
+    /// One page of a standard component directory.
+    Directory {
+        /// Path relative to the retained root.
+        path: PathBuf,
+        /// Page offset.
+        offset: u32,
+        /// Maximum number of entries.
+        limit: u32,
+        /// Revision of the first page.
+        revision: Option<String>,
+    },
+    /// One page of a standard marker file.
+    Range {
+        /// Path relative to the retained root.
+        path: PathBuf,
+        /// File offset.
+        offset: crate::DecimalU64,
+        /// Maximum number of bytes.
+        max_bytes: u32,
+        /// Stamp verified before the read.
+        revision: Option<String>,
+    },
+}
+
 /// An inquiry addressed to the Client's fixed User root.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
@@ -250,8 +309,23 @@ pub enum Request {
     },
     /// Close the current file after exactly its declared bytes were received.
     EndFile,
+    /// Snapshot a package already in the admitted Workspace into the current
+    /// private plugin stage without sending its assets across the connection.
+    CaptureWorkspace {
+        /// Immediate installation directory beneath `.agents/plugins`.
+        installation: String,
+        /// Standing authority of the admitted Workspace.
+        workspace_authority: String,
+    },
     /// Publish the complete stage under its immutable version key.
     Publish,
+    /// Publish a plugin only after checking the manifest identity in the stage.
+    PublishPlugin {
+        /// Expected declared plugin name.
+        name: String,
+        /// Expected opaque version, if declared.
+        version: Option<String>,
+    },
     /// Discard a private stage, without deleting a published package.
     AbortPackage,
     /// Release the authority lock, keeping provisional pins only for a

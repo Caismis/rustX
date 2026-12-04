@@ -50,6 +50,7 @@ mod managed_python;
 mod mcp;
 mod mcp_environment;
 mod mutation;
+mod plugin_packages;
 mod plugin_sources;
 mod process;
 mod saves;
@@ -319,6 +320,7 @@ fn run(
             Capability::StdioMcp,
             Capability::ManagedPython,
             Capability::UserSkills,
+            Capability::PluginPackages,
         ]),
         credential: bootstrap.credential,
     };
@@ -478,7 +480,7 @@ fn serve_session_with_cleanup(
         let result = match maintenance {
             Ok(_) => {
                 let mut state = DataState {
-                    mcp: mcp::Sessions::default(),
+                    mcp: mcp::Sessions::with_packages(skills.clone()),
                     python: managed_python::Catalog::new(&admission.workspace),
                     changes: changes::Changes::default(),
                     workspace_observation: changes::WorkspaceObservation::default(),
@@ -1159,6 +1161,37 @@ fn serve_requests(
                 request,
                 arbitration.clone(),
             )?,
+            ClientRequest::PluginPackages(request) => {
+                let registry = state.skills.clone();
+                let workspace = workspace.to_owned();
+                state.skill_lane.dispatch_work(
+                    &revocation.skill_worker,
+                    arbitration.clone(),
+                    move |grant| {
+                        registry
+                            .lock()
+                            .expect("Plugin packages")
+                            .plugin_reply(&request, &workspace, grant)
+                    },
+                )?
+            }
+            ClientRequest::ReadPluginPackage { reference, request } => {
+                let registry = state.skills.clone();
+                state.skill_lane.dispatch_work(
+                    &revocation.skill_worker,
+                    arbitration.clone(),
+                    move |_| {
+                        let package = registry
+                            .lock()
+                            .expect("Plugin packages")
+                            .plugin_root(&reference);
+                        package.map_or_else(
+                            |error| plugin_packages::error_reply(&error),
+                            |(root, _, _pin)| plugin_packages::read(&root, request),
+                        )
+                    },
+                )?
+            }
             ClientRequest::WorkspacePythonStatus => {
                 ClientReply::WorkspacePythonStatus(operations.workspace_python_status())
             }

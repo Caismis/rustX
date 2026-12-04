@@ -283,7 +283,7 @@ impl UserConfigManager {
                 layers,
                 true,
                 credentials,
-                workspace.map(std::sync::Arc::as_ref),
+                workspace,
                 request.authoring.session_resources.as_ref(),
             )
             .and_then(|capture| {
@@ -651,9 +651,10 @@ impl UserConfigManager {
             plugin_pair_revision,
             ..
         } = documents.workspace
-            && checked_plugins
-                .workspace
-                .is_some_and(|catalog| !catalog.installations.is_empty())
+            && (!checked_plugins.user.installations.is_empty()
+                || checked_plugins
+                    .workspace
+                    .is_some_and(|catalog| !catalog.installations.is_empty()))
             && endpoint.plugin_pair_revision() != plugin_pair_revision
         {
             return Err("plugin execution Client changed during capture; rescan to retry".into());
@@ -666,7 +667,7 @@ impl UserConfigManager {
         capture: LayerCapture,
         allow_unselected: bool,
         credentials: Option<&crate::credentials::CredentialSnapshot>,
-        workspace_endpoint: Option<&LocalExecutionEndpoint>,
+        workspace_endpoint: Option<&std::sync::Arc<LocalExecutionEndpoint>>,
         session_resources: Option<&super::super::session_inputs::SessionResources>,
     ) -> Result<SourceCapture, LaunchFailure> {
         let LayerCapture {
@@ -677,14 +678,20 @@ impl UserConfigManager {
             mut provenance,
             scoped_workflows,
             scoped_plugins: [user_plugins, workspace_plugins],
-            plugin_catalogs,
+            mut plugin_catalogs,
         } = capture;
-        let plugin_bindings = super::super::plugin_resources::PluginBindingSet::resolve(
+        let mut plugin_bindings = super::super::plugin_resources::PluginBindingSet::resolve(
             &plugin_catalogs,
             &user_plugins,
             &workspace_plugins,
             session_resources.map(|resources| &resources.plugins),
         );
+        if let Some(endpoint) = workspace_endpoint {
+            plugin_bindings
+                .retain_packages(&mut plugin_catalogs, endpoint, &self.resource_io)
+                .map_err(|error| LaunchFailure::from(error.to_string()))?;
+        }
+        let workspace_endpoint = workspace_endpoint.map(std::sync::Arc::as_ref);
         for (root, scope) in [(
             self.sources.home_directory.join("rustx/.agents"),
             SourceScope::User,
@@ -1527,8 +1534,7 @@ pub(super) fn authored_workspace_identity(
 /// published location is a real path that native Read reaches directly.
 ///
 /// P3 owns the retained Client location of a bound Workspace package: this
-/// seam admits identity and provenance, and later phases replace the
-/// published location with the retained one at bind time.
+/// Admit plugin Skill identities from the same package as their instructions.
 fn plugin_skill_packages(
     catalogs: &super::super::plugin_resources::PluginCatalogs,
     bindings: &super::super::plugin_resources::PluginBindingSet,
@@ -1537,10 +1543,14 @@ fn plugin_skill_packages(
         .enabled()
         .filter_map(|plugin| {
             let source_id = &plugin.provenance.reference.source;
-            let root = catalogs
-                .get(source_id.scope)?
-                .collection
-                .join(source_id.binding.as_str());
+            let root = plugin.retained.as_ref().map_or_else(
+                || {
+                    catalogs
+                        .get(source_id.scope)
+                        .map(|catalog| catalog.collection.join(source_id.binding.as_str()))
+                },
+                |retained| Some(retained.root.clone()),
+            )?;
             let source = match source_id.scope {
                 crate::plugins::PluginSourceScope::User => crate::skills::SkillSource::User,
                 crate::plugins::PluginSourceScope::Workspace => {
@@ -1551,7 +1561,16 @@ fn plugin_skill_packages(
         })
         .flat_map(|(plugin, root, source)| {
             plugin.descriptor.skills.iter().filter_map(move |skill| {
-                crate::skills::SkillPackage::from_plugin(&plugin.provenance, &root, skill, source)
+                crate::skills::SkillPackage::from_plugin(
+                    &plugin.provenance,
+                    &root,
+                    skill,
+                    source,
+                    plugin
+                        .retained
+                        .as_ref()
+                        .map(|package| package.lease.clone()),
+                )
             })
         })
         .collect();

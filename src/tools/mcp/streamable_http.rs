@@ -1255,23 +1255,41 @@ impl McpHttpClient {
                 "Workspace MCP destination is not permitted".into(),
             ));
         }
-        Self::build_with_anonymous(Some(endpoint), allow_anonymous_redirect)
+        Self::build_with_anonymous(Some(endpoint), allow_anonymous_redirect, true)
+    }
+
+    pub(crate) fn for_workspace_plugin(
+        endpoint: &str,
+    ) -> Result<(Self, Arc<McpHttpRequestOwnership>), crate::tools::mcp::McpError> {
+        if !workspace_endpoint_allowed(endpoint) {
+            return Err(crate::tools::mcp::McpError::Discovery(
+                "Server connection to the Workspace plugin's MCP destination is denied by Workspace network policy".into(),
+            ));
+        }
+        Self::build_with_anonymous(Some(endpoint), false, false)
     }
 
     fn build(
         workspace_endpoint: Option<&str>,
     ) -> Result<(Self, Arc<McpHttpRequestOwnership>), crate::tools::mcp::McpError> {
-        Self::build_with_anonymous(workspace_endpoint, false)
+        Self::build_with_anonymous(workspace_endpoint, false, true)
     }
 
     fn build_with_anonymous(
         workspace_endpoint: Option<&str>,
         allow_anonymous_redirect: bool,
+        allow_workspace_redirect: bool,
     ) -> Result<(Self, Arc<McpHttpRequestOwnership>), crate::tools::mcp::McpError> {
         let ownership = Arc::new(McpHttpRequestOwnership::default());
-        let inner = Self::build_http_client(workspace_endpoint, false, None)?;
+        let inner =
+            Self::build_http_client(workspace_endpoint, false, None, allow_workspace_redirect)?;
         let anonymous_inner = if allow_anonymous_redirect {
-            Some(Self::build_http_client(workspace_endpoint, true, None)?)
+            Some(Self::build_http_client(
+                workspace_endpoint,
+                true,
+                None,
+                allow_workspace_redirect,
+            )?)
         } else {
             None
         };
@@ -1299,38 +1317,37 @@ impl McpHttpClient {
         workspace_endpoint: Option<&str>,
         anonymous: bool,
         setup_redirect: Option<SetupRedirect>,
+        allow_workspace_redirect: bool,
     ) -> Result<reqwest::Client, crate::tools::mcp::McpError> {
         let mut builder = reqwest::Client::builder()
             .pool_max_idle_per_host(1)
             .redirect(reqwest::redirect::Policy::none());
-        if let Some(endpoint) = workspace_endpoint {
-            // A proxy could bypass the checked destination; Workspace MCP
-            // connects directly through this resolver instead.
+        if workspace_endpoint.is_some() {
+            builder = builder.no_proxy().dns_resolver(Arc::new(WorkspaceResolver));
+        }
+        if let Some(endpoint) = workspace_endpoint.filter(|_| allow_workspace_redirect) {
             let origin = url::Url::parse(endpoint)
                 .expect("validated Workspace endpoint")
                 .origin();
-            builder = builder
-                .no_proxy()
-                .dns_resolver(Arc::new(WorkspaceResolver))
-                .redirect(reqwest::redirect::Policy::custom(move |attempt| {
-                    if attempt.previous().len() > 10 {
-                        attempt.error("Workspace MCP exceeded the redirect limit")
-                    } else if !workspace_redirect_allowed(&origin, attempt.url(), anonymous) {
-                        attempt.error("Workspace MCP redirect destination is not permitted")
-                    } else {
-                        if let Some(redirect) = &setup_redirect {
-                            let mut issuer = redirect.lock().expect("MCP setup redirect");
-                            // A gateway that redirects only within its own
-                            // origin can keep serving the configured path.
-                            // After crossing origins, remember the final hop
-                            // even if the chain returns to the first origin.
-                            if issuer.is_some() || attempt.url().origin() != origin {
-                                *issuer = Some(attempt.url().clone());
-                            }
+            builder = builder.redirect(reqwest::redirect::Policy::custom(move |attempt| {
+                if attempt.previous().len() > 10 {
+                    attempt.error("Workspace MCP exceeded the redirect limit")
+                } else if !workspace_redirect_allowed(&origin, attempt.url(), anonymous) {
+                    attempt.error("Workspace MCP redirect destination is not permitted")
+                } else {
+                    if let Some(redirect) = &setup_redirect {
+                        let mut issuer = redirect.lock().expect("MCP setup redirect");
+                        // A gateway that redirects only within its own
+                        // origin can keep serving the configured path.
+                        // After crossing origins, remember the final hop
+                        // even if the chain returns to the first origin.
+                        if issuer.is_some() || attempt.url().origin() != origin {
+                            *issuer = Some(attempt.url().clone());
                         }
-                        attempt.follow()
                     }
-                }));
+                    attempt.follow()
+                }
+            }));
         }
         builder.build().map_err(|error| {
             crate::tools::mcp::McpError::Configuration(format!(
@@ -1397,7 +1414,7 @@ impl McpHttpClient {
         // This client is used only for this POST. If it crossed origins,
         // the final accepted hop identifies the issuer of the session ID.
         let redirect = Arc::new(Mutex::new(None));
-        let client = Self::build_http_client(Some(&uri), true, Some(redirect.clone()))
+        let client = Self::build_http_client(Some(&uri), true, Some(redirect.clone()), true)
             .map_err(setup_client_error)?;
         let response = client
             .post_message_with_max_sse_event_size(
@@ -1417,7 +1434,7 @@ impl McpHttpClient {
         let target = redirect.lock().expect("MCP setup redirect").take();
         if let (Some(id), Some(target)) = (session, target) {
             let endpoint: Arc<str> = Arc::from(target.as_str());
-            let client = Self::build_http_client(Some(&endpoint), false, None)
+            let client = Self::build_http_client(Some(&endpoint), false, None, true)
                 .map_err(setup_client_error)?;
             self.redirected_session
                 .set(RedirectedSession {

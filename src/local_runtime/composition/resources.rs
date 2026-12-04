@@ -348,6 +348,11 @@ pub(crate) fn capture_plugin_mcp_bindings(
             let origin = crate::tools::mcp::PluginServerOrigin {
                 provenance: plugin.provenance.clone(),
                 cache_key: plugin.cache_key.storage_key(),
+                reference: plugin
+                    .retained
+                    .as_ref()
+                    .map(|retained| retained.reference.clone()),
+                _retained: plugin.retained.clone(),
                 raw_server: server.raw_server.clone(),
             };
             let policy = plugin

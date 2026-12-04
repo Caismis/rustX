@@ -416,7 +416,7 @@ pub struct McpServerBinding {
 }
 
 /// The Agent Plugins origin of one generated MCP server registration.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PluginServerOrigin {
     /// The winning whole-package binding that generated this registration.
@@ -425,7 +425,22 @@ pub struct PluginServerOrigin {
     pub cache_key: String,
     /// The original server name as the package's `mcp.json` declares it.
     pub raw_server: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) reference: Option<rustx_execution_protocol::skills::ClientPluginRef>,
+    #[serde(skip)]
+    pub(crate) _retained:
+        Option<std::sync::Arc<crate::local_runtime::session_runtime_manager::RetainedPlugin>>,
 }
+
+impl PartialEq for PluginServerOrigin {
+    fn eq(&self, other: &Self) -> bool {
+        self.provenance == other.provenance
+            && self.cache_key == other.cache_key
+            && self.raw_server == other.raw_server
+    }
+}
+
+impl Eq for PluginServerOrigin {}
 
 impl std::fmt::Debug for PluginServerOrigin {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -492,7 +507,7 @@ impl McpServerBinding {
 
     /// Expand Workspace headers identically for transport and redaction.
     fn http_header_value(&self, value: &str) -> Result<String, McpError> {
-        if self.credentials.client_owned {
+        if self.plugin.is_none() && self.credentials.client_owned {
             self.credentials
                 .interpolate(value)
                 .map_err(McpError::Configuration)

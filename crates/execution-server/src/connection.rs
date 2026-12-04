@@ -550,11 +550,38 @@ impl LocalConnection {
         request: &rustx_execution_protocol::skills::Request,
         deadline: Instant,
     ) -> io::Result<rustx_execution_protocol::skills::Reply> {
+        self.package_transfer_until(
+            rustx_execution_protocol::skills::PackageCollection::Skill,
+            request,
+            deadline,
+        )
+    }
+
+    /// Send a bounded operation to the admitted Skill or plugin transfer owner.
+    ///
+    /// # Errors
+    /// Returns refusal, typed Client errors, or an unknown dispatched outcome.
+    pub fn package_transfer_until(
+        &mut self,
+        collection: rustx_execution_protocol::skills::PackageCollection,
+        request: &rustx_execution_protocol::skills::Request,
+        deadline: Instant,
+    ) -> io::Result<rustx_execution_protocol::skills::Reply> {
         use rustx_execution_protocol::skills::{
-            MAX_SKILL_CHUNK_BYTES, Reply, Request, valid_cache_id, valid_entry_batch,
-            valid_package_path,
+            MAX_SKILL_CHUNK_BYTES, PackageCollection, Reply, Request, valid_cache_id,
+            valid_entry_batch, valid_package_path,
         };
-        if self.owner.is_none() || !self.supports(Capability::UserSkills) {
+        let (capability, record) = match collection {
+            PackageCollection::Skill => (
+                Capability::UserSkills,
+                ClientRequest::UserSkills(request.clone()),
+            ),
+            PackageCollection::Plugin => (
+                Capability::PluginPackages,
+                ClientRequest::PluginPackages(request.clone()),
+            ),
+        };
+        if self.owner.is_none() || !self.supports(capability) {
             return Err(io::ErrorKind::Unsupported.into());
         }
         let valid = match request {
@@ -567,8 +594,24 @@ impl LocalConnection {
             Request::Chunk { data_base64, .. } => {
                 data_base64.len() <= MAX_SKILL_CHUNK_BYTES.div_ceil(3) * 4
             }
+            Request::CaptureWorkspace {
+                installation,
+                workspace_authority,
+            } => {
+                collection == PackageCollection::Plugin
+                    && valid_cache_id(workspace_authority)
+                    && valid_package_path(Path::new(installation))
+                    && Path::new(installation).file_name() == Some(installation.as_ref())
+            }
+            Request::PublishPlugin { name, version } => {
+                collection == PackageCollection::Plugin
+                    && name.len() <= 1024
+                    && version
+                        .as_ref()
+                        .is_none_or(|version| version.len() <= 1024 * 1024)
+            }
+            Request::Publish => collection == PackageCollection::Skill,
             Request::EndFile
-            | Request::Publish
             | Request::AbortPackage
             | Request::EndSync { .. }
             | Request::ReleaseLease { .. } => true,
@@ -583,12 +626,7 @@ impl LocalConnection {
             return Err(io::ErrorKind::InvalidInput.into());
         }
         let response = self
-            .exchange_classified(
-                &ClientRequest::UserSkills(request.clone()),
-                Some(deadline),
-                || Ok(()),
-                || (),
-            )
+            .exchange_classified(&record, Some(deadline), || Ok(()), || ())
             .map_err(|failure| match failure {
                 ExchangeFailure::Refused(error) => error,
                 // Releasing a known lease is safe to repeat after lane recovery.
@@ -599,6 +637,16 @@ impl LocalConnection {
                 }
                 ExchangeFailure::Unknown(_) => io::Error::other(WriteOutcomeUnknown),
             })?;
+        let response = match response {
+            ClientReply::PluginPackages(reply) if collection == PackageCollection::Plugin => {
+                ClientReply::UserSkills(reply)
+            }
+            ClientReply::UserSkills(_) if collection == PackageCollection::Plugin => {
+                let _ = self.retire(io::ErrorKind::InvalidData.into());
+                return Err(io::Error::other(WriteOutcomeUnknown));
+            }
+            response => response,
+        };
         let matched = match (request, &response) {
             (
                 Request::Retain { .. },
@@ -607,9 +655,10 @@ impl LocalConnection {
                 valid_package_path(package)
                     && bytes.get() <= rustx_execution_protocol::skills::MAX_SKILL_BYTES
             }
-            (Request::Publish, ClientReply::UserSkills(Reply::Published { package })) => {
-                valid_package_path(package)
-            }
+            (
+                Request::Publish | Request::PublishPlugin { .. },
+                ClientReply::UserSkills(Reply::Published { package }),
+            ) => valid_package_path(package),
             (
                 Request::BeginSync { .. },
                 ClientReply::UserSkills(Reply::SyncStarted | Reply::Busy),
@@ -620,11 +669,12 @@ impl LocalConnection {
                 | Request::BeginFile { .. }
                 | Request::Chunk { .. }
                 | Request::EndFile
+                | Request::CaptureWorkspace { .. }
                 | Request::AbortPackage,
                 ClientReply::UserSkills(Reply::Accepted),
             )
             | (
-                Request::BeginPackage { .. } | Request::Publish,
+                Request::BeginPackage { .. } | Request::Publish | Request::PublishPlugin { .. },
                 ClientReply::UserSkills(Reply::VersionExists),
             )
             | (Request::EndSync { .. }, ClientReply::UserSkills(Reply::SyncEnded))
@@ -644,6 +694,110 @@ impl LocalConnection {
             ClientReply::Error { kind } => Err(read_error(kind)),
             _ => unreachable!("reply checked above"),
         }
+    }
+
+    fn plugin_read(
+        &mut self,
+        reference: &rustx_execution_protocol::skills::ClientPluginRef,
+        request: rustx_execution_protocol::skills::PluginRead,
+        deadline: Instant,
+    ) -> io::Result<ClientReply> {
+        if self.owner.is_none() || !self.supports(Capability::PluginPackages) {
+            return Err(io::ErrorKind::Unsupported.into());
+        }
+        match self.exchange_admitted(
+            &ClientRequest::ReadPluginPackage {
+                reference: reference.clone(),
+                request,
+            },
+            Some(deadline),
+            || Ok(()),
+            || (),
+        )? {
+            ClientReply::Error { kind } => Err(read_error(kind)),
+            reply => Ok(reply),
+        }
+    }
+
+    /// Read a verified marker stamp from a leased plugin package.
+    ///
+    /// # Errors
+    /// Returns a typed read error or retires the connection on an invalid reply.
+    pub fn plugin_metadata(
+        &mut self,
+        reference: &rustx_execution_protocol::skills::ClientPluginRef,
+        path: &Path,
+        deadline: Instant,
+    ) -> io::Result<EntryStamp> {
+        match self.plugin_read(
+            reference,
+            rustx_execution_protocol::skills::PluginRead::Metadata {
+                path: path.to_owned(),
+            },
+            deadline,
+        )? {
+            ClientReply::Metadata { metadata } if stamp_violation(&metadata.stamp).is_none() => {
+                Ok(metadata)
+            }
+            _ => Err(self.retire(io::ErrorKind::InvalidData.into())),
+        }
+    }
+
+    /// Read a verified directory page from a leased plugin package.
+    ///
+    /// # Errors
+    /// Returns a typed read error or retires the connection on an invalid reply.
+    pub fn plugin_directory(
+        &mut self,
+        reference: &rustx_execution_protocol::skills::ClientPluginRef,
+        path: &Path,
+        offset: u32,
+        limit: u32,
+        revision: Option<&str>,
+        deadline: Instant,
+    ) -> io::Result<DirectoryListing> {
+        let reply = self.plugin_read(
+            reference,
+            rustx_execution_protocol::skills::PluginRead::Directory {
+                path: path.to_owned(),
+                offset,
+                limit,
+                revision: revision.map(str::to_owned),
+            },
+            deadline,
+        )?;
+        self.validate_directory(offset, limit, revision, false, &reply)
+    }
+
+    /// Read a verified file range from a leased plugin package.
+    ///
+    /// # Errors
+    /// Returns a typed read error or retires the connection on an invalid reply.
+    pub fn plugin_range(
+        &mut self,
+        reference: &rustx_execution_protocol::skills::ClientPluginRef,
+        path: &Path,
+        offset: u64,
+        max_bytes: u32,
+        revision: &str,
+        deadline: Instant,
+    ) -> io::Result<RangeRead> {
+        let reply = self.plugin_read(
+            reference,
+            rustx_execution_protocol::skills::PluginRead::Range {
+                path: path.to_owned(),
+                offset: DecimalU64::new(offset),
+                max_bytes,
+                revision: Some(revision.to_owned()),
+            },
+            deadline,
+        )?;
+        self.validate_range(
+            offset,
+            usize::try_from(max_bytes).unwrap_or(usize::MAX),
+            Some(revision),
+            &reply,
+        )
     }
 
     /// The one physical operation: a bounded, revision-checked range read of

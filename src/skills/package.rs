@@ -161,6 +161,9 @@ impl SkillPackage {
         root: &Path,
         skill: &crate::plugins::PluginSkill,
         source: SkillSource,
+        client_lease: Option<
+            std::sync::Arc<crate::local_runtime::session_runtime_manager::UserSkillLease>,
+        >,
     ) -> Option<Self> {
         let marker = root.join(&skill.marker_relative);
         let location = marker.to_str()?.to_owned();
@@ -192,7 +195,7 @@ impl SkillPackage {
             instruction_source: marker,
             source,
             marker_revision: None,
-            client_lease: None,
+            client_lease,
         })
     }
 

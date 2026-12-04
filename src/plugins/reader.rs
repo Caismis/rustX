@@ -2,8 +2,9 @@ use super::loader::PluginReader;
 use crate::local_runtime::session_runtime_manager::LocalExecutionEndpoint;
 use crate::runtime::CancellationSignal;
 use rustx_confined_fs::{FileMetadata, PackageDirectory};
+use rustx_execution_protocol::skills::ClientPluginRef;
 use rustx_execution_protocol::{DecimalU64, EntryKind, EntryStamp, FileStamp};
-use rustx_execution_server::LocalConnection;
+use rustx_execution_server::{DirectoryListing, LocalConnection, RangeRead};
 use rustx_types::skills::frontmatter::{BUFFER_BYTES, plugin_prefix};
 use std::{
     cell::{Cell, RefCell},
@@ -319,6 +320,120 @@ impl PluginReader for PackageReader<'_> {
     }
 }
 
+pub(crate) fn read_retained_descriptor(
+    connection: &mut LocalConnection,
+    package: &ClientPluginRef,
+    reference: &super::PluginRef,
+    signal: &CancellationSignal,
+    deadline: Instant,
+) -> io::Result<super::PluginDescriptor> {
+    let mut budget = ReadBudget::new(signal);
+    budget.deadline = budget.deadline.min(deadline);
+    let reader = RetainedReader {
+        connection: RefCell::new(connection),
+        package,
+        budget: &budget,
+    };
+    let (manifest, diagnostics) = super::loader::read_manifest(&reader);
+    let manifest = manifest.ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Invalid retained plugin.json on the Execution Client",
+        )
+    })?;
+    if manifest.name != reference.name
+        || manifest.version.as_deref()
+            != match &reference.release {
+                super::PluginRelease::Version(version) => Some(version.as_str()),
+                super::PluginRelease::Unversioned => None,
+            }
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Retained plugin manifest differs from the captured release",
+        ));
+    }
+    let descriptor = super::loader::load_descriptor(&reader, manifest, diagnostics);
+    budget.check()?;
+    if !reader.connection.borrow().is_current() {
+        return Err(io::ErrorKind::NotConnected.into());
+    }
+    Ok(descriptor)
+}
+
+struct RetainedReader<'a, 'b> {
+    connection: RefCell<&'a mut LocalConnection>,
+    package: &'a ClientPluginRef,
+    budget: &'b ReadBudget<'b>,
+}
+
+impl RetainedReader<'_, '_> {
+    fn read<T>(
+        &self,
+        relative: &Path,
+        kind: EntryKind,
+        read: impl FnOnce(&mut LocalConnection, &EntryStamp) -> io::Result<T>,
+    ) -> io::Result<Option<T>> {
+        self.budget.check()?;
+        let mut connection = self.connection.borrow_mut();
+        let stamp = match connection.plugin_metadata(self.package, relative, self.budget.deadline) {
+            Ok(stamp) => stamp,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        require_kind(&stamp, kind)?;
+        let value = read(&mut connection, &stamp)?;
+        if connection.plugin_metadata(self.package, relative, self.budget.deadline)? != stamp {
+            return Err(io::ErrorKind::AlreadyExists.into());
+        }
+        Ok(Some(value))
+    }
+
+    fn read_file(&self, relative: &Path, prefix: bool) -> io::Result<Option<Vec<u8>>> {
+        self.read(relative, EntryKind::RegularFile, |connection, stamp| {
+            read_wire_marker(&stamp.stamp, self.budget, prefix, |offset, limit| {
+                connection.plugin_range(
+                    self.package,
+                    relative,
+                    offset,
+                    limit,
+                    &stamp.stamp.revision,
+                    self.budget.deadline,
+                )
+            })
+        })
+    }
+}
+
+impl PluginReader for RetainedReader<'_, '_> {
+    fn file(&self, relative: &Path) -> io::Result<Option<Vec<u8>>> {
+        self.read_file(relative, false)
+    }
+
+    fn directories(&self, relative: &Path) -> io::Result<Option<Vec<String>>> {
+        self.read(relative, EntryKind::Directory, |connection, _| {
+            let entries = collect_wire_children(self.budget, |offset, revision| {
+                connection.plugin_directory(
+                    self.package,
+                    relative,
+                    offset,
+                    PAGE_ENTRIES,
+                    revision,
+                    self.budget.deadline,
+                )
+            })?;
+            Ok(entries
+                .into_iter()
+                .filter_map(|(name, kind)| (kind == EntryKind::Directory).then_some(name))
+                .collect())
+        })
+    }
+
+    fn frontmatter(&self, relative: &Path) -> io::Result<Option<Vec<u8>>> {
+        self.read_file(relative, true)
+    }
+}
+
 fn unsafe_entry() -> io::Error {
     io::Error::new(
         io::ErrorKind::InvalidData,
@@ -379,18 +494,21 @@ fn wire_children(
     path: &Path,
     budget: &ReadBudget<'_>,
 ) -> io::Result<Vec<(String, EntryKind)>> {
+    collect_wire_children(budget, |offset, revision| {
+        connection.directory_page_until(path, offset, PAGE_ENTRIES, revision, budget.deadline)
+    })
+}
+
+fn collect_wire_children(
+    budget: &ReadBudget<'_>,
+    mut page: impl FnMut(u32, Option<&str>) -> io::Result<DirectoryListing>,
+) -> io::Result<Vec<(String, EntryKind)>> {
     let mut entries = Vec::new();
     let mut revision = None;
     let mut offset = 0;
     loop {
         budget.check()?;
-        let page = connection.directory_page_until(
-            path,
-            offset,
-            PAGE_ENTRIES,
-            revision.as_deref(),
-            budget.deadline,
-        )?;
+        let page = page(offset, revision.as_deref())?;
         budget.spend_entries(page.entries.len())?;
         entries.extend(
             page.entries
@@ -482,21 +600,32 @@ fn wire_file(
     budget: &ReadBudget<'_>,
     prefix: bool,
 ) -> io::Result<Vec<u8>> {
+    read_wire_marker(stamp, budget, prefix, |offset, limit| {
+        connection.read_range_admitted(
+            path,
+            offset,
+            limit,
+            Some(&stamp.revision),
+            budget.deadline,
+            || budget.check(),
+            || (),
+        )
+    })
+}
+
+fn read_wire_marker(
+    stamp: &FileStamp,
+    budget: &ReadBudget<'_>,
+    prefix: bool,
+    mut fetch: impl FnMut(u64, u32) -> io::Result<RangeRead>,
+) -> io::Result<Vec<u8>> {
     let mut offset = 0;
     let reader = |out: &mut [u8]| -> io::Result<usize> {
         if offset == stamp.size.get() || out.is_empty() {
             return Ok(0);
         }
         let limit = out.len().min(rustx_execution_protocol::MAX_RAW_CHUNK_BYTES);
-        let page = connection.read_range_admitted(
-            path,
-            offset,
-            u32::try_from(limit).unwrap_or(u32::MAX),
-            Some(&stamp.revision),
-            budget.deadline,
-            || budget.check(),
-            || (),
-        )?;
+        let page = fetch(offset, u32::try_from(limit).unwrap_or(u32::MAX))?;
         if &page.metadata != stamp || page.bytes.is_empty() {
             return Err(io::ErrorKind::AlreadyExists.into());
         }
