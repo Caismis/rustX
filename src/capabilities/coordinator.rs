@@ -1428,6 +1428,13 @@ impl CapabilityCoordinator {
                 let Err(reason) = outcome else {
                     return None;
                 };
+                if inputs
+                    .mcp_servers
+                    .get(id)
+                    .is_some_and(|binding| binding.plugin.is_some())
+                {
+                    return None;
+                }
                 let source = python_source_bindings
                     .get(id)
                     .cloned()

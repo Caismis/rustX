@@ -302,8 +302,28 @@ async fn plug641_p3_http_literal_and_policy_failures_are_per_entry() {
         "x-plugin-fixture".into(),
         "${PLUGIN_ROOT}:${env.TEST_KEY}".into(),
     );
-    let (workspace_id, mut workspace) = plugin_binding("client-workspace", &peer.endpoint);
-    workspace
+    let (workspace_id, workspace) = plugin_binding("client-workspace", &peer.endpoint);
+    let dir = tempfile::tempdir().unwrap();
+    let (coordinator, mut input) = build_coordinator(
+        &dir,
+        &[(user_id.clone(), user), (workspace_id.clone(), workspace)],
+    );
+    let signal = CancellationSignal::new();
+    let initial = coordinator
+        .prepare_captured_inputs(input.clone(), empty_discovery(), &signal)
+        .await
+        .unwrap();
+    assert!(matches!(
+        initial
+            .availability()
+            .get(&ToolSourceId::Mcp(workspace_id.clone())),
+        Some(crate::capabilities::CapabilitySourceState::Ready)
+    ));
+    coordinator.commit(initial).unwrap();
+    input
+        .mcp_servers
+        .get_mut(&workspace_id)
+        .unwrap()
         .plugin
         .as_mut()
         .unwrap()
@@ -311,13 +331,8 @@ async fn plug641_p3_http_literal_and_policy_failures_are_per_entry() {
         .reference
         .source
         .scope = PluginSourceScope::Workspace;
-    let dir = tempfile::tempdir().unwrap();
-    let (coordinator, input) = build_coordinator(
-        &dir,
-        &[(user_id.clone(), user), (workspace_id.clone(), workspace)],
-    );
     let candidate = coordinator
-        .prepare_captured_inputs(input, empty_discovery(), &CancellationSignal::new())
+        .prepare_captured_inputs(input, empty_discovery(), &signal)
         .await
         .unwrap();
     let user = ToolSourceId::Mcp(user_id);
