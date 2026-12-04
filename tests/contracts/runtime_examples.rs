@@ -219,6 +219,89 @@ fn committed_example_skill_is_found_by_project_agents_discovery() {
 }
 
 #[test]
+fn plug641_p7_documented_example_loads_and_routes() {
+    use rustx::capabilities::{ToolSourceId, selection::SourceToolSelection};
+    use rustx::local_runtime::configuration::{
+        SessionConfigInput, UserConfigManager, UserConfigSources,
+    };
+    use rustx::runtime::capability_inspection::ResourceFamily;
+    use rustx::tools::mcp::names::{PluginToolIdentity, allocate};
+
+    let home = tempfile::tempdir().unwrap();
+    let workspace = examples_root().join("agent-plugins");
+    // The example inherits a User model, just as it does in a configured Session.
+    let base: toml::Value =
+        toml::from_str(std::str::from_utf8(&read_example("rustx.toml")).unwrap()).unwrap();
+    let config_path = home.path().join("user.toml");
+    let user = toml::toml! {
+        providers = (base["providers"].clone())
+        models = (base["models"].clone())
+        [agent.model]
+        model = "example/demo-model"
+    };
+    std::fs::write(&config_path, toml::to_string(&user).unwrap()).unwrap();
+    let manager = UserConfigManager::new(UserConfigSources {
+        home_directory: home.path().to_owned(),
+        config_path,
+        runtime_root: home.path().join("runtime"),
+    })
+    .unwrap();
+    let resolved = manager
+        .resolve_session(&SessionConfigInput::new(workspace))
+        .unwrap();
+    let inspection = resolved.resource_inspection();
+    assert_eq!(inspection.resource_diagnostics, []);
+    // Missing native Skill collections are ordinary discovery facts.
+    assert!(
+        inspection
+            .skill_diagnostics
+            .iter()
+            .all(|diagnostic| matches!(
+                diagnostic,
+                rustx::skills::SkillDiagnostic::SourceRootMissing { .. }
+            )),
+        "{:?}",
+        inspection.skill_diagnostics
+    );
+    let skills = &inspection
+        .main
+        .as_ref()
+        .expect("resolved Root Agent")
+        .skills;
+    assert_eq!(skills.len(), 1);
+    assert_eq!(skills[0].name, "cad:review");
+    let plugin = skills[0].plugin.as_ref().expect("package provenance");
+    let servers: Vec<_> = inspection
+        .definitions
+        .iter()
+        .filter(|d| d.family == ResourceFamily::Mcp && d.valid && d.plugin.as_ref() == Some(plugin))
+        .map(|d| d.name.as_str())
+        .collect();
+    assert_eq!(servers, ["plugin:cad:reference", "plugin:cad:tools"]);
+
+    let selectors = &resolved.config().agent.tools.sources;
+    assert_eq!(selectors.len(), 1);
+    let Some((ToolSourceId::Mcp(registration), SourceToolSelection::Exact(tools))) =
+        selectors.first_key_value()
+    else {
+        panic!("expected one exact MCP selection, got {selectors:?}");
+    };
+    assert_eq!(registration.as_str(), servers[1]);
+    assert_eq!(tools, &["search"]);
+    let identity = PluginToolIdentity {
+        registration: registration.clone(),
+        plugin: plugin.reference.name.clone(),
+        raw_server: "tools".into(),
+        raw_tool: tools[0].clone(),
+    };
+    let aliases = allocate(&Default::default(), &[identity]).unwrap();
+    assert_eq!(
+        aliases[&(registration.clone(), "search".into())],
+        "mcp__cad__tools__search"
+    );
+}
+
+#[test]
 fn every_shipped_workflow_is_discovered_and_compiles() {
     use rustx::runtime::workflow::{WorkflowDefinition, WorkflowProgram};
     let directory = examples_root().join(".agents/workflows");

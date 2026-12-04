@@ -68,6 +68,24 @@ Auxiliary capabilities retain their native owners and current documented APIs.
 The combined release also carries independent Trace repair with bounded
 refresh progress and retained read-cut ownership.
 
+## Agent Plugin management (v85)
+
+| Method | Request and result |
+| --- | --- |
+| `plugin/list` | Read User, Workspace or Session inventory. Use `binding` and `section` (`references`, `skills`, `mcp`, `diagnostics`) for details. Return `next_cursor` with the same query. Limits are 1–32. On `source_conflict`, restart the read. Listing never launches an MCP server. |
+| `configuration/sourceWrite` | Use `document_revision` for scoped config mutations (`plugin_package`, `plugin_skill_selected`, `plugin_tool_selection`, `plugin_mcp_policy`). Use `directory_revision` for `plugin_directory` import or removal, and `expected_installation` for removal. Import from an authorized Server directory or a path relative to the selected Client Workspace. |
+| `session/inputsWrite` | Send one `plugin_edit` with the durable Session ID and expected settings revision. `bind` takes the exact inventory reference, `disabled` shadows inheritance, and a null value restores inheritance. |
+| `plugin/refresh` | Send the target, binding, row refresh revision as `expected_revision`, and `force`. Check version with `false` or request a fresh generation with `true`. Refreshing an inherited binding can create an override in the chosen scope. |
+
+A Workspace request uses its directory and eligible Execution Client.
+`last_observed` inventory is stale. Read the current scoped revision before
+writing. After a receipt or `configuration/changed`, reread Session inventory
+and `session/configuration` for pending, failed or adopted capabilities.
+`applied_to_session` and `adopted_ref` report exact adoption evidence.
+`skills/read` and `mcp/sourceRead` expose package provenance. An explicit
+`mcp/catalog` or `mcp/probe` uses the registration and probe revision.
+See the [v85 wire types](../protocol/app-server/v85.ts).
+
 ## Cursor-relative projection edits
 
 `session/event` retains one native cursor for each atomic transition. A
@@ -2137,7 +2155,7 @@ the authored unit in that scope. Clients never write whole config documents.
 ## Current Session lifecycle contract
 
 Initialization requires exactly v85 and WebSocket requires `rustx.app-server.v85`.
-v83 and all earlier versions are rejected without fallback. Rust DTOs generate
+v84 and all earlier versions are rejected without fallback. Rust DTOs generate
 `v85.ts`, `v85.schema.json`, and the serialized fixtures; only the current version is kept.
 Manual runtime unload is absent from the public method/result vocabulary.
 Session lists have no residency field. Deletion blockers have no current-Session

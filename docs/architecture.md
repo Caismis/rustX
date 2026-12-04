@@ -1914,11 +1914,28 @@ live and historical entries by their durable transcript cursors without
 moving the live event cursor; identity only rejects the same fact twice.
 Historical audits are non-actionable presentation rows.
 
+## Agent Plugin packages
+
+```text
+User or Workspace directory → manifest index → winning whole-package binding
+  → retained package and descriptor on the bound Execution Client
+  → qualified Skills and generated registrations in the capability generation
+```
+
+The Server indexes User installations and observes Workspace installations
+through the admitted Client. User bytes transfer to that Client. Workspace
+bytes are captured into a retained local copy. Skills and MCP reuse the
+existing capability, permission and execution paths. Stdio runs on the Client
+and HTTP connects from the Server. Inventory exposes bounded metadata,
+provenance and diagnostics. Credentials, package leases and private cache
+paths stay with their owners. A saved binding and a Session's adopted release
+are observed separately. See [package configuration](configuration.md#agent-plugin-packages).
+
 ## Plugins and Conversation state
 
-Plugins are closed Rust-owned capabilities configured by `agent.plugins` or a
-complete named Agent's `plugins` table. All default off. `NativeAgentExtensions`
-is the internal typed representation; it is not a dynamic plugin API.
+Native Extensions are closed Rust-owned capabilities configured by `agent.plugins`
+or a complete named Agent's `plugins` table. All default off.
+`NativeAgentExtensions` is their internal typed representation.
 
 Root composition belongs to the immutable configuration generation. A successful
 capability publication applies Plugin configuration, Tool registrations, policies and context

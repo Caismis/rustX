@@ -11,6 +11,22 @@
   observers release watch borrows before acquiring State. Notification hints do
   not replace exact command identity or physical process settlement.
 
+## Agent Plugin packages
+
+- Resolution chooses one whole package per binding. A disabled, invalid or
+  unavailable winner still shadows its lower scopes. Runtime Skill and MCP
+  identities carry the winning package provenance.
+- A warm version check reads manifest and revision evidence. Retaining an
+  existing exact Client package skips asset traversal and transfer. Force
+  refresh changes package identity even when the version string matches.
+- Prepared components use the descriptor of the retained bytes. Package
+  leases follow frozen capabilities through execution and settlement, including
+  delegated work. Replacing the source cannot redirect an admitted call.
+- MCP selection, permission and dispatch use the registration and raw tool
+  name. The model-visible alias is allocated from the assembled catalog.
+- Saved intent, stale inventory and a successful write receipt are distinct
+  from proof of adoption by the current Session and Client.
+
 ## Bound Session resources
 
 - The Workspace definition wins a same-name MCP or valid Skill override.

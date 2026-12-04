@@ -16,6 +16,7 @@ facts and keep unsaved drafts.
 ├── rustx.toml
 ├── .agents/
 │   ├── mcp.toml
+│   ├── plugins/<binding>/plugin.json
 │   ├── skills/<name>/SKILL.md
 │   ├── tools/<package>/server.py
 │   │                  /requirements.txt
@@ -44,6 +45,7 @@ facts and keep unsaved drafts.
 ├── rustx.toml
 └── .agents/
     ├── mcp.toml
+    ├── plugins/<binding>/plugin.json
     ├── skills/<name>/SKILL.md
     ├── tools/<package>/...
     ├── agents/<name>.toml
@@ -516,9 +518,9 @@ markers. Named children inherit the parent generation's frozen automatic chain
 according to their own `agents_md` policy, without rediscovering the filesystem.
 Root has no child timeout field; it belongs to named profiles.
 
-### Plugins
+### Native Extensions
 
-Plugins are the closed Rust-owned `agent_status`, `todo`, and `goal` capabilities.
+`agent.plugins` configures the Rust-owned `agent_status`, `todo`, and `goal` Extensions.
 All default off. Enable one explicitly with `enabled = true`. Agent Status also
 has `time` and `background` contributor objects. Time accepts its native timezone
 setting. Replacing `agent_status` replaces its complete object, including both
@@ -527,7 +529,81 @@ contributors; a higher time setting never inherits the lower background setting.
 Todo and Goal's current state lives in their Conversation domains, outside
 configuration. Plugin composition controls capability availability. Named Agents
 own their own supported Plugin composition; the native child scope rejects
-Root-only Goal pursuit. No dynamic plugin loading, hook API or marketplace exists.
+Root-only Goal pursuit.
+
+### Agent Plugin packages
+
+An Agent Plugins 1.0 directory contains a root `plugin.json` with the 1.0.0
+schema URL and a manifest `name`. `version` is an optional opaque string.
+Each optional `skills/<name>/SKILL.md` declares its directory name in YAML
+frontmatter. Optional `mcp.json` declares `mcpServers` using the 1.0.0 MCP
+schema. Bundled scripts and assets can live beside these files.
+
+Install a directory under `~/rustx/.agents/plugins/<binding>` on the Server
+for User scope, or `<workspace>/.agents/plugins/<binding>` on the Execution
+Client for Workspace scope. Installation makes a package available to enable.
+Sessions persist small choices under `SessionResources.plugins`. A Session
+has no package directory and its TOML rejects `plugin_packages`.
+
+```toml
+[plugin_packages.cad]
+enabled = true
+
+[agent]
+skills = ["cad:review"]
+
+[agent.tools.sources]
+"plugin:cad:tools" = ["search"]
+
+[plugin_packages.cad.mcp.tools.tools.search.permissions]
+plan = "ask"
+automatic = "default"
+full_access = "allow"
+```
+
+Here the raw server is `tools` and the raw tool is `search`. For a server-wide
+permission set, use `[plugin_packages.cad.mcp.tools.permissions]`. The complete
+three-mode object follows ordinary MCP permission rules. An optional
+`reference = { scope = "user", binding = "cad", version = "1.0.0" }` under
+`[plugin_packages.cad]` selects a physical installation. Omit `reference` to
+use the same binding in the authoring scope. A selector can constrain the
+observed authority. User bindings can select only User installations.
+
+| Operation on binding `cad` | Effective behavior |
+| --- | --- |
+| Enable in User `rustx.toml` | Workspaces and Sessions inherit the whole package. An unbound installation contributes no capabilities. |
+| Enable in Workspace `rustx.toml` | Replaces the User binding for this Workspace, including its component policy. The two packages' Skills and servers never merge. |
+| Bind an exact reference in Session inputs | Overrides both lower scopes for this Session. The reference identifies the source, manifest name, release and optional refresh token. |
+| Disable | `enabled = false` shadows lower bindings. A Session uses the explicit `disabled` choice. Installed files and data survive. |
+| Restore inheritance | Remove the local TOML binding or clear the Session choice. The next lower binding takes effect. |
+| Remove an installation | Removes the owning User or Workspace directory. Saved bindings survive and can become unavailable. Removal preserves existing leases and plugin data. |
+
+An invalid or unavailable winner hides lower bindings. For different enabled
+bindings claiming one manifest name, Session precedes Workspace, then User.
+The first binding in key order wins within a scope. Inventory identifies the
+collision. A bad manifest excludes the package, a malformed `mcp.json` excludes
+its MCP entries, and a bad Skill or server entry excludes only that component.
+Legacy HTTP+SSE entries receive an unsupported-transport diagnostic.
+
+A declared version can reuse the retained Client package across Sessions.
+Publish changed assets under a new version, or force reload at the affected
+scope. A normal refresh checks the manifest and reuses a matching version.
+Unversioned packages reuse the current binding incarnation and refresh to a new
+generation on explicit refresh. A fresh Client pairing also changes their key.
+A saved version pin can recover an older package while the selected Client
+retains the exact release. There is no permanent release archive.
+
+The stdio process sees the retained directory as `PLUGIN_ROOT` and writable
+installation data as `PLUGIN_DATA`. Updating, force reloading or pinning an
+older release preserves that data. Different generations can run concurrently
+against it. The plugin author owns format compatibility and migration. Stop
+Sessions using the installation before a destructive migration. An operator
+rolling back a release must separately restore compatible data if needed.
+
+Packages contribute Skills and MCP servers. The supported installation input
+is a directory. Marketplace discovery, Git and ZIP installation, automatic
+updates, dependency installation, draft package Hooks and executable extension
+SDKs are outside this contract. See the [working example](../examples/local-runtime/agent-plugins/README.md).
 
 ### Runtime policies
 
@@ -718,7 +794,8 @@ units; there is no recursive TOML merge.
 | MCP selection | Complete `agent.tools.sources.<server>` value | `[]` selects none for that source |
 | Python selection | Complete `agent.tools.sources."python:<package>"` value | `[]` selects none for that package |
 | Skill visibility | Complete `agent.skills` value | `[]` exposes none; `"all"` exposes valid eligible packages |
-| Plugins | Complete `agent.plugins.<plugin>` object | Empty object defaults off; omitted contributors use that Plugin's defaults |
+| Native Extensions | Complete `agent.plugins.<plugin>` object | Empty object defaults off; omitted contributors use that Extension's defaults |
+| Agent Plugin packages | Complete `plugin_packages.<binding>` object | `enabled = false` shadows the lower binding |
 | Agent delegation | Complete `agent.agents` array | `[]` permits no named Agents and composes no Agent controls |
 | Workflow enablement | `agent.workflows` array, merged across User and Workspace | `[]` adds none; it never disables a Global Workflow |
 | Project guidance | Complete `agent.agents_md` object | `{}` uses inherit=true |
@@ -790,7 +867,7 @@ Attempt's already-frozen effective model, including deliberate Session selection
 It never rereads the current Root default. Child admission freezes the complete
 profile and generation. Existing child-scope restrictions remain domain-owned.
 
-MCP definitions live only in `.agents/mcp.toml`:
+Standalone MCP definitions live in `.agents/mcp.toml`. Agent Plugin packages declare their own servers in `mcp.json`.
 
 ```toml
 [mcp_servers.github]

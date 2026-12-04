@@ -154,8 +154,10 @@ never removes project files. The five Agent controls (`subagent`,
 automatically for the Root Agent when `agent.agents` admits at least one Agent.
 See [the shared-workspace contract](docs/agent-workflow-shared-workspace.md).
 
-Root and named-Agent Plugins all default off, including Todo, Goal and Agent Status.
-Only an explicitly authored enabled Plugin is composed.
+Root and named-Agent native Extensions default off, including Todo, Goal and
+Agent Status. Installable Agent Plugins 1.0 packages contribute Skills and MCP
+servers through scoped `plugin_packages` bindings. See the
+[CAD review example](examples/local-runtime/agent-plugins/README.md).
 
 ## Native Sessions
 
