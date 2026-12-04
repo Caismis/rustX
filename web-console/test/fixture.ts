@@ -407,6 +407,7 @@ export class Server {
       case 'agent/observe': result = childConversation({entries:[]},request.params.agent_id); break;
       case 'agent/turns': return { type: 'conversation_turns', page: { cut: { conversation_id: this.snapshots.get(id)?.agents?.find(agent => agent.agent_id === request.params.agent_id)?.child_conversation_id ?? 'conversation-worker', journal: '0', transcript: '0', mutation_revision: '0' ,ledger_through:'0',surface_revision:'0',transcript_total:'0',pending_through:'0',pending_total:'0'}, offset: 0, total: "0", turns: [] } };
       case 'agent/transcript': return { type: 'transcript_window', window: { cut: { conversation_id: this.snapshots.get(id)?.agents?.find(agent => agent.agent_id === request.params.agent_id)?.child_conversation_id ?? 'conversation-worker', journal: '0', transcript: '0', mutation_revision: '0' ,ledger_through:'0',surface_revision:'0',transcript_total:'0',pending_through:'0',pending_total:'0'}, page: { entries: [] } } };
+      case 'plugin/list': return { type: 'plugins', page: { target: request.params.target, authority: 'server', revision: '0', diagnostics: [], session: request.params.target.kind === 'session' ? { session_id: request.params.target.session_id, settings_revision: 0 } : null, data: [] } };
       case 'session/models': return domainReceipt('model_catalog.models',({ models: [] }).models??[]);
       default: throw new Error(`Fixture needs an explicit native result for ${request.method}`);
     }
