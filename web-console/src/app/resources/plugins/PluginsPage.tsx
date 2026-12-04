@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import clsx from 'clsx';
 import type { PluginDirectoryOperation, PluginListTarget, PluginSection } from '../../../../../protocol/app-server/v85';
 import type { AppServerClient } from '../../../client/app-server';
@@ -97,13 +97,28 @@ export function PluginsPage({ visible, client, host, authority, associations, in
       return result.page;
     };
   }, [awaiting, directTarget, client, hostCall, tx]);
-  const changeScope = (next: Scope) => { setFocus(undefined); setScope(next); };
+  const returnToControl = useRef<'tab' | 'chooser' | undefined>(undefined);
+  const focusControls = useCallback((root: HTMLDivElement | null) => {
+    if (!root || !returnToControl.current) return;
+    const selector = returnToControl.current === 'tab' ? '[role="tab"][aria-selected="true"]' : 'button[aria-haspopup="menu"]';
+    returnToControl.current = undefined;
+    root.querySelector<HTMLButtonElement>(selector)?.focus();
+  }, []);
+  const changeScope = (next: Scope) => {
+    if (scope !== next) returnToControl.current = 'tab';
+    setFocus(undefined);
+    setScope(next);
+  };
   const scopeLabel = scope === 'global' ? tx('resources:scope.global') : workspace?.displayName ?? tx('resources:scope.workspace');
   return <PluginInventory key={JSON.stringify([scope, scope === 'workspace' ? [hostId, id, location] : null, endpoint, state.authorityRevision])}
     client={client} visible={visible} read={read} hostCall={hostCall} directTarget={directTarget} scope={scope}
     scopeLabel={scopeLabel} clientSource={clientSource} focus={focus} setFocus={setFocus} awaiting={awaiting}
     scopeControls={<ResourceScopeControls tab={scope} setTab={changeScope} workspaces={catalog?.workspaces ?? []} workspace={workspace}
-      pick={id => { setFocus(undefined); setWorkspace(id); }} />}
+      controlsRef={focusControls} pick={id => {
+        if (workspace?.id !== id) returnToControl.current = 'chooser';
+        setFocus(undefined);
+        setWorkspace(id);
+      }} />}
     openGlobal={binding => { setScope('global'); setFocus({ scope: 'user', binding }); }} />;
 }
 
@@ -177,12 +192,15 @@ function PluginInventory({ client, visible, read, hostCall, directTarget, scope,
     {!catalog.connected && <p role="status" className={catalogCss.banner}>{tx('resources:plugins.disconnected')}</p>}
     {catalog.stale && (!catalog.connected || catalog.readError || page?.authority === 'last_observed') && <p role="status" className={catalogCss.banner}>{tx('resources:plugins.last-observed')}</p>}
     {page?.authority === 'unavailable' && <p role="status" className={catalogCss.banner}>{tx('resources:scope.unavailable')}</p>}
-    {catalog.error && <p role="alert" className={catalogCss.banner}>{catalog.error}</p>}
+    {catalog.error && <p role="alert" className={catalogCss.banner}>{catalog.uncertain && <>{tx('resources:plugins.write-failed')}{' '}</>}{catalog.error}</p>}
     {!catalog.error && notice && <p role="status" className={catalogCss.banner}>{tx(`resources:plugins.notice-${notice}`)}</p>}
   </>;
   const needle = query.trim().toLocaleLowerCase();
-  const matches = rows.filter(row => [row.binding, row.metadata?.name, row.metadata?.version, row.metadata?.description,
-    (row.effective_ref ?? row.installation)?.source.scope].some(value => value?.toLocaleLowerCase().includes(needle)));
+  const matches = rows.filter(row => {
+    const origin = (row.effective_ref ?? row.installation)?.source.scope ?? row.owner;
+    return [row.binding, row.metadata?.name, row.metadata?.version, row.metadata?.description,
+      origin && tx(`resources:plugins.origin-${origin}`)].some(value => value?.toLocaleLowerCase().includes(needle));
+  });
   const title = tx('resources:plugins.title');
   return <section className={`primary-page ${catalogCss.surface}`} aria-label={title} hidden={!visible} inert={!visible}
     data-resource-module="plugins" data-lifecycle={page ? 'ready' : catalog.readError ? 'failed' : 'loading'}>

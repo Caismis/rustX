@@ -32,7 +32,7 @@ function changedCut(error: unknown) {
     error instanceof WorkspaceHostError ? error.native?.kind : undefined) === 'source_conflict';
 }
 
-export function pluginOutcomeUncertain(error: unknown) {
+function pluginOutcomeUncertain(error: unknown) {
   return isOutcomeUncertain(error) || error instanceof WorkspaceHostError && error.uncertain;
 }
 
@@ -51,7 +51,7 @@ export function usePluginCatalog(client: AppServerClient, read: Read | undefined
   const [result, setResult] = useState<{ read: Read; binding?: string; request: number; generation: number;
     observation: unknown; page?: PluginInventoryPage; details?: PluginInventoryPage['data']; error?: string }>();
   const [last, setLast] = useState<{ page: PluginInventoryPage; read: Read; binding?: string; details: PluginInventoryPage['data'] }>();
-  const [error, setError] = useState<string>();
+  const [failure, setFailure] = useState<{ message: string; uncertain: boolean }>();
   const [busy, setBusy] = useState(false);
   const writing = useRef(false);
   const lease = useRef<object | undefined>(undefined);
@@ -99,13 +99,13 @@ export function usePluginCatalog(client: AppServerClient, read: Read | undefined
     if (!live || writing.current || !current()) return false;
     writing.current = true;
     setBusy(true);
-    setError(undefined);
+    setFailure(undefined);
     try {
       const receipt = await operation(current);
       if (current()) onSuccess?.(receipt);
       return current();
     } catch (cause) {
-      if (current()) setError(cause instanceof Error ? cause.message : String(cause));
+      if (current()) setFailure({ message: cause instanceof Error ? cause.message : String(cause), uncertain: pluginOutcomeUncertain(cause) });
       return false;
     } finally {
       writing.current = false;
@@ -116,7 +116,7 @@ export function usePluginCatalog(client: AppServerClient, read: Read | undefined
   };
   const held = read && last?.read === read ? last : undefined;
   const page = fresh?.page ?? held?.page;
-  return { page, details: fresh?.details ?? (held?.binding === binding ? held?.details : undefined), error: error ?? fresh?.error, readError: fresh?.error,
+  return { page, details: fresh?.details ?? (held?.binding === binding ? held?.details : undefined), error: failure?.message ?? fresh?.error, uncertain: failure?.uncertain, readError: fresh?.error,
     connected, busy, editable: live && !busy, loading: connected && !!read && !fresh,
     stale: !!page && (!fresh?.page || page.authority === 'last_observed'), refresh, run };
 }

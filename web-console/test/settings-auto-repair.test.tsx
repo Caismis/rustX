@@ -539,7 +539,7 @@ it('words every change from native vocabulary alone', () => {
   expect(repairChangeLabel(en, { kind: 'removed_field', object_path: 'models.*.profiles.*' })).toBe('Removed an unknown field from models.*.profiles.*');
   expect(repairChangeLabel(en, { kind: 'removed_native_tool', position: 4, name: null, reason: 'unknown' })).toBe('Removed agent.tools.builtin[4]: no such Native Tool');
   expect(repairChangeLabel(en, { kind: 'removed_native_tool', position: 2, name: 'read', reason: 'duplicate' })).toBe('Removed agent.tools.builtin[2], a repeated read');
-  expect(repairChangeLabel(en, { kind: 'removed_native_tool', position: 0, name: 'todo', reason: 'plugin_owned' })).toBe('Removed todo (agent.tools.builtin[0]): it is provided by a Plugin');
+  expect(repairChangeLabel(en, { kind: 'removed_native_tool', position: 0, name: 'todo', reason: 'plugin_owned' })).toBe('Removed todo (agent.tools.builtin[0]): it is provided by an Extension');
   const zh = translator('zh');
   expect(repairChangeLabel(zh, { kind: 'removed_field', object_path: '' })).toBe('已删除一个未知的顶层字段');
   expect(repairChangeLabel(zh, { kind: 'removed_native_tool', position: 4, name: null, reason: 'unknown' })).toBe('已删除 agent.tools.builtin[4]：不存在此原生工具');

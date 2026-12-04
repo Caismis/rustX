@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, type Ref } from 'react';
 import clsx from 'clsx';
 import { useTranslation } from '../../../locale/react';
 import { catalogCss } from '../../../presentation/catalog/catalogCss';
@@ -6,13 +6,14 @@ import { Menu } from '../../../presentation/primitives/Menu';
 import { IconChevronDownOutline14, IconFolderClose16 } from '../../../presentation/primitives/icons';
 import type { ProductHostWorkspace } from '../../../workspaces/host';
 
-export function ResourceScopeControls({ tab, setTab, workspaces, workspace, pick }: {
+export function ResourceScopeControls({ tab, setTab, workspaces, workspace, pick, controlsRef }: {
   tab: 'workspace' | 'global'; setTab: (tab: 'workspace' | 'global') => void;
   workspaces: readonly ProductHostWorkspace[]; workspace?: ProductHostWorkspace; pick: (id: string) => void;
+  controlsRef?: Ref<HTMLDivElement>;
 }) {
   const tx = useTranslation();
   const [open, setOpen] = useState(false);
-  return <div className={catalogCss.controlsLeft}>
+  return <div ref={controlsRef} className={catalogCss.controlsLeft}>
     <div className={catalogCss.tabs} role="tablist" aria-label={tx('resources:scope.label')}>
       {(['workspace', 'global'] as const).map(value => <button key={value} type="button" role="tab"
         aria-selected={tab === value} tabIndex={tab === value ? 0 : -1}

@@ -252,8 +252,8 @@ export async function enableWorkspaceCustomization(page: Page) {
 }
 
 /** Enter a resource module and select the exact native source scope. */
-export async function openResourceModule(page:Page,module:'mcp'|'subagents'|'skills',scope?:'Global'|string) {
- const title={mcp:'MCP servers',subagents:'Subagents',skills:'Skills'}[module];
+export async function openResourceModule(page:Page,module:'mcp'|'subagents'|'skills'|'plugins',scope?:'Global'|string) {
+ const title={mcp:'MCP servers',subagents:'Subagents',skills:'Skills',plugins:'Plugins'}[module];
  await page.getByRole('navigation',{name:'Primary navigation'}).getByRole('button',{name:module==='subagents'?'Manage subagents':title,exact:true}).click();
  const surface=page.getByRole('region',{name:title,exact:true});
  await expect(surface).toBeVisible();

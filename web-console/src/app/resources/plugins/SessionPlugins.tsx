@@ -38,7 +38,7 @@ function SessionChoices({ client, sessionId, observation }: { client: AppServerC
       {catalog.stale && (!catalog.connected || catalog.readError || catalog.page?.authority === 'last_observed')
         && <p className="m-0" role="status">{tx('resources:plugins.last-observed')}</p>}
       {catalog.page?.authority === 'unavailable' && <p className="m-0" role="status">{tx('resources:scope.unavailable')}</p>}
-      {catalog.error && <p className="m-0" role="alert">{catalog.error}</p>}
+      {catalog.error && <p className="m-0" role="alert">{catalog.uncertain && <>{tx('resources:plugins.write-failed')}{' '}</>}{catalog.error}</p>}
       {saved && !catalog.error && <p className="m-0" role="status">{tx('resources:plugins.session-saved')}</p>}
       {(unit?.status === 'failed' || unit?.status === 'uncertain') && !catalog.stale && <p className="m-0" role="alert">{unit.diagnostic}</p>}
       {items.map(entry => <article key={entry.binding} className="grid gap-1 min-w-0">
@@ -50,7 +50,8 @@ function SessionChoices({ client, sessionId, observation }: { client: AppServerC
         {entry.local_override?.kind === 'bind' && <p className="m-0">{tx('resources:plugins.session-selected')}</p>}
         <p className="m-0">{tx(catalog.stale || !entry.application ? 'resources:plugins.session-unknown' :
           entry.application.applied_to_session === true ? 'resources:plugins.session-applied' :
-            entry.application.state === 'applied' ? 'resources:plugins.session-unknown' : `resources:plugins.session-${entry.application.state}`)}</p>
+            entry.application.state === 'applied' ? 'resources:plugins.session-unknown' :
+              entry.application.state === 'saved' ? 'resources:plugins.application-saved' : `resources:plugins.session-${entry.application.state}`)}</p>
         {binding === entry.binding && <SessionChoice entry={entry} refs={references} enabled={catalog.editable && revision !== undefined && !!references}
           save={value => {
             if (revision === undefined) return;
