@@ -259,7 +259,10 @@ mod tests {
             cache_key: release.to_string().repeat(64),
             lease: "00000000-0000-4000-8000-000000000001".parse().unwrap(),
         };
-        let path = product.join("${PLUGIN_DATA}").join(&reference.cache_key);
+        let path = product
+            .join("${PLUGIN_DATA}")
+            .join(&reference.authority)
+            .join(&reference.cache_key);
         std::fs::create_dir_all(path.join("bin")).unwrap();
         let program = path.join("bin/peer");
         std::fs::write(program, "fixture").unwrap();
@@ -330,6 +333,35 @@ mod tests {
             .environment
             .insert("PLUGIN_DATA".into(), "override".into());
         assert!(launch_spec(&binding, launch).is_none());
+    }
+
+    #[test]
+    fn plug641_p3_same_basename_resolves_inside_each_package() {
+        let temp = tempfile::tempdir().unwrap();
+        for authority in ['a', 'b'] {
+            let (reference, binding) = package(temp.path(), authority, 'c');
+            let program = binding.root_path.join("bin/peer");
+            std::fs::write(&program, authority.to_string()).unwrap();
+            let spec = launch_spec(
+                &binding,
+                Launch {
+                    program: "./bin/peer".into(),
+                    args: Vec::new(),
+                    cwd: PathBuf::new(),
+                    environment: std::collections::BTreeMap::new(),
+                    versions: Vec::new(),
+                    legacy_version: None,
+                    root: McpLaunchRoot::Plugin(Box::new(reference)),
+                },
+            )
+            .unwrap();
+            assert_eq!(spec.cwd, binding.root_path);
+            assert_eq!(spec.program, program);
+            assert_eq!(
+                std::fs::read_to_string(spec.program).unwrap(),
+                authority.to_string()
+            );
+        }
     }
 
     #[test]

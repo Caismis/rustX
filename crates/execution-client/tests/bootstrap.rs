@@ -3193,7 +3193,7 @@ while IFS= read -r request; do :; done
         match mcp(Request::State { key: key.clone() }) {
             Reply::Ready { .. } => break,
             Reply::Opening if Instant::now() < deadline => {
-                std::thread::sleep(Duration::from_millis(5))
+                std::thread::sleep(Duration::from_millis(5));
             }
             reply => panic!("plugin failed to admit: {reply:?}"),
         }

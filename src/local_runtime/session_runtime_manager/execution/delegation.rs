@@ -146,6 +146,7 @@ struct Authority {
     operations: Mutex<BTreeMap<OperationId, ChildOperation>>,
     tickets: Mutex<BTreeMap<DecimalU64, u64>>,
     mcp_sources: Vec<ChildMcpSource>,
+    _plugin_packages: Vec<Arc<super::package_sync::RetainedPlugin>>,
     mcp_operations: Mutex<BTreeMap<OperationId, ChildMcpOperation>>,
     stop: rustx_process_supervisor::signal::ProcessSignal,
 }
@@ -206,6 +207,11 @@ impl ChildExecutionRelay {
             tickets: Mutex::default(),
             mcp_sources: resolved
                 .map_or_else(Vec::new, |resolved| Self::mcp_sources(resolved, workspace)),
+            _plugin_packages: resolved
+                .into_iter()
+                .flat_map(|resolved| resolved.materialization.sources.values())
+                .filter_map(|binding| binding.plugin.as_ref()?.retained.clone())
+                .collect(),
             mcp_operations: Mutex::default(),
             stop: rustx_process_supervisor::signal::ProcessSignal::new(),
         });
@@ -1175,6 +1181,7 @@ mod tests {
                     resources: true,
                 },
             ],
+            _plugin_packages: Vec::new(),
             mcp_operations: Mutex::default(),
             stop: rustx_process_supervisor::signal::ProcessSignal::new(),
         };
@@ -1945,6 +1952,7 @@ with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as proof:
             )])),
             tickets: Mutex::default(),
             mcp_sources: Vec::new(),
+            _plugin_packages: Vec::new(),
             mcp_operations: Mutex::default(),
             stop: rustx_process_supervisor::signal::ProcessSignal::new(),
         };
