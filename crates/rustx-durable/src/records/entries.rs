@@ -51,7 +51,7 @@ pub struct Entry {
 /// `record` is the JSON body of one domain record; the caller owns its shape.
 /// `head` must be present exactly when `context` is [`EntryContext::Head`].
 pub fn append_entry(
-    connection: &rusqlite::Connection,
+    transaction: &rusqlite::Transaction<'_>,
     conversation: &ConversationId,
     context: EntryContext,
     kind: &str,
@@ -60,9 +60,9 @@ pub fn append_entry(
     record: &impl serde::Serialize,
 ) -> Result<u64, ConversationStoreError> {
     let record = encode(record, "entry")?;
-    let position = allocate_position(connection)?;
+    let position = allocate_position(transaction)?;
     let head = head.map(position_to_i64).transpose()?;
-    connection
+    transaction
         .execute(
             "INSERT INTO entries(conversation_id, position, context, kind, head, at, record)
              VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)",
@@ -179,7 +179,8 @@ mod tests {
     fn positions_are_gap_free_and_share_the_event_counter() {
         let conversation = ConversationId::generate();
         let store = SqliteConversationStore::in_memory(conversation.clone()).expect("store");
-        let connection = store.lock().expect("lock");
+        let mut guard = store.lock().expect("lock");
+        let connection = guard.transaction().expect("transaction");
         assert_eq!(
             append_entry(
                 &connection,
@@ -218,9 +219,10 @@ mod tests {
         .expect("head entry");
         assert_eq!(head, 3);
 
+        connection.commit().expect("commit");
+        drop(guard);
         // An event appended through the ordinary journal continues the same
         // counter, so no gap appears between the two record families.
-        drop(connection);
         let event = crate::sqlite::test_support::envelope(
             &conversation,
             "event-after-entries",
@@ -236,7 +238,8 @@ mod tests {
             .sequence;
         assert_eq!(appended, 4);
 
-        let connection = store.lock().expect("lock");
+        let mut guard = store.lock().expect("lock");
+        let connection = guard.transaction().expect("transaction");
         let entries = read_entries(&connection, &conversation, 1, i64::MAX as u64).expect("read");
         let positions: Vec<u64> = entries.iter().map(|entry| entry.position).collect();
         assert_eq!(positions, [1, 2, 3]);
@@ -251,7 +254,8 @@ mod tests {
     fn reads_are_bounded_and_scoped_to_one_conversation() {
         let conversation = ConversationId::generate();
         let store = SqliteConversationStore::in_memory(conversation.clone()).expect("store");
-        let connection = store.lock().expect("lock");
+        let mut guard = store.lock().expect("lock");
+        let connection = guard.transaction().expect("transaction");
         for at in 1..=4 {
             append_entry(
                 &connection,
@@ -280,7 +284,8 @@ mod tests {
     fn a_head_entry_must_carry_its_head_position() {
         let conversation = ConversationId::generate();
         let store = SqliteConversationStore::in_memory(conversation.clone()).expect("store");
-        let connection = store.lock().expect("lock");
+        let mut guard = store.lock().expect("lock");
+        let connection = guard.transaction().expect("transaction");
         let error = append_entry(
             &connection,
             &conversation,

@@ -662,12 +662,12 @@ pub fn save_goal(
     sequence: u64,
 ) -> Result<(), ConversationStoreError> {
     let content = encode(goal, "Goal")?;
-    crate::records::documents::put_document_base_at(
+    crate::records::documents::put_document_current(
         tx,
         conversation.as_str(),
         GOAL_KIND,
         "",
-        sequence,
+        Some(sequence),
         &content,
     )?;
     let _ = optional_display_layout(tx, || observation_state::goal(tx, goal))?;

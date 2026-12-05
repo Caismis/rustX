@@ -93,29 +93,29 @@ fn read_control(
 
 /// Store the counters as the control document's whole value.
 fn put_control(
-    connection: &Connection,
+    tx: &Transaction<'_>,
     conversation: &ConversationId,
     control: &Control,
 ) -> Result<(), ConversationStoreError> {
-    crate::records::documents::put_document_base(
-        connection,
+    crate::records::documents::put_document_current(
+        tx,
         conversation.as_str(),
         CONTROL_KIND,
         "",
+        None,
         &encode(control, "schedule control")?,
-    )?;
-    Ok(())
+    )
 }
 
 /// Bump the generation. Every mutation whose durable schedule state changed
 /// calls this once, so a stale summary or due page is rejected.
 pub fn advance_generation(
-    connection: &Connection,
+    tx: &Transaction<'_>,
     conversation: &ConversationId,
 ) -> Result<(), ConversationStoreError> {
-    let mut control = control(connection, conversation)?;
+    let mut control = control(tx, conversation)?;
     control.generation = increment(control.generation)?;
-    put_control(connection, conversation, &control)
+    put_control(tx, conversation, &control)
 }
 
 fn task_status(state: ScheduleState) -> &'static str {
@@ -206,7 +206,7 @@ fn list(
 /// Delete completed schedules and the payloads of settled Workflow starts
 /// that fell out of the retention window, and return how many items went away.
 pub fn prune(
-    tx: &Connection,
+    tx: &Transaction<'_>,
     conversation: &ConversationId,
     now: DateTime<Utc>,
 ) -> Result<usize, ConversationStoreError> {
@@ -801,10 +801,15 @@ impl ScheduleStore for SqliteConversationStore {
     }
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the closed create inputs plus the counters it advances"
+)]
 fn create_schedule(
     tx: &Transaction<'_>,
     binding: &ScheduleBinding,
     conversation: &ConversationId,
+    counters: &mut Control,
     title: &str,
     target: ScheduleTarget,
     timing: &ScheduleTiming,
@@ -829,11 +834,10 @@ fn create_schedule(
     if live >= 256 {
         return Ok(ScheduleCommandResult::Capacity);
     }
-    // Ordinals are never reused: the counter only moves forward.
-    let mut control = control(tx, conversation)?;
-    let ordinal = increment(control.next_ordinal)?;
-    control.next_ordinal = ordinal;
-    put_control(tx, conversation, &control)?;
+    // Ordinals are never reused: the counter only moves forward. Both counters
+    // are persisted once, with the command's generation, by the caller.
+    let ordinal = increment(counters.next_ordinal)?;
+    counters.next_ordinal = ordinal;
     let snapshot = ScheduleSnapshot {
         id: ScheduleId {
             conversation_id: binding.conversation_id.clone(),
@@ -862,6 +866,7 @@ fn apply_command(
     tx: &Transaction<'_>,
     binding: &ScheduleBinding,
     conversation: &ConversationId,
+    counters: &mut Control,
     mutation: &ScheduleMutation,
     now: DateTime<Utc>,
     prepared: Option<&crate::workflow::scheduled::PinnedScheduledWorkflow>,
@@ -876,6 +881,7 @@ fn apply_command(
             tx,
             binding,
             conversation,
+            counters,
             title,
             ScheduleTarget::ConversationInbound { text: text.clone() },
             timing,
@@ -898,6 +904,7 @@ fn apply_command(
             tx,
             binding,
             conversation,
+            counters,
             title,
             ScheduleTarget::Workflow {
                 pinned: Box::new(pinned.clone()),
@@ -1093,9 +1100,17 @@ impl SqliteConversationStore {
             return Err(ConversationStoreError::OperationCancelled);
         }
         let now = clock.now();
+        let mut counters = control(&tx, conversation)?;
         let before = tx.total_changes();
-        let mut result =
-            apply_command(&tx, binding, conversation, &command.mutation, now, prepared)?;
+        let mut result = apply_command(
+            &tx,
+            binding,
+            conversation,
+            &mut counters,
+            &command.mutation,
+            now,
+            prepared,
+        )?;
         let changed = tx.total_changes() != before;
         if changed && attempt.is_some() && used >= SCHEDULE_REQUEST_MUTATION_LIMIT {
             return Ok(ScheduleCommandResult::MutationBudgetExhausted);
@@ -1125,7 +1140,10 @@ impl SqliteConversationStore {
             return Err(ConversationStoreError::OperationCancelled);
         }
         if changed {
-            advance_generation(&tx, conversation)?;
+            // One counter write: the ordinal this command allocated and the
+            // generation that invalidates every stale summary and due page.
+            counters.generation = increment(counters.generation)?;
+            put_control(&tx, conversation, &counters)?;
             prune(&tx, conversation, now)?;
             crate::records::submissions::put_submission(
                 &tx,

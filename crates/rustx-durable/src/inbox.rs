@@ -1196,37 +1196,25 @@ pub trait InboxStore: Send + Sync + 'static {
         attempt_id: rustx_types::runtime::identity::AttemptId,
     ) -> Result<(AcceptedInbound, Option<AttemptStart>), ConversationStoreError>;
     /// Current Goal state, independent of history and Event Journal.
-    fn load_goal(&self) -> Result<Option<rustx_types::goal::GoalSnapshot>, ConversationStoreError> {
-        Err(ConversationStoreError::Storage(
-            "Goal state is unsupported by this store".to_owned(),
-        ))
-    }
+    fn load_goal(&self) -> Result<Option<rustx_types::goal::GoalSnapshot>, ConversationStoreError>;
     /// One authoritative Goal mutation, validated and revisioned atomically.
     fn write_goal(
         &self,
-        _write: rustx_types::goal_lifecycle::GoalWrite,
+        write: rustx_types::goal_lifecycle::GoalWrite,
     ) -> Result<
         (
             rustx_types::goal_lifecycle::GoalResult,
             Option<std::sync::Arc<GoalObservationReceipt>>,
         ),
         ConversationStoreError,
-    > {
-        Err(ConversationStoreError::Storage(
-            "Goal state is unsupported by this store".to_owned(),
-        ))
-    }
+    >;
     /// Atomically CAS Goal accounting and accept ordinary pending inbound.
     /// Pending inbound or stale state wins without consuming a round.
     fn accept_goal_round(
         &self,
-        _expected: &rustx_types::goal::GoalRef,
-        _draft: InboundDraft,
-    ) -> Result<Option<AcceptedInbound>, ConversationStoreError> {
-        Err(ConversationStoreError::Storage(
-            "Goal admission is unsupported by this store".to_owned(),
-        ))
-    }
+        expected: &rustx_types::goal::GoalRef,
+        draft: InboundDraft,
+    ) -> Result<Option<AcceptedInbound>, ConversationStoreError>;
     fn lookup_inbound(
         &self,
         correlation: &str,

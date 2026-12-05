@@ -32,7 +32,7 @@ pub struct Submission {
 /// unchanged, so a producer retry is exact; a different record under the same
 /// correlation is a conflict.
 pub fn put_submission(
-    connection: &rusqlite::Connection,
+    transaction: &rusqlite::Transaction<'_>,
     conversation: &ConversationId,
     channel: &str,
     correlation: Option<&str>,
@@ -41,7 +41,8 @@ pub fn put_submission(
 ) -> Result<u64, ConversationStoreError> {
     let record = encode(record, "submission")?;
     if let Some(correlation) = correlation
-        && let Some(existing) = read_by_correlation(connection, conversation, channel, correlation)?
+        && let Some(existing) =
+            read_by_correlation(transaction, conversation, channel, correlation)?
     {
         if existing.record != record {
             return Err(ConversationStoreError::CorrelationConflict {
@@ -52,8 +53,8 @@ pub fn put_submission(
     }
     // The id is only the channel order; the correlation, when present, is the
     // producer's identity.
-    let id = next_id(connection, conversation, channel)?;
-    connection
+    let id = next_id(transaction, conversation, channel)?;
+    transaction
         .execute(
             "INSERT INTO submissions(conversation_id, id, channel, correlation, status, record)
              VALUES(?1, ?2, ?3, ?4, ?5, ?6)",
@@ -231,7 +232,8 @@ mod tests {
     fn a_correlation_is_idempotent_within_its_channel() {
         let conversation = ConversationId::generate();
         let store = SqliteConversationStore::in_memory(conversation.clone()).expect("store");
-        let connection = store.lock().expect("lock");
+        let mut connection = store.lock().expect("lock");
+        let connection = connection.transaction().expect("transaction");
         let first = put_submission(
             &connection,
             &conversation,
@@ -284,7 +286,8 @@ mod tests {
     fn ids_order_each_channel_and_statuses_filter_reads() {
         let conversation = ConversationId::generate();
         let store = SqliteConversationStore::in_memory(conversation.clone()).expect("store");
-        let connection = store.lock().expect("lock");
+        let mut connection = store.lock().expect("lock");
+        let connection = connection.transaction().expect("transaction");
         for correlation in ["a", "b", "c"] {
             put_submission(
                 &connection,

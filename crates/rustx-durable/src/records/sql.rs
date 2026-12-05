@@ -61,7 +61,6 @@ CREATE TABLE IF NOT EXISTS tasks (
 ) STRICT, WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS tasks_due ON tasks(conversation_id, kind, status, due_at, id);
 CREATE INDEX IF NOT EXISTS tasks_open ON tasks(conversation_id, kind, due_at, id) WHERE status <> 'terminal';
-CREATE INDEX IF NOT EXISTS tasks_settled ON tasks(conversation_id, kind, due_at, id) WHERE status = 'terminal' AND due_at IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS documents (
     scope    TEXT    NOT NULL,

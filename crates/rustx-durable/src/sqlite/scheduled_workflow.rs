@@ -26,18 +26,25 @@ fn sql(e: rusqlite::Error) -> ConversationStoreError {
 pub const START_KIND: &str = "scheduled_start";
 pub const EFFECT_KIND: &str = "scheduled_effect";
 const PAYLOAD_KIND: &str = "scheduled-payload";
-/// The id range of one start's effects: `{start}/{ordinal:020}/{node_key}`
-/// sorts by ordinal, and every id starts with `{start}/` while `{start}0` is
-/// the first id after that range because `'/' < '0'`.
+/// The id range of one start's effects: every id starts with `{start}/` while
+/// `{start}0` is the first id after that range because `'/' < '0'`.
 fn effect_range(start: &ScheduledWorkflowStartId) -> (String, String) {
     let start = start.as_str();
     (format!("{start}/"), format!("{start}0"))
 }
-fn effect_id(start: &ScheduledWorkflowStartId, ordinal: u64, node_key: &str) -> String {
-    format!("{}/{ordinal:020}/{node_key}", start.as_str())
+/// One effect is keyed by its start and its node, so begin, update and
+/// recovery all read it with one primary-key probe.
+fn effect_id(start: &ScheduledWorkflowStartId, node_key: &str) -> String {
+    format!("{}/{node_key}", start.as_str())
 }
-fn node_suffix(id: &str) -> &str {
-    &id[id.len().saturating_sub(64)..]
+/// The fixed-width sortable due key of one effect ordinal, which is how
+/// recovery pages a start's effects in admission order.
+fn ordinal_key(ordinal: u64) -> String {
+    format!("{ordinal:020}")
+}
+fn ordinal_of_key(key: &str) -> Result<u64, ConversationStoreError> {
+    key.parse()
+        .map_err(|_| storage("invalid scheduled effect ordinal"))
 }
 
 /// The task status of one start from its durable state.
@@ -128,7 +135,7 @@ fn conversation_of(c: &Connection) -> Result<ConversationId, ConversationStoreEr
     ))
 }
 
-fn save(tx: &Connection, h: &ScheduledWorkflowHead) -> Result<(), ConversationStoreError> {
+fn save(tx: &Transaction<'_>, h: &ScheduledWorkflowHead) -> Result<(), ConversationStoreError> {
     let conversation = &h.binding.conversation_id;
     let json = encode(h, "scheduled start header")?;
     if json.len() > 16384 {
@@ -210,11 +217,12 @@ pub fn accept_tx(
         contract: raw(contract_json),
         arguments: raw(args_json),
     };
-    crate::records::documents::put_document_base(
+    crate::records::documents::put_document_current(
         tx,
         conversation.as_str(),
         PAYLOAD_KIND,
         h.id.as_str(),
+        None,
         &encode(&payload, "scheduled payload")?,
     )?;
     Ok(h)
@@ -228,7 +236,7 @@ fn raw(json: String) -> Box<serde_json::value::RawValue> {
 /// Drop the payload and effects of one settled start, keeping its head so the
 /// start keeps its lifetime identity, and return how many items went away.
 pub fn prune_start(
-    tx: &Connection,
+    tx: &Transaction<'_>,
     conversation: &ConversationId,
     id: &str,
 ) -> Result<usize, ConversationStoreError> {
@@ -304,35 +312,20 @@ fn decode_payload(
     ))
 }
 
-/// The ordinal encoded in one effect id.
-fn effect_ordinal(task: &crate::records::tasks::Task) -> Result<u64, ConversationStoreError> {
-    task.id
-        .rsplit_once('/')
-        .and_then(|(prefix, _)| prefix.rsplit_once('/').map(|(_, ordinal)| ordinal))
-        .and_then(|ordinal| ordinal.parse().ok())
-        .ok_or_else(|| storage("invalid scheduled effect identity"))
-}
-
-/// The effect receipt of one node inside one start, if it exists.
+/// The effect receipt of one node inside one start, if it exists: one probe of
+/// the task primary key.
 fn effect_at(
     tx: &Connection,
     conversation: &ConversationId,
     start: &ScheduledWorkflowStartId,
     node: &WorkflowNodeInstance,
 ) -> Result<Option<crate::records::tasks::Task>, ConversationStoreError> {
-    let (from, before) = effect_range(start);
-    let key = node_key(node);
-    Ok(crate::records::tasks::read_tasks_between(
+    crate::records::tasks::read_task(
         tx,
         conversation,
         EFFECT_KIND,
-        None,
-        &from,
-        &before,
-        4096,
-    )?
-    .into_iter()
-    .find(|task| node_suffix(&task.id) == key))
+        &effect_id(start, &node_key(node)),
+    )
 }
 
 /// Read one page of a start's effects after `after`, each checked against the
@@ -344,14 +337,15 @@ fn read_effects(
     after: u64,
     limit: u32,
 ) -> Result<Vec<ScheduledWorkflowEffect>, ConversationStoreError> {
-    let (_, before) = effect_range(&h.id);
-    crate::records::tasks::read_tasks_between(
+    let (from, before) = effect_range(&h.id);
+    crate::records::tasks::read_tasks_after_due(
         tx,
         conversation,
         EFFECT_KIND,
-        None,
-        &format!("{}/{:020}", h.id.as_str(), after.saturating_add(1)),
+        crate::records::tasks::TERMINAL,
+        &from,
         &before,
+        &ordinal_key(after),
         limit,
     )?
     .into_iter()
@@ -360,8 +354,8 @@ fn read_effects(
             return Err(storage("scheduled effect exceeds native bound"));
         }
         let effect: ScheduledWorkflowEffect = decode(&task.record, "scheduled effect")?;
-        if effect_ordinal(&task)? != effect.ordinal
-            || node_suffix(&task.id) != node_key(&effect.node)
+        if task.id != effect_id(&h.id, &node_key(&effect.node))
+            || task.due_at.as_deref() != Some(ordinal_key(effect.ordinal).as_str())
             || effect.node.block.run != h.run_id
         {
             return Err(storage("scheduled effect identity differs"));
@@ -599,14 +593,14 @@ impl ScheduledWorkflowStore for SqliteConversationStore {
         let conversation = &self.conversation_id;
         let (from, before) = effect_range(&h.id);
         // The last id of the range carries the highest ordinal.
-        let ordinal = crate::records::tasks::read_last_task_between(
+        let ordinal = crate::records::tasks::read_last_due_between(
             &tx,
             conversation,
             EFFECT_KIND,
             &from,
             &before,
         )?
-        .map(|task| effect_ordinal(&task))
+        .map(|key| ordinal_of_key(&key))
         .transpose()?
         .unwrap_or(0)
         .checked_add(1)
@@ -630,7 +624,6 @@ impl ScheduledWorkflowStore for SqliteConversationStore {
                 "scheduled effect identity".into(),
             ));
         }
-        let key = node_key(node);
         if effect_at(&tx, conversation, &h.id, node)?.is_some() {
             return Err(storage("scheduled effect identity differs"));
         }
@@ -638,9 +631,9 @@ impl ScheduledWorkflowStore for SqliteConversationStore {
             &tx,
             conversation,
             EFFECT_KIND,
-            &effect_id(&h.id, ordinal, &key),
+            &effect_id(&h.id, &node_key(node)),
             crate::records::tasks::TERMINAL,
-            None,
+            Some(&ordinal_key(ordinal)),
             &effect,
         )?;
         if let ScheduledWorkflowState::Claimed {
@@ -986,7 +979,7 @@ fn update_effect(
         EFFECT_KIND,
         &task.id,
         crate::records::tasks::TERMINAL,
-        None,
+        task.due_at.as_deref(),
         &effect,
     )?;
     tx.commit().map_err(sql)
