@@ -150,8 +150,6 @@ pub enum RequestStartFaultOperation {
     AfterCompletionInsert,
     /// Fail after the contribution emission fact has staged.
     AfterContributionEventInsert,
-    /// Fail after the latest-emission head has staged.
-    AfterContributionHeadUpsert,
 }
 
 pub struct HiddenContextAuditFixture {

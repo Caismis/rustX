@@ -13,7 +13,7 @@ pub mod snapshot;
 
 use self::contribution::{
     consume_pending_carryover_tx, read_contribution_head, read_logical_step_progress_tx,
-    upsert_contribution_head_tx, validate_contribution_start, validate_pending_carryover_source_tx,
+    validate_contribution_start, validate_pending_carryover_source_tx,
     verify_contribution_start_tx, verify_frozen_contributions_tx,
 };
 use self::snapshot::{
@@ -1064,15 +1064,6 @@ impl SqliteConversationStore {
                 ) {
                     return Err(storage(
                         "fault injected: after contribution emission event insert",
-                    ));
-                }
-                upsert_contribution_head_tx(transaction, &persisted.event)?;
-                #[cfg(any(test, feature = "test-hooks"))]
-                if self.consume_request_start_fault(
-                    RequestStartFaultOperation::AfterContributionHeadUpsert,
-                ) {
-                    return Err(storage(
-                        "fault injected: after contribution emission head upsert",
                     ));
                 }
                 persisted_emissions.push(persisted.event);

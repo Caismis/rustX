@@ -1063,7 +1063,6 @@ async fn issue383_native_start_transaction_failure_rolls_back_receipts() {
     for fault in [
         crate::durable::sqlite::RequestStartFaultOperation::AfterContextAppend,
         crate::durable::sqlite::RequestStartFaultOperation::AfterContributionEventInsert,
-        crate::durable::sqlite::RequestStartFaultOperation::AfterContributionHeadUpsert,
     ] {
         let adapter = Arc::new(ScriptedAdapter::new(vec![]));
         let store = Arc::new(

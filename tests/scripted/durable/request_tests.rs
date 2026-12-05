@@ -1067,70 +1067,66 @@ fn optional_status_modules_do_not_add_logical_step_progress_units() {
 }
 
 #[test]
-fn agent_status_start_faults_roll_back_message_emission_and_head_together() {
-    for fault in [
-        RequestStartFaultOperation::AfterContributionEventInsert,
-        RequestStartFaultOperation::AfterContributionHeadUpsert,
-    ] {
-        let store = store();
-        let base = user_message("base", "base");
-        store.initialize(std::slice::from_ref(&base)).unwrap();
-        let message_id = MessageId::new(format!("status-fault-{fault:?}"));
-        let context = agent_status_message(
-            message_id.as_str(),
-            Utc.with_ymd_and_hms(2026, 8, 27, 6, 0, 0).unwrap(),
-            &[AgentStatusModuleId::Todo],
-        );
-        let emission = ContributionEmission {
-            key: "active_actionable".to_owned(),
-            fingerprint: "fault-fingerprint".to_owned(),
-        };
-        let snapshot = status_start_snapshot(
-            store.load_head().unwrap().revision.next(),
-            message_id,
-            vec![emission],
-        );
-        store.arm_request_start_fault_script([fault]);
-        assert!(
-            store
-                .commit_model_turn_start(
-                    std::slice::from_ref(&context),
-                    &snapshot,
-                    Utc.with_ymd_and_hms(2026, 8, 27, 6, 1, 0).unwrap(),
-                )
-                .is_err()
-        );
+fn agent_status_start_fault_rolls_back_message_and_emission() {
+    let fault = RequestStartFaultOperation::AfterContributionEventInsert;
+    let store = store();
+    let base = user_message("base", "base");
+    store.initialize(std::slice::from_ref(&base)).unwrap();
+    let message_id = MessageId::new(format!("status-fault-{fault:?}"));
+    let context = agent_status_message(
+        message_id.as_str(),
+        Utc.with_ymd_and_hms(2026, 8, 27, 6, 0, 0).unwrap(),
+        &[AgentStatusModuleId::Todo],
+    );
+    let emission = ContributionEmission {
+        key: "active_actionable".to_owned(),
+        fingerprint: "fault-fingerprint".to_owned(),
+    };
+    let snapshot = status_start_snapshot(
+        store.load_head().unwrap().revision.next(),
+        message_id,
+        vec![emission],
+    );
+    store.arm_request_start_fault_script([fault]);
+    assert!(
+        store
+            .commit_model_turn_start(
+                std::slice::from_ref(&context),
+                &snapshot,
+                Utc.with_ymd_and_hms(2026, 8, 27, 6, 1, 0).unwrap(),
+            )
+            .is_err()
+    );
 
-        assert_eq!(
-            store.load_head().unwrap().revision,
-            rustx_conversation::SurfaceRevision::new(1)
-        );
-        assert_eq!(store.load_canonical().unwrap(), vec![base]);
-        assert_eq!(
-            store.read_request_snapshots(None, 10).unwrap().snapshots,
-            [] as [crate::durable::model::snapshot::RequestSnapshot; 0]
-        );
-        assert_eq!(
-            store.read_events(None, 10).unwrap().events,
-            [] as [rustx_types::events::types::RuntimeEventEnvelope; 0]
-        );
-        assert_eq!(
-            store.current_logical_step_progress().unwrap(),
-            0,
-            "a failed status start does not advance Todo progress"
-        );
-        assert!(
-            store
-                .latest_contribution_emission(
-                    &rustx_types::runtime::identity::ContextContributorIdentity::Native(
-                        rustx_types::runtime::identity::NativeContextContributor::AgentStatus
-                    ),
-                    "active_actionable"
-                )
-                .unwrap()
-                .is_none()
-        );
-    }
+    assert_eq!(
+        store.load_head().unwrap().revision,
+        rustx_conversation::SurfaceRevision::new(1)
+    );
+    assert_eq!(store.load_canonical().unwrap(), vec![base]);
+    assert_eq!(
+        store.read_request_snapshots(None, 10).unwrap().snapshots,
+        [] as [crate::durable::model::snapshot::RequestSnapshot; 0]
+    );
+    assert_eq!(
+        store.read_events(None, 10).unwrap().events,
+        [] as [rustx_types::events::types::RuntimeEventEnvelope; 0]
+    );
+    assert_eq!(
+        store.current_logical_step_progress().unwrap(),
+        0,
+        "a failed status start does not advance Todo progress"
+    );
+    assert!(
+        store
+            .latest_contribution_emission(
+                &rustx_types::runtime::identity::ContextContributorIdentity::Native(
+                    rustx_types::runtime::identity::NativeContextContributor::AgentStatus
+                ),
+                "active_actionable"
+            )
+            .unwrap()
+            .is_none()
+    );
 }
 
 #[test]

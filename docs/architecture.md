@@ -479,8 +479,7 @@ The physical tables are deliberately semantic rather than generic:
 | `compaction_operations` | Stable OperationId + candidate fingerprint and immutable commit receipt. |
 | `context_checkpoints` | Current structural/index checkpoint matching the Surface head in `rustx_store`; it is not message history. |
 | `request_snapshots` | One immutable non-history snapshot per `RequestId`, its frozen provisional Assistant identity, Surface revision, committed start sequence, and optional request-only carryover source/representation/anchor. |
-| `events` | Append-only typed envelopes keyed by per-conversation Event Journal sequence and unique `EventId`. |
-| `contribution_emission_heads` | One materialized latest-emission record per `(producer identity, semantic key)`, including the store-assigned logical-step origin, maintained only by the combined model-turn-start transaction. |
+| `events` | Append-only typed envelopes keyed by per-conversation Event Journal sequence and unique `EventId`. The latest emission for a producer and semantic key comes from its most recent matching journal event. |
 | `lifecycle_state` | Durable terminal markers enforcing zero-or-one terminal event and terminal absorption for attempt, turn, and background-execution lifecycles. |
 | `publication_streams` | One frozen publication generation per provider request, with terminal marker and one of the three settlements. |
 | `publication_frames` | Contiguous transient release staging for one publication stream. |

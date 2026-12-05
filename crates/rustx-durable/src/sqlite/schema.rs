@@ -781,17 +781,6 @@ pub fn create_schema(connection: &mut Connection) -> Result<(), ConversationStor
                 header_json BLOB NOT NULL CHECK(length(header_json)<=16384),
                 PRIMARY KEY(source_sequence,ordinal)
             ) WITHOUT ROWID;
-            CREATE TABLE IF NOT EXISTS contribution_emission_heads (
-                producer TEXT NOT NULL,
-                semantic_key TEXT NOT NULL,
-                fingerprint TEXT NOT NULL,
-                emitted_at TEXT NOT NULL,
-                request_id TEXT NOT NULL,
-                message_id TEXT NOT NULL,
-                logical_step_origin INTEGER NOT NULL CHECK(logical_step_origin >= 0),
-                event_sequence INTEGER NOT NULL CHECK(event_sequence >= 0),
-                PRIMARY KEY(producer, semantic_key)
-            );
             CREATE TABLE IF NOT EXISTS publication_frames (
                 stream_id TEXT NOT NULL,
                 sequence INTEGER NOT NULL,

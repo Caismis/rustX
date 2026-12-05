@@ -87,8 +87,7 @@ pub struct StatusObservationSource {
     pub target_metadata_ref: Option<rustx_types::observation::content::ContentRef>,
 }
 
-/// One durable semantic contribution emission fact and its materialized latest
-/// lookup position.
+/// A semantic contribution emission and its journal position.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ContributionEmissionRecord {
     /// Registration-bound producer namespace.
@@ -234,11 +233,7 @@ pub trait RequestStore: Send + Sync + 'static {
         event: RuntimeEventEnvelope,
         pending_source: Option<PublicationStreamId>,
     ) -> Result<RuntimeEventEnvelope, ConversationStoreError>;
-    /// Reads the materialized latest contribution emission for one bounded
-    /// semantic module/key pair. Normal status preparation never scans the
-    /// Event Journal; this projection is advanced only by the combined
-    /// model-turn-start transition that commits the referenced status message
-    /// and emission fact together.
+    /// Reads the most recent journal emission for the producer and semantic key.
     fn latest_contribution_emission(
         &self,
         producer: &rustx_types::runtime::identity::ContextContributorIdentity,

@@ -393,7 +393,6 @@ fn primary_and_unique_keys_replace_duplicate_btrees_for_bounded_seeks() {
         "message_ledger_id_idx",
         "transcript_entries_reference_idx",
         "surface_ops_revision_idx",
-        "contribution_emission_heads_lookup_idx",
         "publication_frames_stream_idx",
         "transcript_entries_transcript_idx",
         "events_trace_holes_idx",
@@ -434,10 +433,6 @@ fn primary_and_unique_keys_replace_duplicate_btrees_for_bounded_seeks() {
         (
             "SELECT sequence FROM publication_frames WHERE stream_id='stream' AND sequence>7 ORDER BY sequence LIMIT 32",
             "stream_id=? AND sequence>?",
-        ),
-        (
-            "SELECT event_sequence FROM contribution_emission_heads WHERE producer='producer' AND semantic_key='key'",
-            "producer=? AND semantic_key=?",
         ),
         (
             "SELECT header_json FROM transcript_entries WHERE position=7",
