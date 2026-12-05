@@ -11,7 +11,7 @@
 //! JournalStore      Event Journal, Agent authority          (store::journal)
 //! PublicationStore  durable publication plane               (store::publication)
 //! ProjectionStore   Context projection, compaction, lineage (store::projection)
-//! ObservationStore  bounded observation reads, readiness    (store::observation)
+//! ObservationStore  bounded observation reads               (store::observation)
 //! AuxiliaryStore    auxiliary Call/request ownership, audit (store::auxiliary)
 //! ```
 //!

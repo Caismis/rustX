@@ -145,9 +145,6 @@ impl RuntimeClientProjection {
             }
             ConversationObservation::JournalFact(witness) => self.fold_journal_fact(witness),
             ConversationObservation::JournalSourceReady => Vec::new(),
-            ConversationObservation::TranscriptSourceReady(_) => {
-                unreachable!("T readiness is applied before revision changes")
-            }
             #[cfg(test)]
             ConversationObservation::Event { attempt_id, event } => {
                 self.fold_event(&attempt_id, &event)

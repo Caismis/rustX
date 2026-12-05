@@ -166,7 +166,7 @@ fn identity_review_observation_triggers_cannot_move_new_rows() {
                     )
                     .unwrap();
                 connection.execute_batch(&format!(
-                    "CREATE {schema}TRIGGER move_observation {timing} UPDATE OF observation_readiness_missing ON events
+                    "CREATE {schema}TRIGGER move_observation {timing} UPDATE OF observation_witness ON events
                      WHEN NEW.sequence=2 BEGIN
                        SELECT observe_move();
                        UPDATE events SET {rewrite} WHERE sequence=NEW.sequence;
@@ -184,7 +184,7 @@ fn identity_review_observation_triggers_cannot_move_new_rows() {
                     .lock()
                     .unwrap()
                     .query_row(
-                        "SELECT observation_readiness_missing FROM events WHERE sequence=2",
+                        "SELECT observation_witness IS NULL FROM events WHERE sequence=2",
                         [],
                         |row| row.get(0),
                     )

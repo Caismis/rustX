@@ -61,11 +61,6 @@ pub mod observation_response_tests {
     include!("observation_response_tests.rs");
 }
 
-mod native_readiness_tests {
-    use super::*;
-    include!("native_readiness_tests.rs");
-}
-
 mod final_settlement_tests {
     use super::*;
     include!("final_settlement_tests.rs");

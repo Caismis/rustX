@@ -12,10 +12,10 @@ fn candidates(store: &SqliteConversationStore) -> [RuntimeEventEnvelope; 2] {
     [started, turn]
 }
 
-fn admission_state(store: &SqliteConversationStore) -> (u64, u64, u64, u64) {
+fn admission_state(store: &SqliteConversationStore) -> (u64, u64, u64) {
     store.lock().unwrap().query_row(
-        "SELECT (SELECT count(*) FROM events),(SELECT count(*) FROM lifecycle_state),(SELECT count(*) FROM event_observation_readiness),next_event_sequence FROM rustx_store WHERE id=1",
-        [], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?)),
+        "SELECT (SELECT count(*) FROM events),(SELECT count(*) FROM lifecycle_state),next_event_sequence FROM rustx_store WHERE id=1",
+        [], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?)),
     ).unwrap()
 }
 
@@ -43,10 +43,10 @@ fn attempt_first_turn_commits_once_with_one_authenticated_observation_family() {
         let stored = store.observation_event_witness(event.sequence, 2).unwrap().unwrap();
         assert_eq!(serde_json::to_vec(witness).unwrap(), serde_json::to_vec(&stored).unwrap());
     }
-    assert_eq!(admission_state(&store), (2, 2, 2, 2));
+    assert_eq!(admission_state(&store), (2, 2, 2));
     let [attempt, turn] = candidates(&store);
     assert!(matches!(store.commit_attempt_first_turn(attempt, turn), Err(ConversationStoreError::TerminalViolation(_))));
-    assert_eq!(admission_state(&store), (2, 2, 2, 2));
+    assert_eq!(admission_state(&store), (2, 2, 2));
 }
 
 #[test]
@@ -100,6 +100,5 @@ fn attempt_first_turn_corrupt_member_fences_both_receipts_without_losing_native_
         let events = store.commit_attempt_first_turn(attempt, turn).unwrap();
         assert!(events.iter().all(|event| event.observation.is_none()));
         assert_eq!(store.read_events(None, 8).unwrap().events.len(), 2);
-        assert_eq!(store.observation_ready_frontier(0, 2).unwrap(), 0);
     }
 }

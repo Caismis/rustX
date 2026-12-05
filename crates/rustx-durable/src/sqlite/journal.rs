@@ -29,10 +29,9 @@ use super::request::validate_request_start_metadata;
 use super::schema::presentation_statements;
 use super::{
     SqliteConversationStore, decode, encode, journal_prefix, observation, observation_event,
-    observation_execution, observation_members, observation_occupancy, observation_readiness,
-    observation_receipt, observation_request, observation_state, observation_statistics,
-    observation_trace, observation_turn, optional_display_layout, seq_to_i64, sequence_from_i64,
-    storage,
+    observation_execution, observation_members, observation_occupancy, observation_receipt,
+    observation_request, observation_state, observation_statistics, observation_trace,
+    observation_turn, optional_display_layout, seq_to_i64, sequence_from_i64, storage,
 };
 use crate::model::snapshot::RequestSnapshot;
 use crate::process_death;
@@ -547,18 +546,8 @@ impl JournalStore for SqliteConversationStore {
         &self,
         observer: Arc<dyn crate::presentation::JournalObserver>,
     ) -> Result<u64, ConversationStoreError> {
-        let mut connection = self.lock()?;
-        let transaction = connection
-            .transaction_with_behavior(TransactionBehavior::Deferred)
-            .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-        let through = journal_prefix(&transaction)?;
-        // Committed history becomes this connection owner's baseline. No old
-        // direct claims survive, and no durable history is copied or updated.
-        observation_readiness::recover_journal(&transaction)?;
-        observation_readiness::recover_transcript(&transaction)?;
-        transaction
-            .commit()
-            .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
+        let connection = self.lock()?;
+        let through = journal_prefix(&connection)?;
         *self.journal_observer.lock().expect("Journal observer lock") = Some((observer, through));
         Ok(through)
     }
@@ -933,11 +922,6 @@ fn persist_event_isolated(
     auxiliary::index_event_tx(transaction, &event)?;
     // Missing auxiliary evidence is the fail-closed initial state. Independent
     // savepoints preserve own lifecycle facts if a different layout fails.
-    // Readiness has its own recoverable missing-evidence flag. A newly
-    // installed Runtime may repair it without clearing unrelated layout holes.
-    let _ = optional_display_layout(transaction, || {
-        observation_readiness::insert(transaction, &event)
-    })?;
     // Aggregate ownership and Trace capture use this exact canonical occurrence.
     // Resolve it before either domain prepares its request/execution facts.
     event.tool_occurrence = observation::tool_occurrence_receipt(transaction, &event)?;

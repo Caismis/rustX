@@ -36,9 +36,6 @@ fn model_turn_family_matches_ordered_native_members_and_keeps_assistant_before_l
                 projection.apply_native_batch(started.observation.native_batch().unwrap());
             });
         }
-        store
-            .mark_native_observation_ready(started.observation.native_batch().unwrap())
-            .unwrap();
         let turn = store
             .append_event(source_tool_event(
                 &store,
@@ -51,9 +48,6 @@ fn model_turn_family_matches_ordered_native_members_and_keeps_assistant_before_l
                 projection.apply_native_batch(turn.observation.native_batch().unwrap());
             });
         }
-        store
-            .mark_native_observation_ready(turn.observation.native_batch().unwrap())
-            .unwrap();
         let request = raw_publication_snapshot(crate::context::resources::LedgerFrontier(
             store.observation_read_cut().unwrap().ledger_through,
         ));
@@ -65,9 +59,6 @@ fn model_turn_family_matches_ordered_native_members_and_keeps_assistant_before_l
                 projection.apply_native_batch(requested.started.observation.native_batch().unwrap());
             });
         }
-        store
-            .mark_native_observation_ready(requested.started.observation.native_batch().unwrap())
-            .unwrap();
         let mut pending = None;
         for index in 0..pending_count {
             let accepted = crate::durable::InboxStore::accept_inbound(
@@ -235,18 +226,6 @@ fn model_turn_family_matches_ordered_native_members_and_keeps_assistant_before_l
             "held historical cut remains immutable"
         );
         actual.validate_source_prefix().unwrap();
-        store.mark_native_observation_ready(family).unwrap();
-        assert_eq!(
-            store.transcript_source_ready().unwrap().prefix,
-            family.read_cut.read.transcript,
-            "family release includes the assistant and every visible adopted user"
-        );
-        assert_eq!(
-            store
-                .observation_ready_frontier(0, family.read_cut.read.journal)
-                .unwrap(),
-            family.read_cut.read.journal
-        );
         let facts = actual.replay.back().unwrap().1.facts();
         assert!(facts.iter().any(|fact| matches!(fact, RuntimeClientEvent::MessageCommitted { message: committed, .. } if committed.id() == message.id())), "the original Assistant remains observable even beyond the latest eight adopted headers");
     }

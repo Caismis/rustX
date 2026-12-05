@@ -54,7 +54,7 @@ JSON 对 u64 的编码不同，不能把二者直接别名化。
 [append facts](../../src/durable/sqlite/append_facts.rs)、
 [settlement](../../src/durable/sqlite/final_settlement.rs)、
 [receipt](../../src/durable/sqlite/observation_receipt.rs)、
-[readiness](../../src/durable/sqlite/observation_readiness.rs)、
+当时的 readiness（现已删除，已提交的数据可直接读取）、
 [statement cache](../../src/durable/sqlite/statements.rs)。归档中的 `event-body-closure.md`、
 `publication-closure.md` 和 `remaining-cost-decision.md` 保存源码追踪与反例。
 

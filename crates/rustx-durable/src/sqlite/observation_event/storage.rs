@@ -3,7 +3,6 @@ use crate::sqlite::observation_codec as codec;
 
 type Record = (
     Option<crate::observation::OccupancyObservation>,
-    bool,
     Option<u64>,
     bool,
     u64,
@@ -27,7 +26,6 @@ type Record = (
 fn fields(value: &ObservationEventWitness) -> impl serde::Serialize + '_ {
     (
         &value.occupancy,
-        value.native_direct,
         value.trace_total,
         value.source_unavailable,
         value.sequence,
@@ -63,7 +61,6 @@ pub fn attach(
 pub fn decode(bytes: &[u8]) -> Result<ObservationEventWitness, ConversationStoreError> {
     let (
         occupancy,
-        native_direct,
         trace_total,
         source_unavailable,
         sequence,
@@ -81,7 +78,6 @@ pub fn decode(bytes: &[u8]) -> Result<ObservationEventWitness, ConversationStore
     ): Record = codec::decode(bytes)?;
     let witness = ObservationEventWitness {
         occupancy,
-        native_direct,
         trace_total,
         source_unavailable,
         sequence,

@@ -17,7 +17,7 @@ use super::journal::validate_canonical_event_for_message;
 use super::request::snapshot::require_started_request_tx;
 use super::{
     SqliteConversationStore, append_validation, content, decode, encode, nonnegative, observation,
-    observation_readiness, observation_receipt, optional_display_layout, seq_to_i64, storage,
+    observation_receipt, optional_display_layout, seq_to_i64, storage,
 };
 use crate::model::snapshot::RequestSnapshot;
 use crate::process_death;
@@ -497,13 +497,6 @@ pub fn audit_observation_receipt(
             deferred: true,
         });
     Ok(crate::PublicationAuditReceipt {
-        ready_through: observation_readiness::frontier(connection, 0, read_cut.read.journal).ok(),
-        ready_t_through: observation_readiness::transcript_frontier(
-            connection,
-            0,
-            read_cut.read.transcript,
-        )
-        .ok(),
         summary,
         transcript_cursor: cursor,
         header,

@@ -1267,10 +1267,6 @@ pub mod observation_occupancy;
 #[cfg(not(any(test, feature = "test-hooks")))]
 mod observation_occupancy;
 #[cfg(any(test, feature = "test-hooks"))]
-pub mod observation_readiness;
-#[cfg(not(any(test, feature = "test-hooks")))]
-mod observation_readiness;
-#[cfg(any(test, feature = "test-hooks"))]
 pub mod observation_receipt;
 #[cfg(not(any(test, feature = "test-hooks")))]
 mod observation_receipt;

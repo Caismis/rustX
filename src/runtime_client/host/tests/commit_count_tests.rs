@@ -19,50 +19,26 @@
 //! flushes are exactly zero and the only publication commit is the stream
 //! terminal. That removes the only wall-clock dependency from the cadence.
 //!
-//! Current production counts (one measured turn after warm-up):
+//! Each row is one outer write commit in the warmed production turn.
 //!
-//! Text turn: 9 outer commits
-//! 1. `accept_inbound` — inbound accept (pending sequence + pending row).
-//! 2. `adopt_pending_batch` — admission adopts the pending turn.
-//! 3. `mark_native_observation_ready` — admission publishes turn-start readiness.
-//! 4. `attempt_start::commit` — attempt first-turn start.
-//! 5. `mark_native_observation_ready` — attempt-start event readiness.
-//! 6. `commit_model_turn_start` — request start before the provider call.
-//! 7. `mark_native_observation_ready` — request-start publication readiness.
-//! 8. `settle_model_turn_native` — publication terminal + canonical settlement.
-//! 9. `mark_native_observation_ready` — settlement event readiness.
+//! | Commit | Text turn | One-tool turn |
+//! | ---: | --- | --- |
+//! | 1 | `accept_inbound` | `accept_inbound` |
+//! | 2 | `adopt_pending_batch` | `adopt_pending_batch` |
+//! | 3 | `attempt_start::commit` | `attempt_start::commit` |
+//! | 4 | `commit_model_turn_start` | `commit_model_turn_start` |
+//! | 5 | `settle_model_turn_native` (answer) | `settle_model_turn_native` (tool call) |
+//! | 6 | | Append `ToolCallRequested` |
+//! | 7 | | Append `ToolExecutionStarted` |
+//! | 8 | | Append `ToolExecutionCompleted` |
+//! | 9 | | `commit_tool_result_batch` |
+//! | 10 | | Append `TurnCompleted` |
+//! | 11 | | Append the next `TurnStarted` |
+//! | 12 | | `commit_model_turn_start` (answer request) |
+//! | 13 | | `settle_model_turn_native` (answer) |
 //!
-//! One-tool turn: 25 outer commits
-//! 1. `accept_inbound` — inbound accept.
-//! 2. `adopt_pending_batch` — admission adopts the pending turn.
-//! 3. `mark_native_observation_ready` — admission publishes turn-start readiness.
-//! 4. `attempt_start::commit` — attempt first-turn start.
-//! 5. `mark_native_observation_ready` — attempt-start event readiness.
-//! 6. `commit_model_turn_start` — request start of the tool-calling request.
-//! 7. `mark_native_observation_ready` — request-start publication readiness.
-//! 8. `settle_model_turn_native` — tool-calling publication terminal + canonical.
-//! 9. `mark_native_observation_ready` — tool-calling settlement readiness.
-//! 10. `append_event_internal` — `ToolCallRequested` event append.
-//! 11. `mark_native_observation_ready` — tool-call-requested readiness.
-//! 12. `append_event_internal` — `ToolExecutionStarted` event append.
-//! 13. `mark_native_observation_ready` — tool-execution-started readiness.
-//! 14. `append_event_internal` — `ToolExecutionCompleted` event append.
-//! 15. `mark_native_observation_ready` — tool-execution-completed readiness.
-//! 16. `commit_tool_result_batch` — canonical tool result batch.
-//! 17. `mark_native_observation_ready` — tool-result batch readiness.
-//! 18. `append_event_internal` — `TurnCompleted` event append.
-//! 19. `mark_native_observation_ready` — turn-completed readiness.
-//! 20. `append_event_internal` — next `TurnStarted` event append.
-//! 21. `mark_native_observation_ready` — next-turn-started readiness.
-//! 22. `commit_model_turn_start` — request start of the answer request.
-//! 23. `mark_native_observation_ready` — answer request-start readiness.
-//! 24. `settle_model_turn_native` — answer publication terminal + canonical.
-//! 25. `mark_native_observation_ready` — answer settlement readiness.
-//!
-//! Removing the derived readiness observation plane (unit L2) drops the
-//! `mark_native_observation_ready` commits; fusing the remaining semantic
-//! commits (unit L3) must reach 3 and 6. Units that cut commits must lower
-//! these numbers in this test, never in a store-only fixture.
+//! L3 targets 3 text commits and 6 one-tool commits by combining semantic writes.
+//! This production fixture measures those targets.
 
 use super::*;
 use crate::durable::sqlite::commit_counter;
@@ -294,8 +270,8 @@ async fn warmed_production_turn_commits_are_fixed() {
         "production turn commits: text={} wal_bytes={} tool={} wal_bytes={}",
         text.commits, text.wal_bytes, tool.commits, tool.wal_bytes
     );
-    assert_eq!(text.commits, 9, "one warmed text turn");
-    assert_eq!(tool.commits, 25, "one warmed one-tool turn");
+    assert_eq!(text.commits, 5, "one warmed text turn");
+    assert_eq!(tool.commits, 13, "one warmed one-tool turn");
     assert!(text.wal_bytes > 0, "text turn wrote WAL frames");
     assert!(tool.wal_bytes > 0, "tool turn wrote WAL frames");
 }

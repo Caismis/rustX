@@ -19,31 +19,9 @@ impl RuntimeClientProjection {
             return Vec::new();
         }
         let batch = receipt.observation;
-        self.observe_released_journal_prefix(batch.ready_through);
-        self.observe_released_transcript_prefix(batch.ready_t_through, &batch.read_cut);
         self.native_canonical_highwater = self
             .native_canonical_highwater
             .max(batch.read_cut.ledger_through);
-        if let (Some(first), Some(last)) = (batch.first_transcript, batch.last_transcript) {
-            if last
-                .get()
-                .checked_sub(first.get())
-                .and_then(|span| span.checked_add(1))
-                == Some(batch.transcript_count)
-            {
-                self.observe_transcript_range(first.get(), last.get());
-            } else {
-                // The receipt cannot authorize interleaved non-canonical T.
-                for header in &batch.head {
-                    if canonical_header_position(header).is_some_and(|position| {
-                        position >= batch.first_position && position <= batch.last_position
-                    }) && let Some(cursor) = header.transcript_cursor
-                    {
-                        self.observe_transcript_position(cursor);
-                    }
-                }
-            }
-        }
         let mut events = Vec::new();
         for header in &batch.head {
             if canonical_header_position(header).is_some_and(|position| {
@@ -59,8 +37,7 @@ impl RuntimeClientProjection {
             return events;
         }
         self.canonical_observed_through = batch.read_cut.ledger_through;
-        self.source_state.source_layout_failure =
-            batch.source_unavailable || batch.ready_through.is_none();
+        self.source_state.source_layout_failure = batch.source_unavailable;
         self.source_state.source_unavailable = self.source_state.source_layout_failure;
         if batch.source_unavailable {
             self.mark_observation_unavailable("native canonical display source unavailable".into());
@@ -329,11 +306,6 @@ impl RuntimeClientProjection {
         &mut self,
         receipt: &crate::durable::PublicationAuditReceipt,
     ) {
-        self.observe_released_journal_prefix(receipt.ready_through);
-        self.observe_released_transcript_prefix(receipt.ready_t_through, &receipt.read_cut);
-        self.native_journal_highwater = self
-            .native_journal_highwater
-            .max(receipt.read_cut.read.journal);
         self.native_canonical_highwater = self
             .native_canonical_highwater
             .max(receipt.read_cut.ledger_through);

@@ -11,8 +11,6 @@ use sha2::{Digest, Sha256};
 const MAX: usize = 65_536;
 #[derive(Serialize, Deserialize)]
 struct Evidence {
-    ready_before: Option<u64>,
-    ready_t_through: Option<u64>,
     trace_total: Option<u64>,
     source_unavailable: bool,
     read_cut: ObservationReadCut,
@@ -39,8 +37,6 @@ pub fn index(
             return Err(storage("compaction publication family differs"));
         };
         let evidence = Evidence {
-            ready_before: batch.ready_before,
-            ready_t_through: batch.ready_t_through,
             trace_total: batch.trace_total,
             source_unavailable: batch.source_unavailable,
             read_cut: batch.read_cut.clone(),
@@ -80,8 +76,6 @@ pub fn read(
         return Err(storage("original compaction publication identity differs"));
     }
     Ok(Some(std::sync::Arc::new(NativeObservationBatch {
-        ready_before: evidence.ready_before,
-        ready_t_through: evidence.ready_t_through,
         trace_total: evidence.trace_total,
         pending: None,
         source_unavailable: evidence.source_unavailable,

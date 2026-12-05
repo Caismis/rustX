@@ -365,7 +365,6 @@ fn mandatory_capture(
     ) && occupancy.is_none();
     let witness = ObservationEventWitness {
         occupancy,
-        native_direct: false,
         trace_total: if let Some(pending) = pending {
             pending_trace_total(connection, event, pending)?
         } else {
@@ -740,7 +739,6 @@ fn capture_with_paths(
     ) && occupancy.is_none();
     let witness = ObservationEventWitness {
         occupancy,
-        native_direct: false,
         trace_total: if let Some(pending) = pending {
             pending_trace_total(connection, event, pending)?
         } else {
@@ -852,18 +850,17 @@ pub fn witness_prepared(
             "event outside native read cut".into(),
         ));
     }
-    let row: Option<(Option<Vec<u8>>, bool, bool)> = connection
-        .prepare_cached("SELECT e.observation_witness,COALESCE((SELECT hi>=e.sequence FROM event_observation_direct WHERE lo<=e.sequence ORDER BY lo DESC LIMIT 1),0),(e.observation_readiness_missing AND e.sequence>(SELECT journal FROM observation_readiness_epoch WHERE id=1)) OR e.observation_unavailable FROM events e WHERE e.sequence=?1")
-        .and_then(|mut statement| statement.query_row([sequence], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?))))
+    let row: Option<(Option<Vec<u8>>, bool)> = connection
+        .prepare_cached("SELECT e.observation_witness,e.observation_unavailable FROM events e WHERE e.sequence=?1")
+        .and_then(|mut statement| statement.query_row([sequence], |row| Ok((row.get(0)?, row.get(1)?))))
         .optional().map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?;
-    let Some((Some(bytes), direct, missing)) = row else {
+    let Some((Some(bytes), missing)) = row else {
         return Ok(None);
     };
-    decode_witness(&bytes, direct, missing, prepared).map(Some)
+    decode_witness(&bytes, missing, prepared).map(Some)
 }
 pub fn decode_witness(
     bytes: &[u8],
-    direct: bool,
     missing: bool,
     prepared: Option<&Captured>,
 ) -> Result<ObservationEventWitness, ConversationStoreError> {
@@ -871,7 +868,6 @@ pub fn decode_witness(
         Some(witness) => witness,
         None => storage::decode(bytes)?,
     };
-    witness.native_direct = direct;
     witness.source_unavailable |= missing;
     Ok(witness)
 }

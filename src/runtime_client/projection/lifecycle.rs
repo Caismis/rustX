@@ -81,7 +81,6 @@ impl RuntimeClientProjection {
             published_sources: None,
             seen_activations: std::collections::HashSet::new(),
             journal_through: 0,
-            native_journal_highwater: 0,
             native_canonical_highwater: 0,
             canonical_observed_through: 0,
             publication_state: NativePublicationState::default(),
@@ -98,7 +97,6 @@ impl RuntimeClientProjection {
             content_metadata: ContentMetadata::new(),
             prepared_publication_content: Vec::new(),
             batch_events: None,
-            transcript_prefix: 0,
             #[cfg(test)]
             prepared_terminals: std::collections::BTreeMap::new(),
             #[cfg(test)]
@@ -249,7 +247,6 @@ impl RuntimeClientProjection {
         self.source_state.source_layout_failure = seed.source_failure.is_some();
         self.read_failure.clone_from(&seed.source_failure);
         self.journal_through = seed.journal_through;
-        self.native_journal_highwater = seed.journal_through;
         self.read_through = seed.journal_through;
         self.snapshot.transcript =
             (crate::observation::transcript::transcript_page_view(seed.transcript.clone())

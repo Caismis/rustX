@@ -343,8 +343,6 @@ pub(crate) struct RuntimeClientProjection {
 
     seen_activations: std::collections::HashSet<crate::runtime::identity::SubagentId>,
     journal_through: u64,
-    /// Greatest installed native receipt; this never authorizes an earlier hole.
-    native_journal_highwater: u64,
     /// Canonical dependency named by an installed native receipt, not permission to read it.
     native_canonical_highwater: u64,
     canonical_observed_through: u64,
@@ -371,7 +369,6 @@ pub(crate) struct RuntimeClientProjection {
     content_metadata: ContentMetadata,
     prepared_publication_content: Vec<super::checkpoint::PreparedPublicationContent>,
     batch_events: Option<(Vec<RuntimeClientEvent>, usize, bool)>,
-    transcript_prefix: u64,
     #[cfg(test)]
     prepared_terminals: std::collections::BTreeMap<AttemptId, crate::durable::TranscriptCursor>,
     #[cfg(test)]

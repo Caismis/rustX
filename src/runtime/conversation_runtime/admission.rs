@@ -859,7 +859,7 @@ impl RuntimeInner {
                 .as_ref()
                 .and_then(|ephemeral| ephemeral.get::<NativeObservationBatch>())
             {
-                RuntimeObserver::publish_native_batch(self, fanout, receipt, adoption.sequence);
+                RuntimeObserver::publish_native_batch(fanout, receipt, adoption.sequence);
             } else {
                 fanout.source_failed();
             }

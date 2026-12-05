@@ -1,4 +1,4 @@
-//! Store contract for bounded native observation reads and readiness.
+//! Store contract for bounded native observation reads.
 
 use rustx_types::runtime::identity::{AttemptId, MessageId, RequestId};
 
@@ -6,8 +6,7 @@ use crate::{ConversationStoreError, NativeTodoObservation, TranscriptCursor};
 
 /// The bounded observation domain of the conversation Store: finite native
 /// read cuts, display headers, and byte-range reads that never hydrate
-/// unbounded history, plus the owner-published observation readiness
-/// frontiers those reads are admitted against.
+/// unbounded history.
 #[allow(clippy::missing_errors_doc)]
 pub trait ObservationStore: Send + Sync + 'static {
     /// Seeks original Call starts owned by this exact Compaction at the read cut.
@@ -708,34 +707,6 @@ pub trait ObservationStore: Send + Sync + 'static {
         &self,
         activation: rustx_types::context::checkpoint::ProjectionActivationId,
     ) -> Result<crate::observation::head::RuntimeClientProjectionHeadView, ConversationStoreError>;
-    /// Mark only an existing native owner's committed publication range ready.
-    /// Readiness does not authorize model-output bytes or acknowledge a client.
-    fn mark_observation_ready(&self, first: u64, last: u64) -> Result<(), ConversationStoreError>;
-    fn mark_observation_direct(&self, first: u64, last: u64) -> Result<(), ConversationStoreError>;
-    /// Last contiguous ready Journal position within a committed source range.
-    fn observation_ready_frontier(
-        &self,
-        after: u64,
-        through: u64,
-    ) -> Result<u64, ConversationStoreError>;
-    /// Publish one exact native transcript position; removed pending positions are retired.
-    fn mark_observation_transcript_ready(&self, cursor: u64) -> Result<(), ConversationStoreError>;
-    /// Publish only canonical positions owned by this exact atomic C ledger range.
-    fn mark_canonical_transcript_ready(
-        &self,
-        first_ledger: u64,
-        last_ledger: u64,
-    ) -> Result<(), ConversationStoreError>;
-    /// Contiguous owner-published prefix across retained native transcript positions.
-    fn observation_transcript_ready_frontier(
-        &self,
-        after: u64,
-        through: u64,
-    ) -> Result<u64, ConversationStoreError>;
-    /// Capture the native read cut and owner-published T prefix in one read snapshot.
-    fn transcript_source_ready(
-        &self,
-    ) -> Result<crate::observation::TranscriptSourceReady, ConversationStoreError>;
     /// Latest byte descriptor from a retained source, without loading its body.
     /// Exact committed frame/immutable revision evidence, never the latest staged head.
     /// Reads a native P-indexed block page at an explicitly observed release revision.
@@ -771,14 +742,6 @@ pub trait ObservationStore: Send + Sync + 'static {
         offset: u64,
         max_bytes: u32,
     ) -> Result<rustx_types::observation::content::ContentChunk, ConversationStoreError>;
-
-    /// Release every Journal and transcript source owned by one installed native
-    /// observation batch in one transaction. The caller must finish its CPU-only
-    /// projection installation first. Failure publishes no part of the release.
-    fn mark_native_observation_ready(
-        &self,
-        batch: &crate::observation::NativeObservationBatch,
-    ) -> Result<(), ConversationStoreError>;
 
     /// Read and decorate the bounded live checkpoint domains in one transaction.
     /// `through` must equal the validated native cut's Journal frontier.

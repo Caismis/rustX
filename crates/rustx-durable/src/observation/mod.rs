@@ -138,13 +138,6 @@ pub struct ObservationReadCut {
     pub inherited_through: super::TranscriptCursor,
 }
 
-/// Source-owned publication proof; this never advances a client cursor by itself.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TranscriptSourceReady {
-    pub prefix: u64,
-    pub read_cut: ObservationReadCut,
-}
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct MessageHeader {
     pub deliveries: Option<crate::observation::delivery::RuntimeClientDeliveryHead>,
@@ -266,8 +259,6 @@ pub struct ObservationEventField {
 pub struct ObservationEventWitness {
     /// Exact native Compaction reading, including explicit absence; independent of body layout.
     pub occupancy: Option<OccupancyObservation>,
-    #[serde(default)]
-    pub native_direct: bool,
     /// Same-J native anchor total; absence explicitly denotes unavailable derived evidence.
     pub trace_total: Option<u64>,
     pub source_unavailable: bool,
@@ -616,9 +607,6 @@ pub struct AuditBlockHeaderPage {
 /// no client cursor, acknowledgement, or independently mutable execution state.
 #[derive(Debug, Clone)]
 pub struct NativeObservationBatch {
-    /// Source-released contiguous predecessor Journal prefix captured at this append.
-    pub ready_before: Option<u64>,
-    pub ready_t_through: Option<u64>,
     pub trace_total: Option<u64>,
     /// Same-transaction pending publication owned by a registry terminal family.
     pub pending: Option<std::sync::Arc<super::inbox::PendingObservationReceipt>>,

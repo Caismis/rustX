@@ -399,8 +399,6 @@ fn assert_original_publication_replays(
         .native_batch()
         .expect("replayed original publication evidence");
     assert_eq!(original.read_cut, replayed.read_cut);
-    assert_eq!(original.ready_before, replayed.ready_before);
-    assert_eq!(original.ready_t_through, replayed.ready_t_through);
     assert_eq!(original.trace_total, replayed.trace_total);
     assert_eq!(original.source_unavailable, replayed.source_unavailable);
     assert_eq!(original.journal_range, replayed.journal_range);

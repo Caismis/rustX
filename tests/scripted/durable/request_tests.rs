@@ -1,5 +1,4 @@
 //! Request snapshot and model-turn start regressions of the SQLite store.
-use crate::durable::sqlite::observation_readiness;
 
 use crate::durable::model::snapshot::ModelRequestOwner;
 use crate::durable::model::snapshot::RequestIdentity;
@@ -34,9 +33,9 @@ use rustx_types::runtime::identity::{
     AgentId, AttemptId, ConversationId, MessageId, ToolCallId, ToolId, TurnId,
 };
 use rustx_types::tools::types::{ToolExecutionResult, ToolExecutionStatus};
+use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex};
 
 mod associations;
 mod fragment;
@@ -2197,155 +2196,6 @@ fn oversized_frozen_record_is_rejected_before_body_decode() {
     assert!(
         matches!(store.load_request_snapshot(&snapshot.request_id), Err(ConversationStoreError::InvalidReference(detail)) if detail.contains("record exceeds the byte budget"))
     );
-}
-
-#[test]
-fn t19_t20_journal_readiness_is_exact_committed_and_recovered_on_reinstall() {
-    struct Observer {
-        store: std::sync::Weak<SqliteConversationStore>,
-        ready: Mutex<Vec<(u64, u64)>>,
-    }
-    impl crate::durable::presentation::JournalObserver for Observer {
-        fn committed(&self, _through: Option<u64>) {}
-        fn ready(&self, through: u64) {
-            let frontier = self
-                .store
-                .upgrade()
-                .unwrap()
-                .observation_ready_frontier(0, through)
-                .unwrap();
-            self.ready.lock().unwrap().push((through, frontier));
-        }
-    }
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("readiness.sqlite");
-    let id = ConversationId::new("conv_2be184c1-ab11-725b-82c3-81daea936178");
-    let store = Arc::new(SqliteConversationStore::open(id.clone(), &path).unwrap());
-    let observer = Arc::new(Observer {
-        store: Arc::downgrade(&store),
-        ready: Mutex::new(Vec::new()),
-    });
-    assert_eq!(store.observe_journal(observer.clone()).unwrap(), 0);
-    for index in 1..=3 {
-        let mut event = envelope(
-            &id,
-            &format!("ready-{index}"),
-            Some(AttemptId::new("attempt")),
-            RuntimeEvent::TurnStarted,
-        );
-        event.turn_id = Some(TurnId::new(index.to_string()));
-        assert_eq!(store.append_event(event).unwrap().sequence, index);
-    }
-    assert_eq!(store.observation_ready_frontier(0, 3).unwrap(), 0);
-    // Owner two publishes first. This neither releases owner one nor skips it.
-    store.mark_observation_direct(2, 2).unwrap();
-    assert!(
-        store
-            .observation_event_witness(2, 3)
-            .unwrap()
-            .unwrap()
-            .native_direct
-    );
-    assert!(
-        !store
-            .observation_event_witness(1, 3)
-            .unwrap()
-            .unwrap()
-            .native_direct
-    );
-    assert_eq!(*observer.ready.lock().unwrap(), vec![(2, 0)]);
-    assert_eq!(store.observation_ready_frontier(0, 3).unwrap(), 0);
-    store.mark_observation_ready(1, 1).unwrap();
-    assert_eq!(store.observation_ready_frontier(0, 3).unwrap(), 2);
-    store.mark_observation_ready(1, 1).unwrap();
-    assert!(store.mark_observation_ready(3, 4).is_err());
-    assert!(store.mark_observation_ready(0, 1).is_err());
-    assert_eq!(store.observation_ready_frontier(2, 3).unwrap(), 2);
-    // A rolled-back tiny layout update is invisible and creates no wake.
-    let wakes = observer.ready.lock().unwrap().len();
-    {
-        let mut connection = store.lock().unwrap();
-        let transaction = connection.transaction().unwrap();
-        observation_readiness::mark(&transaction, 3, 3).unwrap();
-        transaction.rollback().unwrap();
-    }
-    assert_eq!(observer.ready.lock().unwrap().len(), wakes);
-    assert_eq!(store.observation_ready_frontier(2, 3).unwrap(), 2);
-    let connection = store.lock().unwrap();
-    let plan: String = connection.query_row("EXPLAIN QUERY PLAN SELECT MIN(sequence) FROM event_observation_readiness WHERE sequence>0 AND sequence<=3", [], |row| row.get(3)).unwrap();
-    assert!(plan.contains("USING INTEGER PRIMARY KEY"), "{plan}");
-    drop(connection);
-    drop(store);
-    let reopened = Arc::new(SqliteConversationStore::open(id, &path).unwrap());
-    assert_eq!(
-        reopened.observation_ready_frontier(0, 3).unwrap(),
-        3,
-        "a new connection owns a committed-history baseline"
-    );
-    let next = Arc::new(Observer {
-        store: Arc::downgrade(&reopened),
-        ready: Mutex::new(Vec::new()),
-    });
-    assert_eq!(reopened.observe_journal(next).unwrap(), 3);
-    assert_eq!(reopened.observation_ready_frontier(0, 3).unwrap(), 3);
-    assert!(
-        !reopened
-            .observation_event_witness(2, 3)
-            .unwrap()
-            .unwrap()
-            .native_direct
-    );
-}
-
-#[test]
-fn t14_t19_t20_native_receipts_capture_only_released_predecessor_prefix() {
-    let id = ConversationId::new("conv_2be184c1-ab11-725b-82c3-81daea936187");
-    let store = SqliteConversationStore::in_memory(id.clone()).unwrap();
-    store.initialize(&[]).unwrap();
-    let make = |name: &str| {
-        let mut event = envelope(
-            &id,
-            name,
-            Some(AttemptId::new("prefix-proof")),
-            RuntimeEvent::TurnStarted,
-        );
-        event.turn_id = Some(TurnId::new("1"));
-        event
-    };
-    let first = store.append_event(make("first")).unwrap();
-    assert_eq!(
-        first.observation.native_batch().unwrap().ready_before,
-        Some(0)
-    );
-    store.mark_observation_ready(1, 1).unwrap();
-    let held = store.append_event(make("held")).unwrap();
-    assert_eq!(
-        held.observation.native_batch().unwrap().ready_before,
-        Some(1)
-    );
-    let later = store.append_event(make("later")).unwrap();
-    assert_eq!(
-        later.observation.native_batch().unwrap().ready_before,
-        Some(1)
-    );
-    let canonical = store
-        .append_canonical(&user_message("prefix-canonical", "canonical"))
-        .unwrap();
-    assert_eq!(canonical.observation.ready_through, Some(1));
-    assert_eq!(canonical.observation.read_cut.read.journal, 3);
-    store.mark_observation_ready(3, 3).unwrap();
-    assert_eq!(store.observation_ready_frontier(0, 3).unwrap(), 1);
-    store.mark_observation_ready(2, 2).unwrap();
-    assert_eq!(store.observation_ready_frontier(0, 3).unwrap(), 3);
-    assert_eq!(
-        later.observation.native_batch().unwrap().ready_before,
-        Some(1),
-        "later publication cannot retag frozen append evidence"
-    );
-    let follow = store
-        .append_canonical(&user_message("prefix-follow", "follow"))
-        .unwrap();
-    assert_eq!(follow.observation.ready_through, Some(3));
 }
 
 #[test]

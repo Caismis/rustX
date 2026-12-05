@@ -2349,8 +2349,7 @@ fn historical_fact_cuts_reuse_plans_without_changing_rows_or_scan_work() {
 }
 
 #[test]
-#[allow(clippy::too_many_lines)] // The linear fixture checks reuse, old cuts, and independent readiness failures.
-fn native_metadata_cached_statements_keep_historical_cuts_and_readiness_errors() {
+fn native_metadata_cached_statements_keep_historical_cuts_and_read_errors() {
     use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
     use std::sync::atomic::AtomicUsize;
 
@@ -2383,12 +2382,7 @@ fn native_metadata_cached_statements_keep_historical_cuts_and_readiness_errors()
                     context.action,
                     AuthAction::Read {
                         table_name: "events",
-                        column_name: "observation_trace_total"
-                            | "observation_trace_required"
-                            | "observation_readiness_missing"
-                    } | AuthAction::Read {
-                        table_name: "event_observation_readiness",
-                        column_name: "ready"
+                        column_name: "observation_trace_total" | "observation_trace_required"
                     }
                 ) {
                     count.fetch_add(1, Ordering::SeqCst);
@@ -2401,20 +2395,12 @@ fn native_metadata_cached_statements_keep_historical_cuts_and_readiness_errors()
                 .unwrap(),
             1
         );
-        assert_eq!(
-            crate::durable::sqlite::observation_readiness::frontier(&connection, 0, first).unwrap(),
-            0
-        );
         assert!(prepares.swap(0, Ordering::SeqCst) > 0);
         // Rebinding the retained statements reads the requested native cut,
         // rather than retaining the first result or first parameter values.
         assert_eq!(
             crate::durable::sqlite::observation_statistics::trace_total(&connection, last).unwrap(),
             2
-        );
-        assert_eq!(
-            crate::durable::sqlite::observation_readiness::frontier(&connection, 0, last).unwrap(),
-            0
         );
         let repeated = prepares.swap(0, Ordering::SeqCst);
         if capacity == 0 {
@@ -2425,20 +2411,10 @@ fn native_metadata_cached_statements_keep_historical_cuts_and_readiness_errors()
                 "fixed native metadata SQL must reuse preparation"
             );
         }
-        crate::durable::sqlite::observation_readiness::mark(&connection, first, first).unwrap();
-        assert_eq!(
-            crate::durable::sqlite::observation_readiness::frontier(&connection, 0, last).unwrap(),
-            first
-        );
         assert_eq!(
             crate::durable::sqlite::observation_statistics::trace_total(&connection, first)
                 .unwrap(),
             1
-        );
-        crate::durable::sqlite::observation_readiness::mark(&connection, last, last).unwrap();
-        assert_eq!(
-            crate::durable::sqlite::observation_readiness::frontier(&connection, 0, last).unwrap(),
-            last
         );
         // SQLite invalidates a prepared statement when its authorizer changes.
         // Warming a statement must never bypass a later injected read error.

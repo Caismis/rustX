@@ -707,19 +707,11 @@ fn install_model_settlement_observation(
         release = (*canonical).clone();
         release.first_position = assistant.first_position;
         release.count += assistant.count;
-        release.transcript_count += assistant.transcript_count;
-        release.first_transcript = release
-            .first_transcript
-            .into_iter()
-            .chain(assistant.first_transcript)
-            .min();
         release.last_transcript = release
             .last_transcript
             .into_iter()
             .chain(assistant.last_transcript)
             .max();
-        release.ready_through = assistant.ready_through;
-        release.ready_t_through = assistant.ready_t_through;
         release.source_unavailable |= assistant.source_unavailable;
         adoption_canonical = Some(canonical);
     }

@@ -303,7 +303,6 @@ async fn fixed_turn_observation_work() {
             "{kind} measured source work: events={events} signals={} drain_transactions={drains}",
             work.source_signals
         );
-        // Commit and readiness release can signal separately for one event.
         // Bound actual SQL reads by this queue's signals, not event count or
         // the scheduling-dependent amount of coalescing between them.
         assert!(

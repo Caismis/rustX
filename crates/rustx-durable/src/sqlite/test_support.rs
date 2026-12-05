@@ -255,10 +255,7 @@ pub fn hidden_context_audit_fixture() -> HiddenContextAuditFixture {
     store.initialize(&[]).unwrap();
     let snapshot = context_start_snapshot(store.load_head().unwrap().revision, Vec::new());
     let time = Utc.with_ymd_and_hms(2026, 8, 27, 6, 0, 0).unwrap();
-    let started = store.commit_model_turn_start(&[], &snapshot, time).unwrap();
-    store
-        .mark_observation_ready(started.started.sequence, started.started.sequence)
-        .unwrap();
+    store.commit_model_turn_start(&[], &snapshot, time).unwrap();
     let start = PublicationStreamStart {
         stream_id: PublicationStreamId::for_request(
             &snapshot.identity.attempt_id,

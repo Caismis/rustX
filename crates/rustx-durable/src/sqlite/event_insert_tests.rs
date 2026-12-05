@@ -54,7 +54,7 @@ fn prepared_event_insert_materializes_complete_rows_without_transient_updates() 
     assert_eq!(event_insert::take_work(), (3, 0));
     assert_eq!(event_rows(&store)[0], old[0]);
     let connection = store.lock().unwrap();
-    let holes: u64 = connection.query_row("SELECT count(*) FROM events WHERE observation_aggregate_holes>0 OR observation_owner_holes>0 OR observation_unavailable=1 OR observation_readiness_missing=1", [], |row|row.get(0)).unwrap();
+    let holes: u64 = connection.query_row("SELECT count(*) FROM events WHERE observation_aggregate_holes>0 OR observation_owner_holes>0 OR observation_unavailable=1", [], |row|row.get(0)).unwrap();
     assert_eq!(holes, 0);
     drop(connection);
     assert_eq!(
@@ -85,10 +85,7 @@ fn prepared_readonly_domains_avoid_savepoints_and_preserve_isolated_read_failure
         isolated.lock().unwrap().execute_batch("CREATE TEMP TRIGGER native_first_read_failure AFTER INSERT ON events BEGIN SELECT NEW.sequence; END").unwrap();
         take_optional_layout_work();
         let attempt = response_start(&prepared, "readonly-prepare");
-        // Execution, source and Trace still own actual write domains. Aggregates
-        // and pending Turn are pure reads, and readiness is one statement that
-        // SQLite already rolls back; the former six wrappers become three, each
-        // executing one SAVEPOINT and one RELEASE on success.
+        // Execution, source and Trace each own a savepoint.
         assert_eq!(take_optional_layout_work(), 3);
         response_start(&isolated, "readonly-prepare");
         assert_eq!(event_rows(&prepared), event_rows(&isolated));
@@ -132,8 +129,7 @@ fn prepared_readonly_domains_avoid_savepoints_and_preserve_isolated_read_failure
                 transaction.commit().unwrap();
                 take_optional_layout_work()
             };
-            // Seven actual write domains remain; aggregate, Ledger lookup and
-            // pending Turn add no empty savepoint and readiness needs none.
+            // Aggregate, Ledger lookup and pending Turn add no empty savepoint.
             assert_eq!(append(&prepared), 7);
             append(&isolated);
             assert_eq!(event_rows(&prepared), event_rows(&isolated));
@@ -220,14 +216,6 @@ fn prepared_insert_constraint_failure_isolates_only_rejected_aggregate_domain() 
     let connection = store.lock().unwrap();
     let state: (bool,bool,bool,bool,bool,bool) = connection.query_row("SELECT observation_statistics IS NULL,observation_members IS NULL,observation_trace_total IS NULL,observation_execution IS NOT NULL,observation_witness IS NOT NULL,observation_trace_fact IS NOT NULL FROM events WHERE sequence=2", [], |row|Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?,row.get(4)?,row.get(5)?))).unwrap();
     assert_eq!(state, (true, true, true, true, true, true));
-    let ready: u64 = connection
-        .query_row(
-            "SELECT count(*) FROM event_observation_readiness WHERE sequence=2",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
-    assert_eq!(ready, 1);
     drop(connection);
     let rows = event_rows(&store);
     assert_eq!(&rows[0][..old[0].len()], &old[0]);
@@ -259,10 +247,10 @@ fn prepared_request_insert_captures_trace_core_once_and_rolls_back_failed_model_
         let (snapshot, sequence) = inspection_request(&store, 0, "finite schema");
         assert_eq!(sequence, 1);
         let connection = store.lock().unwrap();
-        let (models, execution, trace, ready):(u64,bool,bool,u64)=connection.query_row("SELECT (SELECT count(*) FROM observation_models),observation_execution IS NOT NULL,observation_trace_fact IS NOT NULL,(SELECT count(*) FROM event_observation_readiness) FROM events WHERE sequence=1",[],|row|Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?))).unwrap();
+        let (models, execution, trace):(u64,bool,bool)=connection.query_row("SELECT (SELECT count(*) FROM observation_models),observation_execution IS NOT NULL,observation_trace_fact IS NOT NULL FROM events WHERE sequence=1",[],|row|Ok((row.get(0)?,row.get(1)?,row.get(2)?))).unwrap();
         assert_eq!(
-            (models, execution, trace, ready),
-            (u64::from(!reject_execution), !reject_execution, true, 1)
+            (models, execution, trace),
+            (u64::from(!reject_execution), !reject_execution, true)
         );
         let foreign_keys: u64 = connection
             .query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |row| {
@@ -296,7 +284,7 @@ fn prepared_request_insert_captures_trace_core_once_and_rolls_back_failed_model_
 }
 
 #[test]
-fn prepared_native_insert_failure_rolls_back_lifecycle_readiness_and_reuses_sequence() {
+fn prepared_native_insert_failure_rolls_back_lifecycle_and_reuses_sequence() {
     let store = store();
     store.initialize(&[]).unwrap();
     store.lock().unwrap().execute_batch("ALTER TABLE events ADD COLUMN reject_native INTEGER CHECK(event_id!='rejected-native');").unwrap();
@@ -314,8 +302,8 @@ fn prepared_native_insert_failure_rolls_back_lifecycle_readiness_and_reuses_sequ
         Err(ConversationStoreError::Storage(_))
     ));
     let connection = store.lock().unwrap();
-    let state:(u64,u64,u64,u64)=connection.query_row("SELECT (SELECT count(*) FROM events),(SELECT count(*) FROM lifecycle_state),(SELECT count(*) FROM event_observation_readiness),next_event_sequence FROM rustx_store WHERE id=1",[],|row|Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?))).unwrap();
-    assert_eq!(state, (0, 0, 0, 0));
+    let state:(u64,u64,u64)=connection.query_row("SELECT (SELECT count(*) FROM events),(SELECT count(*) FROM lifecycle_state),next_event_sequence FROM rustx_store WHERE id=1",[],|row|Ok((row.get(0)?,row.get(1)?,row.get(2)?))).unwrap();
+    assert_eq!(state, (0, 0, 0));
     drop(connection);
     let event = envelope(
         store.conversation_id(),

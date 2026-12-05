@@ -2,7 +2,7 @@
 use super::*;
 use crate::durable::presentation::JournalObserver;
 use crate::durable::sqlite::AuxiliaryStartProbe;
-use crate::durable::{ConversationStore, ObservationStore, RequestStore};
+use crate::durable::{ConversationStore, RequestStore};
 use crate::events::types::{RuntimeEvent, RuntimeEventEnvelope};
 use crate::runtime::identity::EventId;
 use crate::runtime::observation::{ConversationObservation, PendingObservations};
@@ -15,9 +15,6 @@ impl JournalObserver for ObservedJournal {
     fn committed(&self, through: Option<u64>) {
         lock(&self.notifications).push(through);
         self.pending.committed(through);
-    }
-    fn ready(&self, through: u64) {
-        self.pending.ready(through);
     }
 }
 
@@ -181,10 +178,6 @@ async fn cancelled_optional_start(request_start: bool, probe: AuxiliaryStartProb
         })
         .unwrap();
     assert_eq!(appended.sequence, if request_start { 3 } else { 1 });
-    fixture
-        .store
-        .mark_observation_ready(1, appended.sequence)
-        .unwrap();
     let events = fixture.store.read_events(None, 32).unwrap().events;
     assert_eq!(
         events

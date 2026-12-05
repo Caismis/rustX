@@ -274,9 +274,7 @@ async fn domain_tool_metadata_matches_registered_authority() {
 use crate::runtime::observation::{ConversationObservation, PendingObservations};
 struct AdmissionObserver {
     queue: Arc<PendingObservations>,
-    store: Arc<dyn crate::durable::ConversationStore>,
     fanout: crate::runtime::observation::ObservationFanout,
-    before_owner: Mutex<Vec<ConversationObservation>>,
 }
 impl SubagentObserver for AdmissionObserver {
     fn on_snapshot(
@@ -299,13 +297,6 @@ impl SubagentObserver for AdmissionObserver {
         _cut: crate::runtime::identity::ObservationCollectionCut,
         _ordinal: Option<u64>,
     ) {
-        // The durable receipt is pending until the entire owner transition
-        // arrives. This drain is deliberately before the one publication.
-        let earlier = self.queue.drain();
-        assert!(earlier.iter().flat_map(ConversationObservation::facts).all(|fact|
-            !matches!(fact, ConversationObservation::JournalFact(witness) if witness.sequence >= committed.sequence)
-        ), "current original Journal fact waits for owner installation");
-        self.before_owner.lock().unwrap().extend(earlier);
         let observation = ConversationObservation::Published {
             journal_sequence: committed.sequence,
             observation: Box::new(ConversationObservation::SubagentLifecycle {
@@ -314,12 +305,11 @@ impl SubagentObserver for AdmissionObserver {
             }),
         };
         self.fanout.push(&observation);
-        observation.publish_journal_source(self.store.as_ref(), &self.fanout);
     }
 }
 
 #[tokio::test]
-async fn admission_receipts_release_observation_frontier_after_owner_installation() {
+async fn admission_receipts_publish_rollback_and_owner_state() {
     let plane = plane(4);
     let child = stage_exit0(&plane);
     let first = start(&plane, &start_spec("admission observation cut")).await;
@@ -337,9 +327,7 @@ async fn admission_receipts_release_observation_frontier_after_owner_installatio
     queue.bind_journal(&journal_source, initial_journal);
     let observer = Arc::new(AdmissionObserver {
         queue: queue.clone(),
-        store: plane.store.clone(),
         fanout: crate::runtime::observation::ObservationFanout::new(queue.clone()),
-        before_owner: Mutex::new(Vec::new()),
     });
     plane
         .registry
@@ -365,8 +353,7 @@ async fn admission_receipts_release_observation_frontier_after_owner_installatio
             .is_err()
     );
     let frontier = plane.store.presentation_frontier().unwrap();
-    let mut batches = std::mem::take(&mut *observer.before_owner.lock().unwrap());
-    batches.extend(queue.drain());
+    let batches = queue.drain();
     let witnessed: Vec<_> = batches
         .iter()
         .flat_map(ConversationObservation::facts)
@@ -416,52 +403,6 @@ impl Drop for HandoffRelease {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[allow(clippy::too_many_lines)] // Keep both gates and their one-cut assertions together.
 async fn starting_owner_publication_is_one_complete_admitting_cut() {
-    use crate::runtime::observation::{ConversationObservation, PendingObservations};
-    struct OwnerObserver {
-        queue: Arc<PendingObservations>,
-        store: Arc<dyn crate::durable::ConversationStore>,
-        fanout: crate::runtime::observation::ObservationFanout,
-    }
-    impl SubagentObserver for OwnerObserver {
-        fn on_snapshot(
-            &self,
-            agent: Option<&AgentSnapshot>,
-            snapshot: &SubagentSnapshot,
-            _cut: crate::runtime::identity::ObservationCollectionCut,
-            _ordinal: Option<u64>,
-        ) {
-            self.queue.push(ConversationObservation::SubagentLifecycle {
-                agent: agent.cloned().map(Box::new),
-                snapshot: snapshot.clone(),
-            });
-        }
-        fn on_committed(
-            &self,
-            agent: Option<&AgentSnapshot>,
-            snapshot: &SubagentSnapshot,
-            committed: &crate::events::types::RuntimeEventEnvelope,
-            _cut: crate::runtime::identity::ObservationCollectionCut,
-            _ordinal: Option<u64>,
-        ) {
-            if snapshot.state == SubagentState::Stopping
-                && agent.is_some_and(|agent| agent.state == AgentState::Admitting)
-            {
-                let before_owner = self.queue.drain();
-                assert!(before_owner.iter().flat_map(ConversationObservation::facts).all(|fact|
-                    !matches!(fact, ConversationObservation::JournalFact(witness) if witness.sequence >= committed.sequence)
-                ), "current native receipt cannot precede owner installation");
-            }
-            let observation = ConversationObservation::Published {
-                journal_sequence: committed.sequence,
-                observation: Box::new(ConversationObservation::SubagentLifecycle {
-                    agent: agent.cloned().map(Box::new),
-                    snapshot: snapshot.clone(),
-                }),
-            };
-            self.fanout.push(&observation);
-            observation.publish_journal_source(self.store.as_ref(), &self.fanout);
-        }
-    }
     let plane = plane(4);
     let queue = Arc::new(PendingObservations::new());
     let initial_journal = plane.store.observe_journal(queue.clone()).unwrap();
@@ -469,9 +410,8 @@ async fn starting_owner_publication_is_one_complete_admitting_cut() {
     queue.bind_journal(&journal_source, initial_journal);
     plane
         .registry
-        .install_observer_and_agent_snapshots(Arc::new(OwnerObserver {
+        .install_observer_and_agent_snapshots(Arc::new(AdmissionObserver {
             queue: queue.clone(),
-            store: plane.store.clone(),
             fanout: crate::runtime::observation::ObservationFanout::new(queue.clone()),
         }));
     let handoff = Arc::new(ControlHandoffHook::default());

@@ -151,10 +151,6 @@ async fn deferred_trace_detail_and_content_keep_original_cut_across_native_commi
         )
         .is_installed()
     );
-    inner
-        .store
-        .mark_observation_direct(committed.sequence, committed.sequence)
-        .unwrap();
     fixture.runtime.shutdown().await.unwrap();
     inner.drain_projection().await.unwrap();
     attachment.detach();

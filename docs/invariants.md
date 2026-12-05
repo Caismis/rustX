@@ -109,15 +109,8 @@ the replay window and its consumers. The window retains a contiguous suffix of
 published cursors, allowing direct slot lookup. Each subscriber still advances
 its own cursor and must recover when its next position has been evicted.
 
-Native Journal readiness and direct-publication provenance index existing
-source facts; they create no second journal, client ACK registry or execution owner.
-Within a connection epoch, readiness retains only pending Journal and transcript
-positions. Releasing a native batch deletes its pending positions and unions its
-exact direct Journal runs in the same TEMP transaction. Direct ranges are
-disjoint and coalesced. A native deletion removes its position from the range;
-rollback restores the original range and holes. Independent opens start at the
-committed baseline with no direct claims. The publisher wakes readers only after
-the complete release commits.
+Journal and transcript rows become readable when their native SQLite transaction
+commits. Publication callbacks deliver the committed batch and its captured cut.
 
 A successful manual compaction command returns its own native
 `ManualCompactionOutcome`: generation, checkpoint identity, activation identity,
@@ -7915,11 +7908,9 @@ child authority; independent named profiles freeze at child admission.
 
 ## Native Trace semantic cut and history continuity (#306)
 
-- A SQLite commit receipt is staging, never Runtime Client publication. A
-  Trace-affecting receipt cannot advance the represented Journal frontier until
-  its native owner has installed state and published the exact receipt with its
-  semantic observation. An unpublished earlier receipt blocks later prefixes.
-- One host synchronization boundary folds each ready batch and captures native
+- Committed Journal facts are readable at their durable cut. Native callbacks
+  publish the display transition and its captured cut together.
+- One host synchronization boundary folds each committed batch and captures native
   state, cursor, durable Trace frontier and lifecycle repair evidence. No Trace
   query samples a later durable maximum for that snapshot.
 - Trace's browser history is one contiguous server-proven interval. No-overlap

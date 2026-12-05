@@ -471,7 +471,7 @@ fn identity_observation_update_contains_trigger_rewrites() {
                 )
                 .unwrap();
             connection.execute_batch(&format!(
-                "CREATE {schema}TRIGGER rewrite_observation {timing} UPDATE OF observation_readiness_missing ON events
+                "CREATE {schema}TRIGGER rewrite_observation {timing} UPDATE OF observation_witness ON events
                  WHEN NEW.sequence=2 BEGIN
                    SELECT observe_identity_rewrite();
                    UPDATE events SET event_id=NEW.event_id WHERE sequence=1;
@@ -488,7 +488,7 @@ fn identity_observation_update_contains_trigger_rewrites() {
                 .query_row(
                     "SELECT (SELECT event_id FROM events WHERE sequence=1),
                         (SELECT event_id FROM events WHERE sequence=2),
-                        (SELECT observation_readiness_missing FROM events WHERE sequence=2)",
+                        (SELECT observation_witness IS NULL FROM events WHERE sequence=2)",
                     [],
                     |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
                 )

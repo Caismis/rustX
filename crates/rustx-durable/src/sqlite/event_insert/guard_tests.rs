@@ -123,9 +123,9 @@ fn event_guard_observes_external_schema_changes_in_the_current_snapshot() {
 }
 
 #[test]
-fn event_guard_does_not_trust_an_initial_custom_trigger_or_a_cleanup_name() {
+fn event_guard_does_not_trust_an_initial_custom_trigger() {
     let connection = Connection::open_in_memory().unwrap();
-    connection.execute_batch("CREATE TABLE target(value INTEGER); CREATE TEMP TRIGGER event_readiness_source_deleted AFTER INSERT ON main.target BEGIN SELECT NEW.value; END").unwrap();
+    connection.execute_batch("CREATE TABLE target(value INTEGER); CREATE TEMP TRIGGER custom_insert_observer AFTER INSERT ON main.target BEGIN SELECT NEW.value; END").unwrap();
     let guard = Guard::new(
         &connection,
         observation_statistics::FoldCache::uninstalled(),
@@ -134,7 +134,7 @@ fn event_guard_does_not_trust_an_initial_custom_trigger_or_a_cleanup_name() {
     assert!(guard.installed.is_none());
     assert!(!guard.can_prepare(&connection).unwrap());
     connection
-        .execute_batch("DROP TRIGGER event_readiness_source_deleted")
+        .execute_batch("DROP TRIGGER custom_insert_observer")
         .unwrap();
     assert!(guard.can_prepare(&connection).unwrap());
 }

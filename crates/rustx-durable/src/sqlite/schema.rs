@@ -5,7 +5,7 @@
 //! existing stores validate only the bound Conversation identity.
 
 use super::{ConnectionSlot, event_insert};
-use super::{observation_readiness, observation_response, observation_statistics};
+use super::{observation_response, observation_statistics};
 use crate::sqlite::statements::FixedStatements;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
@@ -522,7 +522,6 @@ pub fn create_schema(connection: &mut Connection) -> Result<(), ConversationStor
                 journal_position INTEGER NOT NULL DEFAULT 0 CHECK(journal_position>=0),
                 reference_kind TEXT, reference_id TEXT,
                 native_reference_kind TEXT, native_reference_id TEXT,
-                observation_readiness_missing INTEGER NOT NULL DEFAULT 1 CHECK(observation_readiness_missing IN (0,1)),
                 UNIQUE(reference_kind,reference_id),
                 UNIQUE(native_reference_kind,native_reference_id)
             );
@@ -641,7 +640,6 @@ pub fn create_schema(connection: &mut Connection) -> Result<(), ConversationStor
             CREATE INDEX IF NOT EXISTS canonical_tool_calls_call_ledger_idx ON canonical_tool_calls(call_id,assistant_ledger_position,block_index);
             CREATE INDEX IF NOT EXISTS canonical_tool_calls_pending
                 ON canonical_tool_calls(assistant_message_id,block_index) WHERE result_message_id IS NULL;
-            CREATE INDEX IF NOT EXISTS transcript_observation_readiness_missing_idx ON transcript_entries(position) WHERE observation_readiness_missing=1 AND position>0;
             CREATE TABLE IF NOT EXISTS bootstrap_identity (
                 occupancy_observation BLOB CHECK(occupancy_observation IS NULL OR length(occupancy_observation)<=16384),
                 id INTEGER PRIMARY KEY CHECK(id=1),
@@ -869,7 +867,6 @@ pub fn create_schema(connection: &mut Connection) -> Result<(), ConversationStor
             CREATE INDEX IF NOT EXISTS events_aggregate_holes_idx ON events(observation_aggregate_holes) WHERE observation_aggregate_holes>0;
             CREATE INDEX IF NOT EXISTS events_owner_holes_idx ON events(observation_owner_holes) WHERE observation_owner_holes>0;
             CREATE INDEX IF NOT EXISTS events_trace_owner_idx ON events(observation_trace_owner,observation_kind) WHERE observation_trace_owner IS NOT NULL;
-            CREATE INDEX IF NOT EXISTS events_observation_readiness_missing_idx ON events(sequence) WHERE observation_readiness_missing=1;
             CREATE INDEX IF NOT EXISTS events_observation_assistant_ledger_idx ON events(observation_assistant_ledger) WHERE observation_assistant_ledger IS NOT NULL;
             CREATE INDEX IF NOT EXISTS events_aggregate_heads_idx ON events(observation_aggregate_heads) WHERE observation_aggregate_heads>0;
             CREATE INDEX IF NOT EXISTS transcript_entries_audit_position_idx ON transcript_entries(position) WHERE native_reference_kind='publication_audit';
@@ -1252,7 +1249,6 @@ impl SqliteConversationStore {
         conversation_id: ConversationId,
         connection: Connection,
     ) -> Result<Self, ConversationStoreError> {
-        observation_readiness::install(&connection)?;
         observation_request::composed::install_workspace(&connection)?;
         // Native capture, receipts and publication alternate on one connection.
         // A repeated-turn trace observed 171 distinct prepared shapes even with

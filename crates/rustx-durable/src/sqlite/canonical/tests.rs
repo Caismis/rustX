@@ -591,7 +591,7 @@ fn t14_t20_atomic_canonical_batch_owns_one_finite_shared_observation_proof() {
         (1, 73, 73)
     );
     assert_eq!(batch.read_cut.ledger_through, 73);
-    assert_eq!(batch.transcript_count, 73);
+    assert_eq!(batch.read_cut.transcript_total, 73);
     assert_eq!(batch.head.len(), 8);
     assert_eq!(batch.head.first().unwrap().ledger_position, Some(66));
     assert_eq!(batch.head.last().unwrap().ledger_position, Some(73));

@@ -21,8 +21,7 @@ pub(super) fn invalidates_read_domains(observation: &ConversationObservation) ->
                 Some(crate::durable::observation::RequestOwnerKind::Auxiliary)
             ) && witness.auxiliary_call_id.is_none()
         }
-        ConversationObservation::JournalSourceReady
-        | ConversationObservation::TranscriptSourceReady(_) => false,
+        ConversationObservation::JournalSourceReady => false,
         ConversationObservation::CanonicalCommitted { .. }
         | ConversationObservation::AuditSettled { .. }
         | ConversationObservation::PendingReceipt(_) => true,
@@ -107,20 +106,6 @@ impl RuntimeClientProjection {
     /// observation.
     #[allow(clippy::too_many_lines)] // Observation folding and publication share one synchronization boundary.
     pub(crate) fn apply(&mut self, observation: ConversationObservation) {
-        if let ConversationObservation::TranscriptSourceReady(proof) = observation {
-            if self.observe_transcript_source_prefix(proof.prefix, &proof.read_cut) {
-                self.read_domains_dirty = true;
-                if let Some(staged) = &mut self.staged_publication {
-                    staged.2 = true;
-                }
-                self.publish(RuntimeClientEvent::ProjectionTransition {
-                    events: Vec::new(),
-                    metadata: self.projection_metadata(),
-                });
-            }
-            return;
-        }
-
         let observation = match observation {
             ConversationObservation::Workflow(mut cuts) => {
                 cuts.retain(|source| source.revision() > self.snapshot.workflows.revision);
@@ -182,7 +167,7 @@ impl RuntimeClientProjection {
         }
         if let ConversationObservation::JournalFact(witness) = &observation
             && ((!self.publication_state.installing_native_batch
-                && witness.native_direct
+                && witness.sequence <= self.journal_through
                 && !witness.source_unavailable
                 && witness.auxiliary_call_id.is_none()
                 && !matches!(
@@ -214,10 +199,7 @@ impl RuntimeClientProjection {
         }
     }
 
-    // A worker may prepare this witness before the native owner marks its row
-    // direct, then deliver it after that exact occurrence has started. Only
-    // that repeated Started fact is redundant; terminal and other Journal facts
-    // still fold in their native order.
+    // Preserve live progress when a worker delivers a repeated start.
     pub(super) fn already_installed_tool_start(
         &self,
         witness: &crate::durable::observation::ObservationEventWitness,
@@ -459,7 +441,6 @@ impl RuntimeClientProjection {
         batch: &crate::durable::observation::NativeObservationBatch,
     ) {
         use crate::durable::observation::NativeObservationTransition;
-        self.observe_released_journal_prefix(batch.ready_before);
         let mut observations = Vec::with_capacity(34);
         self.install_native_trace_total(batch.trace_total);
         let model_turn = matches!(
@@ -556,23 +537,12 @@ impl RuntimeClientProjection {
                 );
             }
         }
-        if let Some((first, last)) = batch.journal_range {
-            self.native_journal_highwater = self.native_journal_highwater.max(last);
-            // Native owners may finish their independent callbacks out of J
-            // order. Their bounded working heads can install immediately, but
-            // only the contiguous prefix authorizes historical source bytes.
-            if first <= self.journal_through.saturating_add(1) {
-                self.journal_through = self.journal_through.max(last);
-                self.read_through = self.journal_through;
-            }
-        }
         self.record_native_cut(batch.read_cut.clone());
         self.source_state.source_unavailable = false;
         self.publication_state.installing_native_batch = true;
         self.apply(ConversationObservation::ObservationBatch(observations));
         self.publication_state.installing_native_batch = false;
-        self.observe_released_transcript_prefix(batch.ready_t_through, &batch.read_cut);
-        if batch.source_unavailable || batch.ready_before.is_none() {
+        if batch.source_unavailable {
             self.mark_observation_unavailable("native Journal display family unavailable".into());
         }
     }

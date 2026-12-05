@@ -644,21 +644,6 @@ pub fn append_transcript_reference(
                 format!("insert transcript reference: {error}"),
             )
         })?;
-    let _ = optional_display_layout(transaction, || {
-        transaction
-            .execute_cached(
-                "INSERT INTO transcript_observation_readiness(position) VALUES(?1)",
-                [position],
-            )
-            .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-        transaction
-            .execute_cached(
-                "UPDATE transcript_entries SET observation_readiness_missing=0 WHERE position=?1",
-                [position],
-            )
-            .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-        Ok(())
-    })?;
     transaction . execute_cached ( "UPDATE rustx_store SET next_transcript_position=?1,retained_transcript_count=retained_transcript_count+1 WHERE id=1" , [ position ] , ) . map_err ( | error | crate::sqlite::sqlite_error(&error, format ! ( "update transcript position: {error}" ) ) ) ? ;
     if reference_kind == "message" {
         transaction

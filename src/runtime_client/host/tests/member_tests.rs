@@ -39,15 +39,6 @@ fn install_member_commit(inner: &Arc<super::super::ClientInner>, event: &Runtime
         crate::runtime::observation::PublicationProjectionCommit::native_batch(&sink, batch)
             .is_installed()
     );
-    if let Some(canonical) = &batch.canonical {
-        inner
-            .store
-            .mark_canonical_transcript_ready(canonical.first_position, canonical.last_position)
-            .unwrap();
-    }
-    if let Some((first, last)) = batch.journal_range {
-        inner.store.mark_observation_direct(first, last).unwrap();
-    }
 }
 
 fn member_messages() -> [MessageBlock; 2] {

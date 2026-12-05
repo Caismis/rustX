@@ -122,13 +122,17 @@ pub(super) fn assert_independent_request_start_fact(
     assert!(matches!(&facts[0].fact,TraceFactData::RequestStart {
         start_sequence,request_id:Some(request),..
     } if *start_sequence==sequence && request==&snapshot.request_id));
-    let flags:(u64,u64)=store.lock().unwrap().query_row(
-        "SELECT observation_unavailable,observation_readiness_missing FROM events WHERE sequence=?1",
-        [sequence],|row|Ok((row.get(0)?,row.get(1)?)),
-    ).unwrap();
-    assert_eq!(
-        flags,
-        (0, 0),
+    let unavailable: bool = store
+        .lock()
+        .unwrap()
+        .query_row(
+            "SELECT observation_unavailable FROM events WHERE sequence=?1",
+            [sequence],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(
+        !unavailable,
         "independent native J evidence remains available"
     );
     assert!(matches!(

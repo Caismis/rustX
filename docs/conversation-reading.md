@@ -82,8 +82,8 @@ remains readable through its original source evidence.
 Canonical commit callbacks carry a complete finite canonical head at their SQL
 cut, including the indexed opening preview, human clock and Todo summary. A later
 callback can therefore cover an earlier committed canonical effect without a
-second history or callback registry. Journal and transcript readiness still fence
-unreleased owner effects, including hidden Context commits. Loaded transcript rows
+second history or callback registry. Committed journal and transcript rows are
+immediately readable at their native cut. Loaded transcript rows
 remain owned by their captured read cut until a native read-domain update replaces
 the window; a canonical commit alone does not insert rows into an older window.
 

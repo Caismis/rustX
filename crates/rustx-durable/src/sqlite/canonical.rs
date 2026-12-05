@@ -32,10 +32,10 @@ use super::journal::{
 use super::publication::proposal::record_tool_proposal_dependency;
 use super::{
     SqliteConversationStore, append_validation, content, decode, encode, journal_prefix,
-    nonnegative, observation, observation_members, observation_occupancy, observation_readiness,
-    observation_receipt, observation_state, observation_statistics, observation_tools,
-    observation_trace, observation_turn, optional_display_layout, projection, provenance, reading,
-    seq_to_i64, storage,
+    nonnegative, observation, observation_members, observation_occupancy, observation_receipt,
+    observation_state, observation_statistics, observation_tools, observation_trace,
+    observation_turn, optional_display_layout, projection, provenance, reading, seq_to_i64,
+    storage,
 };
 use crate::process_death;
 use crate::{
@@ -1310,13 +1310,6 @@ pub fn canonical_observation_batch(
     });
     let batch = Arc::new(crate::CanonicalObservationBatch {
         native_release_sequence: None,
-        ready_through: observation_readiness::frontier(connection, 0, through).ok(),
-        ready_t_through: observation_readiness::transcript_frontier(
-            connection,
-            0,
-            read_cut.read.transcript,
-        )
-        .ok(),
         source_unavailable,
         todos: scalars.todos,
         read_cut,
@@ -1324,9 +1317,7 @@ pub fn canonical_observation_batch(
         first_position,
         last_position,
         count: items.len() as u64,
-        first_transcript: items.iter().filter_map(|(_, cursor)| *cursor).min(),
         last_transcript: items.iter().filter_map(|(_, cursor)| *cursor).max(),
-        transcript_count: items.iter().filter(|(_, cursor)| cursor.is_some()).count() as u64,
         head,
         human_activity_at: scalars.human_activity_at,
         has_opening_user: scalars.has_opening_user,

@@ -89,9 +89,6 @@ pub struct CanonicalObservationBatch {
     /// A shared native family publishes these canonical headers at this final
     /// Journal member. Independent canonical callbacks must not release a part.
     pub native_release_sequence: Option<u64>,
-    pub ready_through: Option<u64>,
-    /// Existing owner-published T prefix captured in this native transaction.
-    pub ready_t_through: Option<u64>,
     pub source_unavailable: bool,
     pub todos: Option<NativeTodoObservation>,
     pub read_cut: crate::observation::ObservationReadCut,
@@ -99,10 +96,7 @@ pub struct CanonicalObservationBatch {
     pub first_position: u64,
     pub last_position: u64,
     pub count: u64,
-    pub first_transcript: Option<TranscriptCursor>,
     pub last_transcript: Option<TranscriptCursor>,
-    /// Exact visible canonical positions owned by this native atomic batch.
-    pub transcript_count: u64,
     /// Complete newest eight descriptors at `read_cut`, in chronological ledger order.
     /// The original first/last/count fields still identify only this write's C/T ownership.
     pub head: Vec<crate::observation::MessageHeader>,

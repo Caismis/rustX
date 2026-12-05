@@ -506,7 +506,6 @@ fn auxiliary_witness() -> crate::durable::observation::ObservationEventWitness {
         crate::runtime::identity::AuxiliaryCallId::new("aux_36524fd8-f674-7fc2-8125-06d01fee0e18");
     crate::durable::observation::ObservationEventWitness {
         occupancy: None,
-        native_direct: false,
         trace_total: Some(0),
         source_unavailable: false,
         sequence: 1,
@@ -559,22 +558,6 @@ fn auxiliary_journal_fact_advances_only_its_audit_domain() {
             .iter()
             .all(|frontier| frontier.domain != crate::runtime_client::auxiliary::DOMAIN)
     );
-}
-
-#[test]
-fn auxiliary_native_direct_fact_still_advances_only_the_audit_domain() {
-    let mut projection = projection();
-    projection.set_auxiliary_audit_total(3);
-    let attempt = projection.domain_revision("attempt");
-    let read_revision = projection.read_revision;
-    let mut witness = auxiliary_witness();
-    witness.native_direct = true;
-    projection.apply(ConversationObservation::JournalFact(witness));
-    assert_eq!(projection.domain_revision("auxiliary"), 1);
-    assert_eq!(projection.domain_revision("attempt"), attempt);
-    assert_eq!(projection.auxiliary_audit_total, Some(4));
-    assert_eq!(projection.read_revision, read_revision);
-    assert!(!projection.read_domains_dirty);
 }
 
 #[test]
@@ -1912,7 +1895,6 @@ enum CompactionOrderFact {
 }
 
 struct EventPathObserver {
-    store: Arc<dyn crate::durable::ConversationStore>,
     projection: Mutex<RuntimeClientProjection>,
     subscriber: u64,
     facts: Arc<Mutex<Vec<CompactionOrderFact>>>,
@@ -1922,7 +1904,7 @@ impl EventPathObserver {
     fn new(
         initial_messages: Vec<MessageBlock>,
         facts: Arc<Mutex<Vec<CompactionOrderFact>>>,
-        store: Arc<dyn crate::durable::ConversationStore>,
+        store: &dyn crate::durable::ConversationStore,
     ) -> Self {
         let mut projection = RuntimeClientProjection::new(
             ConversationId::new("conv_d8b669b8-1b38-797b-8db2-c56430c1741d"),
@@ -1939,43 +1921,16 @@ impl EventPathObserver {
             64,
         );
         projection
-            .initialize_descriptor_heads(store.as_ref(), store.observation_read_cut().unwrap())
+            .initialize_descriptor_heads(store, store.observation_read_cut().unwrap())
             .unwrap();
         let (subscriber, _notify) = projection
             .subscribe(RuntimeClientCursor::new(0))
             .expect("subscribe projection observer");
         Self {
-            store,
             projection: Mutex::new(projection),
             subscriber,
             facts,
         }
-    }
-
-    fn release_native_batch(&self, receipt: &crate::durable::observation::NativeObservationBatch) {
-        if let Some(canonical) = &receipt.canonical {
-            self.store
-                .mark_canonical_transcript_ready(canonical.first_position, canonical.last_position)
-                .unwrap();
-        }
-        if let Some((first, last)) = receipt.journal_range {
-            for sequence in first..=last {
-                if let Some(cursor) = self
-                    .store
-                    .event_transcript_cursor_at_sequence(sequence)
-                    .unwrap()
-                {
-                    self.store
-                        .mark_observation_transcript_ready(cursor.get())
-                        .unwrap();
-                }
-            }
-            self.store.mark_observation_direct(first, last).unwrap();
-        }
-        let ready = self.store.transcript_source_ready().unwrap();
-        let mut projection = self.projection.lock().unwrap();
-        projection.apply(ConversationObservation::TranscriptSourceReady(ready));
-        self.drain_client_events(&mut projection);
     }
 
     fn drain_client_events(&self, projection: &mut RuntimeClientProjection) {
@@ -2041,7 +1996,6 @@ impl AgentExecutionObserver for EventPathObserver {
             projection.apply_native_batch(receipt);
             self.drain_client_events(&mut projection);
         }
-        self.release_native_batch(receipt);
     }
 
     fn observe_committed(
@@ -2111,13 +2065,6 @@ impl AgentExecutionObserver for EventPathObserver {
             });
             self.drain_client_events(&mut projection);
         }
-        self.store
-            .mark_observation_transcript_ready(receipt.transcript_cursor.get())
-            .unwrap();
-        let ready = self.store.transcript_source_ready().unwrap();
-        let mut projection = self.projection.lock().unwrap();
-        projection.apply(ConversationObservation::TranscriptSourceReady(ready));
-        self.drain_client_events(&mut projection);
     }
 }
 
@@ -2211,7 +2158,7 @@ async fn run_compaction_order_case(
     let observer = Arc::new(EventPathObserver::new(
         initial_messages,
         facts.clone(),
-        store.clone(),
+        store.as_ref(),
     ));
     execution.observe(observer.as_ref());
     let result = execution.run().await;
@@ -2598,9 +2545,6 @@ fn t14_t19_worker_read_fence_keeps_one_native_cut_before_publication() {
     publish_source_fact(&mut projection, |projection| {
         projection.apply_native_batch(first.observation.native_batch().unwrap());
     });
-    store
-        .mark_observation_direct(first.sequence, first.sequence)
-        .unwrap();
     let first_published = projection.checkpoint_candidate().unwrap();
     assert_eq!(first_published.cursor.get(), initial.cursor.get() + 1);
     assert_eq!(first_published.read_cut.through, first.sequence);
@@ -2639,9 +2583,6 @@ fn t14_t19_worker_read_fence_keeps_one_native_cut_before_publication() {
     publish_source_fact(&mut projection, |projection| {
         projection.apply_native_batch(second.observation.native_batch().unwrap());
     });
-    store
-        .mark_observation_direct(second.sequence, second.sequence)
-        .unwrap();
     let current = projection.read_domain_cut().unwrap();
     assert_eq!(current.through, second.sequence);
     assert_eq!(
@@ -2867,8 +2808,6 @@ fn t14_t19_audit_receipt_fences_exact_stream_and_preserves_deferred_settlement_h
     projection.source_cut = Some(cut.clone());
     let receipt = |start: &crate::publication::PublicationStreamStart, position: u64| {
         crate::durable::PublicationAuditReceipt {
-            ready_through: Some(0),
-            ready_t_through: Some(0),
             summary: crate::durable::PublicationAuditSummary {
                 stream_id: Some(start.stream_id.clone()),
                 message_id: Some(start.message_id.clone()),
@@ -5409,7 +5348,7 @@ fn t19_atomic_canonical_batch_advances_its_exact_transcript_interval() {
         })
         .collect::<Vec<_>>();
     let receipts = store.append_canonical_batch(&messages).unwrap();
-    assert_eq!(receipts[0].observation.transcript_count, 73);
+    assert_eq!(receipts[0].observation.read_cut.transcript_total, 73);
     let cursor = projection.cursor;
     for receipt in receipts {
         projection.apply(ConversationObservation::CanonicalCommitted {
@@ -5418,7 +5357,6 @@ fn t19_atomic_canonical_batch_advances_its_exact_transcript_interval() {
         });
     }
     assert_eq!(projection.cursor.get(), cursor.get() + 1);
-    assert_eq!(projection.transcript_prefix, 73);
     projection.validate_source_prefix().unwrap();
     assert_eq!(projection.snapshot.message_descriptors.len(), 8);
     let read = projection.checkpoint_read_cut().source_cut.unwrap();
@@ -5644,9 +5582,6 @@ fn native_running_tool_fixture() -> (
     publish_source_fact(&mut projection, |projection| {
         projection.apply_native_batch(started.observation.native_batch().unwrap());
     });
-    store
-        .mark_observation_direct(started.sequence, started.sequence)
-        .unwrap();
     let call = ToolCall {
         id: ToolCallId::new("progress-call"),
         tool_id: ToolId::new("progress-tool"),
@@ -5672,10 +5607,6 @@ fn native_running_tool_fixture() -> (
     publish_source_fact(&mut projection, |projection| {
         projection.apply_native_batch(committed.observation.native_batch().unwrap());
     });
-    store
-        .mark_observation_direct(committed.sequence, committed.sequence)
-        .unwrap();
-    store.mark_canonical_transcript_ready(1, 1).unwrap();
     // The display baseline is the actual canonical assembled occurrence;
     // execution state below comes exclusively from its native Started J.
     projection.snapshot.attempt.as_mut().unwrap().foreground =
@@ -5697,14 +5628,10 @@ fn native_running_tool_fixture() -> (
         .observation_event_witness(started.sequence, started.sequence)
         .unwrap()
         .unwrap();
-    assert!(!prepared.native_direct);
     assert!(prepared.tool_occurrence.is_some());
     publish_source_fact(&mut projection, |projection| {
         projection.apply_native_batch(started.observation.native_batch().unwrap());
     });
-    store
-        .mark_observation_direct(started.sequence, started.sequence)
-        .unwrap();
     (projection, store, call, prepared)
 }
 
@@ -5815,139 +5742,6 @@ fn append_source_attempt_start(
         .unwrap()
 }
 
-/// An earlier native owner can delay release indefinitely without creating
-/// a sparse skip map or granting future J/C/pending source access.
-#[test]
-fn t14_t20_native_direct_receipts_wait_for_the_exact_earlier_source_prefix() {
-    let (mut projection, store) = initialized_source_projection();
-    let initial = projection.checkpoint_read_cut();
-    let earlier = append_source_attempt_start(&store, "held-native-owner");
-    let mut goal = None;
-    for index in 0..73 {
-        let write = goal.map_or_else(
-            || crate::goal::GoalWrite::Create {
-                objective: "native goal 0".into(),
-                budget: 3,
-                origin: crate::goal::GoalOrigin::RuntimeControl,
-            },
-            |expected| crate::goal::GoalWrite::Mutate {
-                expected,
-                mutation: crate::goal::GoalMutation::Edit {
-                    objective: format!("native goal {index}"),
-                },
-            },
-        );
-        let (result, receipt) = store.write_goal(write).unwrap();
-        goal = Some(result.unwrap().reference);
-        let receipt = receipt.unwrap();
-        let native = receipt.native.as_ref().unwrap();
-        publish_source_fact(&mut projection, |projection| {
-            projection.apply(ConversationObservation::GoalChanged(receipt.view.clone()));
-            projection.apply_native_batch(native);
-        });
-        assert!(projection.native_receipt_installation().is_installed());
-        let (first, last) = native.journal_range.unwrap();
-        store.mark_observation_direct(first, last).unwrap();
-        assert_eq!(store.observation_ready_frontier(0, last).unwrap(), 0);
-        assert_eq!(projection.checkpoint_read_cut().through, 0);
-        assert_eq!(projection.checkpoint_read_cut(), initial);
-        assert!(projection.working_read_cut().source_cut.is_none());
-        assert!(
-            projection.snapshot_ref().goal.is_none(),
-            "published C retains its earlier Goal state"
-        );
-        assert_eq!(
-            projection
-                .snapshot
-                .goal
-                .as_ref()
-                .unwrap()
-                .current
-                .as_ref()
-                .unwrap()
-                .reference,
-            goal.clone().unwrap()
-        );
-    }
-    let latest = projection.source_cut.clone().unwrap();
-    assert_eq!(projection.native_journal_highwater, 74);
-    assert_eq!(
-        projection
-            .snapshot
-            .goal
-            .as_ref()
-            .unwrap()
-            .current
-            .as_ref()
-            .unwrap()
-            .objective,
-        "native goal 72"
-    );
-    publish_source_fact(&mut projection, |projection| {
-        projection.apply_native_batch(earlier.observation.native_batch().unwrap());
-    });
-    assert_eq!(
-        projection.source_cut.as_ref().unwrap(),
-        &latest,
-        "the delayed owner's cut cannot roll back the later installed source"
-    );
-    store
-        .mark_observation_direct(earlier.sequence, earlier.sequence)
-        .unwrap();
-    assert_eq!(store.observation_ready_frontier(0, 74).unwrap(), 74);
-    for sequence in 1..=74 {
-        let witness = store
-            .observation_event_witness(sequence, 74)
-            .unwrap()
-            .unwrap();
-        assert!(witness.native_direct);
-        publish_source_fact(&mut projection, |projection| {
-            projection.apply(ConversationObservation::JournalBatch {
-                through: Some(sequence),
-                observations: vec![ConversationObservation::JournalFact(witness)],
-            });
-        });
-    }
-    assert_released_goal_prefix(&projection, &goal.unwrap());
-}
-
-fn assert_released_goal_prefix(projection: &RuntimeClientProjection, goal: &crate::goal::GoalRef) {
-    assert_eq!(projection.checkpoint_read_cut().through, 74);
-    assert_eq!(
-        projection
-            .checkpoint_read_cut()
-            .source_cut
-            .as_ref()
-            .unwrap()
-            .read
-            .journal,
-        74
-    );
-    assert_eq!(
-        projection
-            .snapshot_ref()
-            .goal
-            .as_ref()
-            .unwrap()
-            .current
-            .as_ref()
-            .unwrap()
-            .reference,
-        *goal
-    );
-    assert_eq!(
-        projection
-            .snapshot_ref()
-            .attempt
-            .as_ref()
-            .unwrap()
-            .attempt_id,
-        Some(attempt())
-    );
-    assert!(projection.prepared_journal.is_empty());
-    assert!(projection.prepared_outcomes.is_empty());
-}
-
 #[test]
 fn canonical_cut_waits_for_its_pending_head_even_when_enqueue_has_no_transcript_cursor() {
     let (mut projection, store) = initialized_source_projection();
@@ -5985,94 +5779,6 @@ fn canonical_cut_waits_for_its_pending_head_even_when_enqueue_has_no_transcript_
         store.observation_read_cut().unwrap()
     );
     assert_eq!(projection.snapshot_ref().inbound.pending.len(), 1);
-}
-
-#[test]
-fn t14_t20_no_j_canonical_and_pending_cuts_do_not_authorize_a_held_journal_owner() {
-    let (mut projection, store) = initialized_source_projection();
-    let published = projection.checkpoint_read_cut();
-    let earlier = append_source_attempt_start(&store, "held-before-no-j-c");
-    let message = MessageBlock::Assistant(AssistantMessageBlock {
-        id: MessageId::new("native-no-j-c"),
-        content: Vec::new(),
-    });
-    let canonical = store.append_canonical(&message).unwrap();
-    assert!(canonical.observation.journal_range.is_none());
-    let pending = store
-        .accept_inbound(crate::durable::InboundDraft {
-            message_id: None,
-            source: crate::message::types::UserSource::Human,
-            kind: crate::message::types::InboundKind::Message,
-            content: vec![crate::message::types::UserContentBlock::Text(
-                crate::message::content::TextBlock {
-                    text: "later pending owner".into(),
-                },
-            )],
-            timestamp: chrono::DateTime::UNIX_EPOCH,
-            correlation: None,
-        })
-        .unwrap();
-    publish_source_fact(&mut projection, |projection| {
-        projection.apply_pending_receipt(pending.pending_observation.as_deref());
-    });
-    let latest = projection.source_cut.clone().unwrap();
-    assert_eq!(
-        latest.read.mutation_revision,
-        pending.read_cut.mutation_revision
-    );
-    assert_eq!(projection.native_journal_highwater, earlier.sequence);
-    assert_eq!(projection.checkpoint_read_cut().through, 0);
-    assert_eq!(projection.checkpoint_read_cut(), published);
-    assert!(projection.working_read_cut().source_cut.is_none());
-    publish_source_fact(&mut projection, |projection| {
-        projection.apply_native_batch(earlier.observation.native_batch().unwrap());
-    });
-    assert_eq!(projection.source_cut.as_ref().unwrap(), &latest);
-    assert_eq!(
-        projection.checkpoint_read_cut(),
-        published,
-        "uninstalled C cannot mutate the published seed"
-    );
-    assert!(
-        projection.working_read_cut().source_cut.is_none(),
-        "uninstalled C still has its own owner"
-    );
-    publish_source_fact(&mut projection, |projection| {
-        projection.apply(ConversationObservation::CanonicalCommitted {
-            attempt_id: None,
-            receipt: canonical,
-        });
-    });
-    store
-        .mark_observation_direct(earlier.sequence, earlier.sequence)
-        .unwrap();
-    store.mark_canonical_transcript_ready(1, 1).unwrap();
-
-    publish_source_fact(&mut projection, |projection| {
-        projection.apply(ConversationObservation::TranscriptSourceReady(
-            store.transcript_source_ready().unwrap(),
-        ));
-    });
-    let cut = projection.checkpoint_read_cut();
-    let source = cut.source_cut.unwrap();
-    assert_eq!(source, store.observation_read_cut().unwrap());
-    assert_eq!(
-        source.read.mutation_revision,
-        pending.read_cut.mutation_revision
-    );
-    assert_eq!(source.ledger_through, 1);
-    assert_eq!(source.read.transcript, 1);
-    assert_eq!(projection.snapshot_ref().inbound.pending.len(), 1);
-    assert_eq!(projection.snapshot_ref().message_descriptors.len(), 1);
-    assert_eq!(
-        projection
-            .snapshot_ref()
-            .attempt
-            .as_ref()
-            .unwrap()
-            .attempt_id,
-        Some(attempt())
-    );
 }
 
 #[test]
@@ -6116,13 +5822,11 @@ fn t14_t19_complete_canonical_head_survives_an_earlier_delayed_callback() {
         });
     });
     assert_eq!(
-        projection.checkpoint_read_cut(),
-        initial,
-        "a global head does not release the earlier owned T"
+        projection.checkpoint_read_cut().source_cut.unwrap(),
+        store.observation_read_cut().unwrap()
     );
     assert_eq!(projection.snapshot.message_descriptors.len(), 2);
     let latest = projection.source_cut.clone();
-    store.mark_canonical_transcript_ready(2, 2).unwrap();
     publish_source_fact(&mut projection, |projection| {
         projection.apply(ConversationObservation::CanonicalCommitted {
             attempt_id: None,
@@ -6138,12 +5842,6 @@ fn t14_t19_complete_canonical_head_survives_an_earlier_delayed_callback() {
         2,
         "earlier callback does not duplicate the complete head"
     );
-    store.mark_canonical_transcript_ready(1, 1).unwrap();
-    publish_source_fact(&mut projection, |projection| {
-        projection.apply(ConversationObservation::TranscriptSourceReady(
-            store.transcript_source_ready().unwrap(),
-        ));
-    });
     assert_eq!(projection.cursor.get(), initial.revision + 1);
     assert_eq!(
         projection.checkpoint_read_cut().source_cut.unwrap(),
@@ -6186,7 +5884,6 @@ fn t14_t19_complete_canonical_head_omits_only_exact_unchanged_rows() {
             receipt: first,
         });
     });
-    store.mark_canonical_transcript_ready(1, 1).unwrap();
     let cursor = projection.cursor;
     let earlier = second.observation.head[0].clone();
     publish_source_fact(&mut projection, |projection| {
@@ -6351,7 +6048,6 @@ fn canonical_tool_result_capture_case() -> serde_json::Value {
             receipt,
         });
     });
-    store.mark_canonical_transcript_ready(1, 1).unwrap();
     let initial = projection.checkpoint_candidate().unwrap();
     let result = cancelled_result(
         CancellationReason::RuntimeShutdown,
@@ -6432,19 +6128,12 @@ fn t14_native_canonical_boundary_independent_checkpoint_capture() {
             receipt: second,
         });
     });
-    assert_eq!(delayed.checkpoint_candidate().unwrap(), initial);
-    store.mark_canonical_transcript_ready(2, 2).unwrap();
+    assert!(delayed.checkpoint_candidate().unwrap().cursor > initial.cursor);
     publish_source_fact(&mut delayed, |projection| {
         projection.apply(ConversationObservation::CanonicalCommitted {
             attempt_id: None,
             receipt: first,
         });
-    });
-    store.mark_canonical_transcript_ready(1, 1).unwrap();
-    publish_source_fact(&mut delayed, |projection| {
-        projection.apply(ConversationObservation::TranscriptSourceReady(
-            store.transcript_source_ready().unwrap(),
-        ));
     });
     let delayed_case =
         canonical_capture_case("complete C2 head after delayed C1 owner", initial, &delayed);
@@ -6480,10 +6169,6 @@ fn t14_t19_hidden_canonical_dependency_fences_a_native_audit_without_a_t_gap() {
             receipt: fixture.audit.clone(),
         });
     });
-    assert_eq!(
-        projection.transcript_prefix, 1,
-        "there is no hidden T hole masking the C dependency"
-    );
     assert_eq!(projection.native_canonical_highwater, 1);
     assert_eq!(projection.canonical_observed_through, 0);
     assert_eq!(
@@ -6507,121 +6192,6 @@ fn t14_t19_hidden_canonical_dependency_fences_a_native_audit_without_a_t_gap() {
         projection.checkpoint_read_cut().source_cut.unwrap(),
         fixture.store.observation_read_cut().unwrap()
     );
-}
-
-#[test]
-fn t19_published_checkpoint_is_independent_of_pending_native_owner_work() {
-    use crate::durable::SqliteConversationStore;
-    let mut projection = projection();
-    let directory = tempfile::tempdir().unwrap();
-    let store = SqliteConversationStore::open(
-        projection.snapshot.conversation_id.clone(),
-        &directory.path().join("history.sqlite"),
-    )
-    .unwrap();
-    projection
-        .initialize_descriptor_heads(&store, store.observation_read_cut().unwrap())
-        .unwrap();
-    projection.initialize_publication_view();
-    let published = projection.checkpoint_seed();
-    let cut = published.read_cut.clone();
-    projection.observe_transcript_position(crate::durable::TranscriptCursor::new(2));
-    assert!(
-        projection.validate_source_prefix().is_err(),
-        "working T has an unresolved owner"
-    );
-    projection.validate_published_source().unwrap();
-    assert_eq!(projection.checkpoint_read_cut(), cut);
-    assert_eq!(
-        projection.checkpoint_seed().checkpoint_candidate().unwrap(),
-        published.checkpoint_candidate().unwrap()
-    );
-    projection.publication_commit_scope(true, false);
-    projection.publication_commit_scope(false, false);
-    assert!(
-        !projection.source_state.source_unavailable,
-        "queued observations cannot invalidate the native source proof"
-    );
-    projection.validate_published_source().unwrap();
-}
-
-#[test]
-fn t19_unobserved_transcript_position_fences_a_later_transition_until_its_owner_installs() {
-    use crate::durable::ConversationStore;
-    let (mut projection, store) = initialized_source_projection();
-    let started = append_source_attempt_start(&store, "t-prefix-start");
-    publish_source_fact(&mut projection, |projection| {
-        projection.apply_native_batch(started.observation.native_batch().unwrap());
-    });
-    store
-        .mark_observation_direct(started.sequence, started.sequence)
-        .unwrap();
-    let earlier = store
-        .append_event(RuntimeEventEnvelope {
-            event_id: EventId::new("held-terminal-t"),
-            sequence: 0,
-            conversation_id: store.conversation_id().clone(),
-            attempt_id: Some(attempt()),
-            turn_id: None,
-            timestamp: chrono::DateTime::UNIX_EPOCH,
-            tool_occurrence: None,
-            observation: None,
-            event: RuntimeEvent::AttemptFailed {
-                attempt_id: attempt(),
-                error: crate::events::types::AttemptFailure::Runtime {
-                    error: crate::runtime::types::RuntimeError::Internal {
-                        message: "native terminal".into(),
-                    },
-                },
-            },
-        })
-        .unwrap();
-    let later = store
-        .append_canonical(&MessageBlock::Assistant(AssistantMessageBlock {
-            id: MessageId::new("later-native-c"),
-            content: Vec::new(),
-        }))
-        .unwrap();
-    let cursor = projection.cursor;
-    publish_source_fact(&mut projection, |projection| {
-        projection.apply(ConversationObservation::CanonicalCommitted {
-            attempt_id: None,
-            receipt: later,
-        });
-    });
-    store.mark_canonical_transcript_ready(1, 1).unwrap();
-    assert_eq!(store.transcript_source_ready().unwrap().prefix, 0);
-    assert_eq!(
-        projection.cursor, cursor,
-        "unreleased T=1 fences the later native C"
-    );
-    assert!(matches!(
-        projection.validate_source_prefix(),
-        Err(crate::runtime_client::RuntimeClientError::ReadCutExpired)
-    ));
-    publish_source_fact(&mut projection, |projection| {
-        projection.apply_native_batch(earlier.observation.native_batch().unwrap());
-    });
-    store
-        .mark_observation_direct(earlier.sequence, earlier.sequence)
-        .unwrap();
-    store.mark_observation_transcript_ready(1).unwrap();
-    let proof = store.transcript_source_ready().unwrap();
-    assert_eq!(proof.prefix, 2);
-    publish_source_fact(&mut projection, |projection| {
-        projection.apply(ConversationObservation::TranscriptSourceReady(proof));
-    });
-    assert_eq!(
-        projection.cursor.get(),
-        cursor.get() + 1,
-        "the exact complete source prefix publishes once"
-    );
-    projection.validate_source_prefix().unwrap();
-    let source = projection.checkpoint_read_cut().source_cut.unwrap();
-    assert_eq!(source, store.observation_read_cut().unwrap());
-    assert_eq!(source.read.transcript, 2);
-    assert_eq!(source.read.journal, 2);
-    assert_eq!(source.ledger_through, 1);
 }
 
 #[test]

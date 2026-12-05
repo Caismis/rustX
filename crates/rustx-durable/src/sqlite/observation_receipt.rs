@@ -79,19 +79,9 @@ fn batch_with_summary(
                     encoded_bytes: field.encoded_bytes,
                 })
         });
-    // Readiness is independently recoverable by its native epoch owner; both
-    // indexed flags fence the initial receipt without conflating their repair.
-    let source_unavailable = range.is_some_and(|(first,last)| connection.query_row_cached("SELECT EXISTS(SELECT 1 FROM events INDEXED BY events_observation_unavailable_idx WHERE sequence>=?1 AND sequence<=?2 AND observation_unavailable=1) OR EXISTS(SELECT 1 FROM events INDEXED BY events_observation_readiness_missing_idx WHERE sequence>=?1 AND sequence<=?2 AND observation_readiness_missing=1 AND sequence>(SELECT journal FROM observation_readiness_epoch WHERE id=1))",super::params![first,last],|row|row.get(0)).unwrap_or(true));
+    let source_unavailable = range.is_some_and(|(first,last)| connection.query_row_cached("SELECT EXISTS(SELECT 1 FROM events INDEXED BY events_observation_unavailable_idx WHERE sequence>=?1 AND sequence<=?2 AND observation_unavailable=1)",super::params![first,last],|row|row.get(0)).unwrap_or(true));
     let read_cut = super::observation::cut(connection, conversation).ok()?;
-    let predecessor = range.map_or(read_cut.read.journal, |(first, _)| first.saturating_sub(1));
     Some(Arc::new(NativeObservationBatch {
-        ready_before: super::observation_readiness::frontier(connection, 0, predecessor).ok(),
-        ready_t_through: super::observation_readiness::transcript_frontier(
-            connection,
-            0,
-            read_cut.read.transcript,
-        )
-        .ok(),
         trace_total: trace_total.or_else(|| {
             super::observation_statistics::trace_total(connection, read_cut.read.journal).ok()
         }),
@@ -185,7 +175,7 @@ fn stored_events(
     }
     let sequence: [Option<u64>; 4] =
         std::array::from_fn(|index| inputs.get(index).map(|(event, _)| event.sequence));
-    let mut statement = connection.prepare_cached("SELECT e.sequence,e.observation_witness,COALESCE((SELECT hi>=e.sequence FROM event_observation_direct WHERE lo<=e.sequence ORDER BY lo DESC LIMIT 1),0),(e.observation_readiness_missing AND e.sequence>(SELECT journal FROM observation_readiness_epoch WHERE id=1)) OR e.observation_unavailable,CASE WHEN e.sequence=?5 THEN e.observation_execution END FROM events e WHERE e.sequence IN(?1,?2,?3,?4)").ok()?;
+    let mut statement = connection.prepare_cached("SELECT e.sequence,e.observation_witness,e.observation_unavailable,CASE WHEN e.sequence=?5 THEN e.observation_execution END FROM events e WHERE e.sequence IN(?1,?2,?3,?4)").ok()?;
     let mut rows = statement
         .query(super::params![
             sequence[0],
@@ -203,14 +193,12 @@ fn stored_events(
             .iter()
             .position(|(event, _)| event.sequence == sequence)?;
         let bytes: Vec<u8> = row.get(1).ok()?;
-        let direct = row.get(2).ok()?;
-        let missing = row.get(3).ok()?;
+        let missing = row.get(2).ok()?;
         let witness =
-            super::observation_event::decode_witness(&bytes, direct, missing, inputs[index].1)
-                .ok()?;
+            super::observation_event::decode_witness(&bytes, missing, inputs[index].1).ok()?;
         evidence[index] = Some(StoredEvent {
             witness,
-            execution: row.get::<_, Option<Vec<u8>>>(4).ok().flatten(),
+            execution: row.get::<_, Option<Vec<u8>>>(3).ok().flatten(),
         });
     }
     evidence.into_iter().collect()
@@ -583,13 +571,6 @@ pub fn pending(
     }
     Some(Arc::new(crate::PendingObservationReceipt {
         native_release_sequence: None,
-        ready_through: super::observation_readiness::frontier(connection, 0, read_cut.journal).ok(),
-        ready_t_through: super::observation_readiness::transcript_frontier(
-            connection,
-            0,
-            read_cut.transcript,
-        )
-        .ok(),
         total: read_cut.pending_total,
         pending_through: read_cut.pending_through,
         read_cut,

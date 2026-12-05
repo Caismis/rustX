@@ -5,8 +5,8 @@ use super::{
     PublicationFrame, PublicationSettlement, PublicationStreamId, RequestSnapshot, RuntimeEvent,
     RuntimeEventEnvelope, Transaction, TranscriptCursor, append_facts, content, observation,
     observation_event, observation_execution, observation_members, observation_occupancy,
-    observation_readiness, observation_receipt, observation_request, observation_state,
-    observation_statistics, observation_trace, observation_turn, optional_display_layout, params,
+    observation_receipt, observation_request, observation_state, observation_statistics,
+    observation_trace, observation_turn, optional_display_layout, params,
 };
 use crate::sqlite::canonical::ledger::append_transcript_reference;
 use crate::sqlite::statements::FixedStatements;
@@ -103,17 +103,14 @@ fn schema_versions(connection: &Connection) -> Result<(i64, i64), ConversationSt
 }
 
 /// Triggers can observe or change intermediate native/derived rows. Preserve
-/// those SQL programs' ordering, including TEMP triggers and dynamic DDL. The
-/// exceptions are our exact TEMP cleanup and catalog invalidation programs:
-/// neither source deletion nor catalog mutation occurs while
-/// preparing or inserting an event.
+/// those SQL programs' ordering, including TEMP triggers and dynamic DDL.
+/// Catalog invalidation triggers only run on catalog mutations.
 fn no_custom_triggers(connection: &Connection) -> Result<bool, ConversationStoreError> {
     #[cfg(any(test, feature = "test-hooks"))]
     GUARD_SCANS.with(|count| count.set(count.get() + 1));
     connection.query_row_cached(
-        "SELECT NOT EXISTS(SELECT 1 FROM main.sqlite_schema WHERE type='trigger' AND (sql IS NULL OR sql NOT IN(?3,?4,?5,?6))) AND NOT EXISTS(SELECT 1 FROM temp.sqlite_schema WHERE type='trigger' AND (sql IS NULL OR sql NOT IN(?1,?2)))",
-        params![observation_readiness::EVENT_DELETION, observation_readiness::TRANSCRIPT_DELETION,
-            observation_trace::CATALOG_INVALIDATIONS[0],observation_trace::CATALOG_INVALIDATIONS[1],observation_trace::CATALOG_INVALIDATIONS[2],observation_trace::CATALOG_INVALIDATIONS[3]], |row| row.get(0),
+        "SELECT NOT EXISTS(SELECT 1 FROM main.sqlite_schema WHERE type='trigger' AND (sql IS NULL OR sql NOT IN(?1,?2,?3,?4))) AND NOT EXISTS(SELECT 1 FROM temp.sqlite_schema WHERE type='trigger')",
+        observation_trace::CATALOG_INVALIDATIONS, |row| row.get(0),
     ).map_err(|error|super::sqlite_error(&error,error.to_string()))
 }
 
@@ -135,7 +132,6 @@ struct Row {
     trace: Option<observation_trace::Prepared>,
     turn: Option<observation_turn::Prepared>,
     transcript: Option<TranscriptCursor>,
-    readiness: bool,
     request_trace_prepared: bool,
     canonical_publication_prepared: bool,
     available: bool,
@@ -291,19 +287,6 @@ fn prepare(
                 )
             })?;
     }
-    // Readiness writes at most one row with one statement. SQLite rolls that
-    // statement back on failure and this guarded schema has no custom trigger,
-    // so it needs no savepoint of its own. As with a contained layout, only a
-    // failure that kept the owning transaction alive retires the domain.
-    let readiness = match observation_readiness::prepare(transaction, event) {
-        Ok(()) => true,
-        Err(
-            error @ (ConversationStoreError::OperationCancelled
-            | ConversationStoreError::TransactionInvalid(_)),
-        ) => return Err(error),
-        Err(error) if transaction.is_autocommit() => return Err(error),
-        Err(_) => false,
-    };
     event.tool_occurrence = observation::tool_occurrence_receipt(transaction, event)?;
     let aggregate_required = observation_statistics::is_trace_anchor(&event.event)
         || observation_statistics::requires_statistics(event)
@@ -477,7 +460,6 @@ fn prepare(
         trace: trace.flatten(),
         turn,
         transcript,
-        readiness,
         request_trace_prepared: snapshot.is_some(),
         canonical_publication_prepared: publication.is_some(),
         available,
@@ -521,14 +503,14 @@ fn insert(
     connection.execute_cached(
         "INSERT INTO events(sequence,event_id,conversation_id,attempt_id,turn_id,event_json,event_timestamp,
         observation_trace_required,observation_statistics_required,observation_kind,observation_members_required,observation_turn_required,observation_trace_fact_required,observation_execution_required,
-        observation_readiness_missing,observation_trace_total,observation_statistics,observation_members,observation_member_anchor,
+        observation_trace_total,observation_statistics,observation_members,observation_member_anchor,
         observation_assistant_ledger,observation_tool_ledger,observation_tool_block,observation_tool_phase,observation_execution,observation_execution_owner,
         observation_occupancy,observation_source,observation_witness,observation_trace_fact,observation_trace_owner,
         observation_transcript,observation_turn_header,observation_turn_anchor,observation_turn_ordinal,observation_turn_prompt,observation_turn_prompt_positive,observation_unavailable)
-        VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29,?30,?31,?32,?33,?34,?35,?36,?37)",
+        VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29,?30,?31,?32,?33,?34,?35,?36)",
         params![event.sequence,event.event_id.as_str(),event.conversation_id.as_str(),event.attempt_id.as_ref().map(ToString::to_string),event.turn_id.as_ref().map(ToString::to_string),json,event.timestamp.to_rfc3339(),
             trace_anchor,observation_statistics::requires_statistics(event),Some(observation_event::native_kind(&event.event)),observation_members::requires_members(event),observation_turn::required(event),trace_fact_required,observation_execution::required(event),
-            !row.readiness,aggregate.and_then(|value|value.statistics.trace_total),aggregate.and_then(|value|value.statistics.statistics.as_ref()).map(|value|&value.bytes),aggregate.and_then(|value|value.members.as_ref()).map(|value|&value.bytes),aggregate.and_then(append_facts::Aggregates::member_anchor),
+            aggregate.and_then(|value|value.statistics.trace_total),aggregate.and_then(|value|value.statistics.statistics.as_ref()).map(|value|&value.bytes),aggregate.and_then(|value|value.members.as_ref()).map(|value|&value.bytes),aggregate.and_then(append_facts::Aggregates::member_anchor),
             row.assistant_ledger,occurrence.map(|value|value.ledger_position),occurrence.map(|value|value.block_index.get()),occurrence.and(phase),row.execution.as_ref().map(|value|&value.capture.bytes),row.execution.as_ref().map(|value|value.owner),
             row.occupancy,source.and_then(|value|value.inline_source.as_ref()),source.map(|value|&value.witness.bytes),row.trace.as_ref().map(|value|&value.bytes),row.trace.as_ref().and_then(|value|value.owner),
             row.transcript.map(TranscriptCursor::get),turn.and_then(|value|value.header.as_ref()),turn.and_then(|value|value.anchor),turn.and_then(|value|value.ordinal),turn.and_then(|value|value.prompt.as_ref()),turn.and_then(|value|value.prompt.as_ref()).is_some_and(|bytes|!bytes.is_empty()),!row.available])

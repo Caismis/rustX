@@ -683,25 +683,6 @@ fn final_model_rejects_foreign_envelopes_and_wrong_terminal_without_partial_fact
     }
 }
 
-type FinalReadiness = (Vec<(u64, bool, bool)>, Vec<(u64, bool)>);
-fn final_readiness(store: &SqliteConversationStore) -> FinalReadiness {
-    let connection = store.lock().unwrap();
-    let journal = connection
-        .prepare("SELECT e.sequence,NOT EXISTS(SELECT 1 FROM event_observation_readiness r WHERE r.sequence=e.sequence),COALESCE((SELECT hi>=e.sequence FROM event_observation_direct WHERE lo<=e.sequence ORDER BY lo DESC LIMIT 1),0) FROM events e WHERE e.sequence>(SELECT journal FROM observation_readiness_epoch) AND e.observation_readiness_missing=0 ORDER BY e.sequence")
-        .unwrap()
-        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
-        .unwrap()
-        .collect::<Result<Vec<_>, _>>()
-        .unwrap();
-    let transcript = connection
-        .prepare("SELECT t.position,NOT EXISTS(SELECT 1 FROM transcript_observation_readiness r WHERE r.position=t.position) FROM transcript_entries t WHERE t.position>(SELECT transcript FROM observation_readiness_epoch) AND t.observation_readiness_missing=0 ORDER BY t.position")
-        .unwrap()
-        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
-        .unwrap()
-        .collect::<Result<Vec<_>, _>>()
-        .unwrap();
-    (journal, transcript)
-}
 fn final_family_events(result: &CommittedModelTurn) -> Vec<&RuntimeEventEnvelope> {
     let mut events = vec![&result.provider, &result.canonical];
     if let Some(boundary) = &result.boundary {
@@ -798,12 +779,6 @@ fn final_model_shared_family_retains_terminal_and_tool_boundaries() {
             assert_eq!(attempt.event_kind, "attempt_completed");
             assert_eq!(fixture.store.presentation_frontier().unwrap(), before + 4);
         }
-        assert!(
-            final_readiness(&fixture.store)
-                .0
-                .iter()
-                .all(|(_, _, direct)| !direct)
-        );
     }
 }
 
@@ -874,9 +849,8 @@ fn final_model_adoption_family_keeps_assistant_when_more_than_eight_users_replac
             release.first_position,
             release.last_position,
             release.count,
-            release.transcript_count
         ),
-        (1, 13, 13, 13)
+        (1, 13, 13)
     );
     assert_eq!(release.head, canonical.head);
     let pending = shared.pending.as_ref().unwrap();
@@ -891,18 +865,7 @@ fn final_model_adoption_family_keeps_assistant_when_more_than_eight_users_replac
     assert_eq!(pending.total, 1);
     assert_eq!(pending.head[0].sequence, remaining.sequence.get());
     assert_eq!(fixture.store.load_canonical().unwrap().len(), 13);
-    fixture.store.mark_native_observation_ready(&shared).unwrap();
-    let state = final_readiness(&fixture.store);
-    let last = shared.journal_range.unwrap().1;
-    assert!(
-        state
-            .0
-            .iter()
-            .filter(|(sequence, _, _)| *sequence >= result.provider.sequence && *sequence <= last)
-            .all(|(_, ready, direct)| *ready && *direct)
-    );
     assert!(fixture.store.message_transcript_cursor(&remaining.message_id).unwrap().is_none());
-    assert!(state.1.iter().all(|(_, ready)| *ready));
 }
 
 #[test]
@@ -939,9 +902,6 @@ fn final_model_missing_or_corrupt_family_witness_never_restores_partial_receipts
                 vec![fixture.message.clone()]
             );
             assert_eq!(fixture.store.presentation_frontier().unwrap(), before + 4);
-            let state = final_readiness(&fixture.store);
-            assert!(state.0.iter().all(|(_, _, direct)| !direct));
-            assert!(state.1.iter().all(|(_, ready)| !ready));
         }
     }
 }
@@ -986,155 +946,6 @@ fn final_model_missing_pending_receipt_marks_the_entire_adoption_family_unavaila
     assert_eq!(pending.len(), 1);
     assert_eq!(pending[0].message_id, remaining.message_id);
     assert_eq!(fixture.store.load_canonical().unwrap().len(), 2);
-    let state = final_readiness(&fixture.store);
-    assert!(state.0.iter().all(|(_, _, direct)| !direct));
-    assert!(state.1.iter().all(|(_, ready)| !ready));
-}
-
-#[test]
-#[allow(clippy::too_many_lines)] // Keep shared TEMP release, rollback, and independent restart baseline in one scenario.
-fn final_model_family_release_is_one_transaction_and_failure_rolls_back_every_flag() {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("final-family-release.sqlite");
-    let conversation = ConversationId::generate();
-    let fixture = FinalFixture::with_store(
-        SqliteConversationStore::open(conversation.clone(), &path).unwrap(),
-    );
-    // Runtime presentation handles share their writer's TEMP publication epoch.
-    let reader = Arc::new(SqliteConversationStore::from_connection_owner(
-        conversation.clone(),
-        fixture.store.conn.clone(),
-    ));
-    let presentation = fixture.store.presentation_reader();
-    let result = fixture.settle(None).unwrap();
-    let shared = assert_final_shared_family(&result);
-    let original = final_readiness(&reader);
-    let (first, last) = shared.journal_range.unwrap();
-    assert_eq!(
-        presentation
-            .observation_ready_frontier(first - 1, last)
-            .unwrap(),
-        first - 1
-    );
-    // An independently opened owner starts from all committed native history,
-    // without inheriting this runtime's direct-delivery claims or TEMP rows.
-    let independent =
-        Arc::new(SqliteConversationStore::open_existing(conversation, &path).unwrap());
-    let independent_baseline = final_readiness(&independent);
-    assert_eq!(independent_baseline, (Vec::new(), Vec::new()));
-    assert_eq!(
-        independent
-            .observation_ready_frontier(first - 1, last)
-            .unwrap(),
-        last
-    );
-    assert!(
-        !independent
-            .observation_event_witness(last, last)
-            .unwrap()
-            .unwrap()
-            .native_direct
-    );
-    fixture.store.lock().unwrap().execute_batch(&format!(
-        "CREATE TEMP TRIGGER refuse_final_release BEFORE INSERT ON event_observation_direct WHEN NEW.hi={last} BEGIN SELECT RAISE(FAIL,'refuse final family release'); END;"
-    )).unwrap();
-    assert!(fixture.store.mark_native_observation_ready(&shared).is_err());
-    assert_eq!(final_readiness(&reader), original);
-    assert_eq!(final_readiness(&fixture.store), original);
-    assert_eq!(
-        presentation
-            .observation_ready_frontier(first - 1, last)
-            .unwrap(),
-        first - 1
-    );
-    assert_eq!(final_readiness(&independent), independent_baseline);
-    assert_eq!(
-        fixture.store.load_canonical().unwrap(),
-        vec![fixture.message.clone()]
-    );
-    fixture
-        .store
-        .lock()
-        .unwrap()
-        .execute_batch("DROP TRIGGER refuse_final_release")
-        .unwrap();
-    let snapshots = Arc::new(Mutex::new(Vec::new()));
-    fixture
-        .store
-        .lock()
-        .unwrap()
-        .commit_hook(Some({
-            let independent = independent.clone();
-            let snapshots = snapshots.clone();
-            move || {
-                // The shared owner is held by this COMMIT; inspect a separate
-                // connection here instead of recursively locking the writer.
-                snapshots
-                    .lock()
-                    .unwrap()
-                    .push(final_readiness(&independent));
-                false
-            }
-        }))
-        .unwrap();
-    fixture.store.mark_native_observation_ready(&shared).unwrap();
-    fixture
-        .store
-        .lock()
-        .unwrap()
-        .commit_hook(None::<fn() -> bool>)
-        .unwrap();
-    assert_eq!(
-        *snapshots.lock().unwrap(),
-        vec![independent_baseline.clone()],
-        "one TEMP release COMMIT; independent owner keeps its committed baseline"
-    );
-    let released = final_readiness(&reader);
-    assert_eq!(
-        &released.0[..usize::try_from(first - 1).unwrap()],
-        &original.0[..usize::try_from(first - 1).unwrap()]
-    );
-    assert!(
-        released
-            .0
-            .iter()
-            .filter(|(sequence, _, _)| *sequence >= first && *sequence <= last)
-            .all(|(_, ready, direct)| *ready && *direct)
-    );
-    assert!(released.1.iter().all(|(_, ready)| *ready));
-    assert_eq!(
-        presentation
-            .observation_ready_frontier(first - 1, last)
-            .unwrap(),
-        last
-    );
-    for sequence in first..=last {
-        assert!(
-            presentation
-                .observation_event_witness(sequence, last)
-                .unwrap()
-                .unwrap()
-                .native_direct
-        );
-    }
-    assert_eq!(final_readiness(&independent), independent_baseline);
-    assert!(
-        !independent
-            .observation_event_witness(last, last)
-            .unwrap()
-            .unwrap()
-            .native_direct
-    );
-    assert_eq!(
-        fixture
-            .store
-            .observation_ready_frontier(first - 1, last)
-            .unwrap(),
-        last
-    );
-    let changes = fixture.store.lock().unwrap().total_changes();
-    fixture.store.mark_native_observation_ready(&shared).unwrap();
-    assert_eq!(fixture.store.lock().unwrap().total_changes(), changes);
 }
 
 #[test]

@@ -12,7 +12,6 @@ fn witness() -> ObservationEventWitness {
         owner: None,
         auxiliary_call_id: None,
         occupancy: None,
-        native_direct: false,
         trace_total: Some(u64::MAX),
         source_unavailable: false,
         sequence: u64::MAX,
@@ -98,7 +97,7 @@ fn members() -> AttemptMemberCounts {
 fn compact_observation_records_preserve_public_bytes_tags_options_and_opaque_numbers() {
     let original = witness();
     let bytes = observation_event::encode_witness(&original).unwrap();
-    let restored = observation_event::decode_witness(&bytes, false, false, None).unwrap();
+    let restored = observation_event::decode_witness(&bytes, false, None).unwrap();
     assert_eq!(
         serde_json::to_vec(&restored).unwrap(),
         serde_json::to_vec(&original).unwrap()
@@ -176,7 +175,7 @@ fn compact_observation_borrowed_decoder_rejects_every_trailing_marker_and_trunca
     check(
         &original,
         &observation_event::encode_witness(&original).unwrap(),
-        |bytes| observation_event::decode_witness(bytes, false, false, None),
+        |bytes| observation_event::decode_witness(bytes, false, None),
     );
     let original = trace();
     check(
@@ -198,24 +197,19 @@ fn compact_observation_records_reject_old_json_wrong_arity_trailing_and_expanded
     let trace = trace();
     let members = members();
     assert!(
-        observation_event::decode_witness(
-            &serde_json::to_vec(&witness).unwrap(),
-            false,
-            false,
-            None
-        )
-        .is_err()
+        observation_event::decode_witness(&serde_json::to_vec(&witness).unwrap(), false, None)
+            .is_err()
     );
     assert!(observation_trace::decode_fact(&serde_json::to_vec(&trace).unwrap()).is_err());
     assert!(observation_members::decode(&serde_json::to_vec(&members).unwrap()).is_err());
     for bytes in [vec![0x90], vec![0x91, 0xc0]] {
-        assert!(observation_event::decode_witness(&bytes, false, false, None).is_err());
+        assert!(observation_event::decode_witness(&bytes, false, None).is_err());
         assert!(observation_trace::decode_fact(&bytes).is_err());
         assert!(observation_members::decode(&bytes).is_err());
     }
     let mut bytes = observation_event::encode_witness(&witness).unwrap();
     bytes.push(0xc0);
-    assert!(observation_event::decode_witness(&bytes, false, false, None).is_err());
+    assert!(observation_event::decode_witness(&bytes, false, None).is_err());
     let mut expanded = witness.clone();
     expanded.event_kind = "q".repeat(4000);
     let mut bytes = observation_event::encode_witness(&expanded).unwrap();
@@ -224,7 +218,7 @@ fn compact_observation_records_reject_old_json_wrong_arity_trailing_and_expanded
         .position(|part| part.iter().all(|byte| *byte == b'q'))
         .unwrap();
     bytes[offset..offset + 4000].fill(0);
-    assert!(observation_event::decode_witness(&bytes, false, false, None).is_err());
+    assert!(observation_event::decode_witness(&bytes, false, None).is_err());
     let bytes = encode_admitted(&(vec!["\u{0000}"; 4000],)).unwrap();
     let decoded: (Vec<String>,) = decode(&bytes).unwrap();
     assert!(bytes.len() < 16_384);
@@ -269,7 +263,7 @@ fn compact_observation_prescan_rejects_hostile_lengths_depth_and_non_json_types_
         .position(|part| part == needle)
         .unwrap();
     bytes[offset + 1..offset + 9].copy_from_slice(&f64::NAN.to_be_bytes());
-    assert!(observation_event::decode_witness(&bytes, false, false, None).is_err());
+    assert!(observation_event::decode_witness(&bytes, false, None).is_err());
 }
 
 #[test]
@@ -366,10 +360,8 @@ fn compact_witness_transcript_patch_preserves_native_terminal_when_derived_updat
     let mut expected = witness();
     expected.transcript_cursor = Some(cursor);
     assert_eq!(
-        serde_json::to_vec(
-            &observation_event::decode_witness(&patched, false, false, None).unwrap()
-        )
-        .unwrap(),
+        serde_json::to_vec(&observation_event::decode_witness(&patched, false, None).unwrap())
+            .unwrap(),
         serde_json::to_vec(&expected).unwrap()
     );
     connection.execute_batch("CREATE TEMP TRIGGER refuse_witness BEFORE UPDATE OF observation_witness ON events BEGIN SELECT RAISE(FAIL,'derived only'); END;").unwrap();
@@ -489,7 +481,6 @@ fn compact_observation_read_certificate_visits_normal_public_values_once() {
 fn admitted_witness(value: &ObservationEventWitness) -> Vec<u8> {
     encode_admitted(&(
         &value.occupancy,
-        value.native_direct,
         value.trace_total,
         value.source_unavailable,
         value.sequence,
@@ -524,8 +515,7 @@ fn compact_observation_read_certificate_keeps_dense_floats_and_wide_opaque_integ
         );
         validate_public(&value, 16_384).unwrap();
         let restored =
-            observation_event::decode_witness(&admitted_witness(&value), false, false, None)
-                .unwrap();
+            observation_event::decode_witness(&admitted_witness(&value), false, None).unwrap();
         assert_eq!(serde_json::to_vec(&restored).unwrap(), expected);
         assert!(observation_event::encode_witness(&value).is_err());
     }
@@ -574,8 +564,7 @@ fn compact_observation_read_certificate_preserves_exact_public_byte_boundary() {
         );
         assert_eq!(validate_public(&value, 16_384).is_ok(), size <= 16_384);
         assert_eq!(
-            observation_event::decode_witness(&admitted_witness(&value), false, false, None)
-                .is_ok(),
+            observation_event::decode_witness(&admitted_witness(&value), false, None).is_ok(),
             size <= 16_384
         );
     }

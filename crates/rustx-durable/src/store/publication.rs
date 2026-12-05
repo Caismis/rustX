@@ -13,9 +13,6 @@ use crate::{ConversationStoreError, TranscriptCommitReceipt, TranscriptCursor};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct PublicationAuditReceipt {
-    pub ready_through: Option<u64>,
-    /// Existing owner-published T prefix captured in this native transaction.
-    pub ready_t_through: Option<u64>,
     pub summary: PublicationAuditSummary,
     pub transcript_cursor: TranscriptCursor,
     pub header: crate::observation::TranscriptHeader,

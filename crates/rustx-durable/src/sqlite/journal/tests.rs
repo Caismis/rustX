@@ -1707,8 +1707,6 @@ fn t10_t19_derived_journal_body_failure_preserves_native_terminal_witness() {
         ))
         .unwrap();
     assert_eq!(event.sequence, 2);
-    store.mark_observation_ready(1, 2).unwrap();
-    assert_eq!(store.observation_ready_frontier(0, 2).unwrap(), 2);
     let witness = store.observation_event_witness(2, 2).unwrap().unwrap();
     assert_eq!(witness.event_kind, "attempt_failed");
     assert_eq!(witness.value["error"]["type"], "runtime");

@@ -1693,7 +1693,7 @@ pub(super) async fn runtime_with_model_at(
 }
 
 #[tokio::test]
-async fn missing_native_event_receipt_never_releases_individual_sources() {
+async fn missing_native_event_receipt_reports_observation_failure() {
     let dir = tempfile::tempdir().unwrap();
     let conversation = ConversationId::new("conv_436572e9-e9e5-7ce9-a5bb-dd7e28c1d862");
     let runtime = runtime_at(&dir, conversation.as_str(), Vec::new(), Vec::new())
@@ -1722,7 +1722,7 @@ async fn missing_native_event_receipt_never_releases_individual_sources() {
                 attempt_id: attempt.clone(),
                 error: crate::events::types::AttemptFailure::Runtime {
                     error: crate::runtime::types::RuntimeError::Internal {
-                        message: "terminal source release fixture".into(),
+                        message: "missing terminal receipt fixture".into(),
                     },
                 },
             },
@@ -1734,14 +1734,6 @@ async fn missing_native_event_receipt_never_releases_individual_sources() {
         .unwrap()
         .expect("failed terminal owns a real transcript position");
     assert_eq!(terminal_cursor.get(), cut.read.transcript);
-    let before_j = store
-        .observation_ready_frontier(0, failed.sequence)
-        .unwrap();
-    let before_t = store
-        .observation_transcript_ready_frontier(0, cut.read.transcript)
-        .unwrap();
-    assert!(before_j < failed.sequence);
-    assert!(before_t < cut.read.transcript);
     let observer = super::RuntimeObserver::new(&runtime.inner);
     for event in [&started, &failed] {
         assert!(
@@ -1749,7 +1741,7 @@ async fn missing_native_event_receipt_never_releases_individual_sources() {
             "the real durable writer supplies evidence"
         );
         // Lose the complete native evidence after commit, as when a family
-        // witness cannot be constructed. Each callback must leave J/T shut.
+        // witness cannot be constructed. The observer reports the missing receipt.
         crate::agent::observer::AgentExecutionObserver::observe_event(
             &observer,
             &attempt,
@@ -1757,18 +1749,6 @@ async fn missing_native_event_receipt_never_releases_individual_sources() {
             event.sequence,
             None,
             None,
-        );
-        assert_eq!(
-            store
-                .observation_ready_frontier(0, failed.sequence)
-                .unwrap(),
-            before_j
-        );
-        assert_eq!(
-            store
-                .observation_transcript_ready_frontier(0, cut.read.transcript)
-                .unwrap(),
-            before_t
         );
         assert!(
             matches!(

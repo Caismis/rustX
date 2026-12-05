@@ -40,11 +40,6 @@ impl RuntimeClientProjection {
                 },
             }];
         }
-        if !self.publication_state.installing_native_batch && witness.native_direct {
-            self.prepared_journal.remove(&witness.sequence);
-            self.prepared_outcomes.remove(&witness.sequence);
-            return Vec::new();
-        }
         if witness.source_unavailable {
             self.mark_observation_unavailable("native Journal display family unavailable".into());
         }

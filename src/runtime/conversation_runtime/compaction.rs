@@ -365,26 +365,6 @@ impl RuntimeInner {
             .is_installed()
         {
             fanout.source_failed();
-            return;
-        }
-        let Some(batch) = batch else {
-            fanout.source_failed();
-            return;
-        };
-        if let Some(canonical) = &batch.canonical
-            && self
-                .store
-                .mark_canonical_transcript_ready(canonical.first_position, canonical.last_position)
-                .is_err()
-        {
-            fanout.source_failed();
-            return;
-        }
-        if let Some((first, last)) = batch.journal_range {
-            match self.store.mark_observation_direct(first, last) {
-                Ok(()) => fanout.source_ready(last),
-                Err(_) => fanout.source_failed(),
-            }
         }
     }
 

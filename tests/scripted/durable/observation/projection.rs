@@ -400,8 +400,6 @@ fn t10_t12_t19_uncertain_projection_receipt_retains_the_original_publication_cut
     );
     assert_eq!(retained.read_cut, original.read_cut);
     assert_eq!(retained.journal_range, original.journal_range);
-    assert_eq!(retained.ready_before, original.ready_before);
-    assert_eq!(retained.ready_t_through, original.ready_t_through);
     assert_eq!(retained.trace_total, original.trace_total);
     assert_eq!(replay.completed.event, first.completed.event);
     assert_eq!(replay.completed.sequence, first.completed.sequence);
