@@ -3,7 +3,12 @@
 //! One row per task, keyed by its kind and id inside the Conversation. The
 //! `status` is the closed four-value vocabulary (`pending`, `running`,
 //! `waiting`, `terminal`); `due_at` is the Unix-millisecond instant at which a
-//! waiting task becomes eligible, and `record` is the kind's own JSON state.
+//! pending task becomes eligible, and `record` is the kind's own JSON state.
+//!
+//! `tasks_due` orders every kind by `(status, due_at, id)`, so a due page is
+//! one index range. `tasks_open` is the same order over the open tasks only,
+//! and `tasks_settled` over the dated settled ones; the row count of a kind is
+//! bounded by its own caps, so a count or a range delete stays bounded.
 
 use super::{encode, sql_error};
 use crate::ConversationStoreError;
@@ -66,7 +71,8 @@ pub fn read_task(
         .map_err(|error| sql_error("read task", &error))
 }
 
-/// Read the open (non-terminal) tasks of one kind in id order, at most `limit`.
+/// Read the open (non-terminal) tasks of one kind in `(due_at, id)` order,
+/// at most `limit`.
 pub fn read_open_tasks(
     connection: &rusqlite::Connection,
     conversation: &ConversationId,
@@ -77,7 +83,7 @@ pub fn read_open_tasks(
         .prepare_cached(
             "SELECT id, kind, status, due_at, record FROM tasks
              WHERE conversation_id = ?1 AND kind = ?2 AND status <> 'terminal'
-             ORDER BY id LIMIT ?3",
+             ORDER BY due_at, id LIMIT ?3",
         )
         .map_err(|error| sql_error("prepare open task read", &error))?;
     let rows = statement
@@ -88,6 +94,165 @@ pub fn read_open_tasks(
         .map_err(|error| sql_error("read open tasks", &error))?;
     rows.collect::<Result<Vec<_>, _>>()
         .map_err(|error| sql_error("read open task row", &error))
+}
+
+/// Store one task that must not exist yet. A row with the same kind and id is
+/// an error, so an identity is never reused.
+pub fn create_task(
+    connection: &rusqlite::Connection,
+    conversation: &ConversationId,
+    kind: &str,
+    id: &str,
+    status: &str,
+    due_at: Option<i64>,
+    record: &impl serde::Serialize,
+) -> Result<(), ConversationStoreError> {
+    let record = encode(record, "task")?;
+    connection
+        .execute(
+            "INSERT INTO tasks(conversation_id, id, kind, status, due_at, record)
+             VALUES(?1, ?2, ?3, ?4, ?5, ?6)",
+            rusqlite::params![conversation.as_str(), id, kind, status, due_at, record],
+        )
+        .map_err(|error| sql_error("create task", &error))?;
+    Ok(())
+}
+
+/// Delete one task. Nothing is reported when it is already absent.
+pub fn delete_task(
+    connection: &rusqlite::Connection,
+    conversation: &ConversationId,
+    kind: &str,
+    id: &str,
+) -> Result<(), ConversationStoreError> {
+    connection
+        .execute(
+            "DELETE FROM tasks WHERE conversation_id = ?1 AND kind = ?2 AND id = ?3",
+            rusqlite::params![conversation.as_str(), kind, id],
+        )
+        .map_err(|error| sql_error("delete task", &error))?;
+    Ok(())
+}
+
+/// Delete every task of one kind whose id is at or after `from` and before
+/// `before`, and return how many rows went away.
+pub fn delete_tasks_between(
+    connection: &rusqlite::Connection,
+    conversation: &ConversationId,
+    kind: &str,
+    from: &str,
+    before: &str,
+) -> Result<usize, ConversationStoreError> {
+    connection
+        .execute(
+            "DELETE FROM tasks WHERE conversation_id = ?1 AND kind = ?2 AND id >= ?3 AND id < ?4",
+            rusqlite::params![conversation.as_str(), kind, from, before],
+        )
+        .map_err(|error| sql_error("delete task range", &error))
+}
+
+/// Count the tasks of one kind, optionally of one status.
+pub fn count_tasks(
+    connection: &rusqlite::Connection,
+    conversation: &ConversationId,
+    kind: &str,
+    status: Option<&str>,
+) -> Result<u64, ConversationStoreError> {
+    let count: i64 = connection
+        .query_row(
+            "SELECT COUNT(*) FROM tasks
+             WHERE conversation_id = ?1 AND kind = ?2 AND (?3 IS NULL OR status = ?3)",
+            rusqlite::params![conversation.as_str(), kind, status],
+            |row| row.get(0),
+        )
+        .map_err(|error| sql_error("count tasks", &error))?;
+    u64::try_from(count).map_err(|_| ConversationStoreError::SequenceExhausted)
+}
+
+/// Read the tasks of one kind and status whose id is at or after `from` and
+/// before `before`, in id order, at most `limit`.
+pub fn read_tasks_between(
+    connection: &rusqlite::Connection,
+    conversation: &ConversationId,
+    kind: &str,
+    status: Option<&str>,
+    from: &str,
+    before: &str,
+    limit: u32,
+) -> Result<Vec<Task>, ConversationStoreError> {
+    let mut statement = connection
+        .prepare_cached(
+            "SELECT id, kind, status, due_at, record FROM tasks
+             WHERE conversation_id = ?1 AND kind = ?2 AND (?3 IS NULL OR status = ?3)
+               AND id >= ?4 AND id < ?5
+             ORDER BY id LIMIT ?6",
+        )
+        .map_err(|error| sql_error("prepare task range read", &error))?;
+    let rows = statement
+        .query_map(
+            rusqlite::params![conversation.as_str(), kind, status, from, before, limit],
+            task_row,
+        )
+        .map_err(|error| sql_error("read task range", &error))?;
+    rows.collect::<Result<Vec<_>, _>>()
+        .map_err(|error| sql_error("read task range row", &error))
+}
+
+/// Read the last task of one kind whose id is at or after `from` and before
+/// `before`, in id order.
+pub fn read_last_task_between(
+    connection: &rusqlite::Connection,
+    conversation: &ConversationId,
+    kind: &str,
+    from: &str,
+    before: &str,
+) -> Result<Option<Task>, ConversationStoreError> {
+    connection
+        .query_row(
+            "SELECT id, kind, status, due_at, record FROM tasks
+             WHERE conversation_id = ?1 AND kind = ?2 AND id >= ?3 AND id < ?4
+             ORDER BY id DESC LIMIT 1",
+            rusqlite::params![conversation.as_str(), kind, from, before],
+            task_row,
+        )
+        .optional()
+        .map_err(|error| sql_error("read last task", &error))
+}
+
+/// Set the due instant of one task, or clear it with `None`.
+pub fn set_task_due(
+    connection: &rusqlite::Connection,
+    conversation: &ConversationId,
+    kind: &str,
+    id: &str,
+    due_at: Option<i64>,
+) -> Result<(), ConversationStoreError> {
+    connection
+        .execute(
+            "UPDATE tasks SET due_at = ?4 WHERE conversation_id = ?1 AND kind = ?2 AND id = ?3",
+            rusqlite::params![conversation.as_str(), kind, id, due_at],
+        )
+        .map_err(|error| sql_error("set task due", &error))?;
+    Ok(())
+}
+
+/// Read the earliest dated task of one kind and status by `(due_at, id)`.
+pub fn read_earliest_task(
+    connection: &rusqlite::Connection,
+    conversation: &ConversationId,
+    kind: &str,
+    status: &str,
+) -> Result<Option<Task>, ConversationStoreError> {
+    connection
+        .query_row(
+            "SELECT id, kind, status, due_at, record FROM tasks
+             WHERE conversation_id = ?1 AND kind = ?2 AND status = ?3 AND due_at IS NOT NULL
+             ORDER BY due_at, id LIMIT 1",
+            rusqlite::params![conversation.as_str(), kind, status],
+            task_row,
+        )
+        .optional()
+        .map_err(|error| sql_error("read earliest task", &error))
 }
 
 fn task_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Task> {
@@ -102,7 +267,11 @@ fn task_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Task> {
 
 #[cfg(test)]
 mod tests {
-    use super::{PENDING, RUNNING, TERMINAL, put_task, read_open_tasks, read_task};
+    use super::{
+        PENDING, RUNNING, TERMINAL, WAITING, count_tasks, create_task, delete_task,
+        delete_tasks_between, put_task, read_earliest_task, read_last_task_between,
+        read_open_tasks, read_task, read_tasks_between, set_task_due,
+    };
     use crate::sqlite::SqliteConversationStore;
     use rustx_types::runtime::identity::ConversationId;
 
@@ -156,6 +325,139 @@ mod tests {
         assert_eq!(
             read_task(&connection, &conversation, "hook_occurrence", "occ:0").expect("other kind"),
             None
+        );
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)] // Walks every helper once, in order.
+    fn due_order_ranges_and_counts_follow_the_indexed_columns() {
+        let conversation = ConversationId::generate();
+        let store = SqliteConversationStore::in_memory(conversation.clone()).expect("store");
+        let connection = store.lock().expect("lock");
+        for (id, status, due_at) in [
+            ("00000000000000000003", TERMINAL, Some(30)),
+            ("00000000000000000001", PENDING, Some(20)),
+            ("00000000000000000002", WAITING, None),
+            ("00000000000000000004", PENDING, None),
+        ] {
+            put_task(
+                &connection,
+                &conversation,
+                "schedule",
+                id,
+                status,
+                due_at,
+                &serde_json::json!({ "id": id }),
+            )
+            .expect("store");
+        }
+        // Open order is (due_at, id); SQLite sorts a NULL due instant first.
+        assert_eq!(
+            read_open_tasks(&connection, &conversation, "schedule", 16)
+                .expect("open")
+                .iter()
+                .map(|task| task.id.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "00000000000000000002",
+                "00000000000000000004",
+                "00000000000000000001"
+            ]
+        );
+        assert_eq!(
+            read_earliest_task(&connection, &conversation, "schedule", TERMINAL)
+                .expect("earliest")
+                .expect("dated")
+                .id,
+            "00000000000000000003"
+        );
+        assert_eq!(
+            read_tasks_between(
+                &connection,
+                &conversation,
+                "schedule",
+                Some(PENDING),
+                "00000000000000000002",
+                "00000000000000000009",
+                16
+            )
+            .expect("range")
+            .iter()
+            .map(|task| task.id.as_str())
+            .collect::<Vec<_>>(),
+            ["00000000000000000004"]
+        );
+        assert_eq!(
+            read_last_task_between(
+                &connection,
+                &conversation,
+                "schedule",
+                "",
+                "00000000000000000009"
+            )
+            .expect("last")
+            .expect("present")
+            .id,
+            "00000000000000000004"
+        );
+        assert_eq!(
+            count_tasks(&connection, &conversation, "schedule", None).expect("all"),
+            4
+        );
+        assert_eq!(
+            count_tasks(&connection, &conversation, "schedule", Some(PENDING)).expect("pending"),
+            2
+        );
+        set_task_due(
+            &connection,
+            &conversation,
+            "schedule",
+            "00000000000000000001",
+            None,
+        )
+        .expect("clear");
+        assert!(
+            read_earliest_task(&connection, &conversation, "schedule", PENDING)
+                .expect("none")
+                .is_none()
+        );
+        assert_eq!(
+            delete_tasks_between(
+                &connection,
+                &conversation,
+                "schedule",
+                "00000000000000000002",
+                "00000000000000000009"
+            )
+            .expect("delete"),
+            3
+        );
+        assert_eq!(
+            count_tasks(&connection, &conversation, "schedule", None).expect("one left"),
+            1
+        );
+        assert!(
+            create_task(
+                &connection,
+                &conversation,
+                "schedule",
+                "00000000000000000001",
+                PENDING,
+                None,
+                &"dup"
+            )
+            .is_err()
+        );
+        delete_task(
+            &connection,
+            &conversation,
+            "schedule",
+            "00000000000000000001",
+        )
+        .expect("delete");
+        assert_eq!(
+            count_tasks(&connection, &conversation, "schedule", None).expect("empty"),
+            0
         );
     }
 

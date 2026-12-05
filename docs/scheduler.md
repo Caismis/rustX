@@ -287,6 +287,16 @@ retention do not. Workflow bodies/effects/results use the same 30-day/200-row
 display retention, while compact start identities survive for deduplication. Ordinary pending
 Human/other-producer messages do not consume this Scheduler-specific quota.
 
+Schedule state has no tables of its own. Each definition is one `schedule`
+task (id = its zero-padded ordinal, `pending`/`waiting`/`terminal` by state,
+next or completion instant in `due_at`, the whole snapshot as its record); the
+ordinal and generation counters are one `schedule-control` document; committed
+commands are `done` submissions in the `schedule:<scope>` channel keyed by
+command id; a Workflow start is one `scheduled_start` task (the bounded head)
+plus one `scheduled-payload` document (contract, arguments, and the Return as an
+append); and each effect is one `scheduled_effect` task whose id is
+`<start>/<ordinal>/<node-key>`.
+
 Enabled schedules and nonterminal Workflow starts block Session deletion, even
 when the schedule definition no longer exists. Fresh deletion preflight includes the
 Scheduler generation in its revision; retirement and the counted commit permit

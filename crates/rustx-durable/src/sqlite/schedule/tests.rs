@@ -53,6 +53,32 @@ fn schedule_reader_does_not_install_write_workspace() {
     assert_eq!(temporary_objects, 0);
 }
 
+#[test]
+fn schedule_state_lives_in_the_generic_tables_only() {
+    let (store, _, _) = fixture();
+    let connection = store.lock().unwrap();
+    for table in [
+        "schedule_control",
+        "schedules",
+        "schedule_commands",
+        "scheduled_workflow_starts",
+        "scheduled_workflow_effects",
+    ] {
+        assert!(
+            !crate::sqlite::schema::has_table(&connection, table).unwrap(),
+            "{table}"
+        );
+    }
+    let indexes: u64 = connection
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_schema WHERE type='index' AND name='pending_scheduler_correlation'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(indexes, 1);
+}
+
 fn command(id: &str, mutation: ScheduleMutation) -> ScheduleCommand {
     ScheduleCommand {
         command_id: id.into(),
@@ -304,9 +330,11 @@ fn semantic_noop_preserves_revision_generation_and_receipt_count() {
     let receipts: u64 = store
         .lock()
         .unwrap()
-        .query_row("SELECT COUNT(*) FROM schedule_commands", [], |row| {
-            row.get(0)
-        })
+        .query_row(
+            "SELECT COUNT(*) FROM submissions WHERE channel LIKE 'schedule:%'",
+            [],
+            |row| row.get(0),
+        )
         .unwrap();
     assert_eq!(receipts, 1);
 }
@@ -606,12 +634,14 @@ fn due_headers_page_past_a_blocked_prefix_without_decoding_definitions() {
     assert_eq!(second.candidates.len(), 1);
     assert_eq!(second.candidates[0].id, later.id);
     assert!(second.next.is_none());
+    // A definition that no longer decodes must still page by its indexed
+    // header fields; the record stays valid JSON.
     store
         .lock()
         .unwrap()
         .execute(
-            "UPDATE schedules SET snapshot_json='invalid body' WHERE ordinal=?1",
-            [later.id.ordinal],
+            "UPDATE tasks SET record=json_set(record,'$.target','invalid body') WHERE kind='schedule' AND id=?1",
+            [super::schedule_task_id(later.id.ordinal)],
         )
         .unwrap();
     assert_eq!(
@@ -1019,7 +1049,7 @@ fn receipt_failure_rolls_back_mutation_ordinal_generation_and_request_charge() {
             timing: after(),
         },
     );
-    store.lock().unwrap().execute_batch("CREATE TRIGGER reject_schedule_receipt BEFORE INSERT ON schedule_commands BEGIN SELECT RAISE(ABORT,'receipt fault'); END;").unwrap();
+    store.lock().unwrap().execute_batch("CREATE TRIGGER reject_schedule_receipt BEFORE INSERT ON submissions WHEN NEW.channel LIKE 'schedule:%' BEGIN SELECT RAISE(ABORT,'receipt fault'); END;").unwrap();
     assert!(
         store
             .schedule_command(&binding, &make, &clock, &authority)

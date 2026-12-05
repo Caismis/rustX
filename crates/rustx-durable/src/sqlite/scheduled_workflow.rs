@@ -13,8 +13,9 @@ use crate::workflow::scheduled::{
 };
 use crate::{ConversationStoreError, ScheduledWorkflowStore};
 use chrono::{DateTime, Utc};
-use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
+use rusqlite::{Connection, Transaction, TransactionBehavior, params};
 use rustx_types::events::types::RuntimeEvent;
+use rustx_types::runtime::identity::ConversationId;
 use rustx_types::runtime::workflow::{WorkflowNodeInstance, WorkflowRunId, WorkflowRunOrigin};
 use sha2::{Digest, Sha256};
 
@@ -22,36 +23,80 @@ use sha2::{Digest, Sha256};
 fn sql(e: rusqlite::Error) -> ConversationStoreError {
     storage(format!("scheduled Workflow: {e}"))
 }
-pub fn create_schema(c: &Connection) -> Result<(), ConversationStoreError> {
-    c.execute_batch("CREATE TABLE IF NOT EXISTS scheduled_workflow_starts(start_id TEXT PRIMARY KEY,schedule_ordinal INTEGER NOT NULL,state TEXT NOT NULL,accepted_at TEXT NOT NULL,settled_at TEXT,head_json TEXT NOT NULL,contract_json TEXT,args_json TEXT,result_json TEXT);
-        CREATE INDEX IF NOT EXISTS scheduled_workflow_pending ON scheduled_workflow_starts(state,accepted_at,start_id);
-        CREATE INDEX IF NOT EXISTS scheduled_workflow_schedule ON scheduled_workflow_starts(schedule_ordinal,state,start_id);
-        CREATE INDEX IF NOT EXISTS scheduled_workflow_completed ON scheduled_workflow_starts(settled_at,start_id) WHERE state='settled' AND contract_json IS NOT NULL;
-        CREATE TABLE IF NOT EXISTS scheduled_workflow_effects(start_id TEXT NOT NULL,node_key TEXT NOT NULL,ordinal INTEGER NOT NULL,effect_json TEXT NOT NULL,PRIMARY KEY(start_id,node_key),UNIQUE(start_id,ordinal),FOREIGN KEY(start_id) REFERENCES scheduled_workflow_starts(start_id));").map_err(sql)
+pub const START_KIND: &str = "scheduled_start";
+pub const EFFECT_KIND: &str = "scheduled_effect";
+const PAYLOAD_KIND: &str = "scheduled-payload";
+/// The id range of one start's effects: `{start}/{ordinal:020}/{node_key}`
+/// sorts by ordinal, and every id starts with `{start}/` while `{start}0` is
+/// the first id after that range because `'/' < '0'`.
+fn effect_range(start: &ScheduledWorkflowStartId) -> (String, String) {
+    let start = start.as_str();
+    (format!("{start}/"), format!("{start}0"))
 }
-fn state(s: &ScheduledWorkflowState) -> &'static str {
-    match s {
-        ScheduledWorkflowState::Accepted { .. } => "accepted",
-        ScheduledWorkflowState::Claimed { .. } => "claimed",
-        ScheduledWorkflowState::Settled { .. } => "settled",
+fn effect_id(start: &ScheduledWorkflowStartId, ordinal: u64, node_key: &str) -> String {
+    format!("{}/{ordinal:020}/{node_key}", start.as_str())
+}
+fn node_suffix(id: &str) -> &str {
+    &id[id.len().saturating_sub(64)..]
+}
+
+/// The task status of one start from its durable state.
+fn status(state: &ScheduledWorkflowState) -> &'static str {
+    match state {
+        ScheduledWorkflowState::Accepted { .. } => crate::records::tasks::PENDING,
+        ScheduledWorkflowState::Claimed { .. } => crate::records::tasks::RUNNING,
+        ScheduledWorkflowState::Settled { .. } => crate::records::tasks::TERMINAL,
     }
 }
+
+/// The due column of one start: its acceptance instant while it is open, so
+/// the open FIFO order is `(accepted_at, id)`, and its settlement instant once
+/// it is terminal, so retention can order the settled starts. Pruning clears
+/// the column, which is how a settled start stops being retention-eligible.
+fn due_at(head: &ScheduledWorkflowHead) -> i64 {
+    match &head.state {
+        ScheduledWorkflowState::Accepted { .. } | ScheduledWorkflowState::Claimed { .. } => {
+            head.accepted_at.timestamp_millis()
+        }
+        ScheduledWorkflowState::Settled { settled_at, .. } => settled_at.timestamp_millis(),
+    }
+}
+
+/// The payload's base revision: the exact contract and arguments text, kept
+/// as they were admitted.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Payload {
+    contract: Box<serde_json::value::RawValue>,
+    arguments: Box<serde_json::value::RawValue>,
+}
+
+/// Read the head of one start, checking its stored size and identity. The task
+/// row's status is the index of the head's state, so the two must agree.
 pub fn head(
     c: &Connection,
     id: &ScheduledWorkflowStartId,
 ) -> Result<Option<ScheduledWorkflowHead>, ConversationStoreError> {
-    let row:Option<(String,Option<String>)>=c.query_row("SELECT state,CASE WHEN length(CAST(head_json AS BLOB))<=16384 THEN head_json END FROM scheduled_workflow_starts WHERE start_id=?1",[id.as_str()],|row|Ok((row.get(0)?,row.get(1)?))).optional().map_err(sql)?;
-    let Some((stored, json)) = row else {
+    let Some(task) =
+        crate::records::tasks::read_task(c, &conversation_of(c)?, START_KIND, id.as_str())?
+    else {
         return Ok(None);
     };
-    let h: ScheduledWorkflowHead = decode(
-        &json.ok_or_else(|| storage("scheduled header exceeds native bound"))?,
-        "scheduled start header",
-    )?;
-    if h.id != *id
+    decode_head(&task, id)
+}
+
+/// Decode one start task's record as its head.
+fn decode_head(
+    task: &crate::records::tasks::Task,
+    id: &ScheduledWorkflowStartId,
+) -> Result<Option<ScheduledWorkflowHead>, ConversationStoreError> {
+    if task.record.len() > 16384 {
+        return Err(storage("scheduled header exceeds native bound"));
+    }
+    let h: ScheduledWorkflowHead = decode(&task.record, "scheduled start header")?;
+    if &h.id != id
         || ScheduledWorkflowStartId::for_trigger(&h.trigger_id) != h.id
         || h.run_id.invocation != 1
-        || state(&h.state) != stored
+        || status(&h.state) != task.status
         || h.run_id.conversation_id != h.binding.conversation_id
         || !matches!(&h.run_id.origin,WorkflowRunOrigin::Scheduled{start_id} if start_id==id)
         || h.trigger_id.schedule_id.conversation_id != h.binding.conversation_id
@@ -61,27 +106,53 @@ pub fn head(
     Ok(Some(h))
 }
 
-fn save(tx: &Transaction<'_>, h: &ScheduledWorkflowHead) -> Result<(), ConversationStoreError> {
+/// Decode one start task row as its head, without knowing its id beforehand.
+pub fn head_of(
+    task: &crate::records::tasks::Task,
+) -> Result<ScheduledWorkflowHead, ConversationStoreError> {
+    let id = ScheduledWorkflowStartId::try_from(task.id.clone()).map_err(storage)?;
+    decode_head(task, &id)?.ok_or_else(|| storage("pending scheduled identity disappeared"))
+}
+
+/// The conversation whose store owns this connection.
+fn conversation_of(c: &Connection) -> Result<ConversationId, ConversationStoreError> {
+    Ok(ConversationId::new(
+        c.query_row(
+            "SELECT conversation_id FROM rustx_store WHERE id=1",
+            [],
+            |row| row.get::<_, String>(0),
+        )
+        .map_err(sql)?,
+    ))
+}
+
+fn save(tx: &Connection, h: &ScheduledWorkflowHead) -> Result<(), ConversationStoreError> {
+    let conversation = &h.binding.conversation_id;
     let json = encode(h, "scheduled start header")?;
     if json.len() > 16384 {
         return Err(ConversationStoreError::ResourceBoundExceeded(
             "scheduled start header".into(),
         ));
     }
-    let settled = match &h.state {
-        ScheduledWorkflowState::Settled { settled_at, .. } => Some(settled_at.to_rfc3339()),
-        _ => None,
-    };
-    tx.execute("UPDATE scheduled_workflow_starts SET state=?2,settled_at=?3,head_json=?4 WHERE start_id=?1",params![h.id.as_str(),state(&h.state),settled,json]).map_err(sql)?;
+    crate::records::tasks::put_task(
+        tx,
+        conversation,
+        START_KIND,
+        h.id.as_str(),
+        status(&h.state),
+        Some(due_at(h)),
+        h,
+    )?;
     // Settlement changes outstanding Scheduler capacity, even after the definition was pruned.
-    super::schedule::advance_generation(tx)?;
+    super::schedule::advance_generation(tx, conversation)?;
     if let ScheduledWorkflowState::Settled { settled_at, .. } = &h.state {
-        super::schedule::prune(tx, *settled_at)?;
+        super::schedule::prune(tx, conversation, *settled_at)?;
     }
     Ok(())
 }
 pub fn accept_tx(
     tx: &Transaction<'_>,
+    conversation: &ConversationId,
     binding: &ScheduleBinding,
     trigger: ScheduleTriggerId,
     contract: &PinnedScheduledWorkflow,
@@ -124,9 +195,180 @@ pub fn accept_tx(
         native_quiescence_proven: false,
         result_digest: None,
     };
-    tx.execute("INSERT INTO scheduled_workflow_starts(start_id,schedule_ordinal,state,accepted_at,settled_at,head_json,contract_json,args_json) VALUES(?1,?2,'accepted',?3,NULL,?4,?5,?6)",params![h.id.as_str(),h.trigger_id.schedule_id.ordinal,now.to_rfc3339(),encode(&h,"scheduled start header")?,contract_json,args_json]).map_err(sql)?;
+    crate::records::tasks::put_task(
+        tx,
+        conversation,
+        START_KIND,
+        h.id.as_str(),
+        status(&h.state),
+        Some(due_at(&h)),
+        &h,
+    )?;
+    let payload = Payload {
+        contract: raw(contract_json),
+        arguments: raw(args_json),
+    };
+    crate::records::documents::put_document_base(
+        tx,
+        conversation.as_str(),
+        PAYLOAD_KIND,
+        h.id.as_str(),
+        &encode(&payload, "scheduled payload")?,
+    )?;
     Ok(h)
 }
+
+/// Wrap one exact JSON text so a document stores it verbatim.
+fn raw(json: String) -> Box<serde_json::value::RawValue> {
+    serde_json::value::RawValue::from_string(json).expect("serialized JSON")
+}
+
+/// Drop the payload and effects of one settled start, keeping its head so the
+/// start keeps its lifetime identity, and return how many items went away.
+pub fn prune_start(
+    tx: &Connection,
+    conversation: &ConversationId,
+    id: &str,
+) -> Result<usize, ConversationStoreError> {
+    let (from, before) =
+        effect_range(&ScheduledWorkflowStartId::try_from(id.to_owned()).map_err(storage)?);
+    let effects =
+        crate::records::tasks::delete_tasks_between(tx, conversation, EFFECT_KIND, &from, &before)?;
+    crate::records::documents::retire_document(tx, conversation.as_str(), PAYLOAD_KIND, id)?;
+    crate::records::tasks::set_task_due(tx, conversation, START_KIND, id, None)?;
+    Ok(effects + 1)
+}
+
+/// The bounded payload of one start, or `None` for a pruned one. The result
+/// is the payload's one append revision.
+fn payload(
+    tx: &Connection,
+    conversation: &ConversationId,
+    id: &ScheduledWorkflowStartId,
+) -> Result<Option<(Payload, Option<String>)>, ConversationStoreError> {
+    let Some(value) = crate::records::documents::read_document(
+        tx,
+        conversation.as_str(),
+        PAYLOAD_KIND,
+        id.as_str(),
+    )?
+    else {
+        return Ok(None);
+    };
+    let base: Payload = decode(&value.content, "scheduled payload")?;
+    let result = match value.appends.as_slice() {
+        [] => None,
+        [result] => Some(result.clone()),
+        _ => return Err(storage("scheduled payload has more than one Return")),
+    };
+    Ok(Some((base, result)))
+}
+
+/// Decode one stored payload under its read-time bounds. The contract, the
+/// arguments and the Return are each bounded separately, exactly as they were
+/// bounded at admission.
+type DecodedPayload = (
+    Option<PinnedScheduledWorkflow>,
+    Option<serde_json::Value>,
+    Option<serde_json::Value>,
+);
+fn decode_payload(
+    payload: (Payload, Option<String>),
+) -> Result<DecodedPayload, ConversationStoreError> {
+    let (
+        Payload {
+            contract,
+            arguments,
+        },
+        result,
+    ) = payload;
+    let contract_text = contract.get();
+    let arguments_text = arguments.get();
+    if contract_text.len() > crate::workflow::scheduled::MAX_SCHEDULED_WORKFLOW_CONTRACT_BYTES
+        || arguments_text.len() > 16384
+    {
+        return Err(storage(
+            "nonterminal scheduled start lost its bounded contract",
+        ));
+    }
+    Ok((
+        Some(decode(contract_text, "pinned scheduled Workflow")?),
+        Some(decode(arguments_text, "scheduled arguments")?),
+        match result {
+            Some(result) if result.len() <= 65536 => Some(decode(&result, "scheduled result")?),
+            Some(_) => return Err(storage("scheduled Return exceeds native bound")),
+            None => None,
+        },
+    ))
+}
+
+/// The ordinal encoded in one effect id.
+fn effect_ordinal(task: &crate::records::tasks::Task) -> Result<u64, ConversationStoreError> {
+    task.id
+        .rsplit_once('/')
+        .and_then(|(prefix, _)| prefix.rsplit_once('/').map(|(_, ordinal)| ordinal))
+        .and_then(|ordinal| ordinal.parse().ok())
+        .ok_or_else(|| storage("invalid scheduled effect identity"))
+}
+
+/// The effect receipt of one node inside one start, if it exists.
+fn effect_at(
+    tx: &Connection,
+    conversation: &ConversationId,
+    start: &ScheduledWorkflowStartId,
+    node: &WorkflowNodeInstance,
+) -> Result<Option<crate::records::tasks::Task>, ConversationStoreError> {
+    let (from, before) = effect_range(start);
+    let key = node_key(node);
+    Ok(crate::records::tasks::read_tasks_between(
+        tx,
+        conversation,
+        EFFECT_KIND,
+        None,
+        &from,
+        &before,
+        4096,
+    )?
+    .into_iter()
+    .find(|task| node_suffix(&task.id) == key))
+}
+
+/// Read one page of a start's effects after `after`, each checked against the
+/// identity in its id and the start's run.
+fn read_effects(
+    tx: &Connection,
+    conversation: &ConversationId,
+    h: &ScheduledWorkflowHead,
+    after: u64,
+    limit: u32,
+) -> Result<Vec<ScheduledWorkflowEffect>, ConversationStoreError> {
+    let (_, before) = effect_range(&h.id);
+    crate::records::tasks::read_tasks_between(
+        tx,
+        conversation,
+        EFFECT_KIND,
+        None,
+        &format!("{}/{:020}", h.id.as_str(), after.saturating_add(1)),
+        &before,
+        limit,
+    )?
+    .into_iter()
+    .map(|task| {
+        if task.record.len() > 4096 {
+            return Err(storage("scheduled effect exceeds native bound"));
+        }
+        let effect: ScheduledWorkflowEffect = decode(&task.record, "scheduled effect")?;
+        if effect_ordinal(&task)? != effect.ordinal
+            || node_suffix(&task.id) != node_key(&effect.node)
+            || effect.node.block.run != h.run_id
+        {
+            return Err(storage("scheduled effect identity differs"));
+        }
+        Ok(effect)
+    })
+    .collect()
+}
+
 fn require_claim(
     c: &Connection,
     claim: &ClaimedScheduledWorkflow,
@@ -158,13 +400,10 @@ impl ScheduledWorkflowStore for SqliteConversationStore {
             if h.binding.conversation_id != self.conversation_id {
                 return Err(storage("foreign scheduled start"));
             }
-            let (contract,args,result):(Option<String>,Option<String>,Option<String>)=tx.query_row("SELECT CASE WHEN length(CAST(contract_json AS BLOB))<=65536 THEN contract_json END,CASE WHEN length(CAST(args_json AS BLOB))<=16384 THEN args_json END,CASE WHEN length(CAST(result_json AS BLOB))<=65536 THEN result_json END FROM scheduled_workflow_starts WHERE start_id=?1",[id.as_str()],|row|Ok((row.get(0)?,row.get(1)?,row.get(2)?))).map_err(sql)?;
-            let contract = contract
-                .map(|json| decode(&json, "pinned scheduled Workflow"))
-                .transpose()?;
-            let arguments = args
-                .map(|json| decode(&json, "scheduled arguments"))
-                .transpose()?;
+            let (contract, arguments, result) = match payload(tx, &self.conversation_id, id)? {
+                Some(payload) => decode_payload(payload)?,
+                None => (None, None, None),
+            };
             if !matches!(h.state, ScheduledWorkflowState::Settled { .. })
                 && (contract.is_none() || arguments.is_none())
             {
@@ -176,12 +415,11 @@ impl ScheduledWorkflowStore for SqliteConversationStore {
                 head: h,
                 contract,
                 arguments,
-                result: result
-                    .map(|json| decode(&json, "scheduled result"))
-                    .transpose()?,
+                result,
             }))
         })
     }
+
     fn scheduled_workflow_pending(
         &self,
         limit: u32,
@@ -192,14 +430,12 @@ impl ScheduledWorkflowStore for SqliteConversationStore {
             ));
         }
         let c = self.lock()?;
-        let ids:Vec<String>=c.prepare("SELECT start_id FROM scheduled_workflow_starts WHERE state IN ('accepted','claimed') ORDER BY accepted_at,start_id LIMIT ?1").map_err(sql)?.query_map([limit],|r|r.get(0)).map_err(sql)?.collect::<Result<_,_>>().map_err(sql)?;
-        ids.into_iter()
-            .map(|id| {
-                let id = ScheduledWorkflowStartId::try_from(id).map_err(storage)?;
-                head(&c, &id)?.ok_or_else(|| storage("pending scheduled identity disappeared"))
-            })
+        crate::records::tasks::read_open_tasks(&c, &self.conversation_id, START_KIND, limit)?
+            .iter()
+            .map(head_of)
             .collect()
     }
+
     fn scheduled_workflow_claim(
         &self,
         id: &ScheduledWorkflowStartId,
@@ -224,7 +460,20 @@ impl ScheduledWorkflowStore for SqliteConversationStore {
         {
             return Ok(None);
         }
-        let (contract,args):(String,String)=tx.query_row("SELECT contract_json,args_json FROM scheduled_workflow_starts WHERE start_id=?1 AND length(CAST(contract_json AS BLOB))<=65536 AND length(CAST(args_json AS BLOB))<=16384",[id.as_str()],|r|Ok((r.get(0)?,r.get(1)?))).map_err(sql)?;
+        let (contract, args) = match payload(&tx, &self.conversation_id, id)? {
+            Some((
+                Payload {
+                    contract,
+                    arguments,
+                },
+                _,
+            )) => (contract.to_string(), arguments.to_string()),
+            None => {
+                return Err(storage(
+                    "nonterminal scheduled start lost its bounded contract",
+                ));
+            }
+        };
         let persisted: PinnedScheduledWorkflow = decode(&contract, "scheduled contract")?;
         let mut left = persisted.clone();
         left.observed_resource_revision = expected.observed_resource_revision;
@@ -251,6 +500,7 @@ impl ScheduledWorkflowStore for SqliteConversationStore {
             },
         }))
     }
+
     fn scheduled_workflow_wait(
         &self,
         id: &ScheduledWorkflowStartId,
@@ -344,7 +594,21 @@ impl ScheduledWorkflowStore for SqliteConversationStore {
                 "foreign scheduled node".into(),
             ));
         }
-        let ordinal:u64=tx.query_row("SELECT COALESCE(MAX(ordinal),0)+1 FROM scheduled_workflow_effects WHERE start_id=?1",[h.id.as_str()],|r|r.get(0)).map_err(sql)?;
+        let conversation = &self.conversation_id;
+        let (from, before) = effect_range(&h.id);
+        // The last id of the range carries the highest ordinal.
+        let ordinal = crate::records::tasks::read_last_task_between(
+            &tx,
+            conversation,
+            EFFECT_KIND,
+            &from,
+            &before,
+        )?
+        .map(|task| effect_ordinal(&task))
+        .transpose()?
+        .unwrap_or(0)
+        .checked_add(1)
+        .ok_or(ConversationStoreError::SequenceExhausted)?;
         if ordinal > 4096 {
             return Err(ConversationStoreError::ResourceBoundExceeded(
                 "scheduled effect count".into(),
@@ -364,7 +628,19 @@ impl ScheduledWorkflowStore for SqliteConversationStore {
                 "scheduled effect identity".into(),
             ));
         }
-        tx.execute("INSERT INTO scheduled_workflow_effects(start_id,node_key,ordinal,effect_json) VALUES(?1,?2,?3,?4)",params![h.id.as_str(),node_key(node),ordinal,json]).map_err(sql)?;
+        let key = node_key(node);
+        if effect_at(&tx, conversation, &h.id, node)?.is_some() {
+            return Err(storage("scheduled effect identity differs"));
+        }
+        crate::records::tasks::create_task(
+            &tx,
+            conversation,
+            EFFECT_KIND,
+            &effect_id(&h.id, ordinal, &key),
+            crate::records::tasks::TERMINAL,
+            None,
+            &effect,
+        )?;
         if let ScheduledWorkflowState::Claimed {
             effects_started, ..
         } = &mut h.state
@@ -374,6 +650,7 @@ impl ScheduledWorkflowStore for SqliteConversationStore {
         save(&tx, &h)?;
         tx.commit().map_err(sql)
     }
+
     fn scheduled_workflow_effect_owner(
         &self,
         claim: &ClaimedScheduledWorkflow,
@@ -417,35 +694,26 @@ impl ScheduledWorkflowStore for SqliteConversationStore {
             if let Some(probe) = self.head_read_probe.lock().unwrap().take() {
                 probe();
             }
-            let effects = tx.prepare("SELECT ordinal,node_key,CASE WHEN length(CAST(effect_json AS BLOB))<=4096 THEN effect_json END FROM scheduled_workflow_effects WHERE start_id=?1 AND ordinal>?2 ORDER BY ordinal LIMIT ?3").map_err(sql)?
-            .query_map(params![id.as_str(),after,limit],|r|Ok((r.get::<_,u64>(0)?,r.get::<_,String>(1)?,r.get::<_,Option<String>>(2)?))).map_err(sql)?
-            .map(|row| {
-                let (ordinal,key,json)=row.map_err(sql)?;
-                let effect:ScheduledWorkflowEffect=decode(&json.ok_or_else(||storage("scheduled effect exceeds native bound"))?,"scheduled effect")?;
-                if effect.ordinal!=ordinal || node_key(&effect.node)!=key || effect.node.block.run!=h.run_id {
-                    return Err(storage("scheduled effect identity differs"));
-                }
-                Ok(effect)
-            }).collect::<Result<Vec<_>,ConversationStoreError>>()?;
+            let effects = read_effects(tx, &self.conversation_id, &h, after, limit)?;
             let next_effect_ordinal = effects
                 .last()
                 .filter(|_| effects.len() == limit as usize)
                 .map(|e| e.ordinal);
             let blocked = !matches!(h.state, ScheduledWorkflowState::Settled { .. });
-            let (has_result,result):(bool,Option<String>)=tx.query_row("SELECT result_json IS NOT NULL,CASE WHEN length(CAST(result_json AS BLOB))<=65536 THEN result_json END FROM scheduled_workflow_starts WHERE start_id=?1",[id.as_str()],|r|Ok((r.get(0)?,r.get(1)?))).map_err(sql)?;
-            if has_result && result.is_none() {
-                return Err(storage("scheduled Return exceeds native bound"));
-            }
-            let result = result
-                .map(|json| {
+            let result = match payload(tx, &self.conversation_id, id)? {
+                Some((_, Some(result))) => {
+                    if result.len() > 65536 {
+                        return Err(storage("scheduled Return exceeds native bound"));
+                    }
                     if h.result_digest.as_deref()
-                        != Some(format!("{:x}", Sha256::digest(json.as_bytes())).as_str())
+                        != Some(format!("{:x}", Sha256::digest(result.as_bytes())).as_str())
                     {
                         return Err(storage("scheduled Return digest differs"));
                     }
-                    decode(&json, "scheduled Return")
-                })
-                .transpose()?;
+                    Some(decode(&result, "scheduled Return")?)
+                }
+                Some((_, None)) | None => None,
+            };
             Ok(Some(ScheduledWorkflowRecovery {
                 start: h,
                 effects,
@@ -456,7 +724,8 @@ impl ScheduledWorkflowStore for SqliteConversationStore {
             }))
         })
     }
-    #[allow(clippy::too_many_lines)] // One exhaustive native proof interpretation.
+
+    #[allow(clippy::too_many_lines)] // One recovery transaction: head, effects, and proofs at one cut.
     fn scheduled_workflow_recover_effects(
         &self,
         id: &ScheduledWorkflowStartId,
@@ -620,7 +889,15 @@ impl ScheduledWorkflowStore for SqliteConversationStore {
         else {
             return Ok(ScheduledWorkflowSettlement::AlreadySettled);
         };
-        let unproven:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM scheduled_workflow_effects WHERE start_id=?1 AND coalesce(json_extract(effect_json,'$.physical_settlement_proven'),0)!=1)",[id.as_str()],|r|r.get(0)).map_err(sql)?;
+        let (from, before) = effect_range(id);
+        let unproven: bool = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM tasks WHERE conversation_id=?1 AND kind=?2 AND id>=?3 AND id<?4
+                              AND coalesce(json_extract(record,'$.physical_settlement_proven'),0)!=1)",
+                params![self.conversation_id.as_str(), EFFECT_KIND, from, before],
+                |r| r.get(0),
+            )
+            .map_err(sql)?;
         match proof.source {
             QuiescenceSource::RecoveredNoEffects if effects_started => {
                 return Ok(ScheduledWorkflowSettlement::AwaitingNativeProof);
@@ -649,11 +926,14 @@ impl ScheduledWorkflowStore for SqliteConversationStore {
                 ));
             }
             h.result_digest = Some(format!("{:x}", Sha256::digest(json.as_bytes())));
-            tx.execute(
-                "UPDATE scheduled_workflow_starts SET result_json=?2 WHERE start_id=?1",
-                params![id.as_str(), json],
-            )
-            .map_err(sql)?;
+            // The Return is one append revision of the payload document.
+            crate::records::documents::append_document_revision(
+                &tx,
+                self.conversation_id.as_str(),
+                PAYLOAD_KIND,
+                id.as_str(),
+                &json,
+            )?;
         } else if result.is_some() {
             return Err(storage("failed Workflow cannot publish a Return value"));
         }
@@ -685,8 +965,12 @@ fn update_effect(
     if !matches!(&h.state,ScheduledWorkflowState::Claimed{owner:held,..} if held==owner) {
         return Err(storage("scheduled effect owner changed"));
     }
-    let json:String=tx.query_row("SELECT effect_json FROM scheduled_workflow_effects WHERE start_id=?1 AND node_key=?2 AND length(CAST(effect_json AS BLOB))<=4096",params![h.id.as_str(),node_key(node)],|r|r.get(0)).map_err(sql)?;
-    let mut effect: ScheduledWorkflowEffect = decode(&json, "scheduled effect")?;
+    let task = effect_at(&tx, &store.conversation_id, &h.id, node)?
+        .ok_or_else(|| storage("scheduled effect identity differs"))?;
+    if task.record.len() > 4096 {
+        return Err(storage("scheduled effect exceeds native bound"));
+    }
+    let mut effect: ScheduledWorkflowEffect = decode(&task.record, "scheduled effect")?;
     change(&mut effect);
     let json = encode(&effect, "scheduled effect")?;
     if json.len() > 4096 {
@@ -694,11 +978,15 @@ fn update_effect(
             "scheduled effect".into(),
         ));
     }
-    tx.execute(
-        "UPDATE scheduled_workflow_effects SET effect_json=?3 WHERE start_id=?1 AND node_key=?2",
-        params![h.id.as_str(), node_key(node), json],
-    )
-    .map_err(sql)?;
+    crate::records::tasks::put_task(
+        &tx,
+        &store.conversation_id,
+        EFFECT_KIND,
+        &task.id,
+        crate::records::tasks::TERMINAL,
+        None,
+        &effect,
+    )?;
     tx.commit().map_err(sql)
 }
 
@@ -763,8 +1051,7 @@ pub fn validate_interaction_owner(
             ));
         }
     }
-    let key = node_key(node);
-    let exists:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM scheduled_workflow_effects WHERE start_id=?1 AND node_key=?2)",params![start_id.as_str(),key],|r|r.get(0)).map_err(sql)?;
+    let exists = effect_at(tx, &node.block.run.conversation_id, start_id, node)?.is_some();
     if !exists {
         return Err(ConversationStoreError::InvalidReference(
             "scheduled interaction has no required native effect receipt".into(),

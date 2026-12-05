@@ -553,6 +553,7 @@ pub fn create_schema(connection: &mut Connection) -> Result<(), ConversationStor
                 sequence INTEGER NOT NULL,
                 message_id TEXT NOT NULL UNIQUE
             );
+            CREATE INDEX IF NOT EXISTS pending_scheduler_correlation ON pending_inbound(correlation) WHERE correlation GLOB 'scheduler:*';
             CREATE TABLE IF NOT EXISTS message_ledger (
                 observation_trace_summary BLOB CHECK(observation_trace_summary IS NULL OR length(observation_trace_summary)<=16384),
                 observation_identity_digest BLOB CHECK(observation_identity_digest IS NULL OR length(observation_identity_digest)=32),
@@ -848,8 +849,6 @@ pub fn create_schema(connection: &mut Connection) -> Result<(), ConversationStor
     observation_request::state_preview::create_schema(connection)?;
     super::observation_trace::create_catalog_schema(connection)?;
     auxiliary::create_schema(connection)?;
-    super::schedule::create_schema(connection)?;
-    super::scheduled_workflow::create_schema(connection)?;
     super::workflow_snapshot::create_schema(connection)?;
     super::hooks::create_schema(connection)?;
     request_owner_shape::create_schema(connection)?;

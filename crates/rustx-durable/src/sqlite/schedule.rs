@@ -1,4 +1,11 @@
 //! Schedule CAS and native inbound acceptance share one immediate transaction.
+//!
+//! A schedule is one `schedule` task whose id is its zero-padded ordinal and
+//! whose record is the whole [`ScheduleSnapshot`]: `pending` is an enabled
+//! schedule, `waiting` a disabled one and `terminal` a completed one, with the
+//! next due instant (or the completion instant) in `due_at`. The two counters
+//! live in one `schedule-control` document, and every committed command leaves
+//! a `done` submission in the `schedule:<scope>` channel.
 use super::{SqliteConversationStore, decode, encode, storage};
 use crate::scheduler::{
     SCHEDULE_REQUEST_MUTATION_LIMIT, ScheduleAdmission, ScheduleBinding, ScheduleCommand,
@@ -13,6 +20,7 @@ use rustx_types::message::{
     content::TextBlock,
     types::{InboundKind, UserContentBlock, UserMessageBlock, UserSource},
 };
+use rustx_types::runtime::identity::ConversationId;
 use sha2::{Digest, Sha256};
 
 #[cfg(test)]
@@ -22,15 +30,27 @@ mod tests;
 fn sql(error: rusqlite::Error) -> ConversationStoreError {
     storage(format!("Scheduler: {error}"))
 }
-pub fn create_schema(connection: &Connection) -> Result<(), ConversationStoreError> {
-    connection.execute_batch("CREATE TABLE IF NOT EXISTS schedule_control(id INTEGER PRIMARY KEY CHECK(id=1), next_ordinal INTEGER NOT NULL, generation INTEGER NOT NULL);
-        INSERT OR IGNORE INTO schedule_control VALUES(1,0,0);
-        CREATE TABLE IF NOT EXISTS schedules(ordinal INTEGER PRIMARY KEY, revision INTEGER NOT NULL, state TEXT NOT NULL, next_due TEXT, completed_at TEXT, snapshot_json TEXT NOT NULL);
-        CREATE INDEX IF NOT EXISTS schedules_due ON schedules(state,next_due,ordinal);
-        CREATE INDEX IF NOT EXISTS schedules_completed ON schedules(state,completed_at,ordinal);
-        CREATE TABLE IF NOT EXISTS schedule_commands(scope_id TEXT NOT NULL,command_id TEXT NOT NULL,request_attempt_id TEXT,digest TEXT NOT NULL,result_json TEXT NOT NULL,PRIMARY KEY(scope_id,command_id),CHECK((scope_id='runtime' AND request_attempt_id IS NULL) OR (scope_id GLOB 'human:*' AND request_attempt_id IS NOT NULL)));
-        CREATE INDEX IF NOT EXISTS pending_scheduler_correlation ON pending_inbound(correlation) WHERE correlation GLOB 'scheduler:*';").map_err(sql)
+pub const SCHEDULE_KIND: &str = "schedule";
+const CONTROL_KIND: &str = "schedule-control";
+const ORDINAL_WIDTH: usize = 20;
+
+/// The task id of one schedule: its ordinal, zero-padded so id order is
+/// ordinal order.
+pub fn schedule_task_id(ordinal: u64) -> String {
+    format!("{ordinal:0ORDINAL_WIDTH$}")
 }
+fn ordinal_of(task_id: &str) -> Result<u64, ConversationStoreError> {
+    task_id
+        .parse()
+        .map_err(|_| storage("invalid schedule task identity"))
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Control {
+    next_ordinal: u64,
+    generation: u64,
+}
+
 fn invalid(reason: impl Into<String>) -> ScheduleCommandResult {
     ScheduleCommandResult::Invalid {
         reason: reason.into(),
@@ -44,72 +64,225 @@ fn bounded(title: &str, text: &str) -> bool {
         && !text.trim().is_empty()
 }
 
-fn state_text(state: ScheduleState) -> &'static str {
-    match state {
-        ScheduleState::Enabled => "enabled",
-        ScheduleState::Disabled => "disabled",
-        ScheduleState::Completed => "completed",
-    }
-}
-fn stamp(at: DateTime<Utc>) -> String {
-    at.to_rfc3339_opts(chrono::SecondsFormat::Nanos, true)
-}
 fn increment(value: u64) -> Result<u64, ConversationStoreError> {
     value
         .checked_add(1)
         .filter(|v| i64::try_from(*v).is_ok())
         .ok_or(ConversationStoreError::SequenceExhausted)
 }
-pub fn advance_generation(tx: &Transaction<'_>) -> Result<(), ConversationStoreError> {
-    let old: u64 = tx
-        .query_row(
-            "SELECT generation FROM schedule_control WHERE id=1",
-            [],
-            |row| row.get(0),
-        )
-        .map_err(sql)?;
-    tx.execute(
-        "UPDATE schedule_control SET generation=?1 WHERE id=1",
-        [increment(old)?],
-    )
-    .map_err(sql)?;
+
+/// The two Scheduler counters. A Conversation without a control document has
+/// `(0, 0)`.
+fn control(
+    connection: &Connection,
+    conversation: &ConversationId,
+) -> Result<Control, ConversationStoreError> {
+    Ok(read_control(connection, conversation)?.unwrap_or(Control {
+        next_ordinal: 0,
+        generation: 0,
+    }))
+}
+fn read_control(
+    connection: &Connection,
+    conversation: &ConversationId,
+) -> Result<Option<Control>, ConversationStoreError> {
+    crate::records::documents::read_document(connection, conversation.as_str(), CONTROL_KIND, "")?
+        .map(|value| decode(&value.content, "schedule control"))
+        .transpose()
+}
+
+/// Store the counters as the control document's whole value.
+fn put_control(
+    connection: &Connection,
+    conversation: &ConversationId,
+    control: &Control,
+) -> Result<(), ConversationStoreError> {
+    crate::records::documents::put_document_base(
+        connection,
+        conversation.as_str(),
+        CONTROL_KIND,
+        "",
+        &encode(control, "schedule control")?,
+    )?;
     Ok(())
 }
+
+/// Bump the generation. Every mutation whose durable schedule state changed
+/// calls this once, so a stale summary or due page is rejected.
+pub fn advance_generation(
+    connection: &Connection,
+    conversation: &ConversationId,
+) -> Result<(), ConversationStoreError> {
+    let mut control = control(connection, conversation)?;
+    control.generation = increment(control.generation)?;
+    put_control(connection, conversation, &control)
+}
+
+fn task_status(state: ScheduleState) -> &'static str {
+    match state {
+        ScheduleState::Enabled => crate::records::tasks::PENDING,
+        ScheduleState::Disabled => crate::records::tasks::WAITING,
+        ScheduleState::Completed => crate::records::tasks::TERMINAL,
+    }
+}
+
+/// The due column of one schedule task: the next due instant of an enabled
+/// schedule, and the completion instant of a completed one.
+fn due_at(snapshot: &ScheduleSnapshot) -> Option<i64> {
+    match snapshot.state {
+        ScheduleState::Enabled => snapshot.next_due_utc.map(|at| at.timestamp_millis()),
+        ScheduleState::Disabled => None,
+        ScheduleState::Completed => snapshot.completed_at.map(|at| at.timestamp_millis()),
+    }
+}
+
+fn save(
+    connection: &Connection,
+    snapshot: &ScheduleSnapshot,
+) -> Result<(), ConversationStoreError> {
+    crate::records::tasks::put_task(
+        connection,
+        &snapshot.id.conversation_id,
+        SCHEDULE_KIND,
+        &schedule_task_id(snapshot.id.ordinal),
+        task_status(snapshot.state),
+        due_at(snapshot),
+        snapshot,
+    )
+}
+
+/// Read one schedule, or `None` when it was never created or has been deleted
+/// or pruned.
 fn read(
     connection: &Connection,
+    conversation: &ConversationId,
     ordinal: u64,
 ) -> Result<Option<ScheduleSnapshot>, ConversationStoreError> {
     if ordinal > i64::MAX as u64 {
         return Ok(None);
     }
-    let json: Option<String> = connection
-        .query_row(
-            "SELECT snapshot_json FROM schedules WHERE ordinal=?1",
-            [ordinal],
-            |row| row.get(0),
+    crate::records::tasks::read_task(
+        connection,
+        conversation,
+        SCHEDULE_KIND,
+        &schedule_task_id(ordinal),
+    )?
+    .map(|task| decode(&task.record, "schedule"))
+    .transpose()
+}
+
+/// The schedules after one ordinal, in ordinal order, at most `limit`.
+fn list(
+    connection: &Connection,
+    conversation: &ConversationId,
+    after_ordinal: u64,
+    limit: u32,
+) -> Result<Vec<ScheduleSnapshot>, ConversationStoreError> {
+    if !(1..=100).contains(&limit) || after_ordinal > i64::MAX as u64 {
+        return Err(ConversationStoreError::ResourceBoundExceeded(
+            "schedule page must contain 1–100 rows".into(),
+        ));
+    }
+    let mut statement = connection
+        .prepare_cached(
+            "SELECT record FROM tasks WHERE conversation_id=?1 AND kind=?2 AND id>?3 ORDER BY id LIMIT ?4",
         )
-        .optional()
         .map_err(sql)?;
-    json.map(|json| decode(&json, "schedule")).transpose()
+    statement
+        .query_map(
+            params![
+                conversation.as_str(),
+                SCHEDULE_KIND,
+                schedule_task_id(after_ordinal),
+                limit
+            ],
+            |row| row.get::<_, String>(0),
+        )
+        .map_err(sql)?
+        .map(|row| decode(&row.map_err(sql)?, "schedule"))
+        .collect()
 }
-fn save(tx: &Transaction<'_>, snapshot: &ScheduleSnapshot) -> Result<(), ConversationStoreError> {
-    tx.execute("INSERT INTO schedules(ordinal,revision,state,next_due,completed_at,snapshot_json) VALUES(?1,?2,?3,?4,?5,?6) ON CONFLICT(ordinal) DO UPDATE SET revision=excluded.revision,state=excluded.state,next_due=excluded.next_due,completed_at=excluded.completed_at,snapshot_json=excluded.snapshot_json",
-        params![snapshot.id.ordinal,snapshot.revision,state_text(snapshot.state),snapshot.next_due_utc.map(stamp),snapshot.completed_at.map(stamp),encode(snapshot,"schedule")?]).map_err(sql)?;
-    Ok(())
-}
-pub fn prune(tx: &Transaction<'_>, now: DateTime<Utc>) -> Result<(), ConversationStoreError> {
+
+/// Delete completed schedules and the payloads of settled Workflow starts
+/// that fell out of the retention window, and return how many items went away.
+pub fn prune(
+    tx: &Connection,
+    conversation: &ConversationId,
+    now: DateTime<Utc>,
+) -> Result<usize, ConversationStoreError> {
     let cutoff = now
         .checked_sub_signed(Duration::days(30))
-        .unwrap_or(DateTime::<Utc>::MIN_UTC);
-    tx.execute("DELETE FROM schedules WHERE state='completed' AND (completed_at<?1 OR ordinal IN (SELECT ordinal FROM schedules WHERE state='completed' ORDER BY completed_at DESC,ordinal DESC LIMIT -1 OFFSET 200))",[stamp(cutoff)]).map_err(sql)?;
-    let expired = "SELECT start_id FROM scheduled_workflow_starts INDEXED BY scheduled_workflow_completed WHERE state='settled' AND contract_json IS NOT NULL AND (settled_at<?1 OR start_id IN (SELECT start_id FROM scheduled_workflow_starts INDEXED BY scheduled_workflow_completed WHERE state='settled' AND contract_json IS NOT NULL ORDER BY settled_at DESC,start_id DESC LIMIT -1 OFFSET 200))";
-    tx.execute(
-        &format!("DELETE FROM scheduled_workflow_effects WHERE start_id IN ({expired})"),
-        [stamp(cutoff)],
-    )
-    .map_err(sql)?;
-    tx.execute(&format!("UPDATE scheduled_workflow_starts SET contract_json=NULL,args_json=NULL,result_json=NULL WHERE start_id IN ({expired}) AND (contract_json IS NOT NULL OR args_json IS NOT NULL OR result_json IS NOT NULL)"),[stamp(cutoff)]).map_err(sql)?;
-    Ok(())
+        .unwrap_or(DateTime::<Utc>::MIN_UTC)
+        .timestamp_millis();
+    let schedules = tx
+        .execute(
+            "DELETE FROM tasks WHERE conversation_id=?1 AND kind=?2 AND status='terminal' AND due_at IS NOT NULL AND (due_at<?3 OR id IN (SELECT id FROM tasks WHERE conversation_id=?1 AND kind=?2 AND status='terminal' AND due_at IS NOT NULL ORDER BY due_at DESC,id DESC LIMIT -1 OFFSET 200))",
+            params![conversation.as_str(), SCHEDULE_KIND, cutoff],
+        )
+        .map_err(sql)?;
+    let expired = "SELECT id FROM tasks WHERE conversation_id=?1 AND kind=?2 AND status='terminal' AND due_at IS NOT NULL AND (due_at<?3 OR id IN (SELECT id FROM tasks WHERE conversation_id=?1 AND kind=?2 AND status='terminal' AND due_at IS NOT NULL ORDER BY due_at DESC,id DESC LIMIT -1 OFFSET 200))";
+    let mut statement = tx
+        .prepare_cached(&format!("SELECT id FROM ({expired})"))
+        .map_err(sql)?;
+    let starts: Vec<String> = statement
+        .query_map(
+            params![
+                conversation.as_str(),
+                super::scheduled_workflow::START_KIND,
+                cutoff
+            ],
+            |row| row.get::<_, String>(0),
+        )
+        .map_err(sql)?
+        .collect::<Result<_, _>>()
+        .map_err(sql)?;
+    let mut removed = schedules;
+    for id in starts {
+        removed += super::scheduled_workflow::prune_start(tx, conversation, &id)?;
+    }
+    Ok(removed)
+}
+
+/// One command receipt: the digest that committed and the result it produced.
+/// `request_attempt_id` is the Human Attempt whose budget the first command
+/// under this request identity spent; the store never rebinds it.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Receipt {
+    digest: String,
+    request_attempt_id: Option<String>,
+    result: ScheduleCommandResult,
+}
+
+/// The submission channel of one command scope.
+fn channel(scope: &str) -> String {
+    format!("schedule:{scope}")
+}
+
+/// The receipt of one command, or `None` when that identity never committed.
+fn receipt(
+    connection: &Connection,
+    conversation: &ConversationId,
+    scope: &str,
+    command_id: &str,
+) -> Result<Option<Receipt>, ConversationStoreError> {
+    crate::records::submissions::read_by_correlation(
+        connection,
+        conversation,
+        &channel(scope),
+        command_id,
+    )?
+    .map(|submission| decode::<Receipt>(&submission.record, "schedule command receipt"))
+    .transpose()
+}
+
+fn command_digest(
+    binding: &ScheduleBinding,
+    command: &ScheduleCommand,
+) -> Result<String, ConversationStoreError> {
+    Ok(format!(
+        "{:x}",
+        Sha256::digest(encode(&(binding, &command.mutation), "schedule command")?.as_bytes())
+    ))
 }
 
 fn command_scope(authority: &ScheduleCommandAuthority) -> Option<(String, Option<&str>)> {
@@ -211,22 +384,20 @@ impl ScheduleStore for SqliteConversationStore {
         let Some((scope, attempt)) = command_scope(authority) else {
             return Ok(Some(invalid("invalid native request identity")));
         };
-        let digest = format!(
-            "{:x}",
-            Sha256::digest(encode(&(binding, &command.mutation), "schedule command")?.as_bytes())
-        );
-        let saved:Option<(String,String,Option<String>)>=self.lock()?.query_row("SELECT digest,result_json,request_attempt_id FROM schedule_commands WHERE scope_id=?1 AND command_id=?2",params![scope,command.command_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional().map_err(sql)?;
-        saved
-            .map(|(previous, json, original)| {
-                if previous == digest && original.as_deref() == attempt {
-                    decode(&json, "schedule command receipt")
-                } else {
-                    Ok(invalid(
-                        "command identity conflicts with its committed input or request binding",
-                    ))
-                }
-            })
-            .transpose()
+        let digest = command_digest(binding, command)?;
+        let saved = receipt(
+            &*self.lock()?,
+            &self.conversation_id,
+            &scope,
+            &command.command_id,
+        )?;
+        Ok(saved.map(|saved| {
+            if saved.digest == digest && saved.request_attempt_id.as_deref() == attempt {
+                saved.result
+            } else {
+                invalid("command identity conflicts with its committed input or request binding")
+            }
+        }))
     }
 
     fn schedule_command(
@@ -255,28 +426,14 @@ impl ScheduleStore for SqliteConversationStore {
         if id.conversation_id != self.conversation_id {
             return Ok(None);
         }
-        read(&*self.lock()?, id.ordinal)
+        read(&*self.lock()?, &self.conversation_id, id.ordinal)
     }
     fn schedule_list(
         &self,
         after_ordinal: u64,
         limit: u32,
     ) -> Result<Vec<ScheduleSnapshot>, ConversationStoreError> {
-        if !(1..=100).contains(&limit) || after_ordinal > i64::MAX as u64 {
-            return Err(ConversationStoreError::ResourceBoundExceeded(
-                "schedule page must contain 1–100 rows".into(),
-            ));
-        }
-        let connection = self.lock()?;
-        connection
-            .prepare(
-                "SELECT snapshot_json FROM schedules WHERE ordinal>?1 ORDER BY ordinal LIMIT ?2",
-            )
-            .map_err(sql)?
-            .query_map(params![after_ordinal, limit], |row| row.get::<_, String>(0))
-            .map_err(sql)?
-            .map(|row| decode(&row.map_err(sql)?, "schedule"))
-            .collect()
+        list(&*self.lock()?, &self.conversation_id, after_ordinal, limit)
     }
     fn schedule_due_page(
         &self,
@@ -285,31 +442,42 @@ impl ScheduleStore for SqliteConversationStore {
     ) -> Result<crate::scheduler::ScheduleDuePage, ConversationStoreError> {
         let mut connection = self.lock()?;
         let tx = connection.transaction().map_err(sql)?;
-        let generation = tx
-            .query_row(
-                "SELECT generation FROM schedule_control WHERE id=1",
-                [],
-                |row| row.get(0),
+        let generation = control(&tx, &self.conversation_id)?.generation;
+        // The cursor is the stored millisecond instant, so the seek is an
+        // index range; the exact instant is read from the record.
+        let after_millis = after.map_or(i64::MIN, |cursor| cursor.due_utc.timestamp_millis());
+        let after_id = after.map_or(String::new(), |cursor| schedule_task_id(cursor.ordinal));
+        let mut statement = tx
+            .prepare_cached(
+                "SELECT id, json_extract(record,'$.revision'), json_extract(record,'$.next_due_utc') FROM tasks
+                 WHERE conversation_id=?1 AND kind=?2 AND status='pending' AND due_at<=?3 AND (due_at,id)>(?4,?5)
+                 ORDER BY due_at,id LIMIT 64",
             )
             .map_err(sql)?;
-        let after_time = after.map_or_default(|cursor| stamp(cursor.due_utc));
-        let after_ordinal = after.map_or(0, |cursor| cursor.ordinal);
-        let mut statement=tx.prepare("SELECT ordinal,revision,next_due FROM schedules WHERE state='enabled' AND next_due<=?1 AND (next_due,ordinal)>(?2,?3) ORDER BY next_due,ordinal LIMIT 64").map_err(sql)?;
         let candidates = statement
-            .query_map(params![stamp(now), after_time, after_ordinal], |row| {
-                Ok((
-                    row.get::<_, u64>(0)?,
-                    row.get::<_, u64>(1)?,
-                    row.get::<_, String>(2)?,
-                ))
-            })
+            .query_map(
+                params![
+                    self.conversation_id.as_str(),
+                    SCHEDULE_KIND,
+                    now.timestamp_millis(),
+                    after_millis,
+                    after_id
+                ],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, u64>(1)?,
+                        row.get::<_, String>(2)?,
+                    ))
+                },
+            )
             .map_err(sql)?
             .map(|row| {
-                let (ordinal, revision, due) = row.map_err(sql)?;
+                let (id, revision, due) = row.map_err(sql)?;
                 Ok(crate::scheduler::ScheduleCandidate {
                     id: ScheduleId {
                         conversation_id: self.conversation_id.clone(),
-                        ordinal,
+                        ordinal: ordinal_of(&id)?,
                     },
                     revision,
                     due_utc: DateTime::parse_from_rfc3339(&due)
@@ -339,20 +507,11 @@ impl ScheduleStore for SqliteConversationStore {
         let tx = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(sql)?;
-        let before = tx.total_changes();
-        prune(&tx, clock.now())?;
-        let removed = usize::try_from(tx.total_changes() - before)
-            .map_err(|_| storage("prune count overflow"))?;
+        let removed = prune(&tx, &self.conversation_id, clock.now())?;
         if removed > 0 {
-            advance_generation(&tx)?;
+            advance_generation(&tx, &self.conversation_id)?;
         }
-        let generation = tx
-            .query_row(
-                "SELECT generation FROM schedule_control WHERE id=1",
-                [],
-                |row| row.get(0),
-            )
-            .map_err(sql)?;
+        let generation = control(&tx, &self.conversation_id)?.generation;
         tx.commit().map_err(sql)?;
         Ok((removed, generation))
     }
@@ -360,29 +519,49 @@ impl ScheduleStore for SqliteConversationStore {
     fn schedule_summary(&self) -> Result<ScheduleSummary, ConversationStoreError> {
         let mut connection = self.lock()?;
         let tx = connection.transaction().map_err(sql)?;
-        let generation = tx
+        let generation = control(&tx, &self.conversation_id)?.generation;
+        let next_due: Option<String> = tx
             .query_row(
-                "SELECT generation FROM schedule_control WHERE id=1",
-                [],
+                "SELECT json_extract(record,'$.next_due_utc') FROM tasks
+                 WHERE conversation_id=?1 AND kind=?2 AND status='pending'
+                 ORDER BY due_at,id LIMIT 1",
+                params![self.conversation_id.as_str(), SCHEDULE_KIND],
                 |row| row.get(0),
             )
-            .map_err(sql)?;
-        let due:Option<String>=tx.query_row("SELECT next_due FROM schedules WHERE state='enabled' ORDER BY next_due,ordinal LIMIT 1",[],|row|row.get(0)).optional().map_err(sql)?.flatten();
-        let enabled = tx
-            .query_row(
-                "SELECT COUNT(*) FROM schedules WHERE state='enabled'",
-                [],
-                |row| row.get(0),
-            )
-            .map_err(sql)?;
-        let oldest:Option<String>=tx.query_row("SELECT MIN(completed_at) FROM (SELECT completed_at FROM (SELECT completed_at FROM schedules WHERE state='completed' ORDER BY completed_at,ordinal LIMIT 1) UNION ALL SELECT settled_at FROM (SELECT settled_at FROM scheduled_workflow_starts INDEXED BY scheduled_workflow_completed WHERE state='settled' AND contract_json IS NOT NULL ORDER BY settled_at,start_id LIMIT 1))",[],|row|row.get(0)).optional().map_err(sql)?.flatten();
-        let oldest_completed_utc = oldest
-            .map(|v| {
-                DateTime::parse_from_rfc3339(&v)
-                    .map(|v| v.with_timezone(&Utc))
-                    .map_err(|e| storage(e.to_string()))
-            })
-            .transpose()?;
+            .optional()
+            .map_err(sql)?
+            .flatten();
+        let enabled = crate::records::tasks::count_tasks(
+            &tx,
+            &self.conversation_id,
+            SCHEDULE_KIND,
+            Some(crate::records::tasks::PENDING),
+        )?;
+        // The oldest retained completion: the oldest completed schedule or the
+        // oldest settled start that still has its payload.
+        let oldest = [
+            crate::records::tasks::read_earliest_task(
+                &tx,
+                &self.conversation_id,
+                SCHEDULE_KIND,
+                crate::records::tasks::TERMINAL,
+            )?,
+            crate::records::tasks::read_earliest_task(
+                &tx,
+                &self.conversation_id,
+                super::scheduled_workflow::START_KIND,
+                crate::records::tasks::TERMINAL,
+            )?,
+        ]
+        .into_iter()
+        .flatten()
+        .map(|task| task.due_at.unwrap_or(i64::MAX))
+        .min()
+        .map(|millis| {
+            DateTime::<Utc>::from_timestamp_millis(millis)
+                .ok_or_else(|| storage("invalid retained completion instant"))
+        })
+        .transpose()?;
         let mut pending = Vec::new();
         let mut statement=tx.prepare("SELECT p.correlation,p.message_json FROM pending_inbound p JOIN inbound_correlation c ON c.correlation=p.correlation AND c.message_id=p.message_id AND c.sequence=p.sequence WHERE p.correlation GLOB 'scheduler:*' ORDER BY p.correlation LIMIT 256").map_err(sql)?;
         let rows = statement
@@ -430,18 +609,14 @@ impl ScheduleStore for SqliteConversationStore {
             pending.push(trigger);
         }
         let mut ready = pending.clone();
-        let mut workflow_rows=tx.prepare("SELECT start_id FROM scheduled_workflow_starts WHERE state IN ('accepted','claimed') ORDER BY accepted_at,start_id LIMIT 256").map_err(sql)?;
-        let workflow_rows = workflow_rows
-            .query_map([], |row| row.get::<_, String>(0))
-            .map_err(sql)?;
-        for row in workflow_rows {
-            let id =
-                rustx_types::runtime::workflow::scheduled::lifecycle::ScheduledWorkflowStartId::try_from(
-                    row.map_err(sql)?,
-                )
-                .map_err(storage)?;
-            let head = super::scheduled_workflow::head(&tx, &id)?
-                .ok_or_else(|| storage("scheduled Workflow disappeared within read transaction"))?;
+        let starts = crate::records::tasks::read_open_tasks(
+            &tx,
+            &self.conversation_id,
+            super::scheduled_workflow::START_KIND,
+            256,
+        )?;
+        for task in starts {
+            let head = super::scheduled_workflow::head_of(&task)?;
             if head.binding.conversation_id != self.conversation_id {
                 return Err(storage("foreign Workflow trigger"));
             }
@@ -458,7 +633,7 @@ impl ScheduleStore for SqliteConversationStore {
         }
         Ok(ScheduleSummary {
             generation,
-            next_due_utc: due
+            next_due_utc: next_due
                 .map(|v| {
                     DateTime::parse_from_rfc3339(&v)
                         .map(|v| v.with_timezone(&Utc))
@@ -466,7 +641,7 @@ impl ScheduleStore for SqliteConversationStore {
                 })
                 .transpose()?,
             enabled,
-            oldest_completed_utc,
+            oldest_completed_utc: oldest,
             pending,
             ready,
         })
@@ -485,7 +660,7 @@ impl ScheduleStore for SqliteConversationStore {
         let tx = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(sql)?;
-        let Some(mut snapshot) = read(&tx, id.ordinal)? else {
+        let Some(mut snapshot) = read(&tx, &self.conversation_id, id.ordinal)? else {
             return Ok(ScheduleAdmission::NotFound);
         };
         if snapshot.revision != expected_revision {
@@ -499,11 +674,26 @@ impl ScheduleStore for SqliteConversationStore {
             return Ok(ScheduleAdmission::NotDue);
         };
         let prefix = format!("scheduler:{}:*", id.ordinal);
-        let outstanding:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM pending_inbound WHERE correlation GLOB 'scheduler:*' AND correlation GLOB ?1) OR EXISTS(SELECT 1 FROM scheduled_workflow_starts WHERE schedule_ordinal=?2 AND state IN ('accepted','claimed'))",params![prefix,id.ordinal],|row|row.get(0)).map_err(sql)?;
+        let outstanding: bool = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM pending_inbound WHERE correlation GLOB 'scheduler:*' AND correlation GLOB ?1)
+                    OR EXISTS(SELECT 1 FROM tasks WHERE conversation_id=?2 AND kind=?3 AND status<>'terminal'
+                              AND json_extract(record,'$.trigger_id.schedule_id.ordinal')=?4)",
+                params![prefix, self.conversation_id.as_str(), super::scheduled_workflow::START_KIND, id.ordinal],
+                |row| row.get(0),
+            )
+            .map_err(sql)?;
         if outstanding {
             return Ok(ScheduleAdmission::WaitingForTarget);
         }
-        let count:u64=tx.query_row("SELECT (SELECT COUNT(*) FROM (SELECT 1 FROM pending_inbound WHERE correlation GLOB 'scheduler:*' LIMIT 256)) + (SELECT COUNT(*) FROM (SELECT 1 FROM scheduled_workflow_starts WHERE state IN ('accepted','claimed') LIMIT 256))",[],|row|row.get(0)).map_err(sql)?;
+        let count: u64 = tx
+            .query_row(
+                "SELECT (SELECT COUNT(*) FROM (SELECT 1 FROM pending_inbound WHERE correlation GLOB 'scheduler:*' LIMIT 256))
+                      + (SELECT COUNT(*) FROM (SELECT 1 FROM tasks WHERE conversation_id=?1 AND kind=?2 AND status<>'terminal' LIMIT 256))",
+                params![self.conversation_id.as_str(), super::scheduled_workflow::START_KIND],
+                |row| row.get(0),
+            )
+            .map_err(sql)?;
         if count >= 256 {
             return Ok(ScheduleAdmission::SchedulerCapacity);
         }
@@ -514,7 +704,7 @@ impl ScheduleStore for SqliteConversationStore {
                 snapshot.revision = increment(snapshot.revision)?;
                 snapshot.last_failure = Some(reason.chars().take(256).collect());
                 save(&tx, &snapshot)?;
-                advance_generation(&tx)?;
+                advance_generation(&tx, &self.conversation_id)?;
                 tx.commit().map_err(sql)?;
                 return Ok(ScheduleAdmission::Disabled { current: snapshot });
             }
@@ -534,7 +724,10 @@ impl ScheduleStore for SqliteConversationStore {
                         source: UserSource::Runtime,
                         kind: InboundKind::Message,
                         content: vec![UserContentBlock::Text(TextBlock {
-                            text: format!("Scheduled reminder ({occurrence_utc}):\n{text}"),
+                            text: format!(
+                                "Scheduled reminder ({occurrence_utc}):
+{text}"
+                            ),
                         })],
                         timestamp: occurrence_utc,
                         correlation: Some(trigger_id.correlation()),
@@ -550,6 +743,7 @@ impl ScheduleStore for SqliteConversationStore {
             ScheduleTarget::Workflow { pinned, arguments } => {
                 let start = super::scheduled_workflow::accept_tx(
                     &tx,
+                    &self.conversation_id,
                     &snapshot.binding,
                     trigger_id.clone(),
                     pinned,
@@ -585,8 +779,8 @@ impl ScheduleStore for SqliteConversationStore {
             snapshot.completion_reason = Some(snapshot.spec.completion_reason());
         }
         save(&tx, &snapshot)?;
-        advance_generation(&tx)?;
-        prune(&tx, now)?;
+        advance_generation(&tx, &self.conversation_id)?;
+        prune(&tx, &self.conversation_id, now)?;
         #[cfg(any(test, feature = "test-hooks"))]
         if Self::consume(&self.fail_accept_remaining) {
             return Err(storage("fault injected: scheduled admission commit"));
@@ -611,6 +805,7 @@ impl ScheduleStore for SqliteConversationStore {
 fn create_schedule(
     tx: &Transaction<'_>,
     binding: &ScheduleBinding,
+    conversation: &ConversationId,
     title: &str,
     target: ScheduleTarget,
     timing: &ScheduleTiming,
@@ -625,29 +820,21 @@ fn create_schedule(
         Ok(spec) => spec,
         Err(reason) => return Ok(invalid(reason)),
     };
-    let count: u64 = tx
-        .query_row(
-            "SELECT COUNT(*) FROM schedules WHERE state IN ('enabled','disabled')",
-            [],
-            |row| row.get(0),
-        )
-        .map_err(sql)?;
-    if count >= 256 {
+    let live = crate::records::tasks::count_tasks(tx, conversation, SCHEDULE_KIND, None)?
+        - crate::records::tasks::count_tasks(
+            tx,
+            conversation,
+            SCHEDULE_KIND,
+            Some(crate::records::tasks::TERMINAL),
+        )?;
+    if live >= 256 {
         return Ok(ScheduleCommandResult::Capacity);
     }
-    let old: u64 = tx
-        .query_row(
-            "SELECT next_ordinal FROM schedule_control WHERE id=1",
-            [],
-            |row| row.get(0),
-        )
-        .map_err(sql)?;
-    let ordinal = increment(old)?;
-    tx.execute(
-        "UPDATE schedule_control SET next_ordinal=?1 WHERE id=1",
-        [ordinal],
-    )
-    .map_err(sql)?;
+    // Ordinals are never reused: the counter only moves forward.
+    let mut control = control(tx, conversation)?;
+    let ordinal = increment(control.next_ordinal)?;
+    control.next_ordinal = ordinal;
+    put_control(tx, conversation, &control)?;
     let snapshot = ScheduleSnapshot {
         id: ScheduleId {
             conversation_id: binding.conversation_id.clone(),
@@ -675,6 +862,7 @@ fn create_schedule(
 fn apply_command(
     tx: &Transaction<'_>,
     binding: &ScheduleBinding,
+    conversation: &ConversationId,
     mutation: &ScheduleMutation,
     now: DateTime<Utc>,
     prepared: Option<&crate::workflow::scheduled::PinnedScheduledWorkflow>,
@@ -688,6 +876,7 @@ fn apply_command(
         return create_schedule(
             tx,
             binding,
+            conversation,
             title,
             ScheduleTarget::ConversationInbound { text: text.clone() },
             timing,
@@ -709,6 +898,7 @@ fn apply_command(
         return create_schedule(
             tx,
             binding,
+            conversation,
             title,
             ScheduleTarget::Workflow {
                 pinned: Box::new(pinned.clone()),
@@ -749,7 +939,7 @@ fn apply_command(
     if id.conversation_id != binding.conversation_id {
         return Ok(invalid("schedule belongs to another conversation"));
     }
-    let Some(mut snapshot) = read(tx, id.ordinal)? else {
+    let Some(mut snapshot) = read(tx, conversation, id.ordinal)? else {
         return Ok(ScheduleCommandResult::NotFound);
     };
     if snapshot.binding != *binding {
@@ -761,8 +951,12 @@ fn apply_command(
         });
     }
     if let ScheduleMutation::Delete { .. } = mutation {
-        tx.execute("DELETE FROM schedules WHERE ordinal=?1", [id.ordinal])
-            .map_err(sql)?;
+        crate::records::tasks::delete_task(
+            tx,
+            conversation,
+            SCHEDULE_KIND,
+            &schedule_task_id(id.ordinal),
+        )?;
         return Ok(ScheduleCommandResult::Deleted {
             id: id.clone(),
             revision: increment(snapshot.revision)?,
@@ -811,7 +1005,7 @@ fn apply_command(
                 ScheduleState::Enabled
             } else {
                 ScheduleState::Disabled
-            }
+            };
         }
         _ => unreachable!(),
     }
@@ -846,17 +1040,14 @@ impl SqliteConversationStore {
         binding: &ScheduleBinding,
         command: &ScheduleCommand,
         clock: &dyn rustx_types::runtime::types::RuntimeClock,
-        authority: &crate::scheduler::ScheduleCommandAuthority,
+        authority: &ScheduleCommandAuthority,
         prepared: Option<&crate::workflow::scheduled::PinnedScheduledWorkflow>,
         cancellation: Option<&rustx_types::runtime::cancellation::ExecutionCancellation>,
     ) -> Result<ScheduleCommandResult, ConversationStoreError> {
         if let Some(reason) = command_input_error(&self.conversation_id, binding, command) {
             return Ok(invalid(reason));
         }
-        let digest = format!(
-            "{:x}",
-            Sha256::digest(encode(&(binding, &command.mutation), "schedule command")?.as_bytes())
-        );
+        let digest = command_digest(binding, command)?;
         let mut connection = self.lock()?;
         let tx = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -864,10 +1055,10 @@ impl SqliteConversationStore {
         let Some((scope, attempt)) = command_scope(authority) else {
             return Ok(invalid("request identity exceeds native bounds"));
         };
-        let previous:Option<(String,String,Option<String>)>=tx.query_row("SELECT digest,result_json,request_attempt_id FROM schedule_commands WHERE scope_id=?1 AND command_id=?2",params![scope,command.command_id],|row|Ok((row.get(0)?,row.get(1)?,row.get(2)?))).optional().map_err(sql)?;
-        if let Some((saved, json, saved_attempt)) = previous {
-            return if saved == digest && saved_attempt.as_deref() == attempt {
-                decode(&json, "schedule command receipt")
+        let conversation = &self.conversation_id;
+        if let Some(saved) = receipt(&tx, conversation, &scope, &command.command_id)? {
+            return if saved.digest == digest && saved.request_attempt_id.as_deref() == attempt {
+                Ok(saved.result)
             } else {
                 Ok(invalid(
                     "command identity conflicts with its committed input or request binding",
@@ -875,28 +1066,22 @@ impl SqliteConversationStore {
             };
         }
         let used = if let Some(attempt) = attempt {
-            let original: Option<String> = tx
-                .query_row(
-                    "SELECT request_attempt_id FROM schedule_commands WHERE scope_id=?1 LIMIT 1",
-                    [&scope],
-                    |row| row.get(0),
-                )
-                .optional()
-                .map_err(sql)?;
-            if original
-                .as_deref()
-                .is_some_and(|original| original != attempt)
-            {
-                return Ok(invalid("Human request original Attempt binding conflicts"));
+            // The channel's first receipt is the request's original Attempt,
+            // and its receipt count is the budget already spent.
+            let receipts = crate::records::submissions::read_submissions(
+                &tx,
+                conversation,
+                &channel(&scope),
+                None,
+                9,
+            )?;
+            if let Some(original) = receipts.first() {
+                let original: Receipt = decode(&original.record, "schedule command receipt")?;
+                if original.request_attempt_id.as_deref() != Some(attempt) {
+                    return Ok(invalid("Human request original Attempt binding conflicts"));
+                }
             }
-            let count: u64 = tx
-                .query_row(
-                    "SELECT COUNT(*) FROM schedule_commands WHERE scope_id=?1",
-                    [&scope],
-                    |row| row.get(0),
-                )
-                .map_err(sql)?;
-            u8::try_from(count)
+            u8::try_from(receipts.len())
                 .ok()
                 .filter(|count| *count <= SCHEDULE_REQUEST_MUTATION_LIMIT)
                 .ok_or_else(|| storage("invalid native request receipt count"))?
@@ -910,7 +1095,8 @@ impl SqliteConversationStore {
         }
         let now = clock.now();
         let before = tx.total_changes();
-        let mut result = apply_command(&tx, binding, &command.mutation, now, prepared)?;
+        let mut result =
+            apply_command(&tx, binding, conversation, &command.mutation, now, prepared)?;
         let changed = tx.total_changes() != before;
         if changed && attempt.is_some() && used >= SCHEDULE_REQUEST_MUTATION_LIMIT {
             return Ok(ScheduleCommandResult::MutationBudgetExhausted);
@@ -940,19 +1126,20 @@ impl SqliteConversationStore {
             return Err(ConversationStoreError::OperationCancelled);
         }
         if changed {
-            advance_generation(&tx)?;
-            prune(&tx, now)?;
-            tx.execute(
-                "INSERT INTO schedule_commands(scope_id,command_id,request_attempt_id,digest,result_json) VALUES(?1,?2,?3,?4,?5)",
-                params![
-                    scope,
-                    command.command_id,
-                    attempt,
+            advance_generation(&tx, conversation)?;
+            prune(&tx, conversation, now)?;
+            crate::records::submissions::put_submission(
+                &tx,
+                conversation,
+                &channel(&scope),
+                Some(&command.command_id),
+                crate::records::submissions::DONE,
+                &Receipt {
                     digest,
-                    encode(&result, "schedule command receipt")?
-                ],
-            )
-            .map_err(sql)?;
+                    request_attempt_id: attempt.map(str::to_owned),
+                    result: result.clone(),
+                },
+            )?;
             tx.commit().map_err(sql)?;
         }
         Ok(result)
