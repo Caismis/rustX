@@ -6,3 +6,5 @@ time	unit	decision_or_result	evidence
 2026-12-05T11:40	design	operator: request start durable; fork stays new Session; remove /clone; accept 7 dropped guarantees; run autonomously	ask_user_question
 2026-12-05T12:00	design	operator: durability guarantees match pi durable; everything else as lightweight as possible (prefer deletion over preserving rustX-only guarantees)	chat
 2026-12-05T12:35	L0	production Agent Loop counts: text 9 commits/135104 WAL bytes, one-tool 25/306088; 4 and 12 of them are mark_native_observation_ready	02aebf910 src/runtime_client/host/tests/commit_count_tests.rs
+2026-12-05T13:55	L2a	readiness transactions removed: text 9->5, tool 25->13 commits; -3539 lines	bebf2e1f9
+2026-12-05T15:50	L3	fused commits + held partials (100ms memory, 1s persist): text 5->3, tool 13->6; WAL 118488/259456 bytes	38d173e8b

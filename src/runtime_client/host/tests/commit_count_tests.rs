@@ -212,7 +212,6 @@ async fn measure_turn(tool: bool) -> TurnCommits {
         .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
         .expect("truncate WAL");
     let observation = commit_counter::observe(fixture.directory.path());
-    eprintln!("COMMIT-OBSERVE-START tool={tool}");
 
     fixture
         .host
@@ -237,10 +236,6 @@ async fn measure_turn(tool: bool) -> TurnCommits {
         commits: observation.commits(),
         wal_bytes: observation.wal_bytes(),
     };
-    eprintln!(
-        "COMMIT-OBSERVE-END tool={tool} commits={}",
-        measured.commits
-    );
     drop(observation);
 
     assert_eq!(
