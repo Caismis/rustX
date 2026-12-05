@@ -94,3 +94,6 @@ Each unit leaves the product working end to end and lands as its own commit on `
 7. User-visible UI features are removed only after the operator approves each one from a list naming where it appears
    in the Web Console and TUI.
 8. Development and review subagents do not use Claude-family models; use `magpie/group/pro` and retry once on error.
+9. The trajectory view keeps complete UI and UX parity with `../deepseek-harness/packages/client/ui-trajectory`,
+   from which it was ported. Storage must keep whatever data that view shows, including each tool call's schema at
+   call time and request inspection.
