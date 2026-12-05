@@ -289,7 +289,7 @@ fn background_terminal_publication_is_idempotent_and_terminal_unique() {
 }
 
 #[test]
-fn agent_authorities_reopen_from_private_capture_without_journal_secrets() {
+fn agent_authority_documents_reopen_from_private_capture_without_journal_secrets() {
     use rustx_types::runtime::identity::SubagentId;
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("conversation.sqlite");
@@ -351,7 +351,7 @@ fn agent_authorities_reopen_from_private_capture_without_journal_secrets() {
     reopened
         .lock()
         .unwrap()
-        .execute("DELETE FROM agent_authorities", [])
+        .execute("DELETE FROM document_revisions WHERE kind='authority'", [])
         .unwrap();
     assert!(
         reopened.load_agent_authority(&agent_id).is_err(),

@@ -1042,7 +1042,7 @@ async fn private_agent_authority_never_enters_archive_or_lineage_copy() {
     let database = catalog.database_path(&session, &conversation);
     let private = rusqlite::Connection::open(database).unwrap();
     private.execute(
-        "UPDATE agent_authorities SET authority_json=replace(authority_json, 'fixture', 'ARCHIVE_PRIVATE_AUTHORITY_CANARY')",
+        "UPDATE document_revisions SET content=replace(content, 'fixture', 'ARCHIVE_PRIVATE_AUTHORITY_CANARY') WHERE kind='authority'",
         [],
     ).unwrap();
     assert_eq!(
@@ -1062,7 +1062,7 @@ async fn private_agent_authority_never_enters_archive_or_lineage_copy() {
             !String::from_utf8_lossy(bytes).contains("ARCHIVE_PRIVATE_AUTHORITY_CANARY"),
             "private authority leaked in {name}"
         );
-        assert!(!name.contains("agent_authorities"));
+        assert!(!name.contains("authority"));
     }
     let source = lineage_at(&parent, &conversation, parent.load_head().unwrap().revision);
     let cloned = catalog.prepare_clone_session(&state(), &source).unwrap();

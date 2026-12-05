@@ -1452,21 +1452,8 @@ impl ObservationStore for SqliteConversationStore {
         &self,
     ) -> Result<rustx_types::observation::goal::RuntimeClientGoalView, ConversationStoreError> {
         let connection = self.lock()?;
-        let bytes: Option<Option<Vec<u8>>> = connection
-            .query_row(
-                "SELECT observation_header FROM goal_state WHERE singleton=1",
-                [],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-        match bytes {
-            None => Ok(rustx_types::observation::goal::RuntimeClientGoalView { current: None }),
-            Some(None) => Err(storage("native Goal display header unavailable")),
-            Some(Some(bytes)) => {
-                serde_json::from_slice(&bytes).map_err(|error| storage(error.to_string()))
-            }
-        }
+        let current = super::super::inbox::read_goal(&connection, &self.conversation_id)?;
+        Ok(rustx_types::observation::goal::RuntimeClientGoalView::from_native(current.as_ref()))
     }
     fn observation_projection_head(
         &self,

@@ -1374,19 +1374,15 @@ fn t08_t15_t20_native_state_sources_survive_large_cache_eviction_and_reject_stal
     connection
         .execute("UPDATE events SET event_json='{}'", [])
         .unwrap();
-    connection
-        .execute("UPDATE goal_state SET snapshot_json='invalid JSON'", [])
-        .unwrap();
     drop(connection);
     let store = SqliteConversationStore::open(conversation, &path).unwrap();
+    let goal = store.load_goal().unwrap().unwrap();
+    assert_eq!(goal.objective, "goal");
+    assert_eq!(goal.autonomous_round_budget, 4);
     let finite_goal = store.goal_observation_view().unwrap().current.unwrap();
     assert_eq!(finite_goal.objective, "goal");
     assert_eq!(finite_goal.autonomous_round_budget, 4);
     assert!(!finite_goal.objective_deferred);
-    assert!(
-        store.load_goal().is_err(),
-        "the finite Goal header is read without deserializing the original row"
-    );
     assert!(
         store
             .observation_state_header("goal", &new_goal, &current, &[])

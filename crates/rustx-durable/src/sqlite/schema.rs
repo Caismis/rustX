@@ -527,12 +527,6 @@ pub fn create_schema(connection: &mut Connection) -> Result<(), ConversationStor
             );
             CREATE UNIQUE INDEX IF NOT EXISTS transcript_entries_ledger_idx ON transcript_entries(ledger_position) WHERE ledger_position IS NOT NULL;
             ", include_str!("live_content.sql"), "
-            CREATE TABLE IF NOT EXISTS goal_state (
-                observation_header BLOB CHECK(observation_header IS NULL OR length(observation_header)<=16384),
-                singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
-                observation_source_id TEXT, observation_sequence INTEGER,
-                snapshot_json TEXT NOT NULL
-            );
             CREATE INDEX IF NOT EXISTS observation_block_ledger_kind_idx ON observation_block_headers(ledger_position,json_extract(header_json,'$.kind'),block_index);
             CREATE TABLE IF NOT EXISTS observation_models (
                 owner_anchor INTEGER NOT NULL REFERENCES events(sequence),
@@ -803,10 +797,6 @@ pub fn create_schema(connection: &mut Connection) -> Result<(), ConversationStor
             CREATE TABLE IF NOT EXISTS publication_audits (
                 stream_id TEXT PRIMARY KEY,
                 audit_json TEXT NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS agent_authorities (
-                agent_id TEXT PRIMARY KEY,
-                authority_json TEXT NOT NULL
             );
             CREATE UNIQUE INDEX IF NOT EXISTS rustx_store_conversation_idx ON rustx_store(conversation_id COLLATE BINARY);
             ", crate::sqlite::schema::events::table!(), ";

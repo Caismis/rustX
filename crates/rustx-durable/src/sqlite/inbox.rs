@@ -78,7 +78,7 @@ impl InboxStore for SqliteConversationStore {
     }
 
     fn load_goal(&self) -> Result<Option<rustx_types::goal::GoalSnapshot>, ConversationStoreError> {
-        read_goal(&*self.lock()?)
+        read_goal(&*self.lock()?, &self.conversation_id)
     }
     fn write_goal(
         &self,
@@ -96,12 +96,11 @@ impl InboxStore for SqliteConversationStore {
             .map_err(|error| {
                 crate::sqlite::sqlite_error(&error, format!("Goal transaction: {error}"))
             })?;
-        let previous = read_goal(&tx)?;
+        let previous = read_goal(&tx, &self.conversation_id)?;
         let change = write.change();
         let result = rustx_types::goal_lifecycle::transition(previous.as_ref(), write);
         let mut receipt = None;
         if let Ok(goal) = &result {
-            save_goal(&tx, goal)?;
             #[cfg(any(test, feature = "test-hooks"))]
             if Self::consume(&self.fail_event_remaining) {
                 return Err(storage("fault injected: Goal journal commit"));
@@ -121,6 +120,7 @@ impl InboxStore for SqliteConversationStore {
                 ),
             )?
             .event;
+            save_goal(&tx, &self.conversation_id, goal, event.sequence)?;
             receipt = Some(Arc::new(crate::GoalObservationReceipt {
                 view: rustx_types::observation::goal::RuntimeClientGoalView::from_native(Some(
                     goal,
@@ -147,7 +147,7 @@ impl InboxStore for SqliteConversationStore {
             .map_err(|error| {
                 crate::sqlite::sqlite_error(&error, format!("Goal admission transaction: {error}"))
             })?;
-        let Some(mut goal) = read_goal(&tx)? else {
+        let Some(mut goal) = read_goal(&tx, &self.conversation_id)? else {
             return Ok(None);
         };
         if &goal.reference != expected
@@ -186,7 +186,6 @@ impl InboxStore for SqliteConversationStore {
             .checked_add(1)
             .ok_or(ConversationStoreError::SequenceExhausted)?;
         goal.last_round_message_id = Some(accepted.message_id.clone());
-        save_goal(&tx, &goal)?;
         let event = persist_event_tx(
             &self.conn.event_guard,
             &tx,
@@ -202,6 +201,7 @@ impl InboxStore for SqliteConversationStore {
             ),
         )?
         .event;
+        save_goal(&tx, &self.conversation_id, &goal, event.sequence)?;
         #[cfg(any(test, feature = "test-hooks"))]
         if Self::consume(&self.fail_accept_remaining) {
             return Err(storage("fault injected: Goal accept commit"));
@@ -634,31 +634,42 @@ pub fn reject_unaccounted_goal(draft: &InboundDraft) -> Result<(), ConversationS
     Ok(())
 }
 
+/// The `documents` kind that owns the current Goal of one conversation.
+pub const GOAL_KIND: &str = "goal";
+
+/// The current Goal, read from the one `goal` document of this conversation.
 pub fn read_goal(
     connection: &Connection,
+    conversation: &ConversationId,
 ) -> Result<Option<rustx_types::goal::GoalSnapshot>, ConversationStoreError> {
-    let json: Option<String> = connection
-        .query_row(
-            "SELECT snapshot_json FROM goal_state WHERE singleton = 1",
-            [],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(|error| crate::sqlite::sqlite_error(&error, format!("read Goal: {error}")))?;
-    json.map(|json| {
-        serde_json::from_str(&json).map_err(|error| storage(format!("decode Goal: {error}")))
-    })
-    .transpose()
+    let document =
+        crate::records::documents::read_document(connection, conversation.as_str(), GOAL_KIND, "")?;
+    document
+        .map(|value| {
+            serde_json::from_str(&value.content)
+                .map_err(|error| storage(format!("decode Goal: {error}")))
+        })
+        .transpose()
 }
 
+/// Replace the Goal document with `goal`, admitted at the Journal `sequence` of
+/// the Goal fact that wrote it. The document and its fact commit in one
+/// transaction, so the admission position is never observed without its Goal.
 pub fn save_goal(
     tx: &Transaction<'_>,
+    conversation: &ConversationId,
     goal: &rustx_types::goal::GoalSnapshot,
+    sequence: u64,
 ) -> Result<(), ConversationStoreError> {
-    let header = rustx_types::observation::goal::RuntimeClientGoalView::from_native(Some(goal));
-    let bytes = rustx_types::observation::bounded::bounded_bytes(&header, 16384);
-    tx.execute("INSERT INTO goal_state(singleton, snapshot_json,observation_header) VALUES(1, ?1,?2) ON CONFLICT(singleton) DO UPDATE SET snapshot_json = excluded.snapshot_json,observation_header=excluded.observation_header,observation_source_id=NULL,observation_sequence=NULL",
-        params![encode(goal, "Goal")?,bytes]).map_err(|error| crate::sqlite::sqlite_error(&error,format!("write Goal: {error}")))?;
+    let content = encode(goal, "Goal")?;
+    crate::records::documents::put_document_base_at(
+        tx,
+        conversation.as_str(),
+        GOAL_KIND,
+        "",
+        sequence,
+        &content,
+    )?;
     let _ = optional_display_layout(tx, || observation_state::goal(tx, goal))?;
     Ok(())
 }

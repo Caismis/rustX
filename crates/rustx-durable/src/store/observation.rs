@@ -680,7 +680,7 @@ pub trait ObservationStore: Send + Sync + 'static {
         messages: &[MessageId],
         through: u64,
     ) -> Result<Vec<AttemptId>, ConversationStoreError>;
-    /// Finite same-transaction Goal display header, without reading original body.
+    /// Finite same-transaction Goal display view, derived from the one Goal document.
     fn goal_observation_view(
         &self,
     ) -> Result<rustx_types::observation::goal::RuntimeClientGoalView, ConversationStoreError>;

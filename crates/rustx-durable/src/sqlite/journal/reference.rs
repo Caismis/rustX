@@ -1,7 +1,7 @@
 //! Durable reference validation of Journal facts against their owners.
 
 use super::{
-    find_event_at_sequence, find_event_by_id, load_user_notification_tx,
+    AUTHORITY_KIND, find_event_at_sequence, find_event_by_id, load_user_notification_tx,
     runtime_event_dependency_name,
 };
 use crate::model::snapshot::ModelRequestOwner;
@@ -26,7 +26,7 @@ use crate::sqlite::request::{
 use crate::sqlite::statements::FixedStatements;
 use crate::sqlite::{decode, projection, storage};
 use crate::{ConversationStoreError, InboundDraft};
-use rusqlite::Transaction;
+use rusqlite::{Transaction, params};
 use rustx_types::events::interaction::{
     InteractionSubject, interaction_arguments_digest, validate_interaction_settlement,
     validate_interaction_subject,
@@ -429,8 +429,12 @@ pub fn validate_agent_admission_reference(
     }
     let admitted: bool = transaction
         .query_row(
-            "SELECT EXISTS(SELECT 1 FROM agent_authorities WHERE agent_id=?1)",
-            [agent_id.as_str()],
+            "SELECT EXISTS(SELECT 1 FROM documents WHERE scope=?1 AND kind=?2 AND key=?3 AND retired=0)",
+            params![
+                envelope.conversation_id.as_str(),
+                AUTHORITY_KIND,
+                agent_id.as_str()
+            ],
             |row| row.get(0),
         )
         .map_err(|error| {

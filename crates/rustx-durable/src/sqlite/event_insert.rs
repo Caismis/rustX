@@ -350,10 +350,6 @@ fn prepare(
             | RuntimeEvent::CompactionSkipped { .. }
             | RuntimeEvent::CompactionFailed { .. }
             | RuntimeEvent::CompactionCompleted { .. }
-            | RuntimeEvent::Goal {
-                fact: rustx_types::goal::GoalFact::Written { .. }
-                    | rustx_types::goal::GoalFact::RoundAdmitted { .. }
-            }
     );
     available &= !state_required
         || optional_display_layout(transaction, || observation_state::event(transaction, event))?

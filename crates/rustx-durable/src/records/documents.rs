@@ -33,6 +33,52 @@ pub fn put_document_base(
     key: &str,
     content: &str,
 ) -> Result<u64, ConversationStoreError> {
+    put_latest_base(connection, scope, kind, key, None, content)
+}
+
+/// Store `content` as the whole value of one latest-history document, deleting
+/// its earlier revisions, and tag it with the `position` at which it became the
+/// document's value. An as-of read before that position sees no value, exactly
+/// as a singleton row admitted at that position does.
+pub fn put_document_base_at(
+    connection: &rusqlite::Connection,
+    scope: &str,
+    kind: &str,
+    key: &str,
+    position: u64,
+    content: &str,
+) -> Result<u64, ConversationStoreError> {
+    put_latest_base(connection, scope, kind, key, Some(position), content)
+}
+
+/// Store `content` as the first revision of one document that must not exist
+/// yet. A second base under the same key is an error, so a frozen value can
+/// never be replaced.
+pub fn create_document_base(
+    connection: &rusqlite::Connection,
+    scope: &str,
+    kind: &str,
+    key: &str,
+    content: &str,
+) -> Result<u64, ConversationStoreError> {
+    connection
+        .execute(
+            "INSERT INTO documents(scope, kind, key, revision, retired) VALUES(?1, ?2, ?3, 1, 0)",
+            rusqlite::params![scope, kind, key],
+        )
+        .map_err(|error| sql_error("create document", &error))?;
+    store_revision(connection, scope, kind, key, 1, BASE, None, content)?;
+    Ok(1)
+}
+
+fn put_latest_base(
+    connection: &rusqlite::Connection,
+    scope: &str,
+    kind: &str,
+    key: &str,
+    position: Option<u64>,
+    content: &str,
+) -> Result<u64, ConversationStoreError> {
     let revision = advance_revision(connection, scope, kind, key)?;
     connection
         .execute(
@@ -40,7 +86,9 @@ pub fn put_document_base(
             rusqlite::params![scope, kind, key],
         )
         .map_err(|error| sql_error("clear document revisions", &error))?;
-    store_revision(connection, scope, kind, key, revision, BASE, None, content)?;
+    store_revision(
+        connection, scope, kind, key, revision, BASE, position, content,
+    )?;
     Ok(revision)
 }
 
@@ -154,6 +202,32 @@ pub fn read_document(
     }))
 }
 
+/// Read the `position` at which the newest base revision of one document
+/// became its value, or `None` when the document is absent, retired, or has no
+/// positioned base.
+pub fn read_document_position(
+    connection: &rusqlite::Connection,
+    scope: &str,
+    kind: &str,
+    key: &str,
+) -> Result<Option<u64>, ConversationStoreError> {
+    let Some(revision) = live_revision(connection, scope, kind, key)? else {
+        return Ok(None);
+    };
+    connection
+        .query_row(
+            "SELECT position FROM document_revisions
+             WHERE scope = ?1 AND kind = ?2 AND key = ?3 AND revision = ?4 AND form = 'base'",
+            rusqlite::params![scope, kind, key, to_i64(revision)?],
+            |row| row.get::<_, Option<i64>>(0),
+        )
+        .optional()
+        .map_err(|error| sql_error("read document position", &error))?
+        .flatten()
+        .map(to_u64)
+        .transpose()
+}
+
 /// Read one exact revision of a rewindable document, or `None` when that
 /// revision was never stored or was deleted by a later base.
 pub fn read_document_revision(
@@ -175,8 +249,9 @@ pub fn read_document_revision(
 }
 
 /// Read the newest base revision stored at or before `through`, for a fork that
-/// copies a rewindable document as of one position. A latest-history document
-/// has only its newest revision, so it reads as absent before it.
+/// copies a rewindable document as of one position, and for a latest-history
+/// document whose single revision records its admission position. A
+/// latest-history document reads as absent before that position.
 pub fn read_document_through(
     connection: &rusqlite::Connection,
     scope: &str,
@@ -281,8 +356,9 @@ fn to_u64(value: i64) -> Result<u64, ConversationStoreError> {
 #[cfg(test)]
 mod tests {
     use super::{
-        append_document_revision, put_document_base, put_rewindable_base, read_document,
-        read_document_revision, read_document_through, retire_document,
+        append_document_revision, create_document_base, put_document_base, put_document_base_at,
+        put_rewindable_base, read_document, read_document_position, read_document_revision,
+        read_document_through, retire_document,
     };
     use crate::sqlite::SqliteConversationStore;
     use rustx_types::runtime::identity::ConversationId;
@@ -356,6 +432,56 @@ mod tests {
         assert_eq!(
             read_document(&connection, "conv", "authority", "agent-2").expect("read"),
             None
+        );
+    }
+
+    #[test]
+    fn an_admitted_base_reads_as_absent_before_its_position_and_a_frozen_key_is_write_once() {
+        let store = SqliteConversationStore::in_memory(ConversationId::generate()).expect("store");
+        let connection = store.lock().expect("lock");
+        put_document_base_at(&connection, "conv", "goal", "", 7, "{\"v\":1}").expect("base");
+        assert_eq!(
+            read_document_position(&connection, "conv", "goal", "").expect("position"),
+            Some(7)
+        );
+        assert_eq!(
+            read_document_position(&connection, "conv", "goal", "absent").expect("absent"),
+            None
+        );
+        assert_eq!(
+            read_document_through(&connection, "conv", "goal", "", 6).expect("before"),
+            None
+        );
+        assert_eq!(
+            read_document_through(&connection, "conv", "goal", "", 7).expect("at"),
+            Some("{\"v\":1}".to_owned())
+        );
+        // A later base replaces the earlier revision, so its own position rules.
+        put_document_base_at(&connection, "conv", "goal", "", 9, "{\"v\":2}").expect("rebase");
+        assert_eq!(
+            read_document_through(&connection, "conv", "goal", "", 8).expect("between"),
+            None
+        );
+        assert_eq!(
+            read_document_through(&connection, "conv", "goal", "", 9).expect("at"),
+            Some("{\"v\":2}".to_owned())
+        );
+
+        assert_eq!(
+            create_document_base(&connection, "conv", "authority", "agent-1", "{}")
+                .expect("create"),
+            1
+        );
+        assert!(
+            create_document_base(&connection, "conv", "authority", "agent-1", "{\"other\":1}")
+                .is_err()
+        );
+        assert_eq!(
+            read_document(&connection, "conv", "authority", "agent-1")
+                .expect("read")
+                .expect("present")
+                .content,
+            "{}"
         );
     }
 

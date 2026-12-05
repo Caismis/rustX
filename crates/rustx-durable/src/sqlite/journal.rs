@@ -89,16 +89,15 @@ impl JournalStore for SqliteConversationStore {
         agent_id: &rustx_types::runtime::identity::AgentId,
     ) -> Result<crate::store::journal::PrivateAgentAuthority, ConversationStoreError> {
         let connection = self.lock()?;
-        let encoded: Option<String> = connection
-            .query_row(
-                "SELECT authority_json FROM agent_authorities WHERE agent_id=?1",
-                [agent_id.as_str()],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(|error| crate::sqlite::sqlite_error(&error, "read private Agent authority"))?;
-        let encoded = encoded.ok_or_else(|| storage("missing admitted Agent authority"))?;
-        serde_json::from_str(&encoded).map_err(|_| storage("decode private Agent authority"))
+        let document = crate::records::documents::read_document(
+            &connection,
+            self.conversation_id.as_str(),
+            AUTHORITY_KIND,
+            agent_id.as_str(),
+        )?;
+        let encoded = document.ok_or_else(|| storage("missing admitted Agent authority"))?;
+        serde_json::from_str(&encoded.content)
+            .map_err(|_| storage("decode private Agent authority"))
     }
     fn append_agent_admission(
         &self,
@@ -644,6 +643,9 @@ impl JournalStore for SqliteConversationStore {
     }
 }
 
+/// The `documents` kind that owns one admitted Agent's private authority.
+pub const AUTHORITY_KIND: &str = "authority";
+
 pub struct PersistedEvent {
     pub event: RuntimeEventEnvelope,
     pub transcript_cursor: Option<TranscriptCursor>,
@@ -652,6 +654,7 @@ pub struct PersistedEvent {
 
 pub fn persist_agent_authority_tx(
     transaction: &Transaction<'_>,
+    conversation_id: &ConversationId,
     event: &RuntimeEvent,
     authority: Option<&crate::store::journal::PrivateAgentAuthority>,
 ) -> Result<(), ConversationStoreError> {
@@ -667,14 +670,14 @@ pub fn persist_agent_authority_tx(
         ) if reference == child_agent_id => {
             let encoded = serde_json::to_string(authority)
                 .map_err(|_| storage("encode private Agent authority"))?;
-            transaction
-                .execute(
-                    "INSERT INTO agent_authorities(agent_id,authority_json) VALUES(?1,?2)",
-                    params![child_agent_id.as_str(), encoded],
-                )
-                .map_err(|error| {
-                    crate::sqlite::sqlite_error(&error, "commit private Agent authority")
-                })?;
+            // Write-once: one Agent authority is admitted exactly once.
+            crate::records::documents::create_document_base(
+                transaction,
+                conversation_id.as_str(),
+                AUTHORITY_KIND,
+                child_agent_id.as_str(),
+                &encoded,
+            )?;
             Ok(())
         }
         (
@@ -987,10 +990,6 @@ fn persist_event_isolated(
             | RuntimeEvent::CompactionSkipped { .. }
             | RuntimeEvent::CompactionFailed { .. }
             | RuntimeEvent::CompactionCompleted { .. }
-            | RuntimeEvent::Goal {
-                fact: rustx_types::goal::GoalFact::Written { .. }
-                    | rustx_types::goal::GoalFact::RoundAdmitted { .. },
-            }
     );
     let state_available = !state_required
         || optional_display_layout(transaction, || {
@@ -2052,7 +2051,7 @@ impl SqliteConversationStore {
         if Self::consume(&self.fail_event_remaining) {
             return Err(storage("fault injected: event commit"));
         }
-        persist_agent_authority_tx(&transaction, &event.event, authority)?;
+        persist_agent_authority_tx(&transaction, &self.conversation_id, &event.event, authority)?;
         process_death::reach_event("before:event", &event.event);
         let persisted = persist_event_tx(
             &self.conn.event_guard,

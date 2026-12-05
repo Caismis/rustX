@@ -51,12 +51,6 @@ pub fn goal(
             current: Some(value.clone()),
         },
     )?;
-    connection
-        .execute(
-            "UPDATE goal_state SET observation_source_id=?1 WHERE singleton=1",
-            [&id],
-        )
-        .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
     Ok(())
 }
 pub fn message(
@@ -217,18 +211,6 @@ pub fn event(
         connection.execute("INSERT INTO state_observation_sources(domain,source_id,journal_sequence) VALUES('context',?1,?2)",params![format!("context/{}",event.sequence),event.sequence]).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
     }
     match &event.event {
-        RuntimeEvent::Goal {
-            fact:
-                rustx_types::goal::GoalFact::Written { .. }
-                | rustx_types::goal::GoalFact::RoundAdmitted { .. },
-        } => {
-            connection
-                .execute(
-                    "UPDATE goal_state SET observation_sequence=?1 WHERE singleton=1",
-                    [event.sequence],
-                )
-                .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-        }
         RuntimeEvent::CompactionStarted { operation_id, mode }
             if *mode != rustx_types::context::operation::CompactionMode::Proactive =>
         {
@@ -348,11 +330,42 @@ pub fn source(
 ) -> Result<Option<String>, ConversationStoreError> {
     kind(domain)?;
     match domain {
-        "goal" => connection.query_row("SELECT observation_source_id FROM goal_state WHERE singleton=1 AND observation_sequence<=?1",[cut.read.journal],|row|row.get(0)).optional().map(Option::flatten),
-        "todos" => connection.query_row("SELECT source_id FROM state_observation_sources INDEXED BY state_observation_ledger_idx WHERE domain='todos' AND ledger_position<=?1 ORDER BY ledger_position DESC LIMIT 1",[cut.ledger_through],|row|row.get(0)).optional(),
-        "context" => connection.query_row("SELECT source_id FROM state_observation_sources INDEXED BY state_observation_journal_idx WHERE domain='context' AND journal_sequence<=?1 ORDER BY journal_sequence DESC LIMIT 1",[cut.read.journal],|row|row.get(0)).optional(),
+        "goal" => goal_source(connection, &cut.read.conversation_id, cut.read.journal),
+        "todos" => connection.query_row("SELECT source_id FROM state_observation_sources INDEXED BY state_observation_ledger_idx WHERE domain='todos' AND ledger_position<=?1 ORDER BY ledger_position DESC LIMIT 1",[cut.ledger_through],|row|row.get(0)).optional().map_err(|error|storage(error.to_string())),
+        "context" => connection.query_row("SELECT source_id FROM state_observation_sources INDEXED BY state_observation_journal_idx WHERE domain='context' AND journal_sequence<=?1 ORDER BY journal_sequence DESC LIMIT 1",[cut.read.journal],|row|row.get(0)).optional().map_err(|error|storage(error.to_string())),
         _=>unreachable!(),
-    }.map_err(|error|storage(error.to_string()))
+    }
+}
+
+/// The Goal source admitted at or before `through`, read from the one `goal`
+/// document of `conversation`. A Goal fact and its document commit together, so
+/// the document's admission position is the fact's Journal sequence.
+fn goal_source(
+    connection: &Connection,
+    conversation: &rustx_types::runtime::identity::ConversationId,
+    through: u64,
+) -> Result<Option<String>, ConversationStoreError> {
+    let scope = conversation.as_str();
+    let Some(position) = crate::records::documents::read_document_position(
+        connection,
+        scope,
+        super::inbox::GOAL_KIND,
+        "",
+    )?
+    else {
+        return Ok(None);
+    };
+    if position > through {
+        return Ok(None);
+    }
+    let Some(document) =
+        crate::records::documents::read_document(connection, scope, super::inbox::GOAL_KIND, "")?
+    else {
+        return Ok(None);
+    };
+    let goal: rustx_types::goal::GoalSnapshot = serde_json::from_str(&document.content)
+        .map_err(|error| storage(format!("decode Goal: {error}")))?;
+    Ok(Some(goal_key(&goal.reference)))
 }
 fn validate(
     connection: &Connection,
@@ -367,7 +380,7 @@ fn validate(
         ));
     }
     let admitted = match domain {
-        "goal" => connection.query_row("SELECT EXISTS(SELECT 1 FROM goal_state WHERE observation_source_id=?1 AND observation_sequence<=?2)",params![id,cut.read.journal],|row|row.get::<_,bool>(0)),
+        "goal" => Ok(goal_source(connection, &cut.read.conversation_id, cut.read.journal)?.as_deref() == Some(id)),
         "todos" => connection.query_row("SELECT EXISTS(SELECT 1 FROM state_observation_sources s JOIN message_ledger m ON m.position=s.ledger_position WHERE s.domain='todos' AND s.source_id=?1 AND m.position<=?2)",params![id,cut.ledger_through],|row|row.get::<_,bool>(0)),
         "context" => connection.query_row("SELECT EXISTS(SELECT 1 FROM state_observation_sources s JOIN events e ON e.sequence=s.journal_sequence WHERE s.domain='context' AND s.source_id=?1 AND e.sequence<=?2)",params![id,cut.read.journal],|row|row.get::<_,bool>(0)),
         _ => unreachable!(),

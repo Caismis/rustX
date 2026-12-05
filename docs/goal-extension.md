@@ -121,10 +121,12 @@ definitions and invocation overrides share the closed syntax, but effective
 enabled Goal fails `unsupported_child_scope` before child spawn. Workflow applies
 that same check; root Goal is never implicitly inherited.
 
-`goal_state` is one native singleton record inside the existing conversation
-SQLite database. Its bounded JSON snapshot stores GoalRef, objective,
+The current Goal is one `goal` document of the generic `documents` family inside
+the existing conversation SQLite database. Its JSON snapshot stores GoalRef, objective,
 phase, blocked reason, origin, autonomous budget/consumed count and the last
-round's ordinary MessageId. Identity is conversation-scoped. Complete is terminal;
+round's ordinary MessageId. The document's admission position is the Journal
+sequence of the Goal fact that wrote it, so a read cut before that fact sees no
+Goal. Identity is conversation-scoped. Complete is terminal;
 a subsequent create starts a new identity. Revision increases exactly once for
 each successful mutation, including autonomous admission. Reads and refusals
 increase nothing. SQLite's immediate write transaction checks the observed
@@ -279,14 +281,14 @@ is not required to reconstruct Goal state.
 Both are durable state facts. The obsolete `ActivationChanged` fact is gone
 along with the state it observed.
 
-`write_goal` commits the new `goal_state` and Written fact in one Immediate SQLite
-transaction. Failed CAS writes no fact. A journal failure rolls back the state
-write. `accept_goal_round` commits accounting, ordinary Pending Inbound acceptance,
+`write_goal` commits the Written fact and then the new `goal` document in one
+Immediate SQLite transaction. Failed CAS writes no fact. A journal failure rolls
+back the state write. `accept_goal_round` commits accounting, ordinary Pending Inbound acceptance,
 and RoundAdmitted in its original single SQLite transaction; rollback or process
 death cannot split any of the three. Generic `append_event` refuses the two
 compound fact forms, which require their specialized durable transition.
-Recovery never reads Goal facts, whether present or missing: `goal_state` alone
-supplies durable state, and the Event Journal remains observational/audit
+Recovery never reads Goal facts, whether present or missing: the `goal` document
+alone supplies durable state, and the Event Journal remains observational/audit
 evidence rather than recovery authority.
 
 Model Goal mutations use the existing mailbox `with_running_commit` seam.
