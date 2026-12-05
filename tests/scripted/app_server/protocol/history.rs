@@ -1286,23 +1286,13 @@ async fn projection_history_and_activation_fork_cross_native_app_server_boundary
             (0, "first projected summary"),
             (1, "second projected summary"),
         ] {
-            let MethodResult::ProjectionDetail { detail } = call(
-                &connection,
-                40,
-                Method::ProjectionDetail {
-                    target: target.clone(),
-                    checkpoint_id: page.records[index].checkpoint_id.clone(),
-                    offset: 0,
-                    limit: 16,
-                },
-            )
-            .await
-            else {
-                panic!("typed detail")
-            };
-            assert_eq!(detail.items.len(), 1);
-            assert_eq!(detail.items[0].occurrence.item_index, 0);
-            assert!(serde_json::to_string(&detail).unwrap().contains(expected));
+            assert!(
+                page.records[index]
+                    .summary_preview
+                    .as_ref()
+                    .is_some_and(|summary| summary.text.contains(expected)),
+                "the compaction record serves the summary expansion"
+            );
             let MethodResult::SessionTransition { session, .. } = call(
                 &connection,
                 50,

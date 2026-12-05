@@ -217,13 +217,13 @@ impl ClientInner {
         })?
     }
 
-    /// Reads the heavy detail of one exact Trace record identity.
+    /// Reads one bounded page of historical compaction records.
     ///
-    /// Detail is a pure historical read at the same kind of cut a page uses:
-    /// it drains no observation, advances no cursor, consumes no pending
+    /// A page is a pure historical read at the same kind of cut a detail read
+    /// uses: it drains no observation, advances no cursor, consumes no pending
     /// work and settles nothing. Its lifecycle-bearing summary counterpart
     /// stays the authority for current state, so no live repair applies here
-    /// — detail carries immutable historical facts only.
+    /// — a page carries immutable historical facts only.
     #[allow(clippy::needless_pass_by_value)] // Attachment dispatch owns request parameters.
     pub(crate) fn projection_page(
         &self,
@@ -237,27 +237,6 @@ impl ClientInner {
         };
         super::super::projection_history::page(self.store.as_ref(), through, after, limit)
             .map(|page| RuntimeClientResult::ProjectionPage { page })
-            .map_err(|e| RuntimeClientError::RuntimeFailure {
-                message: e.to_string(),
-            })
-    }
-
-    #[allow(clippy::needless_pass_by_value)] // Attachment dispatch owns request parameters.
-    pub(crate) fn projection_detail(
-        &self,
-        id: crate::runtime::identity::CheckpointId,
-        offset: u32,
-        limit: usize,
-    ) -> Result<RuntimeClientResult, RuntimeClientError> {
-        let cut = {
-            let state = self.lock_state();
-            state.projection.validate_published_source()?;
-            state.projection.checkpoint_read_cut()
-        };
-        super::super::projection_history::detail(self.store.as_ref(), &cut, &id, offset, limit)
-            .map(|detail| RuntimeClientResult::ProjectionDetail {
-                detail: Box::new(detail),
-            })
             .map_err(|e| RuntimeClientError::RuntimeFailure {
                 message: e.to_string(),
             })

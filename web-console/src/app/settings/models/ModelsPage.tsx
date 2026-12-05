@@ -4,7 +4,7 @@ import { useTranslation } from '../../../locale/react';
 /* Copyright (c) 2026 DeepSeek. MIT. Adapted settings cards and request controls; see PROVENANCE.md. */
 import { useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import { shallowEqual, useSelector } from '@xstate/react';
-import type { Model, ModelLayer, ProviderView, ProviderWrite, SourceMutation, SourceScope, SourceSettings } from '../../../../../protocol/app-server/v85';
+import type { Model, ModelLayer, ProviderView, ProviderWrite, SourceMutation, SourceScope, SourceSettings } from '../../../../../protocol/app-server/v86';
 import { Badge } from '../../../presentation/settings/SettingsContent';
 import { Switch } from '../../../presentation/primitives/Switch';
 import { Button } from '../../../presentation/primitives/Button';

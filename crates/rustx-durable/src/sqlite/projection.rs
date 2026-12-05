@@ -719,19 +719,6 @@ pub fn timeline_at_journal_cut(
     })
 }
 
-pub fn checkpoint_at_journal_cut(
-    connection: &Connection,
-    through: u64,
-    id: &CheckpointId,
-) -> Result<ProjectionCheckpoint, ConversationStoreError> {
-    let frontier = journal_frontier(connection, through)?;
-    let activation: Option<u64> = connection.query_row("SELECT activation FROM projection_activations WHERE checkpoint_id=?1 AND activation<=?2",params![id.as_str(),seq_to_i64(frontier)?],|r|r.get(0)).optional().map_err(|e|storage(e.to_string()))?;
-    activated(
-        connection,
-        activation.ok_or_else(|| invalid("projection is not installed at the published cut"))?,
-    )
-}
-
 pub fn timeline_page(
     connection: &Connection,
     after: ProjectionActivationId,
@@ -1171,7 +1158,6 @@ pub fn commit(
     let json = encode(&result, "compaction receipt")?;
     transaction.execute("INSERT INTO compaction_operations(operation_id,candidate_fingerprint,receipt_json,receipt_digest) VALUES(?1,?2,?3,?4)",params![result.operation_id.as_str(),result.candidate_fingerprint,json,digest(&json)]).map_err(|e|storage(e.to_string()))?;
     stage(super::CompactionFaultOperation::AfterReceiptInsert)?;
-    super::observation_projection::index_provenance(transaction, &result.checkpoint)?;
     super::projection_publication::index(
         transaction,
         &result.operation_id,
@@ -1725,7 +1711,6 @@ pub fn install_lineage(
             )
             .map_err(|e| storage(e.to_string()))?;
         super::observation_projection::index(transaction, checkpoint)?;
-        super::observation_projection::index_provenance(transaction, checkpoint)?;
         last = Some(activation.activation);
         previous_checkpoint = Some(candidate.checkpoint_id.clone());
         previous_ledger = activation.ledger;

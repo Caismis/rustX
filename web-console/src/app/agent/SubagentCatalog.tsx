@@ -1,6 +1,6 @@
 /* Copyright (c) 2026 DeepSeek. MIT. Catalog tree and hover/focus behavior adapted from ui-subagent/SubagentHeaderLineage; see PROVENANCE.md. */
 import { useEffect, useRef, useState, type ReactNode, type KeyboardEvent } from 'react';
-import type { RuntimeClientAgent } from '../../../../protocol/app-server/v85';
+import type { RuntimeClientAgent } from '../../../../protocol/app-server/v86';
 import type { WorkflowChild } from '../../bindings/workflow-children';
 import { useTranslation } from '../../locale/react';
 import { StateDot } from '../../presentation/primitives/StateDot';

@@ -2,7 +2,6 @@
 use super::{Connection, ConversationStoreError, OptionalExtension, Transaction, params, storage};
 use crate::observation::head::RuntimeClientProjectionHeadView;
 use crate::projection::ProjectionCheckpoint;
-use crate::sqlite::statements::FixedStatements;
 use rustx_types::context::checkpoint::{CheckpointCandidate, ProjectionActivation};
 use sha2::{Digest, Sha256};
 pub const INHERITED_TRANSCRIPT_ANCHOR_SQL: &str = "SELECT coalesce((SELECT native_transcript FROM message_ledger INDEXED BY message_ledger_transcript_position_idx WHERE position<=?1 AND native_transcript IS NOT NULL ORDER BY position DESC LIMIT 1),0)";
@@ -193,90 +192,4 @@ pub fn read_id(
         return Err(storage("projection display original coordinates differ"));
     }
     Ok(value)
-}
-
-fn provenance_key(activation: u64, item: u64) -> String {
-    format!("projection-provenance/{activation}/{item}")
-}
-pub fn index_provenance(
-    transaction: &Transaction<'_>,
-    checkpoint: &ProjectionCheckpoint,
-) -> Result<(), ConversationStoreError> {
-    let _ = super::optional_display_layout(transaction, || {
-        use crate::observation::trace::TraceInputProvenance;
-        use rustx_types::context::checkpoint::CheckpointMessage;
-        for (ordinal, item) in checkpoint.candidate.items.iter().enumerate() {
-            let key = provenance_key(checkpoint.activation.activation.0, ordinal as u64);
-            match &item.message {
-                CheckpointMessage::Original(reference) => {
-                    let position: u64 = transaction
-                        .query_row_cached(
-                            "SELECT position FROM message_ledger WHERE message_id=?1",
-                            [reference.message_id.as_str()],
-                            |row| row.get(0),
-                        )
-                        .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-                    let view=TraceInputProvenance::Original {source:None,conversation_id:reference.conversation_id.clone(),content_digest:reference.content_digest.clone(),locator:Some(rustx_types::observation::content::CanonicalContentLocator::ByLedgerPosition{position}),message_id_source:None};
-                    let original =
-                        super::observation_request::provenance::Raw::Original(reference, &view);
-                    super::observation_request::index_state(
-                        transaction,
-                        "projection_provenance",
-                        &key,
-                        &original,
-                    )?;
-                }
-                CheckpointMessage::Derived(derived) => {
-                    let original = super::observation_request::provenance::Raw::Derived(derived);
-                    super::observation_request::index_state(
-                        transaction,
-                        "projection_provenance",
-                        &key,
-                        &original,
-                    )?;
-                }
-            }
-        }
-        Ok(())
-    })?;
-    Ok(())
-}
-#[allow(clippy::too_many_arguments)] // One source-owned range: identity, cut, selected item/path, and byte window.
-pub fn provenance_read(
-    connection: &Connection,
-    conversation: &rustx_types::runtime::identity::ConversationId,
-    cut: &crate::observation::ObservationReadCut,
-    activation: u64,
-    item: u64,
-    path: &[String],
-    offset: u64,
-    max_bytes: u32,
-) -> Result<crate::observation::ObservationValueChunk, ConversationStoreError> {
-    if activation == 0 || item > rustx_types::observation::content::CONTENT_SAFE_INTEGER_MAX {
-        return Err(ConversationStoreError::InvalidReference(
-            "invalid projection provenance coordinate".into(),
-        ));
-    }
-    super::observation::validate(connection, conversation, cut)?;
-    crate::sqlite::projection::validate_activation_boundary(
-        connection,
-        rustx_types::context::checkpoint::ProjectionActivationId(activation),
-        rustx_types::context::resources::LedgerFrontier(cut.ledger_through),
-        rustx_types::context::resources::JournalFrontier(cut.read.journal),
-    )?;
-    let value = read_id(connection, activation)?;
-    if item >= u64::from(value.original_items) + u64::from(value.derived_items) {
-        return Err(ConversationStoreError::InvalidReference(
-            "projection item outside original cut".into(),
-        ));
-    }
-    super::observation_request::read_from(
-        connection,
-        "projection_provenance",
-        "state_observation_fields",
-        &provenance_key(activation, item),
-        path,
-        offset,
-        max_bytes,
-    )
 }

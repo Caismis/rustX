@@ -149,8 +149,8 @@ fn documentation_guard_distinguishes_current_paths_and_negative_spellings() {
         "--config",
         "configuration/reconcile",
         "Plugins default off",
-        "rustx.app-server.v85",
-        "protocol/app-server/v85.ts",
+        "rustx.app-server.v86",
+        "protocol/app-server/v86.ts",
     ] {
         assert!(!obsolete_contract(current), "{current}");
     }

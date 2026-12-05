@@ -1603,7 +1603,10 @@ export class RustxTuiApp {
     }
     for (const head of this.#session?.projectionHistory ?? []) this.#compactionHeads.set(compactionKey(head), head);
     const activeHead = state.context.projection_head;
-    if (activeHead) { this.#compactionHeads.delete(compactionKey(activeHead)); this.#compactionHeads.set(compactionKey(activeHead), activeHead); }
+    // A history record carries the summary recomputed from the compaction
+    // record; the active snapshot head carries only the short display preview.
+    // The record wins whenever both are present.
+    if (activeHead && !this.#compactionHeads.has(compactionKey(activeHead))) this.#compactionHeads.set(compactionKey(activeHead), activeHead);
     while (this.#compactionHeads.size > 32) this.#compactionHeads.delete(this.#compactionHeads.keys().next().value!);
     if (!hasSubagentSelection(state.agents, this.#selectedAgentId)) {
       this.#selectedAgentId = undefined;

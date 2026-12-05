@@ -275,15 +275,6 @@ impl ProjectionStore for SqliteConversationStore {
             projection::timeline_at_journal_cut(transaction, through, after, limit)
         })
     }
-    fn projection_checkpoint_at_journal_cut(
-        &self,
-        through: u64,
-        id: &rustx_types::runtime::identity::CheckpointId,
-    ) -> Result<crate::projection::ProjectionCheckpoint, ConversationStoreError> {
-        self.read_transaction(|transaction| {
-            projection::checkpoint_at_journal_cut(transaction, through, id)
-        })
-    }
     fn projection_owner(
         &self,
         attempt: Option<&rustx_types::runtime::identity::AttemptId>,

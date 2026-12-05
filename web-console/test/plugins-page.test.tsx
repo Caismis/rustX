@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import type { PluginInventoryEntry, PluginInventoryPage, PluginRef } from '../../protocol/app-server/v85';
+import type { PluginInventoryEntry, PluginInventoryPage, PluginRef } from '../../protocol/app-server/v86';
 import { ResourceSurface } from '../src/app/resources/ResourceSurface';
 import { WorkspaceAssociations } from '../src/workspaces/associations';
 import { WorkspaceAuthority } from '../src/workspaces/authority';

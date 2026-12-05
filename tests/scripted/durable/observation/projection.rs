@@ -10,7 +10,7 @@ use crate::durable::{ConversationStore, ConversationStoreError, InboxStore};
 use chrono::Utc;
 use rusqlite::Connection;
 use rustx_types::events::types::RuntimeEvent;
-use rustx_types::runtime::identity::{AttemptId, ConversationId};
+use rustx_types::runtime::identity::AttemptId;
 pub(crate) fn projection_receipt_witness(
     receipt: &crate::durable::projection::ProjectionCommitReceipt,
 ) -> &crate::durable::observation::ObservationEventWitness {
@@ -601,78 +601,5 @@ fn t08_t12_t19_long_original_provenance_keeps_finite_request_headers_and_exact_r
     assert_eq!(
         store.projection_head().unwrap().unwrap(),
         receipt.checkpoint
-    );
-}
-#[test]
-fn t08_t10_t12_t19_projection_provenance_ranges_are_cut_owned_and_auxiliary() {
-    let (store, receipt) = original_provenance_fixture();
-    let cut = store.observation_read_cut().unwrap();
-    let activation = receipt.checkpoint.activation.activation.0;
-    store
-        .lock()
-        .unwrap()
-        .authorizer(Some(deny_projection_body))
-        .unwrap();
-    for item in 0..2 {
-        let value = collect_provenance_windows(|offset| {
-            store.observation_projection_provenance_read(
-                &cut,
-                activation,
-                item,
-                &[],
-                offset,
-                16_384,
-            )
-        });
-        assert_eq!(
-            value["type"],
-            if item == 0 { "derived" } else { "original" }
-        );
-    }
-    store
-        .lock()
-        .unwrap()
-        .authorizer(None::<fn(rusqlite::hooks::AuthContext<'_>) -> rusqlite::hooks::Authorization>)
-        .unwrap();
-    assert!(
-        store
-            .observation_projection_provenance_read(&cut, activation, 2, &[], 0, 1)
-            .is_err()
-    );
-    let mut foreign = cut.clone();
-    foreign.read.conversation_id = ConversationId::generate();
-    assert!(matches!(
-        store.observation_projection_provenance_read(&foreign, activation, 0, &[], 0, 1),
-        Err(ConversationStoreError::ObservationCutExpired)
-    ));
-    store.lock().unwrap().execute_batch("CREATE TEMP TRIGGER refuse_projection_provenance BEFORE INSERT ON state_observation_fields WHEN NEW.source_id LIKE 'projection-provenance/%' BEGIN SELECT RAISE(FAIL,'optional provenance'); END;").unwrap();
-    let next = store
-        .commit_projection(observation_projection_input(&store, "provenance-hole"))
-        .unwrap();
-    let next_cut = store.observation_read_cut().unwrap();
-    assert!(
-        store
-            .observation_projection_provenance_read(
-                &next_cut,
-                next.checkpoint.activation.activation.0,
-                0,
-                &[],
-                0,
-                1
-            )
-            .is_err()
-    );
-    assert_eq!(store.projection_head().unwrap().unwrap(), next.checkpoint);
-    assert!(
-        store
-            .observation_projection_head(next.completed.sequence)
-            .unwrap()
-            .is_some()
-    );
-    assert_eq!(store.load_canonical().unwrap().len(), 2);
-    assert!(
-        store
-            .observation_projection_provenance_read(&cut, activation, 0, &[], 0, 1)
-            .is_ok()
     );
 }

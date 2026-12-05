@@ -1,6 +1,6 @@
 import { useState, useSyncExternalStore } from 'react';
 import { createRoot } from 'react-dom/client';
-import type { RuntimeClientGoalSnapshot, RuntimeClientJob } from '../../../protocol/app-server/v85';
+import type { RuntimeClientGoalSnapshot, RuntimeClientJob } from '../../../protocol/app-server/v86';
 import { useComposerContent } from '../../src/app/agent/useComposerContent';
 import { useWorkflowContent } from '../../src/app/agent/useWorkflowContent';
 import { WorkflowRunPanel } from '../../src/app/agent/WorkflowRunPanel';
@@ -53,11 +53,9 @@ server.handlers.set('conversation/checkpointValueRead', request => {
     : request.params.domain === 'jobs.refresh-job' ? JSON.stringify(nextJob) : JSON.stringify({ command: 'printf rustX' });
   return { type: 'checkpoint_value_chunk', chunk: { cut: request.params.cut, domain: request.params.domain, item_offset: 0, path: request.params.path, offset: 0, readable_end: text.length, next_offset: null, representation: request.params.domain === 'goal' ? 'utf8_text' : 'canonical_json_v1', bytes_base64: btoa(text) } };
 });
-server.handlers.set('session/projectionDetail', () => ({ type: 'projection_detail', detail: { read_cut: checkpoint(server.snapshots.get('A')!).read_cut, checkpoint: { ...head, summary_preview: { text: 'Complete summary ready', truncated: false } }, items: [], next_item: null } }));
 await server.attached('A');
 if (controls) server.held.add('conversation/checkpointPage');
 server.handlers.set('artifact/read', () => ({ type: 'artifact_bytes', data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aZ1sAAAAASUVORK5CYII=' }));
-server.held.add('session/projectionDetail');
 let refreshStart = 0;
 Object.assign(window, { refreshAudit: {
   refresh: () => {
@@ -74,9 +72,6 @@ Object.assign(window, { refreshAudit: {
   finish: () => {
     for (const method of ['conversation/checkpointPage', 'conversation/checkpointValueRead', 'job/status'] as const) server.held.delete(method);
     for (const row of server.requests.slice(refreshStart)) server.reply(row.request);
-    const summary = server.requests.find(row => row.request.method === 'session/projectionDetail');
-    if (!summary) throw Error('Expected summary read');
-    server.reply(summary.request);
   },
 } });
 
@@ -89,7 +84,7 @@ function Audit() {
     <GoalDock state={goalDock(content.snapshot)} observation={view.snapshot?.goal ?? undefined} disabled={false} mutate={async () => ({ status: 'obsolete' })}/>
     <WorkflowRunPanel run={workflows.snapshot!.runs[0]}/>
     <ul style={{ listStyle: 'none', padding: 0, margin: 0 }}><BackgroundJobItem job={view.snapshot!.jobs![0]} now={0} expanded={expanded} onToggle={() => setExpanded(value => !value)} armed={false} onArm={() => {}} stopping={false} onStopped={() => {}} client={server.client} sessionId="A"/></ul>
-    <CompactionCheckpoint head={head} client={server.client} sessionId="A"/>
+    <CompactionCheckpoint head={head}/>
     <Interactions client={server.client} view={view} state={state}/>
   </main>;
 }

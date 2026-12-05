@@ -684,16 +684,6 @@ pub trait ObservationStore: Send + Sync + 'static {
     fn goal_observation_view(
         &self,
     ) -> Result<rustx_types::observation::goal::RuntimeClientGoalView, ConversationStoreError>;
-    /// Bounded original provenance of one actual immutable activation item.
-    fn observation_projection_provenance_read(
-        &self,
-        cut: &crate::observation::ObservationReadCut,
-        activation: u64,
-        item: u64,
-        path: &[String],
-        offset: u64,
-        max_bytes: u32,
-    ) -> Result<crate::observation::ObservationValueChunk, ConversationStoreError>;
     /// Finite original activation view; never hydrates checkpoint candidate bodies.
     fn observation_projection_head(
         &self,

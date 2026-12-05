@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { flushSync } from 'react-dom';
-import type { McpWrite, SourceScope, SourceSettings } from '../../../../../protocol/app-server/v85';
+import type { McpWrite, SourceScope, SourceSettings } from '../../../../../protocol/app-server/v86';
 import { useTranslation } from '../../../locale/react';
 import { mcpTransport } from '../../../bindings/mcp';
 import { Button } from '../../../presentation/primitives/Button';

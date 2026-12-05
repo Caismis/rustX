@@ -578,8 +578,7 @@ fn historical_selection(cut: &crate::observation::cut::CheckpointReadCut, domain
             || super::journal_observation::selection(domain).is_some()
             || crate::runtime_client::delivery::selection(domain).is_some()
             || super::occupancy::selection(domain).is_some()
-            || super::attempt_identity::selection(domain).is_some()
-            || super::projection_history::selection(domain).is_some())
+            || super::attempt_identity::selection(domain).is_some())
 }
 
 fn cold_agent_value_read(

@@ -8554,7 +8554,7 @@ visibility cannot prove owner release. Revision/incarnation fences prevent old
 reads or delayed notifications from replacing newer status, and transport loss or
 observation gaps display unavailability rather than fabricated idle. Bounded
 read repair never loads a cold runtime or repeats semantic work. See the
-[status ownership matrix](app-server/shared-control.md#thread-runtime-status-v85-amendment).
+[status ownership matrix](app-server/shared-control.md#thread-runtime-status-v86-amendment).
 
 ## Workflow run snapshot identity, publication, and read authorization (Issue #552)
 

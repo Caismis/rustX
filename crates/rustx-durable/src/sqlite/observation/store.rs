@@ -1468,28 +1468,6 @@ impl ObservationStore for SqliteConversationStore {
             }
         }
     }
-    fn observation_projection_provenance_read(
-        &self,
-        cut: &crate::observation::ObservationReadCut,
-        activation: u64,
-        item: u64,
-        path: &[String],
-        offset: u64,
-        max_bytes: u32,
-    ) -> Result<crate::observation::ObservationValueChunk, ConversationStoreError> {
-        self.read_transaction(|transaction| {
-            observation_projection::provenance_read(
-                transaction,
-                &self.conversation_id,
-                cut,
-                activation,
-                item,
-                path,
-                offset,
-                max_bytes,
-            )
-        })
-    }
     fn observation_projection_head(
         &self,
         through: u64,

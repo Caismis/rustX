@@ -182,35 +182,31 @@ async fn manual_compaction_commits_and_restores_the_idle_conversation() {
         row.collections.is_empty(),
         "no fabricated canonical summary"
     );
-    let crate::runtime_client::RuntimeClientResult::ProjectionDetail { detail } = host
+    let crate::runtime_client::RuntimeClientResult::ProjectionPage { page } = host
         .inner
-        .projection_detail(outcome.checkpoint_id.clone(), 0, 32)
+        .projection_page(crate::context::checkpoint::ProjectionActivationId(0), 32)
         .unwrap()
     else {
-        panic!("immutable ProjectionHistory detail")
+        panic!("immutable ProjectionHistory page")
     };
-    assert_eq!(detail.checkpoint.checkpoint_id, outcome.checkpoint_id);
-    assert_eq!(detail.checkpoint.activation_id, outcome.activation_id);
-    assert_eq!(detail.items.len(), 1 + active.len());
-    assert!(detail.items[0].content.message_id.is_none());
-    assert!(matches!(
-        &detail.items[0].content.provenance,
-        crate::observation::trace::TraceInputProvenance::Derived { transformations, .. }
-            if transformations.contains(&crate::model::projected::SemanticTransformation::Summary)
-    ));
-    assert!(matches!(&detail.items[0].content.blocks[0],
-        crate::observation::trace::TraceContentBlock::Text { text }
-            if text.text.starts_with("## Goal\n\n- compact factual summary\n")));
+    let record = page
+        .records
+        .into_iter()
+        .find(|record| record.checkpoint_id == outcome.checkpoint_id)
+        .expect("the manual compaction record is published");
+    assert_eq!(record.activation_id, outcome.activation_id);
     assert_eq!(
-        detail.items[1..]
-            .iter()
-            .map(|item| item
-                .content
-                .message_id
-                .clone()
-                .expect("retained Original identity"))
-            .collect::<Vec<_>>(),
-        active
+        u64::from(record.original_items + record.derived_items),
+        1 + active.len() as u64
+    );
+    assert!(
+        record
+            .summary_preview
+            .as_ref()
+            .is_some_and(|summary| summary
+                .text
+                .starts_with("## Goal\n\n- compact factual summary\n")),
+        "the compaction record serves the summary expansion"
     );
 
     let completed = host.checkpoint().expect("native compaction completion cut");

@@ -21,7 +21,7 @@
  *
  * Pure and browser-safe: generated types only.
  */
-import type { Request1 } from './v85.ts';
+import type { Request1 } from './v86.ts';
 
 export type MethodName = Request1['method'];
 export type MethodEffect = 'read' | 'side_effecting' | 'connection_local';
@@ -97,7 +97,6 @@ export const METHOD_POLICY: Readonly<Record<MethodName, MethodPolicy>> = Object.
   // safely retryable.
   'session/traceDetail': { effect: 'read' },
   'session/projections': { effect: 'read' },
-  'session/projectionDetail': { effect: 'read' },
   'session/forkProjection': { effect: 'side_effecting' },
   'artifact/read': { effect: 'read' },
   // Bounded pure reads under transport-granted delivery access.

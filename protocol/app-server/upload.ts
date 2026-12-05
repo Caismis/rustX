@@ -1,4 +1,4 @@
-import type { UploadDescriptor, UploadPolicy } from './v85.ts';
+import type { UploadDescriptor, UploadPolicy } from './v86.ts';
 
 export function uploadOperationId(): string { return crypto.randomUUID().replaceAll('-', ''); }
 

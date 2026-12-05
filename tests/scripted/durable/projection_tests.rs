@@ -1747,7 +1747,6 @@ fn published_history_cut_excludes_future_bodies_before_hydration() {
     )
     .unwrap();
     store.initialize(&[message(1)]).unwrap();
-    let mut retained_cut = None;
     for n in 1..=6 {
         let value = candidate(&store, &format!("P{n}"), vec![summary("history")]);
         store
@@ -1758,12 +1757,7 @@ fn published_history_cut_excludes_future_bodies_before_hydration() {
                 &CancellationSignal::new(),
             ))
             .unwrap();
-        if n == 2 {
-            retained_cut =
-                Some(crate::runtime_client::trace_observation::history_store_cut(&store).unwrap());
-        }
     }
-    let retained_cut = retained_cut.unwrap();
     let inherited = ["P1", "P2"]
         .into_iter()
         .map(|id| {
@@ -1805,16 +1799,6 @@ fn published_history_cut_excludes_future_bodies_before_hydration() {
         .len(),
         2
     );
-    assert!(
-        crate::runtime_client::projection_history::detail(
-            &destination,
-            &crate::runtime_client::trace_observation::history_store_cut(&destination).unwrap(),
-            &CheckpointId::new("P2"),
-            0,
-            1
-        )
-        .is_ok()
-    );
     let second = store
         .projection_checkpoint(&CheckpointId::new("P2"))
         .unwrap();
@@ -1839,21 +1823,6 @@ fn published_history_cut_excludes_future_bodies_before_hydration() {
         2,
         "only eligible bodies are decoded once"
     );
-    assert!(
-        crate::runtime_client::projection_history::detail(
-            &store,
-            &retained_cut,
-            &CheckpointId::new("P1"),
-            0,
-            1
-        )
-        .is_ok()
-    );
-    assert_eq!(
-        take_candidate_decodes(),
-        1,
-        "detail only hydrates its eligible checkpoint"
-    );
     let first =
         crate::runtime_client::projection_history::page(&store, cut, ProjectionActivationId(0), 1)
             .unwrap();
@@ -1869,19 +1838,16 @@ fn published_history_cut_excludes_future_bodies_before_hydration() {
     assert!(next.next_activation.is_none());
     take_candidate_decodes();
     assert!(
-        crate::runtime_client::projection_history::detail(
-            &store,
-            &retained_cut,
-            &CheckpointId::new("P3"),
-            0,
-            1
-        )
-        .is_err()
+        crate::runtime_client::projection_history::page(&store, cut, ProjectionActivationId(2), 64)
+            .unwrap()
+            .records
+            .is_empty(),
+        "a page starting past the published cut reads no ineligible record"
     );
     assert_eq!(
         take_candidate_decodes(),
         0,
-        "ineligible detail is rejected before decoding"
+        "ineligible records are never decoded"
     );
     store.lock().unwrap().execute("UPDATE projection_checkpoints SET candidate_json=zeroblob(9000000) WHERE checkpoint_id='P3'", []).unwrap();
     assert_eq!(
@@ -1986,10 +1952,12 @@ fn n1_future_activation_payloads_cannot_poison_a_published_history_cut() {
     );
     take_header_work();
     take_candidate_decodes();
+    let past_cut = store
+        .projection_timeline_at_journal_cut(cut, ProjectionActivationId(2), 1)
+        .unwrap();
     assert!(
-        store
-            .projection_checkpoint_at_journal_cut(cut, &CheckpointId::new("P3"))
-            .is_err()
+        past_cut.records.is_empty(),
+        "an activation past the published cut is never read"
     );
     assert!(store.projection_head().is_err());
     assert_eq!(take_candidate_decodes(), 0);
@@ -2305,71 +2273,6 @@ fn n1_inherited_j0_boundary_cannot_be_hidden_by_rewritten_selector_metadata() {
 }
 
 #[test]
-fn n1_original_detail_does_not_validate_an_unrelated_future_activation_payload() {
-    let root = tempfile::tempdir().unwrap();
-    let store = SqliteConversationStore::open(
-        ConversationId::generate(),
-        &root.path().join("original-detail.sqlite"),
-    )
-    .unwrap();
-    store.initialize(&[message(1)]).unwrap();
-    let mut cut = None;
-    for n in 1..=4 {
-        let items = if n == 1 {
-            vec![CheckpointItem {
-                message: CheckpointMessage::Original(CanonicalMessageRef::of(
-                    store.conversation_id(),
-                    &message(1),
-                )),
-                call_sources: Vec::new(),
-                result_call: None,
-            }]
-        } else {
-            vec![summary("history")]
-        };
-        store
-            .commit_projection(commit_input(
-                &store,
-                &format!("O{n}"),
-                candidate(&store, &format!("P{n}"), items),
-                &CancellationSignal::new(),
-            ))
-            .unwrap();
-        if n == 2 {
-            cut =
-                Some(crate::runtime_client::trace_observation::history_store_cut(&store).unwrap());
-        }
-    }
-    let cut = cut.unwrap();
-    store
-        .lock()
-        .unwrap()
-        .execute(
-            "UPDATE projection_activations SET activation_json='not-json' WHERE activation=4",
-            [],
-        )
-        .unwrap();
-    take_header_work();
-    take_candidate_decodes();
-    let detail = crate::runtime_client::projection_history::detail(
-        &store,
-        &cut,
-        &CheckpointId::new("P1"),
-        0,
-        1,
-    )
-    .unwrap();
-    assert_eq!(detail.items.len(), 1);
-    assert_eq!(detail.next_item, None);
-    assert_eq!(
-        take_header_work().1,
-        1,
-        "only P1 activation content is decoded"
-    );
-    assert_eq!(take_candidate_decodes(), 1);
-}
-
-#[test]
 fn current_head_rejects_stale_missing_and_nonexistent_pointers_without_changing_history() {
     for mutation in [
         "UPDATE projection_head SET activation=1",
@@ -2395,9 +2298,11 @@ fn current_head_rejects_stale_missing_and_nonexistent_pointers_without_changing_
             ))
             .unwrap();
         let historical = store
-            .projection_checkpoint_at_journal_cut(cut, &CheckpointId::new("P1"))
+            .projection_timeline_at_journal_cut(cut, ProjectionActivationId(0), 2)
             .unwrap();
-        assert_eq!(historical.activation.activation.0, 1);
+        assert_eq!(historical.records.len(), 2);
+        assert_eq!(historical.records[0].activation.activation.0, 1);
+        assert_eq!(historical.records[1].activation.activation.0, 2);
         assert!(store.projection_head().is_err(), "{mutation}");
         assert!(store.projected_history().is_err(), "{mutation}");
     }

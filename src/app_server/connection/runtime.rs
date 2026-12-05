@@ -179,12 +179,6 @@ pub(super) async fn dispatch_runtime(
         Method::Projections { after, limit, .. } => {
             native_result(authority.projection_page(after, limit))
         }
-        Method::ProjectionDetail {
-            checkpoint_id,
-            offset,
-            limit,
-            ..
-        } => native_result(authority.projection_detail(checkpoint_id, offset, limit)),
         Method::Trace {
             target: _,
             records,
@@ -731,9 +725,6 @@ pub(super) fn native_result(
         }
         RuntimeClientResult::ContextCompactionSkipped => MethodResult::ContextCompactionSkipped,
         RuntimeClientResult::ProjectionPage { page } => MethodResult::Projections { page },
-        RuntimeClientResult::ProjectionDetail { detail } => {
-            MethodResult::ProjectionDetail { detail }
-        }
         RuntimeClientResult::TracePage { page, refreshed } => {
             MethodResult::Trace { page, refreshed }
         }

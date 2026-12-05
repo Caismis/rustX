@@ -63,11 +63,11 @@ export interface DispatcherContext {
 const NO_CURRENT_WORKSPACE = 'No Session is focused, so there is no current Workspace. Name one with /settings workspace "<path>" repairs.';
 
 export class CommandDispatcher {
-  readonly #occupancyCuts = new WeakMap<AppServerSession, {domain:string;cut:import('../../../protocol/app-server/v85.ts').CheckpointReadCut}>();
-  readonly #attemptCuts=new WeakMap<AppServerSession,{identity:string;cut:import('../../../protocol/app-server/v85.ts').CheckpointReadCut}>();
+  readonly #occupancyCuts = new WeakMap<AppServerSession, {domain:string;cut:import('../../../protocol/app-server/v86.ts').CheckpointReadCut}>();
+  readonly #attemptCuts=new WeakMap<AppServerSession,{identity:string;cut:import('../../../protocol/app-server/v86.ts').CheckpointReadCut}>();
   #inspectionView = {};
-  readonly #observationPages = new WeakMap<AppServerSession, import('../../../protocol/app-server/v85.ts').CheckpointPage>();
-  readonly #agentPages = new WeakMap<AppServerSession, import('../../../protocol/app-server/v85.ts').CheckpointPage>();
+  readonly #observationPages = new WeakMap<AppServerSession, import('../../../protocol/app-server/v86.ts').CheckpointPage>();
+  readonly #agentPages = new WeakMap<AppServerSession, import('../../../protocol/app-server/v86.ts').CheckpointPage>();
   #context: DispatcherContext;
   // A retained command is one submission until its response is classified.
   // Other controls and commands (including on a replacement attachment) remain usable.
@@ -352,18 +352,12 @@ export class CommandDispatcher {
         case "/status":
           return inspect("Agent Status", renderStatus(state));
         case "/context": {
-          const [action = "history", value, offset] = argument.trim().split(/\s+/);
+          const [action = "history", value] = argument.trim().split(/\s+/);
           if (action === "history") {
             const page = await session.projections(value ?? "0");
             return inspect("Historical model projections", page.records.map(head => `${head.activation_id} · ${head.checkpoint_id} · base ${head.base_frontier} · activation Ledger ${head.activation_ledger} · ${head.destination_installation == null ? "local" : "inherited"} from ${head.origin.conversation_id}/${head.origin.activation}\n${head.summary_preview?.text ?? ""}`).join("\n\n") + (page.next_activation ? `\n\n/context history ${page.next_activation}` : ""));
           }
-          if (action === "projection" && value) {
-            const view=this.#inspectionView;
-            const detail = await session.projectionDetail(value, Number(offset ?? 0),()=>view===this.#inspectionView&&this.#context.session===session);
-            if(view!==this.#inspectionView||this.#context.session!==session)return {kind:'none'};
-            return inspect("Projected messages", detail.items.map(item => `${item.occurrence.item_index + 1} · ${item.content.role} · ${item.content.provenance.type}\n${JSON.stringify(item.content.blocks, null, 2)}`).join("\n\n") + (detail.next_item == null ? "" : `\n\n/context projection ${value} ${detail.next_item}`) + "\n/content lists advertised original provenance fields at this returned cut.");
-          }
-          return usage("/context history [activation] | projection <checkpoint> [offset]");
+          return usage("/context history [activation]");
         }
         case "/compact":
           return await this.#compact(session, argument);
@@ -596,7 +590,7 @@ export class CommandDispatcher {
     const usage = transient("error", 'usage: /settings [repairs] | [user | workspace ["<canonical absolute path>"]] [repairs | rescan | approval plan|automatic|full_access|inherit]');
     if (words.length === 1 && words[0] === "repairs") return this.#repairs("current");
     const owner = words.shift() ?? "user";
-    let target: import("../../../protocol/app-server/v85.ts").SourceTarget;
+    let target: import("../../../protocol/app-server/v86.ts").SourceTarget;
     if (owner === "user") target = { kind: "user" };
     else if (owner === "workspace" && words[0] === "repairs" && words.length === 1) return this.#repairs("current workspace");
     else if (owner === "workspace" && words[0]) target = { kind: "workspace", directory: words.shift()! };
@@ -634,10 +628,10 @@ export class CommandDispatcher {
    * retarget it, and a result from a replaced App Server is never shown.
    */
   async #repairs(
-    target: import("../../../protocol/app-server/v85.ts").SourceTarget | "current" | "current workspace",
+    target: import("../../../protocol/app-server/v86.ts").SourceTarget | "current" | "current workspace",
   ): Promise<CommandOutcome> {
     const { host, session } = this.#context;
-    let workspace: import("../../../protocol/app-server/v85.ts").SourceTarget | undefined;
+    let workspace: import("../../../protocol/app-server/v86.ts").SourceTarget | undefined;
     if (typeof target === "string") {
       if (session !== undefined) {
         const { summary } = await host.client.call("session/summary", { session_id: session.sessionId }, "session_summary");

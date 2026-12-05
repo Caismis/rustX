@@ -1,7 +1,6 @@
-import { validateObservationCut } from '../../../protocol/app-server/observation';
 import { sameTarget } from '../../../protocol/app-server/attachment-identity';
 import { standaloneTraceCut, inlineTraceDetail, retainedTraceDetailPage, bindTraceDetailReader, isComposedTraceId, TRACE_PAGE_SIZE, TRACE_REFRESH_SIZE, beginTraceDetail, completeTraceDetail, fillTraceGap, prependTrace, refreshTrace, replaceTrace, selectTrace, traceInterestBatches, type TraceCache, type TraceFieldReader } from './trace';
-import type { AttachmentTarget, CheckpointReadCut, MethodResult, ProjectionDetail, TraceRecord, TraceToolLocator } from '../../../protocol/app-server/v85';
+import type { AttachmentTarget, CheckpointReadCut, MethodResult, TraceRecord, TraceToolLocator } from '../../../protocol/app-server/v86';
 import { traceWindowReady } from './history-policy';
 import type { SessionLifecycles } from './session-lifecycle/system';
 import type { ClientView, ConnectionRequest, OperationAdmission, SessionView } from './contracts';
@@ -613,16 +612,6 @@ export class TraceReads {
     const observation = this.port.observe(id);
     if (!observation) throw new Error('Session is not attached.');
     return (await this.port.request({ method: 'session/projections', params: { target: observation.target, after, limit: 16 } }, 'projections', undefined, () => observation.current())).page;
-  }
-  private readonly projectionReaders = new WeakMap<ProjectionDetail, TraceFieldReader>();
-  projectionDetailReader(detail: ProjectionDetail) { return this.projectionReaders.get(detail); }
-  async projectionDetail(id: string, checkpointId: string, offset = 0) {
-    const observation = this.port.observe(id);
-    if (!observation) throw new Error('Session is not attached.');
-    const detail = (await this.port.request({ method: 'session/projectionDetail', params: { target: observation.target, checkpoint_id: checkpointId, offset, limit: 16 } }, 'projection_detail', undefined, () => observation.current())).detail;
-    validateObservationCut(detail.read_cut, observation.target.conversation_id, null, detail.read_cut.revision);
-    this.projectionReaders.set(detail, this.liveFields(observation.target));
-    return detail;
   }
   /** Retired observation work keeps no Trace read or authority. */
   retire(id: string) { this.traceReads.delete(id); this.traceAuthorities.delete(id); this.previewLoads.delete(id); this.traceHeadRecoveries.delete(id); this.lineageLoads.delete(id); }

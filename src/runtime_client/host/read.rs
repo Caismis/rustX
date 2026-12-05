@@ -1058,20 +1058,6 @@ impl ClientInner {
             )
             .map(Some);
         }
-        if super::super::projection_history::selection(domain).is_some() {
-            self.lock_published_state()
-                .projection
-                .validate_checkpoint_cut(cut)?;
-            return super::super::projection_history::value_read(
-                self.store.as_ref(),
-                cut,
-                domain,
-                item_offset,
-                path,
-                (offset, max_bytes),
-            )
-            .map(Some);
-        }
         if crate::runtime_client::delivery::selection(domain).is_some() {
             self.lock_published_state()
                 .projection

@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type UIEvent } from 'react';
-import type { FileComparison } from '../../../../protocol/app-server/v85';
+import type { FileComparison } from '../../../../protocol/app-server/v86';
 import type { ChangesReviewRequest } from '../changes-review';
 import { useTranslation } from '../../locale/react';
 import { diffCopyText, localDiffHunks } from '../../presentation/primitives/DiffBlock';

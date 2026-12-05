@@ -10,7 +10,7 @@ changes.
 
 This stack builds on PR #531's main integration at d82d7f9b8d9dd4f5064dba8d377103c8c6049d28.
 Rust 1.100.0 / MSRV 1.100 is the single compiler baseline.
-The current integrated contract is App Server v82, Runtime Client v89,
+The current integrated contract is App Server v86, Runtime Client v92,
 Child IPC v40, SQLite schema 116, Runtime authoring schema 13 and Runtime
 Manifest v7. The model catalog remains schema 2 and Session catalog schema 21.
 The integration retains shared writable Thread clients, instance bearer/JWT

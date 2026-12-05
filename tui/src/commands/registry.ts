@@ -94,7 +94,7 @@ export const COMMANDS: readonly CommandSpec[] = [
   },
   {
     name: "/context",
-    description: "Inspect historical model projections: history [activation] or projection <checkpoint> [offset].",
+    description: "Inspect historical model projections: history [activation].",
   },
   {
     name: "/compact",

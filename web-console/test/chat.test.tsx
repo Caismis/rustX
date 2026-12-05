@@ -6,7 +6,7 @@ import { AgentTranscript } from '../src/app/agent/AgentTranscript';
 import { RuntimeFacts as OtherActivity } from './runtime-facts';
 import { AgentCard } from '../src/app/components/ActivityCards';
 function RuntimeFacts(props: { snapshot: ReturnType<typeof snapshot>; client?: import('../src/client/app-server').AppServerClient; sessionId?: string }) { return <><OtherActivity snapshot={props.snapshot}/>{props.snapshot.jobs?.map(job => <JobItemHarness key={job.job_id} job={job} client={props.client} sessionId={props.sessionId}/>)}{props.snapshot.agents?.map(agent => <AgentCard key={agent.agent_id} agent={agent} client={props.client} sessionId={props.sessionId}/>)}</>; }
-import { snapshot, projectionHead, Server } from './fixture';
+import { snapshot, projectionHead } from './fixture';
 import { CompactionCheckpoint } from '../src/app/agent/CompactionCheckpoint';
 afterEach(cleanup);
 it('keeps empty and descriptor-only transcript reads silent', () => {
@@ -163,7 +163,7 @@ it('projected summary disclosure cannot acquire a canonical transcript position 
     {cursor:'1',item:{type:'message',message:{role:'user',id:'before',source:'human',content:[{type:'text',text:'Earlier question'}]}}},
     {cursor:'2',item:{type:'message',message:{role:'user',id:'after',source:'human',content:[{type:'text',text:'Next question'}]}}},
   ]};
-  const ui=render(<><AgentTranscript snapshot={s}/><CompactionCheckpoint head={projectionHead()} client={new Server().client} sessionId="A"/></>);
+  const ui=render(<><AgentTranscript snapshot={s}/><CompactionCheckpoint head={projectionHead()}/></>);
   expect([...ui.container.querySelectorAll('[data-chat-anchor-key]')].map(node=>node.getAttribute('data-chat-anchor-key'))).toEqual(['message:before','message:after']);
   const marker=ui.getByRole('button',{name:'Context compacted · View compaction summary'});
   expect(ui.queryByRole('heading',{name:'Preserved context'})).toBeNull();

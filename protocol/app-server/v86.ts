@@ -351,15 +351,6 @@ export type Request1 =
       };
     }
   | {
-      method: 'session/projectionDetail';
-      params: {
-        target: AttachmentTarget;
-        checkpoint_id: CheckpointId;
-        offset: number;
-        limit: number;
-      };
-    }
-  | {
       method: 'session/trace';
       params: {
         target: AttachmentTarget;
@@ -1654,13 +1645,6 @@ export type SessionNodeId = string;
  * via the `definition` "ProjectionActivationId".
  */
 export type ProjectionActivationId = string;
-/**
- * Immutable historical context content, independent of canonical message identity.
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "CheckpointId".
- */
-export type CheckpointId = string;
 /**
  * Opaque Trace-only exclusive boundary, valid only in its conversation.
  *
@@ -3154,10 +3138,6 @@ export type MethodResult =
       type: 'projections';
     }
   | {
-      detail: ProjectionDetail;
-      type: 'projection_detail';
-    }
-  | {
       page: TracePage;
       /**
        * Complete input prefix examined; resubmit any remaining interests.
@@ -4050,6 +4030,13 @@ export type ServerLifecycle = 'Accepting' | 'Draining' | 'Terminated';
  */
 export type ResidencyState = 'Unloaded' | 'Loading' | 'Loaded' | 'Unloading';
 /**
+ * Immutable historical context content, independent of canonical message identity.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "CheckpointId".
+ */
+export type CheckpointId = string;
+/**
  * Inclusive source Journal position, never an activation or Ledger position.
  *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -4063,36 +4050,6 @@ export type JournalFrontier = string;
  * via the `definition` "LineageInstallationId".
  */
 export type LineageInstallationId = string;
-/**
- * Input provenance is not execution ownership. Derived bodies have no canonical identity.
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "TraceInputProvenance".
- */
-export type TraceInputProvenance =
-  | {
-      source?: CanonicalMessageRef | null;
-      conversation_id: ConversationId;
-      content_digest: string;
-      locator?: CanonicalContentLocator | null;
-      message_id_source?: ContentBinding | null;
-      type: 'original';
-    }
-  | {
-      sources: CanonicalMessageRef[];
-      checkpoint_sources: CheckpointSourceRef[];
-      transformations: SemanticTransformation[];
-      truncated: boolean;
-      type: 'derived';
-    }
-  | {
-      type: 'request_only';
-    };
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "SemanticTransformation".
- */
-export type SemanticTransformation = 'summary' | 'image_downgrade' | 'upload_rendering';
 /**
  * The original bounded reader that owns one deferred Trace field.
  *
@@ -4138,76 +4095,6 @@ export type TraceFieldKind =
   | 'message_id'
   | 'result'
   | 'failure';
-/**
- * The role of one reconstructed request item.
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "TraceMessageRole".
- */
-export type TraceMessageRole = ('user' | 'assistant' | 'tool') | 'request_only';
-/**
- * The closed projected content vocabulary.
- *
- * Each variant is a semantic the browser can render with the matching
- * presentation primitive: prose as Markdown, structure as a JSON reader,
- * source as code, artifacts through the existing durable carrier.
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "TraceContentBlock".
- */
-export type TraceContentBlock =
-  | {
-      text: TraceText;
-      type: 'text';
-    }
-  | {
-      text: TraceText;
-      type: 'reasoning';
-    }
-  | {
-      text: TraceText;
-      type: 'refusal';
-    }
-  | {
-      value: TraceJson;
-      type: 'json';
-    }
-  | {
-      call_id: ToolCallId;
-      tool_id: ToolId;
-      name: string;
-      arguments: TraceJson;
-      type: 'tool_call';
-    }
-  | {
-      call_id: ToolCallId;
-      tool_id: ToolId;
-      outcome: TraceToolOutcome;
-      blocks: TraceContentBlock[];
-      truncated: boolean;
-      type: 'tool_result';
-    }
-  | {
-      artifact: TraceArtifact;
-      alt?: string | null;
-      type: 'image';
-    }
-  | {
-      artifact: TraceArtifact;
-      type: 'file';
-    }
-  | {
-      name: string;
-      type: 'upload';
-    };
-/**
- * The closed canonical Tool outcome vocabulary.
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "TraceToolOutcome".
- */
-export type TraceToolOutcome =
-  'success' | 'failed' | 'denied' | 'cancelled' | 'timed_out' | 'outcome_unknown';
 /**
  * Immutable original field selection; caller source cut supplies read authority.
  *
@@ -4280,6 +4167,14 @@ export type ModelErrorKind =
   | 'malformed_tool_proposal'
   | 'generation_degenerated'
   | 'generation_budget_exceeded';
+/**
+ * The closed canonical Tool outcome vocabulary.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "TraceToolOutcome".
+ */
+export type TraceToolOutcome =
+  'success' | 'failed' | 'denied' | 'cancelled' | 'timed_out' | 'outcome_unknown';
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "CompactionMode".
@@ -8454,6 +8349,98 @@ export type WorkflowAgentOutput =
       type: 'json_schema';
     };
 /**
+ * Input provenance is not execution ownership. Derived bodies have no canonical identity.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "TraceInputProvenance".
+ */
+export type TraceInputProvenance =
+  | {
+      source?: CanonicalMessageRef | null;
+      conversation_id: ConversationId;
+      content_digest: string;
+      locator?: CanonicalContentLocator | null;
+      message_id_source?: ContentBinding | null;
+      type: 'original';
+    }
+  | {
+      sources: CanonicalMessageRef[];
+      checkpoint_sources: CheckpointSourceRef[];
+      transformations: SemanticTransformation[];
+      truncated: boolean;
+      type: 'derived';
+    }
+  | {
+      type: 'request_only';
+    };
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SemanticTransformation".
+ */
+export type SemanticTransformation = 'summary' | 'image_downgrade' | 'upload_rendering';
+/**
+ * The role of one reconstructed request item.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "TraceMessageRole".
+ */
+export type TraceMessageRole = ('user' | 'assistant' | 'tool') | 'request_only';
+/**
+ * The closed projected content vocabulary.
+ *
+ * Each variant is a semantic the browser can render with the matching
+ * presentation primitive: prose as Markdown, structure as a JSON reader,
+ * source as code, artifacts through the existing durable carrier.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "TraceContentBlock".
+ */
+export type TraceContentBlock =
+  | {
+      text: TraceText;
+      type: 'text';
+    }
+  | {
+      text: TraceText;
+      type: 'reasoning';
+    }
+  | {
+      text: TraceText;
+      type: 'refusal';
+    }
+  | {
+      value: TraceJson;
+      type: 'json';
+    }
+  | {
+      call_id: ToolCallId;
+      tool_id: ToolId;
+      name: string;
+      arguments: TraceJson;
+      type: 'tool_call';
+    }
+  | {
+      call_id: ToolCallId;
+      tool_id: ToolId;
+      outcome: TraceToolOutcome;
+      blocks: TraceContentBlock[];
+      truncated: boolean;
+      type: 'tool_result';
+    }
+  | {
+      artifact: TraceArtifact;
+      alt?: string | null;
+      type: 'image';
+    }
+  | {
+      artifact: TraceArtifact;
+      type: 'file';
+    }
+  | {
+      name: string;
+      type: 'upload';
+    };
+/**
  * The rustX-owned logical identity of a context contributor.
  *
  * The identity is independent from registration order, process-local object
@@ -12626,7 +12613,7 @@ export interface RuntimeClientCompactionView {
    */
   generation: string;
   /**
-   * Immutable historical context content, independent of canonical message identity.
+   * The independently durable checkpoint identity.
    */
   checkpoint_id: string;
   /**
@@ -12704,128 +12691,6 @@ export interface TraceText {
   truncated: boolean;
 }
 /**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "ProjectionDetail".
- */
-export interface ProjectionDetail {
-  read_cut: CheckpointReadCut;
-  checkpoint: RuntimeClientProjectionHeadView;
-  items: ProjectionItemDetail[];
-  next_item?: number | null;
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "ProjectionItemDetail".
- */
-export interface ProjectionItemDetail {
-  occurrence: CheckpointMessageOccurrence;
-  content: TraceRequestMessage;
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "CheckpointMessageOccurrence".
- */
-export interface CheckpointMessageOccurrence {
-  checkpoint_id: CheckpointId;
-  item_index: number;
-}
-/**
- * One reconstructed provider-neutral request item.
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "TraceRequestMessage".
- */
-export interface TraceRequestMessage {
-  /**
-   * Present only for one actual frozen request; projection detail has its own coordinate.
-   */
-  request_occurrence?: RequestMessageOccurrence | null;
-  provenance: TraceInputProvenance;
-  provenance_source?: TraceFieldSource | null;
-  role: TraceMessageRole;
-  /**
-   * Canonical Ledger identity; absent for Derived and request-only input.
-   */
-  message_id?: MessageId | null;
-  /**
-   * User provenance or the request-local Derived transformation label.
-   */
-  source?: string | null;
-  blocks: TraceContentBlock[];
-  truncated: boolean;
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "RequestMessageOccurrence".
- */
-export interface RequestMessageOccurrence {
-  request_id: RequestId;
-  item_index: number;
-}
-/**
- * Immutable source scope, distinct from a projected occurrence.
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "CanonicalMessageRef".
- */
-export interface CanonicalMessageRef {
-  conversation_id: ConversationId;
-  message_id: MessageId;
-  /**
-   * Integrity of the complete immutable body, independent of semantic request hashing.
-   */
-  content_digest: string;
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "ContentBinding".
- */
-export interface ContentBinding {
-  /**
-   * Projection-owned structural selection inside `CanonicalJsonV1` bytes.
-   */
-  source_path?: string[] | null;
-  path: string[];
-  content_ref: ContentRef;
-  deferred: boolean;
-}
-/**
- * Scoped immutable projection provenance, used when a summary consumes an earlier summary.
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "CheckpointSourceRef".
- */
-export interface CheckpointSourceRef {
-  conversation_id: ConversationId;
-  checkpoint_id: CheckpointId;
-  content_digest: string;
-}
-/**
- * Bounded structured data with an explicit completeness statement.
- *
- * The value stays real JSON rather than a rendered string, so the browser
- * can present it with a structured reader instead of a preformatted dump.
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "TraceJson".
- */
-export interface TraceJson {
-  value: unknown;
-  truncated: boolean;
-}
-/**
- * Safe reference to the existing native artifact carrier, never a path.
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "TraceArtifact".
- */
-export interface TraceArtifact {
-  artifact_id: ArtifactId;
-  image: boolean;
-  name?: string | null;
-  mime_type?: string | null;
-}
-/**
  * One finite page of bounded summary records, oldest first.
  *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -12869,6 +12734,19 @@ export interface TraceLifecycle {
   message_id?: MessageId | null;
   attachments: TraceArtifact[];
   truncated: boolean;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "ContentBinding".
+ */
+export interface ContentBinding {
+  /**
+   * Projection-owned structural selection inside `CanonicalJsonV1` bytes.
+   */
+  source_path?: string[] | null;
+  path: string[];
+  content_ref: ContentRef;
+  deferred: boolean;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -13065,6 +12943,18 @@ export interface CompactionOperationStatus {
   phase: CompactionOperationPhase;
   accepted_fragments: number;
   diagnostic?: string | null;
+}
+/**
+ * Safe reference to the existing native artifact carrier, never a path.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "TraceArtifact".
+ */
+export interface TraceArtifact {
+  artifact_id: ArtifactId;
+  image: boolean;
+  name?: string | null;
+  mime_type?: string | null;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -22942,6 +22832,77 @@ export interface TraceDetail {
    * Canonical messages in native order (an adoption can contain a batch).
    */
   messages: TraceMessageDetail[];
+  truncated: boolean;
+}
+/**
+ * One reconstructed provider-neutral request item.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "TraceRequestMessage".
+ */
+export interface TraceRequestMessage {
+  /**
+   * Present only for one actual frozen request; projection detail has its own coordinate.
+   */
+  request_occurrence?: RequestMessageOccurrence | null;
+  provenance: TraceInputProvenance;
+  provenance_source?: TraceFieldSource | null;
+  role: TraceMessageRole;
+  /**
+   * Canonical Ledger identity; absent for Derived and request-only input.
+   */
+  message_id?: MessageId | null;
+  /**
+   * User provenance or the request-local Derived transformation label.
+   */
+  source?: string | null;
+  blocks: TraceContentBlock[];
+  truncated: boolean;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "RequestMessageOccurrence".
+ */
+export interface RequestMessageOccurrence {
+  request_id: RequestId;
+  item_index: number;
+}
+/**
+ * Immutable source scope, distinct from a projected occurrence.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "CanonicalMessageRef".
+ */
+export interface CanonicalMessageRef {
+  conversation_id: ConversationId;
+  message_id: MessageId;
+  /**
+   * Integrity of the complete immutable body, independent of semantic request hashing.
+   */
+  content_digest: string;
+}
+/**
+ * Scoped immutable projection provenance, used when a summary consumes an earlier summary.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "CheckpointSourceRef".
+ */
+export interface CheckpointSourceRef {
+  conversation_id: ConversationId;
+  checkpoint_id: CheckpointId;
+  content_digest: string;
+}
+/**
+ * Bounded structured data with an explicit completeness statement.
+ *
+ * The value stays real JSON rather than a rendered string, so the browser
+ * can present it with a structured reader instead of a preformatted dump.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "TraceJson".
+ */
+export interface TraceJson {
+  value: unknown;
   truncated: boolean;
 }
 /**

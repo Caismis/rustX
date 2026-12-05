@@ -1,5 +1,5 @@
 import { parseAbsolute } from '@internationalized/date';
-import type { ScheduleCommand, ScheduleTiming, SessionModelConfig } from '../../../../protocol/app-server/v85';
+import type { ScheduleCommand, ScheduleTiming, SessionModelConfig } from '../../../../protocol/app-server/v86';
 import type { AppServerClient } from '../../client/app-server';
 import type { OperationAdmission } from '../../client/contracts';
 import { isOutcomeUncertain, RequestNotDispatched, RpcFailure } from '../../client/errors';

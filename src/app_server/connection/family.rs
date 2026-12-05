@@ -58,7 +58,6 @@ impl Family<'_> {
             | Method::SessionUploadStatus { target, .. }
             | Method::Trace { target, .. }
             | Method::Projections { target, .. }
-            | Method::ProjectionDetail { target, .. }
             | Method::TraceDetail { target, .. }
             | Method::TraceLocateTool { target, .. }
             | Method::TraceLocateWorkflow { target, .. }

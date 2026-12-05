@@ -1,4 +1,4 @@
-//! Rust authority for the App Server v85 envelope and method vocabulary.
+//! Rust authority for the App Server v86 envelope and method vocabulary.
 //!
 //! Request identities correlate responses on a connection. They carry no
 //! execution identity, persistence, or exactly-once guarantee.
@@ -12,7 +12,7 @@ use crate::runtime_client::types::{AttachmentId, RuntimeClientCursor};
 
 /// Independent of crate, journal, manifest and local stdio protocol versions.
 /// One version identifies the complete mandatory method vocabulary. No compatibility mode.
-pub const APP_SERVER_PROTOCOL_VERSION: u16 = 85;
+pub const APP_SERVER_PROTOCOL_VERSION: u16 = 86;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub enum JsonRpcVersion {
@@ -391,13 +391,6 @@ pub enum Method {
     Projections {
         target: AttachmentTarget,
         after: crate::context::checkpoint::ProjectionActivationId,
-        limit: usize,
-    },
-    #[serde(rename = "session/projectionDetail")]
-    ProjectionDetail {
-        target: AttachmentTarget,
-        checkpoint_id: crate::runtime::identity::CheckpointId,
-        offset: u32,
         limit: usize,
     },
     #[serde(rename = "session/trace")]
@@ -1349,7 +1342,6 @@ impl Method {
             | Self::SessionUploadStatus { .. }
             | Self::Trace { .. }
             | Self::Projections { .. }
-            | Self::ProjectionDetail { .. }
             | Self::TraceDetail { .. }
             | Self::TraceLocateTool { .. }
             | Self::TraceLocateWorkflow { .. }
@@ -1862,9 +1854,6 @@ pub enum MethodResult {
     ContextCompactionSkipped,
     Projections {
         page: crate::runtime_client::projection_history::ProjectionPage,
-    },
-    ProjectionDetail {
-        detail: Box<crate::runtime_client::projection_history::ProjectionDetail>,
     },
     Trace {
         page: crate::observation::trace::TracePage,

@@ -67,7 +67,8 @@ use crate::runtime::interaction::{InteractionRef, InteractionResponse};
 ///
 /// Version 89 combines cursor-relative projection edits with native asynchronous Compaction inspection.
 /// Version 90 includes native Hook Trace facts, dispositions, and continuation context.
-pub const RUNTIME_CLIENT_PROTOCOL_VERSION: u16 = 91;
+/// Version 92 removes the itemized historical projection detail read.
+pub const RUNTIME_CLIENT_PROTOCOL_VERSION: u16 = 92;
 
 /// The external cursor of the Runtime Client observation stream.
 ///
@@ -703,9 +704,6 @@ pub enum RuntimeClientResult {
     ProjectionPage {
         page: super::projection_history::ProjectionPage,
     },
-    ProjectionDetail {
-        detail: Box<super::projection_history::ProjectionDetail>,
-    },
     /// Bounded read-only Trace page of summary records.
     TracePage {
         page: crate::observation::trace::TracePage,
@@ -1194,7 +1192,7 @@ mod tests {
     /// never implies anything about internal event types.
     #[test]
     fn protocol_version_is_independent_from_internal_event_types() {
-        assert_eq!(RUNTIME_CLIENT_PROTOCOL_VERSION, 91);
+        assert_eq!(RUNTIME_CLIENT_PROTOCOL_VERSION, 92);
         // Structural independence: no Runtime Client protocol type carries
         // a `schema_version` field, and serialized requests never embed it.
         let request = RuntimeClientRequest::Initialize {

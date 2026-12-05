@@ -25,16 +25,17 @@ activation and preserve order when several activations share an anchor.
 
 Web disclosure uses Enter, Space or pointer input. Expanded immutable text
 survives transport reconnect; a changed authority, node or checkpoint cannot
-borrow another summary or issue an obsolete read. A truncated preview retains
-its limitation and uses the native checkpoint reader for expansion.
+borrow another summary. The displayed summary is the page record's own bounded
+summary; a truncated one retains its limitation notice.
 
 TUI displays the Pi-style boxed `[compaction]` indicator. `/expand compaction`
 toggles the active checkpoint; `/expand compaction <checkpoint-id>` selects a
 loaded historical checkpoint. `/expand all` and `/expand none` include these
 markers. Existing tool expansion keys keep their current meaning. Bounded
 preview text is terminal-safe and wraps within narrow CJK terminal cells;
-`/context projection <checkpoint-id> [item-offset]` reads the full native
-checkpoint through the existing inspection command.
+`/context history [after-activation]` reads the retained compaction records,
+each of which carries its own bounded summary. There is no itemized checkpoint
+read.
 
 `/compact [instructions]` remains idle maintenance. Busy admission never aborts
 an Attempt. Instructions use the native 4,096-byte UTF-8 bound. A cancellable
@@ -64,7 +65,7 @@ its existing inspection head. It searches the selected operation's completion
 through the frozen journal cut, verifies the operation/checkpoint/activation
 relation, and reads the finite immutable activation header. Ready and future
 completion cannot provide this relation. The integrated contract uses App Server
-v82, Runtime Client v89 and Child IPC v40; the store carries no format version.
+v86, Runtime Client v92 and Child IPC v40; the store carries no format version.
 
 ## Immutable references
 
