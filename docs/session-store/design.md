@@ -97,3 +97,7 @@ Each unit leaves the product working end to end and lands as its own commit on `
 9. The trajectory view keeps complete UI and UX parity with `../deepseek-harness/packages/client/ui-trajectory`,
    from which it was ported. Storage must keep whatever data that view shows, including each tool call's schema at
    call time and request inspection.
+10. UI decisions (see `ui-impact.md`): an interrupted response keeps its last committed partial as an aborted assistant
+    entry, as pi's `convertPartial` does, and the publication audit store goes; the itemized historical projection
+    (`/context projection`) is removed; original-content reads decode whole entries; paging uses one seq/ordinal bound;
+    the export archive keeps conversation, messages, tool results, attachments and whatever the trajectory keeps.
