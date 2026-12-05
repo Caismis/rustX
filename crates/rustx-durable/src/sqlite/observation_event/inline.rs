@@ -394,7 +394,6 @@ mod native_budget_tests {
         ];
         for event in cases {
             let mut envelope = RuntimeEventEnvelope {
-                schema_version: u16::MAX,
                 event_id: EventId::new(""),
                 sequence: u64::MAX,
                 tool_occurrence: None,

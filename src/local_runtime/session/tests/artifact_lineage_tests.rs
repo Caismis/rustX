@@ -5,7 +5,7 @@ use crate::durable::{
     CanonicalStore, InboxStore, JournalStore, ObservationStore, ProjectionStore, RequestStore,
 };
 use crate::durable::{InboundDraft, LineageSeed};
-use crate::events::types::{EVENT_SCHEMA_VERSION, RuntimeEvent, RuntimeEventEnvelope};
+use crate::events::types::{RuntimeEvent, RuntimeEventEnvelope};
 use crate::message::content::FileReference;
 use crate::model::finish::ModelFinishReason;
 use crate::runtime::identity::{ArtifactId, AttemptId, AuxiliaryCallId, EventId, RequestId};
@@ -21,7 +21,6 @@ fn complete_turn(store: &SqliteConversationStore, conversation: &ConversationId,
     let event = |kind| RuntimeEventEnvelope {
         tool_occurrence: None,
         observation: None,
-        schema_version: EVENT_SCHEMA_VERSION,
         event_id: EventId::new(format!(
             "event-{}",
             store.presentation_frontier().unwrap() + 1
@@ -140,7 +139,6 @@ pub(super) fn source(
         .append_event(RuntimeEventEnvelope {
             tool_occurrence: None,
             observation: None,
-            schema_version: EVENT_SCHEMA_VERSION,
             event_id: EventId::new("start-1"),
             sequence: 0,
             conversation_id: conversation.clone(),
@@ -184,7 +182,6 @@ pub(super) fn source(
         .append_event(RuntimeEventEnvelope {
             tool_occurrence: None,
             observation: None,
-            schema_version: EVENT_SCHEMA_VERSION,
             event_id: EventId::new("start-2"),
             sequence: 0,
             conversation_id: conversation.clone(),
@@ -228,7 +225,6 @@ fn start_summary_request(
         .append_event(RuntimeEventEnvelope {
             tool_occurrence: None,
             observation: None,
-            schema_version: EVENT_SCHEMA_VERSION,
             event_id: EventId::new(""),
             sequence: 0,
             conversation_id: store.conversation_id().clone(),

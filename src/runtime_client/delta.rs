@@ -331,7 +331,6 @@ impl ItemDelta<crate::observation::content::ContentRef> for RefDelta {
         a.conversation_id == b.conversation_id
             && a.source == b.source
             && a.representation == b.representation
-            && a.version == b.version
     }
     fn between(
         a: &crate::observation::content::ContentRef,

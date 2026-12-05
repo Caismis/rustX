@@ -464,9 +464,7 @@ fn t15_t19_canonical_block_pages_advance_and_binary_does_not_alias_artifacts() {
 
 #[test]
 fn t15_t20_journal_witness_and_statistics_use_bounded_native_evidence() {
-    use crate::events::types::{
-        AttemptFailure, EVENT_SCHEMA_VERSION, RuntimeEvent, RuntimeEventEnvelope,
-    };
+    use crate::events::types::{AttemptFailure, RuntimeEvent, RuntimeEventEnvelope};
     use crate::runtime::identity::{AttemptId, EventId};
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("journal-header.sqlite");
@@ -477,7 +475,6 @@ fn t15_t20_journal_witness_and_statistics_use_bounded_native_evidence() {
     let envelope = |index, attempt: AttemptId, event| RuntimeEventEnvelope {
         tool_occurrence: None,
         observation: None,
-        schema_version: EVENT_SCHEMA_VERSION,
         event_id: EventId::new(format!("journal-{index}")),
         sequence: 0,
         conversation_id: conversation.clone(),
@@ -938,7 +935,7 @@ fn t08_t12_t15_canonical_metadata_components_are_independent_bounded_sources() {
 
 #[test]
 fn t08_t14_t15_native_attempt_summary_matches_timing_oracle_and_pages_giant_model() {
-    use crate::events::types::{EVENT_SCHEMA_VERSION, RuntimeEvent, RuntimeEventEnvelope};
+    use crate::events::types::{RuntimeEvent, RuntimeEventEnvelope};
     use crate::model::{ModelFinishReason, ModelUsage, generation_evidence::GenerationEvidence};
     use crate::runtime::identity::{AttemptId, EventId};
     let directory = tempfile::tempdir().unwrap();
@@ -956,7 +953,6 @@ fn t08_t14_t15_native_attempt_summary_matches_timing_oracle_and_pages_giant_mode
             .append_event(RuntimeEventEnvelope {
                 tool_occurrence: None,
                 observation: None,
-                schema_version: EVENT_SCHEMA_VERSION,
                 event_id: EventId::new(format!("timing-{event_index}")),
                 sequence: 0,
                 conversation_id: conversation.clone(),
@@ -1269,7 +1265,7 @@ fn t08_t20_request_source_ranges_use_bounded_authenticated_composed_pages() {
 
 #[test]
 fn t08_t15_t20_native_state_sources_survive_large_cache_eviction_and_reject_stale_goal() {
-    use crate::events::types::{EVENT_SCHEMA_VERSION, RuntimeEvent, RuntimeEventEnvelope};
+    use crate::events::types::{RuntimeEvent, RuntimeEventEnvelope};
     use crate::goal::{GoalMutation, GoalOrigin, GoalWrite};
     use crate::runtime::identity::EventId;
     let directory = tempfile::tempdir().unwrap();
@@ -1308,7 +1304,6 @@ fn t08_t15_t20_native_state_sources_survive_large_cache_eviction_and_reject_stal
         .append_event(RuntimeEventEnvelope {
             tool_occurrence: None,
             observation: None,
-            schema_version: EVENT_SCHEMA_VERSION,
             event_id: EventId::new("giant-compaction-diagnostic"),
             sequence: 0,
             conversation_id: conversation.clone(),
@@ -2328,7 +2323,6 @@ fn tool_observation_event(
     crate::events::types::RuntimeEventEnvelope {
         tool_occurrence: None,
         observation: None,
-        schema_version: crate::events::types::EVENT_SCHEMA_VERSION,
         event_id: crate::runtime::identity::EventId::new(name),
         sequence: 0,
         conversation_id: conversation.clone(),

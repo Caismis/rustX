@@ -367,11 +367,11 @@ pub fn event_at_connection(
     connection: &Connection,
     sequence: u64,
 ) -> Result<Option<RuntimeEventEnvelope>, ConversationStoreError> {
-    type EventHeaderTupleRow = (i64, String, i64, String, Option<String>, Option<String>);
+    type EventHeaderTupleRow = (i64, String, String, Option<String>, Option<String>);
     let row: Option<EventHeaderTupleRow> = connection
         .query_row(
             "SELECT length(CAST(event_json AS BLOB)),
-                    event_id,schema_version,conversation_id,attempt_id,turn_id
+                    event_id,conversation_id,attempt_id,turn_id
              FROM events WHERE sequence=?1",
             [seq_to_i64(sequence)?],
             |row| {
@@ -381,7 +381,6 @@ pub fn event_at_connection(
                     row.get(2)?,
                     row.get(3)?,
                     row.get(4)?,
-                    row.get(5)?,
                 ))
             },
         )
@@ -390,7 +389,6 @@ pub fn event_at_connection(
     let Some((
         encoded_bytes,
         stored_event_id,
-        stored_schema_version,
         stored_conversation_id,
         stored_attempt_id,
         stored_turn_id,
@@ -421,7 +419,6 @@ pub fn event_at_connection(
     let event: RuntimeEventEnvelope = decode(&json, "auxiliary event")?;
     if event.sequence != sequence
         || event.event_id.as_str() != stored_event_id.as_str()
-        || i64::from(event.schema_version) != stored_schema_version
         || event.conversation_id.as_str() != stored_conversation_id.as_str()
         || event
             .attempt_id

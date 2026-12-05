@@ -106,15 +106,14 @@ parser; the App Server deletes them from a source at its native boundaries
 before parsing, together with a few other exactly recognizable constructs. The
 obsolete `[context]` table requires manual removal and is never repaired silently
 (see [Automatic source repair](#automatic-source-repair-464)). TOML tables and arrays
-preserve authored omission versus explicit empty values. The current document
-version is `schema_version = 14`.
+preserve authored omission versus explicit empty values. The document carries no
+format version field.
 
 | Top-level field | Owner and meaning |
 | --- | --- |
 | `hooks` | Ordered lifecycle rules for a root Conversation |
 | `phase_budget_ms` | Per-occurrence wait budgets keyed by phase |
 | `hook_grants` | User authorizations for scoped Workspace rules and Workspace-owned MCP transports |
-| `schema_version` | Authoring format version; omitted uses the current format |
 | `providers` | Independently named Provider definitions |
 | `models` | Independently named Model definitions |
 | `agent` | Root capability profile and model default |
@@ -1324,8 +1323,6 @@ coerces or invents a value.
 | Repeated ordinary `agent.tools.builtin` entry | Later occurrences are deleted; the first stays |
 | Agent control or Plugin-owned Tool in `agent.tools.builtin` | That element is deleted, with its classified reason |
 | Obsolete `native_tools` / `mcp_tool_policies` overlay | That unknown top-level table is deleted |
-| Explicit `schema_version` other than the current version (older or newer) | Set to the current version, only if the whole candidate then validates |
-| Omitted `schema_version` | Stays omitted |
 | Invalid TOML syntax, wrong type or value of a known field, missing required facts, broken Provider/Model references, invalid `request_params` JSON, `app_server` in a Workspace, any other remaining failure | Nothing is edited; the source is unchanged and reported `unresolved` |
 
 Eligibility comes from the generated source schema of `RuntimeLayer`
@@ -1344,8 +1341,8 @@ Candidate construction uses `toml_edit` in one finite pass over one exact byte
 revision: comments, formatting, quoting, secrets and every unrelated value stay as
 the editing model allows, and a second plan of the candidate must find nothing
 left to do. The candidate is valid only if the production source parser accepts
-it (types, required fields, `request_params`, Workspace `app_server`, the current
-schema version) and it satisfies one native semantic contract that Session
+it (types, required fields, `request_params`, Workspace `app_server`) and it
+satisfies one native semantic contract that Session
 resolution and source inspection share:
 
 - **Source-intrinsic constraints always apply**, with or without a default
@@ -1367,8 +1364,7 @@ resolution and source inspection share:
 
 Every candidate is also bounded in bytes: its complete serialization must fit the
 1 MiB limit the authored document reader enforces (`bounded_file`), checked before
-any lock or backup. A repair that would grow a source past it — `schema_version
-= 9` becoming `10` in a document already at the limit — is `unresolved` with no
+any lock or backup. A repair candidate past that limit is `unresolved` with no
 backup, and the source is unchanged. The source publication primitive fences the
 same bound for every write, so `configuration/sourceWrite` refuses an oversized
 document as invalid; nothing is published that its own reader would refuse.
@@ -1475,8 +1471,7 @@ Each source keeps its latest repair observation in a finite, process-local
 ledger: `repaired`, `unresolved` or `commit_uncertain`, the exact before and
 committed revisions, the change count and up to 64 changes (the schema object an
 unknown field was removed from, a removed Tool selection's position and reason
-with its name only when that is a native Tool, the schema version update),
-whether more were
+with its name only when that is a native Tool), whether more were
 omitted, whether a backup exists, and for a failure a diagnostic built only from
 native constants: the parser's or the semantic owner's fixed category, line and
 column, and a schema location in which every Provider, Model, Profile or other
@@ -1548,8 +1543,8 @@ when both documents define Models — names no file: it belongs to the
 composition.
 
 Manual `repair_config` remains the editor for documents that fail their own source
-contract — syntax, types, Workspace `app_server`, a foreign schema version or any
-source-intrinsic semantic constraint — including TOML-parsable ones. Ordinary
+contract — syntax, types, Workspace `app_server` or any source-intrinsic semantic
+constraint — including TOML-parsable ones. Ordinary
 semantic-unit writes require a document that satisfies it, and the source
 projection marks a document violating it as not loaded, exposing whole-document
 repair. A complete valid replacement must match the observed source revision;
@@ -1622,8 +1617,8 @@ development protocols are rejected without compatibility decoding.
 CFG3 intentionally replaces the previous development configuration and durable
 formats. There are no compatibility readers, aliases, trust commands, migration
 shims or persisted-effective-config fallbacks. Old split configuration files are
-not read. Incompatible durable schemas are refused. Author the current layout
-explicitly; retain old development data separately if needed.
+not read. The durable store and the catalog carry no format version. Author the
+current layout explicitly; retain old development data separately if needed.
 
 ## Child authority across activation boundaries
 

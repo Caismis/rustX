@@ -15,7 +15,7 @@ use rustx_publication::{PublicationFrame, PublicationPayload, PublicationStreamS
 use rustx_types::context::assembly::ContextGeneration;
 use rustx_types::context::contribution::ContributionStart;
 use rustx_types::events::types::SubagentTerminalState;
-use rustx_types::events::types::{EVENT_SCHEMA_VERSION, RuntimeEvent, RuntimeEventEnvelope};
+use rustx_types::events::types::{RuntimeEvent, RuntimeEventEnvelope};
 use rustx_types::message::content::TextBlock;
 use rustx_types::message::types::ToolMessageBlock;
 use rustx_types::message::types::{
@@ -128,7 +128,6 @@ pub fn envelope(
     RuntimeEventEnvelope {
         tool_occurrence: None,
         observation: None,
-        schema_version: EVENT_SCHEMA_VERSION,
         event_id: EventId::new(event_id),
         sequence: 0,
         conversation_id: conversation_id.clone(),
@@ -609,22 +608,6 @@ pub fn workflow_terminal_fixture(
 
     (store, terminal, output)
 }
-
-/// The exact `events.event_json` a schema-30 runtime writes for a
-/// Questionnaire request, produced by `origin/main`'s own serializer.
-///
-/// It is the obsolete choice-only shape: each question carries `options`
-/// and `multi_select` instead of a typed `answer`, and the subject records
-/// no requester identity at all.
-pub const V30_QUESTIONNAIRE_REQUESTED: &str = r#"{"schema_version":1,"event_id":"interaction-requested-v31","sequence":1,"conversation_id":"conv_7ee23a93-1fb2-7d39-84d8-def51c2d5f73","timestamp":"2026-01-01T00:00:00Z","event":{"type":"interaction_requested","interaction_id":"interaction-v31","subject":{"type":"questionnaire","invocation_id":{"caller":"agent","call_id":"legacy-call"},"questionnaire":{"questions":[{"question":"Which direction?","header":"Direction","options":[{"label":"First","description":"The first authored option."},{"label":"Second","description":"The second authored option."}],"multi_select":false}]}}}}"#;
-
-/// The matching schema-30 settlement: the answer names the authored
-/// **label**, which the typed vocabulary replaced with an option index.
-pub const V30_QUESTIONNAIRE_SETTLED: &str = r#"{"schema_version":1,"event_id":"interaction-settled-v31","sequence":2,"conversation_id":"conv_7ee23a93-1fb2-7d39-84d8-def51c2d5f73","timestamp":"2026-01-01T00:00:01Z","event":{"type":"interaction_settled","interaction_id":"interaction-v31","settlement":{"type":"questionnaire_submitted","submission":{"answers":[{"question_index":0,"answer":{"type":"single_option","value":{"label":"First"}}}]}}}}"#;
-
-/// A schema-31 subagent ownership fact: `(agent, definition_digest)` and
-/// no effective execution-profile identity at all.
-pub const V31_SUBAGENT_OWNERSHIP: &str = r#"{"schema_version":1,"event_id":"subagent-committed-event:conv-v31-subagent-1","sequence":1,"conversation_id":"conv_5b135cc1-effd-7c32-88a8-1e18c1b056bd","timestamp":"2026-01-01T00:00:00Z","event":{"type":"subagent_ownership_committed","subagent_id":"conv_5b135cc1-effd-7c32-88a8-1e18c1b056bd-subagent-1","child_agent_id":"agent-child","child_conversation_id":"conv_5b135cc1-effd-7c32-88a8-1e18c1b056bd-subagent-1","tool_call_id":"call-sub","agent":"explore","definition_digest":"sha256:d1","ownership":"normal","workspace":{"logical_workspace":"<shared-workspace>","isolation":{"mode":"shared"}}}}"#;
 
 pub fn assert_status_original_ranges(
     store: &SqliteConversationStore,

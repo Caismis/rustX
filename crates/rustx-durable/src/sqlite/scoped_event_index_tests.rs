@@ -1,9 +1,7 @@
 //! Scope pruning must preserve nullable tool occurrence identity and history cuts.
 use super::*;
 use crate::presentation::{FactQuery, FactScope};
-use crate::sqlite::schema::shape::verify_schema_shape;
 use crate::sqlite::schema::{PRESENTATION_INDEXES, presentation_statements};
-use rustx_types::events::types::EVENT_SCHEMA_VERSION;
 use rustx_types::runtime::identity::TurnId;
 
 #[test]
@@ -21,7 +19,7 @@ fn numeric_owner_keys_keep_bounded_scopes_and_reduce_index_bytes() {
             for turn in 0..2 {
                 let sequence = ordinal * 2 + turn + 1;
                 let json = serde_json::json!({"sequence":sequence,"event":{"type":"turn_started"}});
-                transaction.execute("INSERT INTO events(sequence,event_id,schema_version,conversation_id,event_timestamp,attempt_id,turn_id,event_json) VALUES(?1,?2,?3,?4,'time',?5,?6,?7)",params![sequence,format!("{}-event-{sequence}", store.conversation_id()),EVENT_SCHEMA_VERSION,store.conversation_id.as_str(),attempt.as_str(),turn.to_string(),json.to_string()]).unwrap();
+                transaction.execute("INSERT INTO events(sequence,event_id,conversation_id,event_timestamp,attempt_id,turn_id,event_json) VALUES(?1,?2,?3,'time',?4,?5,?6)",params![sequence,format!("{}-event-{sequence}", store.conversation_id()),store.conversation_id.as_str(),attempt.as_str(),turn.to_string(),json.to_string()]).unwrap();
             }
         }
         for ascending in [false, true] {
@@ -106,7 +104,7 @@ fn numeric_owner_keys_preserve_alias_types_and_follow_scalar_mutations() {
     for (index, (attempt, turn)) in owners.iter().zip(turns).enumerate() {
         let sequence = index + 1;
         let json = serde_json::json!({"sequence":sequence,"event":{"type":"turn_started"}});
-        connection.execute("INSERT INTO events(sequence,event_id,schema_version,conversation_id,event_timestamp,attempt_id,turn_id,event_json) VALUES(?1,?2,1,?3,'time',?4,?5,?6)", params![sequence,format!("alias-{sequence}"),store.conversation_id.as_str(),attempt,turn,json.to_string()]).unwrap();
+        connection.execute("INSERT INTO events(sequence,event_id,conversation_id,event_timestamp,attempt_id,turn_id,event_json) VALUES(?1,?2,?3,'time',?4,?5,?6)", params![sequence,format!("alias-{sequence}"),store.conversation_id.as_str(),attempt,turn,json.to_string()]).unwrap();
         let query = FactQuery {
             scope: FactScope::Step(AttemptId::new(attempt.as_str()), TurnId::new(turn)),
             kinds: vec!["turn_started"],
@@ -193,7 +191,7 @@ fn partial_tool_scope_keeps_null_owners_order_and_historical_cut() {
         (6, Some("call"), None, None),
     ] {
         let value = serde_json::json!({"sequence":sequence,"event":{"type":"tool_execution_started","tool_call_id":call}});
-        connection.execute("INSERT INTO events(sequence,event_id,schema_version,conversation_id,event_timestamp,attempt_id,turn_id,event_json) VALUES(?1,?2,?3,?4,'time',?5,?6,?7)",params![sequence,format!("event-{sequence}"),EVENT_SCHEMA_VERSION,store.conversation_id.as_str(),attempt,turn,value.to_string()]).unwrap();
+        connection.execute("INSERT INTO events(sequence,event_id,conversation_id,event_timestamp,attempt_id,turn_id,event_json) VALUES(?1,?2,?3,'time',?4,?5,?6)",params![sequence,format!("event-{sequence}"),store.conversation_id.as_str(),attempt,turn,value.to_string()]).unwrap();
     }
     for ascending in [false, true] {
         let query = FactQuery {
@@ -244,10 +242,12 @@ fn agent_request_scope_keeps_bounded_seeks_and_excludes_unrelated_index_rows() {
         )
         .unwrap();
     {
-        let mut insert = connection.prepare(
-            "INSERT INTO events(sequence,event_id,schema_version,conversation_id,event_timestamp,event_json)
-             VALUES(?1,?2,?3,?4,'time',?5)"
-        ).unwrap();
+        let mut insert = connection
+            .prepare(
+                "INSERT INTO events(sequence,event_id,conversation_id,event_timestamp,event_json)
+             VALUES(?1,?2,?3,'time',?4)",
+            )
+            .unwrap();
         for sequence in 1..=4096 {
             let owner = match sequence % 16 {
                 0 => serde_json::json!({"type":"agent"}),
@@ -265,7 +265,6 @@ fn agent_request_scope_keeps_bounded_seeks_and_excludes_unrelated_index_rows() {
                 .execute(params![
                     sequence,
                     format!("event-{sequence}"),
-                    EVENT_SCHEMA_VERSION,
                     store.conversation_id.as_str(),
                     value.to_string(),
                 ])
@@ -352,7 +351,7 @@ fn agent_request_scope_keeps_bounded_seeks_and_excludes_unrelated_index_rows() {
 }
 
 #[test]
-fn scoped_indexes_require_partial_predicates_and_previous_schema_is_rejected() {
+fn scoped_indexes_require_partial_predicates() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("scope.sqlite");
     let id = ConversationId::generate();
@@ -381,44 +380,8 @@ fn scoped_indexes_require_partial_predicates_and_previous_schema_is_rejected() {
             )
             .unwrap();
         assert!(!duplicate);
-        for name in [
-            "events_primary_request_kind_idx",
-            "events_workflow_coordinates_idx",
-            "events_observation_tool_idx",
-        ] {
-            let original: String = connection
-                .query_row(
-                    "SELECT sql FROM sqlite_schema WHERE name=?1",
-                    [name],
-                    |row| row.get(0),
-                )
-                .unwrap();
-            let (unfiltered, _) = original.split_once(" WHERE ").expect("partial index");
-            connection
-                .execute_batch(&format!(
-                    "SAVEPOINT invalid; DROP INDEX {name}; {unfiltered};"
-                ))
-                .unwrap();
-            assert!(matches!(
-                verify_schema_shape(&connection),
-                Err(ConversationStoreError::IncompatibleSchema(_))
-            ));
-            connection
-                .execute_batch("ROLLBACK TO invalid; RELEASE invalid")
-                .unwrap();
-        }
-        connection
-            .execute("UPDATE rustx_store SET schema_version=98", [])
-            .unwrap();
     }
     drop(store);
-    assert!(matches!(
-        SqliteConversationStore::open_existing(id, &path),
-        Err(ConversationStoreError::SchemaVersionMismatch {
-            stored: 98,
-            expected: crate::sqlite::SQLITE_SCHEMA_VERSION
-        })
-    ));
 }
 
 #[test]
@@ -500,13 +463,4 @@ fn primary_and_unique_keys_replace_duplicate_btrees_for_bounded_seeks() {
             "{sql}: {plan:?}"
         );
     }
-    // This composite key still backs the inherited membership foreign key;
-    // a UNIQUE(message_id) key alone cannot replace its exact column pair.
-    crate::sqlite::schema::shape::verify_unique_columns(
-        &connection,
-        "message_ledger",
-        &["position", "message_id"],
-    )
-    .unwrap();
-    super::observation::verify_schema(&connection).unwrap();
 }

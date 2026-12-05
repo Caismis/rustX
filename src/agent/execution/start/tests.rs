@@ -42,7 +42,6 @@ fn observer_start_commit(disposition: ModelTurnStartCommitDisposition) -> ModelT
         started: RuntimeEventEnvelope {
             tool_occurrence: None,
             observation: None,
-            schema_version: crate::events::types::EVENT_SCHEMA_VERSION,
             event_id: EventId::new("observer-start"),
             sequence: 1,
             conversation_id: ConversationId::new("conv_2287bce3-d81b-7f16-8c57-98493481c6cc"),
@@ -64,7 +63,6 @@ fn observer_start_commit(disposition: ModelTurnStartCommitDisposition) -> ModelT
         contribution_emissions: vec![RuntimeEventEnvelope {
             tool_occurrence: None,
             observation: None,
-            schema_version: crate::events::types::EVENT_SCHEMA_VERSION,
             event_id: EventId::new("observer-emission"),
             sequence: 2,
             conversation_id: ConversationId::new("conv_2287bce3-d81b-7f16-8c57-98493481c6cc"),

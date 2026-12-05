@@ -111,28 +111,6 @@ fn append_frontier_retains_inconsistent_revision_rejection() {
 }
 
 #[test]
-fn current_gate_rejects_missing_surface_revision() {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("retired.sqlite");
-    let id = ConversationId::generate();
-    {
-        let store = SqliteConversationStore::open(id.clone(), &path).unwrap();
-        store
-            .conn
-            .lock()
-            .unwrap()
-            .execute(
-                "ALTER TABLE rustx_store RENAME COLUMN surface_revision TO retired_surface_revision",
-                [],
-            )
-            .unwrap();
-    }
-    assert!(
-        matches!(SqliteConversationStore::open_existing(id, &path), Err(ConversationStoreError::IncompatibleSchema(detail)) if detail.contains("rustx_store"))
-    );
-}
-
-#[test]
 fn append_certificate_reuses_only_committed_validation() {
     let store = store();
     store.initialize(&[]).unwrap();

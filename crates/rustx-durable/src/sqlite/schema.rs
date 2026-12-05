@@ -1,8 +1,8 @@
-//! Opening, creating, binding, and validating the native SQLite schema.
+//! Opening, creating, and binding the native SQLite schema.
 //!
-//! Every constructor validates an existing database before changing it and
-//! creates the development schema only for a new file; there is no migration
-//! or legacy reader.
+//! Schema creation is idempotent and stores no format version. Constructors
+//! that may create a store initialize any missing objects; constructors for
+//! existing stores validate only the bound Conversation identity.
 
 use super::{ConnectionSlot, event_insert};
 use super::{observation_readiness, observation_response, observation_statistics};
@@ -22,17 +22,15 @@ use rustx_types::events::types::RuntimeEvent;
 use rustx_types::events::types::RuntimeEventEnvelope;
 use rustx_types::runtime::identity::RequestId;
 pub mod events;
-pub mod shape;
 pub mod store_root;
 
-use self::shape::verify_schema_shape;
 use super::{
-    ConnectionOwner, SQLITE_SCHEMA_VERSION, SqliteConversationStore, append_validation, content,
+    ConnectionOwner, SqliteConversationStore, append_validation, content,
     count_conversation_store_open, manifest, observation_request, projection, seq_to_i64, storage,
     writer_busy_policy,
 };
 use crate::ConversationStoreError;
-use rusqlite::{Connection, TransactionBehavior, params};
+use rusqlite::{Connection, TransactionBehavior};
 use rustx_types::runtime::identity::ConversationId;
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
@@ -80,8 +78,6 @@ fn register_native_functions(connection: &Connection) -> Result<(), Conversation
         .map_err(|e| storage(e.to_string()))?;
     content::register_tail_function(connection)
 }
-
-const SQLITE_PAGE_SIZE: i64 = 512;
 
 pub fn configure_connection(
     connection: &mut Connection,
@@ -132,39 +128,6 @@ pub fn validate_existing_identity(
     Ok(())
 }
 
-pub fn reject_legacy_schema(connection: &Connection) -> Result<(), ConversationStoreError> {
-    let legacy: Option<String> = connection
-        .query_row(
-            "SELECT name FROM sqlite_master WHERE type='table' AND name='inbox_meta'",
-            [],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(|error| crate::sqlite::sqlite_error(&error, format!("probe schema: {error}")))?;
-    if legacy.is_some() {
-        return Err(ConversationStoreError::SchemaVersionMismatch {
-            stored: 0,
-            expected: SQLITE_SCHEMA_VERSION,
-        });
-    }
-    if !has_table(connection, "rustx_store")? {
-        let unrelated: Option<String> = connection
-            .query_row(
-                "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' LIMIT 1",
-                [],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(|error| crate::sqlite::sqlite_error(&error,format!("probe partial schema: {error}")))?;
-        if let Some(table) = unrelated {
-            return Err(ConversationStoreError::IncompatibleSchema(format!(
-                "database contains table {table} but no rustx_store schema root"
-            )));
-        }
-    }
-    Ok(())
-}
-
 pub fn has_table(connection: &Connection, table: &str) -> Result<bool, ConversationStoreError> {
     connection
         .query_row(
@@ -175,33 +138,6 @@ pub fn has_table(connection: &Connection, table: &str) -> Result<bool, Conversat
         .map_err(|error| {
             crate::sqlite::sqlite_error(&error, format!("probe table {table}: {error}"))
         })
-}
-
-pub fn validate_existing_schema(connection: &Connection) -> Result<(), ConversationStoreError> {
-    let version: i64 = connection
-        .query_row(
-            "SELECT schema_version FROM rustx_store WHERE id=1",
-            [],
-            |row| row.get(0),
-        )
-        .map_err(|error| {
-            crate::sqlite::sqlite_error(&error, format!("read existing schema version: {error}"))
-        })?;
-    if version != SQLITE_SCHEMA_VERSION {
-        return Err(ConversationStoreError::SchemaVersionMismatch {
-            stored: version,
-            expected: SQLITE_SCHEMA_VERSION,
-        });
-    }
-    let page_size: i64 = connection
-        .query_row("PRAGMA page_size", [], |row| row.get(0))
-        .map_err(|error| storage(format!("read SQLite page size: {error}")))?;
-    if page_size != SQLITE_PAGE_SIZE {
-        return Err(ConversationStoreError::IncompatibleSchema(format!(
-            "SQLite page size {page_size} does not match {SQLITE_PAGE_SIZE}"
-        )));
-    }
-    verify_schema_shape(connection)
 }
 
 // This is an index discriminator, not a second occupancy fact. The Journal
@@ -472,7 +408,7 @@ pub fn presentation_statements(
             "event_kind"
         };
         let columns = if matches!(query.scope, FactScope::All) {
-            "sequence,event_id,schema_version,conversation_id,attempt_id,turn_id,event_json"
+            "sequence,event_id,conversation_id,attempt_id,turn_id,event_json"
         } else {
             "event_json"
         };
@@ -554,7 +490,7 @@ pub const PRESENTATION_INDEXES: &[(&str, &str)] = &[
     ),
 ];
 
-#[allow(clippy::too_many_lines)] // One fixed development schema; no migrations.
+#[allow(clippy::too_many_lines)] // One idempotent schema creation; no migrations.
 pub fn create_schema(connection: &mut Connection) -> Result<(), ConversationStoreError> {
     register_native_functions(connection)?;
     let transaction = connection
@@ -985,33 +921,19 @@ pub fn create_schema(connection: &mut Connection) -> Result<(), ConversationStor
         .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
     for (name, definition) in PRESENTATION_INDEXES {
         connection
-            .execute_batch(&format!("CREATE INDEX {name} ON events{definition};"))
+            .execute_batch(&format!(
+                "CREATE INDEX IF NOT EXISTS {name} ON events{definition};"
+            ))
             .map_err(|error| {
                 crate::sqlite::sqlite_error(&error, format!("create presentation index: {error}"))
             })?;
     }
     connection
         .execute(
-            "INSERT OR IGNORE INTO rustx_store(id,schema_version,conversation_id,next_inbound_sequence,next_event_sequence,next_transcript_position,logical_step_sequence,pending_unresolved_output_stream_id) VALUES(1,?1,'',0,0,0,0,NULL)",
-            params![SQLITE_SCHEMA_VERSION],
+            "INSERT OR IGNORE INTO rustx_store(id,conversation_id,next_inbound_sequence,next_event_sequence,next_transcript_position,logical_step_sequence,pending_unresolved_output_stream_id) VALUES(1,'',0,0,0,0,NULL)",
+            [],
         )
         .map_err(|error| crate::sqlite::sqlite_error(&error,format!("create schema root: {error}")))?;
-    let version: i64 = connection
-        .query_row(
-            "SELECT schema_version FROM rustx_store WHERE id=1",
-            [],
-            |row| row.get(0),
-        )
-        .map_err(|error| {
-            crate::sqlite::sqlite_error(&error, format!("read schema version: {error}"))
-        })?;
-    if version != SQLITE_SCHEMA_VERSION {
-        return Err(ConversationStoreError::SchemaVersionMismatch {
-            stored: version,
-            expected: SQLITE_SCHEMA_VERSION,
-        });
-    }
-    verify_schema_shape(connection)?;
     transaction.commit().map_err(|error| {
         crate::sqlite::sqlite_error(&error, format!("create schema commit: {error}"))
     })
@@ -1079,13 +1001,12 @@ impl SqliteConversationStore {
         }
         Ok(())
     }
-    /// Opens a durable store at `path`, creating its development schema when
-    /// the file is new.
+    /// Opens a durable store at `path`, creating any missing schema objects.
     ///
     /// # Errors
     ///
     /// Returns an error if `SQLite` cannot be opened/configured or if the file
-    /// contains an incompatible development schema.
+    /// is bound to a different Conversation identity.
     pub fn open(
         conversation_id: ConversationId,
         path: &Path,
@@ -1105,11 +1026,8 @@ impl SqliteConversationStore {
                 true,
             )
             .map_err(|error| storage(format!("protect rejected SQLite: {error}")))?;
-        // Refuse obsolete development state before changing journal settings.
-        reject_legacy_schema(&connection)?;
         if has_table(&connection, "rustx_store")? {
             register_native_functions(&connection)?;
-            validate_existing_schema(&connection)?;
             validate_existing_identity(&connection, &conversation_id)?;
         }
         connection
@@ -1124,7 +1042,7 @@ impl SqliteConversationStore {
     /// Opens an existing bound store for management without initializing state.
     ///
     /// # Errors
-    /// Missing, unbound, incompatible and wrong-identity stores are rejected.
+    /// Missing, unbound and wrong-identity stores are rejected.
     pub fn open_existing(
         conversation_id: ConversationId,
         path: &Path,
@@ -1250,7 +1168,6 @@ impl SqliteConversationStore {
         }
         register_native_functions(&connection)?;
         register_integrity_function(&connection)?;
-        validate_existing_schema(&connection)?;
         validate_existing_identity(&connection, &conversation_id)?;
         connection
             .set_db_config(
@@ -1291,12 +1208,7 @@ impl SqliteConversationStore {
     ) -> Result<Self, ConversationStoreError> {
         register_native_functions(&connection)?;
         register_integrity_function(&connection)?;
-        reject_legacy_schema(&connection)?;
-        if has_table(&connection, "rustx_store")? {
-            validate_existing_schema(&connection)?;
-        } else {
-            create_schema(&mut connection)?;
-        }
+        create_schema(&mut connection)?;
         bind_identity(&mut connection, &conversation_id)?;
         Self::from_validated_connection(conversation_id, connection)
     }

@@ -222,7 +222,7 @@ it('checkpoint authority replacement evicts a deferred reader and permits a fres
 });
 it.each([false,true])('checkpoint refresh retains inline bytes only when no fenced content reader is required (bindings=%s)',async bindings=>{
  const {server,cut}=await root();await server.client.refresh('A');
- const ref={conversation_id:'conversation-A',source:{type:'canonical_message_block' as const,component:'payload' as const,locator:{type:'by_ledger_position' as const,position:1},block_index:0},representation:'utf8_text' as const,version:1,content_revision:1,readable_end:4};
+ const ref={conversation_id:'conversation-A',source:{type:'canonical_message_block' as const,component:'payload' as const,locator:{type:'by_ledger_position' as const,position:1},block_index:0},representation:'utf8_text' as const,content_revision:1,readable_end:4};
  const page=descriptor(cut);page.items[0]={...page.items[0],value:requestDetail(4),deferred:false,content:bindings?[{path:['request','effective_system_prompt','text'],content_ref:ref,deferred:true}]:[]};
  server.handlers.set('session/traceDetail',()=>({type:'domain_page',page}));
  server.handlers.set('conversation/contentRead',request=>{if(request.method!=='conversation/contentRead')throw Error('content');return {type:'content_chunk',chunk:{content_ref:request.params.content_ref,offset:0,data_base64:btoa('body'),end_offset:4,readable_end:4,next_offset:null,complete:true}};});

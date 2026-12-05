@@ -200,7 +200,6 @@ pub fn journal_envelope(
     crate::events::types::RuntimeEventEnvelope {
         tool_occurrence: None,
         observation: None,
-        schema_version: crate::events::types::EVENT_SCHEMA_VERSION,
         event_id: rustx_identity::EventId::new(""),
         sequence: 0,
         conversation_id: conversation_id.clone(),

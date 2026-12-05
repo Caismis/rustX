@@ -703,7 +703,7 @@ impl CanonicalStore for SqliteConversationStore {
             if let Some(probe) = self.head_read_probe.lock().unwrap().take() {
                 transaction
                     .query_row(
-                        "SELECT schema_version FROM rustx_store WHERE id=1",
+                        "SELECT next_event_sequence FROM rustx_store WHERE id=1",
                         [],
                         |row| row.get::<_, i64>(0),
                     )

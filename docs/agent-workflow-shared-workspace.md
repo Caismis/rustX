@@ -92,13 +92,15 @@ Git refs, worktree list and directory identity independently.
 The table records the shared-workspace integration's format changes. Old data
 is refused at its boundary and left untouched: nothing is migrated, rewritten,
 rehashed or deleted. Each version domain has its own owner and negotiation.
-Issue #467 subsequently advances SQLite to 58, Parent/Child IPC to 33, Runtime
-Client to 69, App Server to 48 and Session catalog to 16. Event envelope 1 remains
-unchanged. The current generated App Server pair is `v48.*`.
+Issue #467 subsequently advanced Parent/Child IPC to 33, Runtime Client to 69 and
+App Server to 48. The SQLite store, the Event envelope and the runtime
+configuration document carry no format version at all: opening an existing
+database creates missing schema objects idempotently and no file is refused for
+its version. The current generated App Server pair is `v48.*`.
 
 | Boundary | Owner | Main before integration | PR before integration | Combined | Breaking format / rejection | Proof |
 | --- | --- | --- | --- | --- | --- | --- |
-| SQLite conversation store | `src/durable/sqlite.rs`, `SQLITE_SCHEMA_VERSION` | 55 | 51 | 57 | Shared path ownership and Candidate removal combined with canonical child history, input provenance and context checkpoints; old versions return `SchemaVersionMismatch` without writes | `pre_integration_stores_are_refused_and_left_untouched`, Workflow ownership/output atomicity tests |
+| SQLite conversation store | `src/durable/sqlite.rs` | 55 | 51 | 57 | Shared path ownership and Candidate removal combined with canonical child history, input provenance and context checkpoints. The store no longer carries a format version. | Workflow ownership/output atomicity tests |
 | Parent/child IPC | `src/runtime/subagent/ipc.rs`, `SUBAGENT_IPC_VERSION` | 31 | 31 | 32 | Frozen workspace path plus attachment-bearing input and inherited provenance; either v31 Hello shape fails before composition | `both_version_31_hello_formats_are_rejected_before_runtime_composition`, real child attachment and native Tool suites |
 | Runtime Client | `src/runtime_client/types.rs`, `RUNTIME_CLIENT_PROTOCOL_VERSION` | 66 | 62 | 68 | Shared Agent workspace path, no disposal/Candidate, with child Turn/Trace/history and typed attachments; negotiation rejects other versions | `attachment_request_correlation_and_version_negotiation` |
 | App Server | `src/app_server/protocol.rs`, `APP_SERVER_PROTOCOL_VERSION` | 44 | 40 | 46 | Runtime Client changes reflected in RPC and generated schemas; initialize and WebSocket negotiation reject old peers | `current_app_server_documentation_matches_negotiated_version`, generated `v52.*`, `pnpm check` |
@@ -109,9 +111,8 @@ unchanged. The current generated App Server pair is `v48.*`.
 | Workflow YAML | `workflow.schema.json` | `workspace:` | absent | absent | Unknown field rejected | `retired_workspace_authoring_and_projection_fields_are_gone` |
 | Agent wire workspace | `RuntimeClientAgent.workspace` | object | path | path | Old object does not decode as the new path | `the_runtime_client_projection_carries_the_named_identity` |
 
-Event envelope 1, Session catalog 15 and `CURRENT_RUNTIME_SCHEMA_VERSION`
-retain main's versions; this integration does not add another format change to
-those owners. Strict authoring decoders reject removed `worktree` and
+The Event envelope and the runtime configuration document carry no version
+field. Strict authoring decoders reject removed `worktree` and
 `agent_workspaces` fields. Child IPC 31 was independently assigned to two
 incompatible formats; neither is accepted as IPC 32.
 

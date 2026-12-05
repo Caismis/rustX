@@ -157,8 +157,8 @@ fn t14_t19_t20_native_request_probes_skip_unrelated_giant_original_journal_rows(
 // validation boundary; no derived Source header participates in these probes.
 pub(super) fn insert_corrupt_probe_fact(connection: &Connection, event: &RuntimeEventEnvelope) {
     connection.execute(
-        "INSERT INTO events(sequence,event_id,schema_version,conversation_id,attempt_id,turn_id,event_json,event_timestamp) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
-        params![event.sequence,event.event_id.as_str(),event.schema_version,event.conversation_id.as_str(),event.attempt_id.as_ref().map(AttemptId::as_str),event.turn_id.as_ref().map(TurnId::as_str),serde_json::to_string(event).unwrap(),event.timestamp.to_rfc3339()],
+        "INSERT INTO events(sequence,event_id,conversation_id,attempt_id,turn_id,event_json,event_timestamp) VALUES(?1,?2,?3,?4,?5,?6,?7)",
+        params![event.sequence,event.event_id.as_str(),event.conversation_id.as_str(),event.attempt_id.as_ref().map(AttemptId::as_str),event.turn_id.as_ref().map(TurnId::as_str),serde_json::to_string(event).unwrap(),event.timestamp.to_rfc3339()],
     ).unwrap();
 }
 

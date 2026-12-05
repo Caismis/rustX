@@ -16,7 +16,7 @@ use crate::durable::PublicationStore;
 use crate::durable::RequestStore;
 use crate::durable::observation::EnvelopeNativeObservation;
 use crate::events::interaction::{InteractionSettlement, InteractionSubject};
-use crate::events::types::{EVENT_SCHEMA_VERSION, RuntimeEvent, RuntimeEventEnvelope};
+use crate::events::types::{RuntimeEvent, RuntimeEventEnvelope};
 use crate::message::content::TextBlock;
 use crate::message::types::{
     AssistantContentBlock, AssistantMessageBlock, ContentBlockIndex, InboundKind, MessageBlock,
@@ -72,7 +72,6 @@ fn interaction_audit(
     RuntimeEventEnvelope {
         tool_occurrence: None,
         observation: None,
-        schema_version: EVENT_SCHEMA_VERSION,
         event_id: EventId::new(event_id),
         sequence: 1,
         conversation_id: request.conversation_id.clone(),
@@ -2471,7 +2470,6 @@ fn journal_batch_invalidates_trace_even_when_session_events_publish() {
         queue.committed_fixture(Some(vec![RuntimeEventEnvelope {
             tool_occurrence: None,
             observation: None,
-            schema_version: crate::events::types::EVENT_SCHEMA_VERSION,
             event_id: EventId::new(format!("trace-{sequence}")),
             sequence,
             conversation_id: projection.snapshot_ref().conversation_id.clone(),
@@ -3968,7 +3966,6 @@ fn issue136_before_start_commit_preserves_execution_distinction() {
     let store =
         SqliteConversationStore::in_memory(projection.snapshot.conversation_id.clone()).unwrap();
     let envelope = |event| RuntimeEventEnvelope {
-        schema_version: EVENT_SCHEMA_VERSION,
         event_id: EventId::new(""),
         sequence: 0,
         conversation_id: store.conversation_id().clone(),
@@ -5213,7 +5210,6 @@ fn t20_replay_byte_budget_covers_every_event_and_evicts_in_cursor_order() {
                 block_index: ContentBlockIndex::new(0),
             },
             representation: crate::observation::content::ContentRepresentation::Utf8Text,
-            version: 1,
             content_revision: 1,
             readable_end: bytes as u64,
         },
@@ -5625,7 +5621,6 @@ fn source_tool_event(
     identity: &str,
 ) -> RuntimeEventEnvelope {
     RuntimeEventEnvelope {
-        schema_version: EVENT_SCHEMA_VERSION,
         event_id: EventId::new(identity),
         sequence: 0,
         conversation_id: store.conversation_id().clone(),
@@ -5805,7 +5800,6 @@ fn append_source_attempt_start(
 ) -> RuntimeEventEnvelope {
     store
         .append_event(RuntimeEventEnvelope {
-            schema_version: EVENT_SCHEMA_VERSION,
             event_id: EventId::new(identity),
             sequence: 0,
             conversation_id: store.conversation_id().clone(),
@@ -6564,7 +6558,6 @@ fn t19_unobserved_transcript_position_fences_a_later_transition_until_its_owner_
         .unwrap();
     let earlier = store
         .append_event(RuntimeEventEnvelope {
-            schema_version: EVENT_SCHEMA_VERSION,
             event_id: EventId::new("held-terminal-t"),
             sequence: 0,
             conversation_id: store.conversation_id().clone(),

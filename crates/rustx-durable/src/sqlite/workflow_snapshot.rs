@@ -51,56 +51,6 @@ pub fn create_schema(connection: &Connection) -> Result<(), ConversationStoreErr
     Ok(())
 }
 
-pub fn verify_schema(connection: &Connection) -> Result<(), ConversationStoreError> {
-    let tables: [(&str, &[&str]); 3] = [
-        (
-            "workflow_definition_snapshots",
-            &[
-                "snapshot_digest",
-                "workflow_id",
-                "program_digest",
-                "source_revision",
-                "has_source_presentation",
-                "byte_length",
-                "snapshot_sha256",
-            ],
-        ),
-        (
-            "workflow_snapshot_chunks",
-            &["snapshot_digest", "chunk_index", "bytes"],
-        ),
-        (
-            "workflow_run_snapshots",
-            &[
-                "conversation_id",
-                "origin_type",
-                "origin_id",
-                "invocation",
-                "workflow_id",
-                "program_digest",
-                "source_revision",
-                "snapshot_digest",
-                "committed_sequence",
-            ],
-        ),
-    ];
-    for (table, expected_columns) in tables {
-        let actual = connection
-            .prepare(&format!("PRAGMA table_info({table})"))
-            .map_err(|error| storage(format!("inspect {table}: {error}")))?
-            .query_map([], |row| row.get::<_, String>(1))
-            .map_err(|error| storage(format!("query {table}: {error}")))?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|error| storage(format!("read {table}: {error}")))?;
-        if actual.iter().map(String::as_str).collect::<Vec<_>>() != expected_columns {
-            return Err(ConversationStoreError::IncompatibleSchema(format!(
-                "missing or invalid schema for {table}"
-            )));
-        }
-    }
-    Ok(())
-}
-
 fn origin_parts(origin: &WorkflowRunOrigin) -> (&'static str, &str) {
     match origin {
         WorkflowRunOrigin::Tool { attempt_id } => ("tool", attempt_id.as_str()),
@@ -581,7 +531,7 @@ mod tests {
     use crate::sqlite::SqliteConversationStore;
     use crate::workflow::snapshot::{WORKFLOW_SNAPSHOT_CHUNK_BYTES, WorkflowRunDefinitionSnapshot};
     use crate::{ConversationStoreError, JournalStore, ObservationStore};
-    use rustx_types::events::types::{EVENT_SCHEMA_VERSION, RuntimeEvent, RuntimeEventEnvelope};
+    use rustx_types::events::types::{RuntimeEvent, RuntimeEventEnvelope};
     use rustx_types::runtime::identity::{AttemptId, ConversationId, EventId};
     use rustx_types::runtime::workflow::{WorkflowId, WorkflowRunId, WorkflowRunOrigin};
     use rustx_workflow::workflow_file::WorkflowFileDocument;
@@ -633,7 +583,6 @@ mod tests {
         event_id: &str,
     ) -> RuntimeEventEnvelope {
         RuntimeEventEnvelope {
-            schema_version: EVENT_SCHEMA_VERSION,
             event_id: EventId::new(event_id),
             sequence: 0,
             tool_occurrence: None,

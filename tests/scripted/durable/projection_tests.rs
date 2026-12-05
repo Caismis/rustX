@@ -11,7 +11,6 @@ use rustx_identity::{AttemptId, CheckpointId, CompactionOperationId, Conversatio
 use rustx_types::context::checkpoint::CheckpointCandidate;
 use rustx_types::context::checkpoint::{CheckpointItem, CheckpointMessage, ProjectionActivationId};
 use rustx_types::context::resources::{JournalFrontier, LedgerFrontier};
-use rustx_types::events::types::EVENT_SCHEMA_VERSION;
 use rustx_types::events::types::{RuntimeEvent, RuntimeEventEnvelope};
 use rustx_types::message::content::TextBlock;
 use rustx_types::message::types::{
@@ -53,7 +52,6 @@ fn start_auxiliary_call(
             .append_event(RuntimeEventEnvelope {
                 tool_occurrence: None,
                 observation: None,
-                schema_version: EVENT_SCHEMA_VERSION,
                 event_id: EventId::new(""),
                 sequence: 0,
                 conversation_id: store.conversation_id().clone(),
@@ -126,7 +124,6 @@ fn begin_compaction(store: &SqliteConversationStore, operation_id: &CompactionOp
         .append_event(RuntimeEventEnvelope {
             tool_occurrence: None,
             observation: None,
-            schema_version: EVENT_SCHEMA_VERSION,
             event_id: EventId::new(""),
             sequence: 0,
             conversation_id: store.conversation_id().clone(),
@@ -640,7 +637,6 @@ fn unrelated_journal_appends_and_post_base_canonical_growth_do_not_stale_a_candi
         .append_event(RuntimeEventEnvelope {
             tool_occurrence: None,
             observation: None,
-            schema_version: EVENT_SCHEMA_VERSION,
             event_id: EventId::new(""),
             sequence: 0,
             conversation_id: store.conversation_id().clone(),
@@ -848,7 +844,6 @@ fn execution_owner_transition_fences_a_prepared_checkpoint_grant() {
         .append_event(RuntimeEventEnvelope {
             tool_occurrence: None,
             observation: None,
-            schema_version: EVENT_SCHEMA_VERSION,
             event_id: EventId::new(""),
             sequence: 0,
             conversation_id: store.conversation_id().clone(),
@@ -1493,7 +1488,6 @@ fn historical_head_validation_preserves_growth_same_ledger_and_old_receipts() {
         .append_event(RuntimeEventEnvelope {
             tool_occurrence: None,
             observation: None,
-            schema_version: EVENT_SCHEMA_VERSION,
             event_id: EventId::new(""),
             sequence: 0,
             conversation_id: store.conversation_id().clone(),
@@ -3313,7 +3307,6 @@ fn failed_native_summary_and_successful_prompt_summary_survive_fork() {
     let event = |accepted_fragments, source_ranges, generation| RuntimeEventEnvelope {
         tool_occurrence: None,
         observation: None,
-        schema_version: EVENT_SCHEMA_VERSION,
         event_id: EventId::new(""),
         sequence: 0,
         conversation_id: source.conversation_id().clone(),
@@ -4320,7 +4313,6 @@ fn recovery_result_ownership_uses_exact_primary_evidence_at_the_fact_cut() {
     let envelope = |event| RuntimeEventEnvelope {
         tool_occurrence: None,
         observation: None,
-        schema_version: EVENT_SCHEMA_VERSION,
         event_id: EventId::new(""),
         sequence: 0,
         conversation_id: store.conversation_id().clone(),

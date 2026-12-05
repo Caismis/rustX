@@ -1222,7 +1222,6 @@ async fn indexed_restoration_checks_selected_metadata_and_preserves_journal_orde
     for (column, replacement) in [
         ("sequence", "sequence + 1000000"),
         ("event_id", "'tampered-event'"),
-        ("schema_version", "2"),
         ("conversation_id", "'tampered-conversation'"),
         ("attempt_id", "'tampered-attempt'"),
         ("turn_id", "'tampered-turn'"),

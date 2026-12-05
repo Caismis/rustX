@@ -519,14 +519,14 @@ fn insert(
     #[cfg(any(test, feature = "test-hooks"))]
     let _probe = super::start_probe::for_event(event, super::AuxiliaryStartProbe::ObservationJson);
     connection.execute_cached(
-        "INSERT INTO events(sequence,event_id,schema_version,conversation_id,attempt_id,turn_id,event_json,event_timestamp,
+        "INSERT INTO events(sequence,event_id,conversation_id,attempt_id,turn_id,event_json,event_timestamp,
         observation_trace_required,observation_statistics_required,observation_kind,observation_members_required,observation_turn_required,observation_trace_fact_required,observation_execution_required,
         observation_readiness_missing,observation_trace_total,observation_statistics,observation_members,observation_member_anchor,
         observation_assistant_ledger,observation_tool_ledger,observation_tool_block,observation_tool_phase,observation_execution,observation_execution_owner,
         observation_occupancy,observation_source,observation_witness,observation_trace_fact,observation_trace_owner,
         observation_transcript,observation_turn_header,observation_turn_anchor,observation_turn_ordinal,observation_turn_prompt,observation_turn_prompt_positive,observation_unavailable)
-        VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29,?30,?31,?32,?33,?34,?35,?36,?37,?38)",
-        params![event.sequence,event.event_id.as_str(),i64::from(event.schema_version),event.conversation_id.as_str(),event.attempt_id.as_ref().map(ToString::to_string),event.turn_id.as_ref().map(ToString::to_string),json,event.timestamp.to_rfc3339(),
+        VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29,?30,?31,?32,?33,?34,?35,?36,?37)",
+        params![event.sequence,event.event_id.as_str(),event.conversation_id.as_str(),event.attempt_id.as_ref().map(ToString::to_string),event.turn_id.as_ref().map(ToString::to_string),json,event.timestamp.to_rfc3339(),
             trace_anchor,observation_statistics::requires_statistics(event),Some(observation_event::native_kind(&event.event)),observation_members::requires_members(event),observation_turn::required(event),trace_fact_required,observation_execution::required(event),
             !row.readiness,aggregate.and_then(|value|value.statistics.trace_total),aggregate.and_then(|value|value.statistics.statistics.as_ref()).map(|value|&value.bytes),aggregate.and_then(|value|value.members.as_ref()).map(|value|&value.bytes),aggregate.and_then(append_facts::Aggregates::member_anchor),
             row.assistant_ledger,occurrence.map(|value|value.ledger_position),occurrence.map(|value|value.block_index.get()),occurrence.and(phase),row.execution.as_ref().map(|value|&value.capture.bytes),row.execution.as_ref().map(|value|value.owner),

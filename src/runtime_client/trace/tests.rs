@@ -69,7 +69,6 @@ fn event(store: &dyn ConversationStore, kind: E, seconds: i64) -> RuntimeEventEn
     RuntimeEventEnvelope {
         tool_occurrence: None,
         observation: None,
-        schema_version: 1,
         event_id: EventId::new(format!(
             "event-{}",
             store.presentation_frontier().unwrap() + 1

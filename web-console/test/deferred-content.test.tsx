@@ -7,7 +7,7 @@ import { Message } from '../src/app/agent/Message';
 import type { ContentBinding, ContentChunk, ContentRef } from '../../protocol/app-server/v85';
 import { messageSource } from '../../protocol/app-server/content-identity';
 afterEach(()=>{cleanup();vi.restoreAllMocks();});
-const reference=(id:string,bytes:number):ContentRef=>({conversation_id:'conversation-A',source:{type:'live_publication_prefix',component:'payload',stream_id:'stream-A',message_id:id,attempt_id:'attempt-A',turn_id:'turn-A',publication_request_id:'request-A',block_index:0},representation:'utf8_text',version:1,content_revision:1,readable_end:bytes});
+const reference=(id:string,bytes:number):ContentRef=>({conversation_id:'conversation-A',source:{type:'live_publication_prefix',component:'payload',stream_id:'stream-A',message_id:id,attempt_id:'attempt-A',turn_id:'turn-A',publication_request_id:'request-A',block_index:0},representation:'utf8_text',content_revision:1,readable_end:bytes});
 const binding=(ref:ContentRef):ContentBinding=>({path:['messages','0','content','0','text'],content_ref:ref,deferred:true});
 const chunk=(ref:ContentRef,bytes:Uint8Array,offset=0):ContentChunk=>({content_ref:ref,offset,end_offset:offset+bytes.length,readable_end:ref.readable_end,data_base64:btoa(Array.from(bytes,b=>String.fromCharCode(b)).join('')),next_offset:offset+bytes.length<ref.readable_end?offset+bytes.length:null,complete:offset+bytes.length===ref.readable_end});
 it('reads deferred content silently and still reports a failed read', async () => {
@@ -40,9 +40,9 @@ it('retains only released presentation text while read admission is withdrawn an
  ui.rerender(<SourceContent presentationOwner={Symbol('replacement')} bindings={[binding(next)]} owned={() => false}/>);
  expect(ui.queryByText('oldnew')).toBeNull();
 });
-it.each(['stream', 'version', 'frontier', 'revision'] as const)('scoped presentation retention still rejects a %s replacement or regression', async change => {
+it.each(['stream', 'frontier', 'revision'] as const)('scoped presentation retention still rejects a %s replacement or regression', async change => {
  const owner = Symbol('conversation'), first = { ...reference('text', 3), content_revision: 2 };
- const next: ContentRef = { ...first, version: change === 'version' ? 2 : 1, content_revision: change === 'revision' ? 1 : 3, readable_end: change === 'frontier' ? 2 : 4,
+ const next: ContentRef = { ...first, content_revision: change === 'revision' ? 1 : 3, readable_end: change === 'frontier' ? 2 : 4,
   source: first.source.type === 'live_publication_prefix' ? { ...first.source, stream_id: change === 'stream' ? 'replacement' : first.source.stream_id } : first.source };
  const ui = render(<SourceContent presentationOwner={owner} bindings={[binding(first)]} owned={() => true} read={async () => chunk(first, new TextEncoder().encode('old'))}/>);
  await ui.findByText('old');
@@ -72,9 +72,9 @@ it('keeps the released live prefix and DOM while the same source advances to a l
  await act(async () => finish(chunk(next, new TextEncoder().encode(extended))));
  expect(ui.container.querySelector('pre')).toBe(body); expect(body?.textContent).toBe(extended);
 });
-it.each(['stream', 'version', 'frontier', 'revision'] as const)('does not retain live bytes across a %s replacement or regression', async change => {
+it.each(['stream', 'frontier', 'revision'] as const)('does not retain live bytes across a %s replacement or regression', async change => {
  const first = { ...reference('text', 3), content_revision: 2 };
- const next: ContentRef = { ...first, version: change === 'version' ? 2 : 1, content_revision: change === 'revision' ? 1 : 3, readable_end: change === 'frontier' ? 2 : 4,
+ const next: ContentRef = { ...first, content_revision: change === 'revision' ? 1 : 3, readable_end: change === 'frontier' ? 2 : 4,
    source: first.source.type === 'live_publication_prefix' ? { ...first.source, stream_id: change === 'stream' ? 'different-stream' : first.source.stream_id } : first.source };
  const read = vi.fn((ref: ContentRef) => ref === first ? Promise.resolve(chunk(ref, new TextEncoder().encode('old'))) : new Promise<ContentChunk>(() => {}));
  const ui = render(<SourceContent bindings={[binding(first)]} owned={() => true} read={read} fallback={<span>New source loading</span>}/>);

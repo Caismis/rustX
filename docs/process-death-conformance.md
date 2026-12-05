@@ -576,22 +576,12 @@ The obligation's survival rule is proven twice more in
 `a_decided_terminal_still_consumes_the_answer_obligation`, and
 `a_known_outcome_terminal_transfers_the_obligation_of_a_later_adopted_turn`.
 
-Because the obligation is now a durable fact recovery depends on, a database
-written before it existed can no longer be read: its adoptions committed no
-obligation, and reading that silence as "no answer is owed" would strand
-exactly the crash states above. `SQLITE_SCHEMA_VERSION` therefore moved 9 → 10
-for the structured Questionnaire audit vocabulary, 10 → 11 for typed Agent
-Status generation metadata, and 11 → 12 for the complete
-canonical-message-coupled Agent Status emission facts, bounded Todo
-latest-emission heads, and the Todo-specific progress sequence. Schema 43 now
-uses producer-scoped contribution receipts and accepted request metadata; all
-older files are refused at open —
-`pre_answer_obligation_schema_is_rejected_explicitly`,
-`pre_structured_questionnaire_schema_is_rejected_explicitly`, and the status
-schema gate coverage.
-The envelope's own `EVENT_SCHEMA_VERSION` is unchanged: adding a
-`RuntimeEvent` variant changes what a journal may contain, not how an envelope
-is framed.
+Because the obligation is a durable fact recovery depends on, reading a
+database that never recorded it as "no answer is owed" would strand exactly the
+crash states above; the store therefore carries no format version and has no
+legacy reader at all. An Event Journal envelope carries no version either:
+adding a `RuntimeEvent` variant changes what a journal may contain, not how an
+envelope is framed.
 
 Session deletion's `deletion_process_death_after_commit_and_mid_cleanup_converges_without_discovery`
 uses the real lib-test child process with flushed pipe gates at durable logical

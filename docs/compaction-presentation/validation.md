@@ -40,7 +40,7 @@ filesystem and repository comparators. Build production client companions with
 identities for the exact checkout, target, profile and feature set.
 
 The integrated checkpoint inspection contract uses App Server v82, Runtime
-Client v89, SQLite schema 116 and Child IPC v40. Rust owns
+Client v89 and Child IPC v40. The store carries no format version. Rust owns
 schemas; regenerate the protocol pair and fixtures, typecheck all consumers,
 and verify generation drift against the Git index.
 

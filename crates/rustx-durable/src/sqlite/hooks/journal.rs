@@ -19,13 +19,12 @@ impl HookJournal<'_> {
         attempt: &AttemptId,
         boundary: Option<crate::hooks::StopBoundary>,
     ) -> Result<(), Error> {
-        use rustx_types::events::types::{EVENT_SCHEMA_VERSION, RuntimeEventEnvelope};
+        use rustx_types::events::types::RuntimeEventEnvelope;
         crate::sqlite::journal::persist_event_tx(
             self.guard,
             tx,
             self.conversation_id,
             RuntimeEventEnvelope {
-                schema_version: EVENT_SCHEMA_VERSION,
                 event_id: rustx_types::runtime::identity::EventId::new(""),
                 sequence: 0,
                 tool_occurrence: None,
@@ -49,9 +48,7 @@ impl HookJournal<'_> {
         ordinal: usize,
         disposition: Option<HookDisposition>,
     ) -> Result<(), Error> {
-        use rustx_types::events::types::{
-            EVENT_SCHEMA_VERSION, RuntimeEvent, RuntimeEventEnvelope,
-        };
+        use rustx_types::events::types::{RuntimeEvent, RuntimeEventEnvelope};
         use rustx_types::runtime::identity::{AttemptId, EventId, TurnId};
         let (phase, attempt, turn, frozen, outcome, evidence): (
             String,
@@ -122,7 +119,6 @@ impl HookJournal<'_> {
             tx,
             self.conversation_id,
             RuntimeEventEnvelope {
-                schema_version: EVENT_SCHEMA_VERSION,
                 event_id,
                 sequence: 0,
                 tool_occurrence: None,

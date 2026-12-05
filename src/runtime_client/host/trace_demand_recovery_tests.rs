@@ -130,7 +130,6 @@ async fn deferred_trace_detail_and_content_keep_original_cut_across_native_commi
         .append_event(RuntimeEventEnvelope {
             tool_occurrence: None,
             observation: None,
-            schema_version: EVENT_SCHEMA_VERSION,
             event_id: crate::runtime::identity::EventId::new("later-held-detail-start"),
             sequence: 0,
             conversation_id: inner.conversation_id.clone(),

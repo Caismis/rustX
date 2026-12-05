@@ -7308,11 +7308,6 @@ export type ConfigRepairChange =
       name?: string | null;
       reason: NativeToolRemoval;
       kind: 'removed_native_tool';
-    }
-  | {
-      from: number;
-      to: number;
-      kind: 'updated_schema_version';
     };
 /**
  * Why a Native Tool selection entry was removed.
@@ -10879,7 +10874,6 @@ export interface ContentRef {
   conversation_id: ConversationId;
   source: ContentSource;
   representation: ContentRepresentation;
-  version: number;
   /**
    * Immutable sources use revision 1. For `LivePublicationPrefix` this is
    * the committed frame sequence plus one, with exact H verified against
@@ -19915,7 +19909,6 @@ export interface ContentRef1 {
   conversation_id: ConversationId;
   source: ContentSource;
   representation: ContentRepresentation;
-  version: number;
   /**
    * Immutable sources use revision 1. For `LivePublicationPrefix` this is
    * the committed frame sequence plus one, with exact H verified against
@@ -19933,7 +19926,6 @@ export interface ContentRef2 {
   conversation_id: ConversationId;
   source: ContentSource;
   representation: ContentRepresentation;
-  version: number;
   /**
    * Immutable sources use revision 1. For `LivePublicationPrefix` this is
    * the committed frame sequence plus one, with exact H verified against
@@ -21364,7 +21356,6 @@ export interface RuntimeLayer {
   models?: {
     [k: string]: Model;
   } | null;
-  schema_version?: number | null;
   app_server?: AppServerPolicy | null;
   agent_id?: AgentId | null;
   approval_mode?: ExecutionPermissionMode | null;

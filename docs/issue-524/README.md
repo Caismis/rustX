@@ -21,8 +21,8 @@ Authoring/TOML uses `reasoning_profile_order`; full catalog contracts use
 `reasoningProfileOrder`. App Server v81 and Runtime Client v88 carry the optional
 metadata. The Rust-generated `v81.schema.json`, `v81.ts`, serialized fixtures,
 strict client decoding, type contracts and `schemas/rustx.schema.json` are updated.
-The old App Server generated pair is removed. Native authoring remains schema 10
-and Model Catalog schema 1; execution/storage schemas do not change.
+The old App Server generated pair is removed. Native authoring and the Model
+Catalog carry no format version; execution/storage formats do not change.
 
 Both ordinary configuration writes and manual source repair validate complete
 Model definitions in the shared native encoder before publication. Rejected

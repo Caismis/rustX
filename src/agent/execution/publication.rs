@@ -6,7 +6,7 @@ use super::terminal::{CanonicalCommitError, TerminalCommitState};
 use super::{AgentExecution, DurableFailureKind};
 use crate::durable::TranscriptCursor;
 use crate::durable::observation::NativeObservationBatch;
-use crate::events::types::{EVENT_SCHEMA_VERSION, RuntimeEvent, RuntimeEventEnvelope};
+use crate::events::types::{RuntimeEvent, RuntimeEventEnvelope};
 use crate::message::types::{AssistantMessageBlock, MessageBlock};
 use crate::model::event::ModelEvent;
 use crate::publication::{
@@ -475,7 +475,6 @@ impl AgentExecution<'_> {
         RuntimeEventEnvelope {
             tool_occurrence: None,
             observation: None,
-            schema_version: EVENT_SCHEMA_VERSION,
             event_id: EventId::new(""),
             sequence: 0,
             conversation_id: self.request.conversation_id.clone(),

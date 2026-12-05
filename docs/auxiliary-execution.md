@@ -171,7 +171,7 @@ described in [Auxiliary consumers](auxiliary-consumers.md). Synthetic repair and
 fan-out consumers exercise this ownership without a scheduler or another
 lifecycle owner.
 
-Changes to stored facts or read layouts advance the affected development-format gates. Unsupported or falsely current layouts are rejected without migrations, fallback readers, data deletion or database reconstruction.
+The store carries no on-disk format version. Stored facts and read layouts evolve without migrations, fallback readers, data deletion or database reconstruction.
 
 ## Technical retries and observed usage
 

@@ -1714,7 +1714,6 @@ impl RecoveryPlan {
         let envelope = RuntimeEventEnvelope {
             tool_occurrence: None,
             observation: None,
-            schema_version: rustx_types::events::types::EVENT_SCHEMA_VERSION,
             event_id: EventId::new(format!("recovery-attempt-terminal:{attempt_id}")),
             sequence: 0,
             conversation_id: self.conversation_id.clone(),
@@ -1752,7 +1751,6 @@ impl RecoveryPlan {
         RuntimeEventEnvelope {
             tool_occurrence: None,
             observation: None,
-            schema_version: rustx_types::events::types::EVENT_SCHEMA_VERSION,
             event_id,
             sequence: 0,
             conversation_id: self.conversation_id.clone(),
@@ -1947,7 +1945,6 @@ fn unknown_outcome_result() -> ToolExecutionResult {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rustx_types::events::types::EVENT_SCHEMA_VERSION;
     use rustx_types::model::finish::ModelFinishReason;
     use rustx_types::runtime::identity::{
         AttemptId, ConversationId, EventId, MessageId, RequestId, ToolCallId, ToolId,
@@ -1967,7 +1964,6 @@ mod tests {
         RuntimeEventEnvelope {
             tool_occurrence: None,
             observation: None,
-            schema_version: EVENT_SCHEMA_VERSION,
             event_id: EventId::new("evt"),
             sequence: 0,
             conversation_id: conversation(),

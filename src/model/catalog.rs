@@ -59,9 +59,6 @@ pub use rustx_types::model::catalog::{
     ModelCatalogError, ModelId, ModelProfileId, ModelRef, ProviderId,
 };
 
-/// The only model-catalog schema version this runtime accepts.
-pub const MODEL_CATALOG_SCHEMA_VERSION: u32 = 2;
-
 /// The declared source of one provider credential.
 ///
 /// The syntax is exactly two forms and is never extended implicitly: a
@@ -470,7 +467,6 @@ impl ModelCatalog {
     ///
     /// Returns the first entry validation failure.
     pub fn validate_entries(document: ModelCatalogDocument) -> Result<(), ModelCatalogError> {
-        validate_schema_version(document.schema_version)?;
         let mut protocols = BTreeMap::new();
         for (raw_id, provider) in document.providers {
             let id = ProviderId::parse(raw_id)?;
@@ -488,7 +484,6 @@ impl ModelCatalog {
     fn validated_entries(
         document: ModelCatalogDocument,
     ) -> Result<CatalogEntries, ModelCatalogError> {
-        validate_schema_version(document.schema_version)?;
         let mut providers = BTreeMap::new();
         for (raw_id, provider) in document.providers {
             let id = ProviderId::parse(raw_id)?;
@@ -804,9 +799,6 @@ impl CredentialEnvironment for MapCredentialEnvironment {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[derive(schemars::JsonSchema)]
 pub struct ModelCatalogDocument {
-    /// The catalog schema version.
-    #[serde(default = "default_schema_version")]
-    pub schema_version: u32,
     /// The providers, keyed by provider identity. Duplicate keys are
     /// rejected rather than silently resolved by last-write-wins.
     #[serde(deserialize_with = "deserialize_unique_map")]
@@ -814,10 +806,6 @@ pub struct ModelCatalogDocument {
     /// Independently named complete Model definitions.
     #[serde(deserialize_with = "deserialize_unique_map")]
     pub models: BTreeMap<String, ModelDocument>,
-}
-
-const fn default_schema_version() -> u32 {
-    MODEL_CATALOG_SCHEMA_VERSION
 }
 
 /// One provider entry of the catalog document.
@@ -900,16 +888,6 @@ where
 // ---------------------------------------------------------------------------
 // Validation
 // ---------------------------------------------------------------------------
-
-fn validate_schema_version(found: u32) -> Result<(), ModelCatalogError> {
-    if found != MODEL_CATALOG_SCHEMA_VERSION {
-        return Err(ModelCatalogError::UnsupportedSchemaVersion {
-            supported: MODEL_CATALOG_SCHEMA_VERSION,
-            found,
-        });
-    }
-    Ok(())
-}
 
 fn validate_provider(
     id: &ProviderId,

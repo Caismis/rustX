@@ -2341,7 +2341,7 @@ it("remote recovery installs a fresh attachment and fences old callbacks without
 function repairObservation(id: string | undefined, target: SourceTarget, sequence: string, status: "repaired" | "unresolved" = "repaired"): SourceRepairObservation {
   return { target, sequence, receipt: id === undefined ? undefined : {
     id, target, status, before_revision: "sha256:before", after_revision: status === "repaired" ? "sha256:after" : null, changed_count: 1,
-    changes: [{ kind: "updated_schema_version", from: 8, to: 10 }], truncated: false, backup_available: status === "repaired",
+    changes: [{ kind: "removed_field", object_path: "agent.plugins.todo" }], truncated: false, backup_available: status === "repaired",
     diagnostic: status === "repaired" ? null : "invalid value",
   } };
 }

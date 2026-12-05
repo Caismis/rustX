@@ -3,8 +3,9 @@
 `rustx-session-archive/v11` is a ZIP64/DEFLATE inspection archive produced by
 `src/session_archive.rs`. `SessionArchiveProducer` is a native library owner,
 independent of App Server, Web, TUI and Trace. This is neither a canonical log nor
-an import, recovery or persistence format. SQLite schema 90 stores the common accepted contributions; export projects those
-historical records without creating a second persistence authority.
+an import, recovery or persistence format. The SQLite store holds the common
+accepted contributions; export projects those historical records without creating
+a second persistence authority.
 
 In v2, request snapshots expose common accepted contribution records instead of
 the dedicated Agent Status start record. Journal contribution facts use the generic
@@ -49,7 +50,7 @@ histories have empty entries. Journal schema = 7 and requests schema = 5 (explic
 publication_audits remain at schema version 1. Inherited responses and turns use
 schema 2: each reported Usage core field is optional, so missing input, output or
 total token counts remain absent rather than becoming zero.
-The manifest also identifies the rustX package version and native durable schema.
+The manifest also identifies the rustX package version.
 
 | Entry | Authority |
 | --- | --- |

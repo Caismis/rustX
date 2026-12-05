@@ -162,7 +162,7 @@ it.each(['user', 'assistant'] as const)('keeps released deferred %s text through
   const content = [{ type: 'text' as const, text: '' }];
   const message = role === 'user' ? { role, source: 'human' as const, id: 'deferred-message', content } : { role, id: 'deferred-message', content };
   const value = { ...snapshot(), messages: [message], transcript: { entries: [{ cursor: '1', item: { type: 'message' as const, message } }] } };
-  const ref: ContentRef = { conversation_id: value.conversation_id, source: { type: 'canonical_message_block', component: 'payload', locator: { type: 'by_message_id', message_id: message.id }, block_index: 0 }, representation: 'utf8_text', version: 1, content_revision: 1, readable_end: text.length };
+  const ref: ContentRef = { conversation_id: value.conversation_id, source: { type: 'canonical_message_block', component: 'payload', locator: { type: 'by_message_id', message_id: message.id }, block_index: 0 }, representation: 'utf8_text', content_revision: 1, readable_end: text.length };
   server.snapshots.set('A', value);
   server.handlers.set('session/checkpoint', request => {
     if (request.method !== 'session/checkpoint') throw Error('checkpoint');

@@ -614,7 +614,6 @@ fn activity(store: &SqliteConversationStore, ordinal: u64) {
         .append_event(crate::events::types::RuntimeEventEnvelope {
             tool_occurrence: None,
             observation: None,
-            schema_version: crate::events::types::EVENT_SCHEMA_VERSION,
             event_id: crate::runtime::identity::EventId::new(format!("ordinary-{ordinal}")),
             sequence: 0,
             conversation_id: store.conversation_id().clone(),
@@ -665,7 +664,6 @@ fn deletion_revision_ignores_unrelated_metadata_and_irrelevant_execution_history
         .append_event(crate::events::types::RuntimeEventEnvelope {
             tool_occurrence: None,
             observation: None,
-            schema_version: crate::events::types::EVENT_SCHEMA_VERSION,
             event_id: crate::runtime::identity::EventId::new("unrelated-tool-start"),
             sequence: 0,
             conversation_id: other_store.conversation_id().clone(),

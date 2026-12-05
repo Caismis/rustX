@@ -2270,13 +2270,6 @@ agents = ["role", "role"]
             .unwrap_err()
             .contains("duplicate")
     );
-    f.user(json!({"schema_version": 7, "agent": {"model": {"model":"host/one"}}}));
-    f.project(json!({"schema_version":8}));
-    assert!(
-        resolve(&f.request, &f.host)
-            .unwrap_err()
-            .contains("schema_version 7")
-    );
     f.user(json!({"agent": {"model": {"model":"host/one"}}}));
     f.project(
         json!({"subagents": {"definitions": {"role":{"description":"obsolete inline payload"}}}}),

@@ -185,7 +185,6 @@ pub struct ContentRef {
     pub conversation_id: ConversationId,
     pub source: ContentSource,
     pub representation: ContentRepresentation,
-    pub version: u16,
     #[schemars(range(max = 9_007_199_254_740_991_u64))]
     /// Immutable sources use revision 1. For `LivePublicationPrefix` this is
     /// the committed frame sequence plus one, with exact H verified against
@@ -230,7 +229,6 @@ impl ContentRef {
             conversation_id,
             source,
             representation: ContentRepresentation::Utf8Text,
-            version: 1,
             content_revision: 1,
             readable_end: bytes,
         }

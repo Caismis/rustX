@@ -13,7 +13,7 @@ function sealedPublication(previous: readonly ContentRef[], next: readonly Conte
     const after = next[index]!, from = before.source, to = after.source;
     return from.type === 'live_publication_prefix' && to.type === 'durable_transcript_audit'
       && before.conversation_id === after.conversation_id && before.representation === after.representation
-      && before.version === after.version && before.readable_end === after.readable_end
+      && before.readable_end === after.readable_end
       && from.component === 'payload' && to.component === 'payload' && from.block_index === to.block_index
       && from.stream_id === to.stream_id && from.message_id === to.message_id
       && from.attempt_id === to.attempt_id && from.turn_id === to.turn_id

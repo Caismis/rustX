@@ -1,6 +1,5 @@
 use super::*;
 use crate::CanonicalStore;
-use rustx_types::events::types::EVENT_SCHEMA_VERSION;
 use rustx_types::events::types::RuntimeEvent;
 use rustx_types::events::types::RuntimeEventEnvelope;
 
@@ -92,7 +91,6 @@ fn auxiliary_envelope(
     RuntimeEventEnvelope {
         tool_occurrence: None,
         observation: None,
-        schema_version: EVENT_SCHEMA_VERSION,
         event_id: EventId::new(event_id),
         sequence: 0,
         conversation_id: store.conversation_id().clone(),

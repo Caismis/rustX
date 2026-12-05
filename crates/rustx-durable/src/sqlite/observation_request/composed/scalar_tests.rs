@@ -833,24 +833,3 @@ fn shared_scalar_reuse_authenticates_current_bytes_without_reencoding() {
     assert_eq!((work.scalar_encodes, work.scalar_reuses), (0, 1));
     assert_oracle(&connection, &repeated, &value);
 }
-
-#[test]
-fn configuration_bound_scalar_schema_refuses_the_previous_encoding_identity() {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("old-source-identity.sqlite");
-    let id = ConversationId::generate();
-    let store = SqliteConversationStore::open(id.clone(), &path).unwrap();
-    store
-        .lock()
-        .unwrap()
-        .execute("UPDATE rustx_store SET schema_version=93", [])
-        .unwrap();
-    drop(store);
-    assert!(matches!(
-        SqliteConversationStore::open_existing(id, &path),
-        Err(ConversationStoreError::SchemaVersionMismatch {
-            stored: 93,
-            expected: crate::sqlite::SQLITE_SCHEMA_VERSION
-        })
-    ));
-}

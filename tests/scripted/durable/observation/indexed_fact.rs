@@ -4,7 +4,6 @@ use crate::durable::sqlite::schema::presentation_statements;
 use crate::durable::model::snapshot::RequestSnapshot;
 use crate::durable::sqlite::canonical::transcript::*;
 use crate::durable::sqlite::canonical::*;
-use crate::durable::sqlite::schema::shape::*;
 use crate::durable::sqlite::test_support::deny_selected_original_columns;
 use crate::durable::sqlite::test_support::*;
 use crate::durable::sqlite::*;
@@ -684,7 +683,6 @@ fn inherited_occupancy_rejects_invalid_seed_and_missing_durable_shape() {
         .execute_batch("ALTER TABLE bootstrap_identity DROP COLUMN occupancy_json")
         .unwrap();
     assert!(store.load_inherited_occupancy().is_err());
-    assert!(verify_schema_shape(&store.lock().unwrap()).is_err());
 }
 
 #[test]
@@ -1454,23 +1452,6 @@ fn inherited_window_membership_is_independent_of_local_finite_execution_cuts() {
     );
 }
 
-#[test]
-fn inherited_provenance_schema_requires_native_indexes() {
-    for index in [
-        "inherited_turn_identity_idx",
-        "inherited_response_closing_idx",
-        "inherited_membership_turn_idx",
-    ] {
-        let store = SqliteConversationStore::in_memory(ConversationId::generate()).unwrap();
-        store
-            .lock()
-            .unwrap()
-            .execute_batch(&format!("DROP INDEX {index}"))
-            .unwrap();
-        assert!(verify_schema_shape(&store.lock().unwrap()).is_err());
-    }
-}
-
 // A descriptor validates only its own finite provenance evidence. Exact native
 // membership is validated when this actual bounded transcript member is read.
 pub(super) fn materialized_member_process(
@@ -1764,27 +1745,6 @@ fn inherited_turn_header_row_witness_failure_preserves_original_bootstrap() {
                 result.unwrap_err()
             ),
             crate::runtime_client::types::RuntimeClientError::ObservationUnavailable { .. },
-        ));
-    }
-}
-
-#[test]
-fn inherited_turn_header_row_witness_columns_are_required_by_schema() {
-    for column in [
-        "observation_json_witness",
-        "observation_turn_display_witness",
-    ] {
-        let store = SqliteConversationStore::in_memory(ConversationId::generate()).unwrap();
-        store
-            .lock()
-            .unwrap()
-            .execute_batch(&format!(
-                "ALTER TABLE inherited_turn_provenance DROP COLUMN {column}"
-            ))
-            .unwrap();
-        assert!(matches!(
-            verify_schema_shape(&store.lock().unwrap()),
-            Err(ConversationStoreError::IncompatibleSchema(_))
         ));
     }
 }
@@ -2365,7 +2325,7 @@ fn historical_fact_cuts_reuse_plans_without_changing_rows_or_scan_work() {
             .remove(0);
             let rows = statement
                 .query_map(rusqlite::params_from_iter(values), |row| {
-                    row.get::<_, String>(6)
+                    row.get::<_, String>(5)
                 })
                 .unwrap()
                 .collect::<Result<Vec<_>, _>>()

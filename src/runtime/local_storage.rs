@@ -31,22 +31,12 @@ mod issue_387_profile {
 
     /// Successful Conversation identity reservations in this process.
     static CONVERSATION_RESERVATIONS: AtomicU64 = AtomicU64::new(0);
-    /// Legacy-layout probes performed by the storage owner.
-    static LEGACY_LAYOUT_PROBES: AtomicU64 = AtomicU64::new(0);
-
     pub(super) fn record_reservation() {
         CONVERSATION_RESERVATIONS.fetch_add(1, Ordering::Relaxed);
-    }
-    pub(super) fn record_legacy_layout_probe() {
-        LEGACY_LAYOUT_PROBES.fetch_add(1, Ordering::Relaxed);
     }
     #[must_use]
     pub(super) fn reservation_count() -> u64 {
         CONVERSATION_RESERVATIONS.load(Ordering::Relaxed)
-    }
-    #[must_use]
-    pub(super) fn legacy_layout_probe_count() -> u64 {
-        LEGACY_LAYOUT_PROBES.load(Ordering::Relaxed)
     }
 }
 
@@ -57,8 +47,6 @@ mod issue_387_profile {
 mod issue_387_profile {
     #[inline(always)]
     pub(super) fn record_reservation() {}
-    #[inline(always)]
-    pub(super) fn record_legacy_layout_probe() {}
 }
 
 /// The number of Conversation identities this process has reserved.
@@ -69,13 +57,6 @@ mod issue_387_profile {
 #[must_use]
 pub fn conversation_reservation_count() -> u64 {
     issue_387_profile::reservation_count()
-}
-
-/// The number of legacy-layout probes performed by the storage owner.
-#[cfg(any(test, feature = "issue-387-profile"))]
-#[must_use]
-pub fn conversation_legacy_layout_probe_count() -> u64 {
-    issue_387_profile::legacy_layout_probe_count()
 }
 
 /// Diagnostics-grade rustX-owner logical-operation counters (Issue #387).
@@ -291,9 +272,6 @@ thread_local! {
         const { std::cell::Cell::new(0) };
     static NAMESPACE_ROOT_BARRIER_FAILURES: std::cell::Cell<u32> =
         const { std::cell::Cell::new(0) };
-    static NAMESPACE_INIT_GATE: std::cell::RefCell<
-        Option<std::sync::Arc<crate::runtime::conversation_runtime::Gate>>,
-    > = const { std::cell::RefCell::new(None) };
 }
 
 /// The number of product-root durability barriers performed on the calling
@@ -310,28 +288,6 @@ pub(crate) fn reservation_namespace_root_barrier_count_on_thread() -> u64 {
 pub(crate) fn fail_next_reservation_namespace_root_barriers(count: u32) {
     NAMESPACE_ROOT_BARRIER_FAILURES.with(|failures| failures.set(count));
 }
-
-/// Park this thread inside `validate_or_fresh` after the namespace read and
-/// before the legacy `sessions/` probe, so a concurrent initializer can win
-/// the race deterministically. Test-only.
-#[cfg(test)]
-pub(crate) fn install_reservation_init_gate(
-    gate: std::sync::Arc<crate::runtime::conversation_runtime::Gate>,
-) {
-    NAMESPACE_INIT_GATE.with(|slot| *slot.borrow_mut() = Some(gate));
-}
-
-#[cfg(test)]
-fn enter_reservation_init_gate() {
-    NAMESPACE_INIT_GATE.with(|slot| {
-        if let Some(gate) = slot.borrow().as_ref() {
-            gate.enter();
-        }
-    });
-}
-
-#[cfg(not(test))]
-fn enter_reservation_init_gate() {}
 
 /// Establish the product-root parent-entry durability barrier for the
 /// reservation namespace. Visibility is not durability, so a caller that
@@ -381,54 +337,19 @@ impl ProductRoot {
     }
     /// Resolve existing native product state without creating anything.
     ///
-    /// A populated root that predates the reservation namespace is refused:
-    /// absence of a marker cannot prove an identity was never allocated under
-    /// the older layout, so the root is not silently reinterpreted. A
-    /// genuinely fresh root (no reservations and no `sessions` tree) is
-    /// accepted unchanged; [`Self::create`] or the first reservation
-    /// initializes its namespace.
+    /// [`Self::create`] or the first reservation initializes the reservation
+    /// namespace.
     /// # Errors
     /// Missing roots, unsafe layouts and filesystem errors are returned.
     pub fn existing(root: &Path) -> io::Result<Self> {
         let root = root.canonicalize()?;
         directory(&root)?;
-        let product = Self { root };
-        product.validate_or_fresh()?;
-        Ok(product)
+        Ok(Self { root })
     }
 
     /// The private reservation namespace path, never exposed to domain callers.
     fn reservation_namespace(&self) -> PathBuf {
         self.root.join(CONVERSATION_RESERVATION_NAMESPACE)
-    }
-
-    /// Validate the accepted local-root format without creating anything.
-    ///
-    /// The reservation namespace is the local-root format boundary. When it
-    /// exists the root is supported. When it is absent, a root with a
-    /// `sessions` tree is an unsupported older layout and is refused; a root
-    /// with neither is genuinely fresh and is accepted for initialization.
-    fn validate_or_fresh(&self) -> io::Result<()> {
-        if self.reservation_namespace_present()? {
-            return Ok(());
-        }
-        // Test-only rendezvous: the other initializer creates the namespace
-        // and the `sessions` tree while this thread is parked here, so the
-        // race below is exercised deterministically instead of by timing.
-        enter_reservation_init_gate();
-        if self.probe_legacy_sessions()? {
-            // Fresh-root initialization creates the reservation namespace
-            // strictly before any `sessions` tree. A namespace that appeared
-            // since our first read therefore means a concurrent initializer
-            // won and this is a valid new-format root, not a legacy layout.
-            // Re-checking after the probe is the linearization point that
-            // keeps the format decision coherent.
-            if self.reservation_namespace_present()? {
-                return Ok(());
-            }
-            return Err(unsupported_layout_error());
-        }
-        Ok(())
     }
 
     /// Whether the private reservation namespace exists and is a directory.
@@ -445,23 +366,8 @@ impl ProductRoot {
         }
     }
 
-    /// Probe for the one legacy marker that matters: an existing `sessions`
-    /// tree. This is the only place the storage owner inspects the old
-    /// allocation root, it is reached only while the reservation namespace is
-    /// absent, and it records a legacy-layout probe (test/profiling builds
-    /// only) so the reservation path's zero-inspection contract is measurable.
-    fn probe_legacy_sessions(&self) -> io::Result<bool> {
-        issue_387_profile::record_legacy_layout_probe();
-        match std::fs::symlink_metadata(self.root.join("sessions")) {
-            Ok(_) => Ok(true),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
-            Err(error) => Err(error),
-        }
-    }
-
     /// Ensure the private reservation namespace exists and its directory entry
-    /// is durable, or refuse a legacy populated root. This never enumerates
-    /// Session or Conversation allocations.
+    /// is durable. This never enumerates Session or Conversation allocations.
     fn ensure_reservation_namespace(&self) -> io::Result<PathBuf> {
         let namespace = self.reservation_namespace();
         if self.reservation_namespace_present()? {
@@ -474,15 +380,6 @@ impl ProductRoot {
             // the namespace visible.
             self.complete_namespace_initialization()?;
             return Ok(namespace);
-        }
-        enter_reservation_init_gate();
-        if self.probe_legacy_sessions()? {
-            // Same concurrent-initializer reasoning as `validate_or_fresh`.
-            if self.reservation_namespace_present()? {
-                self.complete_namespace_initialization()?;
-                return Ok(namespace);
-            }
-            return Err(unsupported_layout_error());
         }
         logical_operations::record_reservation_namespace_mkdir();
         match std::fs::create_dir(&namespace) {
@@ -762,14 +659,6 @@ pub(crate) struct ConversationExclusion {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ConversationReservation;
 
-fn unsupported_layout_error() -> io::Error {
-    io::Error::other(
-        "unsupported local runtime layout: this populated root predates the Conversation \
-         reservation namespace, so its allocated identities cannot be proven unused. Back up the \
-         runtime root, then start from a new empty root (or delete the old root outright after the \
-         backup). rustX never deletes or reinterprets the old data.",
-    )
-}
 impl ConversationExclusion {
     pub(crate) fn acquire(root: &ProductRoot, allocation: &Path) -> io::Result<Self> {
         Ok(Self {
@@ -1012,39 +901,6 @@ mod tests {
             "retry must complete the initialization barrier and reserve"
         );
         assert!(reservation_namespace_root_barrier_count_on_thread() > before);
-    }
-
-    /// A concurrent initializer that creates the namespace (and then the
-    /// `sessions` tree) must not make a parked observer reject the valid
-    /// new-format root as a legacy layout. The gate parks the observer between
-    /// its namespace read and the legacy probe, so the race is deterministic.
-    #[test]
-    fn concurrent_fresh_root_initialization_is_not_rejected_as_legacy() {
-        let directory = tempfile::tempdir().unwrap();
-        let root = directory.path().to_path_buf();
-        let gate = Arc::new(crate::runtime::conversation_runtime::Gate::default());
-        let release = gate.arm_scoped();
-        let racer_root = root.clone();
-        let racer_gate = gate.clone();
-        let racer = std::thread::spawn(move || {
-            install_reservation_init_gate(racer_gate);
-            ProductRoot::existing(&racer_root).map(|_| ())
-        });
-        gate.wait_entered();
-        // The racer has read the namespace as absent. A concurrent initializer
-        // now wins: namespace first, then the `sessions` tree.
-        let winner = ProductRoot::create(&root).unwrap();
-        std::fs::create_dir(root.join("sessions")).unwrap();
-        winner
-            .reserve_conversation(&crate::runtime::identity::ConversationId::new(
-                "conv_01900000-0000-7000-8000-0000000000a3",
-            ))
-            .unwrap();
-        drop(release);
-        assert!(
-            racer.join().unwrap().is_ok(),
-            "a concurrently initialized fresh root was rejected as a legacy layout"
-        );
     }
 
     /// Repeated open of a fully initialized root is valid and never consumes

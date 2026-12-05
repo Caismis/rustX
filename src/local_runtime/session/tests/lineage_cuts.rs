@@ -430,7 +430,6 @@ fn copied_turn_keeps_its_prompt_under_destination_identity() {
     let event = |kind| RuntimeEventEnvelope {
         tool_occurrence: None,
         observation: None,
-        schema_version: 1,
         event_id: EventId::new(format!(
             "prompted-event-{}",
             store.presentation_frontier().unwrap() + 1
@@ -533,7 +532,6 @@ fn same_revision_different_temporal_cuts(member: bool) {
     let event = |kind| RuntimeEventEnvelope {
         tool_occurrence: None,
         observation: None,
-        schema_version: 1,
         event_id: EventId::new(format!(
             "same-r-event-{}",
             store.presentation_frontier().unwrap() + 1
@@ -733,7 +731,6 @@ fn lineage_copy_race(member: bool, terminal_wins: bool) {
     let append = |kind| RuntimeEventEnvelope {
         tool_occurrence: None,
         observation: None,
-        schema_version: 1,
         event_id: EventId::new(format!(
             "cut-event-{}",
             store.presentation_frontier().unwrap() + 1
@@ -953,7 +950,6 @@ fn clone_fork_and_branch_share_native_unsuccessful_turn_provenance() {
     let event = |name: &str, kind| RuntimeEventEnvelope {
         tool_occurrence: None,
         observation: None,
-        schema_version: 1,
         event_id: EventId::new(format!(
             "reading-event-{}",
             store.presentation_frontier().unwrap() + 1

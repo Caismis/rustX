@@ -3,7 +3,7 @@ use super::*;
 use crate::durable::presentation::JournalObserver;
 use crate::durable::sqlite::AuxiliaryStartProbe;
 use crate::durable::{ConversationStore, ObservationStore, RequestStore};
-use crate::events::types::{EVENT_SCHEMA_VERSION, RuntimeEvent, RuntimeEventEnvelope};
+use crate::events::types::{RuntimeEvent, RuntimeEventEnvelope};
 use crate::runtime::identity::EventId;
 use crate::runtime::observation::{ConversationObservation, PendingObservations};
 
@@ -166,7 +166,6 @@ async fn cancelled_optional_start(request_start: bool, probe: AuxiliaryStartProb
     let appended = fixture
         .store
         .append_event(RuntimeEventEnvelope {
-            schema_version: EVENT_SCHEMA_VERSION,
             event_id: EventId::new(uuid::Uuid::now_v7().to_string()),
             sequence: 0,
             conversation_id: fixture.store.conversation_id().clone(),

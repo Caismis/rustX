@@ -8,7 +8,6 @@ macro_rules! table {
     () => {
         "CREATE TABLE IF NOT EXISTS rustx_store (
                 id INTEGER PRIMARY KEY CHECK(id=1),
-                schema_version INTEGER NOT NULL,
                 conversation_id TEXT NOT NULL,
                 next_inbound_sequence INTEGER NOT NULL CHECK(next_inbound_sequence >= 0),
                 next_event_sequence INTEGER NOT NULL CHECK(next_event_sequence >= 0),

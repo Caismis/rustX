@@ -5,7 +5,6 @@ use crate::durable::model::snapshot::ModelRequestOwner;
 use crate::durable::model::snapshot::RequestIdentity;
 use crate::durable::model::snapshot::RequestSnapshot;
 use crate::durable::observation::EnvelopeNativeObservation;
-use crate::durable::sqlite::schema::shape::*;
 use crate::durable::sqlite::schema::*;
 use crate::durable::sqlite::test_support::*;
 use crate::durable::sqlite::*;
@@ -2075,11 +2074,10 @@ fn new_schema_birth_rolls_back_late_ddl_and_commits_once_with_wal_normal() {
     let path = directory.path().join("schema-birth.sqlite");
     let mut connection = Connection::open(&path).unwrap();
     configure_connection(&mut connection, false).unwrap();
-    let (conflict, _) = PRESENTATION_INDEXES[0];
     connection
-        .execute_batch(&format!(
-            "CREATE TABLE schema_birth_sentinel(value TEXT); INSERT INTO schema_birth_sentinel VALUES('original'); CREATE INDEX {conflict} ON schema_birth_sentinel(value);"
-        ))
+        .execute_batch(
+            "CREATE TABLE events(value TEXT); INSERT INTO events VALUES('original');",
+        )
         .unwrap();
     assert!(create_schema(&mut connection).is_err());
     assert!(connection.is_autocommit());
@@ -2090,22 +2088,17 @@ fn new_schema_birth_rolls_back_late_ddl_and_commits_once_with_wal_normal() {
         .unwrap()
         .collect::<Result<Vec<_>, _>>()
         .unwrap();
-    let mut original = vec![conflict.to_owned(), "schema_birth_sentinel".to_owned()];
-    original.sort();
     assert_eq!(
-        objects, original,
+        objects,
+        ["events"],
         "no partially born schema survives late DDL failure"
     );
     let sentinel: String = connection
-        .query_row("SELECT value FROM schema_birth_sentinel", [], |row| {
-            row.get(0)
-        })
+        .query_row("SELECT value FROM events", [], |row| row.get(0))
         .unwrap();
     assert_eq!(sentinel, "original");
     connection
-        .execute_batch(&format!(
-            "DROP INDEX {conflict}; DROP TABLE schema_birth_sentinel;"
-        ))
+        .execute_batch("DROP TABLE events;")
         .unwrap();
     let commits = Arc::new(AtomicUsize::new(0));
     let observed = commits.clone();
@@ -2121,7 +2114,6 @@ fn new_schema_birth_rolls_back_late_ddl_and_commits_once_with_wal_normal() {
         1,
         "all schema DDL and validation share one commit"
     );
-    verify_schema_shape(&connection).unwrap();
     assert_eq!(
         connection
             .query_row("PRAGMA synchronous", [], |row| row.get::<_, i64>(0))

@@ -724,7 +724,7 @@ it('T14 deferred native C metadata proves commitment without J settlement', () =
   execution.result_metadata_ref = {
     conversation_id: snapshot().conversation_id,
     source: {type:'canonical_message_block',component:'message_metadata',locator:{type:'by_ledger_position',position:2},block_index:0},
-    representation:'canonical_json_v1',version:1,content_revision:1,readable_end:300,
+    representation:'canonical_json_v1',content_revision:1,readable_end:300,
   };
   execution.committed_result_deferred = true;
   const state = stateOf({messages:[assistantBlocks('m1',[toolCallBlock('call','tool-present','present',{})])],

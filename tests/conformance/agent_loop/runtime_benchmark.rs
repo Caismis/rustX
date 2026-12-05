@@ -408,7 +408,7 @@ async fn measure_runtime() {
     std::fs::write(
         output,
         serde_json::to_vec_pretty(&json!({
-            "case":case,"workspace":workspace,"schema":rustx::durable::sqlite::SQLITE_SCHEMA_VERSION,
+            "case":case,"workspace":workspace,
             "protocol":APP_SERVER_PROTOCOL_VERSION,"history":history,"measured":measured,
             "requests":expected_requests,"open_us":open_us,"samples":samples,
             "initial_process":initial,"lifecycle":lifecycle,"workload_version":3,"model_time":request_oracle::MODEL_TIME,"measurement_version":3,
@@ -509,8 +509,7 @@ fn canonical_append_measurement(cold: bool) {
         serde_json::to_vec_pretty(&json!({"history":history,"measured":32,
             "cold":cold,"operation_counters":operations,
             "append_ns":samples,"lifecycle":lifecycle,"before_close":before_close,
-            "closed_footprint":closed_footprint,"oracle":"passed",
-            "schema":rustx::durable::sqlite::SQLITE_SCHEMA_VERSION}))
+            "closed_footprint":closed_footprint,"oracle":"passed"}))
         .unwrap(),
     )
     .unwrap();

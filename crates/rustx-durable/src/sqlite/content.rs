@@ -72,7 +72,7 @@ pub fn register_tail_function(connection: &Connection) -> Result<(), Conversatio
 }
 #[path = "content_binary.rs"]
 mod binary;
-pub use binary::{create_schema as create_binary_schema, verify_schema as verify_binary_schema};
+pub use binary::create_schema as create_binary_schema;
 #[cfg(any(test, feature = "test-hooks"))]
 #[path = "content_binary_tests.rs"]
 mod binary_tests;
@@ -377,7 +377,6 @@ fn descriptor_resolved(
         conversation_id: conversation.clone(),
         source: source.clone(),
         representation,
-        version: 1,
         content_revision,
         readable_end,
     }))
@@ -399,7 +398,6 @@ pub fn descriptor_at(
         conversation_id: conversation.clone(),
         source: source.into_owned(),
         representation,
-        version: 1,
         content_revision: revision,
         readable_end,
     }))
@@ -471,7 +469,6 @@ fn read_bytes_at_position(
     #[cfg(any(test, feature = "test-hooks"))]
     LAST_READ_WORK.with(|work| work.set((0, 0)));
     if reference.conversation_id != *conversation
-        || reference.version != 1
         || reference.readable_end > CONTENT_SAFE_INTEGER_MAX
         || reference.content_revision > CONTENT_SAFE_INTEGER_MAX
     {
@@ -1770,97 +1767,6 @@ pub fn settle_audit(
         }
     }
     clear_live(connection, &audit.stream_id)
-}
-
-/// The physical-work proof depends on exact ordered compound keys and the
-/// finite BLOB constraint, so these are development-schema requirements.
-pub fn verify_schema(connection: &Connection) -> Result<(), ConversationStoreError> {
-    keys::verify_schema(connection)?;
-    // A partial or unrelated unique index cannot establish the frontier's
-    // physical primary-key order. Inspect the actual primary index, including
-    // its collation and direction, rather than any unique index with the names.
-    let mut primary = connection
-        .prepare(
-            "SELECT CASE WHEN length(CAST(name AS BLOB))<=32 THEN name END, \"desc\", \
-         CASE WHEN length(CAST(coll AS BLOB))<=16 THEN coll END \
-         FROM pragma_index_xinfo((SELECT name FROM pragma_index_list('content_frontiers') \
-         WHERE origin='pk' AND \"unique\"=1 AND partial=0 LIMIT 1)) \
-         WHERE key=1 ORDER BY seqno LIMIT 6",
-        )
-        .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-    let columns = primary
-        .query_map([], |row| {
-            Ok((
-                row.get::<_, Option<String>>(0)?,
-                row.get::<_, i64>(1)?,
-                row.get::<_, Option<String>>(2)?,
-            ))
-        })
-        .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-    let expected = [
-        "source_id",
-        "source_kind",
-        "block_index",
-        "representation",
-        "revision",
-    ];
-    if columns.len() != expected.len()
-        || columns
-            .iter()
-            .zip(expected)
-            .any(|((name, descending, collation), expected)| {
-                name.as_deref() != Some(expected)
-                    || *descending != 0
-                    || collation.as_deref() != Some("BINARY")
-            })
-    {
-        return Err(ConversationStoreError::IncompatibleSchema(
-            "invalid content_frontiers primary key".into(),
-        ));
-    }
-    for (table, last) in [
-        ("content_segments", "segment"),
-        ("content_frontiers", "revision"),
-    ] {
-        if table == "content_segments" {
-            super::schema::shape::verify_unique_columns(
-                connection,
-                table,
-                &[
-                    "source_kind",
-                    "source_id",
-                    "block_index",
-                    "representation",
-                    last,
-                ],
-            )?;
-        }
-        let sql: String = connection
-            .query_row(
-                "SELECT sql FROM sqlite_master WHERE type='table' AND name=?1",
-                [table],
-                |row| row.get(0),
-            )
-            .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-        let compact: String = sql
-            .chars()
-            .filter(|c| !c.is_whitespace())
-            .flat_map(char::to_lowercase)
-            .collect();
-        if (table == "content_segments" && !compact.ends_with("withoutrowid"))
-            || (table == "content_frontiers" && compact.ends_with("withoutrowid"))
-            || (table == "content_segments" && !compact.contains("check(length(bytes)<=65536)"))
-            || (table == "content_frontiers"
-                && !compact.contains("check(bytesisnullorlength(bytes)<=65536)"))
-        {
-            return Err(ConversationStoreError::IncompatibleSchema(format!(
-                "invalid bounded content index {table}"
-            )));
-        }
-    }
-    Ok(())
 }
 
 pub fn canonical_raw_arguments(

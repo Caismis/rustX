@@ -1,12 +1,7 @@
 //! A published catalog can be reused only after checking the current file bytes.
 use std::{fs, path::Path};
 
-use serde::Deserialize;
-
-use super::{
-    CatalogDocument, SESSION_CATALOG_SCHEMA_VERSION, SessionCatalog, SessionError,
-    validate_document,
-};
+use super::{CatalogDocument, SessionCatalog, SessionError, validate_document};
 
 #[derive(Debug)]
 pub(super) struct PublishedCatalog {
@@ -15,23 +10,6 @@ pub(super) struct PublishedCatalog {
 }
 
 pub(super) fn decode(bytes: &[u8], path: &Path) -> Result<CatalogDocument, SessionError> {
-    // Skip unrelated values instead of constructing a second catalog-sized DOM.
-    #[derive(Deserialize)]
-    struct Envelope {
-        schema_version: Option<serde_json::Value>,
-    }
-    let envelope: Envelope =
-        serde_json::from_slice(bytes).map_err(|error| SessionError::Catalog {
-            detail: error.to_string(),
-        })?;
-    if envelope
-        .schema_version
-        .as_ref()
-        .and_then(serde_json::Value::as_u64)
-        != Some(u64::from(SESSION_CATALOG_SCHEMA_VERSION))
-    {
-        return Err(SessionError::Catalog { detail: "unsupported session catalog schema; CFG3 requires UUIDv7 identities and Session-owned intent; old development schemas are refused".into() });
-    }
     let document = serde_json::from_slice(bytes).map_err(|error| SessionError::Catalog {
         detail: format!("cannot decode {}: {error}", path.display()),
     })?;

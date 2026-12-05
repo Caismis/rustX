@@ -478,16 +478,15 @@ wire JSON dump. Form validation remains local and terminal model failures stay
 at their durable turn positions. Dismissing a transient notice never verifies a
 native uncertain outcome or replays a request.
 
-The immutable inherited transcript boundary was introduced in SQLite schema 58 and remains part of the current schema 87 lineage bootstrap. Initialization records the final native transcript watermark in the same transaction as the seed, including terminal-only inherited Turns and excluding invisible Context messages. Repeated bounded transcript and checkpoint reads resolve this boundary through a single bootstrap primary-key lookup. Older development stores are rejected without migration.
+The immutable inherited transcript boundary is part of the native lineage bootstrap. Initialization records the final native transcript watermark in the same transaction as the seed, including terminal-only inherited Turns and excluding invisible Context messages. Repeated bounded transcript and checkpoint reads resolve this boundary through a single bootstrap primary-key lookup. The store carries no format version, so no file is rejected for an older layout.
 
 ## Request field metadata
 
-SQLite schema 90 stores frozen Request metadata separately from the native
-immutable selected-input tree. The Store owns that balanced tree and its canonical
+The store keeps frozen Request metadata separate from the native immutable
+selected-input tree. The Store owns that balanced tree and its canonical
 Original/Derived provenance. Request rows bind its root identity, digest and count;
 explicit historical reconstruction loads the selected input, while publication and
-settlement read only validated native request metadata. Older development stores are
-rejected without migration.
+settlement read only validated native request metadata.
 
 Request Source augments those same native nodes with immutable encoded fragments
 and field geometry. It does not own a second input selection. Unchanged native
@@ -503,7 +502,7 @@ bytes; they do not independently authenticate a coherently rewritten optional
 Source graph against its original capture. There is no duplicate root witness seat.
 
 Fragment pages are content-addressed and limited to 65,536 bytes before allocation.
-Schema 74 uses the `RXSP` version-1 binary page encoding: a typed leaf or branch,
+Authenticated Source pages use the `RXSP` version-1 binary page encoding: a typed leaf or branch,
 bounded little-endian lengths, raw value bytes and raw 32-byte child hashes.
 Decoding rejects unknown versions/types, excess count/length, invalid UTF-8 keys,
 truncation, trailing bytes and inconsistent ordering/depth. There is no JSON-page
@@ -520,7 +519,7 @@ The fragment index has depth below 16 and native selection paths have height at
 most 32. A range visits at most 64 emitted pieces and may return a shorter positive
 chunk with an exact continuation. Bounded previews visit at most 512 pieces and
 retain the 32-node display budget. Pages retain both item and encoded-byte limits.
-The former two-content-row bound described schema 64's copied segments; it does
+The former two-content-row bound described earlier copied segments; it does
 not describe these composed reads. Tests account for actual index pages, native
 and Source nodes, metadata bytes, and emitted content separately.
 
@@ -545,7 +544,7 @@ Canonical binary content remains in the settled managed artifact. Its original
 canonical indexing transaction streams the artifact once, holding its native
 reader reservation, verifies the native settlement seal, and freezes SHA-256
 evidence for each 65,536-byte segment.
-Schema 69 retains those finite digests under the canonical source and block; it
+The store retains those finite digests under the canonical source and block; it
 does not duplicate the artifact bytes. Optional-index failure rolls back that
 observation index without undoing canonical commitment.
 
@@ -579,8 +578,8 @@ before successful completion; it does not prescan bodies under the capture barri
 
 ## Canonical append frontier
 
-Upstream schema 70 removed `surface_head.active_json`; the integrated schema 87 retains that layout.
-The immutable Ledger and selected checkpoint remain the active-identity authorities.
+The Surface head no longer carries `active_json`; the immutable Ledger and
+selected checkpoint remain the active-identity authorities.
 Cold/invalidated append validates the same bounded suffix and Original dependencies.
 Warm append may reuse a disposable connection-local validation count, checked
 inside its write transaction against mutation/data/schema versions and the live
@@ -592,15 +591,15 @@ explicit full validation retain their checks. Context construction and checkpoin
 publication validation remain separate work, so whole requests are not O(1).
 See [append validation boundaries](issue-481/append-validation.md).
 Canonical acceptance, events and staging remain atomic, and publication still
-follows its committed native transition. Older layouts are rejected; there is
-no migration, compatibility reader or dual write.
+follows its committed native transition. There is no migration, compatibility
+reader or dual write.
 
 ## Ephemeral auxiliary output
 
 `auxiliary/status`, `auxiliary/result` and `auxiliary/submissionLookup` use current attachment read authority and DeliveryAccess. Results are repeatable five-minute retained reads without ACK, ContentRef or persistent reconstruction. `auxiliary/segment` is registration-fenced provisional output, separate from the one durable cursor owner. Source unavailability preserves loaded output and stops automatic reading; exact native Call cancellation uses the current controller independently. See [auxiliary consumer bounds and display repair](auxiliary-consumers.md).
 
 Workflow trace pages read original node visits at one immutable Journal cut.
-SQLite schema 84 requires separate run/type/sequence and full-instance/type/sequence
+The store requires separate run/type/sequence and full-instance/type/sequence
 indexes. Admission counts, revisions and pages seek the selected run; terminal and
 input/output selectors seek the complete visit identity before applying sequence
 bounds. Missing facts do not scan later visits or unrelated runs. Deterministic

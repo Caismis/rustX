@@ -34,8 +34,8 @@ use rustx::context::ContextGeneration;
 use rustx::conversation::message_id_of;
 use rustx::durable::{ConversationStore, InboundDraft, SqliteConversationStore};
 use rustx::events::types::{
-    AttemptFailure, BackgroundTerminalState, EVENT_SCHEMA_VERSION, RuntimeEvent,
-    RuntimeEventEnvelope, SubagentTerminalState,
+    AttemptFailure, BackgroundTerminalState, RuntimeEvent, RuntimeEventEnvelope,
+    SubagentTerminalState,
 };
 use rustx::message::content::TextBlock;
 use rustx::message::types::{
@@ -215,7 +215,6 @@ fn envelope(
     RuntimeEventEnvelope {
         tool_occurrence: None,
         observation: None,
-        schema_version: EVENT_SCHEMA_VERSION,
         event_id: EventId::new(event_id),
         sequence: 0,
         conversation_id: conversation_id(),

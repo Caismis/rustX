@@ -301,7 +301,6 @@ impl SessionArchiveCut {
         zip.start_file("manifest.json", options).map_err(error)?;
         serde_json::to_writer(&mut zip, &json!({
             "format": FORMAT, "rustx_version": env!("CARGO_PKG_VERSION"),
-            "durable_schema": crate::durable::sqlite::SQLITE_SCHEMA_VERSION,
             "session": self.session, "cwd": self.cwd, "nodes": self.nodes,
             "conversations": self.conversations.iter().map(|c| &c.manifest).collect::<Vec<_>>(),
             "artifacts": self.artifacts.iter().map(|a| &a.manifest).collect::<Vec<_>>(),

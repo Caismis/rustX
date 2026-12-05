@@ -674,7 +674,7 @@ async fn completed_response_cut_is_shared_by_branch_and_fork_and_distinct_from_r
         let event = |attempt: &str, kind| RuntimeEventEnvelope {
             tool_occurrence: None,
             observation: None,
- schema_version: 1, event_id: EventId::new(format!("lineage-event-{}", store.presentation_frontier().unwrap() + 1)), sequence: 0,
+            event_id: EventId::new(format!("lineage-event-{}", store.presentation_frontier().unwrap() + 1)), sequence: 0,
             conversation_id: source.active_conversation_id.clone(), attempt_id: Some(AttemptId::new(attempt)), turn_id: None,
             timestamp: chrono::DateTime::from_timestamp(1_700_000_000, 0).unwrap(), event: kind,
         };
@@ -840,7 +840,6 @@ async fn ancestor_lineage_cut_survives_later_turns_on_the_source_version() {
         let event = |attempt: &str, kind| RuntimeEventEnvelope {
             tool_occurrence: None,
             observation: None,
-            schema_version: 1,
             event_id: EventId::new(format!(
                 "ancestor-cut-event-{}",
                 store.presentation_frontier().unwrap() + 1

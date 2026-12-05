@@ -2556,12 +2556,6 @@
         "representation": {
           "$ref": "#/$defs/ContentRepresentation"
         },
-        "version": {
-          "type": "integer",
-          "format": "uint16",
-          "minimum": 0,
-          "maximum": 65535
-        },
         "content_revision": {
           "description": "Immutable sources use revision 1. For `LivePublicationPrefix` this is\nthe committed frame sequence plus one, with exact H verified against\nthe retained staging frontier index and projection release cut.",
           "type": "integer",
@@ -2581,7 +2575,6 @@
         "conversation_id",
         "source",
         "representation",
-        "version",
         "content_revision",
         "readable_end"
       ]
@@ -30558,15 +30551,6 @@
             "$ref": "#/$defs/Model"
           }
         },
-        "schema_version": {
-          "type": [
-            "integer",
-            "null"
-          ],
-          "format": "uint32",
-          "minimum": 0,
-          "maximum": 4294967295
-        },
         "app_server": {
           "anyOf": [
             {
@@ -33329,34 +33313,6 @@
             "kind",
             "position",
             "reason"
-          ]
-        },
-        {
-          "description": "An explicit `schema_version` was normalized to the current version.",
-          "type": "object",
-          "properties": {
-            "from": {
-              "type": "integer",
-              "format": "int64",
-              "minimum": -9007199254740991,
-              "maximum": 9007199254740991
-            },
-            "to": {
-              "type": "integer",
-              "format": "uint32",
-              "minimum": 0,
-              "maximum": 4294967295
-            },
-            "kind": {
-              "type": "string",
-              "const": "updated_schema_version"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "kind",
-            "from",
-            "to"
           ]
         }
       ]

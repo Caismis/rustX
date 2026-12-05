@@ -1,8 +1,8 @@
 //! Native selected-input topology. Optional Source metadata never enters these digests.
 use super::statements::FixedStatements;
 use super::{
-    Arc, AtomicU64, Connection, ConversationStoreError, Digest, Mutex, OptionalExtension, Ordering,
-    Sha256, decode, nonnegative, params, seq_to_i64, storage,
+    Arc, AtomicU64, Connection, ConversationStoreError, Digest, Mutex, Ordering, Sha256, decode,
+    nonnegative, params, seq_to_i64, storage,
 };
 
 pub mod geometry;
@@ -48,8 +48,8 @@ pub struct Selection {
 }
 
 // Frozen bodies are immutable, so filling optional Source never rewrites them.
-const ITEM_SCHEMA: &str = "CREATE TABLE native_input_items(id INTEGER PRIMARY KEY,item_json TEXT NOT NULL CHECK(typeof(item_json)='text' AND length(CAST(item_json AS BLOB))<=67108864))";
-const NODE_SCHEMA: &str = "CREATE TABLE native_input_nodes (
+const ITEM_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS native_input_items(id INTEGER PRIMARY KEY,item_json TEXT NOT NULL CHECK(typeof(item_json)='text' AND length(CAST(item_json AS BLOB))<=67108864))";
+const NODE_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS native_input_nodes (
         id INTEGER PRIMARY KEY,digest BLOB NOT NULL CHECK(typeof(digest)='blob' AND length(digest)=32),
         count INTEGER NOT NULL CHECK(typeof(count)='integer' AND count BETWEEN 1 AND 8192),
         height INTEGER NOT NULL CHECK(typeof(height)='integer' AND height BETWEEN 1 AND 64),
@@ -69,20 +69,6 @@ pub fn create_schema(connection: &Connection) -> Result<(), ConversationStoreErr
         .map_err(|error| {
             crate::sqlite::sqlite_error(&error, format!("native selected input schema: {error}"))
         })
-}
-pub fn verify_schema(connection: &Connection) -> Result<(), ConversationStoreError> {
-    for (name, expected) in [
-        ("native_input_nodes", NODE_SCHEMA),
-        ("native_input_items", ITEM_SCHEMA),
-    ] {
-        let sql:Option<Option<String>>=connection.query_row("SELECT CASE WHEN typeof(sql)='text' AND length(CAST(sql AS BLOB))<=8192 THEN sql END FROM sqlite_schema WHERE type='table' AND name=?1",[name],|r|r.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
-        if sql.flatten().as_deref() != Some(expected) {
-            return Err(ConversationStoreError::IncompatibleSchema(
-                "native selected input schema differs".into(),
-            ));
-        }
-    }
-    Ok(())
 }
 fn invalid(message: &str) -> ConversationStoreError {
     ConversationStoreError::InvalidReference(message.into())

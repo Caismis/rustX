@@ -586,7 +586,6 @@ impl RuntimeClientProjection {
                 block_index,
             },
             representation: evidence.representation,
-            version: 1,
             content_revision: evidence.revision,
             readable_end: evidence.readable_end,
         };
@@ -675,7 +674,6 @@ impl RuntimeClientProjection {
                 block_index,
             },
             representation,
-            version: 1,
             content_revision: frame
                 .sequence
                 .checked_add(1)

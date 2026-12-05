@@ -389,15 +389,38 @@ native row splits its range within the same transaction. Reopen or epoch
 replacement establishes the committed baseline and retires process-local
 direct evidence.
 
-The current SQLite development schema is 118, defined by `SQLITE_SCHEMA_VERSION`. Version 118 stores plugin provenance in MCP tool origins. Version 117 stores lifecycle hook obligations, input-gate decisions and phase budgets. Version 116 indexes foreground compaction events for bounded reads after restart. Version 115 combines independent Compaction operations and authenticated prefix coverage with main's bounded storage layout. Version 114 adds admission-bound Workflow run snapshots (`workflow_definition_snapshots`, `workflow_snapshot_chunks`, and `workflow_run_snapshots`) and the generated workflow-agent node index. It requires independently durable typed checkpoints, historical activations/head, idempotent compaction receipts, exact request manifests, an explicit owner on every model-request start, and atomic run-start immutable definition snapshots. Authenticated Source pages use the versioned bounded binary codec; small fact spools have byte/count bounds and spill to disk. Source child indexes retain bounded paths to the existing field Fact instead of duplicating its payload; original bytes and capture witnesses remain unchanged. Version 83 added original Workflow node input/output Journal facts and their data-node kinds; version 84 requires exact Workflow run/instance indexes so terminal and missing-I/O reads do not scan unrelated history. Schema 99 scopes the Agent request kind index to Agent-owned facts. Schema 100 adds shared-control inbox semantics to that layout. Schema 101 uses 8 KiB physical segments for live suffixes and their copy-through audit and raw argument representations. The public 64 KiB range bound remains in place. Schema 102 narrows auxiliary event indexes and removes the unused broad Trace-kind index. Schema 105 keeps the independent native and observation global kind indexes but stores compact typed keys for common lifecycle kinds; public kinds and all scoped query indexes remain unchanged. Schema 112 uses 512-byte pages, places the Surface head and recovery and identity frontiers in the store root, orders Content frontier keys by source coordinate and uses a partial index for Goal cleanup. Schema 113 shares typed native event keys across sparse indexes and gives canonical Tool lookup an independent native Ledger position. Older schemas are refused without migration.
+The store carries no on-disk format version. Opening an existing database creates
+any missing schema objects idempotently, so there is no schema version gate, no
+migration, and no shape fingerprint. The schema stores plugin provenance in MCP tool
+origins, lifecycle hook obligations, input-gate decisions, phase budgets, and
+foreground compaction event indexes for bounded reads after restart. Durable
+Admission binds Workflow run snapshots (`workflow_definition_snapshots`,
+`workflow_snapshot_chunks`, and `workflow_run_snapshots`) together with the
+generated workflow-agent node index, and requires independently durable typed
+checkpoints, historical activations/head, idempotent compaction receipts, exact
+request manifests, an explicit owner on every model-request start, and atomic
+run-start immutable definition snapshots. Authenticated Source pages use the
+versioned bounded binary codec; small fact spools have byte/count bounds and spill
+to disk. Source child indexes retain bounded paths to the existing field Fact
+instead of duplicating its payload; original bytes and capture witnesses remain
+unchanged. Original Workflow node input/output Journal facts and their data-node
+kinds live beside exact Workflow run/instance indexes so terminal and missing-I/O
+reads do not scan unrelated history. The Agent request kind index is scoped to
+Agent-owned facts, shared-control inbox semantics extend that layout, and 8 KiB
+physical segments hold live suffixes with their copy-through audit and raw argument
+representations; the public 64 KiB range bound remains in place. Auxiliary event
+indexes are narrow and the broad Trace-kind index is absent. The independent native
+and observation global kind indexes store compact typed keys for common lifecycle
+kinds while public kinds and all scoped query indexes stay unchanged. 512-byte
+pages carry the Surface head and recovery and identity frontiers in the store root,
+Content frontier keys are ordered by source coordinate, a partial index serves Goal
+cleanup, and canonical Tool lookup has an independent native Ledger position.
 
-Version 79 adds the `WorkflowNodeWaiting` Journal vocabulary: native node identity,
+The store also carries the `WorkflowNodeWaiting` Journal vocabulary: native node identity,
 wait reason and an optional reserved Auxiliary Call identity. A confirmed append
 releases its Workflow read-model cut without claiming provider dispatch or
-settlement. Schema 77 and earlier stores are rejected before Journal decoding;
-the Event envelope remains version 1 because its framing is unchanged. Version 77
-introduced the native JSON Schema capability and prepared response-schema fields
-in frozen request fingerprints, including ordinary text requests.
+settlement. The native JSON Schema capability and prepared response-schema fields
+are part of frozen request fingerprints, including ordinary text requests.
 
 `ModelRequestStarted.owner` is the authoritative request-to-owner fact. Agent starts retain native Snapshot/Context authority; auxiliary starts require an active Call with bounded source metadata. Mandatory derived owner and Call indexes are committed with their original facts. Terminals must match that ownership. Auxiliary facts never acquire Agent P/U/C authority. See [Auxiliary request facts and inspection](auxiliary-execution.md) for the semantic transitions, bounded readers, uncertainty and source-audit lifetime.
 
@@ -412,68 +435,11 @@ Native Compaction/Human references keep their integrity checks independently of
 historical input cuts. The shared durable terminal-envelope constructor owns
 canonical event identity; consumers retain its exact payload for confirmation.
 
-Version 51 (Issue #462) binds every Agent and Workflow to the shared Session
-workspace: ownership facts carry one absolute workspace path, and Agent
-worktree disposal, Workflow workspace ownership, Candidate invocation and
-`review_invalidated` facts are retired. A version-50 store is refused at open
-and left untouched.
-Version 48 adds immutable native turn-reading bootstrap provenance and the
-semantic mutation epoch that read cuts carry. Older stores are rejected
-without migration or a compatibility path. Version 34 adds native revisioned
-Goal state and atomic Goal/inbound accounting.
-Version 32 freezes Issue #258’s durable
-`profile_digest` for the effective admitted child execution profile. Version 33 originally established
-non-creating rollback-journal management reads and separated workspace storage.
-Version 31 froze Issue
-#242's provider-independent typed Questionnaire interaction audit: a requested
-subject carries canonical requester identity and a typed `AnswerSpecification`
-per question, and a settled submission carries typed scalar answers addressing
-choices by option index rather than by authored label. A version-30 journal can
-hold the obsolete choice-only payload, so it is refused at store open rather
-than decoded under the new vocabulary. Version 30 adds concrete Loop
-iteration admission/settlement and satisfied/exhausted exit facts. Existing
-Runtime Client 21 and child IPC 19 identity vectors represent nested iterations.
-Version 29 adds native Review
-audit facts and required Questionnaire invocation correlation. Version 28 adds a distinct
-Workflow resource recovery guard for uncertain final candidate settlement;
-child IPC 18 and Runtime Client 20 are unchanged. Version 27 adds native
-Workflow candidate ownership, settlement, invocation correlation and disposal,
-with borrowed-run association in child IPC 18 and Runtime Client 20.
-Version 26 adds typed native
-deadline interruption to interaction outcomes/audit settlements; Runtime Client 19
-and child IPC 17 mirror it. Version 25 added caller-neutral
-approval correlation and native Workflow invocation facts with typed Workflow
-failure status. Runtime Client 18 mirrors approval identity; child IPC 16 mirrors
-the new invocation-bearing interaction data. No migration or compatibility
-decoding is provided. The Event Journal envelope version remains 1: framing is
-unchanged; the development durable schema gates its changed payload vocabulary.
-Version 24 adds scoped
-Workflow lifecycle facts and concrete instance correlations (Issue #217).
-Version 23 preserved `Denied` in background terminal facts (Issue #206). An incompatible database
-fails explicitly; there is no migration chain, legacy reader, compatibility
-fallback, dual write, or old storage mode. Version 10 froze the structured
-Questionnaire interaction audit vocabulary introduced by Issue #126. Version
-11 added the typed Agent Status generation descriptor: its UTC generation
-instant and admitted module membership are durable with the canonical status
-message. Version 12 added the complete canonical-message-coupled Agent
-Status emission facts, bounded latest-emission heads, and the Todo-specific
-durable progress sequence. Version 14 freezes the typed
-`ToolCancellationPhase` carried by canonical cancelled tool results. Version
-15 adds the one-shot unresolved-output pending source and the frozen
-request-only carryover representation/anchor in Request Snapshots. Version 16
-freezes typed compaction-summary metadata, version 17 freezes named-subagent
-ownership identity, and version 18 freezes subagent workspace snapshots and
-preserved-worktree handoffs. Version 19 freezes the native Workflow execution
-fact vocabulary. Version 20 replaces the conflated subagent workspace path
-with explicit logical-child scope and physical-worktree ownership facts.
-Version 21 freezes the first retained-workspace disposal protocol: durable
-disposal intent, the typed `WorktreeRemoved` partial phase, and final
-`Disposed` settlement. Version 22 replaces the terminal event's optional
-handoff with a typed resource disposition that also durably preserves
-`PreservedUnresolved` physical ownership when terminal inspection cannot
-prove a complete handoff. Version 21 and every older development schema are
-rejected rather than decoded with missing or invented workspace authority; the
-review-only intermediate schema history is not a supported format.
+The layout above grew through earlier development formats before the store stopped
+carrying an on-disk format version. That version history is not a supported
+format: there is no migration chain, legacy reader, compatibility fallback, dual
+write or old storage mode. Opening an existing database creates any missing
+schema objects idempotently.
 File-backed stores use WAL, connection-local `synchronous=NORMAL`, foreign-key
 enforcement, and the explicit bounded writer busy handler. A successful SQLite
 commit is the local publication and process-crash durability linearization point.
@@ -486,17 +452,17 @@ See [the durability audit](issue-480/durability.md) for connection and lifetime 
 
 Version 9 froze the durable **answer obligation** (Issue #111): adoption
 commits an `InboundTurnAdopted` fact naming the exact adopted batch, and
-startup recovery decides continuation from that fact alone. No table changed —
-which is exactly why the version gate matters. A v8 journal predates the
-vocabulary, so a current reader would read its silence as "no answer is owed"
-and strand precisely the crash states the obligation rescues.
+startup recovery decides continuation from that fact alone. No table changed;
+the former version gate refused journals written before the vocabulary because a
+current reader would otherwise read their silence as "no answer is owed" and
+strand precisely the crash states the obligation rescues.
 
 Version 10 freezes the structured Questionnaire interaction audit vocabulary
 (Issue #126): one requested fact stores the complete bounded questionnaire by
 value, and one terminal settlement stores either the canonical submitted
-answers, an explicit decline, or owning-attempt cancellation. A v9 journal may
-contain the obsolete Question/Answered payloads and is rejected rather than
-decoded or migrated.
+answers, an explicit decline, or owning-attempt cancellation. A journal written
+before this vocabulary may contain the obsolete Question/Answered payloads;
+there is no migration or compatibility decoding.
 
 The physical tables are deliberately semantic rather than generic:
 
@@ -6645,7 +6611,7 @@ rejected before canonical acceptance also retains provider/publication/audit
 settlement; it cannot enter the accepted-output transaction or authorize tools.
 These are explicit ownership paths, not old-layout readers or compatibility
 fallbacks. Their P-only and U-only recovery cuts remain tested with a rejected
-unknown-tool proposal. Current development gate 75 rejects older layouts without
+unknown-tool proposal. The store carries no format version and performs no
 migration; there is no new event wire format or persistence queue.
 
 ### 6.1.2 Pipeline
@@ -6852,10 +6818,9 @@ tool proposals remain explicitly complete/incomplete, unaccepted, and not
 executed. Payload is escaped as data inside deterministic non-closable records.
 Carryover is excluded structurally from `ModelBackedSummarizer` input and from
 `LineageSeed`; it has no relationship to Agent Status or provider continuation
-state. The Issue #137 durable-state change was local to development schema
-version 15; `EVENT_SCHEMA_VERSION` remains 1 because no Event Journal
-envelope changed, and that carryover-only change did not alter the Runtime
-Client protocol because carryover has no wire field or consumption event.
+state. The Issue #137 durable-state change added carryover facts without
+changing the Runtime Client protocol, because carryover has no wire field or
+consumption event.
 
 ### 6.1.8 Model-proposed tool calls versus Tool Plane execution
 
@@ -6989,8 +6954,8 @@ durable facts
   clear it. The pointer is cleared only when the obligation is consumed.
   Recovery also checks the named canonical message provenance. A pointer
   outside the authenticated fold, or a named row that is not the expected fact,
-  fails closed. This is not a second history. Schema 118 remains the only
-  accepted store; there is no reader for an older frontier.
+  fails closed. This is not a second history. The store has no format
+  version, so there is no reader for an older frontier.
   Permission recovery reads the latest primary request's authenticated frozen
   metadata and the current projection checkpoint. It does not materialize the
   selected manifest or projected conversation merely to compare activation IDs.
@@ -7370,8 +7335,7 @@ the invocation driver's cancellation scope. Approval remains permission for a
 prepared invocation; FullAccess changes only that permission gate.
 
 Runtime Client 21 and child IPC 19 carry the coherent human-step vocabulary.
-SQLite development schema 30 retains its schema-29 audit payloads and adds Loop
-facts. Event envelope framing remains version 1. No pending recovery or
+Loop facts live beside the Interaction audit payloads. No pending recovery or
 compatibility protocol is introduced.
 
 WF-04 A Human Input's chosen action is the exit the run takes, and its value is
@@ -7389,7 +7353,7 @@ Provider replacement never inherits a lower credential. See [configuration](conf
 ### Crash-safe Session deletion control
 
 Protocol 28 introduced finite deletion preview, revision-bound execution and explicit
-recovery; App Server routes them through `SessionController` and the runtime manager. Catalog schema 7 owns both live membership
+recovery; App Server routes them through `SessionController` and the runtime manager. The catalog owns both live membership
 and pending frozen deletion records in one generation-checked atomic publication.
 Completed cleanup records are durably removed; native high-water marks prevent
 identity reuse independently. `runtime_client::session_deletion` owns the bounded
@@ -7484,14 +7448,14 @@ resolves missing results against exact canonical Assistant blocks; synthesized
 results carry that occurrence before commit. Canonical history alone therefore
 contains every call/result relationship, without source execution events.
 
-SQLite schema **43** retains `canonical_tool_calls` only as a derived index. Its
+The store retains `canonical_tool_calls` only as a derived index. Its
 primary key is `(assistant_message_id, block_index)`; Assistant/call and result
 MessageId uniqueness constraints prevent duplicate provider IDs within one
 Assistant and duplicate settlement. Tool commits validate the exact indexed
 occurrence, call ID and Tool ID, then insert the canonical result and link its
 MessageId atomically. The index is reproducible from canonical messages. No active
-Surface search discovers result ownership. Schemas 38/39 are refused without
-migration, dual decoding, backfill or fallback JSON scanning.
+Surface search discovers result ownership. There is no migration, dual decoding,
+backfill or fallback JSON scanning.
 
 Clone, fork and tree copies remap canonical MessageIds and each result's
 `occurrence.assistant_message_id`, preserving block positions and provider IDs.

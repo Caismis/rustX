@@ -148,63 +148,6 @@ pub fn read_turn_header<T: serde::de::DeserializeOwned>(
     Ok(header.value)
 }
 
-pub fn verify_turn_header_shape(connection: &Connection) -> Result<(), ConversationStoreError> {
-    let sql: String = connection
-        .query_row(
-            "SELECT sql FROM sqlite_schema WHERE type='table' AND name='inherited_turn_provenance'",
-            [],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?
-        .ok_or_else(|| {
-            ConversationStoreError::IncompatibleSchema("inherited turn header row absent".into())
-        })?;
-    for constraint in [
-        "CHECK(observation_json_witness IS NULL OR length(observation_json_witness)=32)",
-        "CHECK(observation_turn_display_witness IS NULL OR length(observation_turn_display_witness)=32)",
-        "CHECK(observation_json IS NULL OR length(observation_json)<=16384)",
-        "CHECK(observation_turn_display IS NULL OR length(observation_turn_display)<=16384)",
-    ] {
-        if !sql.contains(constraint) {
-            return Err(ConversationStoreError::IncompatibleSchema(
-                "inherited turn header witness bounds absent".into(),
-            ));
-        }
-    }
-    let columns: Vec<String> = connection
-        .prepare("PRAGMA table_info(inherited_turn_provenance)")
-        .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?
-        .query_map([], |row| row.get(1))
-        .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?
-        .collect::<Result<_, _>>()
-        .map_err(|error| storage(error.to_string()))?;
-    let payload = columns
-        .iter()
-        .position(|column| column == "payload")
-        .ok_or_else(|| {
-            ConversationStoreError::IncompatibleSchema("native inherited payload absent".into())
-        })?;
-    for column in [
-        "observation_json",
-        "observation_turn_display",
-        "observation_json_witness",
-        "observation_turn_display_witness",
-        "payload_digest",
-    ] {
-        if columns
-            .iter()
-            .position(|name| name == column)
-            .is_none_or(|index| index >= payload)
-        {
-            return Err(ConversationStoreError::IncompatibleSchema(
-                "inherited turn read evidence must precede payload".into(),
-            ));
-        }
-    }
-    Ok(())
-}
-
 pub fn validate_turn_cursor(
     connection: &Connection,
     cursor: Option<crate::TranscriptCursor>,

@@ -52,7 +52,7 @@ it('eight-interest batching covers all 512 rows plus an outside selection withou
 it('only actual accepted canonical locator links deferred provisional requests to Assistant messages',()=>{
  const request=traceRecord(1),assistant=traceRecord(2,{kind:'assistant',message_id:null,request:null});
  request.request!.assistant_message_id=null;request.request!.accepted_message_locator={type:'by_ledger_position',position:7};
- assistant.fields=[{type:'content',field:'message_id',binding:{deferred:true,path:['message_id'],source_path:['id'],content_ref:{conversation_id:'original',source:{type:'canonical_message_block',locator:{type:'by_ledger_position',position:7},block_index:0,component:'message_metadata'},representation:'canonical_json_v1',version:1,content_revision:1,readable_end:9000}}}];
+ assistant.fields=[{type:'content',field:'message_id',binding:{deferred:true,path:['message_id'],source_path:['id'],content_ref:{conversation_id:'original',source:{type:'canonical_message_block',locator:{type:'by_ledger_position',position:7},block_index:0,component:'message_metadata'},representation:'canonical_json_v1',content_revision:1,readable_end:9000}}}];
  expect(traceRequestAccepts(request,assistant)).toBe(true);
  request.request!.accepted_message_locator={type:'by_ledger_position',position:8};expect(traceRequestAccepts(request,assistant)).toBe(false);
  assistant.fields=[];expect(traceRequestAccepts(request,assistant)).toBe(false);

@@ -81,7 +81,7 @@ describe("presentation projection", () => {
       skills: { added: { names: [], total: 0 }, removed: { names: [], total: 0 }, changed: { names: [], total: 0 } },
       instructions_bytes: "14", catalog_bytes: "2",
     };
-    const instructions = { conversation_id: "conv", source: { type: "configuration_instructions" as const, journal_sequence: 7 }, representation: "utf8_text" as const, version: 1, content_revision: 1, readable_end: 14 };
+    const instructions = { conversation_id: "conv", source: { type: "configuration_instructions" as const, journal_sequence: 7 }, representation: "utf8_text" as const, content_revision: 1, readable_end: 14 };
     const catalog = { ...instructions, source: { type: "configuration_catalog" as const, journal_sequence: 7 }, readable_end: 2 };
     const item = { type: "configuration_applied" as const, event_id: "evt_1", timestamp: "2026-01-01T00:00:00Z", change, instructions, catalog };
     const live = reduce(initial(), { cursor: runtimeCursor(1), event: { type: "configuration_applied", item, transcript_cursor: "7" } });

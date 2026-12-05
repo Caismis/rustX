@@ -300,7 +300,6 @@ async fn archive_auxiliary_audit_preserves_owner_usage_and_excludes_provider_pro
     );
     for row in &audit {
         for field in [
-            "schema_version",
             "event_id",
             "sequence",
             "conversation_id",
@@ -1422,7 +1421,7 @@ fn archive_global_ownership_rejects_two_parents_and_cycles_before_cut() {
 #[tokio::test]
 #[allow(clippy::too_many_lines)] // Real durable events across every Journal status carrier.
 async fn archive_tool_status_diagnostics_are_excluded_but_canonical_tool_history_is_exact() {
-    use crate::events::types::{EVENT_SCHEMA_VERSION, RuntimeEvent, RuntimeEventEnvelope};
+    use crate::events::types::{RuntimeEvent, RuntimeEventEnvelope};
     use crate::runtime::identity::EventId;
     use crate::tools::invocation::NativeInvocationFact;
     use crate::tools::types::{ToolInvocationId, ToolResultContent};
@@ -1499,7 +1498,6 @@ async fn archive_tool_status_diagnostics_are_excluded_but_canonical_tool_history
                 .append_event(RuntimeEventEnvelope {
                     tool_occurrence: None,
                     observation: None,
-                    schema_version: EVENT_SCHEMA_VERSION,
                     event_id: EventId::new(format!("{family}-{kind}")),
                     sequence: 0,
                     conversation_id: conversation.clone(),
@@ -1559,7 +1557,7 @@ async fn archive_tool_status_diagnostics_are_excluded_but_canonical_tool_history
 
 #[tokio::test]
 async fn archive_managed_output_projects_journal_but_preserves_canonical_tool() {
-    use crate::events::types::{EVENT_SCHEMA_VERSION, RuntimeEvent, RuntimeEventEnvelope};
+    use crate::events::types::{RuntimeEvent, RuntimeEventEnvelope};
     use crate::runtime::identity::EventId;
     use crate::tools::types::ManagedOutputContinuation as Continuation;
     use serde_json::json;
@@ -1597,7 +1595,6 @@ async fn archive_managed_output_projects_journal_but_preserves_canonical_tool() 
             .append_event(RuntimeEventEnvelope {
                 tool_occurrence: None,
                 observation: None,
-                schema_version: EVENT_SCHEMA_VERSION,
                 event_id: EventId::new(format!("managed-output-{index}")),
                 sequence: 0,
                 conversation_id: conversation.clone(),
@@ -1733,7 +1730,6 @@ async fn inherited_turn_archive(member: bool) {
     let event = |kind, timestamp| RuntimeEventEnvelope {
         tool_occurrence: None,
         observation: None,
-        schema_version: 1,
         event_id: EventId::new(format!(
             "archive-turn-{}",
             store.presentation_frontier().unwrap() + 1

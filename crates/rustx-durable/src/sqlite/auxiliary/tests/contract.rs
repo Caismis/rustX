@@ -2,7 +2,6 @@ use super::*;
 use crate::CanonicalStore;
 use crate::JournalStore;
 use chrono::TimeZone;
-use rustx_types::events::types::EVENT_SCHEMA_VERSION;
 use rustx_types::events::types::RuntimeEvent;
 use rustx_types::events::types::RuntimeEventEnvelope;
 
@@ -101,7 +100,6 @@ fn auxiliary_envelope(
     RuntimeEventEnvelope {
         tool_occurrence: None,
         observation: None,
-        schema_version: EVENT_SCHEMA_VERSION,
         event_id: EventId::new(event_id),
         sequence: 0,
         conversation_id: store.conversation_id().clone(),
@@ -805,14 +803,6 @@ fn canonical_terminal_envelope_shape_is_exact() {
             .commit_auxiliary_request_settlement(nonzero, settled.clone()),
     );
 
-    let mut wrong_schema = terminal.clone();
-    wrong_schema.schema_version += 1;
-    assert_known_not_committed(
-        started
-            .store
-            .commit_auxiliary_request_settlement(wrong_schema, settled.clone()),
-    );
-
     let mut wrong_event_id = terminal.clone();
     wrong_event_id.event_id = EventId::new("caller-owned-request-terminal");
     assert_known_not_committed(
@@ -1059,7 +1049,6 @@ fn request_cardinality_and_call_terminal_absorbing_rules_are_enforced() {
 
 #[test]
 fn required_schema_indexes_and_constraints_are_current() {
-    assert_eq!(SQLITE_SCHEMA_VERSION, 118);
     let store = SqliteConversationStore::in_memory(ConversationId::generate()).unwrap();
     let connection = store.lock().unwrap();
     for index in [
@@ -1152,135 +1141,6 @@ fn auxiliary_request_id_cap_is_owner_scoped() {
 }
 
 #[test]
-fn ownerless_terminal_footprint_is_rejected_at_open_without_rewrite() {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("ownerless.sqlite");
-    let conversation_id = ConversationId::generate();
-    let store = SqliteConversationStore::open(conversation_id.clone(), &path).unwrap();
-    store.initialize(&[]).unwrap();
-    let call = make_call_start(AuxiliaryCallId::generate());
-    let request = make_request_start(call.call_id.clone(), 0, generated_request_id());
-    store
-        .commit_auxiliary_call_start(&call, timestamp())
-        .unwrap();
-    store
-        .commit_auxiliary_request_start(&request, timestamp())
-        .unwrap();
-    store
-        .commit_auxiliary_request_settlement(
-            request_terminal(
-                &store,
-                call.call_id.clone(),
-                0,
-                request.request_id.clone(),
-                true,
-                None,
-                timestamp(),
-            ),
-            call_terminal(
-                &store,
-                call.call_id,
-                AuxiliaryCallOutcome::Completed,
-                Some(evidence(
-                    request.request_id,
-                    Some(AuxiliaryObservedProviderTerminal::Completed {
-                        finish_reason: rustx_types::model::auxiliary::AuxiliaryFinishReason::Stop,
-                    }),
-                    None,
-                    AuxiliaryUsageCompleteness::Unreported,
-                    false,
-                )),
-                timestamp(),
-            ),
-        )
-        .unwrap();
-    store
-        .lock()
-        .unwrap()
-        .execute(
-            "UPDATE events
-             SET event_json=json_remove(event_json,'$.event.owner')
-             WHERE event_kind
-                   IN ('model_request_completed','model_request_failed')",
-            [],
-        )
-        .unwrap();
-    drop(store);
-    let before = std::fs::read(&path).unwrap();
-    assert!(matches!(
-        SqliteConversationStore::open(conversation_id, &path),
-        Err(ConversationStoreError::IncompatibleSchema(detail))
-            if detail.contains("explicit typed ownership")
-    ));
-    assert_eq!(std::fs::read(path).unwrap(), before);
-}
-
-#[test]
-fn missing_required_index_is_rejected_without_schema_rewrite() {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("missing-index.sqlite");
-    let conversation_id = ConversationId::generate();
-    let store = SqliteConversationStore::open(conversation_id.clone(), &path).unwrap();
-    store
-        .lock()
-        .unwrap()
-        .execute_batch("DROP INDEX auxiliary_audit_offset_idx")
-        .unwrap();
-    drop(store);
-    let before = std::fs::read(&path).unwrap();
-    assert!(matches!(
-        SqliteConversationStore::open(conversation_id, &path),
-        Err(ConversationStoreError::IncompatibleSchema(detail))
-            if detail.contains("auxiliary_audit_offset_idx")
-    ));
-    assert_eq!(std::fs::read(path).unwrap(), before);
-}
-
-#[test]
-fn falsely_named_indexes_are_rejected_without_schema_rewrite() {
-    for (expected_name, corruption) in [
-        (
-            "auxiliary_audit_offset_idx",
-            "DROP INDEX auxiliary_audit_offset_idx;
-             CREATE INDEX auxiliary_audit_offset_idx
-                 ON auxiliary_audit_facts(kind,audit_offset);",
-        ),
-        (
-            "auxiliary_audit_call_idx",
-            "DROP INDEX auxiliary_audit_call_idx;
-             CREATE INDEX auxiliary_audit_call_idx
-                 ON auxiliary_audit_facts(request_id,sequence);",
-        ),
-        (
-            "auxiliary_audit_call_idx",
-            "DROP INDEX auxiliary_audit_call_idx;
-             CREATE INDEX auxiliary_audit_call_idx
-                 ON auxiliary_audit_facts(kind,audit_offset);",
-        ),
-        (
-            "auxiliary_requests_terminal_idx",
-            "DROP INDEX auxiliary_requests_terminal_idx;
-             CREATE INDEX auxiliary_requests_terminal_idx
-                 ON auxiliary_requests(request_id,terminal_sequence);",
-        ),
-    ] {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("wrong-index.sqlite");
-        let conversation_id = ConversationId::generate();
-        let store = SqliteConversationStore::open(conversation_id.clone(), &path).unwrap();
-        store.lock().unwrap().execute_batch(corruption).unwrap();
-        drop(store);
-        let before = std::fs::read(&path).unwrap();
-        assert!(matches!(
-            SqliteConversationStore::open(conversation_id, &path),
-            Err(ConversationStoreError::IncompatibleSchema(detail))
-                if detail.contains(expected_name)
-        ));
-        assert_eq!(std::fs::read(path).unwrap(), before);
-    }
-}
-
-#[test]
 fn auxiliary_frontier_queries_use_bounded_index_seeks() {
     use crate::sqlite::auxiliary::audit::{
         AUXILIARY_AUDIT_FRONTIER_SQL, AUXILIARY_AUTHORITATIVE_FRONTIER_SQL,
@@ -1342,7 +1202,7 @@ fn rowid_frontier_work_does_not_grow_with_auxiliary_history() {
     for history in [8, 64, 512, 4096] {
         for sequence in previous + 1..=history {
             transaction.execute(
-                "INSERT INTO events(sequence,event_id,schema_version,conversation_id,event_timestamp,event_json) VALUES(?1,?2,1,(SELECT conversation_id FROM rustx_store WHERE id=1),'time','{}')",
+                "INSERT INTO events(sequence,event_id,conversation_id,event_timestamp,event_json) VALUES(?1,?2,(SELECT conversation_id FROM rustx_store WHERE id=1),'time','{}')",
                 params![sequence, format!("aux-event-{sequence}")],
             ).unwrap();
             transaction
@@ -1462,31 +1322,5 @@ fn deleting_the_latest_open_audit_fact_is_detected_by_total_and_read() {
             store.read_auxiliary_audit(cut, None, 32),
             Err(ConversationStoreError::InvalidReference(_))
         ));
-    }
-}
-
-#[test]
-fn pre_integration_main_and_auxiliary_versions_are_rejected_without_rewrite() {
-    for version in [71, 72, 73, 74, 75, 76, 77, 78] {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("pre-integration.sqlite");
-        let conversation_id = ConversationId::generate();
-        let store = SqliteConversationStore::open(conversation_id.clone(), &path).unwrap();
-        store
-            .lock()
-            .unwrap()
-            .execute(
-                "UPDATE rustx_store SET schema_version=?1 WHERE id=1",
-                [version],
-            )
-            .unwrap();
-        drop(store);
-        let before = std::fs::read(&path).unwrap();
-        assert!(
-            matches!(SqliteConversationStore::open(conversation_id, &path),
-            Err(ConversationStoreError::SchemaVersionMismatch { stored, expected: SQLITE_SCHEMA_VERSION })
-                if stored == version)
-        );
-        assert_eq!(std::fs::read(path).unwrap(), before);
     }
 }

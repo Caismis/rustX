@@ -352,14 +352,16 @@ flights, and preserves the host's final runtime inventory pass. A successful dra
 has zero driver, reader, commit, and writer owners. Durable schedules and accepted
 targets survive process shutdown. Client disconnection has no scheduling effect.
 
-## Validation and format gates
+## Validation and formats
 
 S4b and current-Human model authority extend the native inbound foundation and
 S4a preparation seam. The integration and resource results are recorded in
 [validation](issue-85-scheduler-validation.md) and
-[performance acceptance](issue-85-scheduler-performance.md). The current formats
-are SQLite 84, App Server 69, Runtime Client 81 and child IPC 37, with Session
-catalog 18 and Scheduled Workflow compiler contract 3. Older formats are refused without compatibility readers or migrations.
+[performance acceptance](issue-85-scheduler-performance.md). The SQLite store
+and the Session catalog carry no format version; the current wire and compiler
+formats are Scheduled Workflow compiler contract 3 together with the negotiated
+App Server, Runtime Client and child IPC versions. There are no compatibility
+readers or migrations.
 
 ## ScheduledExecutor ownership (Issue #606)
 

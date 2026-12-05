@@ -23,98 +23,11 @@ fn sql(e: rusqlite::Error) -> ConversationStoreError {
     storage(format!("scheduled Workflow: {e}"))
 }
 pub fn create_schema(c: &Connection) -> Result<(), ConversationStoreError> {
-    c.execute_batch("CREATE TABLE scheduled_workflow_starts(start_id TEXT PRIMARY KEY,schedule_ordinal INTEGER NOT NULL,state TEXT NOT NULL,accepted_at TEXT NOT NULL,settled_at TEXT,head_json TEXT NOT NULL,contract_json TEXT,args_json TEXT,result_json TEXT);
-        CREATE INDEX scheduled_workflow_pending ON scheduled_workflow_starts(state,accepted_at,start_id);
-        CREATE INDEX scheduled_workflow_schedule ON scheduled_workflow_starts(schedule_ordinal,state,start_id);
-        CREATE INDEX scheduled_workflow_completed ON scheduled_workflow_starts(settled_at,start_id) WHERE state='settled' AND contract_json IS NOT NULL;
-        CREATE TABLE scheduled_workflow_effects(start_id TEXT NOT NULL,node_key TEXT NOT NULL,ordinal INTEGER NOT NULL,effect_json TEXT NOT NULL,PRIMARY KEY(start_id,node_key),UNIQUE(start_id,ordinal),FOREIGN KEY(start_id) REFERENCES scheduled_workflow_starts(start_id));").map_err(sql)
-}
-pub fn verify_schema(c: &Connection) -> Result<(), ConversationStoreError> {
-    for (table, expected) in [
-        (
-            "scheduled_workflow_starts",
-            &[
-                "start_id",
-                "schedule_ordinal",
-                "state",
-                "accepted_at",
-                "settled_at",
-                "head_json",
-                "contract_json",
-                "args_json",
-                "result_json",
-            ][..],
-        ),
-        (
-            "scheduled_workflow_effects",
-            &["start_id", "node_key", "ordinal", "effect_json"][..],
-        ),
-    ] {
-        let columns = c
-            .prepare("SELECT name FROM pragma_table_info(?1)")
-            .map_err(sql)?
-            .query_map([table], |row| row.get::<_, String>(0))
-            .map_err(sql)?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(sql)?;
-        if columns != expected {
-            return Err(ConversationStoreError::IncompatibleSchema(format!(
-                "invalid {table}"
-            )));
-        }
-    }
-    super::schema::shape::verify_unique_columns(c, "scheduled_workflow_starts", &["start_id"])?;
-    super::schema::shape::verify_unique_columns(
-        c,
-        "scheduled_workflow_effects",
-        &["start_id", "node_key"],
-    )?;
-    super::schema::shape::verify_unique_columns(
-        c,
-        "scheduled_workflow_effects",
-        &["start_id", "ordinal"],
-    )?;
-    for (name, expected) in [
-        (
-            "scheduled_workflow_completed",
-            "CREATE INDEX scheduled_workflow_completed ON scheduled_workflow_starts(settled_at,start_id) WHERE state='settled' AND contract_json IS NOT NULL",
-        ),
-        (
-            "scheduled_workflow_pending",
-            "CREATE INDEX scheduled_workflow_pending ON scheduled_workflow_starts(state,accepted_at,start_id)",
-        ),
-        (
-            "scheduled_workflow_schedule",
-            "CREATE INDEX scheduled_workflow_schedule ON scheduled_workflow_starts(schedule_ordinal,state,start_id)",
-        ),
-    ] {
-        let actual: Option<String> = c
-            .query_row(
-                "SELECT sql FROM sqlite_schema WHERE name=?1 AND type='index'",
-                [name],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(sql)?;
-        if actual.as_deref() != Some(expected) {
-            return Err(ConversationStoreError::IncompatibleSchema(format!(
-                "invalid {name}"
-            )));
-        }
-    }
-    let foreign_keys:Vec<(String,String,String)>=c.prepare("SELECT \"table\",\"from\",\"to\" FROM pragma_foreign_key_list('scheduled_workflow_effects')").map_err(sql)?.query_map([],|row|Ok((row.get(0)?,row.get(1)?,row.get(2)?))).map_err(sql)?.collect::<Result<_,_>>().map_err(sql)?;
-    if foreign_keys
-        != [(
-            "scheduled_workflow_starts".into(),
-            "start_id".into(),
-            "start_id".into(),
-        )]
-    {
-        return Err(ConversationStoreError::IncompatibleSchema(
-            "invalid scheduled effect ownership key".into(),
-        ));
-    }
-    Ok(())
+    c.execute_batch("CREATE TABLE IF NOT EXISTS scheduled_workflow_starts(start_id TEXT PRIMARY KEY,schedule_ordinal INTEGER NOT NULL,state TEXT NOT NULL,accepted_at TEXT NOT NULL,settled_at TEXT,head_json TEXT NOT NULL,contract_json TEXT,args_json TEXT,result_json TEXT);
+        CREATE INDEX IF NOT EXISTS scheduled_workflow_pending ON scheduled_workflow_starts(state,accepted_at,start_id);
+        CREATE INDEX IF NOT EXISTS scheduled_workflow_schedule ON scheduled_workflow_starts(schedule_ordinal,state,start_id);
+        CREATE INDEX IF NOT EXISTS scheduled_workflow_completed ON scheduled_workflow_starts(settled_at,start_id) WHERE state='settled' AND contract_json IS NOT NULL;
+        CREATE TABLE IF NOT EXISTS scheduled_workflow_effects(start_id TEXT NOT NULL,node_key TEXT NOT NULL,ordinal INTEGER NOT NULL,effect_json TEXT NOT NULL,PRIMARY KEY(start_id,node_key),UNIQUE(start_id,ordinal),FOREIGN KEY(start_id) REFERENCES scheduled_workflow_starts(start_id));").map_err(sql)
 }
 fn state(s: &ScheduledWorkflowState) -> &'static str {
     match s {

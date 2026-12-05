@@ -434,10 +434,6 @@ async fn independent_sessions_reopen_without_focus_or_runtime_effects() {
     assert_eq!(reads.1.sessions.len(), 2);
     let bytes = std::fs::read(root.path().join("sessions/catalog.json")).unwrap();
     let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(
-        json["schema_version"],
-        crate::local_runtime::session::SESSION_CATALOG_SCHEMA_VERSION
-    );
     assert!(json.get("active_session").is_none());
     assert!(
         serde_json::to_value(&reads.1.sessions)

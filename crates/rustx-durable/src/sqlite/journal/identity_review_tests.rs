@@ -7,7 +7,7 @@ use crate::sqlite::test_support::store;
 fn identity_review_conflict_modes_preserve_constraints() {
     for policy in ["ABORT", "FAIL", "ROLLBACK", "IGNORE", "REPLACE"] {
         for action in [
-            "INSERT OR {policy} INTO events(sequence,event_id,schema_version,conversation_id,event_timestamp,event_json) SELECT 3,event_id,1,conversation_id,'time','{}' FROM events WHERE sequence=1",
+            "INSERT OR {policy} INTO events(sequence,event_id,conversation_id,event_timestamp,event_json) SELECT 3,event_id,conversation_id,'time','{}' FROM events WHERE sequence=1",
             "UPDATE OR {policy} events SET event_id=(SELECT event_id FROM events WHERE sequence=1) WHERE sequence=2",
             "UPDATE OR {policy} events SET sequence=3 WHERE sequence=1",
             "UPDATE OR {policy} events SET conversation_id='foreign' WHERE sequence=1",
@@ -44,7 +44,7 @@ fn identity_review_trigger_conflict_paths_keep_rollback_and_high_watermark() {
                 for action in [
                     "UPDATE OR {policy} events SET event_id=NEW.event_id WHERE sequence=1;",
                     "UPDATE OR {policy} events SET sequence=3 WHERE sequence=NEW.sequence;",
-                    "INSERT OR {policy} INTO events(sequence,event_id,schema_version,conversation_id,event_timestamp,event_json) VALUES(3,NEW.event_id,1,NEW.conversation_id,'time','{}');",
+                    "INSERT OR {policy} INTO events(sequence,event_id,conversation_id,event_timestamp,event_json) VALUES(3,NEW.event_id,NEW.conversation_id,'time','{}');",
                 ] {
                     if timing == "BEFORE" && action.contains("SET sequence=3") {
                         continue;
@@ -192,65 +192,5 @@ fn identity_review_observation_triggers_cannot_move_new_rows() {
                 assert!(missing);
             }
         }
-    }
-}
-
-#[test]
-fn identity_review_parent_schema_cannot_enable_multiple_conversations() {
-    for (original, replacement) in [
-        ("CHECK(id=1)", "CHECK(1)"),
-        ("CHECK(id=1)", "CHECK(id=1 OR 1)"),
-        ("CHECK(id=1)", "CHECK(1) /* CHECK(id=1) */"),
-        ("INTEGER PRIMARY KEY CHECK(id=1)", "INTEGER CHECK(id=1)"),
-        (
-            "conversation_id TEXT NOT NULL",
-            "conversation_id TEXT COLLATE NOCASE NOT NULL",
-        ),
-    ] {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("identity.sqlite");
-        let id = ConversationId::generate();
-        let store = SqliteConversationStore::open(id.clone(), &path).unwrap();
-        append(&store, "prior-alias").unwrap();
-        {
-            let connection = store.lock().unwrap();
-            let ddl: String = connection
-                .query_row(
-                    "SELECT sql FROM sqlite_schema WHERE name='rustx_store'",
-                    [],
-                    |row| row.get(0),
-                )
-                .unwrap();
-            assert!(ddl.contains(original));
-            connection
-                .execute_batch("PRAGMA writable_schema=ON")
-                .unwrap();
-            connection
-                .execute(
-                    "UPDATE sqlite_schema SET sql=?1 WHERE name='rustx_store'",
-                    [ddl.replace(original, replacement)],
-                )
-                .unwrap();
-            connection
-                .execute_batch("PRAGMA writable_schema=OFF")
-                .unwrap();
-            assert!(matches!(
-                super::super::schema::shape::verify_schema_shape(&connection),
-                Err(ConversationStoreError::IncompatibleSchema(_))
-            ));
-        }
-        drop(store);
-        let assert_rejected =
-            |result: Result<SqliteConversationStore, ConversationStoreError>| match result {
-                Err(ConversationStoreError::IncompatibleSchema(_)) => {}
-                // Removing a rowid alias also changes the physical record layout:
-                // the existing schema-version read can reject it before the DDL check.
-                Err(ConversationStoreError::Storage(_))
-                    if original == "INTEGER PRIMARY KEY CHECK(id=1)" => {}
-                Err(error) => panic!("{replacement}: unexpected error: {error:?}"),
-                Ok(_) => panic!("{replacement}: tampered parent accepted"),
-            };
-        assert_rejected(SqliteConversationStore::open(id.clone(), &path));
-        assert_rejected(SqliteConversationStore::open_existing(id, &path));
     }
 }

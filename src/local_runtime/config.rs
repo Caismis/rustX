@@ -25,10 +25,6 @@ use crate::tools::environment::{ToolEnvironment, ToolEnvironmentError};
 use crate::tools::mcp::{McpServerBinding, McpServerBindings, McpTransportConfig};
 use crate::tools::types::ToolInvocationPolicy;
 
-/// The only current runtime configuration schema version this runtime accepts.
-/// Version 14 adds scoped lifecycle hooks, phase budgets and Workspace grants.
-pub const CURRENT_RUNTIME_SCHEMA_VERSION: u32 = 14;
-
 /// Resolved policies and Root profile within one published configuration.
 ///
 /// No field in this type is persisted by [`SessionCatalog`](super::session::SessionCatalog).
@@ -50,9 +46,6 @@ pub struct CurrentRuntimeConfig {
     pub hook_grants: Vec<crate::runtime::hooks::WorkspaceHookGrant>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub phase_budget_ms: BTreeMap<rustx_types::hooks::HookPhase, u64>,
-    /// The runtime configuration schema version.
-    #[serde(default = "default_schema_version")]
-    pub schema_version: u32,
     /// The agent executed by attempts of this conversation.
     #[serde(default = "default_agent_id")]
     pub agent_id: AgentId,
@@ -402,10 +395,6 @@ impl McpStartupPolicyDocument {
     }
 }
 
-const fn default_schema_version() -> u32 {
-    CURRENT_RUNTIME_SCHEMA_VERSION
-}
-
 fn default_agent_id() -> AgentId {
     AgentId::new("rustx")
 }
@@ -428,7 +417,6 @@ impl CurrentRuntimeConfig {
 
     pub(super) fn defaults(model: Option<SessionModelConfig>) -> Self {
         Self {
-            schema_version: default_schema_version(),
             agent_id: default_agent_id(),
             approval_mode: ApprovalMode::default(),
             agent: AgentProfileDocument {
@@ -517,14 +505,6 @@ impl CurrentRuntimeConfig {
             }
         };
         let invalid = |detail| CurrentRuntimeConfigError::Invalid { detail };
-        if self.schema_version != CURRENT_RUNTIME_SCHEMA_VERSION {
-            return Err(at("schema_version", "unsupported runtime schema version")(
-                CurrentRuntimeConfigError::UnsupportedSchemaVersion {
-                    supported: CURRENT_RUNTIME_SCHEMA_VERSION,
-                    found: self.schema_version,
-                },
-            ));
-        }
         if self.agent_id.as_str().is_empty() {
             return Err(at("agent_id", "agent_id must be non-empty")(invalid(
                 "agent_id must be non-empty".to_owned(),
@@ -1040,13 +1020,6 @@ pub enum CurrentRuntimeConfigError {
         /// The parser detail.
         detail: String,
     },
-    /// The document declares a schema version this runtime does not speak.
-    UnsupportedSchemaVersion {
-        /// The version this runtime supports.
-        supported: u32,
-        /// The version found in the document.
-        found: u32,
-    },
     /// The document violates a semantic constraint.
     Invalid {
         /// The failure detail.
@@ -1062,10 +1035,6 @@ impl std::fmt::Display for CurrentRuntimeConfigError {
             Self::Syntax { detail } => {
                 write!(f, "malformed current runtime config: {detail}")
             }
-            Self::UnsupportedSchemaVersion { supported, found } => write!(
-                f,
-                "unsupported current runtime schema_version {found}; this runtime speaks {supported}"
-            ),
             Self::Invalid { detail } => {
                 write!(f, "invalid current runtime config: {detail}")
             }

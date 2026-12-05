@@ -233,7 +233,6 @@ fn openai_stateless_continuation_round_trip() {
 fn attempt_started_envelope_round_trip() {
     let envelope: RuntimeEventEnvelope =
         serde_json::from_str(&read_fixture("f_attempt_started.json")).expect("parse fixture");
-    assert_eq!(envelope.schema_version, 1);
     assert_eq!(envelope.sequence, 1);
     assert_eq!(envelope.event_id, EventId::new("evt-1"));
     assert_eq!(
@@ -384,7 +383,6 @@ fn additional_event_variants_round_trip() {
     let cancelled = RuntimeEventEnvelope {
         tool_occurrence: None,
         observation: None,
-        schema_version: 1,
         event_id: EventId::new("evt-6"),
         sequence: 6,
         conversation_id: ConversationId::new("conv_36524fd8-f674-7fc2-8125-06d01fee0e18"),
@@ -611,7 +609,6 @@ fn t08_t19_bounded_content_reference_and_chunk_contract_round_trip() {
             conversation_id: ConversationId::new("conv_601cccec-75c7-703d-af18-cdf2cb42a8a1"),
             source,
             representation: ContentRepresentation::Utf8Text,
-            version: 1,
             content_revision: 1,
             readable_end: 4,
         };

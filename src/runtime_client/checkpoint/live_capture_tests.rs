@@ -39,7 +39,6 @@ fn variants(text: &str) -> Vec<InFlightBlock> {
                     block_index: ContentBlockIndex::new(3),
                 },
                 representation: ContentRepresentation::CanonicalJsonV1,
-                version: u16::MAX,
                 content_revision: u64::MAX,
                 readable_end: u64::MAX,
             }),

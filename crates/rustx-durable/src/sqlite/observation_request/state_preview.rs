@@ -171,7 +171,7 @@ impl Source {
     }
 }
 
-const FIELDS_SQL: &str = "CREATE TABLE state_observation_fields (
+const FIELDS_SQL: &str = "CREATE TABLE IF NOT EXISTS state_observation_fields (
     source_id TEXT NOT NULL,
     source_kind TEXT CHECK(source_kind IS NULL OR (typeof(source_kind)='text' AND octet_length(source_kind)<=128)),
     path_json TEXT NOT NULL,parent_path TEXT,ordinal INTEGER,
@@ -188,22 +188,11 @@ const FIELDS_SQL: &str = "CREATE TABLE state_observation_fields (
 pub fn create_schema(connection: &Connection) -> Result<(), ConversationStoreError> {
     for sql in [
         FIELDS_SQL,
-        "CREATE UNIQUE INDEX state_observation_children_idx ON state_observation_fields(source_id,parent_path,ordinal)",
+        "CREATE UNIQUE INDEX IF NOT EXISTS state_observation_children_idx ON state_observation_fields(source_id,parent_path,ordinal)",
     ] {
         connection
             .execute_batch(sql)
             .map_err(|e| storage(e.to_string()))?;
-    }
-    Ok(())
-}
-pub fn verify_schema(connection: &Connection) -> Result<(), ConversationStoreError> {
-    let actual: Option<String> = connection.query_row(
-        "SELECT CASE WHEN typeof(sql)='text' AND octet_length(sql)<=8192 THEN sql END FROM sqlite_schema WHERE type='table' AND name='state_observation_fields'",
-        [], |row| row.get(0)).optional().map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?.flatten();
-    if actual.as_deref() != Some(FIELDS_SQL) {
-        return Err(ConversationStoreError::IncompatibleSchema(
-            "missing or invalid state preview table".into(),
-        ));
     }
     Ok(())
 }

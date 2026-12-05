@@ -559,19 +559,6 @@ fn read_bounds_and_foreign_binding_are_enforced() {
         ScheduleCommandResult::Invalid { .. }
     ));
 }
-#[test]
-fn missing_required_scheduler_index_refuses_current_schema() {
-    let (store, _, _) = fixture();
-    store
-        .lock()
-        .unwrap()
-        .execute_batch("DROP INDEX schedules_due")
-        .unwrap();
-    assert!(matches!(
-        verify_schema(&store.lock().unwrap()),
-        Err(ConversationStoreError::IncompatibleSchema(_))
-    ));
-}
 
 #[test]
 fn due_headers_page_past_a_blocked_prefix_without_decoding_definitions() {

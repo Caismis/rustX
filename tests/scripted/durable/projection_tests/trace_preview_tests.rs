@@ -6,7 +6,6 @@ use crate::durable::observation::trace::{TraceKind, TraceState};
 use crate::durable::projection::ProjectionCommitReceipt;
 use crate::durable::{CanonicalStore, JournalStore, ProjectionStore};
 use crate::runtime_client::trace::{TraceInspectionHead, TraceProjection};
-use rustx_types::events::types::EVENT_SCHEMA_VERSION;
 
 fn compact_with_trace(
     store: &SqliteConversationStore,
@@ -23,7 +22,6 @@ fn compact_with_trace(
         .append_event(RuntimeEventEnvelope {
             tool_occurrence: None,
             observation: None,
-            schema_version: EVENT_SCHEMA_VERSION,
             event_id: EventId::new(format!("trace-start-{id}")),
             sequence: 0,
             conversation_id: store.conversation_id().clone(),
@@ -171,7 +169,6 @@ fn overlapping_compaction_completion_belongs_to_its_exact_start() {
     let envelope = |id: &str, event| RuntimeEventEnvelope {
         tool_occurrence: None,
         observation: None,
-        schema_version: EVENT_SCHEMA_VERSION,
         event_id: EventId::new(id),
         sequence: 0,
         conversation_id: store.conversation_id().clone(),

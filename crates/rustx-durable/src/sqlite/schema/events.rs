@@ -1,5 +1,3 @@
-use crate::sqlite::{Connection, ConversationStoreError, sqlite_error};
-
 macro_rules! constraint {
     () => {
         concat!(
@@ -53,7 +51,6 @@ macro_rules! table {
                 observation_attempt_heads INTEGER GENERATED ALWAYS AS ((observation_execution IS NOT NULL)+2*(observation_members IS NOT NULL)) VIRTUAL,
                 sequence INTEGER PRIMARY KEY,
                 event_id TEXT NOT NULL,
-                schema_version INTEGER NOT NULL,
                 conversation_id TEXT NOT NULL REFERENCES rustx_store(conversation_id),
                 attempt_id TEXT,
                 turn_id TEXT,
@@ -84,24 +81,3 @@ macro_rules! table {
     };
 }
 pub(crate) use table;
-
-pub fn verify_schema(connection: &Connection) -> Result<(), ConversationStoreError> {
-    for (name, definition) in [
-        ("events", table!()),
-        ("rustx_store", super::store_root::table!()),
-    ] {
-        let exact: bool = connection
-            .query_row(
-                "SELECT sql=?2 FROM sqlite_schema WHERE type='table' AND name=?1",
-                [name, &definition.replacen(" IF NOT EXISTS", "", 1)],
-                |row| row.get(0),
-            )
-            .map_err(|error| sqlite_error(&error, error.to_string()))?;
-        if !exact {
-            return Err(ConversationStoreError::IncompatibleSchema(format!(
-                "invalid event identity table definition: {name}"
-            )));
-        }
-    }
-    Ok(())
-}

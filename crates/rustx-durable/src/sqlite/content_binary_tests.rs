@@ -410,40 +410,6 @@ fn binary_digest_index_failure_is_optional_and_rolls_back_its_frontier() {
 
 #[test]
 #[cfg(test)]
-fn binary_integrity_schema_refuses_68_and_relaxed_digest_tables() {
-    let fixture = BinaryFixture::new(17);
-    let path = fixture.directory.path().join("binary.sqlite");
-    fixture
-        .store
-        .lock()
-        .unwrap()
-        .execute("UPDATE rustx_store SET schema_version=68", [])
-        .unwrap();
-    assert!(matches!(
-        SqliteConversationStore::open_existing(fixture.reference.conversation_id.clone(), &path),
-        Err(ConversationStoreError::SchemaVersionMismatch {
-            stored: 68,
-            expected: crate::sqlite::SQLITE_SCHEMA_VERSION
-        })
-    ));
-    fixture
-        .store
-        .lock()
-        .unwrap()
-        .execute(
-            "UPDATE rustx_store SET schema_version=?1",
-            [crate::sqlite::SQLITE_SCHEMA_VERSION],
-        )
-        .unwrap();
-    fixture.store.lock().unwrap().execute_batch("DROP TABLE canonical_binary_segments; CREATE TABLE canonical_binary_segments(source_id TEXT,block_index INTEGER,segment INTEGER,digest BLOB)").unwrap();
-    assert!(matches!(
-        SqliteConversationStore::open_existing(fixture.reference.conversation_id.clone(), &path),
-        Err(ConversationStoreError::IncompatibleSchema(_))
-    ));
-}
-
-#[test]
-#[cfg(test)]
 fn canonical_binary_index_cannot_reauthenticate_a_modified_native_artifact() {
     let fixture = BinaryFixture::new(SEGMENT_BYTES + 17);
     fixture.overwrite(7, b"changed");

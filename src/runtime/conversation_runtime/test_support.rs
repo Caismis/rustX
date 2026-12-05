@@ -1962,7 +1962,6 @@ pub(super) fn attempt_event(
     crate::events::types::RuntimeEventEnvelope {
         tool_occurrence: None,
         observation: None,
-        schema_version: crate::events::types::EVENT_SCHEMA_VERSION,
         event_id: crate::runtime::identity::EventId::new(event_id),
         sequence: 0,
         conversation_id: conversation_id.clone(),

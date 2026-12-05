@@ -647,7 +647,6 @@ impl Capture {
                         ),
                     },
                     representation,
-                    version: 1,
                     content_revision: 1,
                     readable_end,
                 }
@@ -764,7 +763,6 @@ impl Capture {
                         block_index,
                     },
                     representation,
-                    version: 1,
                     content_revision: 1,
                     readable_end: text.len() as u64,
                 }.into(),

@@ -66,7 +66,7 @@ use crate::events::interaction::{
     normalize_questionnaire_response, validate_interaction_settlement,
     validate_interaction_subject,
 };
-use crate::events::types::{EVENT_SCHEMA_VERSION, RuntimeEvent, RuntimeEventEnvelope};
+use crate::events::types::{RuntimeEvent, RuntimeEventEnvelope};
 use crate::runtime::cancellation::ExecutionCancellation;
 #[cfg(test)]
 use crate::runtime::identity::ToolCallId;
@@ -256,7 +256,6 @@ fn requested_envelope(
     RuntimeEventEnvelope {
         tool_occurrence: None,
         observation: None,
-        schema_version: EVENT_SCHEMA_VERSION,
         event_id: interaction_requested_event_id(&request.id),
         sequence: 0,
         conversation_id: request.conversation_id.clone(),
@@ -283,7 +282,6 @@ fn settled_envelope(
     RuntimeEventEnvelope {
         tool_occurrence: None,
         observation: None,
-        schema_version: EVENT_SCHEMA_VERSION,
         event_id: interaction_settled_event_id(&request.id),
         sequence: 0,
         conversation_id: request.conversation_id.clone(),

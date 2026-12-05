@@ -846,9 +846,6 @@ impl crate::model::uploads::UploadProjectionResolver for SessionUploadResolver {
         let document: super::CatalogDocument =
             serde_json::from_reader(File::open(&self.catalog).map_err(|e| e.to_string())?)
                 .map_err(|e| e.to_string())?;
-        if document.schema_version != super::SESSION_CATALOG_SCHEMA_VERSION {
-            return Err("unsupported upload catalog".into());
-        }
         let session = document
             .sessions
             .values()

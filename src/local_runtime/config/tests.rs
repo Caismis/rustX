@@ -454,22 +454,6 @@ plugins = { "agent_status" = { "enabled" = false }, "todo" = { "enabled" = false
     );
 }
 
-/// An unsupported schema version fails.
-#[test]
-fn unsupported_schema_version_fails() {
-    let json = r#"schema_version = 99
-agent_id = "a"
-
-[agent]
-[agent.model]
-model = "p/m"
-"#;
-    assert!(matches!(
-        CurrentRuntimeConfig::from_toml_slice(json.as_bytes()).expect_err("must fail"),
-        CurrentRuntimeConfigError::UnsupportedSchemaVersion { .. }
-    ));
-}
-
 /// The obsolete array-based `mcpServers` schema is not a valid document.
 #[test]
 fn array_based_mcp_servers_are_rejected() {

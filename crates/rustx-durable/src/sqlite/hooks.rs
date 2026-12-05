@@ -15,7 +15,7 @@ mod schema;
 use budget::Budget;
 pub(super) use budget::HookClock;
 pub(super) use journal::{HookJournal, before_attempt_terminal};
-pub(super) use schema::{create_schema, verify_schema};
+pub(super) use schema::create_schema;
 
 type Error = ConversationStoreError;
 #[expect(

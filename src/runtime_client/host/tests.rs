@@ -46,7 +46,7 @@ use crate::context::{
     AgentStatusClock, AgentStatusConfig, AgentStatusEngine, DefaultTokenEstimator, TokenEstimator,
 };
 use crate::durable::{ConversationStore, SqliteConversationStore};
-use crate::events::types::{EVENT_SCHEMA_VERSION, RuntimeEvent, RuntimeEventEnvelope};
+use crate::events::types::{RuntimeEvent, RuntimeEventEnvelope};
 use crate::message::content::TextBlock;
 use crate::message::types::{
     AssistantContentBlock, AssistantMessageBlock, ContentBlockIndex, MessageBlock,
@@ -759,7 +759,6 @@ fn durable_event(
     RuntimeEventEnvelope {
         tool_occurrence: None,
         observation: None,
-        schema_version: EVENT_SCHEMA_VERSION,
         event_id: EventId::new(event_id),
         sequence: 0,
         conversation_id: conversation_id.clone(),
@@ -1078,7 +1077,6 @@ fn append_auxiliary_test_primary_facts(store: &SqliteConversationStore, ordinal:
     ] {
         store
             .append_event(crate::events::types::RuntimeEventEnvelope {
-                schema_version: crate::events::types::EVENT_SCHEMA_VERSION,
                 event_id: crate::runtime::identity::EventId::new(format!(
                     "cold-audit-primary-{ordinal}-{}",
                     store.auxiliary_audit_cut().unwrap().journal
@@ -4565,7 +4563,6 @@ async fn trace_snapshot_cut_excludes_commits_after_cursor_capture() {
         .append_event(crate::events::RuntimeEventEnvelope {
             tool_occurrence: None,
             observation: None,
-            schema_version: 1,
             event_id: crate::runtime::identity::EventId::new("after-trace-cut"),
             sequence: 0,
             conversation_id: inner.conversation_id.clone(),

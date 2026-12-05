@@ -2252,7 +2252,6 @@ mod tests {
         for ordinal in 0..73 {
             let started = store
                 .append_event(RuntimeEventEnvelope {
-                    schema_version: crate::events::types::EVENT_SCHEMA_VERSION,
                     tool_occurrence: None,
                     observation: None,
                     event_id: EventId::new(format!("started-{ordinal}")),
@@ -2271,7 +2270,6 @@ mod tests {
                 .unwrap();
             let event = store
                 .append_event(RuntimeEventEnvelope {
-                    schema_version: crate::events::types::EVENT_SCHEMA_VERSION,
                     tool_occurrence: None,
                     observation: None,
                     event_id: EventId::new(format!("source-{ordinal}")),
@@ -2354,7 +2352,6 @@ mod tests {
         let commit = |ordinal: usize| {
             store
                 .append_event(RuntimeEventEnvelope {
-                    schema_version: crate::events::types::EVENT_SCHEMA_VERSION,
                     tool_occurrence: None,
                     observation: None,
                     event_id: EventId::new(format!("signal-{ordinal}")),
@@ -2410,7 +2407,6 @@ mod tests {
         let receipt = |sequence| RuntimeEventEnvelope {
             tool_occurrence: None,
             observation: None,
-            schema_version: 1,
             event_id: EventId::new(format!("receipt-{sequence}")),
             sequence,
             conversation_id: ConversationId::new("conv_8307904d-d256-77de-8e8a-63789f0ed1a5"),
@@ -2509,7 +2505,6 @@ mod tests {
         let envelope = |event| RuntimeEventEnvelope {
             tool_occurrence: None,
             observation: None,
-            schema_version: crate::events::types::EVENT_SCHEMA_VERSION,
             event_id: EventId::new(""),
             sequence: 0,
             conversation_id: conversation.clone(),

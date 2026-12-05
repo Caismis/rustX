@@ -274,7 +274,7 @@ export function foldRuntimeEvent(state: Snapshot, event: Event): Snapshot {
     const source=event.content_ref.source;
     if(event.content_ref.conversation_id!==state.conversation_id||source.type!=='live_publication_prefix'
       ||source.component!=='payload'||source.attempt_id!==event.attempt_id||source.message_id!==event.message_id
-      ||source.block_index!==event.block_index||event.content_ref.version!==1
+      ||source.block_index!==event.block_index
       ||event.content_ref.representation!==(event.kind==='tool_call_arguments'?'raw_json_utf8':'utf8_text')) throw new Error('Content advancement source or representation mismatch.');
     const owners=contentBindings(state).filter(binding=>binding.content_ref.source.type==='live_publication_prefix'&&binding.content_ref.source.message_id===event.message_id);
     if(owners.some(binding=>{

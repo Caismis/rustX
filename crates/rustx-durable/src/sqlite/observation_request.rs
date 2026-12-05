@@ -368,9 +368,6 @@ fn started(
         ConversationStoreError::InvalidReference("request is outside native read cut".into())
     })
 }
-pub fn verify_schema(connection: &Connection) -> Result<(), ConversationStoreError> {
-    composed::verify_schema(connection)
-}
 pub fn field_path(path: &[String]) -> Result<String, ConversationStoreError> {
     if path.len() > 256
         || path.iter().any(|part| part.len() > 256)

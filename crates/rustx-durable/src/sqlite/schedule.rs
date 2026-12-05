@@ -23,108 +23,13 @@ fn sql(error: rusqlite::Error) -> ConversationStoreError {
     storage(format!("Scheduler: {error}"))
 }
 pub fn create_schema(connection: &Connection) -> Result<(), ConversationStoreError> {
-    connection.execute_batch("CREATE TABLE schedule_control(id INTEGER PRIMARY KEY CHECK(id=1), next_ordinal INTEGER NOT NULL, generation INTEGER NOT NULL);
-        INSERT INTO schedule_control VALUES(1,0,0);
-        CREATE TABLE schedules(ordinal INTEGER PRIMARY KEY, revision INTEGER NOT NULL, state TEXT NOT NULL, next_due TEXT, completed_at TEXT, snapshot_json TEXT NOT NULL);
-        CREATE INDEX schedules_due ON schedules(state,next_due,ordinal);
-        CREATE INDEX schedules_completed ON schedules(state,completed_at,ordinal);
-        CREATE TABLE schedule_commands(scope_id TEXT NOT NULL,command_id TEXT NOT NULL,request_attempt_id TEXT,digest TEXT NOT NULL,result_json TEXT NOT NULL,PRIMARY KEY(scope_id,command_id),CHECK((scope_id='runtime' AND request_attempt_id IS NULL) OR (scope_id GLOB 'human:*' AND request_attempt_id IS NOT NULL)));
-        CREATE INDEX pending_scheduler_correlation ON pending_inbound(correlation) WHERE correlation GLOB 'scheduler:*';").map_err(sql)
-}
-pub fn verify_schema(connection: &Connection) -> Result<(), ConversationStoreError> {
-    for (table, expected) in [
-        (
-            "schedule_control",
-            &["id", "next_ordinal", "generation"][..],
-        ),
-        (
-            "schedules",
-            &[
-                "ordinal",
-                "revision",
-                "state",
-                "next_due",
-                "completed_at",
-                "snapshot_json",
-            ][..],
-        ),
-        (
-            "schedule_commands",
-            &[
-                "scope_id",
-                "command_id",
-                "request_attempt_id",
-                "digest",
-                "result_json",
-            ][..],
-        ),
-    ] {
-        let columns = connection
-            .prepare(&format!("PRAGMA table_info({table})"))
-            .map_err(sql)?
-            .query_map([], |row| row.get::<_, String>(1))
-            .map_err(sql)?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(sql)?;
-        if columns != expected {
-            return Err(ConversationStoreError::IncompatibleSchema(format!(
-                "invalid {table} columns"
-            )));
-        }
-    }
-    for (table, column) in [("schedule_control", "id"), ("schedules", "ordinal")] {
-        let keys = connection
-            .prepare("SELECT name FROM pragma_table_info(?1) WHERE pk>0 ORDER BY pk")
-            .map_err(sql)?
-            .query_map([table], |row| row.get::<_, String>(0))
-            .map_err(sql)?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(sql)?;
-        if keys != [column] {
-            return Err(ConversationStoreError::IncompatibleSchema(format!(
-                "invalid {table} primary key"
-            )));
-        }
-    }
-    super::schema::shape::verify_unique_columns(
-        connection,
-        "schedule_commands",
-        &["scope_id", "command_id"],
-    )?;
-    for (index, expected) in [
-        ("schedules_due", &["state", "next_due", "ordinal"][..]),
-        (
-            "schedules_completed",
-            &["state", "completed_at", "ordinal"][..],
-        ),
-        ("pending_scheduler_correlation", &["correlation"][..]),
-    ] {
-        let columns = connection
-            .prepare(&format!("PRAGMA index_info({index})"))
-            .map_err(sql)?
-            .query_map([], |row| row.get::<_, String>(2))
-            .map_err(sql)?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(sql)?;
-        if columns != expected {
-            return Err(ConversationStoreError::IncompatibleSchema(format!(
-                "invalid {index} index"
-            )));
-        }
-    }
-    let partial: String = connection
-        .query_row(
-            "SELECT sql FROM sqlite_master WHERE name='pending_scheduler_correlation'",
-            [],
-            |row| row.get(0),
-        )
-        .map_err(sql)?;
-    if !partial.ends_with("WHERE correlation GLOB 'scheduler:*'") {
-        return Err(ConversationStoreError::IncompatibleSchema(
-            "invalid Scheduler pending predicate".into(),
-        ));
-    }
-    Ok(())
+    connection.execute_batch("CREATE TABLE IF NOT EXISTS schedule_control(id INTEGER PRIMARY KEY CHECK(id=1), next_ordinal INTEGER NOT NULL, generation INTEGER NOT NULL);
+        INSERT OR IGNORE INTO schedule_control VALUES(1,0,0);
+        CREATE TABLE IF NOT EXISTS schedules(ordinal INTEGER PRIMARY KEY, revision INTEGER NOT NULL, state TEXT NOT NULL, next_due TEXT, completed_at TEXT, snapshot_json TEXT NOT NULL);
+        CREATE INDEX IF NOT EXISTS schedules_due ON schedules(state,next_due,ordinal);
+        CREATE INDEX IF NOT EXISTS schedules_completed ON schedules(state,completed_at,ordinal);
+        CREATE TABLE IF NOT EXISTS schedule_commands(scope_id TEXT NOT NULL,command_id TEXT NOT NULL,request_attempt_id TEXT,digest TEXT NOT NULL,result_json TEXT NOT NULL,PRIMARY KEY(scope_id,command_id),CHECK((scope_id='runtime' AND request_attempt_id IS NULL) OR (scope_id GLOB 'human:*' AND request_attempt_id IS NOT NULL)));
+        CREATE INDEX IF NOT EXISTS pending_scheduler_correlation ON pending_inbound(correlation) WHERE correlation GLOB 'scheduler:*';").map_err(sql)
 }
 fn invalid(reason: impl Into<String>) -> ScheduleCommandResult {
     ScheduleCommandResult::Invalid {

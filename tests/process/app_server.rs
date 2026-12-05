@@ -5938,7 +5938,7 @@ async fn app_server_startup_repairs_the_user_source_before_process_policy() {
         // Strictly, every one of these rejects the document before policy
         // parsing; the process policy itself is authored and must survive.
         let original = format!(
-            "schema_version = 8\nlegacy_root = true\n{valid}\n[app_server]\nmax_connections = 7\nfuture_isolation = \"none\"\n"
+            "legacy_root = true\n{valid}\n[app_server]\nmax_connections = 7\nfuture_isolation = \"none\"\n"
         );
         std::fs::write(&authored, &original).unwrap();
         let cwd_source = f.root.path().join("rustx.toml");
@@ -5977,7 +5977,6 @@ async fn app_server_startup_repairs_the_user_source_before_process_policy() {
         assert_eq!(
             receipt.changes,
             vec![
-                ConfigRepairChange::UpdatedSchemaVersion { from: 8, to: 14 },
                 ConfigRepairChange::RemovedField { object_path: String::new() },
                 ConfigRepairChange::RemovedField {
                     object_path: "app_server".into()

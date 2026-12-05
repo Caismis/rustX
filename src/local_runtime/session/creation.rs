@@ -5,7 +5,6 @@
 use super::CatalogDocument;
 use super::PersistedSession;
 use super::RetiredIdentities;
-use super::SESSION_CATALOG_SCHEMA_VERSION;
 use super::SessionCatalog;
 use super::SessionError;
 use super::SessionNode;
@@ -209,7 +208,6 @@ impl SessionCatalog {
             retired: RetiredIdentities::default(),
             upload_preparations: BTreeMap::new(),
             deletions: BTreeMap::new(),
-            schema_version: SESSION_CATALOG_SCHEMA_VERSION,
             generation: 0,
             next_session_ordinal: 2,
             next_node_ordinal: 2,

@@ -793,16 +793,16 @@ these distinct authorities:
 - Conversation Surface: immutable `SurfaceOp` history and exact revisions;
 - Request Snapshots: immutable non-history inputs for one actual `RequestId`;
 - Event Journal: typed append-only execution facts, ordered by durable event
-  sequence, with schema version, references, and terminal uniqueness;
+  sequence, with references and terminal uniqueness;
 - current Surface/checkpoint metadata: bounded bootstrap/index state only.
 
 The mailbox is process-local coordination/wakeup, and Runtime Client state is
 projection/control only. There is no full transcript, `ConversationRecord`,
 request-message copy, generic repository, or client recovery cache.
 
-M8 introduced development schema version 1. The current store gate is defined
-by `SQLITE_SCHEMA_VERSION`; incompatible files fail explicitly at open. There is no migration
-framework, legacy reader, fallback, or dual write.
+M8 introduced the durable store. It carries no on-disk format version: opening an
+existing database creates any missing schema objects idempotently. There is no
+migration framework, legacy reader, fallback, or dual write.
 File-backed SQLite uses WAL, `synchronous=NORMAL`, foreign keys, and the bounded
 writer busy handler. Commit is the local publication/process-crash durability
 linearization point with a healthy OS/filesystem. Machine failure can lose recent
@@ -1220,9 +1220,9 @@ and mode mismatches are refused. The limits and the digest definition live once 
 the live path and the durable path cannot drift and a future PostgreSQL
 backend reuses the same contract.
 
-The durable event vocabulary changed incompatibly, so
-`SQLITE_SCHEMA_VERSION` is now 43 (see [native contributions](native-context-contributions.md)).
-The historical milestones below describe the earlier schema changes. Version 10 froze the structured
+The durable event vocabulary changed incompatibly, and the store has no format
+version to bump (see [native contributions](native-context-contributions.md)).
+The historical milestones below describe what each change introduced. Version 10 froze the structured
 Questionnaire interaction audit vocabulary introduced by Issue #126; version
 11 added typed Agent Status generation metadata to canonical status messages;
 version 12 added canonical-message-coupled Agent Status emission facts,
@@ -1231,8 +1231,9 @@ sequence. Version 13 adds per-request retry correlation and failed-request
 usage. Version 14 adds the typed cancellation phase to canonical tool
 results. Version 15 adds the pending unresolved-output Publication Stream
 pointer and frozen request-only carryover/anchor fields in Request Snapshots.
-Version 14 and every older development database are rejected at open.
-There is no migration and no compatibility layer.
+The durable store now carries no on-disk format version: opening an existing
+database creates any missing schema objects idempotently. There is no migration
+and no compatibility layer.
 
 Exit criteria (met): durable-before-prompt proved inside the publication
 callback; `requested < settled(approved) < ToolExecutionStarted` proved on
@@ -1436,9 +1437,8 @@ explicitly best-effort observability only: an append failure does not alter
 Workflow control flow or terminal authority. A successful Workflow child
 atomically records its validated value with the native child terminal fact,
 while failed/cancelled children use the dedicated terminal settlement
-transition; neither creates parent delivery. The durable SQLite
-schema is intentionally bumped to version 19 so older runtimes cannot decode
-the new event vocabulary. There is no
+transition; neither creates parent delivery. The durable store carries no format
+version, so the new event vocabulary is not gated by one. There is no
 durable Workflow resume, crash replay, Workflow-local scheduler, Canvas, or
 generic DSL. Deterministic unit and real-provider conformance tests cover
 admission, compilation, output terminalization, Branch/Parallel semantics,

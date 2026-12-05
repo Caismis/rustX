@@ -4,7 +4,6 @@ use crate::ProjectionStore;
 use crate::RequestStore;
 use crate::store::canonical::CanonicalStore;
 use chrono::TimeZone;
-use rustx_types::events::types::EVENT_SCHEMA_VERSION;
 use rustx_types::events::types::RuntimeEvent;
 use rustx_types::events::types::RuntimeEventEnvelope;
 
@@ -90,7 +89,6 @@ fn auxiliary_envelope(
     RuntimeEventEnvelope {
         tool_occurrence: None,
         observation: None,
-        schema_version: EVENT_SCHEMA_VERSION,
         event_id: EventId::new(event_id),
         sequence: 0,
         conversation_id: store.conversation_id().clone(),
@@ -1743,28 +1741,6 @@ fn auxiliary_request_cannot_reuse_an_agent_request_owner() {
             .unwrap()
             .is_none()
     );
-}
-
-#[test]
-fn schema_70_is_rejected_without_rewriting_the_database() {
-    let (directory, store) = initialized_store();
-    let conversation_id = store.conversation_id().clone();
-    let path = directory.path().join("auxiliary.sqlite");
-    store
-        .lock()
-        .unwrap()
-        .execute("UPDATE rustx_store SET schema_version=70 WHERE id=1", [])
-        .unwrap();
-    drop(store);
-    let before = std::fs::read(&path).unwrap();
-    assert!(matches!(
-        SqliteConversationStore::open(conversation_id, &path),
-        Err(ConversationStoreError::SchemaVersionMismatch {
-            stored: 70,
-            expected: SQLITE_SCHEMA_VERSION
-        })
-    ));
-    assert_eq!(std::fs::read(path).unwrap(), before);
 }
 
 #[test]

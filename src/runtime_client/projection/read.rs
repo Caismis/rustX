@@ -889,7 +889,6 @@ impl RuntimeClientProjection {
             || attempt_id != expected_attempt
             || turn_id != expected_turn
             || publication_request_id != expected_request
-            || reference.version != 1
             || reference.content_revision > scope.revision
         {
             return Err(RuntimeClientError::ContentSourceUnavailable);

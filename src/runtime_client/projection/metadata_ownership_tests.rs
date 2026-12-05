@@ -125,7 +125,6 @@ fn binding(draft: &PublicationDraft, message: &MessageBlock, path: Vec<String>) 
                 block_index: ContentBlockIndex::new(0),
             },
             representation: ContentRepresentation::Utf8Text,
-            version: 1,
             content_revision: 1,
             readable_end: 7,
         }.into(),

@@ -9,6 +9,9 @@ use sha2::{Digest, Sha256};
 // identity must also remain sealed: a changed identity cannot let a future
 // request adopt unrelated members. These durable triggers also observe edits
 // made through another connection or after reopen.
+// The stored `sqlite_schema.sql` text is the canonical form below: it is what
+// the trigger whitelist compares against, so `IF NOT EXISTS` is applied only
+// at creation.
 pub const INVALIDATIONS: [&str; 4] = [
     "CREATE TRIGGER request_trace_definition_inserted AFTER INSERT ON request_trace_definitions WHEN (SELECT complete FROM request_trace_catalog_versions WHERE id=NEW.catalog_id)=1 BEGIN UPDATE request_trace_catalog_versions SET complete=0 WHERE id=NEW.catalog_id; END",
     "CREATE TRIGGER request_trace_definition_updated AFTER UPDATE ON request_trace_definitions BEGIN UPDATE request_trace_catalog_versions SET complete=0 WHERE id IN (OLD.catalog_id,NEW.catalog_id); END",
@@ -19,7 +22,7 @@ pub const INVALIDATIONS: [&str; 4] = [
 pub fn create_schema(connection: &Connection) -> Result<(), ConversationStoreError> {
     for sql in INVALIDATIONS {
         connection
-            .execute_batch(sql)
+            .execute_batch(&sql.replacen("CREATE TRIGGER ", "CREATE TRIGGER IF NOT EXISTS ", 1))
             .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
     }
     Ok(())

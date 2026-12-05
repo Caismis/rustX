@@ -302,27 +302,6 @@ fn nonfinite_progress_keeps_its_exact_overlay_instead_of_typed_reconstruction() 
 }
 
 #[test]
-fn deferred_native_event_schema_refuses_the_old_overlay_database() {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("old-event-overlay.sqlite");
-    let id = ConversationId::generate();
-    let store = SqliteConversationStore::open(id.clone(), &path).unwrap();
-    store
-        .lock()
-        .unwrap()
-        .execute("UPDATE rustx_store SET schema_version=88", [])
-        .unwrap();
-    drop(store);
-    assert!(matches!(
-        SqliteConversationStore::open_existing(id, &path),
-        Err(ConversationStoreError::SchemaVersionMismatch {
-            stored: 88,
-            expected: crate::sqlite::SQLITE_SCHEMA_VERSION
-        })
-    ));
-}
-
-#[test]
 fn t08_t14_t19_event_probe_pruning_preserves_original_progress_sources_and_large_id_deferral() {
     for giant_ids in [false, true] {
         let store = store();
@@ -1029,28 +1008,6 @@ fn inline_journal_source_failure_preserves_the_authoritative_event() {
         )
         .unwrap();
     assert!(unavailable);
-}
-
-#[test]
-fn inline_journal_schema_rejects_previous_layout_without_migration() {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("previous-journal.sqlite");
-    let conversation = ConversationId::generate();
-    {
-        let store = SqliteConversationStore::open(conversation.clone(), &path).unwrap();
-        store
-            .lock()
-            .unwrap()
-            .execute("UPDATE rustx_store SET schema_version=75", [])
-            .unwrap();
-    }
-    assert!(matches!(
-        SqliteConversationStore::open_existing(conversation, &path),
-        Err(ConversationStoreError::SchemaVersionMismatch {
-            stored: 75,
-            expected: crate::sqlite::SQLITE_SCHEMA_VERSION
-        })
-    ));
 }
 
 #[test]

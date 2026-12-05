@@ -379,7 +379,7 @@ fn bounded_work_projection_owner_seeks_past_a_long_unrelated_tail() {
             ))
             .unwrap();
         let connection = store.lock().unwrap();
-        connection.execute("WITH RECURSIVE n(x) AS (VALUES(2) UNION ALL SELECT x+1 FROM n WHERE x<=?1) INSERT INTO events(sequence,event_id,schema_version,conversation_id,event_timestamp,event_json) SELECT x,'unrelated-'||x,1,(SELECT conversation_id FROM rustx_store WHERE id=1),'time','{\"event\":{\"type\":\"unrelated\"}}' FROM n", [size]).unwrap();
+        connection.execute("WITH RECURSIVE n(x) AS (VALUES(2) UNION ALL SELECT x+1 FROM n WHERE x<=?1) INSERT INTO events(sequence,event_id,conversation_id,event_timestamp,event_json) SELECT x,'unrelated-'||x,(SELECT conversation_id FROM rustx_store WHERE id=1),'time','{\"event\":{\"type\":\"unrelated\"}}' FROM n", [size]).unwrap();
         found.push((
             size,
             query_work::measure(
@@ -480,7 +480,6 @@ fn bounded_work_message_pages_preserve_cuts_gaps_and_wrong_kinds() {
 
 #[test]
 fn bounded_work_append_revision_uses_canonical_metadata_and_survives_reopen() {
-    use crate::sqlite::schema::shape::verify_schema_shape;
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("store.sqlite");
     let conversation = ConversationId::generate();
@@ -505,43 +504,14 @@ fn bounded_work_append_revision_uses_canonical_metadata_and_survives_reopen() {
     }
     assert!(expected[2].is_some());
     assert_eq!(expected[3], None);
-    {
-        let connection = store.lock().unwrap();
-        for name in [
-            "message_ledger_human_activity_idx",
-            "message_ledger_transcript_position_idx",
-            "publication_streams_owner_idx",
-            "publication_proposals_call_idx",
-        ] {
-            connection
-                .execute_batch(&format!("SAVEPOINT bad_index; DROP INDEX {name}"))
-                .unwrap();
-            assert!(verify_schema_shape(&connection).is_err());
-            connection
-                .execute_batch("ROLLBACK TO bad_index; RELEASE bad_index")
-                .unwrap();
-        }
-    }
     drop(store);
-    let store = SqliteConversationStore::open_existing(conversation.clone(), &path).unwrap();
+    let store = SqliteConversationStore::open_existing(conversation, &path).unwrap();
     for (id, expected) in ids.into_iter().zip(expected) {
         assert_eq!(
             store.message_append_revision(&MessageId::new(id)).unwrap(),
             expected
         );
     }
-    drop(store);
-    Connection::open(&path)
-        .unwrap()
-        .execute(
-            "UPDATE rustx_store SET schema_version=?1",
-            [SQLITE_SCHEMA_VERSION - 1],
-        )
-        .unwrap();
-    assert!(matches!(
-        SqliteConversationStore::open_existing(conversation, &path),
-        Err(ConversationStoreError::SchemaVersionMismatch { .. })
-    ));
 }
 
 #[test]
@@ -803,7 +773,7 @@ fn bounded_work_projection_owner_preserves_every_terminal_kind_and_latest_transi
         },
     );
     event.sequence = 2;
-    connection.execute("INSERT INTO events(sequence,event_id,schema_version,conversation_id,event_timestamp,attempt_id,event_json) VALUES(2,'later',1,?1,'time',?2,?3)", params![store.conversation_id().as_str(), attempt.as_str(), serde_json::to_string(&event).unwrap()]).unwrap();
+    connection.execute("INSERT INTO events(sequence,event_id,conversation_id,event_timestamp,attempt_id,event_json) VALUES(2,'later',?1,'time',?2,?3)", params![store.conversation_id().as_str(), attempt.as_str(), serde_json::to_string(&event).unwrap()]).unwrap();
     assert_eq!(
         projection::owner(&connection, Some(&attempt))
             .unwrap()
@@ -856,7 +826,7 @@ fn bounded_work_workflow_tool_parent_seeks_kind_without_a_turn_prefix_gap() {
     for size in HISTORY_SIZES {
         let store = store();
         let connection = store.lock().unwrap();
-        connection.execute("WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<=?1) INSERT INTO events(sequence,event_id,schema_version,conversation_id,event_timestamp,attempt_id,turn_id,event_json) SELECT x,'tool-parent-'||x,1,(SELECT conversation_id FROM rustx_store WHERE id=1),'time','attempt',CAST(x AS TEXT),json_object('event',json_object('type','tool_execution_failed','tool_call_id','reused')) FROM n", [size]).unwrap();
+        connection.execute("WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<=?1) INSERT INTO events(sequence,event_id,conversation_id,event_timestamp,attempt_id,turn_id,event_json) SELECT x,'tool-parent-'||x,(SELECT conversation_id FROM rustx_store WHERE id=1),'time','attempt',CAST(x AS TEXT),json_object('event',json_object('type','tool_execution_failed','tool_call_id','reused')) FROM n", [size]).unwrap();
         let empty = query_work::measure(
             &connection,
             workflow_trace::TOOL_START_SQL,
@@ -886,7 +856,7 @@ fn bounded_work_turn_prompt_and_holes_seek_exact_owner_and_old_cut() {
     for size in HISTORY_SIZES {
         let store = store();
         let connection = store.lock().unwrap();
-        connection.execute("WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<?1) INSERT INTO events(sequence,event_id,schema_version,conversation_id,event_timestamp,attempt_id,event_json,observation_kind,observation_turn_prompt,observation_turn_prompt_positive) SELECT x,'prompt-'||x,1,(SELECT conversation_id FROM rustx_store WHERE id=1),'time','chosen','{}','inbound_turn_adopted',CAST('chosen' AS BLOB),1 FROM n", [size]).unwrap();
+        connection.execute("WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<?1) INSERT INTO events(sequence,event_id,conversation_id,event_timestamp,attempt_id,event_json,observation_kind,observation_turn_prompt,observation_turn_prompt_positive) SELECT x,'prompt-'||x,(SELECT conversation_id FROM rustx_store WHERE id=1),'time','chosen','{}','inbound_turn_adopted',CAST('chosen' AS BLOB),1 FROM n", [size]).unwrap();
         let winner = query_work::measure(
             &connection,
             observation_turn::TURN_PROMPT_SQL,
@@ -923,7 +893,7 @@ fn bounded_work_turn_prompt_and_holes_seek_exact_owner_and_old_cut() {
         connection
             .execute("UPDATE events SET attempt_id='other' WHERE sequence=1", [])
             .unwrap();
-        connection.execute("INSERT INTO events(sequence,event_id,schema_version,conversation_id,event_timestamp,event_json,observation_kind) VALUES(?1,'global-gap',1,(SELECT conversation_id FROM rustx_store WHERE id=1),'time','{}','inbound_turn_adopted')", [size+1]).unwrap();
+        connection.execute("INSERT INTO events(sequence,event_id,conversation_id,event_timestamp,event_json,observation_kind) VALUES(?1,'global-gap',(SELECT conversation_id FROM rustx_store WHERE id=1),'time','{}','inbound_turn_adopted')", [size+1]).unwrap();
         assert!(
             connection
                 .query_row(observation_turn::TURN_PROMPT_HOLES_SQL, values, |row| row

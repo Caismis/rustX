@@ -136,7 +136,6 @@ pub fn auxiliary_settlement_envelope(
     Ok(RuntimeEventEnvelope {
         tool_occurrence: None,
         observation: None,
-        schema_version: rustx_types::events::types::EVENT_SCHEMA_VERSION,
         event_id,
         sequence: 0,
         conversation_id,

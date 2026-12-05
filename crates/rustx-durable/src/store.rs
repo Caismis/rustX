@@ -76,16 +76,6 @@ pub enum ConversationStoreError {
     /// inferred from the current Ledger: neither a shorter prefix nor an
     /// empty replacement of a non-empty bootstrap is accepted.
     InitialHistoryMismatch,
-    /// The database was created by an incompatible development schema.
-    SchemaVersionMismatch {
-        /// The schema version found in the database.
-        stored: i64,
-        /// The only schema version this build accepts.
-        expected: i64,
-    },
-    /// The database advertises the current version but does not have the
-    /// complete schema shape required by that version.
-    IncompatibleSchema(String),
     /// A durable reference points at a fact that is not present.
     InvalidReference(String),
     /// A valid competing activation replaced the expected Projection Head.
@@ -151,13 +141,6 @@ impl core::fmt::Display for ConversationStoreError {
                 f,
                 "the re-supplied initial canonical messages do not equal the durable bootstrap initial-history identity"
             ),
-            Self::SchemaVersionMismatch { stored, expected } => write!(
-                f,
-                "incompatible durable schema version {stored}; this build requires {expected}"
-            ),
-            Self::IncompatibleSchema(detail) => {
-                write!(f, "incompatible durable schema shape: {detail}")
-            }
             Self::InvalidReference(message) => write!(f, "invalid durable reference: {message}"),
             Self::ProjectionHeadChanged => write!(f, "the expected projection head was replaced"),
             Self::InvalidContentRange => write!(f, "invalid content byte range"),

@@ -6,14 +6,14 @@ use super::{
     AuxiliaryAuditCut, AuxiliaryAuditFact, AuxiliaryCallId, AuxiliaryCallStart,
     AuxiliaryCallStartCommit, AuxiliaryCommitDisposition, AuxiliaryRequestStart,
     AuxiliaryRequestStartCommit, AuxiliarySettlementCommit, AuxiliaryWriteFailure, Connection,
-    ConversationStoreError, DateTime, EVENT_SCHEMA_VERSION, ModelRequestOwner, RequestId,
-    RuntimeEvent, RuntimeEventEnvelope, SqliteConversationStore, Transaction, TransactionBehavior,
-    Utc, audit_fact_bytes, call_audit_at_tx, call_row_tx, call_start_matches,
-    call_started_event_id, event_at_connection, has_call_journal_fact_tx, insert_audit_fact_tx,
-    journal_prefix, owner_row_tx, params, persist_event_tx, request_audit_at_tx, request_row_query,
-    request_row_tx, request_start_matches, request_started_event_id, require_audit_fact,
-    same_terminal_envelope, seq_to_i64, storage, validate_call_start_input,
-    validate_request_start_input, validate_settlement_pair, validate_terminal_envelope_shape,
+    ConversationStoreError, DateTime, ModelRequestOwner, RequestId, RuntimeEvent,
+    RuntimeEventEnvelope, SqliteConversationStore, Transaction, TransactionBehavior, Utc,
+    audit_fact_bytes, call_audit_at_tx, call_row_tx, call_start_matches, call_started_event_id,
+    event_at_connection, has_call_journal_fact_tx, insert_audit_fact_tx, journal_prefix,
+    owner_row_tx, params, persist_event_tx, request_audit_at_tx, request_row_query, request_row_tx,
+    request_start_matches, request_started_event_id, require_audit_fact, same_terminal_envelope,
+    seq_to_i64, storage, validate_call_start_input, validate_request_start_input,
+    validate_settlement_pair, validate_terminal_envelope_shape,
 };
 
 pub fn run_auxiliary_write<T>(
@@ -127,7 +127,6 @@ impl SqliteConversationStore {
             let event = RuntimeEventEnvelope {
                 tool_occurrence: None,
                 observation: None,
-                schema_version: EVENT_SCHEMA_VERSION,
                 event_id: call_started_event_id(&start.call_id),
                 sequence: 0,
                 conversation_id: self.conversation_id.clone(),
@@ -277,7 +276,6 @@ impl SqliteConversationStore {
             let event = RuntimeEventEnvelope {
                 tool_occurrence: None,
                 observation: None,
-                schema_version: EVENT_SCHEMA_VERSION,
                 event_id: request_started_event_id(&start.request_id),
                 sequence: 0,
                 conversation_id: self.conversation_id.clone(),

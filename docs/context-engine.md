@@ -616,7 +616,7 @@ that validated frozen input without contributor, upload, image or preflight resa
 
 ## Bounded historical activation eligibility
 
-SQLite schema 60 stores immutable activation identity, checkpoint identity, activation
+The store keeps immutable activation identity, checkpoint identity, activation
 Ledger frontier, destination-visible Journal position and installation identity as small
 normalized coordinates. This is the durable eligibility representation, cross-checked
 against committed Journal/installation anchors; JSON is selected content, never an alternate

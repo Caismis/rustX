@@ -1396,11 +1396,10 @@ fn subagent_terminal_provenance_revalidates_the_embedded_subagent_identity() {
             .expect("transaction");
         transaction
             .execute(
-                "INSERT INTO events(sequence,event_id,schema_version,conversation_id,attempt_id,turn_id,event_json,event_timestamp) VALUES(?1,?2,?3,?4,NULL,NULL,?5,json_extract(?5,'$.timestamp'))",
+                "INSERT INTO events(sequence,event_id,conversation_id,attempt_id,turn_id,event_json,event_timestamp) VALUES(?1,?2,?3,NULL,NULL,?4,json_extract(?4,'$.timestamp'))",
                 params![
                     1i64,
                     malformed.event_id.as_str(),
-                    i64::from(malformed.schema_version),
                     conversation_id.as_str(),
                     encode(&malformed, "raw subagent ownership").expect("encode")
                 ],

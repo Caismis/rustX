@@ -112,7 +112,6 @@ pub(super) fn documents(request: &InitializationRequest) -> Result<[Vec<u8>; 1],
     let selected = crate::model::catalog::ModelRef::parse(&format!("{provider}/{}", model.id))
         .map_err(|_| "invalid model reference")?;
     let catalog = Catalog {
-        schema_version: crate::model::catalog::MODEL_CATALOG_SCHEMA_VERSION,
         models: BTreeMap::from([(selected.to_string(), model)]),
         providers: BTreeMap::from([(
             provider.into(),

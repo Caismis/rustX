@@ -492,29 +492,6 @@ fn missing_member_cannot_claim_absence_or_be_repaired_by_catalog_reuse() {
 }
 
 #[test]
-fn catalog_schema_requires_every_durable_invalidation_trigger() {
-    let store = store();
-    let connection = store.lock().unwrap();
-    for sql in super::catalog::INVALIDATIONS {
-        connection
-            .execute_batch("SAVEPOINT missing_catalog_trigger")
-            .unwrap();
-        let name = sql.split_whitespace().nth(2).unwrap();
-        connection
-            .execute_batch(&format!("DROP TRIGGER {name}"))
-            .unwrap();
-        assert!(matches!(
-            super::verify_schema(&connection),
-            Err(ConversationStoreError::IncompatibleSchema(_))
-        ));
-        connection
-            .execute_batch("ROLLBACK TO missing_catalog_trigger; RELEASE missing_catalog_trigger")
-            .unwrap();
-        super::verify_schema(&connection).unwrap();
-    }
-}
-
-#[test]
 fn event_guard_accepts_exact_catalog_programs_and_rejects_a_same_named_custom_trigger() {
     let store = store();
     let connection = store.lock().unwrap();

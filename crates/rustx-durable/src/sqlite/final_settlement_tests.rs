@@ -683,37 +683,6 @@ fn final_model_rejects_foreign_envelopes_and_wrong_terminal_without_partial_fact
     }
 }
 
-#[test]
-fn independent_final_commit_schema_is_refused_without_rewriting() {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("independent-final.sqlite");
-    let conversation = ConversationId::generate();
-    let store = SqliteConversationStore::open(conversation.clone(), &path).unwrap();
-    store.initialize(&[]).unwrap();
-    store
-        .conn
-        .lock()
-        .unwrap()
-        .execute("UPDATE rustx_store SET schema_version=74", [])
-        .unwrap();
-    drop(store);
-    assert!(matches!(
-        SqliteConversationStore::open_existing(conversation, &path),
-        Err(ConversationStoreError::SchemaVersionMismatch {
-            stored: 74,
-            expected: crate::sqlite::SQLITE_SCHEMA_VERSION
-        })
-    ));
-    let connection = Connection::open(&path).unwrap();
-    assert_eq!(
-        connection
-            .query_row("SELECT schema_version FROM rustx_store", [], |row| row
-                .get::<_, i64>(0))
-            .unwrap(),
-        74
-    );
-}
-
 type FinalReadiness = (Vec<(u64, bool, bool)>, Vec<(u64, bool)>);
 fn final_readiness(store: &SqliteConversationStore) -> FinalReadiness {
     let connection = store.lock().unwrap();

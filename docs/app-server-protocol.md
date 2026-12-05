@@ -50,7 +50,7 @@ asset URLs. Servers and clients upgrade together; no older envelope is retained.
 Version 76 makes API format a Provider property in source settings: Provider
 views and writes carry `protocol`, while authored Models inherit it and reject
 a separate protocol field. Resolved invocation views still report the actual
-protocol. The native document formats are Runtime schema 13 and catalog schema 2;
+protocol. The native runtime and catalog documents carry no format version;
 clients and native servers must upgrade together.
 
 App Server v85 / Runtime Client v91 provide shared writable clients of one native
@@ -446,9 +446,9 @@ Sessions.
 The historical v21/v52 revision introduced `completed_process` on transcript
 entries, using committed Assistant identities and exact Tool occurrence owners
 to identify a successful Attempt and its final response. v27/v53 replaced that
-field with `turn_process`, extending the semantic owner across outcomes. SQLite
-schema 44 retains exact completed-process members in lineage provenance,
-remapped by the native copy owner; this selective lineage policy is unchanged.
+field with `turn_process`, extending the semantic owner across outcomes. The store
+retains exact completed-process members in lineage provenance, remapped by the
+native copy owner; this selective lineage policy is unchanged.
 
 The v20 Trace predecessor/catalog vocabulary from #394 is retained unchanged.
 
@@ -1616,9 +1616,9 @@ native snapshot. Pending mutation invalidates loaded Web transcript windows so
 removed entries cannot survive a historical-page merge. Recovery reconstructs
 only committed rows and revisions; no browser queue is persisted.
 
-The pending revision column advances the SQLite store schema to 38. As with the
-other pre-1.0 schema changes, older stores are refused explicitly; no migration
-or compatibility representation is introduced.
+The pending revision column was one of the earlier pre-1.0 schema changes; the
+store now carries no format version and no migration or compatibility
+representation is introduced.
 
 Native Runtime Client version 37 introduced the mandatory pending revision and
 `pending_inbound_changed` event. Current version 68 retains both with no
@@ -1861,8 +1861,7 @@ writes a source for repair: `configuration/sourcesRead` stays a read.
 type ConfigRepairChange =
   | { kind: "removed_field"; object_path: string } // "" is the document root
   | { kind: "removed_native_tool"; position: number; name: string | null;
-      reason: "unknown" | "duplicate" | "agent_control" | "plugin_owned" }
-  | { kind: "updated_schema_version"; from: number; to: number };
+      reason: "unknown" | "duplicate" | "agent_control" | "plugin_owned" };
 
 interface ConfigRepairReceipt {
   id: string;                 // one repair occurrence within this authority
@@ -2107,14 +2106,14 @@ resolves missing results against exact canonical Assistant blocks; synthesized
 results carry that occurrence before commit. Canonical history alone therefore
 contains every call/result relationship, without source execution events.
 
-SQLite schema **43** retains `canonical_tool_calls` only as a derived index. Its
+The store retains `canonical_tool_calls` only as a derived index. Its
 primary key is `(assistant_message_id, block_index)`; Assistant/call and result
 MessageId uniqueness constraints prevent duplicate provider IDs within one
 Assistant and duplicate settlement. Tool commits validate the exact indexed
 occurrence, call ID and Tool ID, then insert the canonical result and link its
 MessageId atomically. The index is reproducible from canonical messages. No active
-Surface search discovers result ownership. Schemas 38/39 are refused without
-migration, dual decoding, backfill or fallback JSON scanning.
+Surface search discovers result ownership. There is no migration, dual decoding,
+backfill or fallback JSON scanning.
 
 Clone, fork and tree copies remap canonical MessageIds and each result's
 `occurrence.assistant_message_id`, preserving block positions and provider IDs.
@@ -2571,8 +2570,9 @@ the synchronization.
 
 The internal Runtime Client vocabulary is v91. Only App Server v85 clients
 are generated; earlier versions are rejected, with no aliases or compatibility
-decoder. The current storage/control formats are Event envelope 1, SQLite 116, Session
-catalog 21 and subagent IPC v40. The child specification freezes MCP Resource source
+decoder. The SQLite store, the session catalog, the runtime configuration
+document and the event envelope carry no format version; the current internal
+child control format is subagent IPC v42. The child specification freezes MCP Resource source
 authority independently of ordinary Tool identities. Child file and artifact reads use the registered
 child Conversation and the parent attachment's native delivery authority.
 
@@ -2675,7 +2675,7 @@ assigned by the native catalog. Session creation and active-node replacement
 persist the new catalog commit generation with the active-node selection at the
 catalog rename visibility point. Metadata changes and repeated selection retain
 the generation. A → B → A therefore has three distinct ownership generations.
-Catalog schema 15 requires this field; older development catalogs are refused.
+The catalog requires this field and carries no format version.
 `session/switchNode` retires the old resident runtime, commits the selected node
 and its ownership, then composes the successor runtime. Failed composition does
 not roll back the committed selection. Cold attachment and history reads do not
@@ -2782,9 +2782,9 @@ wire upload recoverable through repeatable `session/uploadStatus` reads, includi
 after a lost carrier acknowledgment.
 
 Web and TUI negotiate only `rustx.app-server.v85`; v61 and older peers are
-rejected explicitly. The current native contracts are Runtime Client v91,
-Session catalog schema 22 and SQLite schema 118. There are no old policy fields, alternate upload paths
-or compatibility handlers. See [Session-owned workspace uploads](session-uploads.md).
+rejected explicitly. The current native contracts are Runtime Client v91, with a
+catalog document and SQLite store that carry no format version. There are no old
+policy fields, alternate upload paths or compatibility handlers. See [Session-owned workspace uploads](session-uploads.md).
 
 ## Workflow file authoring (Issue #491)
 

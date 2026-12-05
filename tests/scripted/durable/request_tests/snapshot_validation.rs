@@ -187,7 +187,7 @@ fn t14_t19_snapshot_reuse_preserves_original_provider_validation_errors_and_prec
         "UPDATE request_snapshot_payloads SET started_sequence=started_sequence+1",
         "UPDATE events SET event_json=json_set(event_json,'$.sequence',sequence+1)",
         "UPDATE events SET event_json=json_set(event_json,'$.event.type','attempt_started')",
-        "INSERT INTO events(sequence,event_id,schema_version,conversation_id,attempt_id,turn_id,event_json,event_timestamp) SELECT sequence+100,event_id||'-duplicate',schema_version,conversation_id,attempt_id,turn_id,json_set(event_json,'$.sequence',sequence+100,'$.event_id',event_id||'-duplicate'),event_timestamp FROM events WHERE sequence=1",
+        "INSERT INTO events(sequence,event_id,conversation_id,attempt_id,turn_id,event_json,event_timestamp) SELECT sequence+100,event_id||'-duplicate',conversation_id,attempt_id,turn_id,json_set(event_json,'$.sequence',sequence+100,'$.event_id',event_id||'-duplicate'),event_timestamp FROM events WHERE sequence=1",
         "UPDATE events SET event_json=json_set(event_json,'$.conversation_id','foreign')",
         "UPDATE events SET event_json=json_set(event_json,'$.turn_id','foreign')",
         "UPDATE request_snapshots SET canonical_frontier=canonical_frontier+1",

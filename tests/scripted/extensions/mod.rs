@@ -1405,8 +1405,7 @@ fn ext259_todo_is_rejected_on_every_ordinary_selection_surface() {
     use rustx::capabilities::AgentActivation as Selection;
 
     // Root configuration.
-    let config = r#"schema_version = 14
-agent_id = "agent-ext259"
+    let config = r#"agent_id = "agent-ext259"
 
 
 [agent]

@@ -17,7 +17,6 @@ use crate::sqlite::{decode, manifest, seq_to_i64, sequence_from_i64, sqlite_erro
 use rusqlite::OptionalExtension;
 use rusqlite::{Connection, Transaction, params};
 use rustx_publication::{PublicationStreamRecord, PublicationStreamStart};
-use rustx_types::events::types::EVENT_SCHEMA_VERSION;
 use rustx_types::events::types::{RuntimeEvent, RuntimeEventEnvelope};
 use rustx_types::model::types::ModelRequest;
 use rustx_types::runtime::identity::AttemptId;
@@ -268,7 +267,7 @@ pub fn load_request_snapshot_bounded(
 // than optional observation headers. Two starts retain duplicate detection;
 // one winner per terminal kind retains earliest native sequence ordering.
 pub const REQUEST_START_PROBE_SQL: &str =
-    "SELECT sequence,event_id,schema_version,conversation_id,attempt_id,turn_id,event_json
+    "SELECT sequence,event_id,conversation_id,attempt_id,turn_id,event_json
     FROM events INDEXED BY events_request_id_kind_idx
     WHERE event_request_id=?1
       AND event_kind='model_request_started'
@@ -337,17 +336,16 @@ pub fn find_request_start_event(
             Ok((
                 row.get::<_, i64>(0)?,
                 row.get::<_, String>(1)?,
-                row.get::<_, i64>(2)?,
-                row.get::<_, String>(3)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, Option<String>>(3)?,
                 row.get::<_, Option<String>>(4)?,
-                row.get::<_, Option<String>>(5)?,
-                row.get::<_, String>(6)?,
+                row.get::<_, String>(5)?,
             ))
         })
         .map_err(|error| sqlite_error(&error, format!("request-start event query: {error}")))?;
     let mut found = None;
     for row in rows {
-        let (sequence, event_id, schema_version, conversation_id, attempt_id, turn_id, json) =
+        let (sequence, event_id, conversation_id, attempt_id, turn_id, json) =
             row.map_err(|error| sqlite_error(&error, format!("request-start event row: {error}")))?;
         #[cfg(any(test, feature = "test-hooks"))]
         record_start_probe_work(&json);
@@ -370,8 +368,6 @@ pub fn find_request_start_event(
         }
         if event.sequence != sequence_from_i64(sequence)?
             || event.event_id.as_str() != event_id
-            || event.schema_version != EVENT_SCHEMA_VERSION
-            || i64::from(event.schema_version) != schema_version
             || event.conversation_id.as_str() != conversation_id
             || event.attempt_id.as_ref().map(AttemptId::as_str) != attempt_id.as_deref()
             || event.turn_id.as_ref().map(TurnId::as_str) != turn_id.as_deref()

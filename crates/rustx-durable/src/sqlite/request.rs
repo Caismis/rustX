@@ -46,8 +46,7 @@ use crate::{
 use chrono::{DateTime, Utc};
 use rusqlite::{Connection, Transaction, TransactionBehavior, params};
 use rustx_types::events::types::{
-    EVENT_SCHEMA_VERSION, EphemeralObservation, RuntimeEvent, RuntimeEventEnvelope,
-    contribution_emission_event_id,
+    EphemeralObservation, RuntimeEvent, RuntimeEventEnvelope, contribution_emission_event_id,
 };
 use rustx_types::message::types::MessageBlock;
 use rustx_types::model::types::ModelRequest;
@@ -859,7 +858,6 @@ impl SqliteConversationStore {
         let event = RuntimeEventEnvelope {
             tool_occurrence: None,
             observation: None,
-            schema_version: EVENT_SCHEMA_VERSION,
             event_id: EventId::new(""),
             sequence: 0,
             conversation_id: self.conversation_id.clone(),
@@ -1036,7 +1034,6 @@ impl SqliteConversationStore {
                 let emission_event = RuntimeEventEnvelope {
                     tool_occurrence: None,
                     observation: None,
-                    schema_version: EVENT_SCHEMA_VERSION,
                     event_id: contribution_emission_event_id(
                         &snapshot.request_id,
                         &contribution.producer,

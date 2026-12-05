@@ -86,7 +86,6 @@ fn members() -> AttemptMemberCounts {
                 block_index: rustx_types::message::types::ContentBlockIndex::new(0),
             },
             representation: ContentRepresentation::RawJsonUtf8,
-            version: 1,
             content_revision: 1,
             readable_end: u64::MAX,
         }),

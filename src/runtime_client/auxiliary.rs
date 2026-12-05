@@ -316,7 +316,6 @@ mod tests {
         event: crate::events::types::RuntimeEvent,
     ) -> crate::events::types::RuntimeEventEnvelope {
         crate::events::types::RuntimeEventEnvelope {
-            schema_version: crate::events::types::EVENT_SCHEMA_VERSION,
             event_id: crate::runtime::identity::EventId::new(event_id),
             sequence: 0,
             conversation_id: store.conversation_id().clone(),

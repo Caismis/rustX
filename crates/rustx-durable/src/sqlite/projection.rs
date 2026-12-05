@@ -16,9 +16,7 @@ use rustx_types::context::checkpoint::{
     CheckpointCandidate, CheckpointMessage, OriginActivation, ProjectionActivation,
     ProjectionActivationId, compile_checkpoint,
 };
-use rustx_types::events::types::{
-    EVENT_SCHEMA_VERSION, EphemeralObservation, RuntimeEvent, RuntimeEventEnvelope,
-};
+use rustx_types::events::types::{EphemeralObservation, RuntimeEvent, RuntimeEventEnvelope};
 use rustx_types::runtime::identity::{
     AttemptId, CheckpointId, CompactionOperationId, ConversationId, EventId,
 };
@@ -285,11 +283,11 @@ fn inherited_count(connection: &Connection) -> Result<u64, ConversationStoreErro
 // index and the reader; no observation layout becomes semantic authority.
 // Keep numeric values as guarded expressions too: a naked json_extract can
 // make SQLite fetch the original overflow body instead of its index value.
-const COMPLETION_FIELDS: &str = "CASE WHEN typeof(json_extract(event_json,'$.schema_version'))='integer' THEN json_extract(event_json,'$.schema_version') END,CASE WHEN typeof(json_extract(event_json,'$.conversation_id'))='text' AND octet_length(json_extract(event_json,'$.conversation_id'))<=128 THEN json_extract(event_json,'$.conversation_id') END,CASE WHEN typeof(json_extract(event_json,'$.event.activation_id'))='integer' THEN json_extract(event_json,'$.event.activation_id') END,CASE WHEN typeof(json_extract(event_json,'$.event.checkpoint_id'))='text' AND octet_length(json_extract(event_json,'$.event.checkpoint_id'))<=1024 THEN json_extract(event_json,'$.event.checkpoint_id') END,CASE WHEN typeof(json_extract(event_json,'$.event.generation'))='integer' THEN json_extract(event_json,'$.event.generation') END";
+const COMPLETION_FIELDS: &str = "CASE WHEN typeof(json_extract(event_json,'$.conversation_id'))='text' AND octet_length(json_extract(event_json,'$.conversation_id'))<=128 THEN json_extract(event_json,'$.conversation_id') END,CASE WHEN typeof(json_extract(event_json,'$.event.activation_id'))='integer' THEN json_extract(event_json,'$.event.activation_id') END,CASE WHEN typeof(json_extract(event_json,'$.event.checkpoint_id'))='text' AND octet_length(json_extract(event_json,'$.event.checkpoint_id'))<=1024 THEN json_extract(event_json,'$.event.checkpoint_id') END,CASE WHEN typeof(json_extract(event_json,'$.event.generation'))='integer' THEN json_extract(event_json,'$.event.generation') END";
 #[must_use]
 pub fn completion_index_sql() -> String {
     format!(
-        "CREATE INDEX events_projection_completion_idx ON events(sequence,{COMPLETION_FIELDS}) WHERE event_kind='compaction_completed'"
+        "CREATE INDEX IF NOT EXISTS events_projection_completion_idx ON events(sequence,{COMPLETION_FIELDS}) WHERE event_kind='compaction_completed'"
     )
 }
 #[must_use]
@@ -303,7 +301,6 @@ pub fn completion_query() -> &'static str {
 }
 struct CompletionEvidence {
     sequence: u64,
-    schema_version: u16,
     conversation_id: ConversationId,
     activation_id: ProjectionActivationId,
     checkpoint_id: CheckpointId,
@@ -319,7 +316,7 @@ fn completion_at(
     connection: &Connection,
     through: u64,
 ) -> Result<Option<CompletionEvidence>, ConversationStoreError> {
-    type Row = (u64, u16, Option<String>, u64, Option<String>, u64);
+    type Row = (u64, Option<String>, u64, Option<String>, u64);
     let row: Option<Row> = connection
         .query_row_cached(completion_query(), [seq_to_i64(through)?], |row| {
             Ok((
@@ -328,47 +325,39 @@ fn completion_at(
                 row.get(2)?,
                 row.get(3)?,
                 row.get(4)?,
-                row.get(5)?,
             ))
         })
         .optional()
         .map_err(|error| sqlite_error(&error, error.to_string()))?;
-    row.map(
-        |(sequence, schema_version, scope, activation, checkpoint, generation)| {
-            let scope = scope.ok_or_else(|| invalid("invalid projection completion scope"))?;
-            let checkpoint =
-                checkpoint.ok_or_else(|| invalid("oversized projection completion identity"))?;
-            #[cfg(any(test, feature = "test-hooks"))]
-            COMPLETION_WORK.with(|work| {
-                let (rows, bytes) = work.get();
-                work.set((rows + 1, bytes + scope.len() + checkpoint.len() + 32));
-            });
-            let local: bool = connection
-                .query_row_cached(
-                    "SELECT conversation_id=?1 FROM rustx_store WHERE id=1",
-                    [scope.as_str()],
-                    |row| row.get(0),
-                )
-                .map_err(|error| sqlite_error(&error, error.to_string()))?;
-            if !local
-                || schema_version != EVENT_SCHEMA_VERSION
-                || activation != generation
-                || activation == 0
-            {
-                return Err(invalid(
-                    "foreign or incompatible projection completion fact",
-                ));
-            }
-            Ok(CompletionEvidence {
-                sequence,
-                schema_version,
-                conversation_id: ConversationId::parse(scope).map_err(invalid)?,
-                activation_id: ProjectionActivationId(activation),
-                checkpoint_id: CheckpointId::new(checkpoint),
-                generation,
-            })
-        },
-    )
+    row.map(|(sequence, scope, activation, checkpoint, generation)| {
+        let scope = scope.ok_or_else(|| invalid("invalid projection completion scope"))?;
+        let checkpoint =
+            checkpoint.ok_or_else(|| invalid("oversized projection completion identity"))?;
+        #[cfg(any(test, feature = "test-hooks"))]
+        COMPLETION_WORK.with(|work| {
+            let (rows, bytes) = work.get();
+            work.set((rows + 1, bytes + scope.len() + checkpoint.len() + 32));
+        });
+        let local: bool = connection
+            .query_row_cached(
+                "SELECT conversation_id=?1 FROM rustx_store WHERE id=1",
+                [scope.as_str()],
+                |row| row.get(0),
+            )
+            .map_err(|error| sqlite_error(&error, error.to_string()))?;
+        if !local || activation != generation || activation == 0 {
+            return Err(invalid(
+                "foreign or incompatible projection completion fact",
+            ));
+        }
+        Ok(CompletionEvidence {
+            sequence,
+            conversation_id: ConversationId::parse(scope).map_err(invalid)?,
+            activation_id: ProjectionActivationId(activation),
+            checkpoint_id: CheckpointId::new(checkpoint),
+            generation,
+        })
+    })
     .transpose()
 }
 
@@ -404,7 +393,6 @@ pub fn pending_completion_head_id(
     if !local
         || event.conversation_id.as_str().len() > 128
         || checkpoint_id.as_str().len() > 1024
-        || event.schema_version != EVENT_SCHEMA_VERSION
         || activation_id.0 != *generation
         || activation_id.0 == 0
     {
@@ -417,7 +405,6 @@ pub fn pending_completion_head_id(
         event.sequence,
         Some(CompletionEvidence {
             sequence: event.sequence,
-            schema_version: event.schema_version,
             conversation_id: event.conversation_id.clone(),
             activation_id: *activation_id,
             checkpoint_id: checkpoint_id.clone(),
@@ -442,7 +429,6 @@ fn journal_frontier_from_completion(
         if header.journal != event.sequence
             || header.installation.is_some()
             || header.checkpoint != checkpoint_id.as_str()
-            || event.schema_version != EVENT_SCHEMA_VERSION
         {
             return Err(invalid(
                 "projection selector disagrees with committed completion",
@@ -565,7 +551,6 @@ pub fn activation_at(
         let event = completion_at(connection, journal)?
             .ok_or_else(|| invalid("missing projection completion fact"))?;
         if event.sequence != journal
-            || event.schema_version != EVENT_SCHEMA_VERSION
             || event.conversation_id != activation.origin.conversation_id
             || event.activation_id != id
             || event.checkpoint_id != activation.checkpoint_id
@@ -1127,7 +1112,6 @@ pub fn commit(
     let event = RuntimeEventEnvelope {
         tool_occurrence: None,
         observation: None,
-        schema_version: EVENT_SCHEMA_VERSION,
         event_id: EventId::new(""),
         sequence: 0,
         conversation_id: scope.clone(),
@@ -1840,12 +1824,6 @@ pub fn create_auxiliary_lineage_schema(
     crate::sqlite::auxiliary_lineage::create_schema(connection)
 }
 
-pub fn verify_auxiliary_lineage_schema(
-    connection: &Connection,
-) -> Result<(), ConversationStoreError> {
-    crate::sqlite::auxiliary_lineage::verify_schema(connection)
-}
-
 pub fn auxiliary_lineage_bootstrap(
     connection: &Connection,
 ) -> Result<(u64, String), ConversationStoreError> {
@@ -2135,13 +2113,4 @@ pub fn observation_head_id(
     through: u64,
 ) -> Result<Option<u64>, ConversationStoreError> {
     journal_frontier(connection, through).map(|id| (id > 0).then_some(id))
-}
-pub fn verify_completion_index(connection: &Connection) -> Result<(), ConversationStoreError> {
-    let sql:Option<Option<String>>=connection.query_row("SELECT CASE WHEN octet_length(sql)<=8192 THEN sql END FROM sqlite_schema WHERE type='index' AND name='events_projection_completion_idx'",[],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
-    if sql.flatten().as_deref() != Some(completion_index_sql().as_str()) {
-        return Err(ConversationStoreError::IncompatibleSchema(
-            "invalid original projection completion index".into(),
-        ));
-    }
-    Ok(())
 }

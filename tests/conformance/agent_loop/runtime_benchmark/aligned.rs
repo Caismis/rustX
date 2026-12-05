@@ -904,7 +904,7 @@ pub(super) async fn measure(mode: &str) {
     std::fs::write(
         output,
         serde_json::to_vec_pretty(&json!({
-            "case":case,"schema":rustx::durable::sqlite::SQLITE_SCHEMA_VERSION,
+            "case":case,
             "protocol":APP_SERVER_PROTOCOL_VERSION,"history":history,"measured":measured,
             "requests":expected_requests,"open_us":open_us,"samples":samples,
             "initial_process":initial,"lifecycle":lifecycle,"workload_version":3,"model_time":request_oracle::MODEL_TIME,"measurement_version":4,"observer_mode":mode,"observer_surface":"LocalConversationRuntime/Runtime Client","late_snapshot":late_snapshot,"observer_validation":observer_validation,

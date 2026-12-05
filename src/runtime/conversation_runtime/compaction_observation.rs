@@ -36,7 +36,6 @@ pub(super) fn reconcile_compaction_restart(
         store.append_event(crate::events::types::RuntimeEventEnvelope {
             tool_occurrence: None,
             observation: None,
-            schema_version: crate::events::types::EVENT_SCHEMA_VERSION,
             event_id: crate::runtime::identity::EventId::new(""),
             sequence: 0,
             conversation_id: store.conversation_id().clone(),
@@ -59,7 +58,6 @@ impl RuntimeInner {
         let envelope = |event| crate::events::types::RuntimeEventEnvelope {
             tool_occurrence: None,
             observation: None,
-            schema_version: crate::events::types::EVENT_SCHEMA_VERSION,
             event_id: crate::runtime::identity::EventId::new(""),
             sequence: 0,
             conversation_id: self.conversation_id.clone(),
@@ -96,7 +94,6 @@ impl RuntimeInner {
             .append_event(crate::events::types::RuntimeEventEnvelope {
                 tool_occurrence: None,
                 observation: None,
-                schema_version: crate::events::types::EVENT_SCHEMA_VERSION,
                 event_id: crate::runtime::identity::EventId::new(""),
                 sequence: 0,
                 conversation_id: self.conversation_id.clone(),
@@ -178,7 +175,6 @@ mod tests {
         crate::events::types::RuntimeEventEnvelope {
             tool_occurrence: None,
             observation: None,
-            schema_version: crate::events::types::EVENT_SCHEMA_VERSION,
             event_id: EventId::new(""),
             sequence: 0,
             conversation_id: store.conversation_id().clone(),

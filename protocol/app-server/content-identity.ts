@@ -32,7 +32,7 @@ function sourceIdentity(source: ContentSource): readonly unknown[] {
 /** Logical content identity; each advancement retains its source and representation. */
 export function contentSourceKey(reference: ContentRef): string {
   return JSON.stringify([reference.conversation_id, sourceIdentity(reference.source),
-    reference.representation, reference.version]);
+    reference.representation]);
 }
 
 /** Exact read evidence additionally binds the retained revision and byte frontier. */

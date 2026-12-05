@@ -6,10 +6,10 @@ Session control, never durable inbound, an Agent Tool, or canonical input.
 
 ## Authoritative state
 
-Catalog schema **8** contains live `sessions`, pending `deletions`, a publication
+The catalog document contains live `sessions`, pending `deletions`, a publication
 `generation`, and the existing Session/node allocation high-water marks. There is
-one document and one publication boundary. Previous development schemas are
-rejected; there is no migration or compatibility reader.
+one document and one publication boundary. It carries no format version; there is
+no migration or compatibility reader.
 
 ```text
 live Session

@@ -1219,7 +1219,6 @@ mod tests {
         crate::events::types::RuntimeEventEnvelope {
             tool_occurrence: None,
             observation: None,
-            schema_version: crate::events::types::EVENT_SCHEMA_VERSION,
             event_id: crate::runtime::identity::EventId::new("event-1"),
             sequence: 1,
             conversation_id: crate::runtime::identity::ConversationId::new(

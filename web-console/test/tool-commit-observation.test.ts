@@ -56,7 +56,7 @@ it('T14 a new native publication retires the prior turn foreground without chang
 const auditIdentity = {stream_id:'stream-current',attempt_id:'attempt',turn_id:'turn',request_id:'request',message_id:'message-current'};
 const publication = () => {
   const initial = checkpoint({...snapshot(),attempt:{attempt_id:'attempt',turn:2,phase:{type:'running'},in_flight:{message_id:'message-current',blocks:[{type:'text',block_index:0,text:'released'}]},foreground:[]}});
-  initial.content=[{path:['attempt','in_flight','blocks','0','text'],deferred:false,content_ref:{conversation_id:initial.snapshot.conversation_id,source:{type:'live_publication_prefix',component:'payload',stream_id:auditIdentity.stream_id,message_id:auditIdentity.message_id,attempt_id:auditIdentity.attempt_id,turn_id:auditIdentity.turn_id,publication_request_id:auditIdentity.request_id,block_index:0},representation:'utf8_text',version:1,content_revision:1,readable_end:8}}];
+  initial.content=[{path:['attempt','in_flight','blocks','0','text'],deferred:false,content_ref:{conversation_id:initial.snapshot.conversation_id,source:{type:'live_publication_prefix',component:'payload',stream_id:auditIdentity.stream_id,message_id:auditIdentity.message_id,attempt_id:auditIdentity.attempt_id,turn_id:auditIdentity.turn_id,publication_request_id:auditIdentity.request_id,block_index:0},representation:'utf8_text',content_revision:1,readable_end:8}}];
   return checkpointSnapshot(initial);
 };
 

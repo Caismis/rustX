@@ -15,7 +15,7 @@ use crate::auxiliary::{
 };
 use crate::context_resources::ResourceLimits;
 use crate::model::snapshot::ModelRequestOwner;
-use rustx_types::events::types::{EVENT_SCHEMA_VERSION, RuntimeEvent, RuntimeEventEnvelope};
+use rustx_types::events::types::{RuntimeEvent, RuntimeEventEnvelope};
 use rustx_types::model::auxiliary::{
     AUXILIARY_AUDIT_PAGE_LIMIT_MAX, AUXILIARY_AUDIT_RECORD_ENCODED_MAX,
     AUXILIARY_CALL_START_ENCODED_MAX, AUXILIARY_INPUT_MESSAGE_REF_LIMIT_MAX,
@@ -84,7 +84,7 @@ pub use authority::{
 };
 pub use index::{index_event_tx, insert_owner_tx, load_request_owner_tx};
 pub use retry::validate_retry_event_tx;
-pub use schema::{create_schema, verify_schema};
+pub use schema::create_schema;
 
 impl crate::AuxiliaryStore for SqliteConversationStore {
     fn commit_auxiliary_call_start(

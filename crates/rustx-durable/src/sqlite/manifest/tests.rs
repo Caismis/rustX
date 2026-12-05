@@ -1,6 +1,5 @@
 use super::{
-    Connection, ConversationStoreError, Ordering, Owner, create_schema, load, load_bounded,
-    persist, verify_schema,
+    Connection, ConversationStoreError, Ordering, Owner, create_schema, load, load_bounded, persist,
 };
 use chrono::Utc;
 use rustx_types::model::selected_input::SelectedInputManifest;
@@ -379,24 +378,6 @@ fn native_selected_leaf_corruption_and_logical_byte_limit_are_explicit() {
     assert!(matches!(
         load(&connection, Some(root)),
         Err(ConversationStoreError::InvalidReference(_))
-    ));
-}
-
-#[test]
-fn native_manifest_schema_missing_or_replaced_table_is_rejected_before_owner_install() {
-    let connection = connection();
-    verify_schema(&connection).unwrap();
-    connection
-        .execute_batch("DROP TABLE native_input_nodes")
-        .unwrap();
-    assert!(matches!(
-        verify_schema(&connection),
-        Err(ConversationStoreError::IncompatibleSchema(_))
-    ));
-    connection.execute_batch("CREATE TABLE native_input_nodes(id INTEGER PRIMARY KEY,digest BLOB,count INTEGER,height INTEGER,item_json TEXT)").unwrap();
-    assert!(matches!(
-        verify_schema(&connection),
-        Err(ConversationStoreError::IncompatibleSchema(_))
     ));
 }
 

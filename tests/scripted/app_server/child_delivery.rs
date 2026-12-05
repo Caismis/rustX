@@ -198,7 +198,6 @@ fn commit_delivery(
     let event = |suffix: &str, event| crate::events::types::RuntimeEventEnvelope {
         tool_occurrence: None,
         observation: None,
-        schema_version: 1,
         event_id: crate::runtime::identity::EventId::new(format!("{id}-{suffix}")),
         sequence: 0,
         conversation_id: store.conversation_id().clone(),

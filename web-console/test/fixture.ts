@@ -77,7 +77,7 @@ export function editorPage(locator:import('../../protocol/app-server/v85').Edito
  if(block.type==='upload')return {type:'editor_page',page:{locator,block_index,next_block,chunk:null,upload:{session_id:block.session_id,batch_id:block.batch_id,token:block.token}}};
  const bytes=new TextEncoder().encode(block.text),end=Math.min(offset+max_bytes,bytes.length);
  if(offset>bytes.length)throw new Error('Invalid fixture editor range');
- const ref={conversation_id:'conv_01900000-0000-7000-8000-000000000002',source:{type:'canonical_message_block' as const,component:'payload' as const,locator:{type:'by_message_id' as const,message_id:`fixture-editor-${locator.node_id}`},block_index},representation:'utf8_text' as const,version:1,content_revision:1,readable_end:bytes.length};
+ const ref={conversation_id:'conv_01900000-0000-7000-8000-000000000002',source:{type:'canonical_message_block' as const,component:'payload' as const,locator:{type:'by_message_id' as const,message_id:`fixture-editor-${locator.node_id}`},block_index},representation:'utf8_text' as const,content_revision:1,readable_end:bytes.length};
  return {type:'editor_page',page:{locator,block_index,next_block,upload:null,chunk:{content_ref:ref,offset,data_base64:btoa(String.fromCharCode(...bytes.slice(offset,end))),end_offset:end,readable_end:bytes.length,next_offset:end<bytes.length?end:null,complete:end===bytes.length}}};
 }
 export class FakeSocket implements Socket {
@@ -442,7 +442,7 @@ export const utf8Length = (text: string) => new TextEncoder().encode(text).lengt
 export function contentAdvance(input: {attempt_id:string;message_id:string;block_index:number;position?:number;kind:'text'|'reasoning'|'refusal'|'tool_call_arguments';delta:string}, base=0, revision=1, conversation=snapshot().conversation_id): Extract<import('../../protocol/app-server/v85').RuntimeClientEvent,{type:'block_content_advanced'}> {
  const end=base+utf8Length(input.delta);
  return {type:'block_content_advanced',position:input.position??input.block_index,attempt_id:input.attempt_id,message_id:input.message_id,block_index:input.block_index,kind:input.kind,base_length:String(base),end_length:String(end),content_revision:String(revision),inline_delta:input.delta,
-   content_ref:{conversation_id:conversation,source:{type:'live_publication_prefix',component:'payload',stream_id:`stream-${input.attempt_id}`,message_id:input.message_id,attempt_id:input.attempt_id,turn_id:`turn-${input.attempt_id}`,publication_request_id:`request-${input.attempt_id}`,block_index:input.block_index},representation:input.kind==='tool_call_arguments'?'raw_json_utf8':'utf8_text',version:1,content_revision:revision,readable_end:end}};
+   content_ref:{conversation_id:conversation,source:{type:'live_publication_prefix',component:'payload',stream_id:`stream-${input.attempt_id}`,message_id:input.message_id,attempt_id:input.attempt_id,turn_id:`turn-${input.attempt_id}`,publication_request_id:`request-${input.attempt_id}`,block_index:input.block_index},representation:input.kind==='tool_call_arguments'?'raw_json_utf8':'utf8_text',content_revision:revision,readable_end:end}};
 }
 
 export function settingsReceipt(settings: import('../../protocol/app-server/v85').SessionPersistentState,revision='0'): Extract<import('../../protocol/app-server/v85').MethodResult,{type:'settings'}> {return {type:'settings',projection:{revision,cwd:settings.cwd,inline:settings,reference:null}};}

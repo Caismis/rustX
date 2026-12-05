@@ -10,7 +10,7 @@
 
 use crate::inbound::InboundSequence;
 use chrono::{DateTime, Utc};
-use rustx_types::events::types::{EVENT_SCHEMA_VERSION, RuntimeEvent, RuntimeEventEnvelope};
+use rustx_types::events::types::{RuntimeEvent, RuntimeEventEnvelope};
 use rustx_types::message::types::{
     InboundKind, MessageBlock, UserContentBlock, UserMessageBlock, UserSource,
 };
@@ -320,7 +320,6 @@ pub fn inbound_adoption_event(
     RuntimeEventEnvelope {
         tool_occurrence: None,
         observation: None,
-        schema_version: EVENT_SCHEMA_VERSION,
         // The durable owner allocates the identity with the sequence.
         event_id: EventId::new(""),
         sequence: 0,

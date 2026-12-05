@@ -116,7 +116,6 @@ pub fn event(
     RuntimeEventEnvelope {
         tool_occurrence: None,
         observation: None,
-        schema_version: 1,
         event_id: EventId::new(format!(
             "event-{}",
             store.presentation_frontier().unwrap() + 1
@@ -1160,41 +1159,4 @@ fn inherited_context_and_invalid_opening_owners_never_supply_a_prompt() {
             2
         );
     }
-}
-
-#[test]
-fn schema_56_without_inherited_watermark_is_rejected_before_shape_validation() {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("old.sqlite");
-    let id = ConversationId::generate();
-    {
-        let store = SqliteConversationStore::open(id.clone(), &path).unwrap();
-        assert_eq!(crate::sqlite::SQLITE_SCHEMA_VERSION, 118);
-        store.lock().unwrap().execute_batch("ALTER TABLE bootstrap_identity DROP COLUMN inherited_transcript_through; UPDATE rustx_store SET schema_version=56 WHERE id=1").unwrap();
-    }
-    assert!(matches!(
-        SqliteConversationStore::open_existing(id.clone(), &path),
-        Err(crate::ConversationStoreError::SchemaVersionMismatch {
-            stored: 56,
-            expected: crate::sqlite::SQLITE_SCHEMA_VERSION
-        })
-    ));
-    assert!(matches!(
-        SqliteConversationStore::open(id, &path),
-        Err(crate::ConversationStoreError::SchemaVersionMismatch {
-            stored: 56,
-            expected: crate::sqlite::SQLITE_SCHEMA_VERSION
-        })
-    ));
-    let connection = rusqlite::Connection::open(path).unwrap();
-    assert_eq!(
-        connection
-            .query_row(
-                "SELECT schema_version FROM rustx_store WHERE id=1",
-                [],
-                |row| row.get::<_, i64>(0)
-            )
-            .unwrap(),
-        56
-    );
 }

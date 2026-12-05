@@ -7,7 +7,7 @@ use crate::runtime_client::types::RequestId;
 #[allow(clippy::too_many_lines)] // One bounded persisted operation covers cold start, accepted progress and cancellation.
 fn cold_read_restores_full_bounded_progress_without_trace_or_completion() {
     use crate::durable::{CanonicalStore, SqliteConversationStore};
-    use crate::events::types::{EVENT_SCHEMA_VERSION, RuntimeEventEnvelope};
+    use crate::events::types::RuntimeEventEnvelope;
     use crate::model::auxiliary::{
         AuxiliaryAttribution, AuxiliaryBusinessSource, AuxiliaryCallOutcome, AuxiliaryCallStart,
         AuxiliaryFingerprint, AuxiliaryFinishReason, AuxiliaryInputEvidence,
@@ -21,7 +21,6 @@ fn cold_read_restores_full_bounded_progress_without_trace_or_completion() {
     let append = |event| {
         store
             .append_event(RuntimeEventEnvelope {
-                schema_version: EVENT_SCHEMA_VERSION,
                 event_id: EventId::new(""),
                 sequence: 0,
                 conversation_id: store.conversation_id().clone(),
@@ -671,12 +670,11 @@ fn cold_status_reads_two_admissions_at_cut_and_never_claims_live_work() {
         CompactionMode, CompactionOperationPhase as Phase, CompactionOperationStatus,
     };
     use crate::durable::{CanonicalStore, JournalStore, ObservationStore, SqliteConversationStore};
-    use crate::events::types::{EVENT_SCHEMA_VERSION, RuntimeEventEnvelope};
+    use crate::events::types::RuntimeEventEnvelope;
     use crate::runtime::identity::{CompactionOperationId, ConversationId, EventId};
     let store = SqliteConversationStore::in_memory(ConversationId::generate()).unwrap();
     store.initialize(&[]).unwrap();
     let envelope = |event| RuntimeEventEnvelope {
-        schema_version: EVENT_SCHEMA_VERSION,
         event_id: EventId::new(""),
         sequence: 0,
         conversation_id: store.conversation_id().clone(),
@@ -778,7 +776,7 @@ async fn live_bootstrap_keeps_reconciled_background_status_without_claiming_work
     use crate::context::operation::{
         CompactionMode, CompactionOperationPhase, CompactionOperationStatus,
     };
-    use crate::events::types::{EVENT_SCHEMA_VERSION, RuntimeEventEnvelope};
+    use crate::events::types::RuntimeEventEnvelope;
     use crate::runtime::identity::{CompactionOperationId, EventId};
 
     fn seed_orphan(store: &SqliteConversationStore) {
@@ -793,7 +791,6 @@ async fn live_bootstrap_keeps_reconciled_background_status_without_claiming_work
             diagnostic: None,
         };
         let envelope = |event| RuntimeEventEnvelope {
-            schema_version: EVENT_SCHEMA_VERSION,
             event_id: EventId::new(""),
             sequence: 0,
             conversation_id: store.conversation_id().clone(),

@@ -278,9 +278,9 @@ Workflow, or Subagent canonical lifecycle was introduced.
 | Provider-independent / Runtime Client / TUI | No production cancellation substring inference found; background Denied projection added | Typed status tests; protocol 17 denied regression |
 | Optional subsystems | Generic foreground does not branch on origin or optional background support; registry exists in every ToolRuntime; unchanged | Shared foreground entry; background tests with/without event observer |
 
-Runtime Client protocol 17 and SQLite development schema 23 carry the new
-background denial vocabulary. Old versions are rejected, with no migrations or
-compatibility decoding. The Event Journal envelope shape is unchanged.
+Runtime Client protocol 17 carries the new background denial vocabulary. Old
+protocol versions are rejected, with no compatibility decoding. The store and
+the Event Journal envelope carry no version field.
 Composite settlement retains a finite control guard: native child-scope leases
 cover admitted child futures through physical settlement. The composite's guard
 starts only after these owners drain (immediately if there are none), so child

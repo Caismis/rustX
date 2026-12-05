@@ -48,67 +48,6 @@ use crate::message::types::{MessageBlock, UserContentBlock, UserMessageBlock};
 use crate::model::session::SessionModelConfig;
 use crate::runtime::identity::{ConversationId, MessageId};
 
-/// The persisted native session-catalog schema.
-///
-/// Version 5 reserves node allocations exclusively for Conversation-private
-/// state.
-/// Version 4 allocations cannot prove this boundary and are refused.
-///
-/// The version gates *meaning*, not layout. Version 4 is the first catalog
-/// whose `Clone` and `Fork` origins promise that the destination lineage
-/// retained the source's Surface operation history — the provenance
-/// `lineage_cut` copies and every later `/fork` or `/tree` of the copy
-/// reads back. A version-3 catalog carries the same fields and the same
-/// origin records, and its destinations were seeded by flattening the source
-/// Surface into one append per active message: a history that never happened,
-/// in which a compaction summary appears to predate the user message it
-/// actually postdates.
-///
-/// Nothing distinguishes the two at the record level, so a reader cannot tell
-/// a genuine copied history from a flattened one by inspection. Opening a
-/// version-3 catalog under this code would take a lineage the document itself
-/// now considers wrong and branch from it as though its boundaries were the
-/// source's. The version is therefore the boundary: a catalog written before
-/// the promise is refused rather than silently reinterpreted. Because a
-/// version-3 destination's real provenance was discarded at seed time, no
-/// migration can reconstruct it, and none is attempted.
-/// Version 13 persists the derived display projection (`display_preview`) on
-/// each Session, so listing, pagination, and search read catalog metadata
-/// only and never open a conversation store. The projection is published by
-/// the one-shot display-projection publisher after the first canonical
-/// root-lineage ordinary user commit, derived from the frozen seed at
-/// clone/fork publication, and backfilled by the explicit idempotent repair
-/// seam at reopen/compose/recovery. A version-12 catalog carries no such
-/// field and is refused: there is no migration, because the projection must
-/// be provably derived from canonical history, not reinterpreted.
-///
-/// Issue #387 adds a second, independent format boundary at the local root:
-/// the private `conversation-reservations/` namespace records consumed
-/// `ConversationId`s with exclusive create-new markers. A populated root that
-/// predates that namespace is refused at the storage owner because absence of
-/// a marker cannot prove an identity was never allocated under the older
-/// layout; the old Session-directory scan is not retained as a fallback. The
-/// Session Catalog schema is unchanged (still 13) because the catalog's
-/// record layout did not change.
-///
-/// Manual reset of a development runtime root therefore means deleting the
-/// **whole runtime root** (the `sessions/` tree *and* the
-/// `conversation-reservations/` namespace) and recreating the Sessions. Never
-/// delete only `sessions/catalog.json`, and never delete only the reservation
-/// namespace: either leaves consumed identities and allocations that the
-/// other side can no longer account for. Reset is always an explicit operator
-/// action; rustX never deletes or reinterprets old data.
-/// Version 9 owns workspace upload allocations and frozen private-copy claims.
-/// Version 8 removes global focus and persists only explicit Session inputs, with
-/// per-Session settings revisions. Schema 7 materialized model defaults cannot be
-/// distinguished from user choices; older development schemas are refused.
-/// Version 7 co-locates live Sessions and pending-only frozen cleanup authority,
-/// with generation-checked publication. Older development schemas are rejected.
-/// Version 15 persists execution ownership generations at the active-node visibility commit.
-/// Version 21 combines shared Auxiliary policy and resource permissions with
-/// model-derived compaction and source-identity preservation.
-pub const SESSION_CATALOG_SCHEMA_VERSION: u32 = 23;
-
 /// The largest display name a Session may carry.
 pub const SESSION_NAME_LIMIT: usize = 120;
 
@@ -423,7 +362,6 @@ struct CatalogDocument {
     upload_preparations: BTreeMap<SessionId, Vec<PathBuf>>,
     generation: u64,
     deletions: BTreeMap<SessionId, deletion::DeletionRecord>,
-    schema_version: u32,
     next_session_ordinal: u64,
     next_node_ordinal: u64,
     sessions: imbl::OrdMap<SessionId, PersistedSession>,
@@ -555,7 +493,6 @@ impl SessionCatalog {
                 generation: 0,
                 deletions: BTreeMap::new(),
                 upload_preparations: BTreeMap::new(),
-                schema_version: SESSION_CATALOG_SCHEMA_VERSION,
                 next_session_ordinal: 1,
                 next_node_ordinal: 1,
                 sessions: imbl::OrdMap::new(),

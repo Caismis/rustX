@@ -11,7 +11,7 @@ afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 const original = nativeTool('tool-write', 'write', { path: 'report.md', content: '# Native write report\n\n保留水🙂原文' }, []);
 const deferred: ForegroundToolExecution = { ...original, state: { ...original.state, arguments: '' } };
 const bytes = new TextEncoder().encode(original.state.arguments);
-const reference: ContentRef = { conversation_id: 'conversation-A', source: { type: 'canonical_message_block', component: 'payload', locator: original.occurrence.locator, block_index: 0 }, representation: 'raw_json_utf8', version: 1, content_revision: 1, readable_end: bytes.length };
+const reference: ContentRef = { conversation_id: 'conversation-A', source: { type: 'canonical_message_block', component: 'payload', locator: original.occurrence.locator, block_index: 0 }, representation: 'raw_json_utf8', content_revision: 1, readable_end: bytes.length };
 const chunk = (offset: number): ContentChunk => {
   const end = Math.min(bytes.length, offset + 31), data = bytes.slice(offset, end);
   return { content_ref: reference, offset, end_offset: end, readable_end: bytes.length, data_base64: btoa(Array.from(data, b => String.fromCharCode(b)).join('')), next_offset: end === bytes.length ? null : end, complete: end === bytes.length };

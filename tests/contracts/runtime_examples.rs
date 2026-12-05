@@ -20,7 +20,6 @@ fn example_catalog() -> ModelCatalog {
         rustx::toml_authoring::parse(&read_example("rustx.toml")).unwrap();
     ModelCatalog::from_document(
         rustx::model::authoring::Catalog {
-            schema_version: rustx::model::catalog::MODEL_CATALOG_SCHEMA_VERSION,
             providers: document.providers.unwrap(),
             models: document.models.unwrap(),
         }
@@ -453,7 +452,6 @@ fn configuration_reference_model_example_parses_validates_and_resolves() {
         rustx::toml_authoring::parse(block.as_bytes()).unwrap();
     let catalog = ModelCatalog::from_document(
         rustx::model::authoring::Catalog {
-            schema_version: rustx::model::catalog::MODEL_CATALOG_SCHEMA_VERSION,
             providers: document.providers.clone().unwrap(),
             models: document.models.clone().unwrap(),
         }

@@ -8,7 +8,7 @@ use crate::context_resources::{
     JournalFrontier, LedgerFrontier, ResourceLimits, ResourcePage, ResourceReadCut, bound,
 };
 use crate::sqlite::statements::FixedStatements;
-use rustx_types::events::types::{EVENT_SCHEMA_VERSION, RuntimeEventEnvelope};
+use rustx_types::events::types::RuntimeEventEnvelope;
 use rustx_types::message::types::MessageBlock;
 use rustx_types::runtime::identity::{ConversationId, MessageId};
 
@@ -194,7 +194,7 @@ pub fn events(
     limits: ResourceLimits,
 ) -> Result<ResourcePage<RuntimeEventEnvelope>, ConversationStoreError> {
     validate(connection, conversation, cut, limits)?;
-    let mut query = connection.prepare_cached("SELECT sequence,CASE WHEN octet_length(event_json)<=?3 THEN event_json END,octet_length(event_json),event_id,schema_version,conversation_id,attempt_id,turn_id FROM events WHERE sequence>?1 AND sequence<=?2 ORDER BY sequence LIMIT ?4")
+    let mut query = connection.prepare_cached("SELECT sequence,CASE WHEN octet_length(event_json)<=?3 THEN event_json END,octet_length(event_json),event_id,conversation_id,attempt_id,turn_id FROM events WHERE sequence>?1 AND sequence<=?2 ORDER BY sequence LIMIT ?4")
         .map_err(|e| storage(e.to_string()))?;
     let mut rows = query
         .query(params![
@@ -223,14 +223,11 @@ pub fn events(
         let sequence: i64 = row.get(0).map_err(|e| storage(e.to_string()))?;
         let position = nonnegative(sequence, "Journal position")?;
         let id: String = row.get(3).map_err(|e| storage(e.to_string()))?;
-        let schema: u16 = row.get(4).map_err(|e| storage(e.to_string()))?;
-        let scope: String = row.get(5).map_err(|e| storage(e.to_string()))?;
-        let attempt: Option<String> = row.get(6).map_err(|e| storage(e.to_string()))?;
-        let turn: Option<String> = row.get(7).map_err(|e| storage(e.to_string()))?;
+        let scope: String = row.get(4).map_err(|e| storage(e.to_string()))?;
+        let attempt: Option<String> = row.get(5).map_err(|e| storage(e.to_string()))?;
+        let turn: Option<String> = row.get(6).map_err(|e| storage(e.to_string()))?;
         if event.sequence != position
             || event.event_id.as_str() != id
-            || event.schema_version != schema
-            || schema != EVENT_SCHEMA_VERSION
             || event.conversation_id != *conversation
             || scope != conversation.as_str()
             || event.attempt_id.as_ref().map(ToString::to_string) != attempt

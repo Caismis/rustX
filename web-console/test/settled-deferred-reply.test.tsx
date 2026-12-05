@@ -25,7 +25,7 @@ it.each(['live', 'child', 'history', 'evicted-inline'] as const)('%s reply survi
     });
     const refs: ContentRef[] = values.map((text, block_index) => ({ conversation_id: 'conversation-A', source: { type: 'canonical_message_block', component: 'payload',
       locator: mode === 'history' ? { type: 'by_ledger_position', position: 17 } : { type: 'by_message_id', message_id: message.id }, block_index },
-      representation: 'utf8_text', version: 1, content_revision: 1, readable_end: new TextEncoder().encode(text).length }));
+      representation: 'utf8_text', content_revision: 1, readable_end: new TextEncoder().encode(text).length }));
     const bindings: ContentBinding[] = refs.map((ref, index) => ({ path: mode === 'history' ? ['transcript', 'entries', '0', 'item', 'message', 'content', String(index), 'text'] : ['messages', '0', 'content', String(index), 'text'],
       content_ref: ref, deferred: mode !== 'evicted-inline' }));
     const method = mode === 'history' ? 'session/historyContentRead' : 'conversation/contentRead';

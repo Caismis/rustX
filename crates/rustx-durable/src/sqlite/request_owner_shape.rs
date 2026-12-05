@@ -1,5 +1,5 @@
-//! Indexed format-shape checks: opening a Store never walks all request bodies.
-use super::{Connection, ConversationStoreError, OptionalExtension};
+//! Sparse index over invalid request-owner shapes.
+use super::{Connection, ConversationStoreError};
 
 const NAME: &str = "events_invalid_request_owner_idx";
 // json_quote preserves JSON objects and safely quotes scalar owner corruption.
@@ -25,7 +25,7 @@ const INVALID: &str = r"event_kind IN
   )),0)";
 
 fn definition() -> String {
-    format!("CREATE INDEX {NAME} ON events(sequence) WHERE {INVALID}")
+    format!("CREATE INDEX IF NOT EXISTS {NAME} ON events(sequence) WHERE {INVALID}")
 }
 
 pub fn create_schema(connection: &Connection) -> Result<(), ConversationStoreError> {
@@ -34,47 +34,9 @@ pub fn create_schema(connection: &Connection) -> Result<(), ConversationStoreErr
     })
 }
 
+#[cfg(test)]
 fn query() -> String {
     format!("SELECT EXISTS(SELECT 1 FROM events INDEXED BY {NAME} WHERE {INVALID} LIMIT 1)")
-}
-
-fn normalized(sql: &str) -> String {
-    sql.chars()
-        .filter(|character| !character.is_whitespace())
-        .flat_map(char::to_lowercase)
-        .collect()
-}
-
-pub fn verify(connection: &Connection) -> Result<(), ConversationStoreError> {
-    let definition: Option<Option<String>> = connection.query_row(
-        "SELECT CASE WHEN octet_length(sql)<=8192 THEN sql END FROM sqlite_schema WHERE type='index' AND name=?1",
-        [NAME], |row| row.get(0),
-    ).optional().map_err(|error| crate::sqlite::sqlite_error(&error,format!("request owner index schema: {error}")))?;
-    let Some(definition) = definition.flatten() else {
-        return Err(ConversationStoreError::IncompatibleSchema(
-            "missing request owner shape index".into(),
-        ));
-    };
-    if normalized(&definition) != normalized(&self::definition()) {
-        return Err(ConversationStoreError::IncompatibleSchema(
-            "invalid request owner shape index".into(),
-        ));
-    }
-    verify_stored_rows(connection)
-}
-
-pub fn verify_stored_rows(connection: &Connection) -> Result<(), ConversationStoreError> {
-    let invalid: bool = connection
-        .query_row(&query(), [], |row| row.get(0))
-        .map_err(|error| {
-            crate::sqlite::sqlite_error(&error, format!("request owner shape lookup: {error}"))
-        })?;
-    if invalid {
-        return Err(ConversationStoreError::IncompatibleSchema(
-            "request facts require explicit typed ownership".into(),
-        ));
-    }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -110,43 +72,5 @@ mod tests {
                 .unwrap();
         }
         assert_eq!(steps(&connection), small);
-        verify(&connection).unwrap();
-        connection.execute("UPDATE events SET event_json=json_set(event_json,'$.event.owner.extra',1) WHERE sequence=2000", []).unwrap();
-        assert!(matches!(
-            verify(&connection),
-            Err(ConversationStoreError::IncompatibleSchema(_))
-        ));
-        connection
-            .execute(
-                "UPDATE events SET event_json=?1 WHERE sequence=2000",
-                [valid],
-            )
-            .unwrap();
-        verify(&connection).unwrap();
-        for owner in [
-            serde_json::json!(null),
-            serde_json::json!("not-an-owner"),
-            serde_json::json!([]),
-        ] {
-            let mut value: serde_json::Value = serde_json::from_str(valid).unwrap();
-            value["event"]["owner"] = owner;
-            connection
-                .execute(
-                    "UPDATE events SET event_json=?1 WHERE sequence=2000",
-                    [value.to_string()],
-                )
-                .unwrap();
-            assert!(matches!(
-                verify(&connection),
-                Err(ConversationStoreError::IncompatibleSchema(_))
-            ));
-        }
-        connection
-            .execute_batch("DROP INDEX events_invalid_request_owner_idx")
-            .unwrap();
-        assert!(matches!(
-            verify(&connection),
-            Err(ConversationStoreError::IncompatibleSchema(_))
-        ));
     }
 }

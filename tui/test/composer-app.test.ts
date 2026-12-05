@@ -26,7 +26,7 @@ test("T11 a late bounded content read cannot replace its successor view or Appli
   const ref: import("../../protocol/app-server/v85.ts").ContentRef = {
     conversation_id: h.session.state.conversationId,
     source: { type: "canonical_message_block", component: "payload", locator:{type:"by_message_id",message_id:"range-source"}, block_index: 0 },
-    representation: "utf8_text", version: 1, content_revision: 1, readable_end: 5,
+    representation: "utf8_text", content_revision: 1, readable_end: 5,
   };
   Object.defineProperty(h.session, "deferredContent", { get: () => [{ path: ["range"], content_ref: ref, deferred: true }] });
   let entered!: () => void;

@@ -4,8 +4,8 @@
 use super::ModelProtocol;
 use super::catalog::{
     ChatMaxTokensField, ChatReasoningReplay, ChatStreamUsage, ChatToolProtocol, CredentialSource,
-    MODEL_CATALOG_SCHEMA_VERSION, Modality, ModelCapabilities, ModelCatalogDocument, ModelDocument,
-    ModelProfileDocument, ModelProfileId, ProviderDocument, ResponsesStorageMode,
+    Modality, ModelCapabilities, ModelCatalogDocument, ModelDocument, ModelProfileDocument,
+    ModelProfileId, ProviderDocument, ResponsesStorageMode,
 };
 use crate::toml_authoring::AuthoredRequestParams;
 use serde::{Deserialize, Serialize};
@@ -14,13 +14,8 @@ use std::collections::{BTreeMap, BTreeSet};
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Catalog {
-    #[serde(default = "version")]
-    pub schema_version: u32,
     pub providers: BTreeMap<String, Provider>,
     pub models: BTreeMap<String, Model>,
-}
-fn version() -> u32 {
-    MODEL_CATALOG_SCHEMA_VERSION
 }
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -110,7 +105,6 @@ pub struct Profile {
 impl From<Catalog> for ModelCatalogDocument {
     fn from(value: Catalog) -> Self {
         Self {
-            schema_version: value.schema_version,
             providers: value
                 .providers
                 .into_iter()
@@ -180,7 +174,6 @@ mod tests {
     use serde_json::json;
 
     const CATALOG: &str = r#"
-schema_version = 2
 [providers.p]
 protocol = "openai_chat_completions"
 base_url = "https://example.invalid/v1"
@@ -410,7 +403,6 @@ request_params = '{"thinking":{"type":"disabled"}}'
                 assert!(layer.agent.is_none());
                 assert!(
                     ModelCatalog::validate_entries(ModelCatalogDocument::from(Catalog {
-                        schema_version: MODEL_CATALOG_SCHEMA_VERSION,
                         providers: layer.providers.unwrap(),
                         models: layer.models.unwrap(),
                     }))

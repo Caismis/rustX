@@ -125,8 +125,6 @@ pub struct RuntimeLayer<P = crate::model::authoring::Provider, E = AuthoredEnvir
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub models: Option<BTreeMap<String, crate::model::authoring::Model>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub schema_version: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub app_server: Option<super::app_server_policy::AppServerPolicy>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_id: Option<crate::runtime::identity::AgentId>,
@@ -159,7 +157,6 @@ impl<P, E> Default for RuntimeLayer<P, E> {
             hook_grants: None,
             phase_budget_ms: None,
             models: None,
-            schema_version: None,
             app_server: None,
             agent_id: None,
             approval_mode: None,
@@ -195,7 +192,6 @@ impl<P, E> RuntimeLayer<P, E> {
             }),
             models: self.models,
             plugin_packages: self.plugin_packages,
-            schema_version: self.schema_version,
             app_server: self.app_server,
             agent_id: self.agent_id,
             approval_mode: self.approval_mode,
@@ -608,7 +604,6 @@ impl RuntimeLayer {
             }
         }
         for path in [
-            "schema_version",
             "agent_id",
             "approval_mode",
             "agent.tools",
@@ -654,7 +649,7 @@ impl RuntimeLayer {
 
     pub fn overlay(&mut self, layer: Self, origin: &Origin, origins: &mut Origins) {
         replace_units!(self, layer, "", origin, origins;
-            schema_version, agent_id, approval_mode, hook_grants, phase_budget_ms,
+            agent_id, approval_mode, hook_grants, phase_budget_ms,
             model_timeout_policy, tool_deadline_policy, mcp_startup_policy, subagents
         );
         if let Some(rules) = layer.hooks {
@@ -719,7 +714,6 @@ impl RuntimeLayer {
         apply!(
             self,
             config,
-            schema_version,
             agent_id,
             approval_mode,
             environment,

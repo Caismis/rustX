@@ -4,12 +4,11 @@ use super::{
     AUXILIARY_TERMINAL_ENVELOPE_ENCODED_MAX, AuxiliaryAuditCut, AuxiliaryCallId,
     AuxiliaryCallOutcome, AuxiliaryCommitConfirmation, AuxiliaryCommitDisposition,
     AuxiliaryRequestEvidence, AuxiliaryWriteFailure, Connection, ConversationId,
-    ConversationStoreError, EVENT_SCHEMA_VERSION, ModelRequestOwner, OptionalExtension, RequestId,
-    RequestRow, RuntimeEvent, RuntimeEventEnvelope, SqliteConversationStore, Transaction,
-    bounded_encoded_len, call_row_tx, commit, event_at_connection, params, persist_event_tx,
-    request_audit_at_tx, request_row_query, request_row_tx, require_audit_fact,
-    same_terminal_envelope, seq_to_i64, sequence_from_i64, storage, validate_request_evidence,
-    validate_terminal_envelope_shape,
+    ConversationStoreError, ModelRequestOwner, OptionalExtension, RequestId, RequestRow,
+    RuntimeEvent, RuntimeEventEnvelope, SqliteConversationStore, Transaction, bounded_encoded_len,
+    call_row_tx, commit, event_at_connection, params, persist_event_tx, request_audit_at_tx,
+    request_row_query, request_row_tx, require_audit_fact, same_terminal_envelope, seq_to_i64,
+    sequence_from_i64, storage, validate_request_evidence, validate_terminal_envelope_shape,
 };
 use crate::AuxiliaryRetryCommit;
 use crate::auxiliary::retry_event_id;
@@ -36,7 +35,6 @@ fn pair<'a>(
         return Err(storage("retry settlement requires AuxiliaryRetryScheduled"));
     };
     if retry.conversation_id != *conversation
-        || retry.schema_version != EVENT_SCHEMA_VERSION
         || retry.attempt_id.is_some()
         || retry.turn_id.is_some()
         || retry.tool_occurrence.is_some()

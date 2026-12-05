@@ -17,7 +17,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::durable::ConversationStore;
-use crate::events::types::{EVENT_SCHEMA_VERSION, RuntimeEvent, RuntimeEventEnvelope};
+use crate::events::types::{RuntimeEvent, RuntimeEventEnvelope};
 #[cfg(test)]
 use crate::runtime::identity::SubagentId;
 use crate::runtime::identity::{EventId, ToolCallId};
@@ -922,7 +922,6 @@ impl WorkflowRuntime {
         RuntimeEventEnvelope {
             tool_occurrence: None,
             observation: None,
-            schema_version: EVENT_SCHEMA_VERSION,
             event_id,
             sequence: 0,
             conversation_id: self.event_store.conversation_id().clone(),

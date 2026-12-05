@@ -72,35 +72,6 @@ pub fn write(
         .map_err(|error| sqlite_error(&error, error.to_string()))
 }
 
-pub fn verify_schema(connection: &Connection) -> Result<(), ConversationStoreError> {
-    crate::sqlite::schema::shape::verify_unique_columns(
-        connection,
-        "content_source_ids",
-        &["alias"],
-    )?;
-    let sql: String = connection
-        .query_row(
-            "SELECT sql FROM sqlite_schema WHERE name='content_source_ids'",
-            [],
-            |row| row.get(0),
-        )
-        .map_err(|error| sqlite_error(&error, error.to_string()))?;
-    if !sql.contains("INTEGER PRIMARY KEY AUTOINCREMENT") {
-        return Err(ConversationStoreError::IncompatibleSchema(
-            "content aliases require non-reused numeric identities".into(),
-        ));
-    }
-    for table in ["content_frontiers", "content_segments"] {
-        let numeric:bool=connection.query_row("SELECT count(*)=1 FROM pragma_table_info(?1) WHERE name='source_id' AND type='INTEGER' AND [notnull]=1",[table],|row|row.get(0)).map_err(|error|sqlite_error(&error,error.to_string()))?;
-        if !numeric {
-            return Err(ConversationStoreError::IncompatibleSchema(
-                "numeric content source required".into(),
-            ));
-        }
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

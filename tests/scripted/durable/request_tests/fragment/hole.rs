@@ -271,67 +271,6 @@ fn t08_t12_t19_decimal_request_and_rank_widths_match_the_original_full_producer(
     }
 }
 
-#[test]
-fn t10_t14_t19_composed_source_schema_requires_exact_bounds_keys_and_root_checksums() {
-    let store = fragment_fixture();
-    let snapshot = shape_snapshot(&store, 1);
-    let started = store
-        .commit_model_turn_start(&[], &snapshot, Utc::now())
-        .unwrap()
-        .started;
-    let oracle = shape_oracle(&store, &snapshot, started.sequence);
-    let connection = store.lock().unwrap();
-    for (name, columns) in [
-        ("request_source_pages", "hash BLOB,bytes BLOB"),
-        (
-            "request_source_pages",
-            "hash BLOB PRIMARY KEY CHECK(typeof(hash)='blob' AND length(hash)=32),bytes BLOB NOT NULL CHECK(typeof(bytes)='blob' AND length(bytes)<=65536)",
-        ),
-        (
-            "request_source_pages",
-            "hash BLOB NOT NULL CHECK(typeof(hash)='blob' AND length(hash)=32),bytes BLOB NOT NULL CHECK(typeof(bytes)='blob' AND length(bytes)<=65536)",
-        ),
-        (
-            "request_source_pages",
-            "hash BLOB NOT NULL PRIMARY KEY CHECK(length(hash)=32),bytes BLOB NOT NULL CHECK(typeof(bytes)='blob' AND length(bytes)<=65536)",
-        ),
-        (
-            "request_source_pages",
-            "hash BLOB NOT NULL PRIMARY KEY CHECK(typeof(hash)='blob' AND length(hash)=32),bytes BLOB NOT NULL CHECK(typeof(bytes)='blob' AND length(bytes)<=65537)",
-        ),
-        (
-            "request_source_roots",
-            "source_id TEXT,metadata BLOB,checksum BLOB",
-        ),
-    ] {
-        connection
-            .execute_batch("SAVEPOINT bad_source_schema")
-            .unwrap();
-        connection
-            .execute_batch(&format!(
-                "DROP TABLE {name}; CREATE TABLE {name}({columns})"
-            ))
-            .unwrap();
-        assert!(
-            matches!(
-                observation_request::composed::verify_schema(&connection),
-                Err(ConversationStoreError::IncompatibleSchema(_))
-            ),
-            "{name} must retain original type/size/key proofs"
-        );
-        connection
-            .execute_batch("ROLLBACK TO bad_source_schema; RELEASE bad_source_schema")
-            .unwrap();
-        observation_request::composed::verify_schema(&connection).unwrap();
-    }
-    drop(connection);
-    assert_shape_oracle(&store, &snapshot, started.sequence, &oracle);
-    assert_eq!(
-        store.load_request_snapshot(&snapshot.request_id).unwrap(),
-        snapshot
-    );
-}
-
 pub fn width_boundary_store(length: usize) -> SqliteConversationStore {
     use crate::durable::sqlite::test_support::{checkpoint_commit_fixture, checkpoint_fixture};
     let store = store();

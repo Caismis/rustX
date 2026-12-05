@@ -18,7 +18,6 @@ fn binding() -> ContentBinding {
                 block_index: crate::message::types::ContentBlockIndex::new(0),
             },
             representation: ContentRepresentation::Utf8Text,
-            version: 1,
             content_revision: 1,
             readable_end: 99,
         }

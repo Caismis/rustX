@@ -97,7 +97,7 @@ pub(super) fn message(message: &crate::message::types::MessageBlock) -> Value {
 /// Journal envelopes keep their native coordinates; mixed diagnostic events
 /// have explicit restricted payloads. The exhaustive match requires review of new facts.
 pub(super) fn journal(envelope: &crate::events::types::RuntimeEventEnvelope) -> Value {
-    json!({"schema_version": envelope.schema_version, "event_id": envelope.event_id,
+    json!({"event_id": envelope.event_id,
         "sequence": envelope.sequence, "conversation_id": envelope.conversation_id,
         "attempt_id": envelope.attempt_id, "turn_id": envelope.turn_id,
         "timestamp": envelope.timestamp, "event": event(&envelope.event)})

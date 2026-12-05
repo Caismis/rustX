@@ -1,6 +1,6 @@
 //! SQLite shape of lifecycle obligations and unvetted input.
 use super::{Error, sql};
-use rusqlite::{Connection, OptionalExtension};
+use rusqlite::Connection;
 
 const OCCURRENCES: &str = "CREATE TABLE hook_occurrences (
     occurrence_key TEXT PRIMARY KEY,
@@ -49,26 +49,5 @@ pub(in crate::sqlite) fn create_schema(connection: &Connection) -> Result<(), Er
     connection
         .execute_batch(&ATTEMPT_INDEX.replacen("CREATE INDEX ", "CREATE INDEX IF NOT EXISTS ", 1))
         .map_err(sql)?;
-    Ok(())
-}
-pub(in crate::sqlite) fn verify_schema(connection: &Connection) -> Result<(), Error> {
-    for (name, ddl) in [
-        ("hook_occurrences", OCCURRENCES),
-        ("hook_runs", RUNS),
-        ("hook_submissions", SUBMISSIONS),
-        ("hook_occurrence_attempt", ATTEMPT_INDEX),
-    ] {
-        let actual: Option<String> = connection
-            .query_row(
-                "SELECT sql FROM sqlite_schema WHERE name=?1",
-                [name],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(sql)?;
-        if actual.as_deref() != Some(ddl) {
-            return Err(Error::IncompatibleSchema(format!("invalid {name} schema")));
-        }
-    }
     Ok(())
 }

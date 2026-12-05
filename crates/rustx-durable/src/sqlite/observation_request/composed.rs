@@ -38,7 +38,7 @@ pub use fragments::spool::exercise_workspace_spill;
 #[cfg(any(test, feature = "test-hooks"))]
 mod width_tests;
 pub use read::{coordinates, field, page, range};
-pub use schema::{create_schema, verify_schema};
+pub use schema::create_schema;
 #[cfg(any(test, feature = "test-hooks"))]
 pub use width_tests::{assert_variants, boundary_length};
 #[cfg(any(test, feature = "test-hooks"))]

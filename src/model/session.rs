@@ -1356,7 +1356,6 @@ mod tests {
         .unwrap();
         ModelCatalog::from_document(
             crate::model::authoring::Catalog {
-                schema_version: crate::model::catalog::MODEL_CATALOG_SCHEMA_VERSION,
                 providers: document.providers.unwrap(),
                 models: document.models.unwrap(),
             }
@@ -1371,7 +1370,6 @@ mod tests {
         });
         let text = format!(
             r#"
-schema_version = 2
 [providers.example]
 protocol = "openai_chat_completions"
 base_url = "https://api.example.invalid/v1"

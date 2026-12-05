@@ -33,7 +33,7 @@ use rustx::durable::{
     CanonicalStore, JournalStore, ObservationStore, ProjectionStore, PublicationStore, RequestStore,
 };
 use rustx::durable::{ConversationStoreError, SqliteConversationStore};
-use rustx::events::types::{EVENT_SCHEMA_VERSION, RuntimeEvent, RuntimeEventEnvelope};
+use rustx::events::types::{RuntimeEvent, RuntimeEventEnvelope};
 use rustx::message::content::TextBlock;
 use rustx::message::types::{
     AssistantContentBlock, AssistantMessageBlock, ContentBlockIndex, InboundKind, MessageBlock,
@@ -170,7 +170,6 @@ fn envelope(event_id: &str, turn: &str, event: RuntimeEvent) -> RuntimeEventEnve
     RuntimeEventEnvelope {
         tool_occurrence: None,
         observation: None,
-        schema_version: EVENT_SCHEMA_VERSION,
         event_id: EventId::new(event_id),
         sequence: 0,
         conversation_id: conversation_id(),
@@ -2300,7 +2299,6 @@ fn recovery_repairs_a_canonical_proposal_without_audit_aliasing() {
         .append_event(RuntimeEventEnvelope {
             tool_occurrence: None,
             observation: None,
-            schema_version: EVENT_SCHEMA_VERSION,
             event_id: EventId::new("attempt-start-repair"),
             sequence: 0,
             conversation_id: conversation_id(),

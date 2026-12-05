@@ -295,8 +295,7 @@ fn models_json(emulator: &ProviderEmulator) -> String {
     models_json_for_base_url(&emulator.openai_base_url())
 }
 
-const CONFIG: &str = r#"schema_version = 14
-agent_id = "agent-issue83"
+const CONFIG: &str = r#"agent_id = "agent-issue83"
 approval_mode = "full_access"
 
 

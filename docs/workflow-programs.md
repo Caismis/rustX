@@ -982,9 +982,9 @@ outer siblings remain sequential, and no replay/resume is introduced.
 
 The Event Journal records bounded block/node start and terminal facts with concrete
 instance associations. It remains evidence, never replay authority. The earlier
-version record for resource and human facts used SQLite development schema 30,
-child IPC 19 and Runtime Client 22; configuration remained 6 and the event envelope
-remained 1.
+version record for resource and human facts used child IPC 19 and Runtime Client
+22; neither the configuration document nor an event envelope carried a version
+field.
 The native Workflow read model supplies bounded coherent live state independently
 of journal delivery. TUI receives that projection through App Server, the sole
 external product control protocol.
@@ -1234,13 +1234,11 @@ or the configured timeout settles the wait.
 
 WF-04 introduced Review and required Questionnaire invocation correlation in
 Runtime Client 21 and child IPC 19. TUI carries those interactions through
-App Server. SQLite development schema 30 retains the WF-04 audit payloads introduced in schema 29 and adds Loop facts; older stores
-are refused, without migration. Event
-envelope version remains 1 because framing has not changed. No durable Workflow
-or pending-interaction tables are added. Issue #462 removed Candidate subjects,
-Candidate-bound context and the `review_invalidated` settlement in Runtime
-Client 68, App Server 46, child IPC 32 and SQLite 57; older peers and stores
-are refused at their version gates.
+App Server. The store retains the WF-04 audit payloads and adds Loop facts. No
+durable Workflow or pending-interaction tables are added. Issue #462 removed
+Candidate subjects, Candidate-bound context and the `review_invalidated`
+settlement in Runtime Client 68, App Server 46 and child IPC 32; older peers are
+refused at their negotiation boundary.
 
 ## Foreground native details (WF-06)
 

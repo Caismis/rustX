@@ -5,7 +5,6 @@ use crate::sqlite::test_support::*;
 use crate::sqlite::*;
 use crate::{CanonicalStore, InboxStore, JournalStore, ObservationStore, ProjectionStore};
 use crate::{ConversationStoreError, InboundDraft};
-use rusqlite::Connection;
 use rustx_conversation::ConversationState;
 use rustx_types::message::content::TextBlock;
 use rustx_types::message::types::{
@@ -200,37 +199,6 @@ fn transcript_tool_reads_seek_occurrences_and_result_message_indexes() {
         !plan.contains("SCAN ") && !plan.contains("TEMP B-TREE"),
         "{plan}"
     );
-}
-
-#[test]
-fn transcript_tool_obsolete_schemas_are_refused_without_backfill() {
-    for obsolete in [38, 39] {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("old.sqlite");
-        let id = ConversationId::new("conv_a2b8feb8-c105-7980-8a72-d8482750c3fc");
-        {
-            let store = SqliteConversationStore::open(id.clone(), &path).unwrap();
-            store.conn.lock().unwrap().execute_batch(&format!("DROP TABLE canonical_tool_calls; UPDATE rustx_store SET schema_version={obsolete} WHERE id=1")).unwrap();
-        }
-        assert!(matches!(
-            SqliteConversationStore::open(id, &path),
-            Err(ConversationStoreError::SchemaVersionMismatch {
-                stored,
-                expected: SQLITE_SCHEMA_VERSION
-            }) if stored == obsolete
-        ));
-        let connection = Connection::open(path).unwrap();
-        assert_eq!(
-            connection
-                .query_row(
-                    "SELECT count(*) FROM sqlite_master WHERE name='canonical_tool_calls'",
-                    [],
-                    |row| row.get::<_, i64>(0)
-                )
-                .unwrap(),
-            0
-        );
-    }
 }
 
 #[test]

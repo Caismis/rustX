@@ -452,7 +452,6 @@ fn incremental_checkpoint_publishes_async_compaction_lifecycle_without_mutating_
         diagnostic: None,
     };
     let envelope = |id: &str, event| RuntimeEventEnvelope {
-        schema_version: EVENT_SCHEMA_VERSION,
         event_id: EventId::new(id),
         sequence: 0,
         conversation_id: store.conversation_id().clone(),

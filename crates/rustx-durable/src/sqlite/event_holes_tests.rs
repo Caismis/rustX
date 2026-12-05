@@ -1,6 +1,10 @@
-use super::*;
-use crate::sqlite::{SqliteConversationStore, params};
-use rustx_types::events::types::EVENT_SCHEMA_VERSION;
+//! Sparse hole masks over current event cells, maintained by SQLite itself.
+//!
+//! Each group replaces three independently updated B-trees. Readers enumerate the
+//! exact mask values containing their bit before seeking a sequence range, so
+//! unrelated failures cannot turn a bounded check into a historical scan.
+use super::{Connection, SqliteConversationStore, params};
+use crate::sqlite::statements::FixedStatements;
 use rustx_types::runtime::identity::ConversationId;
 
 const CASES: &[(&str, &str, &str, &str)] = &[
@@ -44,12 +48,10 @@ const CASES: &[(&str, &str, &str, &str)] = &[
 
 fn insert(connection: &Connection, sequence: u64, aggregate: u8, owner: u8) {
     connection.execute_cached(
-        "INSERT INTO events(sequence,event_id,schema_version,conversation_id,event_timestamp,event_json,observation_trace_fact_required,observation_trace_required,observation_statistics_required,observation_execution_required,observation_turn_required,observation_members_required,observation_trace_fact,observation_trace_total,observation_statistics,observation_execution,observation_turn_header,observation_members) VALUES(?1,?2,?3,(SELECT conversation_id FROM rustx_store WHERE id=1),'time','{}',1,1,1,1,1,1,CASE WHEN (?4&1)=0 THEN x'00' END,CASE WHEN (?4&2)=0 THEN 0 END,CASE WHEN (?4&4)=0 THEN x'00' END,CASE WHEN (?5&1)=0 THEN x'00' END,CASE WHEN (?5&2)=0 THEN x'00' END,CASE WHEN (?5&4)=0 THEN x'00' END)",
-        params![sequence, format!("event-{sequence}"), EVENT_SCHEMA_VERSION, aggregate, owner],
+        "INSERT INTO events(sequence,event_id,conversation_id,event_timestamp,event_json,observation_trace_fact_required,observation_trace_required,observation_statistics_required,observation_execution_required,observation_turn_required,observation_members_required,observation_trace_fact,observation_trace_total,observation_statistics,observation_execution,observation_turn_header,observation_members) VALUES(?1,?2,(SELECT conversation_id FROM rustx_store WHERE id=1),'time','{}',1,1,1,1,1,1,CASE WHEN (?3&1)=0 THEN x'00' END,CASE WHEN (?3&2)=0 THEN 0 END,CASE WHEN (?3&4)=0 THEN x'00' END,CASE WHEN (?4&1)=0 THEN x'00' END,CASE WHEN (?4&2)=0 THEN x'00' END,CASE WHEN (?4&4)=0 THEN x'00' END)",
+        params![sequence, format!("event-{sequence}"), aggregate, owner],
     ).unwrap();
 }
-
-use crate::sqlite::statements::FixedStatements;
 
 fn sequences(connection: &Connection, sql: &str, after: u64, through: u64) -> Vec<u64> {
     connection
@@ -148,7 +150,7 @@ fn optional_failure_updates_and_rollback_recalculate_holes_without_a_mirror() {
     connection
         .execute("DELETE FROM events WHERE sequence=1", [])
         .unwrap();
-    for &(index, _) in INDEXES {
+    for index in ["events_aggregate_holes_idx", "events_owner_holes_idx"] {
         let count: u64 = connection
             .query_row(
                 &format!(
@@ -206,42 +208,4 @@ fn unrelated_hole_history_does_not_expand_a_bounded_negative_probe() {
             assert!(statement.get_status(rusqlite::StatementStatus::VmStep) < 200);
         }
     }
-}
-
-#[test]
-fn changed_hole_schema_is_rejected_instead_of_silently_widening_queries() {
-    let store = SqliteConversationStore::in_memory(ConversationId::generate()).unwrap();
-    let connection = store.lock().unwrap();
-    verify_schema(&connection).unwrap();
-    for &(name, definition) in INDEXES {
-        connection
-            .execute_batch(&format!(
-                "SAVEPOINT changed_index; DROP INDEX {name}; {}",
-                definition.split(" WHERE ").next().unwrap()
-            ))
-            .unwrap();
-        assert!(matches!(
-            verify_schema(&connection),
-            Err(ConversationStoreError::IncompatibleSchema(_))
-        ));
-        connection
-            .execute_batch("ROLLBACK TO changed_index; RELEASE changed_index")
-            .unwrap();
-    }
-    // Schema verification authenticates the generated expression, not only its
-    // name/type. A retained but incorrectly defined bit is not a usable layout.
-    connection
-        .execute_batch("PRAGMA writable_schema=ON; SAVEPOINT changed_column")
-        .unwrap();
-    connection.execute("UPDATE sqlite_schema SET sql=replace(sql,'THEN 4 ELSE 0','THEN 2 ELSE 0') WHERE name='events'", []).unwrap();
-    assert!(matches!(
-        verify_schema(&connection),
-        Err(ConversationStoreError::IncompatibleSchema(_))
-    ));
-    connection
-        .execute_batch(
-            "ROLLBACK TO changed_column; RELEASE changed_column; PRAGMA writable_schema=OFF",
-        )
-        .unwrap();
-    verify_schema(&connection).unwrap();
 }

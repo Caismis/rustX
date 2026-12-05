@@ -32,24 +32,6 @@ pub fn create_schema(connection: &Connection) -> Result<(), ConversationStoreErr
     Ok(())
 }
 
-pub fn verify_schema(connection: &Connection) -> Result<(), ConversationStoreError> {
-    for (table, expected) in [
-        ("canonical_binary_sources", SOURCES_SQL),
-        ("canonical_binary_segments", SEGMENTS_SQL),
-    ] {
-        let actual: Option<String> = connection.query_row(
-            "SELECT CASE WHEN typeof(sql)='text' AND octet_length(sql)<=8192 THEN sql END FROM sqlite_schema WHERE type='table' AND name=?1",
-            [table], |row| row.get(0),
-        ).optional().map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?.flatten();
-        if actual.as_deref() != Some(expected.replace(" IF NOT EXISTS", "").as_str()) {
-            return Err(ConversationStoreError::IncompatibleSchema(format!(
-                "missing or invalid binary content table {table}"
-            )));
-        }
-    }
-    Ok(())
-}
-
 pub fn index(
     connection: &Connection,
     id: &str,

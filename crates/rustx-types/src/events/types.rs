@@ -12,9 +12,9 @@
 //! Events are append-only and a successful durable append commits before
 //! external publication through the durable `ConversationStore`. If a
 //! required append fails, the event is not published or fabricated in a
-//! local projection. The envelope owns the durable identity and ordering: an
-//! explicit schema version, a monotonic sequence, and a stable event id, plus
-//! conversation/attempt/turn identity and a UTC timestamp.
+//! local projection. The envelope owns the durable identity and ordering: a
+//! monotonic sequence and a stable event id, plus conversation/attempt/turn
+//! identity and a UTC timestamp.
 //!
 //! AG-UI is an output projection of these events and is never the internal
 //! representation.
@@ -125,17 +125,6 @@ pub enum SubagentOwnershipKind {
     Workflow,
 }
 
-/// The current schema version of [`RuntimeEventEnvelope`].
-///
-/// This version stamps the *envelope*, and it is deliberately independent of
-/// `SQLITE_SCHEMA_VERSION`. Adding a
-/// new [`RuntimeEvent`] variant — including Issue #83's Workflow facts —
-/// changes what a journal may *contain*, not how an envelope is framed, and a
-/// store whose journal predates a variant is refused wholesale by the
-/// database version gate rather than decoded under a compatibility rule.
-/// Bump this only when the envelope's own shape changes.
-pub const EVENT_SCHEMA_VERSION: u16 = 1;
-
 /// Finite canonical C evidence returned by the existing Journal append transaction.
 /// The original provider and Message identities remain in their authoritative stores.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -204,8 +193,6 @@ impl std::fmt::Debug for EphemeralObservation {
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 
 pub struct RuntimeEventEnvelope {
-    /// Explicit event schema version; never inferred from the crate version.
-    pub schema_version: u16,
     /// Stable identity of this event.
     pub event_id: EventId,
     /// Monotonic sequence within the conversation. Allocation is committed
@@ -237,8 +224,7 @@ pub struct RuntimeEventEnvelope {
 // Derived append evidence does not change equality of the durable fact.
 impl PartialEq for RuntimeEventEnvelope {
     fn eq(&self, other: &Self) -> bool {
-        self.schema_version == other.schema_version
-            && self.event_id == other.event_id
+        self.event_id == other.event_id
             && self.sequence == other.sequence
             && self.conversation_id == other.conversation_id
             && self.attempt_id == other.attempt_id
@@ -1284,7 +1270,6 @@ mod tests {
         RuntimeEventEnvelope {
             tool_occurrence: None,
             observation: None,
-            schema_version: crate::events::types::EVENT_SCHEMA_VERSION,
             event_id: EventId::new("evt-1"),
             sequence: 1,
             conversation_id: ConversationId::new("conv_36524fd8-f674-7fc2-8125-06d01fee0e18"),
@@ -1440,11 +1425,10 @@ mod tests {
         assert_eq!(decoded, envelope);
     }
 
-    /// The envelope carries explicit schema version and sequence.
+    /// The envelope carries its sequence and typed event.
     #[test]
-    fn envelope_carries_schema_version_and_sequence() {
+    fn envelope_carries_sequence_and_event() {
         let value = serde_json::to_value(example_envelope()).expect("serialize envelope");
-        assert_eq!(value["schema_version"], 1);
         assert_eq!(value["sequence"], 1);
         assert_eq!(value["event"]["type"], "attempt_started");
     }

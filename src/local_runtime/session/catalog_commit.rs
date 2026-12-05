@@ -4,7 +4,6 @@
 
 use super::CatalogDocument;
 use super::PersistedSession;
-use super::SESSION_CATALOG_SCHEMA_VERSION;
 use super::SESSION_NAME_LIMIT;
 use super::SessionCatalog;
 use super::SessionError;
@@ -446,17 +445,6 @@ impl SessionCatalog {
 
 #[allow(clippy::too_many_lines)] // One ordered audit of all durable catalog invariants.
 pub(super) fn validate_document(document: &CatalogDocument) -> Result<(), SessionError> {
-    // An unexpected version is refused, never interpreted. See
-    // `SESSION_CATALOG_SCHEMA_VERSION`: the fields of an older catalog decode
-    // cleanly and mean something this code does not promise.
-    if document.schema_version != SESSION_CATALOG_SCHEMA_VERSION {
-        return Err(SessionError::Catalog {
-            detail: format!(
-                "unsupported session catalog schema {}; expected {}",
-                document.schema_version, SESSION_CATALOG_SCHEMA_VERSION
-            ),
-        });
-    }
     uploads::validate_preparations(document)?;
     deletion::validate_records(document)?;
     let mut conversation_ids = BTreeSet::new();

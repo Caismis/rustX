@@ -151,7 +151,7 @@ it.each(['residency_capacity', 'attachment_capacity'] as const)('%s supports pas
   const earlier = traceRecord(51, { location: { attempt_id: 'attempt-early', step_id: '1' } });
   const cut = traceCut('A'), native = nativeTraceFixture(earlier, requestDetail(51), cut);
   const payload = 'reconnected payload';
-  const ref = { conversation_id: 'conversation-A', source: { type: 'canonical_message_block' as const, component: 'payload' as const, locator: { type: 'by_ledger_position' as const, position: 1 }, block_index: 0 }, representation: 'utf8_text' as const, version: 1, content_revision: 1, readable_end: payload.length };
+  const ref = { conversation_id: 'conversation-A', source: { type: 'canonical_message_block' as const, component: 'payload' as const, locator: { type: 'by_ledger_position' as const, position: 1 }, block_index: 0 }, representation: 'utf8_text' as const, content_revision: 1, readable_end: payload.length };
   native.contents.set(JSON.stringify(ref), payload);
   server.held.add('session/traceHistory');
   server.handlers.set('thread/resume', () => { throw refusal(kind); });

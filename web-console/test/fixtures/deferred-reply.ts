@@ -11,7 +11,7 @@ export function deferredReplyFixture(server: Server, snapshot: RuntimeClientSnap
   const message = { role: 'assistant' as const, id: 'deferred-answer', content: [{ type: 'reasoning' as const, text: '' }, { type: 'text' as const, text: '' }] };
   const refs: ContentRef[] = values.map((bytes, block_index) => ({ conversation_id: snapshot.conversation_id,
     source: { type: 'canonical_message_block', component: 'payload', locator: { type: 'by_message_id', message_id: message.id }, block_index },
-    representation: 'utf8_text', version: 1, content_revision: 1, readable_end: bytes.length }));
+    representation: 'utf8_text', content_revision: 1, readable_end: bytes.length }));
   snapshot.messages = snapshot.messages.slice(0, 1);
   snapshot.transcript.entries = snapshot.transcript.entries!.slice(0, 1);
   snapshot.attempt = { attempt_id: 'attempt-1', phase: { type: 'running' }, turn: 1,

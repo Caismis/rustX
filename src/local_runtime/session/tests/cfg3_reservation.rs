@@ -348,33 +348,6 @@ fn r09_marker_and_bytes_alone_never_claim_ownership() {
     assert!(allocation.join("conversation.sqlite").is_file());
 }
 
-/// R10: an unsupported old populated layout is rejected before allocation, at
-/// both the root and the ordinary controller entry point that child/subagent
-/// allocation shares. No fallback scan, no reinterpretation, no data deletion.
-#[test]
-fn r10_old_populated_layout_is_rejected_before_allocation() {
-    let directory = tempfile::tempdir().unwrap();
-    let session = SessionId::generate();
-    let conversation = ConversationId::generate();
-    let allocation = directory
-        .path()
-        .join("sessions")
-        .join(session.as_str())
-        .join("conversations")
-        .join(conversation.as_str());
-    std::fs::create_dir_all(&allocation).unwrap();
-    let durable = allocation.join("conversation.sqlite");
-    std::fs::write(&durable, b"old durable bytes").unwrap();
-    assert!(ProductRoot::existing(directory.path()).is_err());
-    assert!(ProductRoot::create(directory.path()).is_err());
-    assert!(
-        crate::local_runtime::session_controller::SessionController::open(directory.path())
-            .is_err()
-    );
-    assert_eq!(std::fs::read(&durable).unwrap(), b"old durable bytes");
-    assert!(!directory.path().join("conversation-reservations").exists());
-}
-
 /// R11: fresh supported root initialization and restart preserve consumed
 /// identities and reissue only genuinely fresh ones.
 #[test]

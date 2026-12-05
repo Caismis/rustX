@@ -14,7 +14,6 @@ fn member_event(
     RuntimeEventEnvelope {
         tool_occurrence: None,
         observation: None,
-        schema_version: crate::events::types::EVENT_SCHEMA_VERSION,
         event_id: crate::runtime::identity::EventId::new(format!(
             "host-member-{}",
             store.presentation_frontier().unwrap() + 1

@@ -14,7 +14,7 @@ use crate::projection::ProjectionCheckpoint;
 use crate::reading::{AuxiliaryAuditCompleteness, AuxiliaryAuditOrigin, AuxiliaryAuditSnapshot};
 use rusqlite::{OptionalExtension, params};
 use rustx_types::context::checkpoint::{CheckpointCandidate, SummaryGenerationRef};
-use rustx_types::events::types::{EVENT_SCHEMA_VERSION, RuntimeEvent, RuntimeEventEnvelope};
+use rustx_types::events::types::{RuntimeEvent, RuntimeEventEnvelope};
 use rustx_types::model::auxiliary::{
     AUXILIARY_AUDIT_RECORD_ENCODED_MAX, AUXILIARY_CALL_START_ENCODED_MAX,
     AUXILIARY_INPUT_MESSAGE_REF_LIMIT_MAX, AUXILIARY_REQUEST_ID_BYTES_MAX,
@@ -30,7 +30,6 @@ use rustx_types::runtime::identity::{
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
-const TABLE: &str = "inherited_auxiliary_audits";
 const PAYLOAD_MAX: usize = 16 * 1024 * 1024;
 /// Bound for replacing a local origin with its longer inherited-source form.
 const INHERITED_ORIGIN_OVERHEAD_MAX: usize = 2_048;
@@ -85,68 +84,6 @@ pub fn create_schema(connection: &Connection) -> Result<(), ConversationStoreErr
             format!("create inherited auxiliary audit schema: {error}"),
         )
     })
-}
-
-pub fn verify_schema(connection: &Connection) -> Result<(), ConversationStoreError> {
-    let sql: Option<Option<String>> = connection
-        .query_row(
-            "SELECT CASE WHEN octet_length(sql)<=8192 THEN sql END
-             FROM sqlite_schema WHERE type='table' AND name=?1",
-            [TABLE],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-    let sql = sql.flatten().ok_or_else(|| {
-        ConversationStoreError::IncompatibleSchema("missing inherited auxiliary audit table".into())
-    })?;
-    let normalized: String = sql
-        .chars()
-        .filter(|character| !character.is_whitespace())
-        .flat_map(char::to_lowercase)
-        .collect();
-    for required in [
-        "source_conversation_id",
-        "call_id",
-        "through_journal",
-        "completeness",
-        "record_count",
-        "payload_json",
-        "payload_digest",
-        "primarykey(source_conversation_id,call_id,through_journal)",
-    ] {
-        if !normalized.contains(required) {
-            return Err(ConversationStoreError::IncompatibleSchema(
-                "invalid inherited auxiliary audit table".into(),
-            ));
-        }
-    }
-    let index: Option<Option<String>> = connection
-        .query_row(
-            "SELECT CASE WHEN octet_length(sql)<=8192 THEN sql END
-             FROM sqlite_schema
-             WHERE type='index' AND name='inherited_auxiliary_audits_call_idx'",
-            [],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-    let index = index.flatten().ok_or_else(|| {
-        ConversationStoreError::IncompatibleSchema("missing inherited auxiliary audit index".into())
-    })?;
-    let normalized_index: String = index
-        .chars()
-        .filter(|character| !character.is_whitespace())
-        .flat_map(char::to_lowercase)
-        .collect();
-    if !normalized_index
-        .contains("oninherited_auxiliary_audits(source_conversation_id,call_id,through_journal)")
-    {
-        return Err(ConversationStoreError::IncompatibleSchema(
-            "invalid inherited auxiliary audit index".into(),
-        ));
-    }
-    Ok(())
 }
 
 fn digest(encoded: &str) -> String {
@@ -279,7 +216,7 @@ fn event_at(
             )
         })?;
     let event: RuntimeEventEnvelope = decode(&text, "auxiliary lineage event")?;
-    if event.schema_version != EVENT_SCHEMA_VERSION || event.sequence != sequence {
+    if event.sequence != sequence {
         return Err(invalid(
             "auxiliary lineage event disagrees with its Journal coordinate",
         ));

@@ -78,6 +78,6 @@ pub use interaction::{
     validate_interaction_subject, validate_questionnaire,
 };
 pub use types::{
-    AttemptFailure, AttemptLimit, AttemptOutcome, BackgroundTerminalState, EVENT_SCHEMA_VERSION,
-    RuntimeEvent, RuntimeEventEnvelope, contribution_emission_event_id,
+    AttemptFailure, AttemptLimit, AttemptOutcome, BackgroundTerminalState, RuntimeEvent,
+    RuntimeEventEnvelope, contribution_emission_event_id,
 };

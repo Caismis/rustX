@@ -39,9 +39,7 @@ use crate::process_death;
 use crate::{ConversationStoreError, EventPage, JournalStore, TranscriptCursor};
 use rusqlite::{Transaction, TransactionBehavior, params};
 use rustx_types::events::interaction::InteractionSubject;
-use rustx_types::events::types::{
-    EVENT_SCHEMA_VERSION, EphemeralObservation, RuntimeEvent, RuntimeEventEnvelope,
-};
+use rustx_types::events::types::{EphemeralObservation, RuntimeEvent, RuntimeEventEnvelope};
 use rustx_types::message::types::{MessageBlock, UserMessageBlock};
 use rustx_types::runtime::identity::{ConversationId, EventId, MessageId};
 use std::sync::Arc;
@@ -58,32 +56,22 @@ fn decode_journal_row(
     let stored_event_id: String = row
         .get(1)
         .map_err(|error| storage(format!("event identity: {error}")))?;
-    let stored_schema_version: i64 = row
-        .get(2)
-        .map_err(|error| storage(format!("event schema version: {error}")))?;
     let stored_conversation_id: String = row
-        .get(3)
+        .get(2)
         .map_err(|error| storage(format!("event conversation identity: {error}")))?;
     let stored_attempt_id: Option<String> = row
-        .get(4)
+        .get(3)
         .map_err(|error| storage(format!("event attempt identity: {error}")))?;
     let stored_turn_id: Option<String> = row
-        .get(5)
+        .get(4)
         .map_err(|error| storage(format!("event turn identity: {error}")))?;
     let json: String = row
-        .get(6)
+        .get(5)
         .map_err(|error| storage(format!("event json: {error}")))?;
     let event: RuntimeEventEnvelope = decode(&json, "event page")?;
     let sequence = u64::try_from(sequence).map_err(|_| storage("negative event sequence"))?;
-    let stored_schema_version = u16::try_from(stored_schema_version).map_err(|_| {
-        ConversationStoreError::InvalidReference(
-            "Event Journal row has an invalid schema version".to_owned(),
-        )
-    })?;
     if event.sequence != sequence
         || event.event_id.as_str() != stored_event_id
-        || event.schema_version != stored_schema_version
-        || event.schema_version != EVENT_SCHEMA_VERSION
         || event.conversation_id.as_str() != stored_conversation_id
         || event.conversation_id != *conversation_id
         || event.attempt_id.as_ref().map(ToString::to_string) != stored_attempt_id
@@ -643,10 +631,10 @@ impl JournalStore for SqliteConversationStore {
         let limit = i64::try_from(limit).map_err(|_| storage("event page limit is too large"))?;
         let mut statement = connection
             .prepare_cached(
-                "SELECT sequence,event_id,schema_version,conversation_id,attempt_id,turn_id,event_json
+                "SELECT sequence,event_id,conversation_id,attempt_id,turn_id,event_json
                  FROM events WHERE sequence > ?1 ORDER BY sequence LIMIT ?2",
             )
-            .map_err(|error| crate::sqlite::sqlite_error(&error,format!("event page: {error}")))?;
+            .map_err(|error| crate::sqlite::sqlite_error(&error, format!("event page: {error}")))?;
         let mut rows = statement.query(params![after, limit]).map_err(|error| {
             crate::sqlite::sqlite_error(&error, format!("event page query: {error}"))
         })?;
@@ -752,12 +740,6 @@ pub fn persist_event_tx_with_requests(
     previous_members: Option<&observation_members::Captured>,
 ) -> Result<PersistedEvent, ConversationStoreError> {
     let transaction = requests.transaction();
-    if event.schema_version != EVENT_SCHEMA_VERSION {
-        return Err(ConversationStoreError::InvalidReference(format!(
-            "event schema {} is not {}",
-            event.schema_version, EVENT_SCHEMA_VERSION
-        )));
-    }
     if event.conversation_id != *conversation_id {
         return Err(ConversationStoreError::ConversationIdMismatch {
             stored: conversation_id.clone(),
@@ -930,11 +912,10 @@ fn persist_event_isolated(
 ) -> Result<PersistedEvent, ConversationStoreError> {
     let sequence = seq_to_i64(event.sequence)?;
     transaction
-        .prepare_cached("INSERT INTO events(sequence,event_id,schema_version,conversation_id,attempt_id,turn_id,event_json,event_timestamp,observation_trace_required,observation_statistics_required,observation_kind,observation_members_required,observation_turn_required,observation_trace_fact_required,observation_execution_required,observation_unavailable) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,1)")
+        .prepare_cached("INSERT INTO events(sequence,event_id,conversation_id,attempt_id,turn_id,event_json,event_timestamp,observation_trace_required,observation_statistics_required,observation_kind,observation_members_required,observation_turn_required,observation_trace_fact_required,observation_execution_required,observation_unavailable) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,1)")
         .and_then(|mut statement| statement.execute(params![
                 sequence,
                 event.event_id.as_str(),
-                i64::from(event.schema_version),
                 event.conversation_id.as_str(),
                 event.attempt_id.as_ref().map(ToString::to_string),
                 event.turn_id.as_ref().map(ToString::to_string),
@@ -1701,8 +1682,7 @@ pub fn same_event_ignoring_sequence(
     existing: &RuntimeEventEnvelope,
     requested: &RuntimeEventEnvelope,
 ) -> bool {
-    existing.schema_version == requested.schema_version
-        && existing.event_id == requested.event_id
+    existing.event_id == requested.event_id
         && existing.conversation_id == requested.conversation_id
         && existing.attempt_id == requested.attempt_id
         && existing.turn_id == requested.turn_id

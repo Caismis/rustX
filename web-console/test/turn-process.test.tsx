@@ -168,7 +168,7 @@ it('incomplete inherited process is historical, has no running timer and is not 
 
 it('native successful completion identifies its exact inline member while a numeric locator alone never invents row identity',()=>{
  const locator={type:'by_ledger_position' as const,position:17};
- const reference={conversation_id:'c',source:{type:'canonical_message_block' as const,component:'message_metadata' as const,locator,block_index:0},representation:'canonical_json_v1' as const,version:1,content_revision:1,readable_end:900};
+ const reference={conversation_id:'c',source:{type:'canonical_message_block' as const,component:'message_metadata' as const,locator,block_index:0},representation:'canonical_json_v1' as const,content_revision:1,readable_end:900};
  const owner={...process(),final_message_id:null,final_message_locator:locator,final_message_id_deferred:true,final_message_id_source:reference};
  const final=row('final',owner);
  expect(isFinalTurnMessage(final)).toBe(false);

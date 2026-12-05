@@ -162,7 +162,7 @@ fn state_preview_rejects_malformed_bytes_and_invalid_geometry_without_repair() {
 }
 
 #[test]
-fn lazy_preview_cold_reads_are_bounded_and_invalid_layout_is_rejected() {
+fn lazy_preview_cold_reads_are_bounded() {
     use std::sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
@@ -175,7 +175,6 @@ fn lazy_preview_cold_reads_are_bounded_and_invalid_layout_is_rejected() {
     index_state(&connection, "preview_test", "source", &value).unwrap();
     drop(connection);
     let connection = Connection::open(&path).unwrap();
-    crate::sqlite::schema::shape::verify_schema_shape(&connection).unwrap();
     connection
         .execute_batch("PRAGMA query_only=ON; PRAGMA cache_size=8")
         .unwrap();
@@ -247,43 +246,6 @@ fn lazy_preview_cold_reads_are_bounded_and_invalid_layout_is_rejected() {
     connection
         .progress_handler(0, None::<fn() -> bool>)
         .unwrap();
-    connection
-        .execute_batch("PRAGMA query_only=OFF; DROP INDEX state_observation_children_idx")
-        .unwrap();
-    assert!(crate::sqlite::schema::shape::verify_schema_shape(&connection).is_err());
-    connection.execute_batch("CREATE UNIQUE INDEX state_observation_children_idx ON state_observation_fields(source_id,parent_path,ordinal); ALTER TABLE state_observation_fields DROP COLUMN preview_key;").unwrap();
-    assert!(state_preview::verify_schema(&connection).is_err());
-}
-
-#[test]
-fn previous_eager_state_layout_is_rejected_without_migration() {
-    use crate::sqlite::SqliteConversationStore;
-    use rustx_types::runtime::identity::ConversationId;
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("previous.sqlite");
-    let id = ConversationId::generate();
-    let store = SqliteConversationStore::open(id.clone(), &path).unwrap();
-    store
-        .lock()
-        .unwrap()
-        .execute("UPDATE rustx_store SET schema_version=72", [])
-        .unwrap();
-    drop(store);
-    assert!(matches!(
-        SqliteConversationStore::open_existing(id, &path),
-        Err(ConversationStoreError::SchemaVersionMismatch {
-            stored: 72,
-            expected: crate::sqlite::SQLITE_SCHEMA_VERSION
-        })
-    ));
-    let connection = Connection::open(path).unwrap();
-    assert_eq!(
-        connection
-            .query_row("SELECT schema_version FROM rustx_store", [], |row| row
-                .get::<_, i64>(0))
-            .unwrap(),
-        72
-    );
 }
 
 #[derive(serde::Serialize, schemars::JsonSchema)]

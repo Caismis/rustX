@@ -1,11 +1,9 @@
 use super::{hash, index, params};
 use crate::CanonicalStore;
-use crate::{ConversationStoreError, SqliteConversationStore};
-use rusqlite::{Connection, types::Value};
+use crate::SqliteConversationStore;
+use rusqlite::types::Value;
 use rustx_types::runtime::identity::ConversationId;
 use std::sync::atomic::Ordering;
-
-const LEGACY_PAGES: &str = "CREATE TABLE request_source_pages(hash BLOB PRIMARY KEY CHECK(typeof(hash)='blob' AND length(hash)=32),bytes BLOB NOT NULL CHECK(typeof(bytes)='blob' AND length(bytes)<=65536)) WITHOUT ROWID";
 
 #[test]
 fn t08_t12_t19_source_page_numeric_locations_constraints_and_digest_remain_effective() {
@@ -102,91 +100,4 @@ fn invalid_pages() -> Vec<(Value, Value, i32)> {
         (key.clone(), Value::Text("[]".into()), check),
         (key, Value::Blob(vec![0; 65_537]), check),
     ]
-}
-
-#[test]
-fn t10_t19_source_page_schema_rejects_the_old_clustered_representation() {
-    let store = SqliteConversationStore::in_memory(ConversationId::generate()).unwrap();
-    let connection = store.lock().unwrap();
-    connection
-        .execute_batch("SAVEPOINT old_page_layout; DROP TABLE request_source_pages")
-        .unwrap();
-    connection.execute_batch(LEGACY_PAGES).unwrap();
-    assert!(matches!(
-        super::verify_schema(&connection),
-        Err(ConversationStoreError::IncompatibleSchema(_))
-    ));
-    connection
-        .execute_batch("ROLLBACK TO old_page_layout; RELEASE old_page_layout")
-        .unwrap();
-    super::verify_schema(&connection).unwrap();
-}
-
-#[test]
-fn binary_fragment_gate_rejects_schema_70_without_rewriting_it() {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("page-v72.sqlite");
-    let conversation = rustx_types::runtime::identity::ConversationId::generate();
-    let store = crate::sqlite::SqliteConversationStore::open(conversation.clone(), &path).unwrap();
-    store
-        .conn
-        .lock()
-        .unwrap()
-        .execute("UPDATE rustx_store SET schema_version=70", [])
-        .unwrap();
-    drop(store);
-    assert!(matches!(
-        crate::sqlite::SqliteConversationStore::open_existing(conversation, &path),
-        Err(crate::ConversationStoreError::SchemaVersionMismatch {
-            stored: 70,
-            expected: crate::sqlite::SQLITE_SCHEMA_VERSION
-        })
-    ));
-    assert_eq!(
-        Connection::open(&path)
-            .unwrap()
-            .query_row("SELECT schema_version FROM rustx_store", [], |row| row
-                .get::<_, i64>(0))
-            .unwrap(),
-        70
-    );
-}
-
-#[test]
-fn independent_source_witness_layout_is_rejected_without_migration() {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("source.sqlite");
-    let id = ConversationId::generate();
-    let store = SqliteConversationStore::open(id.clone(), &path).unwrap();
-    {
-        let connection = store.lock().unwrap();
-        let old_seat: bool = connection.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='request_observation_fields')", [], |row|row.get(0)).unwrap();
-        assert!(
-            !old_seat,
-            "no duplicate independent witness seat or dual write"
-        );
-        for name in ["origin_source_id", "origin_rank"] {
-            let old_column: bool = connection.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('native_input_nodes') WHERE name=?1)",[name],|row|row.get(0)).unwrap();
-            assert!(!old_column);
-        }
-        connection
-            .execute("UPDATE rustx_store SET schema_version=73", [])
-            .unwrap();
-    }
-    drop(store);
-    assert!(matches!(
-        SqliteConversationStore::open_existing(id, &path),
-        Err(ConversationStoreError::SchemaVersionMismatch {
-            stored: 73,
-            expected: crate::sqlite::SQLITE_SCHEMA_VERSION
-        })
-    ));
-    let connection = Connection::open(path).unwrap();
-    assert_eq!(
-        connection
-            .query_row("SELECT schema_version FROM rustx_store", [], |row| row
-                .get::<_, i64>(0))
-            .unwrap(),
-        73
-    );
 }

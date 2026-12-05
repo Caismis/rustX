@@ -44,7 +44,7 @@ use rustx::events::interaction::{
     QuestionnaireAnswerEntry, QuestionnaireSpecification, QuestionnaireSubmission,
     SingleChoiceSpecification, interaction_arguments_digest,
 };
-use rustx::events::types::{EVENT_SCHEMA_VERSION, RuntimeEvent, RuntimeEventEnvelope};
+use rustx::events::types::{RuntimeEvent, RuntimeEventEnvelope};
 use rustx::message::types::{
     AssistantContentBlock, AssistantMessageBlock, ContentBlockIndex, MessageBlock,
 };
@@ -140,7 +140,6 @@ fn envelope(event_id: &str, event: RuntimeEvent) -> RuntimeEventEnvelope {
     RuntimeEventEnvelope {
         tool_occurrence: None,
         observation: None,
-        schema_version: EVENT_SCHEMA_VERSION,
         event_id: EventId::new(event_id),
         sequence: 0,
         conversation_id: conversation_id(),
