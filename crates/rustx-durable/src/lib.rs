@@ -96,6 +96,7 @@ pub mod process_death;
 pub mod projection;
 pub mod read_layout;
 pub mod reading;
+pub mod records;
 pub mod recovery;
 pub mod recovery_frontier;
 pub mod scheduler;

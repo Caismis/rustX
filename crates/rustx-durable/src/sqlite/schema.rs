@@ -849,6 +849,11 @@ pub fn create_schema(connection: &mut Connection) -> Result<(), ConversationStor
         .map_err(|error| crate::sqlite::sqlite_error(&error,format!("create schema: {error}")))?;
     content::create_binary_schema(connection)?;
     manifest::create_schema(connection)?;
+    connection
+        .execute_batch(crate::records::sql::SCHEMA)
+        .map_err(|error| {
+            crate::sqlite::sqlite_error(&error, format!("create generic records: {error}"))
+        })?;
     observation_request::composed::create_schema(connection)?;
     observation_request::state_preview::create_schema(connection)?;
     super::observation_trace::create_catalog_schema(connection)?;
@@ -915,6 +920,19 @@ pub fn bind_identity(
             requested: conversation_id.clone(),
         });
     }
+    // Every Conversation is one row of its own file; `record` is the node's
+    // own JSON, empty until a domain stores one.
+    transaction
+        .execute(
+            "INSERT OR IGNORE INTO conversations(id, created_at, record) VALUES(?1, ?2, '{}')",
+            rusqlite::params![
+                conversation_id.as_str(),
+                chrono::Utc::now().timestamp_millis()
+            ],
+        )
+        .map_err(|error| {
+            crate::sqlite::sqlite_error(&error, format!("bind conversation record: {error}"))
+        })?;
     transaction.commit().map_err(|error| {
         crate::sqlite::sqlite_error(&error, format!("bind conversation commit: {error}"))
     })?;
