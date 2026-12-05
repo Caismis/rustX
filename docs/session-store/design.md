@@ -101,3 +101,10 @@ Each unit leaves the product working end to end and lands as its own commit on `
     entry, as pi's `convertPartial` does, and the publication audit store goes; the itemized historical projection
     (`/context projection`) is removed; original-content reads decode whole entries; paging uses one seq/ordinal bound;
     the export archive keeps conversation, messages, tool results, attachments and whatever the trajectory keeps.
+11. Trajectory storage: events stay entries; each model request stores one frozen request document (options,
+    selected input, context order, references to its system prompt and tool catalog); the system prompt and the tool
+    catalog are documents stored once per change. All derived request/trace index tables go. The ten parity gaps in
+    `trajectory-parity.md` section 3 are closed in the same effort, each with the lightest implementation: provider id,
+    max retries and cache-write tokens as request/usage fields; server-side search over stored entries; live partials
+    and first-token time from the in-memory live state; live raw tool result as a watch without storage; nested call
+    schemas from the owning request's catalog; system and context rows at their event position; full request options.
