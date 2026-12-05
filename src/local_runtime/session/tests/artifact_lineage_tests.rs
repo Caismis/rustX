@@ -312,77 +312,6 @@ pub(super) fn link_summary_generation(
     (call_id, request_id, through)
 }
 
-/// Build detached historical inspection input from real, cut-bounded audit rows.
-/// Open and failed source evidence never authorizes a new local checkpoint.
-#[allow(clippy::too_many_lines, clippy::type_complexity)]
-pub(super) fn historical_summary_audit_fixture(
-    store: &SqliteConversationStore,
-    failed: bool,
-) -> (AuxiliaryCallId, RequestId, u64, LineageReadCut) {
-    let (call_id, request_id) =
-        start_summary_request(store, "operation:summary-open-link".to_owned(), "c", "d");
-    if failed {
-        super::archive_tests::settle_auxiliary(store, call_id.clone(), request_id.clone(), false);
-    }
-    let audit_cut = store.auxiliary_audit_cut().unwrap();
-    let through = audit_cut.journal;
-    let mut source_cut = store
-        .read_lineage_cut(store.load_head().unwrap().revision)
-        .unwrap();
-    let checkpoint = source_cut.projections.last_mut().unwrap();
-    checkpoint.candidate.summary_generation =
-        Some(crate::context::checkpoint::SummaryGenerationRef {
-            conversation_id: store.conversation_id().clone(),
-            call_id: call_id.clone(),
-            through_journal: through,
-        });
-    checkpoint.fingerprint = checkpoint.candidate.fingerprint();
-    let page = store.read_auxiliary_audit(audit_cut, None, 32).unwrap();
-    assert!(page.next_offset.is_none());
-    assert_eq!(
-        source_cut.auxiliary_audits,
-        [] as [crate::durable::reading::AuxiliaryAuditSnapshot; 0]
-    );
-    source_cut
-        .auxiliary_audits
-        .push(crate::durable::reading::AuxiliaryAuditSnapshot {
-            origin: crate::durable::reading::AuxiliaryAuditOrigin::Local,
-            source_conversation_id: store.conversation_id().clone(),
-            call_id: call_id.clone(),
-            through_journal: through,
-            completeness: if failed {
-                crate::durable::reading::AuxiliaryAuditCompleteness::CompleteAtCut
-            } else {
-                crate::durable::reading::AuxiliaryAuditCompleteness::OpenAtCut
-            },
-            records: page
-                .records
-                .into_iter()
-                .filter(|record| match &record.fact {
-                    crate::model::auxiliary::AuxiliaryAuditFact::CallStarted(call)
-                    | crate::model::auxiliary::AuxiliaryAuditFact::CallSettled(call) => {
-                        call.call_id == call_id
-                    }
-                    crate::model::auxiliary::AuxiliaryAuditFact::RequestStarted(request)
-                    | crate::model::auxiliary::AuxiliaryAuditFact::RequestSettled(request)
-                    | crate::model::auxiliary::AuxiliaryAuditFact::RetryScheduled(request) => {
-                        request.call_id == call_id
-                    }
-                })
-                .collect(),
-        });
-    assert!(
-        store
-            .projection_head()
-            .unwrap()
-            .unwrap()
-            .candidate
-            .summary_generation
-            .is_none()
-    );
-    (call_id, request_id, through, source_cut)
-}
-
 #[test]
 #[allow(clippy::too_many_lines)] // Verify real lineage replay, exact payloads and invalid dependency keys.
 fn inherited_summary_audits_replay_in_canonical_database_key_order() {
@@ -645,17 +574,14 @@ fn named_summary_generation_dependency_survives_clone_and_source_deletion() {
         .publish_session(&clone, SessionNodeOrigin::New)
         .unwrap();
     let destination = store_for(&catalog, &clone.session_id, &clone.conversation_id);
-    let inherited = destination
-        .archive_inherited_auxiliary_audit_rows()
-        .unwrap();
-    assert_eq!(inherited.len(), 4);
-    assert!(inherited.iter().all(|record| {
-        record["source_conversation_id"] == serde_json::json!(source_conversation_id)
-            && record["call_id"] == serde_json::json!(call_id)
-            && record["through_journal"] == serde_json::json!(through)
-            && record["origin"]["type"] == "inherited"
-            && record["completeness"] == "complete_at_cut"
-    }));
+    let inherited = crate::durable::sqlite::projection::load_inherited_auxiliary_audits(
+        &destination.lock().unwrap(),
+    )
+    .unwrap();
+    assert_eq!(inherited.len(), 1);
+    assert_eq!(inherited[0].source_conversation_id, source_conversation_id);
+    assert_eq!(inherited[0].call_id, call_id);
+    assert_eq!(inherited[0].through_journal, through);
     let destination_cut = destination.auxiliary_audit_cut().unwrap();
     assert_eq!(
         destination
@@ -729,14 +655,15 @@ fn named_summary_generation_dependency_survives_clone_and_source_deletion() {
         .publish_session(&repeated, SessionNodeOrigin::New)
         .unwrap();
     let repeated_store = store_for(&catalog, &repeated.session_id, &repeated.conversation_id);
-    let repeated_rows = repeated_store
-        .archive_inherited_auxiliary_audit_rows()
-        .unwrap();
-    assert_eq!(repeated_rows.len(), 4);
+    let repeated_rows = crate::durable::sqlite::projection::load_inherited_auxiliary_audits(
+        &repeated_store.lock().unwrap(),
+    )
+    .unwrap();
+    assert_eq!(repeated_rows.len(), 1);
     assert!(repeated_rows.iter().all(|record| {
-        record["source_conversation_id"] == serde_json::json!(source_conversation_id)
-            && record["call_id"] == serde_json::json!(call_id)
-            && record["through_journal"] == serde_json::json!(through)
+        record.source_conversation_id == source_conversation_id
+            && record.call_id == call_id
+            && record.through_journal == through
     }));
     assert!(
         repeated_store
@@ -758,11 +685,13 @@ fn named_summary_generation_dependency_survives_clone_and_source_deletion() {
         .publish_session(&fork, SessionNodeOrigin::New)
         .unwrap();
     let fork_store = store_for(&catalog, &fork.session_id, &fork.conversation_id);
-    let fork_rows = fork_store.archive_inherited_auxiliary_audit_rows().unwrap();
-    assert_eq!(fork_rows.len(), 4);
+    let fork_rows = crate::durable::sqlite::projection::load_inherited_auxiliary_audits(
+        &fork_store.lock().unwrap(),
+    )
+    .unwrap();
+    assert_eq!(fork_rows.len(), 1);
     assert!(fork_rows.iter().all(|record| {
-        record["source_conversation_id"] == serde_json::json!(source_conversation_id)
-            && record["call_id"] == serde_json::json!(call_id)
+        record.source_conversation_id == source_conversation_id && record.call_id == call_id
     }));
     let fork_cut = fork_store.auxiliary_audit_cut().unwrap();
     assert!(
@@ -790,10 +719,11 @@ fn named_summary_generation_dependency_survives_clone_and_source_deletion() {
         &excluded_fork.conversation_id,
     );
     assert_eq!(
-        excluded_store
-            .archive_inherited_auxiliary_audit_rows()
-            .unwrap(),
-        [] as [serde_json::Value; 0]
+        crate::durable::sqlite::projection::load_inherited_auxiliary_audits(
+            &excluded_store.lock().unwrap()
+        )
+        .unwrap(),
+        [] as [_; 0]
     );
 
     drop(destination);
@@ -817,13 +747,13 @@ fn named_summary_generation_dependency_survives_clone_and_source_deletion() {
 
     let reopened = reopen_catalog(root.path());
     let destination = store_for(&reopened, &clone.session_id, &clone.conversation_id);
-    let inherited = destination
-        .archive_inherited_auxiliary_audit_rows()
-        .unwrap();
-    assert_eq!(inherited.len(), 4);
+    let inherited = crate::durable::sqlite::projection::load_inherited_auxiliary_audits(
+        &destination.lock().unwrap(),
+    )
+    .unwrap();
+    assert_eq!(inherited.len(), 1);
     assert!(inherited.iter().all(|record| {
-        record["source_conversation_id"] == serde_json::json!(source_conversation_id)
-            && record["call_id"] == serde_json::json!(call_id)
+        record.source_conversation_id == source_conversation_id && record.call_id == call_id
     }));
 }
 

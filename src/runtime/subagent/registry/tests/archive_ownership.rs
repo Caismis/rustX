@@ -118,36 +118,20 @@ async fn assert_archive_membership(cut: SessionArchiveCut, child: &ConversationI
         .filter(|c| c["conversation_id"] == child.as_str())
         .count();
     assert_eq!(count, usize::from(included));
+    // Membership is a manifest fact: the archive exports the child Conversation
+    // exactly when its durable ownership commit precedes the cut.
     assert_eq!(
-        files.contains_key(&format!("sessions/{child}/journal.jsonl")),
+        files.contains_key(&format!("sessions/{child}/messages.jsonl")),
         included
     );
-    let mut child_claims = 0;
     for parent in conversations {
         let id = parent["conversation_id"].as_str().unwrap();
-        let frontier = parent["frontiers"]["journal"].as_i64().unwrap();
-        for line in files[&format!("sessions/{id}/journal.jsonl")].lines() {
-            let envelope: serde_json::Value = serde_json::from_str(line).unwrap();
-            assert!(envelope["sequence"].as_i64().unwrap() <= frontier);
-            if envelope["event"]["type"] == "subagent_ownership_committed" {
-                let claimed = &envelope["event"]["child_conversation_id"];
-                // Directly prohibit the reviewed mixed state for EVERY parent.
-                assert_eq!(
-                    conversations
-                        .iter()
-                        .filter(|c| &c["conversation_id"] == claimed)
-                        .count(),
-                    1,
-                    "an included ownership claim requires exactly one included child"
-                );
-                assert!(conversations.iter().any(|c| &c["conversation_id"] == claimed && c["parent_conversation"] == id));
-                if claimed == child.as_str() {
-                    child_claims += 1;
-                }
-            }
-        }
+        let frontier = parent["frontiers"]["messages"].as_i64().unwrap();
+        let lines = files[&format!("sessions/{id}/messages.jsonl")]
+            .lines()
+            .count();
+        assert!(i64::try_from(lines).unwrap() <= frontier);
     }
-    assert_eq!(child_claims, usize::from(included));
 }
 
 async fn assert_waiting<F: std::future::Future>(future: std::pin::Pin<&mut F>) {

@@ -5325,9 +5325,7 @@ async fn app_server_archive_stdio_download_works_without_web_or_runtime_attachme
         assert_eq!(
             manifest["schemas"],
             serde_json::json!({
-                "journal": 7, "messages": 1, "surface": 1, "requests": 5, "projections":2,
-                "generations": 2, "auxiliary_audit": 4,"inherited_auxiliary_audit":4, "publication_audits": 1,
-                "inherited_responses": 2, "inherited_turns": 2,
+                "messages": 1, "surface": 1, "requests": 5, "projections":2,
             })
         );
         assert_eq!(manifest["session"]["id"], f.sessions[0].as_str());
@@ -5346,12 +5344,10 @@ async fn app_server_archive_stdio_download_works_without_web_or_runtime_attachme
         assert_eq!(manifest["artifacts"][0]["bytes"], bytes.len());
         assert!(!workspace.exists());
         assert_standalone_product_files(bin.path());
-        let mut auxiliary_audit = String::new();
-        zip.by_name(&format!("sessions/{conversation}/auxiliary_audit.jsonl"))
-            .unwrap()
-            .read_to_string(&mut auxiliary_audit)
-            .unwrap();
-        assert_eq!(auxiliary_audit, "");
+        assert!(
+            zip.by_name(&format!("sessions/{conversation}/journal.jsonl"))
+                .is_err()
+        );
         client.close().await;
         detach_then_shutdown(&mut child).await;
         assert!(child.wait().await.unwrap().success());

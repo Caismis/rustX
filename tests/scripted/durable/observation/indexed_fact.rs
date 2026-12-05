@@ -1848,7 +1848,6 @@ fn turn_directory_selected_corruption_fails_without_hydrating_unrelated_turns() 
         assert!(counts.0<=1 && counts.1<=1,"{damage}: {counts:?}");
         assert!(store.load_inherited_turns().is_err(),"{damage}");
         assert!(store.initialize_lineage(&seed).is_err(),"{damage}");
-        assert!(store.archive_frontiers().and_then(|(frontiers, cut)| store.archive_validate(&frontiers, &cut)).is_err(),"{damage}");
     }
     let store = SqliteConversationStore::in_memory(ConversationId::generate()).unwrap();
     store.initialize_lineage(&seed).unwrap();
@@ -1868,12 +1867,6 @@ fn turn_directory_selected_corruption_fails_without_hydrating_unrelated_turns() 
     assert!(store.load_inherited_turns().is_err());
     assert!(store.initialize_lineage(&seed).is_err());
     assert!(store.read_lineage_cut(SurfaceRevision::new(1)).is_err());
-    assert!(
-        store
-            .archive_frontiers()
-            .and_then(|(frontiers, cut)| store.archive_validate(&frontiers, &cut))
-            .is_err()
-    );
     // Raw payload corruption is the full native reader's responsibility. The
     // finite descriptor does not claim to rehash an unloaded payload.
     assert!(store.conversation_turns(7, 1).is_ok());
@@ -2187,13 +2180,6 @@ fn inherited_turn_membership_is_exact_in_both_directions_with_valid_payload_dige
         );
         assert!(store.load_inherited_turns().is_err(), "{damage}");
         assert!(store.initialize_lineage(&seed).is_err(), "{damage}");
-        assert!(
-            store
-                .archive_frontiers()
-                .and_then(|(frontiers, cut)| store.archive_validate(&frontiers, &cut))
-                .is_err(),
-            "{damage}"
-        );
     }
 }
 
@@ -2237,12 +2223,6 @@ fn inherited_turn_reverse_corruption_is_scoped_to_materialized_records() {
     assert!(store.conversation_turns(7, 1).is_err());
     assert!(store.load_inherited_turns().is_err());
     assert!(store.initialize_lineage(&seed).is_err());
-    assert!(
-        store
-            .archive_frontiers()
-            .and_then(|(frontiers, cut)| store.archive_validate(&frontiers, &cut))
-            .is_err()
-    );
 }
 
 #[test]

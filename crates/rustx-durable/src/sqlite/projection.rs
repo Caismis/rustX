@@ -1457,27 +1457,6 @@ pub fn history_at(
     compile_history(connection, scope, &read_cut, checkpoint.as_ref())
 }
 
-/// Validate a captured archive's exact historical input after writer exclusion
-/// ends. Later head activations must not change this finite selection.
-pub fn archive_history(
-    connection: &Connection,
-    scope: &ConversationId,
-    cut: &rustx_types::context::resources::ResourceReadCut,
-    checkpoint_id: Option<&CheckpointId>,
-) -> Result<(), ConversationStoreError> {
-    let checkpoint = at_journal_cut(connection, cut.journal.0)?;
-    if checkpoint
-        .as_ref()
-        .map(|value| &value.candidate.checkpoint_id)
-        != checkpoint_id
-    {
-        return Err(invalid(
-            "archive projection head disagrees with captured Journal",
-        ));
-    }
-    compile_history(connection, scope, cut, checkpoint.as_ref()).map(|_| ())
-}
-
 #[allow(clippy::too_many_lines)] // One bounded checkpoint/Tail compilation under the native read transaction.
 fn compile_history(
     connection: &Connection,
@@ -1870,19 +1849,6 @@ pub fn verify_inherited_auxiliary_audits(
     expected: &[crate::reading::AuxiliaryAuditSnapshot],
 ) -> Result<(), ConversationStoreError> {
     crate::sqlite::auxiliary_lineage::verify_installed_snapshots(connection, expected)
-}
-
-pub fn validate_auxiliary_lineage_store(
-    connection: &Connection,
-    cut: &rustx_types::context::resources::ResourceReadCut,
-) -> Result<(), ConversationStoreError> {
-    crate::sqlite::auxiliary_lineage::validate_store_closure(connection, cut)
-}
-
-pub fn inherited_auxiliary_archive_rows(
-    connection: &Connection,
-) -> Result<Vec<serde_json::Value>, ConversationStoreError> {
-    crate::sqlite::auxiliary_lineage::archive_rows(connection)
 }
 
 pub fn at_journal_cut(
