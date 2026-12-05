@@ -8,3 +8,8 @@ time	unit	decision_or_result	evidence
 2026-12-05T12:35	L0	production Agent Loop counts: text 9 commits/135104 WAL bytes, one-tool 25/306088; 4 and 12 of them are mark_native_observation_ready	02aebf910 src/runtime_client/host/tests/commit_count_tests.rs
 2026-12-05T13:55	L2a	readiness transactions removed: text 9->5, tool 25->13 commits; -3539 lines	bebf2e1f9
 2026-12-05T15:50	L3	fused commits + held partials (100ms memory, 1s persist): text 5->3, tool 13->6; WAL 118488/259456 bytes	38d173e8b
+2026-12-05T16:30	L2b-1	removed surface_observation_boundaries + contribution_emission_heads; WAL -2144 bytes/turn; blocked at App Server vocabulary change (examples/app-server/connect.mjs out of scope)	50e540dad a7f7cefaa
+2026-12-05T16:32	L2b	decision: removing App Server methods bumps the protocol version (handshake kept per operator); examples/ allowed	chat
+2026-12-05T16:45	inbox	operator: inbox follows pi durable (queued submission placed inside the next generation/settlement commit; no standalone adopt commit); add busy-path scenario to counter test	chat
+2026-12-05T17:40	models	operator: no Claude-family models for development or audit; use magpie/group/pro, retry once on error. Cancelled store-review (claude) and store-build5 (to stop UI removals pending operator review)	chat
+2026-12-05T17:40	L2b-2	store-build5 left 2b302757d (removes historical Tool definition inspection, App Server v86) and 18dc47ec6; held unpushed pending operator UI decision	2b302757d 18dc47ec6

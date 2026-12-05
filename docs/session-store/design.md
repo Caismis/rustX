@@ -89,3 +89,8 @@ Each unit leaves the product working end to end and lands as its own commit on `
 4. Units L0 to L6 run autonomously, each verified, committed and pushed.
 5. Durability matches pi durable. Everything beyond that is kept as light as possible: when a rustX guarantee exceeds
    pi's, delete it rather than port it.
+6. The inbox follows pi durable: input accepted while busy is stored once as a queued submission and placed into
+   the conversation inside the next request-start or settlement commit, never by a standalone adopt commit.
+7. User-visible UI features are removed only after the operator approves each one from a list naming where it appears
+   in the Web Console and TUI.
+8. Development and review subagents do not use Claude-family models; use `magpie/group/pro` and retry once on error.
