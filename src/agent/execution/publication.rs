@@ -24,6 +24,7 @@ use chrono::Utc;
 /// assembler builds the canonical message, this builds what rustX committed
 /// for release.
 pub(super) struct OpenPublication {
+    pub(super) persist_deadline: Option<u64>,
     /// The frozen identity, pinned to the exact request generation.
     pub(super) start: PublicationStreamStart,
     /// The bounded coalescer of this stream.
@@ -41,6 +42,7 @@ impl AgentExecution<'_> {
         &mut self,
         message_id: &MessageId,
         content: Vec<crate::message::types::AssistantContentBlock>,
+        start_tools: &[crate::runtime::identity::ToolCallId],
         pre_hooks: Option<&crate::durable::hooks::HookOccurrence>,
         stop_hooks: Option<&crate::durable::hooks::HookOccurrence>,
     ) -> Result<Option<bool>, CanonicalCommitError> {
@@ -53,7 +55,7 @@ impl AgentExecution<'_> {
             .as_ref()
             .is_some_and(|publication| publication.provider_completion.is_some())
         {
-            return self.commit_model_output(block, pre_hooks, stop_hooks);
+            return self.commit_model_output(block, start_tools, pre_hooks, stop_hooks);
         }
         if self.workflow_output.is_none() {
             return Err(CanonicalCommitError::Durable(
@@ -125,6 +127,7 @@ impl AgentExecution<'_> {
         blocks: Vec<MessageBlock>,
         todos: Option<crate::tools::todo::TodoBatch>,
         hooks: crate::durable::hooks::ToolBatchHooks<'_>,
+        handover: crate::durable::ToolRoundHandover,
     ) -> Result<Option<TranscriptCursor>, CanonicalCommitError> {
         let prepared = self.conversation.prepare_owned_batch(blocks)?;
         let envelopes = prepared
@@ -144,7 +147,7 @@ impl AgentExecution<'_> {
             .collect::<Result<Vec<_>, _>>()?;
         let (persisted_events, receipts) = self
             .store
-            .commit_tool_result_batch(prepared.messages(), &envelopes, hooks)
+            .commit_tool_result_batch(prepared.messages(), &envelopes, hooks, Some(handover))
             .map_err(CanonicalCommitError::Durable)?;
         let mut batch_anchor: Option<TranscriptCursor> = None;
         let mut todo_messages = Vec::new();
@@ -203,6 +206,7 @@ impl AgentExecution<'_> {
         self.publication = Some(OpenPublication {
             start,
             coalescer,
+            persist_deadline: None,
             terminal_committed: false,
             provider_completion: None,
         });
@@ -272,31 +276,46 @@ impl AgentExecution<'_> {
         }
     }
 
-    /// Stages the buffered publication payload durably and only then releases
-    /// it.
-    ///
-    /// The order is the whole point: nothing reaches a user-facing Runtime
-    /// Client before its staging transaction committed.
+    /// Release live frames from memory and checkpoint the held prefix when due.
     pub(super) fn flush_publication(&mut self) {
+        const PERSIST_WITHIN_MILLIS: u64 = 1_000;
         let Some(publication) = self.publication.as_mut() else {
             return;
         };
+        let now = self.monotonic_clock.now_millis();
         let frames = publication.coalescer.take_frames();
-        if frames.is_empty() {
-            return;
-        }
-        let receipts = match self
-            .store
-            .stage_publication_frames(&publication.start, &frames)
+        let receipts = if frames.is_empty() {
+            Vec::new()
+        } else {
+            match self
+                .store
+                .hold_publication_frames(&publication.start, &frames)
+            {
+                Ok((receipts, began)) => {
+                    if began {
+                        publication.persist_deadline =
+                            Some(now.saturating_add(PERSIST_WITHIN_MILLIS));
+                    }
+                    receipts
+                }
+                Err(error) => {
+                    self.record_publication_failure(&format!("live publication failed: {error}"));
+                    return;
+                }
+            }
+        };
+        if publication
+            .persist_deadline
+            .is_some_and(|deadline| now >= deadline)
         {
-            Ok(receipts) => receipts,
-            Err(error) => {
+            if let Err(error) = self.store.persist_held_publication(&publication.start) {
                 self.record_publication_failure(&format!(
-                    "publication frames could not be staged before release: {error}"
+                    "held publication checkpoint failed: {error}"
                 ));
                 return;
             }
-        };
+            publication.persist_deadline = None;
+        }
         self.release_publication(&frames, &receipts);
     }
 
@@ -347,7 +366,7 @@ impl AgentExecution<'_> {
         Ok(())
     }
 
-    /// Releases already-committed frames to the live observation seam.
+    /// Releases indexed frames and their readable receipts to live observers.
     fn release_publication(
         &self,
         frames: &[PublicationFrame],

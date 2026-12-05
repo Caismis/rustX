@@ -925,7 +925,7 @@ async fn issue136_mixed_batch_preserves_order_and_phases() {
             messages[2].result.status,
             ToolExecutionStatus::Cancelled {
                 reason: CancellationReason::UserRequested,
-                phase: ToolCancellationPhase::BeforeStart,
+                phase: ToolCancellationPhase::DuringExecution,
             }
         ),
         "C status under concurrent cancel: {:?}",
@@ -935,15 +935,15 @@ async fn issue136_mixed_batch_preserves_order_and_phases() {
         b_calls.borrow().is_empty(),
         "B crossed the logical start frontier but cancellation prevents physical dispatch"
     );
-    assert!(c_calls.borrow().is_empty(), "C never crossed the frontier");
+    assert!(c_calls.borrow().is_empty(), "C was never dispatched");
     assert_eq!(
         audit
             .event_history
             .iter()
             .filter(|event| matches!(event, RuntimeEvent::ToolExecutionCompleted { .. }))
             .count(),
-        2,
-        "only A and B have physical completion facts"
+        3,
+        "every durably started call has a completion"
     );
     assert_eq!(
         model.requests().len(),

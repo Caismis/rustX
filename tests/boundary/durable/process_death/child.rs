@@ -58,6 +58,7 @@ use super::harness::{CONVERSATION, MODEL};
 
 /// One inbound message answered by one plain streaming text turn.
 pub(crate) const TEXT_TURN: &str = "text_turn";
+pub(crate) const HELD_TEXT: &str = "held_text";
 /// Structurally complete provider output rejected by native tool preflight.
 /// Its provider/publication facts never authorize canonical tool execution.
 pub(crate) const REJECTED_TOOL_TURN: &str = "rejected_tool_turn";
@@ -1154,9 +1155,10 @@ async fn scenario_body(root: &Path, scenario: &str) {
         GOAL_RECOVER_INTERRUPT | GOAL_RECOVER_STALE_INTERRUPT | HUMAN_RECOVER_INTERRUPT => {
             recovered_interrupt(root, scenario).await;
         }
-        TEXT_TURN | TEXT_TURN_NO_CLIENT | TERMINAL_ONLY_TURN | STRUCTURAL_FAILURE
+        TEXT_TURN | HELD_TEXT | TEXT_TURN_NO_CLIENT | TERMINAL_ONLY_TURN | STRUCTURAL_FAILURE
         | REJECTED_TOOL_TURN => {
             let script = match scenario {
+                HELD_TEXT => vec![started(), wide_text_chunk(), FakeStep::ParkUntilCancelled],
                 TERMINAL_ONLY_TURN => short_text_turn(),
                 STRUCTURAL_FAILURE => structurally_incomplete_turn(),
                 REJECTED_TOOL_TURN => calling_turn(&ScriptedCall {

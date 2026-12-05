@@ -70,6 +70,7 @@ impl RuntimeInner {
         attempt_id: AttemptId,
         conversation: ConversationState,
         fresh: Option<FreshInboundTurn>,
+        first_turn_started: bool,
         cancellation: &AgentCancellation,
         model: AttemptModelSnapshot,
         model_timeout_policy: ModelTimeoutPolicy,
@@ -247,6 +248,7 @@ impl RuntimeInner {
             }
         }
         execution.observe(&observer);
+        execution.next_turn_started = first_turn_started;
         let settled = execution.run_to_settlement().await;
         {
             let mut steering = self.mailbox.steering.lock().expect("steering admission");

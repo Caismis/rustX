@@ -903,6 +903,17 @@ pub(crate) struct PendingPublication<'a> {
     _guard: std::sync::MutexGuard<'a, ()>,
 }
 impl PendingPublication<'_> {
+    pub(crate) fn publish_acceptance(&self, accepted: &AcceptedInbound) {
+        if let Some(observer) = &self
+            .mailbox
+            .state
+            .lock()
+            .expect("inbound mailbox lock")
+            .observer
+        {
+            observer.on_pending(accepted.pending_observation.as_ref(), &accepted.read_cut);
+        }
+    }
     pub(crate) fn publish_adoption(&self, adopted: crate::durable::AdoptedBatch) -> AdoptedInbound {
         let adoption = adopted.adoption;
         let items: Vec<_> = adopted

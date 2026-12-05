@@ -376,8 +376,7 @@ async fn foreground_progress_flood_is_bounded_and_still_settles() {
 
 /// Parallel calls: the bound is per call. Two parallel calls each flood
 /// progress and complete in reversed physical order; the durable journal
-/// still groups each call's bounded progress before its completion event in
-/// canonical model-call order.
+/// groups each call's bounded progress with its completion.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn parallel_calls_bound_progress_per_call_and_keep_canonical_order() {
     const FLOOD: usize = MAX_PROGRESS_EVENTS_PER_FOREGROUND_CALL * 2;
@@ -493,18 +492,18 @@ async fn parallel_calls_bound_progress_per_call_and_keep_canonical_order() {
         .into_iter()
         .map(str::to_owned)
         .chain(std::iter::repeat_n(
-            "progress:call-a".to_owned(),
-            MAX_PROGRESS_EVENTS_PER_FOREGROUND_CALL,
-        ))
-        .chain(["completed:call-a".to_owned()])
-        .chain(std::iter::repeat_n(
             "progress:call-b".to_owned(),
             MAX_PROGRESS_EVENTS_PER_FOREGROUND_CALL,
         ))
         .chain(["completed:call-b".to_owned()])
+        .chain(std::iter::repeat_n(
+            "progress:call-a".to_owned(),
+            MAX_PROGRESS_EVENTS_PER_FOREGROUND_CALL,
+        ))
+        .chain(["completed:call-a".to_owned()])
         .collect();
     assert_eq!(
         lifecycle, expected,
-        "physical completion order never influences the canonical durable order"
+        "each call settles when its executor completes"
     );
 }

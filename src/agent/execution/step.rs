@@ -214,9 +214,11 @@ impl<'a> AgentExecution<'a> {
     }
 
     async fn run_owned(mut self) -> SettledExecution<'a> {
-        let mut pending_attempt = Some(self.event_envelope(RuntimeEvent::AttemptStarted {
-            attempt_id: self.request.attempt_id.clone(),
-        }));
+        let mut pending_attempt = (!self.next_turn_started).then(|| {
+            self.event_envelope(RuntimeEvent::AttemptStarted {
+                attempt_id: self.request.attempt_id.clone(),
+            })
+        });
         self.bind_permission_task();
         let mut terminal = if let Err(error) = self.state.start() {
             Terminal::Failed {
@@ -432,7 +434,7 @@ impl<'a> AgentExecution<'a> {
                 }
                 Err(error) => self.record_event_failure(&error),
             }
-        } else {
+        } else if !std::mem::take(&mut self.next_turn_started) {
             self.emit(RuntimeEvent::TurnStarted);
         }
         if let Some(message) = self.durable_failure.clone() {
@@ -841,6 +843,8 @@ impl<'a> AgentExecution<'a> {
         let hooks = self
             .freeze_tool_hooks(&assistant_message_id, &preflight)
             .await;
+        let mut slots = Self::tool_slots(turn_assembly.tool_calls, preflight);
+        let start_tools = self.admit_auto_tools(&mut slots, &hooks);
         let stop = if has_tool_calls {
             None
         } else {
@@ -850,6 +854,7 @@ impl<'a> AgentExecution<'a> {
         let boundary = match self.commit_assistant_message(
             &assistant_message_id,
             turn_assembly.content,
+            &start_tools,
             hooks.pre.as_ref(),
             stop.as_ref(),
         ) {
@@ -908,10 +913,7 @@ impl<'a> AgentExecution<'a> {
         // order. Attempt cancellation can still settle the attempt as
         // cancelled after the structurally complete result batch is
         // committed; no next model turn starts after cancellation.
-        let settled = match self
-            .execute_tools(turn_assembly.tool_calls, occurrences, preflight, hooks)
-            .await
-        {
+        let settled = match self.execute_tools(slots, occurrences, hooks).await {
             Ok(settled) => settled,
             Err(error) => {
                 // Cancellation may win only over deferred Interaction failures

@@ -239,7 +239,7 @@ async fn identical_explicit_selection_is_inert_during_an_attempt() {
         assert!(event.cursor > baseline.cursor);
         assert_eq!(
             host.checkpoint().unwrap().snapshot.attempt.unwrap().phase,
-            crate::runtime_client::RuntimeClientAttemptPhase::Admitted
+            crate::runtime_client::RuntimeClientAttemptPhase::Running
         );
         drop(subscription);
         reader.detach();

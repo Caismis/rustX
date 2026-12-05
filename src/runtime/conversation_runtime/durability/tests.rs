@@ -3,6 +3,20 @@ use crate::durable::ConversationInboundCapability;
 use crate::durable::JournalStore;
 use crate::runtime::conversation_runtime::test_support::*;
 
+// Exercise the worker's pending-batch admission retry, beginning with a queued item.
+fn queue_pending(runtime: &ConversationRuntime) -> super::super::InboundAdmission {
+    runtime
+        .accept_sourced_inbound_locked(
+            &runtime.inner.lock_state(),
+            crate::message::types::UserSource::Human,
+            text_content("item"),
+            super::super::admission::SemanticInboundClass::Ordinary,
+            crate::message::types::InboundKind::Message,
+            None,
+        )
+        .expect("accepted")
+}
+
 /// Issue #63 (Finding 5 / Important 5): a transient select storage
 /// failure follows the bounded retry and completes a fresh admission
 /// cycle; the pending item is admitted exactly once.
@@ -30,10 +44,7 @@ async fn transient_select_failure_recovers_and_admits_once() {
     // One select fault: the first admission fails, the bounded retry
     // succeeds.
     store.arm_fail_select_times(1);
-    let admission = runtime
-        .submit_inbound(text_content("item"))
-        .await
-        .expect("accepted");
+    let admission = queue_pending(&runtime);
     assert_eq!(admission.inbound_sequence.get(), 1);
 
     // The transient failure is surfaced exactly once as a DurableFailure.
@@ -95,10 +106,7 @@ async fn persistent_select_failure_enters_durability_failed() {
     // Arm two select faults: the first fails and re-kicks exactly once;
     // the retry fails again → explicit DurabilityFailed, no hot loop.
     store.arm_fail_select_times(2);
-    let admission = runtime
-        .submit_inbound(text_content("item"))
-        .await
-        .expect("accepted");
+    let admission = queue_pending(&runtime);
     assert_eq!(admission.inbound_sequence.get(), 1);
 
     let observations = await_observation(pending.as_ref(), |o| {
@@ -164,10 +172,7 @@ async fn select_then_adopt_failures_get_independent_bounded_retries() {
     // and completes the cycle before admitting the item.
     store.arm_fail_select_times(1);
     store.arm_fail_adopt_times(1);
-    let admission = runtime
-        .submit_inbound(text_content("item"))
-        .await
-        .expect("accepted");
+    let admission = queue_pending(&runtime);
     assert_eq!(admission.inbound_sequence.get(), 1);
 
     runtime.attempt_settlement(0).await;
@@ -254,10 +259,7 @@ async fn alternating_select_adopt_failures_exhaust_one_admission_cycle() {
         crate::durable::sqlite::AdmissionFaultOperation::AdoptPendingBatch,
         crate::durable::sqlite::AdmissionFaultOperation::SelectPendingBatch,
     ]);
-    runtime
-        .submit_inbound(text_content("item"))
-        .await
-        .expect("accepted");
+    queue_pending(&runtime);
 
     let failure = tokio::time::timeout(std::time::Duration::from_secs(5), async {
         loop {
@@ -377,10 +379,7 @@ async fn persistent_adopt_failure_enters_durability_failed() {
     // fails the same stage again -> explicit DurabilityFailed, no hot
     // loop.
     store.arm_fail_adopt_times(2);
-    let admission = runtime
-        .submit_inbound(text_content("item"))
-        .await
-        .expect("accepted");
+    let admission = queue_pending(&runtime);
     assert_eq!(admission.inbound_sequence.get(), 1);
 
     let observations = await_observation(pending.as_ref(), |o| {

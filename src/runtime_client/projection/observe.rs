@@ -199,13 +199,12 @@ impl RuntimeClientProjection {
         }
     }
 
-    // Preserve live progress when a worker delivers a repeated start.
+    // Either the journal reader or the native receipt may install the start first.
     pub(super) fn already_installed_tool_start(
         &self,
         witness: &crate::durable::observation::ObservationEventWitness,
     ) -> bool {
-        if self.publication_state.installing_native_batch
-            || witness.source_unavailable
+        if witness.source_unavailable
             || witness.event_kind != "tool_execution_started"
             || witness.sequence > self.journal_through
         {

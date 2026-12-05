@@ -514,7 +514,7 @@ fn goal84_process_death_cannot_split_round_accounting_from_ordinary_pending_work
 #[test]
 fn accepted_inbound_survives_as_pending_only() {
     let lab = Lab::new();
-    let mut process = lab.spawn(child::TEXT_TURN, Some("after:accept_inbound"));
+    let mut process = lab.spawn(child::INBOUND_ONLY, Some("after:accept_inbound"));
     process.wait_reached("after:accept_inbound");
     assert_eq!(&std::fs::read(lab.database()).unwrap()[18..20], &[2, 2]);
     assert!(
@@ -559,22 +559,21 @@ fn accepted_inbound_is_never_adopted_by_a_dead_process() {
     assert_eq!(durable.recover().pending_inbound(), 1);
 }
 
-/// Death inside the adoption transaction never produces half a canonical
-/// adoption: the message is still pending and the Surface is untouched.
+/// Death during idle adoption rolls back acceptance and canonical adoption together.
 #[test]
-fn pending_adoption_is_atomic() {
+fn idle_acceptance_and_adoption_roll_back_together() {
     let lab = Lab::new();
     let mut process = lab.spawn(child::TEXT_TURN, Some("before:adopt_pending_batch"));
     process.wait_reached("before:adopt_pending_batch");
     process.sigkill();
 
     let durable = lab.durable();
-    assert_eq!(durable.store().load_pending().expect("pending").len(), 1);
+    assert_eq!(durable.store().load_pending().expect("pending").len(), 0);
     assert_eq!(
         durable.canonical(),
         [] as [crate::message::types::MessageBlock; 0]
     );
-    assert_eq!(durable.recover().pending_inbound(), 1);
+    assert_eq!(durable.recover().pending_inbound(), 0);
 }
 
 /// After adoption commits, the message is canonical and no longer pending —
@@ -594,11 +593,10 @@ fn adopted_inbound_is_canonical_and_no_longer_pending() {
     assert_eq!(shapes(&durable.canonical()), vec!["user"]);
     let report = durable.recover();
     assert_eq!(report.pending_inbound(), 0);
-    // Adoption commits before the attempt publishes its start fact, so this
-    // window leaves an adopted turn with no attempt evidence at all. Nothing
-    // external can have happened, so the canonical turn continues through one
-    // new attempt instead of being stranded.
-    assert_eq!(report.attempt_class(), &AttemptRecoveryClass::NotStarted);
+    assert!(matches!(
+        report.attempt_class(),
+        AttemptRecoveryClass::AdmittedWithoutExternalStart { .. }
+    ));
     assert_eq!(
         report.resume(),
         ResumeDisposition::ContinueAdoptedTurn { goal: None }
@@ -616,7 +614,10 @@ fn first_turn_admission_is_all_or_nothing_across_process_death() {
         process.wait_reached(boundary);
         process.sigkill();
         let durable = lab.durable();
-        assert_eq!(shapes(&durable.canonical()), vec!["user"]);
+        assert_eq!(
+            shapes(&durable.canonical()),
+            if committed { vec!["user"] } else { vec![] }
+        );
         assert_eq!(
             durable.store().load_pending().unwrap(),
             [] as [crate::durable::inbox::PendingInboundItem; 0]
@@ -644,19 +645,30 @@ fn first_turn_admission_is_all_or_nothing_across_process_death() {
         }
         assert_eq!(
             report.resume(),
-            ResumeDisposition::ContinueAdoptedTurn { goal: None }
+            if committed {
+                ResumeDisposition::ContinueAdoptedTurn { goal: None }
+            } else {
+                ResumeDisposition::PendingInboundOnly
+            }
         );
         let repeated = durable.recover();
         assert_eq!(
             repeated.resume(),
-            ResumeDisposition::ContinueAdoptedTurn { goal: None }
+            if committed {
+                ResumeDisposition::ContinueAdoptedTurn { goal: None }
+            } else {
+                ResumeDisposition::PendingInboundOnly
+            }
         );
         assert!(repeated.reconciliation().is_empty());
         assert_eq!(
             durable.count_events(|event| matches!(event, RuntimeEvent::InboundTurnAdopted { .. })),
-            1
+            usize::from(committed)
         );
-        assert_eq!(shapes(&durable.canonical()), vec!["user"]);
+        assert_eq!(
+            shapes(&durable.canonical()),
+            if committed { vec!["user"] } else { vec![] }
+        );
     }
 }
 
@@ -688,12 +700,10 @@ fn a_turn_adopted_after_a_settled_attempt_continues() {
         "the first turn is answered and the second turn is canonical"
     );
     let report = durable.recover();
-    // Every attempt in durable authority is terminal: the class carries no
-    // information about the unanswered turn at all.
-    assert_eq!(
+    assert!(matches!(
         report.attempt_class(),
-        &AttemptRecoveryClass::AlreadyTerminal
-    );
+        AttemptRecoveryClass::AdmittedWithoutExternalStart { .. }
+    ));
     assert_eq!(
         report.resume(),
         ResumeDisposition::ContinueAdoptedTurn { goal: None },
@@ -989,10 +999,9 @@ fn background_terminal_publication_is_atomic() {
 // 2. Provider / publication / conversation separation
 // ---------------------------------------------------------------------------
 
-/// Frames released before the provider outcome do not make the provider
-/// outcome durable: killed before P, the stream is Incomplete.
+/// A short stream can publish to watchers and die before its first checkpoint.
 #[test]
-fn kill_before_p_with_released_frames_is_incomplete() {
+fn kill_before_settlement_loses_only_the_held_prefix() {
     let lab = Lab::new();
     let mut process = lab.spawn(child::TEXT_TURN, Some("during:model_settlement_provider"));
     process.wait_reached("during:model_settlement_provider");
@@ -1001,29 +1010,17 @@ fn kill_before_p_with_released_frames_is_incomplete() {
     let durable = lab.durable();
     assert!(!has_p(&durable), "P never committed");
     assert!(!has_c(&durable), "C never committed");
-    let streams = durable.unsettled_publications();
-    assert_eq!(streams.len(), 1, "one stream is open with staged frames");
-    assert!(
-        !streams[0].reached_publication_terminal(),
-        "U never committed"
-    );
+    assert_eq!(durable.unsettled_publications().len(), 0);
     assert_publication_implication(&durable);
 
     let report = durable.recover();
-    assert_eq!(report.publication_classes().len(), 1);
-    assert_eq!(
-        report.publication_classes()[0].kind,
-        PublicationAuditKind::Incomplete
-    );
-    assert_eq!(
-        audit_kinds(&durable.transcript()),
-        vec![PublicationAuditKind::Incomplete]
-    );
+    assert_eq!(report.publication_classes().len(), 0);
+    assert_eq!(report.resume(), ResumeDisposition::BlockedIndeterminate);
+    assert_eq!(audit_kinds(&durable.transcript()).len(), 0);
     assert!(!has_c(&durable), "recovery never fabricates the Assistant");
 }
 
-/// A structural `assembler.finish()` rejection after frames were released is
-/// Incomplete and produces no provider outcome at all.
+/// A structural rejection before the first checkpoint leaves only the request start.
 #[test]
 fn structural_finish_failure_is_incomplete_without_p() {
     let lab = Lab::new();
@@ -1036,16 +1033,12 @@ fn structural_finish_failure_is_incomplete_without_p() {
 
     let durable = lab.durable();
     assert!(!has_p(&durable), "the structural rejection precedes P");
-    let streams = durable.unsettled_publications();
-    assert_eq!(streams.len(), 1);
-    assert!(!streams[0].reached_publication_terminal());
+    assert_eq!(durable.unsettled_publications().len(), 0);
     assert_publication_implication(&durable);
 
     let report = durable.recover();
-    assert_eq!(
-        report.publication_classes()[0].kind,
-        PublicationAuditKind::Incomplete
-    );
+    assert_eq!(report.publication_classes().len(), 0);
+    assert_eq!(report.resume(), ResumeDisposition::BlockedIndeterminate);
     assert!(
         !has_tool_start(&durable),
         "an incomplete proposal never became an execution"
@@ -1159,7 +1152,7 @@ fn terminal_only_publication_settles_atomically() {
 #[test]
 fn first_publication_write_killed_before_commit_leaves_no_empty_audit() {
     for (scenario, gate) in [
-        (child::TEXT_TURN, "before:stage_publication_frames"),
+        (child::HELD_TEXT, "before:stage_publication_frames"),
         (child::TERMINAL_ONLY_TURN, "after:commit_model_turn_start"),
         (
             child::TERMINAL_ONLY_TURN,
@@ -1245,7 +1238,6 @@ fn c_committed_settles_canonically_without_an_audit() {
 fn no_boundary_creates_u_without_p_or_c_without_u() {
     for gate in [
         "after:commit_model_turn_start",
-        "after:stage_publication_frames",
         "during:model_settlement_provider",
         "during:model_settlement_frames",
         "during:model_settlement_canonical",
@@ -1294,13 +1286,10 @@ fn an_uncommitted_proposal_never_becomes_an_execution() {
     assert!(!has_tool_start(&durable), "no execution started before C");
 
     let report = durable.recover();
-    assert_eq!(
-        report.publication_classes()[0].kind,
-        PublicationAuditKind::Incomplete
-    );
+    assert_eq!(report.publication_classes().len(), 0);
     assert!(
         !has_tool_start(&durable),
-        "recovery never authorizes an audited proposal"
+        "recovery never authorizes a held proposal"
     );
     assert!(
         tool_results(&durable.canonical()).is_empty(),
@@ -1578,9 +1567,7 @@ fn recovery_of_internal_retry_success_does_not_install_old_carryover() {
 // 4. Tool external-outcome recovery
 // ---------------------------------------------------------------------------
 
-/// Killed before the execution start commit, no external side effect was ever
-/// authorized: the canonical result slot settles as cancelled, not as an
-/// unknown outcome and never by re-running the tool.
+/// Death inside the start transaction rolls back the canonical proposal and tool intent.
 #[test]
 fn kill_before_tool_execution_start_authorizes_nothing() {
     let lab = Lab::new();
@@ -1594,21 +1581,10 @@ fn kill_before_tool_execution_start_authorizes_nothing() {
     let durable = lab.durable();
     assert!(!has_tool_start(&durable));
     let report = durable.recover();
-    assert_eq!(
-        report.reconciliation().repaired_tool_results.len(),
-        1,
-        "the structurally missing result slot is repaired"
-    );
-    let results = tool_results(&durable.canonical());
-    assert_eq!(results.len(), 1);
-    assert!(
-        matches!(results[0].1, ToolExecutionStatus::Cancelled { .. }),
-        "an unstarted call settles as cancelled: {results:?}"
-    );
-    assert!(
-        !has_tool_start(&durable),
-        "recovery never starts the execution"
-    );
+    assert_eq!(report.reconciliation().repaired_tool_results.len(), 0);
+    assert_eq!(tool_results(&durable.canonical()).len(), 0);
+    assert!(!has_c(&durable));
+    assert!(!has_tool_start(&durable));
 }
 
 /// Killed after the execution start commit, the external outcome is unknown
@@ -1650,8 +1626,7 @@ fn started_tool_with_unknown_outcome_stays_unknown() {
     );
 }
 
-/// A durably known tool outcome that never reached its canonical settlement is
-/// preserved exactly, and the attempt is never described as "nothing started".
+/// The last tool completion, canonical result and round handover survive together.
 #[test]
 fn known_tool_outcome_is_preserved_into_the_canonical_slot() {
     let lab = Lab::new();
@@ -1663,12 +1638,10 @@ fn known_tool_outcome_is_preserved_into_the_canonical_slot() {
     process.sigkill();
 
     let durable = lab.durable();
+    assert_eq!(tool_results(&durable.canonical()).len(), 1);
     assert_eq!(
-        tool_results(&durable.canonical()),
-        [] as [(
-            std::string::String,
-            crate::tools::types::ToolExecutionStatus
-        ); 0]
+        durable.count_events(|e| matches!(e, RuntimeEvent::TurnStarted)),
+        2
     );
     let report = durable.recover();
     assert!(matches!(
@@ -1681,7 +1654,7 @@ fn known_tool_outcome_is_preserved_into_the_canonical_slot() {
     assert_eq!(results[0].1, ToolExecutionStatus::Success);
     assert!(
         format!("{canonical:?}").contains("R1 note body"),
-        "the exact durable outcome is repaired into the canonical slot"
+        "the canonical batch retains the exact durable outcome"
     );
     assert_eq!(
         durable.count_events(|event| matches!(event, RuntimeEvent::ToolExecutionStarted { .. })),
@@ -2761,7 +2734,10 @@ async fn death_before_projection_observation_leaves_none_and_repairs_exactly() {
     );
     assert_eq!(shapes(&durable.canonical()), vec!["user"]);
     let report = durable.recover();
-    assert_eq!(report.attempt_class(), &AttemptRecoveryClass::NotStarted);
+    assert!(matches!(
+        report.attempt_class(),
+        AttemptRecoveryClass::AdmittedWithoutExternalStart { .. }
+    ));
     assert_eq!(
         report.resume(),
         ResumeDisposition::ContinueAdoptedTurn { goal: None }
@@ -3350,8 +3326,7 @@ fn streaming_output_and_pending_inbound_compose() {
 }
 
 /// A background-capable turn killed before the canonical Assistant boundary:
-/// the open stream settles as exactly one audit, and because no proposal was
-/// ever accepted, no background ownership exists to reattach.
+/// the short stream has no checkpoint or accepted background ownership.
 #[test]
 fn background_capable_turn_and_streaming_publication_compose() {
     let lab = Lab::new();
@@ -3362,11 +3337,7 @@ fn background_capable_turn_and_streaming_publication_compose() {
     let durable = lab.durable();
     assert_publication_implication(&durable);
     let report = durable.recover();
-    assert_eq!(
-        report.publication_classes().len(),
-        1,
-        "the open stream settles as exactly one audit"
-    );
+    assert_eq!(report.publication_classes().len(), 0);
     assert!(
         !has_tool_start(&durable),
         "no proposal became an execution before C"

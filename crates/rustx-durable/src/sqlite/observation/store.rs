@@ -1517,15 +1517,16 @@ impl ObservationStore for SqliteConversationStore {
         limit: usize,
     ) -> Result<rustx_types::observation::content::LiveBlockHeaderPage, ConversationStoreError>
     {
-        let connection = self.lock()?;
-        content::live_block_header_page(
-            &connection,
-            &self.conversation_id,
-            source,
-            through_revision,
-            offset,
-            limit,
-        )
+        self.read_publication_content(source, |conn| {
+            content::live_block_header_page(
+                conn,
+                &self.conversation_id,
+                source,
+                through_revision,
+                offset,
+                limit,
+            )
+        })
     }
     fn live_tool_header_page(
         &self,
@@ -1535,15 +1536,16 @@ impl ObservationStore for SqliteConversationStore {
         limit: usize,
     ) -> Result<rustx_types::observation::content::LiveBlockHeaderPage, ConversationStoreError>
     {
-        let connection = self.lock()?;
-        content::live_tool_header_page(
-            &connection,
-            &self.conversation_id,
-            source,
-            through_revision,
-            offset,
-            limit,
-        )
+        self.read_publication_content(source, |conn| {
+            content::live_tool_header_page(
+                conn,
+                &self.conversation_id,
+                source,
+                through_revision,
+                offset,
+                limit,
+            )
+        })
     }
     fn content_descriptor_at(
         &self,
@@ -1551,37 +1553,24 @@ impl ObservationStore for SqliteConversationStore {
         representation: rustx_types::observation::content::ContentRepresentation,
         revision: u64,
     ) -> Result<Option<rustx_types::observation::content::ContentRef>, ConversationStoreError> {
-        let mut connection = self.lock()?;
-        let transaction = connection
-            .transaction()
-            .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-        let result = content::descriptor_at(
-            &transaction,
-            &self.conversation_id,
-            source,
-            representation,
-            revision,
-        )?;
-        transaction
-            .commit()
-            .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-        Ok(result)
+        self.read_publication_content(source, |conn| {
+            content::descriptor_at(
+                conn,
+                &self.conversation_id,
+                source,
+                representation,
+                revision,
+            )
+        })
     }
     fn content_descriptor(
         &self,
         source: &rustx_types::observation::content::ContentSource,
         representation: rustx_types::observation::content::ContentRepresentation,
     ) -> Result<Option<rustx_types::observation::content::ContentRef>, ConversationStoreError> {
-        let mut connection = self.lock()?;
-        let transaction = connection
-            .transaction()
-            .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-        let result =
-            content::descriptor(&transaction, &self.conversation_id, source, representation)?;
-        transaction
-            .commit()
-            .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-        Ok(result)
+        self.read_publication_content(source, |conn| {
+            content::descriptor(conn, &self.conversation_id, source, representation)
+        })
     }
     fn content_read(
         &self,
@@ -1589,21 +1578,9 @@ impl ObservationStore for SqliteConversationStore {
         offset: u64,
         max_bytes: u32,
     ) -> Result<rustx_types::observation::content::ContentChunk, ConversationStoreError> {
-        let mut connection = self.lock()?;
-        let transaction = connection
-            .transaction()
-            .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-        let result = content::read(
-            &transaction,
-            &self.conversation_id,
-            reference,
-            offset,
-            max_bytes,
-        )?;
-        transaction
-            .commit()
-            .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-        Ok(result)
+        self.read_publication_content(&reference.source, |conn| {
+            content::read(conn, &self.conversation_id, reference, offset, max_bytes)
+        })
     }
 }
 

@@ -1809,8 +1809,8 @@ pub async fn parallel_tools_keep_independent_identities(factory: &dyn DriverFact
     assert_eq!(started, vec!["call-a", "call-b"]);
     assert_eq!(
         settled,
-        vec!["call-a", "call-b"],
-        "the client-visible order is the canonical call order, not physical completion"
+        vec!["call-b", "call-a"],
+        "the client sees each completion as it commits"
     );
 
     let (snapshot, _) = snapshot_of(&mut *driver, 4).await;

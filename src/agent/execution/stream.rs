@@ -142,8 +142,18 @@ impl AgentExecution<'_> {
             let publication_wait: BoxFuture<'static, ()> = self
                 .publication
                 .as_ref()
-                .and_then(|publication| publication.coalescer.latency_wait())
-                .unwrap_or_else(|| Box::pin(pending::<()>()));
+                .and_then(|publication| {
+                    publication
+                        .coalescer
+                        .latency_deadline_millis()
+                        .into_iter()
+                        .chain(publication.persist_deadline)
+                        .min()
+                })
+                .map_or_else(
+                    || -> BoxFuture<'static, ()> { Box::pin(pending()) },
+                    |deadline| self.monotonic_clock.wait_until_millis(deadline),
+                );
             // The pending deadline is the liveness contract this request is
             // currently running against, together with the instant it is
             // violated. Taking both from one place is what makes an

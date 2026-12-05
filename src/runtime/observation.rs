@@ -431,6 +431,8 @@ struct FixtureJournal {
 /// traffic provably never consumes queue capacity, synchronization
 /// authority, or terminal progress required by the reliable lane.
 pub(crate) struct PendingObservations {
+    /// Admission installs the frozen model and its first-turn receipt before Journal replay.
+    admission_publication: Mutex<()>,
     /// The delivery lanes.
     state: Mutex<PendingState>,
     /// Wakes the worker task on every push and on close.
@@ -611,6 +613,13 @@ impl ObservationFanout {
                 .0,
             )),
         }
+    }
+
+    pub(crate) fn admission_publication(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.primary
+            .admission_publication
+            .lock()
+            .expect("admission publication")
     }
 
     pub(crate) fn activity_changes(&self) -> tokio::sync::watch::Receiver<()> {
@@ -905,6 +914,7 @@ struct PendingState {
 impl PendingObservations {
     pub(crate) fn new() -> Self {
         Self {
+            admission_publication: Mutex::new(()),
             state: Mutex::new(PendingState {
                 committed_through: None,
                 journal_read: 0,
@@ -1309,6 +1319,10 @@ impl PendingObservations {
     }
 
     fn journal_source_window(&self) -> Result<Option<(u64, u64)>, ()> {
+        let _admission = self
+            .admission_publication
+            .lock()
+            .expect("admission publication");
         let state = self.state.lock().expect("native source cursor");
         #[cfg(test)]
         if self.parked.load(Ordering::Acquire) {

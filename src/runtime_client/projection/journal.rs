@@ -860,6 +860,19 @@ impl RuntimeClientProjection {
             self.snapshot.context.compaction_in_progress = false;
             self.snapshot.context.compaction_progress = None;
         }
+        // The native receipt and journal reader can report the same completion.
+        if self
+            .snapshot
+            .context
+            .latest_compaction
+            .as_ref()
+            .is_some_and(|latest| {
+                latest.operation_id == compaction.operation_id
+                    && latest.generation == compaction.generation
+            })
+        {
+            return Vec::new();
+        }
         self.snapshot.context.compaction_error = None;
         self.snapshot.context.occupancy = occupancy.cloned();
         self.snapshot.context.compaction_count = self

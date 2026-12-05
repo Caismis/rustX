@@ -36,6 +36,8 @@ pub struct TranscriptCommitReceipt {
 /// One accepted model output and its optional no-tool inbox boundary.
 /// The native store commits these facts together before any receipt is released.
 pub struct ModelTurnSettlement<'a> {
+    /// Calls authorized to start with canonical acceptance.
+    pub start_tools: &'a [rustx_types::runtime::identity::ToolCallId],
     pub pre_tool_hooks: Option<&'a crate::hooks::HookOccurrence>,
     pub stop_hooks: Option<&'a crate::hooks::HookOccurrence>,
     /// Exact request generation, admitted with its first durable output.
@@ -62,8 +64,22 @@ pub struct ModelTurnBoundary {
     pub attempt_completed: RuntimeEventEnvelope,
 }
 
+/// Bounded progress and control facts of one executor followed by its terminal result.
+pub struct ToolCompletion {
+    pub facts: Vec<RuntimeEventEnvelope>,
+    pub completed: RuntimeEventEnvelope,
+}
+
+/// Last executor outcome and the turn boundary carried by its canonical result batch.
+pub struct ToolRoundHandover {
+    pub completion: Option<ToolCompletion>,
+    pub turn_completed: RuntimeEventEnvelope,
+    pub next_turn: Option<RuntimeEventEnvelope>,
+}
+
 /// Receipts from one successful native model-output COMMIT.
 pub struct CommittedModelTurn {
+    pub tool_intent: Vec<RuntimeEventEnvelope>,
     /// Ordered provider completion fact.
     pub provider: RuntimeEventEnvelope,
     /// Ordered canonical acceptance fact.
@@ -1067,14 +1083,21 @@ pub trait CanonicalStore: Send + Sync + 'static {
         events: &[RuntimeEventEnvelope],
     ) -> Result<(Vec<RuntimeEventEnvelope>, Vec<TranscriptCommitReceipt>), ConversationStoreError>
     {
-        self.commit_tool_result_batch(messages, events, crate::hooks::ToolBatchHooks::None)
+        self.commit_tool_result_batch(messages, events, crate::hooks::ToolBatchHooks::None, None)
     }
+
+    /// Commits a completed executor while sibling calls are still outstanding.
+    fn commit_tool_completion(
+        &self,
+        completion: ToolCompletion,
+    ) -> Result<Vec<RuntimeEventEnvelope>, ConversationStoreError>;
 
     fn commit_tool_result_batch(
         &self,
         messages: &[MessageBlock],
         events: &[RuntimeEventEnvelope],
         hooks: crate::hooks::ToolBatchHooks<'_>,
+        handover: Option<crate::ToolRoundHandover>,
     ) -> Result<(Vec<RuntimeEventEnvelope>, Vec<TranscriptCommitReceipt>), ConversationStoreError>;
     /// Canonical physical Tool occurrences still lacking a committed result.
     /// Projection selection cannot settle or reopen these execution obligations.

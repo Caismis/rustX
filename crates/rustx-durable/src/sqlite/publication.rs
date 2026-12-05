@@ -7,7 +7,9 @@ use super::request::snapshot::{
 };
 use crate::sqlite::statements::FixedStatements;
 use rusqlite::OptionalExtension;
+mod held;
 pub mod proposal;
+pub(super) use held::{HeldPublication, retire_committed_prefix};
 
 use self::proposal::{
     load_publication_proposal_owners, validate_audit_proposal_ownership, validate_proposal_frames,
@@ -93,6 +95,62 @@ impl PublicationStore for SqliteConversationStore {
         process_death::reach("after:open_publication_stream");
         Ok(())
     }
+    fn hold_publication_frames(
+        &self,
+        start: &PublicationStreamStart,
+        frames: &[PublicationFrame],
+    ) -> Result<(Vec<rustx_publication::PublicationFrameReceipt>, bool), ConversationStoreError>
+    {
+        let mut connection = self.lock()?;
+        let mut held = self.conn.held_publication.lock().expect("held publication");
+        if held.is_none() {
+            let tx = connection
+                .transaction()
+                .map_err(|e| storage(e.to_string()))?;
+            let (snapshot, _, _) =
+                require_started_request_tx(&tx, &self.conversation_id, &start.request_id)?;
+            validate_publication_generation(&snapshot, start)?;
+            if read_publication_stream(&tx, &start.stream_id)?
+                .is_some_and(|s| s.settlement.is_some() || s.terminal_sequence.is_some())
+            {
+                return Err(ConversationStoreError::PublicationViolation(
+                    "publication generation already closed".into(),
+                ));
+            }
+            *held = Some(HeldPublication::new(start)?);
+        }
+        #[cfg(any(test, feature = "test-hooks"))]
+        if Self::consume(&self.fail_publication_frames_remaining) {
+            return Err(storage("fault injected: live publication"));
+        }
+        held.as_mut()
+            .expect("open publication")
+            .hold(&self.conversation_id, start, frames)
+    }
+    fn persist_held_publication(
+        &self,
+        start: &PublicationStreamStart,
+    ) -> Result<(), ConversationStoreError> {
+        let mut connection = self.lock()?;
+        if !self
+            .conn
+            .held_publication
+            .lock()
+            .expect("held publication")
+            .as_ref()
+            .is_some_and(|live| live.matches(start) && !live.pending.is_empty())
+        {
+            return Ok(());
+        }
+        let tx = connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| storage(e.to_string()))?;
+        process_death::reach("before:stage_publication_frames");
+        tx.commit().map_err(|e| storage(e.to_string()))?;
+        process_death::reach("after:stage_publication_frames");
+        Ok(())
+    }
+    #[cfg(any(test, feature = "test-hooks"))]
     fn stage_publication_frames(
         &self,
         start: &PublicationStreamStart,

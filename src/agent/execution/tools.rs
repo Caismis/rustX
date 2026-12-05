@@ -60,7 +60,7 @@ pub(super) struct PendingPostToolBatch {
 /// One result slot of a committed tool-call batch, preallocated in model
 /// call order so completion timing can never influence message identities or
 /// canonical ordering.
-struct CallSlot {
+pub(super) struct CallSlot {
     call: ToolCall,
     /// The canonical registry-resolved tool identity of the call. Both
     /// preflight outcomes carry it, so a rejected slot is identified by the
@@ -77,7 +77,8 @@ struct CallSlot {
     /// observations, then the deadline intent and cancellation/settlement
     /// control-plane facts when a non-physical winner drove a settlement
     /// phase), committed ahead of the call's terminal completion event.
-    execution_facts: Vec<RuntimeEvent>,
+    completion_facts: Vec<RuntimeEvent>,
+    completion_committed: bool,
 }
 
 /// Observation-only metadata for one call in an already settled batch.
@@ -511,20 +512,93 @@ impl AgentExecution<'_> {
     /// ordinary rejected results and the list stays exactly where canonical
     /// history left it. That is the correct failure — the alternative is a
     /// batch mutating a list it cannot publish.
+    pub(super) fn tool_slots(
+        calls: Vec<ToolCall>,
+        preflight: Vec<PreflightOutcome>,
+    ) -> Vec<CallSlot> {
+        calls
+            .into_iter()
+            .zip(preflight)
+            .map(|(call, outcome)| match outcome {
+                PreflightOutcome::Ready(prepared) => CallSlot {
+                    call,
+                    tool_id: prepared.invocation.tool_id.clone(),
+                    origin: prepared.origin.clone(),
+                    prepared: Some(prepared),
+                    result: None,
+                    completion_facts: Vec::new(),
+                    executor_started: false,
+                    completion_committed: false,
+                },
+                PreflightOutcome::Rejected {
+                    tool_id,
+                    origin,
+                    error,
+                } => CallSlot {
+                    call,
+                    tool_id,
+                    origin,
+                    prepared: None,
+                    result: Some(failed_result(&error)),
+                    completion_facts: Vec::new(),
+                    executor_started: false,
+                    completion_committed: false,
+                },
+            })
+            .collect()
+    }
+
+    pub(super) fn admit_auto_tools(
+        &self,
+        slots: &mut [CallSlot],
+        hooks: &FrozenToolHooks,
+    ) -> Vec<ToolCallId> {
+        let mut started = Vec::new();
+        for (index, slot) in slots.iter_mut().enumerate() {
+            let Some(prepared) = &slot.prepared else {
+                continue;
+            };
+            if self.workflow_output.is_some()
+                || self.cancellation.is_cancelled()
+                || (matches!(prepared.origin, ToolOrigin::Builtin)
+                    && matches!(prepared.invocation.tool_name.as_str(), "write" | "edit"))
+                || hooks.pre.as_ref().is_some_and(|plan| {
+                    plan.rules
+                        .iter()
+                        .any(|rule| rule.tool_call_id.as_ref() == Some(&slot.call.id))
+                })
+            {
+                continue;
+            }
+            let facts = ParallelAuthFacts::from_execution(index, self, slot);
+            if self
+                .lifecycle
+                .pre_tool_policy()
+                .allows_immediately(&facts.view())
+            {
+                slot.executor_started = true;
+                started.push(slot.call.id.clone());
+            }
+        }
+        started
+    }
+
     pub(super) async fn execute_tools(
         &mut self,
-        calls: Vec<ToolCall>,
+        slots: Vec<CallSlot>,
         occurrences: Vec<crate::message::types::ToolCallOccurrenceRef>,
-        preflight: Vec<PreflightOutcome>,
         hooks: FrozenToolHooks,
     ) -> Result<Vec<SettledCall>, CanonicalCommitError> {
-        for call in &calls {
-            self.emit(RuntimeEvent::ToolCallRequested {
-                tool_call_id: call.id.clone(),
-                tool_id: call.tool_id.clone(),
-            });
-            if let Some(error) = self.durable_failure_commit_error() {
-                return Err(error);
+        if self.workflow_output.is_some() {
+            for slot in &slots {
+                let call = &slot.call;
+                self.emit(RuntimeEvent::ToolCallRequested {
+                    tool_call_id: call.id.clone(),
+                    tool_id: call.tool_id.clone(),
+                });
+                if let Some(error) = self.durable_failure_commit_error() {
+                    return Err(error);
+                }
             }
         }
         if let Some(changes) = &self.workspace_changes {
@@ -550,53 +624,75 @@ impl AgentExecution<'_> {
                     .is_some_and(|profile| profile.extensions.todo().is_some())
             })
             .and_then(crate::tools::todo::ConversationTodoList::open_batch);
-        self.execute_tools_staged(calls, occurrences, preflight, batch, hooks)
+        self.execute_tools_staged(slots, occurrences, batch, hooks)
             .await
     }
 
-    /// The batch itself: schedule, settle, and commit every call.
-    #[allow(clippy::too_many_lines)] // one coherent scheduling/commit pipeline
+    fn tool_completion(
+        &self,
+        slot: &CallSlot,
+        facts: Vec<RuntimeEvent>,
+        result: Arc<ToolExecutionResult>,
+    ) -> crate::durable::ToolCompletion {
+        crate::durable::ToolCompletion {
+            facts: facts
+                .into_iter()
+                .map(|fact| self.event_envelope(fact))
+                .collect(),
+            completed: self.event_envelope(RuntimeEvent::ToolExecutionCompleted {
+                tool_call_id: slot.call.id.clone(),
+                tool_id: slot.tool_id.clone(),
+                result,
+            }),
+        }
+    }
+
+    fn commit_sibling_completion(
+        &self,
+        completion: crate::durable::ToolCompletion,
+    ) -> Result<(), CanonicalCommitError> {
+        for event in self
+            .store
+            .commit_tool_completion(completion)
+            .map_err(CanonicalCommitError::Durable)?
+        {
+            self.record_persisted_event(event);
+        }
+        Ok(())
+    }
+
+    /// The last executor carries its completion into the canonical round handover.
+    fn receive_tool_completion(
+        &self,
+        slots: &mut [CallSlot],
+        index: usize,
+        result: ToolExecutionResult,
+        facts: Vec<RuntimeEvent>,
+    ) -> Result<(), CanonicalCommitError> {
+        slots[index].result = Some(result);
+        if slots.iter().any(|slot| slot.result.is_none()) {
+            let slot = &mut slots[index];
+            let result = Arc::new(slot.result.as_ref().expect("settled").clone());
+            self.commit_sibling_completion(self.tool_completion(slot, facts, result))?;
+            slot.completion_committed = true;
+        } else {
+            slots[index].completion_facts = facts;
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_lines)]
     async fn execute_tools_staged(
         &mut self,
-        calls: Vec<ToolCall>,
+        mut slots: Vec<CallSlot>,
         occurrences: Vec<crate::message::types::ToolCallOccurrenceRef>,
-        preflight: Vec<PreflightOutcome>,
         todos: Option<crate::tools::todo::TodoBatch>,
         mut hooks: FrozenToolHooks,
     ) -> Result<Vec<SettledCall>, CanonicalCommitError> {
         let phase_started = std::time::Instant::now();
         let gates = std::sync::Mutex::new(Vec::new());
-        assert_eq!(calls.len(), occurrences.len());
-        assert_eq!(calls.len(), preflight.len());
+        assert_eq!(slots.len(), occurrences.len());
         let todo_writer = todos.as_ref().map(crate::tools::todo::TodoBatch::writer);
-        let mut slots: Vec<CallSlot> = calls
-            .into_iter()
-            .zip(preflight)
-            .map(|(call, outcome)| match outcome {
-                PreflightOutcome::Ready(prepared) => CallSlot {
-                    call,
-                    tool_id: prepared.invocation.tool_id.clone(),
-                    origin: prepared.origin.clone(),
-                    prepared: Some(prepared),
-                    result: None,
-                    executor_started: false,
-                    execution_facts: Vec::new(),
-                },
-                PreflightOutcome::Rejected {
-                    tool_id,
-                    origin,
-                    error,
-                } => CallSlot {
-                    call,
-                    tool_id,
-                    origin,
-                    prepared: None,
-                    result: Some(failed_result(&error)),
-                    executor_started: false,
-                    execution_facts: Vec::new(),
-                },
-            })
-            .collect();
         // Freeze each native Bash slot before any sibling authorization starts.
         // Issue #544: authorize each prepared invocation independently.
         // Allowed work may start without waiting for unrelated Ask/Review
@@ -633,7 +729,11 @@ impl AgentExecution<'_> {
                             continue;
                         }
                         if self.cancellation.is_cancelled() {
-                            slot.result = Some(cancelled_result(self.cancellation.reason()));
+                            slot.result = Some(if slot.executor_started {
+                                cancelled_after_start(self.cancellation.reason())
+                            } else {
+                                cancelled_result(self.cancellation.reason())
+                            });
                             continue;
                         }
                         let mut facts = ParallelAuthFacts::from_execution(slot_index, self, slot);
@@ -643,6 +743,7 @@ impl AgentExecution<'_> {
                         // authorization rather than serially gating the
                         // whole group on one wire round-trip each.
                         let mut prepared_opt = slot.prepared.take();
+                        let already_started = slot.executor_started;
                         let lifecycle = self.lifecycle.clone();
                         let (auth_trigger, cancellation) =
                             self.cancellation.execution_cancellation().child_execution();
@@ -654,6 +755,9 @@ impl AgentExecution<'_> {
                         let store = self.store.as_ref();
                         let gates = &gates;
                         auth_futures.push(Box::pin(async move {
+                            if already_started {
+                                return (facts.slot_index, prepared_opt, Ok(None));
+                            }
                             if let Some(prepared) = prepared_opt.as_mut() {
                                 match crate::tools::native::support::bind_invocation_mutation_target(
                                     &prepared.origin,
@@ -711,8 +815,12 @@ impl AgentExecution<'_> {
                                     }
                                     Ok(None) => {
                                         if self.cancellation.is_cancelled() {
-                                            slots[slot_index].result =
-                                                Some(cancelled_result(self.cancellation.reason()));
+                                            let reason = self.cancellation.reason();
+                                            slots[slot_index].result = Some(if slots[slot_index].executor_started {
+                                                cancelled_after_start(reason)
+                                            } else {
+                                                cancelled_result(reason)
+                                            });
                                             continue;
                                         }
                                         let tool_call_id = slots[slot_index].call.id.clone();
@@ -722,7 +830,7 @@ impl AgentExecution<'_> {
                                         // unavailable while siblings proceed.
                                         // Mark started only after Started is
                                         // durable so Completed cannot outrun it.
-                                        if let Err(message) =
+                                        if !slots[slot_index].executor_started && let Err(message) =
                                             self.emit_shared(RuntimeEvent::ToolExecutionStarted {
                                                 tool_call_id,
                                                 tool_id,
@@ -763,8 +871,7 @@ impl AgentExecution<'_> {
                                 }
                             }
                             Some((slot_index, result, facts)) = futures.next(), if !futures.is_empty() => {
-                                slots[slot_index].result = Some(result);
-                                slots[slot_index].execution_facts = facts;
+                                if let Err(error) = self.receive_tool_completion(&mut slots, slot_index, result, facts) { group_error.get_or_insert(error); }
                             }
                         }
                     }
@@ -821,8 +928,7 @@ impl AgentExecution<'_> {
                                 biased;
                                 () = self.cancellation.cancelled() => break,
                                 Some((slot_index, result, facts)) = futures.next() => {
-                                    slots[slot_index].result = Some(result);
-                                    slots[slot_index].execution_facts = facts;
+                                    if let Err(error) = self.receive_tool_completion(&mut slots, slot_index, result, facts) { group_error.get_or_insert(error); }
                                     remaining -= 1;
                                     if remaining == 0 {
                                         break;
@@ -842,8 +948,11 @@ impl AgentExecution<'_> {
                     // awaited to completion, never dropped with external
                     // work abandoned.
                     while let Some((slot_index, result, facts)) = futures.next().await {
-                        slots[slot_index].result = Some(result);
-                        slots[slot_index].execution_facts = facts;
+                        if let Err(error) =
+                            self.receive_tool_completion(&mut slots, slot_index, result, facts)
+                        {
+                            group_error.get_or_insert(error);
+                        }
                     }
                     if let Some(error) = group_error {
                         // Batch-wide: an earlier Sequential/Concurrent group may
@@ -936,10 +1045,11 @@ impl AgentExecution<'_> {
                 bound.abort().await;
             }
         }
-        // Completion facts and the canonical batch retain the same immutable
-        // result, but keep their original commit boundaries and call order.
+        // Physical completions may arrive out of order. Canonical results
+        // always follow the block order of the assistant's tool calls.
         let observe =
             !self.lifecycle.tool_result_observers().is_empty() && !self.cancellation.is_cancelled();
+        let mut completion = None;
         let mut blocks = Vec::with_capacity(slots.len());
         let mut settled = Vec::new();
         if let Some(plan) = &mut hooks.post {
@@ -954,22 +1064,13 @@ impl AgentExecution<'_> {
                 true
             });
         }
-        for (slot, occurrence) in slots.into_iter().zip(occurrences) {
-            let result = std::sync::Arc::new(slot.result.expect("every call slot settles"));
-            for event in slot.execution_facts {
-                self.emit(event);
-                if let Some(error) = self.durable_failure_commit_error() {
-                    return Err(error);
-                }
-            }
-            if slot.executor_started {
-                self.emit(RuntimeEvent::ToolExecutionCompleted {
-                    tool_call_id: slot.call.id.clone(),
-                    tool_id: slot.tool_id.clone(),
-                    result: result.clone(),
-                });
-                if let Some(error) = self.durable_failure_commit_error() {
-                    return Err(error);
+        for (mut slot, occurrence) in slots.into_iter().zip(occurrences) {
+            let result = Arc::new(slot.result.take().expect("every call slot settles"));
+            if slot.executor_started && !slot.completion_committed {
+                let facts = std::mem::take(&mut slot.completion_facts);
+                let event = self.tool_completion(&slot, facts, Arc::clone(&result));
+                if let Some(previous) = completion.replace(event) {
+                    self.commit_sibling_completion(previous)?;
                 }
             }
             let id = MessageId::new(format!(
@@ -1007,7 +1108,23 @@ impl AgentExecution<'_> {
             cancelled: self.cancellation.is_cancelled(),
             now: chrono::Utc::now(),
         };
-        let batch_anchor = self.commit_tool_result_batch(blocks, todos, effects)?;
+        let next_turn = (!self.cancellation.is_cancelled()
+            && deferred_group_error.is_none()
+            && !self.cancellation.interaction_failed())
+        .then(|| {
+            let mut event = self.event_envelope(RuntimeEvent::TurnStarted);
+            event.turn_id = Some(crate::runtime::identity::TurnId::new(
+                (self.turn + 1).to_string(),
+            ));
+            event
+        });
+        self.next_turn_started = next_turn.is_some();
+        let round = crate::durable::ToolRoundHandover {
+            completion,
+            turn_completed: self.event_envelope(RuntimeEvent::TurnCompleted),
+            next_turn,
+        };
+        let batch_anchor = self.commit_tool_result_batch(blocks, todos, effects, round)?;
         if let (Some(runtime), Some(plan)) = (&self.tool_runtime.hooks, post) {
             runtime
                 .chain(
@@ -1038,10 +1155,7 @@ impl AgentExecution<'_> {
         // preparation. The marker is deliberately process-local; this hook
         // proves recovery does not synthesize it from durable tool history.
         crate::runtime::process_death::reach("after:post_tool_batch_marker");
-        self.emit(RuntimeEvent::TurnCompleted);
-        if let Some(error) = self.durable_failure_commit_error() {
-            return Err(error);
-        }
+
         if let Some(error) = deferred_group_error {
             return Err(error);
         }
@@ -1597,6 +1711,28 @@ struct ParallelAuthFacts {
 }
 
 impl ParallelAuthFacts {
+    fn view(&self) -> PreToolView<'_> {
+        PreToolView {
+            task: self.task.as_deref(),
+            conversation_id: &self.conversation_id,
+            execution: crate::runtime::interaction::InteractionExecution::Attempt {
+                attempt_id: self.attempt_id.clone(),
+                turn: self.turn,
+            },
+            invocation_id: &self.invocation_id,
+            tool_id: &self.tool_id,
+            tool_name: &self.tool_name,
+            origin: &self.origin,
+            mode: self.mode,
+            arguments: &self.arguments,
+            audit_arguments: &self.audit_arguments,
+            elevation_reason: self.elevation_reason.as_deref(),
+            workspace_root: Some(self.workspace_root.as_path()),
+            mutation_target: self.mutation_target.as_deref(),
+            resource_permission: self.resource_permission,
+        }
+    }
+
     fn from_execution(slot_index: usize, execution: &AgentExecution<'_>, slot: &CallSlot) -> Self {
         let prepared = slot
             .prepared
@@ -1666,25 +1802,7 @@ async fn authorize_owned(
         )>,
     >,
 ) -> Result<Option<ToolExecutionResult>, CanonicalCommitError> {
-    let view = PreToolView {
-        task: facts.task.as_deref(),
-        conversation_id: &facts.conversation_id,
-        execution: crate::runtime::interaction::InteractionExecution::Attempt {
-            attempt_id: facts.attempt_id.clone(),
-            turn: facts.turn,
-        },
-        invocation_id: &facts.invocation_id,
-        tool_id: &facts.tool_id,
-        tool_name: &facts.tool_name,
-        origin: &facts.origin,
-        mode: facts.mode,
-        arguments: &facts.arguments,
-        audit_arguments: &facts.audit_arguments,
-        elevation_reason: facts.elevation_reason.as_deref(),
-        workspace_root: Some(facts.workspace_root.as_path()),
-        mutation_target: facts.mutation_target.as_deref(),
-        resource_permission: facts.resource_permission,
-    };
+    let view = facts.view();
     if let Some((hooks, plan)) = hook {
         let call = facts
             .invocation_id

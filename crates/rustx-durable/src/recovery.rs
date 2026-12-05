@@ -1427,7 +1427,7 @@ impl RecoveryPlan {
                 crate::hooks::ToolBatchHooks::None,
                 crate::hooks::ToolBatchHooks::Repair,
             );
-            let _ = store.commit_tool_result_batch(&blocks, &events, hooks)?;
+            let _ = store.commit_tool_result_batch(&blocks, &events, hooks, None)?;
             committed
                 .repaired_tool_results
                 .extend(repair.missing.iter().map(|missing| missing.call_id.clone()));

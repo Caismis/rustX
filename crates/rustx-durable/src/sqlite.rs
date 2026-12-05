@@ -234,6 +234,7 @@ impl std::fmt::Debug for SqliteConversationStore {
 }
 
 pub struct ConnectionOwner {
+    held_publication: Mutex<Option<publication::HeldPublication>>,
     hook_clock: hooks::HookClock,
     available: Mutex<ConnectionSlot>,
     wake: Condvar,
@@ -593,8 +594,32 @@ pub struct StoreGuard<'a> {
     connection: ConnectionLease<'a>,
     cancellable: bool,
     changes: u64,
+    conversation_id: &'a ConversationId,
     observer: &'a Mutex<JournalObserverBinding>,
     event_guard: &'a event_insert::Guard,
+}
+impl StoreGuard<'_> {
+    /// Every Conversation writer carries the held live prefix in its transaction.
+    pub fn transaction_with_behavior(
+        &mut self,
+        behavior: TransactionBehavior,
+    ) -> rusqlite::Result<Transaction<'_>> {
+        let owner = self.connection.owner;
+        let tx = self.connection.transaction_with_behavior(behavior)?;
+        if matches!(
+            behavior,
+            TransactionBehavior::Immediate | TransactionBehavior::Exclusive
+        ) && let Some(live) = owner
+            .held_publication
+            .lock()
+            .expect("held publication")
+            .as_ref()
+        {
+            live.persist(&tx, self.conversation_id)
+                .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
+        }
+        Ok(tx)
+    }
 }
 impl std::ops::Deref for StoreGuard<'_> {
     type Target = Connection;
@@ -626,6 +651,10 @@ impl Drop for StoreGuard<'_> {
         if self.connection.total_changes() == self.changes || !self.connection.is_autocommit() {
             return;
         }
+        publication::retire_committed_prefix(
+            &self.connection.owner.held_publication,
+            &self.connection,
+        );
         let mut subscription = self.observer.lock().expect("Journal observer lock");
         if let Some((observer, previous)) = subscription.as_mut() {
             match journal_prefix(&self.connection) {
@@ -793,6 +822,7 @@ impl SqliteConversationStore {
             connection,
             cancellable,
             changes,
+            conversation_id: &self.conversation_id,
             observer: &self.journal_observer,
             event_guard: &self.conn.event_guard,
         })

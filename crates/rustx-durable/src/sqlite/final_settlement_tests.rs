@@ -93,7 +93,8 @@ impl FinalFixture {
             ModelFinishReason::Stop
         };
         ModelTurnSettlement {
-            pre_tool_hooks: None,
+            start_tools: &[],
+                pre_tool_hooks: None,
                 stop_hooks: None,
             start: &self.start,
             provider: self.event(
@@ -769,7 +770,7 @@ fn final_model_shared_family_retains_terminal_and_tool_boundaries() {
         );
         if tools {
             assert!(boundary.is_none());
-            assert_eq!(fixture.store.presentation_frontier().unwrap(), before + 2);
+            assert_eq!(fixture.store.presentation_frontier().unwrap(), before + 3);
             assert!(shared.pending.is_none());
         } else {
             let Some(ModelTurnObservationBoundary::Completed { turn, attempt }) = boundary else {
@@ -1102,7 +1103,7 @@ fn prepared_final_settlement_writes_each_event_once_with_final_raw_trace_binding
             candidate.boundary = None;
         }
         let result = fixture.store.settle_model_turn(candidate).unwrap();
-        let events = if tool { 2 } else { 4 };
+        let events = if tool { 3 } else { 4 };
         assert_eq!(*writes.lock().unwrap(), (events, 0));
         assert_eq!(event_insert::take_work(), (events, 0));
         let connection = fixture.store.lock().unwrap();
@@ -1170,7 +1171,7 @@ fn prepared_final_derived_constraint_retry_retains_original_raw_exactly_once() {
     let mut candidate = fixture.candidate(None);
     candidate.boundary = None;
     let result = fixture.store.settle_model_turn(candidate).unwrap();
-    assert_eq!(event_insert::take_work(), (1, 1));
+    assert_eq!(event_insert::take_work(), (2, 1));
     let connection = fixture.store.lock().unwrap();
     let raw = content::canonical_raw_arguments(&connection, std::slice::from_ref(&fixture.message))
         .unwrap();

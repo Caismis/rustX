@@ -23,22 +23,12 @@
 //!
 //! | Commit | Text turn | One-tool turn |
 //! | ---: | --- | --- |
-//! | 1 | `accept_inbound` | `accept_inbound` |
-//! | 2 | `adopt_pending_batch` | `adopt_pending_batch` |
-//! | 3 | `attempt_start::commit` | `attempt_start::commit` |
-//! | 4 | `commit_model_turn_start` | `commit_model_turn_start` |
-//! | 5 | `settle_model_turn_native` (answer) | `settle_model_turn_native` (tool call) |
-//! | 6 | | Append `ToolCallRequested` |
-//! | 7 | | Append `ToolExecutionStarted` |
-//! | 8 | | Append `ToolExecutionCompleted` |
-//! | 9 | | `commit_tool_result_batch` |
-//! | 10 | | Append `TurnCompleted` |
-//! | 11 | | Append the next `TurnStarted` |
-//! | 12 | | `commit_model_turn_start` (answer request) |
-//! | 13 | | `settle_model_turn_native` (answer) |
-//!
-//! L3 targets 3 text commits and 6 one-tool commits by combining semantic writes.
-//! This production fixture measures those targets.
+//! | 1 | Accept input, adopt the batch, start attempt and turn | Same |
+//! | 2 | Start model request | Same |
+//! | 3 | Settle answer, complete turn and attempt | Settle tool call, request and start authorized tool |
+//! | 4 | | Complete tool, commit results, complete turn and start next turn |
+//! | 5 | | Start answer request |
+//! | 6 | | Settle answer, complete turn and attempt |
 
 use super::*;
 use crate::durable::sqlite::commit_counter;
@@ -61,6 +51,11 @@ impl ToolExecutor for FileReadTool {
                     .get("path")
                     .and_then(serde_json::Value::as_str)
                     .unwrap_or_default();
+                context.progress.report(crate::tools::types::ToolProgress {
+                    message: Some("reading file".into()),
+                    completed: None,
+                    total: None,
+                });
                 let text = std::fs::read_to_string(context.workspace.root().join(path))
                     .unwrap_or_else(|error| format!("read failed: {error}"));
                 ToolExecutionResult {
@@ -80,7 +75,7 @@ impl ToolExecutor for FileReadTool {
     }
 
     fn progress_capability(&self) -> ToolProgressCapability {
-        ToolProgressCapability::None
+        ToolProgressCapability::Meaningful
     }
 }
 
@@ -262,6 +257,80 @@ async fn measure_turn(tool: bool) -> TurnCommits {
     measured
 }
 
+/// Hold each provider segment open while advancing the same clock as the
+/// publication timer. The oversized delta forces a live release immediately.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn held_partials_commit_once_per_elapsed_second() {
+    for seconds in [0, 2] {
+        let clock = Arc::new(ManualMonotonicClock::new());
+        let mut script = vec![GatedStep::Emit(ModelEvent::Started)];
+        let mut boundaries = Vec::new();
+        for _ in 0..=seconds {
+            let (signal, reached) = tokio::sync::oneshot::channel();
+            let (release, gate) = model_release();
+            script.extend([
+                GatedStep::Emit(ModelEvent::TextDelta {
+                    block_index: ContentBlockIndex::new(0),
+                    text: "x".repeat(65_536),
+                }),
+                GatedStep::Signal(signal),
+                GatedStep::ParkUntilReleased(gate),
+            ]);
+            boundaries.push((reached, release));
+        }
+        script.push(GatedStep::Emit(ModelEvent::Completed {
+            finish_reason: ModelFinishReason::Stop,
+            usage: None,
+        }));
+        let (_, fixture) = host_fixture_before_activation(
+            vec![script],
+            ToolRegistry::new(),
+            status_engine(),
+            false,
+            Some(clock.clone()),
+            None,
+        )
+        .await;
+        fixture.runtime.activate();
+        await_fixture_activation(&fixture.host).await;
+        let counter = commit_counter::observe(fixture.directory.path());
+        fixture
+            .host
+            .submit_inbound(submit_content("stream"))
+            .await
+            .unwrap();
+        for (index, (reached, release)) in boundaries.into_iter().enumerate() {
+            reached.await.unwrap();
+            let expected = 2 + index as u64;
+            clock.advance(999);
+            assert_eq!(
+                counter.commits(),
+                expected,
+                "live release before the deadline"
+            );
+            if index < seconds {
+                clock.advance(1);
+                tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                    while counter.commits() == expected {
+                        tokio::task::yield_now().await;
+                    }
+                })
+                .await
+                .expect("held prefix checkpoint");
+                assert_eq!(counter.commits(), expected + 1);
+            }
+            release.send_replace(true);
+        }
+        fixture.runtime.attempt_settlement(0).await;
+        assert_eq!(
+            counter.commits(),
+            3 + seconds as u64,
+            "settlement replaces the last held prefix"
+        );
+        fixture.runtime.shutdown().await.unwrap();
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn warmed_production_turn_commits_are_fixed() {
     let text = measure_turn(false).await;
@@ -270,8 +339,8 @@ async fn warmed_production_turn_commits_are_fixed() {
         "production turn commits: text={} wal_bytes={} tool={} wal_bytes={}",
         text.commits, text.wal_bytes, tool.commits, tool.wal_bytes
     );
-    assert_eq!(text.commits, 5, "one warmed text turn");
-    assert_eq!(tool.commits, 13, "one warmed one-tool turn");
+    assert_eq!(text.commits, 3, "one warmed text turn");
+    assert_eq!(tool.commits, 6, "one warmed one-tool turn");
     assert!(text.wal_bytes > 0, "text turn wrote WAL frames");
     assert!(tool.wal_bytes > 0, "tool turn wrote WAL frames");
 }

@@ -1185,6 +1185,11 @@ pub fn canonical_block(message: &UserMessageBlock) -> MessageBlock {
 ///   been durably accepted the answer stays `true` forever.
 #[allow(clippy::missing_errors_doc)]
 pub trait InboxStore: Send + Sync + 'static {
+    fn accept_and_start_attempt(
+        &self,
+        draft: InboundDraft,
+        attempt_id: rustx_types::runtime::identity::AttemptId,
+    ) -> Result<(AcceptedInbound, AdoptedBatch, [RuntimeEventEnvelope; 2]), ConversationStoreError>;
     /// Current Goal state, independent of history and Event Journal.
     fn load_goal(&self) -> Result<Option<rustx_types::goal::GoalSnapshot>, ConversationStoreError> {
         Err(ConversationStoreError::Storage(

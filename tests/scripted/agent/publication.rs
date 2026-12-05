@@ -905,7 +905,7 @@ async fn a_canonically_accepted_turn_creates_no_audit_and_no_staging() {
 /// it truthfully. Every committed prefix of settlement is a valid input to a
 /// later recovery.
 #[tokio::test]
-async fn a_failed_audit_terminalization_leaves_the_stream_unsettled() {
+async fn a_failed_audit_before_the_first_checkpoint_leaves_no_durable_partial() {
     let store = Arc::new(
         rustx::durable::SqliteConversationStore::in_memory(ConversationId::new(
             "conv_6d41dbd2-3d82-7b3c-8f38-47d602ea7b7e",
@@ -944,12 +944,7 @@ async fn a_failed_audit_terminalization_leaves_the_stream_unsettled() {
     let unsettled = store
         .load_unsettled_publication_streams()
         .expect("unsettled");
-    assert_eq!(unsettled.len(), 1, "the stream is still recoverable");
-    assert_eq!(
-        unsettled[0].audit_kind(),
-        PublicationAuditKind::Incomplete,
-        "a later recovery reaches the same classification from the same evidence"
-    );
+    assert_eq!(unsettled.len(), 0, "the short stream never checkpointed");
 }
 
 /// Overflow retry preparation is allowed to begin only after the abandoned

@@ -482,6 +482,7 @@ pub struct AgentExecution<'a> {
     pauses: test_sync::ExecutionPauses,
     turn: u32,
     terminal_emitted: bool,
+    pub(crate) next_turn_started: bool,
     precommitted_terminal: Option<RuntimeEvent>,
     /// Sparse permission-mode reminder eligibility for this attempt.
     pub(crate) permission_reminder: crate::runtime::permission::PermissionReminderState,

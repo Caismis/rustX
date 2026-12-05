@@ -73,13 +73,27 @@ pub trait PublicationStore: Send + Sync + 'static {
     // an impossible combination out of durable state.
     // ---------------------------------------------------------------------
 
-    /// Stages publication frames durably, before any of them is released.
+    /// Publishes readable live frames in memory. The flag marks the first frame
+    /// held since the last durable write, which starts the persistence deadline.
+    fn hold_publication_frames(
+        &self,
+        start: &PublicationStreamStart,
+        frames: &[PublicationFrame],
+    ) -> Result<(Vec<rustx_publication::PublicationFrameReceipt>, bool), ConversationStoreError>;
+    /// Checkpoints any remaining held prefix under the Conversation writer lock.
+    fn persist_held_publication(
+        &self,
+        start: &PublicationStreamStart,
+    ) -> Result<(), ConversationStoreError>;
+
+    /// Seeds a checkpoint directly in store fixtures.
     ///
     /// The first write admits the exact frozen request generation atomically
     /// with its frames. Frames must belong to one unsettled stream and must
     /// continue its sequence without a gap or a repeat. A stream that already committed U accepts no further frames.
     /// The finite receipts are constructed inside this transaction and returned
     /// only after commit; display publication requires no subsequent store read.
+    #[cfg(any(test, feature = "test-hooks"))]
     fn stage_publication_frames(
         &self,
         start: &PublicationStreamStart,

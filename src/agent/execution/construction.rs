@@ -264,6 +264,7 @@ impl<'a> AgentExecution<'a> {
             pauses: test_sync::ExecutionPauses::default(),
             turn: 0,
             terminal_emitted: false,
+            next_turn_started: false,
             precommitted_terminal: None,
             permission_reminder: crate::runtime::permission::PermissionReminderState::for_admission(
                 runtime_policy.approval_mode,

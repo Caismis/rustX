@@ -417,14 +417,22 @@ impl SqliteConversationStore {
         use crate::{CommittedModelTurn, CommittedModelTurnBoundary};
         let mut connection = self.lock()?;
         let mut validation = append_validation::Batch::begin(&self.conn.append_validation);
-        let transaction = connection
-            .transaction_with_behavior(super::TransactionBehavior::Immediate)
-            .map_err(|error| {
-                crate::sqlite::sqlite_error(
-                    &error,
-                    format!("model settlement transaction: {error}"),
-                )
-            })?;
+        // The accepted output replaces the held prefix. Consume it directly as
+        // final frames under the writer lease, without indexing it on disk.
+        let final_frames = self
+            .conn
+            .held_publication
+            .lock()
+            .expect("held publication")
+            .as_ref()
+            .filter(|live| live.matches(settlement.start) && !live.pending.is_empty())
+            .map(|live| [live.pending.as_slice(), settlement.frames].concat());
+        let frames = final_frames.as_deref().unwrap_or(settlement.frames);
+        let transaction = rusqlite::Connection::transaction_with_behavior(
+            &mut connection,
+            super::TransactionBehavior::Immediate,
+        )
+        .map_err(|error| super::sqlite_error(&error, "model settlement transaction"))?;
         let mut requests = native_request::Validation::new(&transaction);
         let stream =
             ensure_publication_stream_tx(&mut requests, &self.conversation_id, settlement.start)?;
@@ -495,11 +503,7 @@ impl SqliteConversationStore {
         // Final frames become canonical in this same transaction. They need no
         // transient staging or live receipts; only the canonical receipt may
         // publish the complete accepted output after COMMIT.
-        self.final_publication_terminal_tx(
-            &mut requests,
-            &settlement.start.stream_id,
-            settlement.frames,
-        )?;
+        self.final_publication_terminal_tx(&mut requests, &settlement.start.stream_id, frames)?;
         super::process_death::reach("during:model_settlement_frames");
         let (canonical, mut canonical_receipt) = self.canonical_publication_tx(
             &mut requests,
@@ -507,7 +511,7 @@ impl SqliteConversationStore {
             &settlement.start.stream_id,
             settlement.assistant,
             settlement.canonical,
-            settlement.frames,
+            frames,
         )?;
         let previous_members = canonical.facts.members;
         let mut canonical = canonical.event;
@@ -640,13 +644,54 @@ impl SqliteConversationStore {
             turn_facts.as_ref(),
             terminal_facts.as_ref(),
         );
+        let mut tool_intent = Vec::new();
+        if let MessageBlock::Assistant(assistant) = settlement.assistant {
+            for block in &assistant.content {
+                let rustx_types::message::types::AssistantContentBlock::ToolCall(call) = block
+                else {
+                    continue;
+                };
+                for event in std::iter::once(super::RuntimeEvent::ToolCallRequested {
+                    tool_call_id: call.id.clone(),
+                    tool_id: call.tool_id.clone(),
+                })
+                .chain(settlement.start_tools.contains(&call.id).then(|| {
+                    super::RuntimeEvent::ToolExecutionStarted {
+                        tool_call_id: call.id.clone(),
+                        tool_id: call.tool_id.clone(),
+                    }
+                })) {
+                    super::process_death::reach_event("before:event", &event);
+                    let envelope = RuntimeEventEnvelope {
+                        event_id: rustx_types::runtime::identity::EventId::new(""),
+                        sequence: 0,
+                        observation: None,
+                        event,
+                        ..canonical.clone()
+                    };
+                    tool_intent.push(
+                        super::journal::persist_event_tx(
+                            &self.conn.event_guard,
+                            &transaction,
+                            &self.conversation_id,
+                            envelope,
+                        )?
+                        .event,
+                    );
+                }
+            }
+        }
         super::process_death::reach("before:settle_model_turn");
         transaction.commit().map_err(|error| {
             crate::sqlite::sqlite_error(&error, format!("model settlement commit: {error}"))
         })?;
         validation.committed(&connection);
         super::process_death::reach("after:settle_model_turn");
+        for event in &tool_intent {
+            super::process_death::reach_event("after:event", &event.event);
+        }
         Ok(CommittedModelTurn {
+            tool_intent,
             provider: provider.event,
             canonical,
             canonical_receipt,

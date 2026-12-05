@@ -31,6 +31,29 @@ use rustx_types::message::types::{
 use rustx_types::runtime::identity::{ConversationId, EventId, MessageId};
 use std::sync::Arc;
 
+impl SqliteConversationStore {
+    fn observe_idle_adoption(
+        &self,
+        transaction: &rusqlite::Transaction<'_>,
+        adopted: &mut crate::AdoptedBatch,
+    ) {
+        if let Some(event) = &mut adopted.adoption {
+            event.observation = adopted
+                .canonical_receipts
+                .first()
+                .and_then(|receipt| {
+                    observation_receipt::canonical(
+                        transaction,
+                        &self.conversation_id,
+                        event,
+                        Arc::clone(&receipt.observation),
+                    )
+                })
+                .map(EphemeralObservation::new);
+        }
+    }
+}
+
 impl InboxStore for SqliteConversationStore {
     fn lookup_inbound(
         &self,
@@ -197,6 +220,68 @@ impl InboxStore for SqliteConversationStore {
         })?;
         process_death::reach("after:accept_goal_round");
         Ok(Some(accepted))
+    }
+    fn accept_and_start_attempt(
+        &self,
+        draft: InboundDraft,
+        attempt_id: rustx_types::runtime::identity::AttemptId,
+    ) -> Result<
+        (
+            AcceptedInbound,
+            crate::AdoptedBatch,
+            [RuntimeEventEnvelope; 2],
+        ),
+        ConversationStoreError,
+    > {
+        reject_unaccounted_goal(&draft)?;
+        let timestamp = draft.timestamp;
+        let mut connection = self.lock()?;
+        let mut validation = append_validation::Batch::begin(&self.conn.append_validation);
+        let transaction = connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| super::sqlite_error(&e, "begin inbound attempt"))?;
+        let accepted = accept_inbound_tx(self, &transaction, draft)?;
+        #[cfg(any(test, feature = "test-hooks"))]
+        if Self::consume(&self.fail_accept_remaining) {
+            return Err(storage("fault injected: accept commit"));
+        }
+        let mut adopted =
+            self.adopt_pending_tx(&transaction, &mut validation, accepted.sequence, None)?;
+        if !adopted
+            .items
+            .iter()
+            .any(|item| item.sequence == accepted.sequence)
+        {
+            return Err(storage("accepted input was already adopted"));
+        }
+        self.observe_idle_adoption(&transaction, &mut adopted);
+        let attempt = RuntimeEventEnvelope {
+            event_id: EventId::new(""),
+            sequence: 0,
+            observation: None,
+            tool_occurrence: None,
+            conversation_id: self.conversation_id.clone(),
+            attempt_id: Some(attempt_id.clone()),
+            turn_id: None,
+            timestamp,
+            event: RuntimeEvent::AttemptStarted { attempt_id },
+        };
+        let turn = RuntimeEventEnvelope {
+            turn_id: Some(rustx_types::runtime::identity::TurnId::new("1")),
+            event: RuntimeEvent::TurnStarted,
+            ..attempt.clone()
+        };
+        let events = super::attempt_start::insert(self, &transaction, attempt, turn)?;
+        process_death::reach("before:accept_inbound");
+        process_death::reach("before:adopt_pending_batch");
+        transaction
+            .commit()
+            .map_err(|e| super::sqlite_error(&e, "commit inbound attempt"))?;
+        validation.committed(&connection);
+        process_death::reach("after:accept_inbound");
+        process_death::reach("after:adopt_pending_batch");
+        super::attempt_start::after_commit(&events);
+        Ok((accepted, adopted, events))
     }
     fn accept_inbound(
         &self,
@@ -446,20 +531,7 @@ impl InboxStore for SqliteConversationStore {
             })?;
         let mut adopted =
             self.adopt_pending_tx(&transaction, &mut validation, watermark, attempt_id)?;
-        if let Some(event) = &mut adopted.adoption {
-            event.observation = adopted
-                .canonical_receipts
-                .first()
-                .and_then(|receipt| {
-                    observation_receipt::canonical(
-                        &transaction,
-                        &self.conversation_id,
-                        event,
-                        Arc::clone(&receipt.observation),
-                    )
-                })
-                .map(EphemeralObservation::new);
-        }
+        self.observe_idle_adoption(&transaction, &mut adopted);
         process_death::reach("before:adopt_pending_batch");
         transaction.commit().map_err(|error| {
             crate::sqlite::sqlite_error(&error, format!("adopt commit: {error}"))

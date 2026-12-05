@@ -977,11 +977,31 @@ impl CanonicalStore for SqliteConversationStore {
         process_death::reach_event("after:canonical", &persisted.event.event);
         Ok((persisted.event, receipt))
     }
+    fn commit_tool_completion(
+        &self,
+        completion: crate::ToolCompletion,
+    ) -> Result<Vec<RuntimeEventEnvelope>, ConversationStoreError> {
+        let mut connection = self.lock()?;
+        let transaction = connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
+        let persisted = self.persist_tool_completion(&transaction, completion)?;
+        transaction
+            .commit()
+            .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
+        for event in &persisted {
+            process_death::reach_event("after:event", &event.event);
+        }
+        Ok(persisted)
+    }
+
+    #[allow(clippy::too_many_lines)] // One atomic tool round, including its observation receipts.
     fn commit_tool_result_batch(
         &self,
         messages: &[MessageBlock],
         events: &[RuntimeEventEnvelope],
         hooks: crate::hooks::ToolBatchHooks<'_>,
+        handover: Option<crate::ToolRoundHandover>,
     ) -> Result<(Vec<RuntimeEventEnvelope>, Vec<TranscriptCommitReceipt>), ConversationStoreError>
     {
         if messages.len() != events.len() {
@@ -1002,6 +1022,21 @@ impl CanonicalStore for SqliteConversationStore {
             })?;
         ensure_surface_head(&transaction)?;
 
+        let persist_round_event = |event: &RuntimeEventEnvelope| {
+            process_death::reach_event("before:event", &event.event);
+            super::journal::persist_event_tx(
+                &self.conn.event_guard,
+                &transaction,
+                &self.conversation_id,
+                event.clone(),
+            )
+            .map(|entry| entry.event)
+        };
+        let mut handover = handover;
+        let mut completion = match handover.as_mut().and_then(|round| round.completion.take()) {
+            Some(completion) => self.persist_tool_completion(&transaction, completion)?,
+            None => Vec::new(),
+        };
         let mut receipts = Vec::with_capacity(messages.len());
         for message in messages {
             receipts.push(validation.append(&transaction, message, None)?);
@@ -1055,12 +1090,23 @@ impl CanonicalStore for SqliteConversationStore {
         }
         self.hook_journal()
             .commit_batch(&transaction, messages, hooks, &self.conn.hook_clock)?;
+        completion.append(&mut persisted);
+        let mut persisted = completion;
+        if let Some(round) = &handover {
+            persisted.push(persist_round_event(&round.turn_completed)?);
+            if let Some(next) = &round.next_turn {
+                persisted.push(persist_round_event(next)?);
+            }
+        }
         process_death::reach("before:append_canonical_batch");
         transaction.commit().map_err(|error| {
             crate::sqlite::sqlite_error(&error, format!("canonical event batch commit: {error}"))
         })?;
         validation.committed(&connection);
         process_death::reach("after:append_canonical_batch");
+        for event in &persisted {
+            process_death::reach_event("after:event", &event.event);
+        }
         Ok((persisted, receipts))
     }
     #[allow(clippy::too_many_lines)]
@@ -1607,6 +1653,57 @@ pub fn initial_history_digest(messages: &[MessageBlock]) -> Result<String, Conve
 }
 
 impl SqliteConversationStore {
+    fn persist_tool_completion(
+        &self,
+        transaction: &rusqlite::Transaction<'_>,
+        completion: crate::ToolCompletion,
+    ) -> Result<Vec<RuntimeEventEnvelope>, ConversationStoreError> {
+        use rustx_types::events::types::RuntimeEvent;
+        let terminal = &completion.completed;
+        let RuntimeEvent::ToolExecutionCompleted {
+            tool_call_id: call,
+            tool_id: tool,
+            ..
+        } = &terminal.event
+        else {
+            return Err(ConversationStoreError::InvalidReference(
+                "expected a tool execution completion".into(),
+            ));
+        };
+        for fact in &completion.facts {
+            let same_executor = matches!(&fact.event,
+                RuntimeEvent::ToolExecutionProgress { tool_call_id, tool_id, execution_id: None, .. }
+                | RuntimeEvent::ToolExecutionDeadlineFired { tool_call_id, tool_id, .. }
+                | RuntimeEvent::ToolExecutionCancellationRequested { tool_call_id, tool_id, .. }
+                | RuntimeEvent::ToolExecutionSettlementObserved { tool_call_id, tool_id, .. }
+                | RuntimeEvent::ToolExecutionSettlementControlFailed { tool_call_id, tool_id, .. }
+                if tool_call_id == call && tool_id == tool);
+            if !same_executor
+                || fact.attempt_id != terminal.attempt_id
+                || fact.turn_id != terminal.turn_id
+            {
+                return Err(ConversationStoreError::InvalidReference(
+                    "tool completion facts belong to a different executor".into(),
+                ));
+            }
+        }
+        completion
+            .facts
+            .into_iter()
+            .chain([completion.completed])
+            .map(|event| {
+                process_death::reach_event("before:event", &event.event);
+                persist_event_tx(
+                    &self.conn.event_guard,
+                    transaction,
+                    &self.conversation_id,
+                    event,
+                )
+                .map(|entry| entry.event)
+            })
+            .collect()
+    }
+
     /// A point lookup in the native Ledger, without loading the message or Surface.
     pub fn ordinary_human_boundary(
         &self,

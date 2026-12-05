@@ -4232,10 +4232,7 @@ async fn parallel_tool_group_never_projects_neutral_while_a_sibling_runs() {
     assert_eq!(both_active.state, SubagentState::Running);
     assert_eq!(both_active.observation.counters.tool_executions, 0);
 
-    // call-a finishes physically while call-b stays parked. Its completion
-    // fact commits only in the canonical batch after the WHOLE group
-    // settles, so the projection must keep representing the still-running
-    // call-b — never neutral, and nothing counted yet.
+    // A commits its completion while B continues to report progress.
     release_a.send_replace(true);
     b_gates[0].send_replace(true);
     let phased = await_snapshot(
@@ -4244,7 +4241,7 @@ async fn parallel_tool_group_never_projects_neutral_while_a_sibling_runs() {
         |snapshot| {
             matches!(
                 snapshot.observation.activity,
-                SubagentActivity::ToolGroup { active: 2, representative: Some(crate::runtime::subagent::activity::SubagentToolRepresentative { ref tool_call_id, progress: Some(ref progress), .. }) }
+                SubagentActivity::ToolGroup { active: 1, representative: Some(crate::runtime::subagent::activity::SubagentToolRepresentative { ref tool_call_id, progress: Some(ref progress), .. }) }
                     if *tool_call_id == ToolCallId::new("call-b")
                         && progress.message.as_deref() == Some("b phase 2")
             )
@@ -4253,8 +4250,8 @@ async fn parallel_tool_group_never_projects_neutral_while_a_sibling_runs() {
     )
     .await;
     assert_eq!(
-        phased.observation.counters.tool_executions, 0,
-        "a physically finished but uncommitted sibling is never counted and never neutralizes the projection"
+        phased.observation.counters.tool_executions, 1,
+        "A is settled while B remains active"
     );
 
     assert_eq!(
@@ -4266,8 +4263,8 @@ async fn parallel_tool_group_never_projects_neutral_while_a_sibling_runs() {
                     | RuntimeEvent::ToolExecutionFailed { .. }
             ))
             .count(),
-        0,
-        "neither original Tool terminal is committed before the group settles"
+        1,
+        "A has committed its terminal"
     );
     // The final call settles: the group batch commits, no Tool activity can
     // outlive it, and each execution counted exactly once. (The cut between

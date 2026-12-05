@@ -2309,9 +2309,8 @@ async fn runtime_shutdown_waits_for_foreground_process_terminality() {
 
 /// M9c: the Agent Loop remains the foreground batch owner while runtime
 /// drain cancels it. A deterministic tool-start frontier parks after the
-/// first parallel sibling; drain wins there, the second sibling is never
-/// announced or invoked, and the first started sibling still settles
-/// before runtime quiescence.
+/// first parallel sibling reaches dispatch. Both starts are already durable,
+/// and drain prevents either executor from being polled.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[allow(clippy::too_many_lines)]
 async fn runtime_shutdown_closes_parallel_foreground_start_frontier() {
@@ -2431,8 +2430,8 @@ async fn runtime_shutdown_closes_parallel_foreground_start_frontier() {
                 crate::events::types::RuntimeEvent::ToolExecutionStarted { .. }
             ))
             .count(),
-        1,
-        "only the first parallel sibling crossed the start frontier"
+        2,
+        "settlement admitted both parallel siblings before drain"
     );
     assert_eq!(
         runtime.lifecycle_state(),
