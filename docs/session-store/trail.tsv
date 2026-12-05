@@ -19,3 +19,4 @@ time	unit	decision_or_result	evidence
 2026-12-05T18:25	trajectory	operator: adopt trajectory storage plan (entries + one frozen request document per request, prompt/tool catalog documents stored once per change) and close all 10 parity gaps now; implementation lightest/fastest	chat
 2026-12-05T23:10	L2b	4defeeb17 export simplified; 8fed395e0 itemized projection removed (App Server 86, Runtime Client 92); 3 failures were a stale companion binary, not a regression; (a)(c)(d) too large for deletion-in-place	4defeeb17 8fed395e0
 2026-12-05T23:15	strategy	stop deleting old machinery item by item; fold (a) publication, (c) content, (d) cuts into L4 domain slices that move each domain onto the generic tables and delete its old tables in the same unit	chat
+2026-12-05T23:40	plan	40 domain slices L4-01..L6-40, each <=6k lines; /context-model stays per trajectory parity	docs/session-store/slices.md
