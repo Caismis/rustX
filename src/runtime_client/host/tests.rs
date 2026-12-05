@@ -3,6 +3,7 @@ use crate::durable::JournalStore;
 use crate::durable::ObservationStore;
 use crate::durable::observation::EnvelopeNativeObservation;
 use crate::scripted_suites::support::audit::assert_permission_reminder;
+mod commit_count_tests;
 mod compaction_head_tests;
 mod delivery_tests;
 mod initial_cut_tests;

@@ -1019,6 +1019,8 @@ impl SqliteConversationStore {
         let mut connection = Connection::open(path).map_err(|error| {
             crate::sqlite::sqlite_error(&error, format!("open {}: {error}", path.display()))
         })?;
+        #[cfg(any(test, feature = "test-hooks"))]
+        super::commit_counter::install(&connection, path);
         // A rejected WAL database must not be checkpointed when this handle closes.
         connection
             .set_db_config(
@@ -1135,6 +1137,8 @@ impl SqliteConversationStore {
                 format!("open existing {}: {error}", path.display()),
             )
         })?;
+        #[cfg(any(test, feature = "test-hooks"))]
+        super::commit_counter::install(&connection, path);
         connection
             .set_db_config(
                 rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,

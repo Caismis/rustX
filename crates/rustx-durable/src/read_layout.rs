@@ -260,15 +260,19 @@ impl Layout {
         drop(guard);
         #[cfg(any(test, feature = "test-hooks"))]
         INDEX_OPENS.with(|count| count.set(count.get() + 1));
+        let path = self
+            .directory
+            .as_ref()
+            .ok_or("native source directory unavailable")?
+            .path()
+            .join("index.sqlite");
         let connection = rusqlite::Connection::open_with_flags(
-            self.directory
-                .as_ref()
-                .ok_or("native source directory unavailable")?
-                .path()
-                .join("index.sqlite"),
+            &path,
             rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
         )
         .map_err(|_| "native source index unavailable")?;
+        #[cfg(any(test, feature = "test-hooks"))]
+        crate::sqlite::commit_counter::install(&connection, &path);
         connection
             .execute_batch("PRAGMA cache_size=-1024")
             .map_err(|_| "native source cache unavailable")?;
@@ -303,8 +307,11 @@ impl Layout {
         }
         let directory = byte_carrier::directory(&mut self.directory)
             .map_err(|_| "pending source directory unavailable")?;
-        let connection = rusqlite::Connection::open(directory.path().join("index.sqlite"))
-            .map_err(|_| "pending source index unavailable")?;
+        let path = directory.path().join("index.sqlite");
+        let connection =
+            rusqlite::Connection::open(&path).map_err(|_| "pending source index unavailable")?;
+        #[cfg(any(test, feature = "test-hooks"))]
+        crate::sqlite::commit_counter::install(&connection, &path);
         // Derived observation only: this is not the durable execution journal.
         connection.execute_batch("PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF; PRAGMA cache_size=-1024; CREATE TABLE nodes(id INTEGER PRIMARY KEY,parent INTEGER,ordinal INTEGER NOT NULL,start INTEGER NOT NULL,end INTEGER NOT NULL,children INTEGER NOT NULL,recursive_nodes INTEGER NOT NULL,container INTEGER NOT NULL,object INTEGER NOT NULL,key TEXT,key_start INTEGER,key_end INTEGER,key_complete INTEGER NOT NULL); BEGIN;").map_err(|_|"pending source index unavailable")?;
         *self

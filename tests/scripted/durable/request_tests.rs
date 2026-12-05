@@ -2075,9 +2075,7 @@ fn new_schema_birth_rolls_back_late_ddl_and_commits_once_with_wal_normal() {
     let mut connection = Connection::open(&path).unwrap();
     configure_connection(&mut connection, false).unwrap();
     connection
-        .execute_batch(
-            "CREATE TABLE events(value TEXT); INSERT INTO events VALUES('original');",
-        )
+        .execute_batch("CREATE TABLE events(value TEXT); INSERT INTO events VALUES('original');")
         .unwrap();
     assert!(create_schema(&mut connection).is_err());
     assert!(connection.is_autocommit());
@@ -2097,9 +2095,7 @@ fn new_schema_birth_rolls_back_late_ddl_and_commits_once_with_wal_normal() {
         .query_row("SELECT value FROM events", [], |row| row.get(0))
         .unwrap();
     assert_eq!(sentinel, "original");
-    connection
-        .execute_batch("DROP TABLE events;")
-        .unwrap();
+    connection.execute_batch("DROP TABLE events;").unwrap();
     let commits = Arc::new(AtomicUsize::new(0));
     let observed = commits.clone();
     connection

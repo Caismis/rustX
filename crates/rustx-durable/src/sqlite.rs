@@ -412,6 +412,138 @@ pub mod busy_probe {
 fn writer_busy_policy(connection: &Connection) -> rusqlite::Result<()> {
     connection.busy_handler(Some(writer_busy))
 }
+
+/// Test-only counting of successful outer SQLite write commits per product
+/// root, independent of the database file layout.
+///
+/// Every file-backed connection this crate opens installs one commit hook. A hook is
+/// invoked by SQLite immediately before an outer transaction commits (never
+/// for savepoint releases or read-only transactions), so the count is the
+/// number of durable write transactions, not the number of `COMMIT`
+/// statements a caller happens to execute. An [`Observation`] matches a
+/// connection by path prefix, so today's `conversation.sqlite` and a future
+/// `store.sqlite` under the same root are counted by the same code.
+///
+/// Production builds compile this module away.
+#[cfg(any(test, feature = "test-hooks"))]
+pub mod commit_counter {
+    use rusqlite::Connection;
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::{Arc, Mutex, OnceLock};
+
+    static OBSERVERS: OnceLock<Mutex<Vec<Arc<Observer>>>> = OnceLock::new();
+
+    #[derive(Debug)]
+    struct Observer {
+        root: PathBuf,
+        commits: AtomicU64,
+    }
+
+    impl Observer {
+        fn covers(&self, path: &Path) -> bool {
+            path.starts_with(&self.root)
+        }
+    }
+
+    /// One active commit observation over a product root.
+    ///
+    /// Dropping it stops counting. Connections opened after the observation
+    /// starts are counted too, because installation happens at connection
+    /// open and the registry is process-wide.
+    #[derive(Debug)]
+    pub struct Observation {
+        observer: Arc<Observer>,
+    }
+
+    /// Starts counting commits whose database path is under `root`.
+    #[must_use]
+    pub fn observe(root: impl Into<PathBuf>) -> Observation {
+        let observer = Arc::new(Observer {
+            root: root.into(),
+            commits: AtomicU64::new(0),
+        });
+        OBSERVERS
+            .get_or_init(|| Mutex::new(Vec::new()))
+            .lock()
+            .expect("commit counter observers")
+            .push(Arc::clone(&observer));
+        Observation { observer }
+    }
+
+    impl Observation {
+        /// Successful outer write commits observed so far.
+        #[must_use]
+        pub fn commits(&self) -> u64 {
+            self.observer.commits.load(Ordering::Relaxed)
+        }
+
+        /// Total bytes currently present in `-wal` sidecars under the root.
+        ///
+        /// Cheap enough for a regression test: metadata reads only, never a
+        /// database read.
+        #[must_use]
+        pub fn wal_bytes(&self) -> u64 {
+            let mut total = 0;
+            let Ok(entries) = std::fs::read_dir(&self.observer.root) else {
+                return 0;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let is_wal = path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| name.ends_with("-wal"));
+                if is_wal {
+                    total += entry.metadata().map_or(0, |metadata| metadata.len());
+                }
+            }
+            total
+        }
+    }
+
+    impl Drop for Observation {
+        fn drop(&mut self) {
+            if let Some(observers) = OBSERVERS.get() {
+                observers
+                    .lock()
+                    .expect("commit counter observers")
+                    .retain(|observer| !Arc::ptr_eq(observer, &self.observer));
+            }
+        }
+    }
+
+    /// Installs the counting hook on one owned connection. Called from every
+    /// non-test connection constructor in this crate.
+    pub(crate) fn install(connection: &Connection, path: &Path) {
+        let path = path.to_path_buf();
+        connection
+            .commit_hook(Some(move || {
+                record(&path);
+                false
+            }))
+            .expect("install test commit counter hook");
+    }
+
+    fn record(path: &Path) {
+        let Some(observers) = OBSERVERS.get() else {
+            return;
+        };
+        let observers = observers.lock().expect("commit counter observers");
+        let mut matched = false;
+        for observer in observers.iter().filter(|observer| observer.covers(path)) {
+            matched = true;
+            observer.commits.fetch_add(1, Ordering::Relaxed);
+        }
+        if matched && std::env::var_os("RUSTX_COMMIT_COUNTER_TRACE").is_some() {
+            eprintln!(
+                "COMMIT path={}\n{}",
+                path.display(),
+                std::backtrace::Backtrace::force_capture()
+            );
+        }
+    }
+}
 pub struct ConnectionLease<'a> {
     connection: Option<Connection>,
     owner: &'a ConnectionOwner,
