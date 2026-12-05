@@ -128,11 +128,11 @@ fn task_status(state: ScheduleState) -> &'static str {
 
 /// The due column of one schedule task: the next due instant of an enabled
 /// schedule, and the completion instant of a completed one.
-fn due_at(snapshot: &ScheduleSnapshot) -> Option<i64> {
+fn due_at(snapshot: &ScheduleSnapshot) -> Option<String> {
     match snapshot.state {
-        ScheduleState::Enabled => snapshot.next_due_utc.map(|at| at.timestamp_millis()),
+        ScheduleState::Enabled => snapshot.next_due_utc.map(crate::records::tasks::instant),
         ScheduleState::Disabled => None,
-        ScheduleState::Completed => snapshot.completed_at.map(|at| at.timestamp_millis()),
+        ScheduleState::Completed => snapshot.completed_at.map(crate::records::tasks::instant),
     }
 }
 
@@ -146,7 +146,7 @@ fn save(
         SCHEDULE_KIND,
         &schedule_task_id(snapshot.id.ordinal),
         task_status(snapshot.state),
-        due_at(snapshot),
+        due_at(snapshot).as_deref(),
         snapshot,
     )
 }
@@ -210,10 +210,10 @@ pub fn prune(
     conversation: &ConversationId,
     now: DateTime<Utc>,
 ) -> Result<usize, ConversationStoreError> {
-    let cutoff = now
-        .checked_sub_signed(Duration::days(30))
-        .unwrap_or(DateTime::<Utc>::MIN_UTC)
-        .timestamp_millis();
+    let cutoff = crate::records::tasks::instant(
+        now.checked_sub_signed(Duration::days(30))
+            .unwrap_or(DateTime::<Utc>::MIN_UTC),
+    );
     let schedules = tx
         .execute(
             "DELETE FROM tasks WHERE conversation_id=?1 AND kind=?2 AND status='terminal' AND due_at IS NOT NULL AND (due_at<?3 OR id IN (SELECT id FROM tasks WHERE conversation_id=?1 AND kind=?2 AND status='terminal' AND due_at IS NOT NULL ORDER BY due_at DESC,id DESC LIMIT -1 OFFSET 200))",
@@ -443,9 +443,11 @@ impl ScheduleStore for SqliteConversationStore {
         let mut connection = self.lock()?;
         let tx = connection.transaction().map_err(sql)?;
         let generation = control(&tx, &self.conversation_id)?.generation;
-        // The cursor is the stored millisecond instant, so the seek is an
-        // index range; the exact instant is read from the record.
-        let after_millis = after.map_or(i64::MIN, |cursor| cursor.due_utc.timestamp_millis());
+        // The cursor is the stored instant, so the seek is an index range; the
+        // exact instant is read from the record.
+        let after_due = after.map_or(String::new(), |cursor| {
+            crate::records::tasks::instant(cursor.due_utc)
+        });
         let after_id = after.map_or(String::new(), |cursor| schedule_task_id(cursor.ordinal));
         let mut statement = tx
             .prepare_cached(
@@ -459,8 +461,8 @@ impl ScheduleStore for SqliteConversationStore {
                 params![
                     self.conversation_id.as_str(),
                     SCHEDULE_KIND,
-                    now.timestamp_millis(),
-                    after_millis,
+                    crate::records::tasks::instant(now),
+                    after_due,
                     after_id
                 ],
                 |row| {
@@ -555,12 +557,9 @@ impl ScheduleStore for SqliteConversationStore {
         ]
         .into_iter()
         .flatten()
-        .map(|task| task.due_at.unwrap_or(i64::MAX))
+        .filter_map(|task| task.due_at)
         .min()
-        .map(|millis| {
-            DateTime::<Utc>::from_timestamp_millis(millis)
-                .ok_or_else(|| storage("invalid retained completion instant"))
-        })
+        .map(|oldest| crate::records::tasks::instant_at(&oldest))
         .transpose()?;
         let mut pending = Vec::new();
         let mut statement=tx.prepare("SELECT p.correlation,p.message_json FROM pending_inbound p JOIN inbound_correlation c ON c.correlation=p.correlation AND c.message_id=p.message_id AND c.sequence=p.sequence WHERE p.correlation GLOB 'scheduler:*' ORDER BY p.correlation LIMIT 256").map_err(sql)?;

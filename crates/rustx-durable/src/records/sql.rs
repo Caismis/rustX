@@ -55,7 +55,7 @@ CREATE TABLE IF NOT EXISTS tasks (
     id              TEXT NOT NULL,
     kind            TEXT NOT NULL,
     status          TEXT NOT NULL CHECK(status IN ('pending', 'running', 'waiting', 'terminal')),
-    due_at          INTEGER,
+    due_at          TEXT,
     record          TEXT NOT NULL CHECK(json_valid(record)),
     PRIMARY KEY(conversation_id, kind, id)
 ) STRICT, WITHOUT ROWID;

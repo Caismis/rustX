@@ -53,12 +53,14 @@ fn status(state: &ScheduledWorkflowState) -> &'static str {
 /// the open FIFO order is `(accepted_at, id)`, and its settlement instant once
 /// it is terminal, so retention can order the settled starts. Pruning clears
 /// the column, which is how a settled start stops being retention-eligible.
-fn due_at(head: &ScheduledWorkflowHead) -> i64 {
+fn due_at(head: &ScheduledWorkflowHead) -> String {
     match &head.state {
         ScheduledWorkflowState::Accepted { .. } | ScheduledWorkflowState::Claimed { .. } => {
-            head.accepted_at.timestamp_millis()
+            crate::records::tasks::instant(head.accepted_at)
         }
-        ScheduledWorkflowState::Settled { settled_at, .. } => settled_at.timestamp_millis(),
+        ScheduledWorkflowState::Settled { settled_at, .. } => {
+            crate::records::tasks::instant(*settled_at)
+        }
     }
 }
 
@@ -140,7 +142,7 @@ fn save(tx: &Connection, h: &ScheduledWorkflowHead) -> Result<(), ConversationSt
         START_KIND,
         h.id.as_str(),
         status(&h.state),
-        Some(due_at(h)),
+        Some(&due_at(h)),
         h,
     )?;
     // Settlement changes outstanding Scheduler capacity, even after the definition was pruned.
@@ -201,7 +203,7 @@ pub fn accept_tx(
         START_KIND,
         h.id.as_str(),
         status(&h.state),
-        Some(due_at(&h)),
+        Some(&due_at(&h)),
         &h,
     )?;
     let payload = Payload {

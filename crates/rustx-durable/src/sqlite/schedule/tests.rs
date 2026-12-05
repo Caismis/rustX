@@ -655,6 +655,86 @@ fn due_headers_page_past_a_blocked_prefix_without_decoding_definitions() {
     assert!(store.schedule_get(&later.id).is_err());
 }
 #[test]
+fn due_pages_seek_the_exact_instant_inside_one_millisecond() {
+    let (store, binding, clock) = fixture();
+    let base = clock.now();
+    let mut ids = Vec::new();
+    for index in 1..=65_i64 {
+        ids.push(
+            create(
+                &store,
+                &binding,
+                &clock,
+                &format!("at-{index}"),
+                ScheduleTiming::At {
+                    at: (base + Duration::nanoseconds(index * 1000)).fixed_offset(),
+                },
+            )
+            .id,
+        );
+    }
+    // Every candidate lies inside `now`'s millisecond, and none is due yet.
+    assert_eq!(
+        store.schedule_due_page(base, None).unwrap().candidates,
+        [] as [crate::scheduler::ScheduleCandidate; 0]
+    );
+    let now = base + Duration::nanoseconds(65_000);
+    let first = store.schedule_due_page(now, None).unwrap();
+    assert_eq!(first.candidates.len(), 64);
+    assert_eq!(
+        first
+            .candidates
+            .iter()
+            .map(|candidate| candidate.id.clone())
+            .collect::<Vec<_>>(),
+        ids[..64].to_vec()
+    );
+    let second = store.schedule_due_page(now, first.next.as_ref()).unwrap();
+    assert_eq!(second.candidates.len(), 1);
+    assert_eq!(second.candidates[0].id, ids[64]);
+    assert!(second.next.is_none());
+}
+#[test]
+fn retention_keeps_the_newest_completions_inside_one_millisecond() {
+    let (store, binding, clock) = fixture();
+    let base = clock.now();
+    let due = base + Duration::nanoseconds(1);
+    let mut ids = Vec::new();
+    for index in 0..201 {
+        ids.push(
+            create(
+                &store,
+                &binding,
+                &clock,
+                &format!("at-{index}"),
+                ScheduleTiming::At {
+                    at: due.fixed_offset(),
+                },
+            )
+            .id,
+        );
+    }
+    // Complete the highest ordinals first, so the newest completion inside
+    // this one millisecond carries the smallest ordinal.
+    let mut now = due;
+    for id in ids.iter().skip(1).rev() {
+        *clock.0.lock().unwrap() = now;
+        assert!(matches!(
+            store.admit_scheduled_target(id, 1, &clock).unwrap(),
+            ScheduleAdmission::Admitted { .. }
+        ));
+        now += Duration::nanoseconds(1);
+    }
+    *clock.0.lock().unwrap() = now;
+    assert!(matches!(
+        store.admit_scheduled_target(&ids[0], 1, &clock).unwrap(),
+        ScheduleAdmission::Admitted { .. }
+    ));
+    // Retention keeps the 200 newest completions, whatever their ordinals.
+    assert!(store.schedule_get(&ids[0]).unwrap().is_some());
+    assert!(store.schedule_get(&ids[200]).unwrap().is_none());
+}
+#[test]
 fn simultaneous_disabled_and_enabled_quota_is_independent_of_historical_creation() {
     let (store, binding, clock) = fixture();
     let mut first = None;

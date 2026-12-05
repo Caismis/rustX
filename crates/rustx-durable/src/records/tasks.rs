@@ -2,8 +2,9 @@
 //!
 //! One row per task, keyed by its kind and id inside the Conversation. The
 //! `status` is the closed four-value vocabulary (`pending`, `running`,
-//! `waiting`, `terminal`); `due_at` is the Unix-millisecond instant at which a
-//! pending task becomes eligible, and `record` is the kind's own JSON state.
+//! `waiting`, `terminal`); `due_at` is the lossless sortable instant (see
+//! [`instant`]) at which a pending task becomes eligible, and `record` is the
+//! kind's own JSON state.
 //!
 //! `tasks_due` orders every kind by `(status, due_at, id)`, so a due page is
 //! one index range. `tasks_open` is the same order over the open tasks only,
@@ -12,8 +13,32 @@
 
 use super::{encode, sql_error};
 use crate::ConversationStoreError;
+use chrono::{DateTime, Utc};
 use rusqlite::OptionalExtension as _;
 use rustx_types::runtime::identity::ConversationId;
+
+/// A lossless, sortable task instant: nanoseconds since the Unix epoch,
+/// offset so every value is non-negative and zero-padded to one fixed width,
+/// so byte order is instant order across the whole `DateTime<Utc>` range. A
+/// truncated column would let a future candidate into a due page and let
+/// retention evict the wrong completion.
+pub fn instant(at: DateTime<Utc>) -> String {
+    let nanos =
+        i128::from(at.timestamp()) * 1_000_000_000 + i128::from(at.timestamp_subsec_nanos());
+    format!("{:0INSTANT_WIDTH$}", nanos + INSTANT_OFFSET)
+}
+
+/// The instant one [`instant`] column holds.
+pub fn instant_at(stored: &str) -> Result<DateTime<Utc>, ConversationStoreError> {
+    let invalid = || ConversationStoreError::Storage("invalid stored task instant".into());
+    let nanos = stored.parse::<i128>().map_err(|_| invalid())? - INSTANT_OFFSET;
+    let seconds = i64::try_from(nanos.div_euclid(1_000_000_000)).map_err(|_| invalid())?;
+    let subsec = u32::try_from(nanos.rem_euclid(1_000_000_000)).map_err(|_| invalid())?;
+    DateTime::<Utc>::from_timestamp(seconds, subsec).ok_or_else(invalid)
+}
+
+const INSTANT_WIDTH: usize = 31;
+const INSTANT_OFFSET: i128 = 1_000_000_000_000_000_000_000_000_000_000;
 
 pub const PENDING: &str = "pending";
 pub const RUNNING: &str = "running";
@@ -26,7 +51,7 @@ pub struct Task {
     pub id: String,
     pub kind: String,
     pub status: String,
-    pub due_at: Option<i64>,
+    pub due_at: Option<String>,
     pub record: String,
 }
 
@@ -37,7 +62,7 @@ pub fn put_task(
     kind: &str,
     id: &str,
     status: &str,
-    due_at: Option<i64>,
+    due_at: Option<&str>,
     record: &impl serde::Serialize,
 ) -> Result<(), ConversationStoreError> {
     let record = encode(record, "task")?;
@@ -104,7 +129,7 @@ pub fn create_task(
     kind: &str,
     id: &str,
     status: &str,
-    due_at: Option<i64>,
+    due_at: Option<&str>,
     record: &impl serde::Serialize,
 ) -> Result<(), ConversationStoreError> {
     let record = encode(record, "task")?;
@@ -225,7 +250,7 @@ pub fn set_task_due(
     conversation: &ConversationId,
     kind: &str,
     id: &str,
-    due_at: Option<i64>,
+    due_at: Option<&str>,
 ) -> Result<(), ConversationStoreError> {
     connection
         .execute(
@@ -296,7 +321,7 @@ mod tests {
             "hook_run",
             "occ:0",
             RUNNING,
-            Some(1_700_000_000_000),
+            Some("1700000000000"),
             &serde_json::json!({"ordinal": 0, "owner": "w1"}),
         )
         .expect("advance");
@@ -304,7 +329,7 @@ mod tests {
             .expect("read")
             .expect("present");
         assert_eq!(task.status, RUNNING);
-        assert_eq!(task.due_at, Some(1_700_000_000_000));
+        assert_eq!(task.due_at.as_deref(), Some("1700000000000"));
         assert_eq!(task.record, "{\"ordinal\":0,\"owner\":\"w1\"}");
 
         put_task(
@@ -335,8 +360,8 @@ mod tests {
         let store = SqliteConversationStore::in_memory(conversation.clone()).expect("store");
         let connection = store.lock().expect("lock");
         for (id, status, due_at) in [
-            ("00000000000000000003", TERMINAL, Some(30)),
-            ("00000000000000000001", PENDING, Some(20)),
+            ("00000000000000000003", TERMINAL, Some("30")),
+            ("00000000000000000001", PENDING, Some("20")),
             ("00000000000000000002", WAITING, None),
             ("00000000000000000004", PENDING, None),
         ] {
