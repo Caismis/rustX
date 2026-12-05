@@ -103,7 +103,7 @@ impl PublicationStore for SqliteConversationStore {
     {
         let mut connection = self.lock()?;
         let mut held = self.conn.held_publication.lock().expect("held publication");
-        if held.is_none() {
+        if held.as_ref().is_none_or(|live| !live.matches(start)) {
             let tx = connection
                 .transaction()
                 .map_err(|e| storage(e.to_string()))?;
@@ -117,6 +117,8 @@ impl PublicationStore for SqliteConversationStore {
                     "publication generation already closed".into(),
                 ));
             }
+            // A different live generation is abandoned: its unread in-memory
+            // prefix must not fence the generation that replaces it.
             *held = Some(HeldPublication::new(start)?);
         }
         #[cfg(any(test, feature = "test-hooks"))]
@@ -170,14 +172,16 @@ impl PublicationStore for SqliteConversationStore {
             ));
         }
         let mut connection = self.lock()?;
-        let transaction = connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|error| {
-                crate::sqlite::sqlite_error(
-                    &error,
-                    format!("publication staging transaction: {error}"),
-                )
-            })?;
+        // Fixtures supply the complete prefix themselves. The store already
+        // carries held frames into ordinary writers, so doing that here would
+        // stage the same frames a second time in this transaction.
+        let transaction = rusqlite::Connection::transaction_with_behavior(
+            &mut connection,
+            TransactionBehavior::Immediate,
+        )
+        .map_err(|error| {
+            crate::sqlite::sqlite_error(&error, format!("publication staging transaction: {error}"))
+        })?;
         #[cfg(any(test, feature = "test-hooks"))]
         if Self::consume(&self.fail_publication_frames_remaining) {
             return Err(storage("fault injected: publication staging commit"));

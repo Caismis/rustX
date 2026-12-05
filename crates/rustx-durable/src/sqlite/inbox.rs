@@ -225,14 +225,7 @@ impl InboxStore for SqliteConversationStore {
         &self,
         draft: InboundDraft,
         attempt_id: rustx_types::runtime::identity::AttemptId,
-    ) -> Result<
-        (
-            AcceptedInbound,
-            crate::AdoptedBatch,
-            [RuntimeEventEnvelope; 2],
-        ),
-        ConversationStoreError,
-    > {
+    ) -> Result<(AcceptedInbound, Option<crate::inbox::AttemptStart>), ConversationStoreError> {
         reject_unaccounted_goal(&draft)?;
         let timestamp = draft.timestamp;
         let mut connection = self.lock()?;
@@ -244,6 +237,14 @@ impl InboxStore for SqliteConversationStore {
         #[cfg(any(test, feature = "test-hooks"))]
         if Self::consume(&self.fail_accept_remaining) {
             return Err(storage("fault injected: accept commit"));
+        }
+        if accepted.retried && accepted.transcript_cursor.is_some() {
+            process_death::reach("before:accept_inbound");
+            transaction
+                .commit()
+                .map_err(|e| super::sqlite_error(&e, "commit inbound attempt retry"))?;
+            process_death::reach("after:accept_inbound");
+            return Ok((accepted, None));
         }
         let mut adopted =
             self.adopt_pending_tx(&transaction, &mut validation, accepted.sequence, None)?;
@@ -281,7 +282,7 @@ impl InboxStore for SqliteConversationStore {
         process_death::reach("after:accept_inbound");
         process_death::reach("after:adopt_pending_batch");
         super::attempt_start::after_commit(&events);
-        Ok((accepted, adopted, events))
+        Ok((accepted, Some((adopted, events))))
     }
     fn accept_inbound(
         &self,

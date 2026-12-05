@@ -1163,6 +1163,9 @@ pub fn canonical_block(message: &UserMessageBlock) -> MessageBlock {
     MessageBlock::User(message)
 }
 
+/// The pending adoption and journal events produced by a new attempt start.
+pub type AttemptStart = (AdoptedBatch, [RuntimeEventEnvelope; 2]);
+
 /// The Pending Inbound Inbox and Goal domain of the conversation Store.
 ///
 /// Implementations must hold the following invariants:
@@ -1185,11 +1188,13 @@ pub fn canonical_block(message: &UserMessageBlock) -> MessageBlock {
 ///   been durably accepted the answer stays `true` forever.
 #[allow(clippy::missing_errors_doc)]
 pub trait InboxStore: Send + Sync + 'static {
+    /// Accepts and starts one idle attempt. A retry of an already-adopted
+    /// correlated input returns its existing acceptance and no new transition.
     fn accept_and_start_attempt(
         &self,
         draft: InboundDraft,
         attempt_id: rustx_types::runtime::identity::AttemptId,
-    ) -> Result<(AcceptedInbound, AdoptedBatch, [RuntimeEventEnvelope; 2]), ConversationStoreError>;
+    ) -> Result<(AcceptedInbound, Option<AttemptStart>), ConversationStoreError>;
     /// Current Goal state, independent of history and Event Journal.
     fn load_goal(&self) -> Result<Option<rustx_types::goal::GoalSnapshot>, ConversationStoreError> {
         Err(ConversationStoreError::Storage(

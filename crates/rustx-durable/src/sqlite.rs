@@ -649,10 +649,20 @@ impl Drop for StoreGuard<'_> {
         if self.connection.total_changes() == self.changes || !self.connection.is_autocommit() {
             return;
         }
-        publication::retire_committed_prefix(
+        if publication::retire_committed_prefix(
             &self.connection.owner.held_publication,
             &self.connection,
-        );
+        )
+        .is_err()
+        {
+            // Drop cannot return the retirement error. Fail closed so the
+            // next operation surfaces it instead of reusing uncertain state.
+            self.connection
+                .owner
+                .poisoned
+                .store(true, Ordering::Release);
+            return;
+        }
         let mut subscription = self.observer.lock().expect("Journal observer lock");
         if let Some((observer, previous)) = subscription.as_mut() {
             match journal_prefix(&self.connection) {

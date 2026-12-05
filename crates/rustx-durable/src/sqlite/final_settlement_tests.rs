@@ -136,6 +136,189 @@ impl FinalFixture {
     }
 }
 
+fn additional_publication_start(
+    store: &SqliteConversationStore,
+    attempt_id: &str,
+    turn_id: &str,
+) -> PublicationStreamStart {
+    let mut snapshot = progress_request_snapshot(
+        attempt_id,
+        turn_id,
+        0,
+        store.load_head().unwrap().revision,
+        Vec::new(),
+    );
+    crate::sqlite::bounded_work_tests::freeze_native_input(store, &mut snapshot);
+    store
+        .append_event(envelope(
+            store.conversation_id(),
+            &format!("{attempt_id}-start"),
+            Some(snapshot.identity.attempt_id.clone()),
+            RuntimeEvent::AttemptStarted {
+                attempt_id: snapshot.identity.attempt_id.clone(),
+            },
+        ))
+        .unwrap();
+    let mut turn = envelope(
+        store.conversation_id(),
+        &format!("{attempt_id}-turn"),
+        Some(snapshot.identity.attempt_id.clone()),
+        RuntimeEvent::TurnStarted,
+    );
+    turn.turn_id = Some(snapshot.identity.turn.clone());
+    store.append_event(turn).unwrap();
+    store
+        .commit_model_turn_start(&[], &snapshot, Utc::now())
+        .unwrap();
+    PublicationStreamStart {
+        stream_id: PublicationStreamId::for_request(
+            &snapshot.identity.attempt_id,
+            &snapshot.provisional_message_id,
+        ),
+        message_id: snapshot.provisional_message_id,
+        attempt_id: snapshot.identity.attempt_id,
+        turn_id: snapshot.identity.turn,
+        request_id: snapshot.request_id,
+    }
+}
+
+fn live_frame(start: &PublicationStreamStart, suffix: &str) -> PublicationFrame {
+    PublicationFrame {
+        stream_id: start.stream_id.clone(),
+        message_id: start.message_id.clone(),
+        sequence: 0,
+        payload: PublicationPayload::TextSuffix {
+            block_index: ContentBlockIndex::new(0),
+            suffix: suffix.into(),
+        },
+    }
+}
+
+#[test]
+fn a_new_generation_replaces_an_abandoned_held_publication() {
+    let fixture = FinalFixture::new();
+    let next = additional_publication_start(&fixture.store, "next-generation", "1");
+    fixture
+        .store
+        .hold_publication_frames(&fixture.start, &[live_frame(&fixture.start, "abandoned")])
+        .unwrap();
+
+    let (receipts, began) = fixture
+        .store
+        .hold_publication_frames(&next, &[live_frame(&next, "current")])
+        .expect("the next generation is not blocked by an abandoned prefix");
+    assert!(began);
+    assert_eq!(receipts.len(), 1);
+}
+
+#[test]
+fn committed_prefix_retirement_failure_poisons_the_store() {
+    let fixture = FinalFixture::new();
+    fixture
+        .store
+        .hold_publication_frames(&fixture.start, &fixture.frames)
+        .unwrap();
+    let connection = fixture.store.lock().unwrap();
+    connection
+        .execute(
+            "INSERT INTO inbound_correlation(correlation,sequence,message_id)
+             VALUES('force-retirement',99,'force-retirement-message')",
+            [],
+        )
+        .unwrap();
+    connection
+        .execute_batch("DROP TABLE publication_streams")
+        .unwrap();
+    drop(connection);
+
+    assert!(
+        fixture.store.lock().is_err(),
+        "a failed committed-prefix query must surface as a poisoned store"
+    );
+}
+
+#[test]
+fn live_publication_reads_do_not_wait_for_the_writer_lease() {
+    let fixture = FinalFixture::new();
+    fixture
+        .store
+        .hold_publication_frames(&fixture.start, &fixture.frames)
+        .unwrap();
+    let start = fixture.start.clone();
+    let store = Arc::new(fixture.store);
+    let source = rustx_types::observation::content::ContentSource::LivePublicationPrefix {
+        component: rustx_types::observation::content::PublicationContentComponent::Payload,
+        stream_id: start.stream_id.clone(),
+        message_id: start.message_id.clone(),
+        attempt_id: start.attempt_id.clone(),
+        turn_id: start.turn_id.clone(),
+        publication_request_id: start.request_id.clone(),
+        block_index: ContentBlockIndex::new(0),
+    };
+    let (writer_locked, writer_acquired) = std::sync::mpsc::channel();
+    let (release_writer, writer_release) = std::sync::mpsc::channel();
+    let writer = std::thread::spawn({
+        let store = store.clone();
+        move || {
+            let _connection = store.lock().unwrap();
+            writer_locked.send(()).unwrap();
+            writer_release.recv().unwrap();
+        }
+    });
+    writer_acquired.recv().unwrap();
+    let (read_complete, read_result) = std::sync::mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        let result = store.read_publication_content(&source, |connection| {
+            connection
+                .query_row(
+                    "SELECT count(*) FROM content_frontiers WHERE source_kind='live'",
+                    [],
+                    |row| row.get::<_, u64>(0),
+                )
+                .map_err(|error| storage(error.to_string()))
+        });
+        read_complete.send(result).unwrap();
+    });
+    let result = read_result.recv_timeout(std::time::Duration::from_millis(250));
+    release_writer.send(()).unwrap();
+    writer.join().unwrap();
+    let result = match result {
+        Ok(result) => result,
+        Err(error) => {
+            reader.join().unwrap();
+            panic!("live read waited for the writer lease: {error}")
+        }
+    };
+    reader.join().unwrap();
+    assert_eq!(result.unwrap(), 1);
+}
+
+#[test]
+fn staging_an_already_held_frame_commits_it_only_once() {
+    let fixture = FinalFixture::new();
+    fixture
+        .store
+        .hold_publication_frames(&fixture.start, &fixture.frames)
+        .unwrap();
+
+    let receipts = fixture
+        .store
+        .stage_publication_frames(&fixture.start, &fixture.frames)
+        .expect("the fixture helper does not stage the held prefix twice");
+    assert_eq!(receipts.len(), 1);
+    let connection = fixture.store.lock().unwrap();
+    assert_eq!(
+        connection
+            .query_row(
+                "SELECT count(*) FROM publication_frames WHERE stream_id=?1",
+                [fixture.start.stream_id.as_str()],
+                |row| row.get::<_, u64>(0),
+            )
+            .unwrap(),
+        1
+    );
+}
+
 fn forbid_final_staging(fixture: &FinalFixture) {
     fixture.store.lock().unwrap().execute_batch(
         "CREATE TRIGGER reject_final_staging BEFORE INSERT ON publication_frames BEGIN SELECT RAISE(FAIL,'final staging must not be retained'); END;",

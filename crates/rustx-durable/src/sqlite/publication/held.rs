@@ -110,9 +110,11 @@ impl HeldPublication {
 pub(in crate::sqlite) fn retire_committed_prefix(
     held: &Mutex<Option<HeldPublication>>,
     connection: &Connection,
-) {
+) -> Result<(), ConversationStoreError> {
     let mut held = held.lock().expect("held publication");
-    let Some(live) = held.as_mut() else { return };
+    let Some(live) = held.as_mut() else {
+        return Ok(());
+    };
     let state = connection.query_row_cached(
         "SELECT next_frame_sequence, settlement IS NOT NULL OR terminal_sequence IS NOT NULL
          FROM publication_streams WHERE stream_id=?1",
@@ -125,8 +127,11 @@ pub(in crate::sqlite) fn retire_committed_prefix(
             let count = live.pending.partition_point(|frame| frame.sequence < next);
             live.pending.drain(..count);
         }
-        Err(_) => {}
+        // Before the first checkpoint the stream exists only in memory.
+        Err(rusqlite::Error::QueryReturnedNoRows) => {}
+        Err(error) => return Err(storage(format!("held publication retirement: {error}"))),
     }
+    Ok(())
 }
 
 impl SqliteConversationStore {
@@ -135,17 +140,15 @@ impl SqliteConversationStore {
         source: &ContentSource,
         read: impl FnOnce(&Connection) -> Result<T, ConversationStoreError>,
     ) -> Result<T, ConversationStoreError> {
-        self.read_transaction(|tx| {
-            if let ContentSource::LivePublicationPrefix { stream_id, .. } = source {
-                let held = self.conn.held_publication.lock().expect("held publication");
-                if let Some(live) = held
-                    .as_ref()
-                    .filter(|live| live.start.stream_id == *stream_id)
-                {
-                    return read(&live.index);
-                }
+        if let ContentSource::LivePublicationPrefix { stream_id, .. } = source {
+            let held = self.conn.held_publication.lock().expect("held publication");
+            if let Some(live) = held
+                .as_ref()
+                .filter(|live| live.start.stream_id == *stream_id)
+            {
+                return read(&live.index);
             }
-            read(tx)
-        })
+        }
+        self.read_transaction(|tx| read(tx))
     }
 }

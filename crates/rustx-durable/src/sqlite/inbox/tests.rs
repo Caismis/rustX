@@ -6,8 +6,8 @@ use std::thread;
 use crate::sqlite::test_support::*;
 use crate::sqlite::*;
 use crate::{
-    CanonicalStore, ConversationStoreError, InboxStore, ObservationStore, PendingInboundRef,
-    PendingMutationOutcome, PendingSteerScope,
+    CanonicalStore, ConversationStoreError, InboxStore, JournalStore, ObservationStore,
+    PendingInboundRef, PendingMutationOutcome, PendingSteerScope,
 };
 use chrono::TimeZone;
 use chrono::Utc;
@@ -16,6 +16,31 @@ use rustx_types::message::types::{InboundKind, MessageBlock, UserSource};
 use rustx_types::runtime::identity::{AttemptId, ConversationId};
 
 mod pending_transaction;
+
+#[test]
+fn correlated_attempt_admission_retry_returns_the_existing_acceptance() {
+    let store = store();
+    let mut correlated = draft("once");
+    correlated.correlation = Some("app-server:retry-attempt".into());
+    let attempt = AttemptId::new("retry-attempt");
+    let (first, started) = store
+        .accept_and_start_attempt(correlated.clone(), attempt.clone())
+        .unwrap();
+    assert!(started.is_some());
+    let event_count = store.read_events(None, 32).unwrap().events.len();
+
+    let (retried, started) = store
+        .accept_and_start_attempt(correlated, attempt)
+        .expect("a correlated retry returns the original acceptance");
+    assert!(started.is_none());
+    assert!(retried.retried);
+    assert_eq!(retried.message_id, first.message_id);
+    assert_eq!(retried.sequence, first.sequence);
+    assert_eq!(
+        store.read_events(None, 32).unwrap().events.len(),
+        event_count
+    );
+}
 
 #[test]
 fn acceptance_and_adoption_share_durable_identity() {

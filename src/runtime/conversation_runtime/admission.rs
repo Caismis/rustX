@@ -1268,22 +1268,21 @@ impl ConversationRuntime {
             });
         #[cfg(not(test))]
         let admission_parked = false;
+        let permission = self.allow_inbound(&state, class, &content)?;
         if admission_parked
             || state.config.staged_configuration.is_some()
             || state.config.pending_runtime_catalog.is_some()
             || state.foreground.recovered_continuation.is_some()
             || !self.inner.ready_for_attempt(&mut state)
         {
-            return self.accept_sourced_inbound_locked(
-                &state,
+            return self.accept_permitted_inbound_locked(
                 source,
                 content,
-                class,
                 InboundKind::Message,
                 correlation,
+                permission,
             );
         }
-        let permission = self.allow_inbound(&state, class, &content)?;
         state
             .foreground
             .slot
@@ -1301,7 +1300,7 @@ impl ConversationRuntime {
             .pending
             .get()
             .map(|fanout| fanout.admission_publication());
-        let (accepted, adopted, events) = self
+        let (accepted, started) = self
             .inner
             .store
             .accept_and_start_attempt(
@@ -1316,6 +1315,12 @@ impl ConversationRuntime {
                 attempt_id,
             )
             .map_err(|error| InboundAdmissionError::Mailbox(MailboxError::Durable(error)))?;
+        let Some((adopted, events)) = started else {
+            return Ok(InboundAdmission {
+                message_id: accepted.message_id,
+                inbound_sequence: accepted.sequence,
+            });
+        };
         publication.publish_acceptance(&accepted);
         let adopted = publication.publish_adoption(adopted);
         drop(publication);
@@ -1337,6 +1342,17 @@ impl ConversationRuntime {
         correlation: Option<String>,
     ) -> Result<InboundAdmission, InboundAdmissionError> {
         let permission = self.allow_inbound(state, class, &content)?;
+        self.accept_permitted_inbound_locked(source, content, kind, correlation, permission)
+    }
+
+    fn accept_permitted_inbound_locked(
+        &self,
+        source: UserSource,
+        content: Vec<UserContentBlock>,
+        kind: InboundKind,
+        correlation: Option<String>,
+        permission: crate::runtime::types::DurabilityCommitGuard,
+    ) -> Result<InboundAdmission, InboundAdmissionError> {
         // The durable acceptance linearization point: the sequence, the
         // deterministic message identity, the pending record, and (when a
         // producer supplies one) the correlation commit here before success

@@ -811,3 +811,40 @@ async fn admitted_attempt_executes_under_the_frozen_tool_deadline_policy() {
         completed[0].status
     );
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn refused_inbound_is_rejected_before_attempt_readiness_work() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let conversation = ConversationId::new("conv_9b02a441-f4a1-7a3e-9000-000000000005");
+    let store =
+        Arc::new(crate::durable::SqliteConversationStore::in_memory(conversation.clone()).unwrap());
+    let (runtime, _) =
+        headless_runtime_over_store(&dir, conversation.as_str(), store.clone()).await;
+    {
+        let mut state = runtime.inner.lock_state();
+        state.child = Some(crate::runtime::conversation_runtime::ChildControlState::default());
+        state.child_mut().parent_guidance_sealed = true;
+    }
+    // Open lifecycle admission without starting its worker: the refused input
+    // must not run readiness's durable query before reporting the sealed gate.
+    assert!(runtime.inner.lifecycle.activate());
+    store
+        .lock()
+        .unwrap()
+        .execute_batch("DROP TABLE canonical_tool_calls")
+        .unwrap();
+
+    let result = runtime.submit_or_queue(
+        crate::message::types::UserSource::Agent {
+            agent_id: AgentId::new("parent"),
+        },
+        text_content("late guidance"),
+        super::SemanticInboundClass::ParentGuidance,
+        None,
+    );
+    assert!(matches!(
+        result,
+        Err(super::InboundAdmissionError::GuidanceSealed)
+    ));
+    assert_eq!(runtime.inner.durability_failure_diagnostic(), None);
+}
