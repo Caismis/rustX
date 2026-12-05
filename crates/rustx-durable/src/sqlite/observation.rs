@@ -1344,7 +1344,7 @@ pub fn tool_occurrence_receipt(
     }))
 }
 
-/// Real indexed Source pages at a native immutable Surface revision.
+/// Ordinary user messages in first-appearance order through a Surface revision.
 pub fn surface_boundaries(
     connection: &Connection,
     through: rustx_conversation::SurfaceRevision,
@@ -1366,32 +1366,34 @@ pub fn surface_boundaries(
             "Surface boundary revision is newer than native head".into(),
         ));
     }
-    let hole:bool=connection.query_row("SELECT EXISTS(SELECT 1 FROM message_ledger INDEXED BY message_ledger_boundary_holes_idx WHERE ordinary_user=1 AND boundary_indexed=0 AND first_append_revision IS NOT NULL AND first_append_revision<=?1)",[through.get()],|row|row.get(0)).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
-    if hole {
-        return Err(storage("native Surface boundary source layout incomplete"));
-    }
-    let total:u64=connection.query_row("SELECT COALESCE((SELECT ordinal+1 FROM surface_observation_boundaries WHERE surface_revision<=?1 ORDER BY surface_revision DESC LIMIT 1),0)",[seq_to_i64(through.get())?],|row|row.get(0)).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
+    let total: u64 = connection
+        .query_row_cached(
+            "SELECT COUNT(*) FROM message_ledger WHERE ordinary_user=1 AND first_append_revision<=?1",
+            [through.get()],
+            |row| row.get(0),
+        )
+        .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
     if offset > total {
         return Err(ConversationStoreError::InvalidReference(
             "Surface boundary offset beyond native frontier".into(),
         ));
     }
-    let mut statement=connection.prepare("SELECT b.surface_revision,h.header_json,b.ordinal FROM surface_observation_boundaries b CROSS JOIN transcript_entries h ON h.ledger_position=b.ledger_position WHERE b.ordinal>=?1 AND b.ordinal<?2 AND h.reference_kind='message' ORDER BY b.ordinal LIMIT ?3").map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
+    let mut statement = connection
+        .prepare_cached(
+            "SELECT m.first_append_revision, h.header_json FROM message_ledger m
+             LEFT JOIN transcript_entries h ON h.ledger_position=m.position AND h.reference_kind='message'
+             WHERE m.ordinary_user=1 AND m.first_append_revision<=?1
+             ORDER BY m.first_append_revision LIMIT ?2 OFFSET ?3",
+        )
+        .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
     let rows = statement
-        .query_map(params![offset, total, limit], |row| {
-            Ok((
-                row.get::<_, u64>(0)?,
-                row.get::<_, Vec<u8>>(1)?,
-                row.get::<_, u64>(2)?,
-            ))
+        .query_map(params![through.get(), limit, offset], |row| {
+            Ok((row.get::<_, u64>(0)?, row.get::<_, Vec<u8>>(1)?))
         })
         .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
     let mut boundaries = Vec::new();
     for row in rows {
-        let (revision, bytes, ordinal) = row.map_err(|error| storage(error.to_string()))?;
-        if ordinal != offset + boundaries.len() as u64 {
-            return Err(storage("native Surface boundary source header missing"));
-        }
+        let (revision, bytes) = row.map_err(|error| storage(error.to_string()))?;
         if bytes.len() > HEADER_ENCODED_MAX {
             return Err(storage("oversized native Surface boundary header"));
         }

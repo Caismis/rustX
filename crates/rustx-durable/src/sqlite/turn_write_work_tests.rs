@@ -119,19 +119,19 @@ fn warmed_turn_write_work_is_fixed() {
     // by Attempt. These two reads add 22 VM steps and no writes to a hook-free turn.
     let expected = [
         TurnWork {
-            calls: 583,
+            calls: 575,
             prepares: 18,
-            steps: 19_009,
+            steps: 18_790,
             commits: 7,
-            wal_frames: 264,
+            wal_frames: 260,
             event_index_entries: 58,
         },
         TurnWork {
-            calls: 1324,
+            calls: 1310,
             prepares: 38,
-            steps: 42_457,
+            steps: 42_150,
             commits: 13,
-            wal_frames: 552,
+            wal_frames: 548,
             event_index_entries: 112,
         },
     ];

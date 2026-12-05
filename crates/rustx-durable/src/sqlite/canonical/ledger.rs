@@ -726,31 +726,12 @@ pub fn append_surface_op(
             "Surface append requires a canonical Ledger position".into(),
         ));
     }
-    {
-        transaction.execute_cached("UPDATE message_ledger SET first_append_revision=COALESCE(first_append_revision,?1) WHERE message_id=?2",params![revision.get(),message_id.as_str()]).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
-        // Existing native Surface commit owns first appearance. This index
-        // never rewrites Surface membership, Compaction or canonical history.
-        let _ = optional_display_layout(transaction, || {
-            let boundary: Option<u64> = transaction
-                .query_row_cached(
-                    "SELECT position FROM message_ledger WHERE message_id=?1 AND ordinary_user=1",
-                    [message_id.as_str()],
-                    |row| row.get(0),
-                )
-                .optional()
-                .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-            if let Some(position) = boundary {
-                transaction.execute_cached("INSERT OR IGNORE INTO surface_observation_boundaries SELECT COALESCE((SELECT MAX(ordinal)+1 FROM surface_observation_boundaries),0),?1,?2",params![position,seq_to_i64(revision.get())?]).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
-                transaction
-                    .execute_cached(
-                        "UPDATE message_ledger SET boundary_indexed=1 WHERE position=?1",
-                        [position],
-                    )
-                    .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-            }
-            Ok(())
-        })?;
-    }
+    transaction
+        .execute_cached(
+            "UPDATE message_ledger SET first_append_revision=COALESCE(first_append_revision,?1) WHERE message_id=?2",
+            params![revision.get(), message_id.as_str()],
+        )
+        .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
     Ok(())
 }
 

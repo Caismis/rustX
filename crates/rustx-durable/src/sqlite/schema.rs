@@ -526,9 +526,6 @@ pub fn create_schema(connection: &mut Connection) -> Result<(), ConversationStor
                 UNIQUE(native_reference_kind,native_reference_id)
             );
             CREATE UNIQUE INDEX IF NOT EXISTS transcript_entries_ledger_idx ON transcript_entries(ledger_position) WHERE ledger_position IS NOT NULL;
-            CREATE TABLE IF NOT EXISTS surface_observation_boundaries (
-                ordinal INTEGER PRIMARY KEY,ledger_position INTEGER NOT NULL UNIQUE,surface_revision INTEGER NOT NULL UNIQUE
-            );
             ", include_str!("live_content.sql"), "
             CREATE TABLE IF NOT EXISTS goal_state (
                 observation_header BLOB CHECK(observation_header IS NULL OR length(observation_header)<=16384),
@@ -577,7 +574,6 @@ pub fn create_schema(connection: &mut Connection) -> Result<(), ConversationStor
                 title_source_text TEXT CHECK(title_source_text IS NULL OR length(CAST(title_source_text AS BLOB))<=4096),
                 native_todo INTEGER NOT NULL DEFAULT 0 CHECK(native_todo IN (0,1)),
                 todo_publication INTEGER NOT NULL DEFAULT 0 CHECK(todo_publication IN (0,1)),
-                boundary_indexed INTEGER NOT NULL DEFAULT 0 CHECK(boundary_indexed IN (0,1)),
                 first_append_revision INTEGER,
                 position INTEGER PRIMARY KEY,
                 message_id TEXT NOT NULL UNIQUE,
@@ -855,7 +851,6 @@ pub fn create_schema(connection: &mut Connection) -> Result<(), ConversationStor
             CREATE INDEX IF NOT EXISTS message_ledger_todo_publication_idx ON message_ledger(position) WHERE todo_publication=1;
             CREATE INDEX IF NOT EXISTS message_ledger_opening_idx ON message_ledger(position) WHERE ordinary_user=1;
             CREATE INDEX IF NOT EXISTS message_ledger_human_activity_idx ON message_ledger(position) WHERE human_activity_at IS NOT NULL;
-            CREATE INDEX IF NOT EXISTS message_ledger_boundary_holes_idx ON message_ledger(first_append_revision) WHERE ordinary_user=1 AND boundary_indexed=0 AND first_append_revision IS NOT NULL;
 
             CREATE INDEX IF NOT EXISTS publication_frames_unindexed_idx ON publication_frames(stream_id,sequence) WHERE observation_indexed=0;
             CREATE INDEX IF NOT EXISTS publication_streams_owner_idx ON publication_streams(attempt_id,turn_id,stream_id);

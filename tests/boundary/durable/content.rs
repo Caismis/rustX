@@ -1931,6 +1931,17 @@ fn t08_t15_t20_surface_boundary_pages_read_native_headers_without_surface_or_mes
     assert!(blocks.message_id.is_none());
     assert_eq!(blocks.total, 1);
     assert_eq!(blocks.headers.len(), 1);
+
+    let connection = rusqlite::Connection::open(&path).unwrap();
+    connection
+        .execute("DELETE FROM transcript_entries WHERE ledger_position=1", [])
+        .unwrap();
+    assert!(store.surface_boundary_header_page(through, 0, 1).is_err());
+    let second = store.surface_boundary_header_page(through, 1, 1).unwrap();
+    assert_eq!(
+        second.boundaries[0].surface_revision,
+        SurfaceRevision::new(2)
+    );
 }
 
 #[test]
