@@ -336,7 +336,7 @@ pub fn resolve_source<'a>(
     let mut published: BTreeMap<_, _> = definitions
         .into_iter()
         .filter(|definition| definition.origin.source().as_ref() == Some(source))
-        .map(|definition| (definition.name.clone(), definition))
+        .map(|definition| (definition.source_local_name().to_owned(), definition))
         .collect();
     match selection {
         SourceToolSelection::All => SourceToolResolution::Ready {
@@ -353,7 +353,7 @@ pub fn resolve_source<'a>(
                     missing_exact.push(name.clone());
                 }
             }
-            selected.sort_by(|a, b| a.name.cmp(&b.name));
+            selected.sort_by(|a, b| a.source_local_name().cmp(b.source_local_name()));
             missing_exact.sort();
             SourceToolResolution::Ready {
                 selected,
@@ -477,6 +477,7 @@ mod tests {
         let mcp = definition(ToolOrigin::Mcp {
             server_id: server_id.clone(),
             source: None,
+            plugin: None,
         });
         let catalog = AvailableToolCatalog::new(
             [builtin.clone(), mcp.clone()]
@@ -588,6 +589,7 @@ mod tests {
             ToolSourceId::Mcp(id) => ToolOrigin::Mcp {
                 server_id: id.clone(),
                 source: None,
+                plugin: None,
             },
             ToolSourceId::ManagedPython(package) => ToolOrigin::ManagedPython {
                 package: package.clone(),

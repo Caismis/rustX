@@ -85,6 +85,7 @@ chat_reasoning_replay = "omit"
             policy: ToolInvocationPolicy::default(),
             permissions: None,
             tool_permissions: std::collections::BTreeMap::new(),
+            plugin: None,
         }
     }
 
@@ -353,6 +354,7 @@ chat_reasoning_replay = "omit"
             policy: ToolInvocationPolicy::default(),
             permissions: None,
             tool_permissions: std::collections::BTreeMap::new(),
+            plugin: None,
         };
 
         let runtime = McpServerRuntime::connect_fixture(
@@ -536,6 +538,7 @@ chat_reasoning_replay = "omit"
             policy: ToolInvocationPolicy::default(),
             permissions: None,
             tool_permissions: std::collections::BTreeMap::new(),
+            plugin: None,
         };
 
         let runtime = McpServerRuntime::connect_fixture(
@@ -628,6 +631,7 @@ chat_reasoning_replay = "omit"
             policy: ToolInvocationPolicy::default(),
             permissions: None,
             tool_permissions: std::collections::BTreeMap::new(),
+            plugin: None,
         };
         let error = McpServerRuntime::connect_fixture(
             &McpServerId::new("legacy-no-overlap"),
@@ -944,6 +948,7 @@ chat_reasoning_replay = "omit"
                 policy: ToolInvocationPolicy::default(),
                 permissions: None,
                 tool_permissions: std::collections::BTreeMap::new(),
+                plugin: None,
             },
             &workspace,
             Arc::new(McpInvalidationState::new()),
@@ -1020,6 +1025,7 @@ chat_reasoning_replay = "omit"
             policy: ToolInvocationPolicy::default(),
             permissions: None,
             tool_permissions: std::collections::BTreeMap::new(),
+            plugin: None,
         }
     }
 
@@ -1468,6 +1474,7 @@ chat_reasoning_replay = "omit"
                 policy: ToolInvocationPolicy::default(),
                 permissions: None,
                 tool_permissions: std::collections::BTreeMap::new(),
+                plugin: None,
             }
         }
 
@@ -1920,6 +1927,7 @@ async fn measure_configured_http_mcp() {
         policy: rustx::tools::types::ToolInvocationPolicy::default(),
         permissions: None,
         tool_permissions: std::collections::BTreeMap::new(),
+        plugin: None,
     };
     for sample in 1..=3 {
         let started = Instant::now();

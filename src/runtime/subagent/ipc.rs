@@ -59,7 +59,7 @@ use super::resolver::ResolvedSubagentSpec;
 /// this version exits before composing anything.
 ///
 /// Version 41 adds the scoped Session execution descriptors.
-pub(crate) const SUBAGENT_IPC_VERSION: u16 = 41;
+pub(crate) const SUBAGENT_IPC_VERSION: u16 = 42;
 
 /// The hard upper bound of one control frame (`kind + payload`).
 ///
@@ -941,6 +941,7 @@ mod tests {
                         ToolOrigin::Mcp {
                             server_id: McpServerId::new("github"),
                             source: None,
+                            plugin: None,
                         },
                     ))
                     .expect("an MCP definition has an MCP identity"),
@@ -949,6 +950,7 @@ mod tests {
                         ToolOrigin::Mcp {
                             server_id: McpServerId::new("github"),
                             source: None,
+                            plugin: None,
                         },
                     ),
                 },
@@ -977,6 +979,7 @@ mod tests {
                     source: crate::skills::SkillSource::Workspace,
                     location: "/w/.agents/skills/nav/SKILL.md".to_owned(),
                     shadowed: Vec::new(),
+                    plugin: None,
                 },
                 binding: crate::protocol::manifest::SkillBinding {
                     skill_id: crate::runtime::identity::SkillId::new("skill-repository-navigation"),
@@ -1008,6 +1011,7 @@ mod tests {
                         policy: crate::tools::types::ToolInvocationPolicy::default(),
                         permissions: None,
                         tool_permissions: std::collections::BTreeMap::new(),
+                        plugin: None,
                     },
                 )]
                 .into_iter()
@@ -1165,7 +1169,7 @@ mod tests {
         old_version["protocolVersion"] = serde_json::json!(30);
         let decoded = serde_json::from_value::<SubagentChildSpec>(old_version).unwrap();
         assert_ne!(decoded.protocol_version, SUBAGENT_IPC_VERSION);
-        assert_eq!(SUBAGENT_IPC_VERSION, 41);
+        assert_eq!(SUBAGENT_IPC_VERSION, 42);
     }
 
     #[test]

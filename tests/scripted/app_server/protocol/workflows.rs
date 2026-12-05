@@ -47,6 +47,7 @@ async fn issue491_workflow_files_are_authored_over_the_protocol_without_executio
             &connection,
             2,
             Method::SourcesWrite {
+                execution_session: None,
                 target: target.clone(),
                 expected_revision: library.absent_revision.clone(),
                 mutation: workflow(
@@ -133,6 +134,7 @@ async fn issue491_workflow_files_are_authored_over_the_protocol_without_executio
             &connection,
             41,
             Method::SourcesWrite {
+                execution_session: None,
                 target: target.clone(),
                 expected_revision: revision.clone(),
                 mutation: workflow(
@@ -168,6 +170,7 @@ async fn issue491_workflow_files_are_authored_over_the_protocol_without_executio
             &connection,
             5,
             Method::SourcesWrite {
+                execution_session: None,
                 target: target.clone(),
                 expected_revision: library.absent_revision.clone(),
                 mutation: workflow(
@@ -188,6 +191,7 @@ async fn issue491_workflow_files_are_authored_over_the_protocol_without_executio
             rejected(
                 &connection,
                 Method::SourcesWrite {
+                    execution_session: None,
                     target: target.clone(),
                     expected_revision: "sha256:stale".into(),
                     mutation: workflow("review_copy", WorkflowEdit::Delete),
@@ -200,6 +204,7 @@ async fn issue491_workflow_files_are_authored_over_the_protocol_without_executio
             &connection,
             6,
             Method::SourcesWrite {
+                execution_session: None,
                 target: target.clone(),
                 expected_revision: copied,
                 mutation: workflow("review_copy", WorkflowEdit::Delete),

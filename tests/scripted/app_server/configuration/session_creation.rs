@@ -11,6 +11,9 @@ mod skill_root_identity;
 mod paired_release;
 
 #[cfg(target_os = "linux")]
+mod plugin_packages;
+
+#[cfg(target_os = "linux")]
 mod skill_review_regressions;
 
 #[cfg(target_os = "linux")]
@@ -1347,7 +1350,7 @@ args = ["--", "server.py"]
                         environment: std::collections::BTreeMap::new(),
                         versions: vec!["2025-03-26".into()],
                         legacy_version: None,
-                        python_source: None,
+                        root: rustx_execution_protocol::mcp::McpLaunchRoot::Workspace,
                     },
                 },
                 std::time::Instant::now() + std::time::Duration::from_secs(10),
@@ -2071,6 +2074,7 @@ async fn session_inputs_commit_together_and_require_permission_for_a_replaced_wo
             ..SessionResources::default()
         };
         let request = |expected_revision, session_config, session_resources| Method::SessionInputsWrite {
+            plugin_edit: None,
             session_id: id.clone(),
             expected_revision,
             session_config,
@@ -2152,6 +2156,7 @@ async fn session_inputs_commit_together_and_require_permission_for_a_replaced_wo
         ).await else { panic!("cleared both fields"); };
         assert_eq!(cleared, second + 1);
         let stale_ref = rejected(37, Method::SessionInputsWrite {
+            plugin_edit: None,
             session_id: reused.id.clone(), expected_revision: reused_revision,
             session_config: Some(SessionInputChange::Reference(source)),
             session_resources: Some(SessionInputChange::Clear),
@@ -2778,6 +2783,7 @@ async fn session_input_commit_publishes_its_bound_skill_dependencies() {
             &connection,
             1,
             Method::SessionInputsWrite {
+                plugin_edit: None,
                 session_id: id.clone(),
                 expected_revision: revision,
                 session_config: Some(SessionInputChange::Replace(session_config.clone())),
@@ -2860,6 +2866,7 @@ async fn bound_session_settings_settle_across_catalog_faults_and_drain() {
             jsonrpc: JsonRpcVersion::V2,
             id: RequestId::Integer(wire_id),
             call: Method::SessionInputsWrite {
+                plugin_edit: None,
                 session_id: id.clone(),
                 expected_revision: revision,
                 session_config: Some(SessionInputChange::Replace(content.clone())),
@@ -3052,6 +3059,7 @@ async fn bound_skill_capture_fences_older_settings(already_published: bool) {
                     jsonrpc: JsonRpcVersion::V2,
                     id: RequestId::Integer(1),
                     call: Method::SessionInputsWrite {
+                        plugin_edit: None,
                         session_id: session,
                         expected_revision: revision,
                         session_config: Some(SessionInputChange::Replace(SessionConfigContent(
@@ -3353,6 +3361,7 @@ async fn bound_workspace_mcp_catalog_uses_client_definitions_and_rejects_server_
         let MethodResult::McpSource {
             authority,
             source: Some(source),
+            ..
         } = call(
             &connection,
             98,
@@ -3397,6 +3406,7 @@ async fn bound_workspace_mcp_catalog_uses_client_definitions_and_rejects_server_
         let MethodResult::McpSource {
             authority,
             source: Some(source),
+            ..
         } = call(
             &connection,
             100,
@@ -3627,7 +3637,7 @@ exec /usr/bin/bwrap --die-with-parent --ro-bind / / --dev /dev --tmpfs "${{4%/*}
         let runtime = fixture.manager.configuration_runtime(&fixture.sessions[0].id).unwrap();
         let tools = runtime.runtime_resources().capability().tool_registry().definitions();
         let tool = tools.iter().find(|tool| matches!(&tool.origin,
-            crate::tools::types::ToolOrigin::Mcp { server_id, source: Some(source) }
+            crate::tools::types::ToolOrigin::Mcp { server_id, source: Some(source), plugin: _ }
                 if server_id.as_str() == "inventory" && source == "workspace")).unwrap();
         let encoded = serde_json::to_string(tool).unwrap();
         assert!(!encoded.contains(&sentinel));
@@ -3638,7 +3648,7 @@ exec /usr/bin/bwrap --die-with-parent --ro-bind / / --dev /dev --tmpfs "${{4%/*}
         );
         exported.prepare();
         assert!(exported.header().tools.iter().any(|tool| matches!(&tool.origin,
-            crate::tools::types::ToolOrigin::Mcp { server_id, source: Some(source) }
+            crate::tools::types::ToolOrigin::Mcp { server_id, source: Some(source), plugin: _ }
                 if server_id.as_str() == "inventory" && source == "workspace")));
 
         // Reconciliation records the changed Tool definitions in the real
@@ -3712,7 +3722,9 @@ async fn workspace_catalog_authority_separates_unclaimed_authoring_claimed_unava
         };
 
         // 1. Confirmed unclaimed Session with no Client -> Authoring authority.
-        let MethodResult::McpSource { authority, source } = call(
+        let MethodResult::McpSource {
+            authority, source, ..
+        } = call(
             &connection,
             1,
             mcp_read(&fixture.sessions[0].id, &workspace),
@@ -4310,6 +4322,7 @@ async fn failed_python_recheck_fences_older_session_settings() {
                         jsonrpc: JsonRpcVersion::V2,
                         id: RequestId::Integer(1),
                         call: Method::SessionInputsWrite {
+                            plugin_edit: None,
                             session_id,
                             expected_revision: revision,
                             session_config: Some(SessionInputChange::Replace(
@@ -4432,6 +4445,7 @@ async fn unchanged_client_observations_do_not_conflict_with_session_settings() {
                         &connection,
                         deadline,
                         Method::SessionInputsWrite {
+                            plugin_edit: None,
                             session_id,
                             expected_revision: revision,
                             session_config: Some(SessionInputChange::Replace(config)),
@@ -4551,6 +4565,7 @@ async fn session_input_commit_fences_a_parked_python_fallback() {
             &connection,
             1,
             Method::SessionInputsWrite {
+                plugin_edit: None,
                 session_id: id.clone(),
                 expected_revision: revision,
                 session_config: Some(SessionInputChange::Replace(session_config.clone())),

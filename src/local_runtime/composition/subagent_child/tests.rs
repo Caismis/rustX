@@ -1328,6 +1328,7 @@ fn fixture_binding(test_name: &str, prefix: &str) -> crate::tools::mcp::McpServe
         policy: ToolInvocationPolicy::default(),
         permissions: None,
         tool_permissions: std::collections::BTreeMap::new(),
+        plugin: None,
     }
 }
 
@@ -1364,6 +1365,7 @@ async fn frozen_fixture_tool(
         origin: ToolOrigin::Mcp {
             server_id: server_id.clone(),
             source: None,
+            plugin: None,
         },
     }
 }
@@ -1525,6 +1527,7 @@ async fn a_missing_mcp_definition_fails_before_the_child_is_ready() {
         origin: ToolOrigin::Mcp {
             server_id: server_id.clone(),
             source: None,
+            plugin: None,
         },
     };
     let mcp = ResolvedSubagentTool::Source {
@@ -1578,6 +1581,7 @@ async fn an_unreachable_required_mcp_server_fails_child_composition() {
         origin: ToolOrigin::Mcp {
             server_id: server_id.clone(),
             source: None,
+            plugin: None,
         },
     };
     let mcp = ResolvedSubagentTool::Source {
@@ -1607,6 +1611,7 @@ async fn an_unreachable_required_mcp_server_fails_child_composition() {
             policy: ToolInvocationPolicy::default(),
             permissions: None,
             tool_permissions: std::collections::BTreeMap::new(),
+            plugin: None,
         },
     );
     let error = LocalConversationCore::compose_subagent_child(
@@ -1638,6 +1643,7 @@ async fn a_missing_frozen_mcp_binding_is_never_rediscovered() {
         origin: ToolOrigin::Mcp {
             server_id: server_id.clone(),
             source: None,
+            plugin: None,
         },
     };
     let mcp = ResolvedSubagentTool::Source {

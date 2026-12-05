@@ -1,6 +1,6 @@
 import type {
-  RuntimeClientSnapshot, ResourceFamily, SourceInspection, SourceScope, SourceSettings, WorkflowInspection,
-} from '../../../../../protocol/app-server/v84';
+  PluginProvenance, RuntimeClientSnapshot, ResourceFamily, SourceInspection, SourceScope, SourceSettings, WorkflowInspection,
+} from '../../../../../protocol/app-server/v85';
 type CapabilityInspection = NonNullable<NonNullable<RuntimeClientSnapshot['resources']>['inspection']>;
 import { resourceCapability, toolSourceId, type ResourceCapability } from '../../settings/capability';
 import type { ExtensionFamily } from '../../settings/projection';
@@ -35,6 +35,7 @@ export interface ExtensionEntry {
    * yet — which is what a definition this scope has just authored looks like
    * until the next inspection. Unobserved is never rendered as invalid. */
   readonly valid?: boolean;
+  readonly plugin?: PluginProvenance | null;
   /** The native preparation status of an MCP or Managed Python source, or the
    * native admission status of a Workflow, exactly as native published it.
    * `undefined` is not a negative status: it is the distinct fact that native
@@ -99,6 +100,7 @@ export function extensionEntries(source: SourceSettings | undefined, scope: Sour
       path: entry.location.path,
       ...(entry.location.shadowed ? { shadowed: entry.location.shadowed } : {}),
       valid: entry.valid,
+      plugin: entry.plugin,
       ...(capability.preparation ? { preparation: preparationOf(resources, family, entry.name) } : {}),
       ...(capability.selection !== 'none' ? { selected: selectedOf(resources, family, entry.name) } : {}),
       diagnostics: diagnosticsOf(resources, family, entry.name),

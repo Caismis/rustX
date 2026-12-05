@@ -283,6 +283,13 @@ fn capture(
         target.validate()?;
         super::mcp_resources::load(&root, None)
     };
+    if !catalog.definitions.contains_key(id)
+        && id
+            .as_str()
+            .starts_with(crate::tools::mcp::names::PLUGIN_MCP_NAMESPACE)
+    {
+        return capture_plugin(owner, target, id, expected, execution, bound_workspace);
+    }
     let actual = catalog
         .revisions
         .get(&root.join("mcp.toml"))
@@ -330,6 +337,87 @@ fn capture(
         Workspace::new(target.workspace().unwrap_or(&owner.sources.home_directory))
     }
     .map_err(|_| SettingsError::Invalid)?;
+    Ok((binding, workspace))
+}
+
+fn capture_plugin(
+    owner: &UserConfigManager,
+    target: &SourceTarget,
+    id: &McpServerId,
+    expected: &str,
+    execution: Option<&SessionExecutionScope>,
+    bound_workspace: Option<SessionExecutionScope>,
+) -> Result<(crate::tools::mcp::McpServerBinding, Workspace), SettingsError> {
+    let endpoint = bound_workspace
+        .as_ref()
+        .map(SessionExecutionScope::endpoint)
+        .transpose()
+        .map_err(|_| SettingsError::ExecutionUnavailable)?;
+    let (mut catalogs, mut bindings) =
+        owner.configured_plugin_components(target, endpoint.as_deref())?;
+    let (key, raw_server, stdio, actual) = bindings
+        .enabled()
+        .find_map(|plugin| {
+            plugin.descriptor.servers.iter().find_map(|server| {
+                let registration = crate::tools::mcp::plugin_registration(
+                    &plugin.provenance.reference.name,
+                    &server.raw_server,
+                );
+                (&registration == id).then(|| {
+                    (
+                        plugin.provenance.binding.clone(),
+                        server.raw_server.clone(),
+                        matches!(
+                            server.transport,
+                            crate::plugins::PluginMcpTransport::Stdio { .. }
+                        ),
+                        super::plugin_management::plugin_probe_revision(
+                            &plugin.provenance,
+                            &server.raw_server,
+                        ),
+                    )
+                })
+            })
+        })
+        .ok_or(SettingsError::Invalid)?;
+    if expected != actual {
+        return Err(SettingsError::Conflict {
+            scope: target.scope(),
+            expected: expected.into(),
+            actual,
+        });
+    }
+    bindings.bindings.retain(|binding, _| binding == &key);
+    let workspace = if stdio {
+        let scope = match bound_workspace {
+            Some(scope) => scope,
+            None => execution
+                .ok_or(SettingsError::ExecutionUnavailable)?
+                .pin()
+                .map_err(|_| SettingsError::ExecutionUnavailable)?,
+        };
+        let endpoint = scope
+            .endpoint()
+            .map_err(|_| SettingsError::ExecutionUnavailable)?;
+        bindings
+            .retain_packages(&mut catalogs, &endpoint, &owner.resource_io)
+            .map_err(super::plugin_management::directory::source_io)?;
+        Workspace::for_session(endpoint.workspace(), scope)
+    } else if let (Some(scope), Some(endpoint)) = (bound_workspace, endpoint.as_ref()) {
+        Workspace::for_session(endpoint.workspace(), scope)
+    } else {
+        Workspace::new(&owner.sources.home_directory)
+    }
+    .map_err(|_| SettingsError::Invalid)?;
+    let (mut registrations, _) =
+        super::composition::capture_plugin_mcp_bindings(&bindings, |_| false);
+    let binding = registrations.remove(id).ok_or(SettingsError::Invalid)?;
+    if binding.plugin.as_ref().is_none_or(|origin| {
+        super::plugin_management::plugin_probe_revision(&origin.provenance, &raw_server) != expected
+            || (stdio && origin.retained.is_none())
+    }) {
+        return Err(SettingsError::ExecutionUnavailable);
+    }
     Ok((binding, workspace))
 }
 

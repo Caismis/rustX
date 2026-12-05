@@ -119,7 +119,7 @@ pub(crate) async fn hydrate_client_credentials_with_scope_until(
     if cancellation.is_cancelled() {
         return false;
     }
-    if !binding.credentials.needs_client_hydration() {
+    if binding.plugin.is_some() || !binding.credentials.needs_client_hydration() {
         return true;
     }
     let McpTransportConfig::StreamableHttp { endpoint: url, .. } = &binding.transport else {
@@ -338,7 +338,7 @@ impl McpServerRuntime {
                         "stdio program must be non-empty".to_owned(),
                     ));
                 }
-                if !fixture_stdio {
+                if binding.plugin.is_some() || !fixture_stdio {
                     return Err(stdio_requires_binding());
                 }
                 let mut explicit_environment =
@@ -470,7 +470,8 @@ impl McpServerRuntime {
                         "HTTP endpoint must be non-empty".to_owned(),
                     ));
                 }
-                let endpoint = if binding.credentials.client_owned {
+                let literal = binding.plugin.is_some();
+                let endpoint = if !literal && binding.credentials.client_owned {
                     let resolved = binding
                         .credentials
                         .interpolate(endpoint)
@@ -491,6 +492,7 @@ impl McpServerRuntime {
                 let mut transport_config = rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig::with_uri(endpoint.clone());
                 transport_config.custom_headers = headers
                     .iter()
+                    .filter(|(name, _)| !literal || plugin_http_header(name))
                     .map(|(name, value)| {
                         let name = http::HeaderName::try_from(name).map_err(|_| {
                             McpError::Configuration("invalid HTTP header name".to_owned())
@@ -499,7 +501,7 @@ impl McpServerRuntime {
                         let mut value = http::HeaderValue::try_from(value).map_err(|_| {
                             McpError::Configuration("invalid HTTP header value".to_owned())
                         })?;
-                        if binding.credentials.client_owned {
+                        if literal || binding.credentials.client_owned {
                             value.set_sensitive(true);
                         }
                         Ok((name, value))
@@ -532,7 +534,15 @@ impl McpServerRuntime {
                 // call has to terminate and prove released. The registry
                 // returned here is that authority; it belongs to exactly
                 // this connection generation.
-                let (client, ownership) = if binding.credentials.client_owned {
+                let workspace_plugin = binding.plugin.as_ref().is_some_and(|plugin| {
+                    plugin.provenance.reference.source.scope
+                        == crate::plugins::PluginSourceScope::Workspace
+                });
+                let (client, ownership) = if workspace_plugin {
+                    streamable_http::McpHttpClient::for_workspace_plugin(&endpoint)?
+                } else if literal {
+                    streamable_http::McpHttpClient::new()?
+                } else if binding.credentials.client_owned {
                     let no_configured_credentials = headers.is_empty()
                         && binding.credentials.headers.is_empty()
                         && binding.credentials.templates.is_empty()
@@ -575,6 +585,11 @@ impl McpServerRuntime {
                         // ended, but rmcp's HTTP worker may still own a POST.
                         // Terminate and await that local ownership explicitly.
                         ownership.settle_failed_handshake().await;
+                        if literal {
+                            return Err(McpError::Discovery(format!(
+                                "Server Streamable HTTP plugin MCP connection failed: {error}"
+                            )));
+                        }
                         return Err(error);
                     }
                 };
@@ -865,6 +880,27 @@ pub(super) fn joined_versions(versions: &[ProtocolVersion]) -> String {
         .join(", ")
 }
 
+fn plugin_http_header(name: &str) -> bool {
+    ![
+        "accept",
+        "connection",
+        "content-length",
+        "content-type",
+        "host",
+        "keep-alive",
+        "last-event-id",
+        "mcp-protocol-version",
+        "mcp-session-id",
+        "proxy-authorization",
+        "te",
+        "trailer",
+        "transfer-encoding",
+        "upgrade",
+    ]
+    .iter()
+    .any(|reserved| name.eq_ignore_ascii_case(reserved))
+}
+
 fn stdio_requires_binding() -> McpError {
     McpError::Discovery("stdio MCP requires an authenticated Session Execution Client".into())
 }
@@ -914,6 +950,7 @@ mod tests {
                 policy: crate::tools::types::ToolInvocationPolicy::default(),
                 permissions: None,
                 tool_permissions: std::collections::BTreeMap::new(),
+                plugin: None,
             };
             let cancellation = CancellationSignal::new();
             cancellation.cancel();
@@ -950,6 +987,7 @@ mod tests {
                 policy: ToolInvocationPolicy::new(policy),
                 permissions: None,
                 tool_permissions: std::collections::BTreeMap::new(),
+                plugin: None,
             };
             let result = McpServerRuntime::connect_fixture(
                 &id,

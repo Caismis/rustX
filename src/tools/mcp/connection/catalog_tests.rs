@@ -155,6 +155,7 @@ impl Fixture {
                 policy: crate::tools::types::ToolInvocationPolicy::default(),
                 permissions: None,
                 tool_permissions: std::collections::BTreeMap::new(),
+                plugin: None,
             },
             server,
             shutdown,
@@ -222,6 +223,8 @@ impl Fixture {
             self.binding.policy,
             &generation.binding(),
             vec![expected],
+            None,
+            None,
         );
         let (definition, executor) = &entries[0];
         let context = self.context(signal);
@@ -513,6 +516,8 @@ async fn transport_lost_after_discovery_waits_for_the_next_invocation_to_reconne
         fixture.binding.policy,
         &generation.binding(),
         vec![expected],
+        None,
+        None,
     );
     let (definition, executor) = &entries[0];
     let invocation = |call_id: &str| ToolInvocation {

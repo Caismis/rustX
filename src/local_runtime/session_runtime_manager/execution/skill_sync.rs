@@ -22,7 +22,7 @@ use rustx_execution_protocol::skills::{
     COLLECTION_PROOF_MARKER_CONTENT, COLLECTION_PROOF_PUBLICATION, EntryIdentity, MAX_BATCH_BYTES,
     MAX_BATCH_ENTRIES, MAX_BATCH_PATH_BYTES, MAX_DIGEST_BYTES, MAX_PACKAGE_DEPTH,
     MAX_PACKAGE_ENTRIES, MAX_PACKAGE_PATH_BYTES, MAX_SKILL_BYTES, MAX_SKILL_CHUNK_BYTES,
-    MAX_SYNC_BYTES, PackageIdentity, Probe, Reply, Request, valid_entry_batch,
+    MAX_SYNC_BYTES, PackageCollection, PackageIdentity, Probe, Reply, Request, valid_entry_batch,
     valid_identity_packages, valid_package_path, valid_standalone_names,
 };
 use rustx_execution_server::LocalConnection;
@@ -1568,7 +1568,7 @@ fn authority_unavailable(error: rustix::io::Errno) -> bool {
         )
 }
 
-fn standing_root_authority(path: &Path) -> io::Result<[u8; 32]> {
+pub(super) fn standing_root_authority(path: &Path) -> io::Result<[u8; 32]> {
     let root = PackageDirectory::open(&path.canonicalize()?)?;
     match read_authority(&root) {
         Ok(value) => return Ok(value),
@@ -1759,7 +1759,7 @@ fn sync_locked(
                         },
                         deadline.min(wire_deadline()),
                     )? {
-                        Reply::Retained { package, bytes } if package == path => {
+                        Reply::Retained { package, bytes, .. } if package == path => {
                             charge_retained(&mut total, bytes.get())?;
                             cached = Some(path);
                         }
@@ -1793,7 +1793,7 @@ fn sync_locked(
                 },
                 deadline.min(wire_deadline()),
             ) {
-                Ok(Reply::Retained { package, bytes })
+                Ok(Reply::Retained { package, bytes, .. })
                     if package == cache_path(authority, &version) =>
                 {
                     charge_retained(&mut total, bytes.get())?;
@@ -1842,7 +1842,7 @@ fn sync_locked(
                 signal,
                 deadline,
                 flight,
-                marker,
+                marker: Some(marker),
                 collection: host_collection,
                 batch: EntryBatch::default(),
             };
@@ -2085,14 +2085,24 @@ struct CopyBudget<'a> {
     signal: &'a crate::runtime::CancellationSignal,
     deadline: Instant,
     flight: &'a SyncFlight,
-    marker: &'a CapturedMarker,
+    marker: Option<&'a CapturedMarker>,
     collection: &'a Path,
     batch: EntryBatch,
 }
 
 impl<'a> CopyBudget<'a> {
     fn limit_error(&self, kind: io::ErrorKind, detail: impl std::fmt::Display) -> io::Error {
-        SkillColdCopyLimit::io_error(kind, self.marker.path.clone(), self.collection, detail)
+        self.marker.map_or_else(
+            || {
+                io::Error::new(
+                    kind,
+                    format!("Plugin package {} {detail}", self.collection.display()),
+                )
+            },
+            |marker| {
+                SkillColdCopyLimit::io_error(kind, marker.path.clone(), self.collection, &detail)
+            },
+        )
     }
 
     fn entry_limit_error(&self) -> io::Error {
@@ -2136,8 +2146,16 @@ impl<'a> CopyBudget<'a> {
     }
 
     fn accepted(&self, connection: &mut LocalConnection, request: &Request) -> io::Result<()> {
-        if connection.user_skill_transfer_until(request, self.deadline.min(wire_deadline()))?
-            != Reply::Accepted
+        let collection = if self.marker.is_some() {
+            PackageCollection::Skill
+        } else {
+            PackageCollection::Plugin
+        };
+        if connection.package_transfer_until(
+            collection,
+            request,
+            self.deadline.min(wire_deadline()),
+        )? != Reply::Accepted
         {
             return Err(io::ErrorKind::InvalidData.into());
         }
@@ -2229,7 +2247,8 @@ impl<'a> CopyBudget<'a> {
     }
 
     fn marker_at(&self, relative: &Path) -> Option<&'a CapturedMarker> {
-        (Some(relative.as_os_str()) == self.marker.path.file_name()).then_some(self.marker)
+        self.marker
+            .filter(|marker| Some(relative.as_os_str()) == marker.path.file_name())
     }
 
     fn entry(&mut self) -> io::Result<()> {
@@ -2240,6 +2259,161 @@ impl<'a> CopyBudget<'a> {
         }
         Ok(())
     }
+}
+
+pub(super) fn copy_plugin_package(
+    connection: &mut LocalConnection,
+    path: &Path,
+    signal: &crate::runtime::CancellationSignal,
+    deadline: Instant,
+    #[cfg(test)] plugin_io: &super::package_sync::PluginIo,
+) -> io::Result<Vec<PathBuf>> {
+    let parent = path
+        .parent()
+        .ok_or(io::ErrorKind::InvalidInput)?
+        .canonicalize()?;
+    let name = path.file_name().ok_or(io::ErrorKind::InvalidInput)?;
+    let source = PackageDirectory::open(&parent)?.child(name)?;
+    let path = parent.join(name);
+    let flight = SyncFlight::new(signal.clone(), deadline);
+    let mut total = 0;
+    let mut budget = CopyBudget {
+        bytes: 0,
+        entries: 0,
+        total: &mut total,
+        signal,
+        deadline,
+        flight: &flight,
+        marker: None,
+        collection: &path,
+        batch: EntryBatch::default(),
+    };
+    let mut denied_paths = Vec::new();
+    let result = copy_plugin_directory(
+        connection,
+        &source,
+        &path,
+        Path::new(""),
+        &mut budget,
+        &mut denied_paths,
+        #[cfg(test)]
+        plugin_io,
+    )
+    .and_then(|()| budget.flush(connection));
+    #[cfg(test)]
+    plugin_io.transferred_bytes.fetch_add(
+        MAX_SYNC_BYTES - flight.transfer_remaining(),
+        std::sync::atomic::Ordering::Relaxed,
+    );
+    result?;
+    source.verify()?;
+    Ok(denied_paths)
+}
+
+fn copy_plugin_directory(
+    connection: &mut LocalConnection,
+    root: &PackageDirectory,
+    path: &Path,
+    relative: &Path,
+    budget: &mut CopyBudget<'_>,
+    denied_paths: &mut Vec<PathBuf>,
+    #[cfg(test)] plugin_io: &super::package_sync::PluginIo,
+) -> io::Result<()> {
+    let resolve = |relative: &Path| {
+        root.resolve_resource(path, relative)?.entry.ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!(
+                    "Plugin package entry {} escapes its source or has a broken link",
+                    relative.display()
+                ),
+            )
+        })
+    };
+    let resolved = resolve(relative)?;
+    let directory = root.descend(&resolved.relative_path)?;
+    for name in directory.names(MAX_PACKAGE_ENTRIES.saturating_sub(budget.entries))? {
+        check_sync_budget(budget.signal, budget.deadline)?;
+        budget.entry()?;
+        let child = relative.join(name);
+        if child == Path::new(rustx_execution_protocol::skills::PLUGIN_IMPORT_DENIALS) {
+            continue;
+        }
+        budget.path_bytes(&child)?;
+        let resolution = root.resolve_resource(path, &child)?;
+        let Some(entry) = resolution.entry else {
+            if resolution.link_paths.is_empty() {
+                return Err(io::ErrorKind::AlreadyExists.into());
+            }
+            if denied_paths.len() < rustx_execution_protocol::skills::MAX_PLUGIN_DENIALS {
+                denied_paths.push(child);
+            }
+            continue;
+        };
+        let parent = std::sync::Arc::new(
+            root.descend(
+                entry
+                    .relative_path
+                    .parent()
+                    .ok_or(io::ErrorKind::InvalidInput)?,
+            )?,
+        );
+        let name = PathBuf::from(
+            entry
+                .relative_path
+                .file_name()
+                .ok_or(io::ErrorKind::InvalidInput)?,
+        );
+        if entry.metadata.is_directory {
+            budget.queue(
+                connection,
+                BatchEntry::Directory {
+                    path: child.clone(),
+                },
+                QueuedSource {
+                    parent,
+                    name,
+                    revision: entry.metadata.clone(),
+                    marker: false,
+                },
+                0,
+            )?;
+            copy_plugin_directory(
+                connection,
+                root,
+                path,
+                &child,
+                budget,
+                denied_paths,
+                #[cfg(test)]
+                plugin_io,
+            )?;
+        } else if entry.metadata.is_file {
+            #[cfg(test)]
+            if !(matches!(child.to_str(), Some("plugin.json" | "mcp.json"))
+                || child.starts_with("skills") && child.ends_with("SKILL.md"))
+            {
+                plugin_io
+                    .asset_opens
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+            copy_file(connection, &parent, &name, &child, budget)?;
+        } else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("Plugin package entry {} is a special file", child.display()),
+            ));
+        }
+        let after = resolve(&child)?;
+        if (after.relative_path, after.metadata) != (entry.relative_path, entry.metadata) {
+            return Err(io::ErrorKind::AlreadyExists.into());
+        }
+    }
+    let after = resolve(relative)?;
+    if (after.relative_path, after.metadata) != (resolved.relative_path, resolved.metadata) {
+        return Err(io::ErrorKind::AlreadyExists.into());
+    }
+    directory.verify()
 }
 
 fn copy_directory(
@@ -2278,7 +2452,7 @@ fn copy_directory(
         }
         let metadata = source_entry(source, &child).map_err(|error| {
             if error.kind() == io::ErrorKind::InvalidData {
-                io::Error::new(error.kind(), format!("User Skill {} attachment {} is a link or special file; cold synchronization accepts regular files and directories only; replace the attachment or exclude this package with .ignore", budget.marker.path.display(), child_relative.display()))
+                io::Error::new(error.kind(), format!("User Skill {} attachment {} is a link or special file; cold synchronization accepts regular files and directories only; replace the attachment or exclude this package with .ignore", budget.marker.expect("native Skill marker").path.display(), child_relative.display()))
             } else { error }
         })?;
         if metadata.is_directory {
@@ -2493,7 +2667,7 @@ mod tests {
             signal: &signal,
             deadline: wire_deadline(),
             flight: &flight,
-            marker: &marker,
+            marker: Some(&marker),
             collection: temporary.path(),
             batch: EntryBatch::default(),
         };
@@ -2586,7 +2760,7 @@ mod tests {
             signal: &signal,
             deadline: wire_deadline(),
             flight: &flight,
-            marker: &marker,
+            marker: Some(&marker),
             collection: temporary.path(),
             batch: EntryBatch::default(),
         };
@@ -2740,7 +2914,7 @@ mod tests {
             signal: &signal,
             deadline: wire_deadline(),
             flight: &flight,
-            marker: &marker,
+            marker: Some(&marker),
             collection: temporary.path(),
             batch: EntryBatch {
                 bytes: 7,

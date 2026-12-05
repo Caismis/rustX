@@ -26,8 +26,14 @@ root's delegation and Workflow capabilities.
 `All` selects every eligible ordinary Tool published by that
 exact source in the admitted resource generation. `Exact` selects only the source-qualified names in the array. Arrays reject malformed and
 duplicate names. There are no wildcard, exclusion, inheritance, or alternate
-Python selectors. Native Tools remain an explicit list. Plugin-provided Tools
-belong solely to closed native Plugin composition. Plugin ownership is
+Python selectors. Native Tools remain an explicit list. Agent Plugin packages
+generate MCP registrations such as `plugin:cad:tools`. Select the raw tool
+with `"plugin:cad:tools" = ["search"]` under `[agent.tools.sources]`. The model
+sees `mcp__cad__tools__search`. The allocator sanitizes unsupported characters
+and adds a deterministic suffix on collision or when a name would exceed 64
+ASCII bytes. MCP dispatch and permissions use the original raw tool name.
+
+Tools supplied by Rust-owned Extensions belong to native composition. Extension ownership is
 provenance, not a globally reserved Tool-name namespace. `builtin = ["todo"]`
 cannot select the Todo Plugin, but a source-owned Tool named `todo` is an
 ordinary source Tool: both All and Exact can select it. If an enabled Plugin

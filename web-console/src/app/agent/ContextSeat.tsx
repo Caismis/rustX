@@ -1,4 +1,4 @@
-import type { RuntimeClientContextView, RuntimeClientCompactionOperation } from '../../../../protocol/app-server/v84';
+import type { RuntimeClientContextView, RuntimeClientCompactionOperation } from '../../../../protocol/app-server/v85';
 import type { AppServerClient } from '../../client/app-server';
 import { compactionNoticeKey, inactiveCompaction } from '../../client/compaction-notices';
 import type { CompactionRequestEvidence } from '../../client/contracts';

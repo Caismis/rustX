@@ -3,12 +3,12 @@ import { carrierFetch } from '../carrier/http.ts';
 import { fileResponse } from './file-response';
 import { FILE_PREVIEW_LIMITS } from '../../shared/file-preview.ts';
 import { FileObservationFeed } from './file-observation';
-import { WorkspaceHostError, settlementFailureKind, validateLocations, type ProductHostWorkspaces, type WorkspaceAuthorityScope, type WorkspaceCatalog, type WorkspaceConfigurationOperation, type WorkspaceConfigurationResult, type DeliveryRead, type DeliveryBytes, type WorkflowHostOperation, type WorkflowHostResult } from './host.ts';
+import { WorkspaceHostError, settlementFailureKind, validateLocations, type ProductHostWorkspaces, type WorkspaceAuthorityScope, type WorkspaceCatalog, type WorkspaceConfigurationOperation, type WorkspaceConfigurationResult, type WorkspacePluginOperation, type WorkspacePluginResult, type DeliveryRead, type DeliveryBytes, type WorkflowHostOperation, type WorkflowHostResult } from './host.ts';
 
 export class HttpWorkspaceHost implements ProductHostWorkspaces {
   private observations?: FileObservationFeed;
   constructor(private readonly base = '/product-host') {}
-  async observeDelivery(scope: WorkspaceAuthorityScope, read: DeliveryRead, file: import('../../../protocol/app-server/v84.ts').SessionFileReference, changed: () => void, signal: AbortSignal): Promise<import('../../shared/file-observation.ts').PreviewObservation> {
+  async observeDelivery(scope: WorkspaceAuthorityScope, read: DeliveryRead, file: import('../../../protocol/app-server/v85.ts').SessionFileReference, changed: () => void, signal: AbortSignal): Promise<import('../../shared/file-observation.ts').PreviewObservation> {
     return this.observeFile(scope, { read, file }, changed, signal);
   }
   observeWorkspaceFile(scope: WorkspaceAuthorityScope, call: import('./workbench.ts').WorkbenchCall, changed: () => void, signal: AbortSignal) {
@@ -149,6 +149,13 @@ export class HttpWorkspaceHost implements ProductHostWorkspaces {
       throw new WorkspaceHostError('Resource transfer acknowledgement lost', undefined, true);
     }
   };
+  configureWorkspacePlugins = async (id: string, endpoint: string, operation: WorkspacePluginOperation) => {
+    try { return await this.call<WorkspacePluginResult>('plugin-configuration', { id, endpoint, operation }); }
+    catch (cause) {
+      if (cause instanceof WorkspaceHostError || (operation.kind !== 'plugin_write' && operation.kind !== 'plugin_refresh')) throw cause;
+      throw new WorkspaceHostError('Plugin operation acknowledgement lost', undefined, true);
+    }
+  };
   workflowWorkspace = async (scope: WorkspaceAuthorityScope, native: string, id: string, operation: WorkflowHostOperation, signal?: AbortSignal) => {
     try { return await this.call<WorkflowHostResult>('workflow', { scope, native, id, operation }, operation.kind === 'tool_catalog' ? signal : undefined); }
     catch (cause) {
@@ -174,7 +181,7 @@ export class HttpWorkspaceHost implements ProductHostWorkspaces {
   };
 }
 
-interface HostFailure { message?: unknown; kind?: string; uncertain?: boolean; nativeError?: { message?: string; data?: import('../../../protocol/app-server/v84.ts').ErrorData } }
+interface HostFailure { message?: unknown; kind?: string; uncertain?: boolean; nativeError?: { message?: string; data?: import('../../../protocol/app-server/v85.ts').ErrorData } }
 function hostFailure(failure: HostFailure) {
   const nativeError = failure.nativeError ?? (() => {
     if (typeof failure.message !== 'string') return undefined;

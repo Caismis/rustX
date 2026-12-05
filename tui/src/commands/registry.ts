@@ -77,6 +77,7 @@ export const COMMANDS: readonly CommandSpec[] = [
     name: "/tools",
     description: "Show the active tool catalog from the capability projection.",
   },
+  { name: "/plugins", description: "Manage Agent Plugins for Global, Workspace, or Session scope" },
   {
     name: "/skills",
     description: "Show the active Skill catalog from the capability projection.",

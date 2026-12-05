@@ -25,6 +25,7 @@ mod client;
 mod configuration;
 mod drain;
 mod execution;
+pub(crate) use execution::standing_plugin_authority;
 mod lifecycle;
 mod model_selection;
 #[cfg(feature = "issue-387-profile")]
@@ -39,7 +40,7 @@ pub(crate) use execution::maintain_local_client;
 pub(crate) use execution::{AdmittedTestExecution, admitted_scope_for_workspace};
 pub(crate) use execution::{
     ChildExecutionGrant, ChildExecutionRelay, ChildExecutionSettlement, LocalClient, OutputBinding,
-    ReceiveExchange, StandaloneExecution, StdioMcpBinding, UserSkillLease,
+    ReceiveExchange, RetainedPlugin, StandaloneExecution, StdioMcpBinding, UserSkillLease,
     WorkspaceDocumentSnapshot, workspace_entry,
 };
 pub use execution::{
@@ -54,6 +55,7 @@ mod source_watch;
 pub(crate) use client::ConfigurationObservationSource;
 pub use client::ManagedRuntimeClient;
 pub use configuration::SourceSettingsError;
+pub(crate) use configuration::plugins::{PluginRefreshError, client_import, is_plugin_config};
 pub(crate) use model_selection::ModelSelectionError;
 
 /// Execution authority for a source catalog read. A private probe has no

@@ -195,12 +195,57 @@ impl McpPreparationOwner {
         generation: McpRuntimeGeneration,
         discovery: crate::tools::mcp::McpDiscoveryOutcome,
     ) -> McpPreparationOutcome {
+        // This per-server validation happens before the catalog-wide exposed
+        // names exist. A plugin registration is validated under provisional
+        // allocated names, because its raw declaration is a routing identity
+        // that may legitimately spell a name the model-facing namespace
+        // reserves.
+        let aliases = match binding.plugin.as_ref() {
+            None => None,
+            Some(origin) => {
+                let identities: Vec<_> = discovery
+                    .tools
+                    .iter()
+                    .map(|tool| crate::tools::mcp::PluginToolIdentity {
+                        registration: server_id.clone(),
+                        plugin: origin.provenance.reference.name.clone(),
+                        raw_server: origin.raw_server.clone(),
+                        raw_tool: tool.name.clone(),
+                    })
+                    .collect();
+                match crate::tools::mcp::names::allocate(
+                    &std::collections::BTreeSet::new(),
+                    &identities,
+                ) {
+                    Ok(table) => Some(table),
+                    Err(exhausted) => {
+                        let close = generation.retire_and_close().await;
+                        return Err(close.map_or_else(
+                            || {
+                                format!(
+                                    "plugin server {} publishes tool {:?} with no available model-facing name",
+                                    exhausted.registration, exhausted.raw_tool
+                                )
+                            },
+                            |close| {
+                                format!(
+                                    "plugin server {} publishes tool {:?} with no available model-facing name; {close}",
+                                    exhausted.registration, exhausted.raw_tool
+                                )
+                            },
+                        ));
+                    }
+                }
+            }
+        };
         let registrations = crate::tools::mcp::definitions_owned_for_source(
             &ToolSourceId::Mcp(server_id.clone()),
             server_id,
             binding.policy,
             &generation.binding(),
             discovery.tools.clone(),
+            binding.plugin.as_ref(),
+            aliases.as_ref(),
         )
         .into_iter()
         .map(|(definition, executor)| {

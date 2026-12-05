@@ -1,0 +1,258 @@
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import clsx from 'clsx';
+import type { PluginDiagnostic, PluginDirectoryOperation, PluginListTarget, PluginSection } from '../../../../../protocol/app-server/v85';
+import type { AppServerClient } from '../../../client/app-server';
+import { useTranslation } from '../../../locale/react';
+import { CatalogSearch, CatalogViewSwitch, type CatalogView } from '../../../presentation/catalog/CatalogControls';
+import { catalogCss } from '../../../presentation/catalog/catalogCss';
+import { Button } from '../../../presentation/primitives/Button';
+import { IconPluginPinwheelOutline16, IconPlusOutline16, IconRefreshOutline16 } from '../../../presentation/primitives/icons';
+import { CatalogListSkeleton } from '../../../presentation/primitives/Skeleton';
+import { settingsPageShellCss } from '../../../presentation/settings/settingsPageShellCss';
+import { clientCatalogWorkspace, type WorkspaceAssociations } from '../../../workspaces/associations';
+import type { WorkspaceAuthority } from '../../../workspaces/authority';
+import { sameEndpoint } from '../../../workspaces/endpoint';
+import type { PluginMcpCatalog, PluginSourceMutation, ProductHostWorkspaces, WorkspacePluginOperation } from '../../../workspaces/host';
+import { ResourceCard, ResourceGroup } from '../shared/ResourceCards';
+import { ResourceScopeControls } from '../shared/ResourceScopeControls';
+import type { PluginFocus } from '../types';
+import { PluginDetail, PluginDiagnostics, PluginFacts } from './PluginDetail';
+import { PluginDirectoryForm, type PluginClientSource } from './PluginDirectoryForm';
+import { pluginList, usePluginCatalog, usePluginConnection } from './usePluginCatalog';
+
+const sections: readonly PluginSection[] = ['references', 'skills', 'mcp', 'diagnostics'];
+const user = { kind: 'user' } as const;
+type Scope = 'global' | 'workspace';
+type PluginOperation = WorkspacePluginOperation extends infer Operation
+  ? Operation extends WorkspacePluginOperation ? Omit<Operation, 'scope' | 'native' | 'execution_session'> : never : never;
+type List = ReturnType<typeof pluginList>;
+type HostCall = (operation: PluginOperation, current: () => boolean) => ReturnType<NonNullable<ProductHostWorkspaces['configureWorkspacePlugins']>>;
+
+interface Props {
+  visible: boolean; client: AppServerClient; host: ProductHostWorkspaces; authority: WorkspaceAuthority;
+  associations: WorkspaceAssociations; initialWorkspace?: string; executionSession?: { id: string; cwd: string };
+  pluginFocus?: PluginFocus;
+}
+
+export function PluginsPage({ visible, client, host, authority, associations, initialWorkspace, executionSession, pluginFocus }: Props) {
+  const tx = useTranslation();
+  const { state } = usePluginConnection(client);
+  const catalog = useSyncExternalStore(authority.subscribeCatalog, authority.getCatalog);
+  const links = useSyncExternalStore(associations.subscribe, associations.getSnapshot);
+  useEffect(() => { if (visible) void authority.observe().catch(() => {}); }, [authority, visible]);
+  const [scope, setScope] = useState<Scope>(pluginFocus?.scope === 'user' ? 'global' : pluginFocus || initialWorkspace ? 'workspace' : 'global');
+  const [workspaceId, setWorkspace] = useState(pluginFocus?.workspaceId ?? initialWorkspace);
+  const [focus, setFocus] = useState(pluginFocus);
+  const [requestedFocus, setRequestedFocus] = useState(pluginFocus);
+  if (requestedFocus !== pluginFocus) {
+    setRequestedFocus(pluginFocus);
+    if (pluginFocus) {
+      setScope(pluginFocus.scope === 'user' ? 'global' : 'workspace');
+      if (pluginFocus.scope === 'workspace') setWorkspace(pluginFocus.workspaceId ?? initialWorkspace);
+    }
+    setFocus(pluginFocus);
+  }
+  const workspace = catalog?.workspaces.find(row => row.id === workspaceId) ?? (!workspaceId ? catalog?.workspaces[0] : undefined);
+  const association = executionSession && links.entries.get(executionSession.id);
+  const clientWorkspaceId = clientCatalogWorkspace(association);
+  const clientWorkspace = catalog?.workspaces.find(row => row.id === clientWorkspaceId);
+  const matchingHost = sameEndpoint(state.endpoint, catalog?.endpoint) && sameEndpoint(links.catalog?.endpoint, catalog?.endpoint)
+    && links.catalog?.authorityId === catalog?.authorityId;
+  const execution = matchingHost && executionSession && clientWorkspace && association?.cwd === executionSession.cwd ? executionSession : undefined;
+  const clientSource: PluginClientSource | undefined = execution && clientWorkspace && (scope === 'global' || clientWorkspace.id === workspace?.id)
+    ? { label: clientWorkspace.displayName, directory: execution.cwd, session: execution.id } : undefined;
+  const bound = scope === 'workspace' && workspace?.id === clientWorkspaceId ? execution : undefined;
+  // A Client catalog association can outlive the Host's access to its path.
+  // Native admits that exact Session and directory independently of Host I/O.
+  const clientOnly = !!bound && association?.status === 'unavailable';
+  const awaiting = scope === 'workspace' && !!executionSession && workspace?.id === initialWorkspace && (!association || association.status === 'pending' || association.status === 'refreshing');
+  const hostId = catalog?.authorityId;
+  const location = workspace?.location;
+  const id = workspace?.id;
+  const native = state.authorityId;
+  const endpoint = state.endpoint;
+  const hostCall = useMemo<HostCall | undefined>(() => {
+    if (scope !== 'workspace' || clientOnly || !id || !native || !endpoint || !host.configureWorkspacePlugins) return;
+    const admission = authority.capture();
+    if (!admission || !sameEndpoint(admission.scope.endpoint, endpoint)) return;
+    return (operation, current) => {
+      if (!current() || !admission.current() || authority.getCatalog()?.workspaces.find(row => row.id === id)?.location !== location) {
+        return Promise.reject(new Error(tx('resources:scope.unavailable')));
+      }
+      return host.configureWorkspacePlugins!(id, endpoint, {
+        ...operation, scope: admission.scope, native, execution_session: bound?.id,
+        expected_directory: operation.expected_directory ?? bound?.cwd,
+      });
+    };
+  }, [scope, clientOnly, id, native, endpoint, host, authority, hostId, location, bound?.id, bound?.cwd, tx]);
+  const directTarget = useMemo<PluginListTarget | undefined>(() => scope === 'global' ? user
+    : clientOnly && bound ? { kind: 'workspace', directory: bound.cwd, execution_session: bound.id } : undefined,
+  [scope, clientOnly, bound?.id, bound?.cwd]);
+  const read = useMemo<List | undefined>(() => {
+    if (awaiting) return;
+    if (directTarget) return pluginList(client, directTarget);
+    if (hostCall) return async (query, current) => {
+      const result = await hostCall({ kind: 'plugin_list', query }, current);
+      if (result.kind !== 'plugin_list') throw new Error(tx('resources:scope.unavailable'));
+      return result.page;
+    };
+  }, [awaiting, directTarget, client, hostCall, tx]);
+  const returnToControl = useRef<'tab' | 'chooser' | undefined>(undefined);
+  const focusControls = useCallback((root: HTMLDivElement | null) => {
+    if (!root || !returnToControl.current) return;
+    const selector = returnToControl.current === 'tab' ? '[role="tab"][aria-selected="true"]' : 'button[aria-haspopup="menu"]';
+    returnToControl.current = undefined;
+    root.querySelector<HTMLButtonElement>(selector)?.focus();
+  }, []);
+  const changeScope = (next: Scope) => {
+    if (scope !== next) returnToControl.current = 'tab';
+    setFocus(undefined);
+    setScope(next);
+  };
+  const scopeLabel = scope === 'global' ? tx('resources:scope.global') : workspace?.displayName ?? tx('resources:scope.workspace');
+  return <PluginInventory key={JSON.stringify([scope, scope === 'workspace' ? [hostId, id, location] : null, endpoint, state.authorityRevision])}
+    client={client} visible={visible} read={read} hostCall={hostCall} directTarget={directTarget} scope={scope}
+    scopeLabel={scopeLabel} clientSource={clientSource} focus={focus} setFocus={setFocus} awaiting={awaiting}
+    scopeControls={<ResourceScopeControls tab={scope} setTab={changeScope} workspaces={catalog?.workspaces ?? []} workspace={workspace}
+      controlsRef={focusControls} pick={id => {
+        if (workspace?.id !== id) returnToControl.current = 'chooser';
+        setFocus(undefined);
+        setWorkspace(id);
+      }} />}
+    openGlobal={binding => { setScope('global'); setFocus({ scope: 'user', binding }); }} />;
+}
+
+function PluginInventory({ client, visible, read, hostCall, directTarget, scope, scopeLabel, clientSource, focus, setFocus, scopeControls, openGlobal, awaiting }: {
+  client: AppServerClient; visible: boolean; read?: List; hostCall?: HostCall; directTarget?: PluginListTarget;
+  scope: Scope; scopeLabel: string; clientSource?: PluginClientSource; focus?: PluginFocus; setFocus: (focus: PluginFocus | undefined) => void;
+  scopeControls: React.ReactNode; openGlobal: (binding: string) => void; awaiting: boolean;
+}) {
+  const tx = useTranslation();
+  const targetScope = scope === 'global' ? 'user' : 'workspace';
+  const binding = focus?.binding;
+  const catalog = usePluginCatalog(client, visible ? read : undefined, binding, sections);
+  const { page, details, editable } = catalog;
+  const rows = page?.data.flatMap(row => row.kind === 'entry' ? [row.item] : []) ?? [];
+  const focused = rows.find(row => row.binding === binding);
+  const linkedSource = focus?.source;
+  const observedSource = (focused?.effective_ref ?? focused?.installation)?.source;
+  const matching = !linkedSource || observedSource?.scope === linkedSource.scope
+    && observedSource?.authority === linkedSource.authority && observedSource?.binding === linkedSource.binding;
+  const entry = matching ? focused : undefined;
+  const [query, setQuery] = useState('');
+  const [view, setView] = useState<CatalogView>('cards');
+  const [importing, setImporting] = useState(false);
+  const [notice, setNotice] = useState<'saved' | 'imported' | 'removed' | 'refreshed' | 'same-version'>();
+  const [importDiagnostics, setImportDiagnostics] = useState<PluginDiagnostic[]>([]);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const detail = useRef<HTMLDivElement>(null);
+  useEffect(() => { if (entry) detail.current?.querySelector<HTMLButtonElement>('header button')?.focus(); }, [entry?.binding]);
+  const returnFocus = useRef(false);
+  const back = () => { returnFocus.current = true; setFocus(undefined); };
+  useEffect(() => {
+    if (!binding && returnFocus.current) { returnFocus.current = false; heading.current?.focus(); }
+  }, [binding]);
+  const write = (mutation: PluginSourceMutation, after: (diagnostics: PluginDiagnostic[]) => void) => {
+    const revision = mutation.kind === 'config' ? page?.document_revision : page?.directory_revision;
+    if (!page || !revision) return Promise.resolve(false);
+    return catalog.run(async current => {
+      if (hostCall && page.target.kind === 'workspace') {
+        const result = await hostCall({ kind: 'plugin_write', expected_directory: page.target.directory, expected_revision: revision, mutation }, current);
+        if (result.kind === 'plugin_write') return result.diagnostics ?? [];
+      } else if (directTarget && directTarget.kind !== 'session') {
+        const { execution_session, ...target } = directTarget.kind === 'workspace' ? directTarget : { ...directTarget, execution_session: undefined };
+        const result = await client.request({ method: 'configuration/sourceWrite', params: { target, execution_session, expected_revision: revision, mutation } }, 'sources_written', undefined, current);
+        return result.diagnostics ?? [];
+      }
+      throw new Error(tx('resources:scope.unavailable'));
+    }, after);
+  };
+  const directory = (operation: PluginDirectoryOperation, after: (diagnostics: PluginDiagnostic[]) => void) => write({ kind: 'plugin_directory', operation }, after);
+  const refresh = (binding: string, expected_revision: string, force: boolean) => {
+    const params = { binding, expected_revision, force };
+    void catalog.run(async current => {
+      if (hostCall && page?.target.kind === 'workspace') {
+        const receipt = await hostCall({ kind: 'plugin_refresh', expected_directory: page.target.directory, refresh: params }, current);
+        if (receipt.kind === 'plugin_refresh') return receipt.result.changed;
+      } else if (directTarget) {
+        const { result } = await client.request({ method: 'plugin/refresh', params: { ...params, target: directTarget } }, 'plugin_refreshed', undefined, current);
+        return result.changed;
+      }
+      throw new Error(tx('resources:scope.unavailable'));
+    }, changed => setNotice(changed ? 'refreshed' : 'same-version'));
+  };
+  const loadTools = async (query: PluginMcpCatalog) => {
+    if (hostCall && page?.target.kind === 'workspace') {
+      const result = await hostCall({ kind: 'plugin_mcp_catalog', expected_directory: page.target.directory, query }, () => editable);
+      if (result.kind === 'plugin_mcp_catalog') return result.result;
+    } else if (directTarget && directTarget.kind !== 'session') {
+      const { execution_session, ...target } = directTarget.kind === 'workspace' ? directTarget : { ...directTarget, execution_session: clientSource?.session };
+      const { result } = await client.request({ method: 'mcp/catalog', params: { ...query, target, execution_session } }, 'mcp_probe');
+      return result;
+    }
+    throw new Error(tx('resources:scope.unavailable'));
+  };
+  const messages = <>
+    {!catalog.connected && <p role="status" className={catalogCss.banner}>{tx('resources:plugins.disconnected')}</p>}
+    {catalog.stale && (!catalog.connected || catalog.readError || page?.authority === 'last_observed') && <p role="status" className={catalogCss.banner}>{tx('resources:plugins.last-observed')}</p>}
+    {page?.authority === 'unavailable' && <p role="status" className={catalogCss.banner}>{tx('resources:scope.unavailable')}</p>}
+    {catalog.error && <p role="alert" className={catalogCss.banner}>{catalog.uncertain && <>{tx('resources:plugins.write-failed')}{' '}</>}{catalog.error}</p>}
+    <div role="status">{!catalog.error && notice && <>
+      <p className={catalogCss.banner}>{tx(`resources:plugins.notice-${notice}`)}</p>
+      {notice === 'imported' && <PluginDiagnostics diagnostics={importDiagnostics} />}
+    </>}</div>
+  </>;
+  const needle = query.trim().toLocaleLowerCase();
+  const matches = rows.filter(row => {
+    const origin = (row.effective_ref ?? row.installation)?.source.scope ?? row.owner;
+    return [row.binding, row.metadata?.name, row.metadata?.version, row.metadata?.description,
+      origin && tx(`resources:plugins.origin-${origin}`)].some(value => value?.toLocaleLowerCase().includes(needle));
+  });
+  const title = tx('resources:plugins.title');
+  return <section className={`primary-page ${catalogCss.surface}`} aria-label={title} hidden={!visible} inert={!visible}
+    data-resource-module="plugins" data-lifecycle={page ? 'ready' : catalog.readError ? 'failed' : 'loading'}>
+    {entry && page ? <div ref={detail} className="flex flex-col flex-1 min-h-0 min-w-0" key={entry.binding}>
+      <PluginDetail entry={entry} page={page} details={details} enabled={editable} scope={targetScope} scopeLabel={scopeLabel}
+        edit={mutation => write({ kind: 'config', mutation }, () => setNotice('saved'))}
+        refresh={force => { if (entry.refresh_revision) refresh(entry.binding, entry.refresh_revision, force); }}
+        remove={() => entry.installation_revision ? directory({ kind: 'remove', binding: entry.binding, expected_installation: entry.installation_revision }, () => {
+          setNotice('removed'); back();
+        }) : Promise.resolve(false)}
+        back={back} global={openGlobal} loadTools={loadTools}>{messages}</PluginDetail>
+    </div> : <div className={catalogCss.library}>
+      <header className={clsx(catalogCss.pageHead, 'flex-wrap')}>
+        <div><h1 ref={heading} tabIndex={-1}>{title}</h1><p className={catalogCss.muted}>{tx('resources:plugins.description')}</p></div>
+        <Button variant="primary" icon={<IconPlusOutline16 />} disabled={!editable || !page?.directory_revision} onClick={() => setImporting(true)}>{tx('resources:plugins.import')}</Button>
+      </header>
+      <div className={catalogCss.controls}>
+        {scopeControls}
+        <div className={clsx(catalogCss.controlsRight, 'max-[760px]:basis-full max-[760px]:justify-end')}>
+          <CatalogSearch label={tx('resources:search')} value={query} onChange={setQuery} />
+          <CatalogViewSwitch view={view} onChange={setView} />
+          <button type="button" className={settingsPageShellCss.refreshButton} aria-label={tx('resources:plugins.reload-list')}
+            disabled={!read || !catalog.connected || catalog.busy} onClick={() => { setNotice(undefined); catalog.refresh(); }}><IconRefreshOutline16 /></button>
+        </div>
+      </div>
+      <div role="tabpanel" aria-label={tx(`resources:scope.${scope}`)}>
+        {messages}
+        {!read && !awaiting && catalog.connected && <p role="status" className={catalogCss.state}>{tx('resources:scope.unavailable')}</p>}
+        {binding && page && !catalog.loading && !entry && <p role="status" className={catalogCss.banner}>{tx('resources:plugins.reference-unavailable', { p0: binding })}</p>}
+        {(awaiting || catalog.loading) && !page ? <CatalogListSkeleton label={tx('resources:loading')} /> : page && <>
+          <PluginDiagnostics diagnostics={page.diagnostics} />
+          <ResourceGroup label={scopeLabel} count={matches.length} view={view} empty={tx(needle ? 'settings:catalog.no-results' : 'resources:plugins.empty')}>
+            {matches.map(row => <ResourceCard key={row.binding} name={row.metadata?.name ?? row.binding}
+              subtitle={row.metadata?.version ?? tx('resources:plugins.unversioned')} icon={<IconPluginPinwheelOutline16 />}
+              description={row.metadata?.description ?? ''} onOpen={() => { setNotice(undefined); setFocus({ scope: targetScope, binding: row.binding }); }}
+              actions={<div className="grid gap-1"><PluginFacts entry={row} scope={targetScope} /><span>{tx('resources:plugins.counts', { p0: row.skill_count, p1: row.mcp_count })}</span></div>} />)}
+          </ResourceGroup>
+        </>}
+      </div>
+      {importing && <PluginDirectoryForm scope={scopeLabel} clientSource={clientSource} busy={catalog.busy} editable={editable && !!page?.directory_revision}
+        close={() => setImporting(false)} submit={async (binding, source) => {
+          if (!await directory({ kind: 'import', binding, source }, diagnostics => {
+            setImportDiagnostics(diagnostics); setNotice('imported'); setImporting(false);
+          })) throw new Error();
+        }} />}
+    </div>}
+  </section>;
+}

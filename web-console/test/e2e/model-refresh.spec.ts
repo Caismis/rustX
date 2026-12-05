@@ -418,7 +418,10 @@ compat = { chat_reasoning_replay = "omit" }
     await page.getByRole('menuitem', {name:'Delete', exact:true}).click();
     const confirm = page.getByRole('alertdialog', {name:'Remove Provider fixture from User configuration?', exact:true});
     await expect(confirm).toContainText('This also removes this provider’s models');
+    const writes = () => wire.responses.filter(response => response.method === 'configuration/sourceWrite' && response.result?.type === 'sources_written');
+    const previousWrites = writes().length;
     await confirm.getByRole('button', {name:'Remove Provider fixture', exact:true}).click();
+    await expect.poll(() => writes().length).toBe(previousWrites + 1);
     await expect(provider).toHaveCount(0);
     const config = readFileSync(fixture.settings, 'utf8');
     expect(config).not.toContain('[providers.fixture]');

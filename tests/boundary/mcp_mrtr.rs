@@ -297,6 +297,7 @@ impl Harness {
             policy: ToolInvocationPolicy::default(),
             permissions: None,
             tool_permissions: std::collections::BTreeMap::new(),
+            plugin: None,
         };
         let workspace = Workspace::new(&workspace_root).expect("workspace");
         let runtime = McpServerRuntime::connect_fixture(
@@ -539,6 +540,7 @@ async fn workspace_http_mrtr_questionnaire_uses_the_registered_tool_origin() {
         policy: ToolInvocationPolicy::default(),
         permissions: None,
         tool_permissions: std::collections::BTreeMap::new(),
+        plugin: None,
     };
     let server_id = McpServerId::new("workspace-http-mrtr");
     let runtime = McpServerRuntime::connect_fixture(
@@ -561,7 +563,8 @@ async fn workspace_http_mrtr_questionnaire_uses_the_registered_tool_origin() {
         expected_origin,
         ToolOrigin::Mcp {
             server_id: server_id.clone(),
-            source: Some("workspace".into())
+            source: Some("workspace".into()),
+            plugin: None,
         }
     );
     let expected_id = registration.definition.id.clone();
@@ -723,7 +726,8 @@ async fn one_supported_elicitation_drives_exactly_one_interaction_and_one_result
         requester.origin,
         crate::tools::types::ToolOrigin::Mcp {
             server_id: McpServerId::new("mrtr-fixture"),
-            source: None
+            source: None,
+            plugin: None,
         }
     );
     assert_eq!(
@@ -1887,7 +1891,8 @@ async fn a_routed_child_coordinator_still_owns_the_mrtr_questionnaire() {
         routed_requester.origin,
         crate::tools::types::ToolOrigin::Mcp {
             server_id: McpServerId::new("mrtr-fixture"),
-            source: None
+            source: None,
+            plugin: None,
         },
         "a routed child interaction still names the MCP server that asked"
     );

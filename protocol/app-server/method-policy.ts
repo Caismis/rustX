@@ -21,7 +21,7 @@
  *
  * Pure and browser-safe: generated types only.
  */
-import type { Request1 } from './v84.ts';
+import type { Request1 } from './v85.ts';
 
 export type MethodName = Request1['method'];
 export type MethodEffect = 'read' | 'side_effecting' | 'connection_local';
@@ -53,6 +53,8 @@ export const METHOD_POLICY: Readonly<Record<MethodName, MethodPolicy>> = Object.
   'fs/copy': { effect: 'side_effecting' },
   'fs/watch': { effect: 'connection_local' },
   'fs/unwatch': { effect: 'connection_local', lane: 'control' },
+  'plugin/list': { effect: 'read' },
+  'plugin/refresh': { effect: 'side_effecting', unbounded: true },
   'skills/list': { effect: 'read' },
   'skills/read': { effect: 'read' },
   'mcp/catalog': { effect: 'read', unbounded: true },
@@ -113,9 +115,10 @@ export const METHOD_POLICY: Readonly<Record<MethodName, MethodPolicy>> = Object.
   'session/effectiveConfiguration': { effect: 'read' },
   'session/effectiveConfigurationValueRead': { effect: 'read' },
   'session/effectiveConfigurationPage': { effect: 'read' },
-  // Native owns the atomic source write and the following consumer-state
-  // capture. A large source or retained consumer set can outlive an RPC clock;
-  // expiring that clock cannot cancel publication and discards its receipt.
+  // Native owns the atomic source write (including targeted plugin selection
+  // edits on a bound Client) and the following consumer-state capture. A large
+  // source or retained consumer set can outlive an RPC clock. Expiring that
+  // clock cannot cancel publication and discards its receipt.
   'configuration/sourceWrite': { effect: 'side_effecting', unbounded: true },
   // Exact scoped Workflow file reads and offline candidate checks: they
   // execute, prepare and write nothing (Issue #491).

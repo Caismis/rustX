@@ -534,6 +534,7 @@ mod tests {
                 ToolOrigin::Mcp {
                     server_id: crate::runtime::identity::McpServerId::new("search"),
                     source: None,
+                    plugin: None,
                 },
             ),
         ] {
@@ -636,6 +637,7 @@ mod tests {
                 ToolOrigin::Mcp {
                     server_id: server_id.clone(),
                     source: None,
+                    plugin: None,
                 },
             );
             let mut intent = profile(&[]);
@@ -835,6 +837,7 @@ mod tests {
             ToolOrigin::Mcp {
                 server_id: crate::runtime::identity::McpServerId::new("server"),
                 source: None,
+                plugin: None,
             },
         ] {
             let registrations = [ToolRegistration::plain(

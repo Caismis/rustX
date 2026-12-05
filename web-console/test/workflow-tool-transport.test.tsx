@@ -5,7 +5,7 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
-import type { Request1, WorkflowToolSource } from '../../protocol/app-server/v84';
+import type { Request1, WorkflowToolSource } from '../../protocol/app-server/v85';
 import { BaseTransport } from '../../tui/src/app-server/transport.ts';
 import { workspaceHandler } from '../host/http';
 import { LocalWorkspaceHost } from '../host/workspaces';
@@ -57,7 +57,7 @@ async function withToolTransport(sources: WorkflowToolSource[], test: (fixture: 
       const request = record as { id: string; method: string; params: CatalogParams };
       const reply = (result: unknown) => this.deliver({ jsonrpc: '2.0', id: request.id, result });
       if (request.method === 'initialize') {
-        reply({ type: 'initialized', authority_id: authorityId, protocol_version: 84, capabilities });
+        reply({ type: 'initialized', authority_id: authorityId, protocol_version: 85, capabilities });
         return;
       }
       expect(request.method).toBe('workflow/toolCatalog');

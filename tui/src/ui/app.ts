@@ -86,10 +86,11 @@ import { InspectionView } from "./components/inspection-view.ts";
 import { SessionDeletionWorkflow } from "./session-deletion-workflow.ts";
 import type { ResumeSelector } from "./components/resume-selector.ts";
 import { ConfirmationView } from "./components/confirmation.ts";
+import { PluginPanel } from "./components/plugins.ts";
 import { PopupFrame, type PopupContent } from "./components/popup-frame.ts";
 import { TransientFeedbackSurface } from "./components/transient-feedback.ts";
 import { SourceRepairStatus } from "./components/source-repair-status.ts";
-import { FooterView } from "./components/status.ts";
+import { FooterView, startupVisible } from "./components/status.ts";
 import type { ConversationContext } from "./components/status.ts";
 import type { RuntimeClientProjectionHeadView } from '../protocol/app-server.ts';
 import { renderResourceBanner } from "./components/resources.ts";
@@ -731,7 +732,7 @@ export class RustxTuiApp {
         this.#initialConnection = undefined;
         void this.#focusSession(target.sessionId, target.nodeId, undefined, undefined, this.#presentationLease());
       } else if (this.#session === undefined) {
-        this.#view.notice("Choose a Session to resume. Enter reopens the picker; Ctrl+C exits.", false);
+        this.#view.notice("Choose a Session to resume. Esc then /plugins manages Global plugins. Enter reopens the picker. Ctrl+C exits.", false);
         const page = this.#initialResumePage;
         this.#initialResumePage = undefined;
         void this.#selectors.openResumeSelector(page);
@@ -762,18 +763,18 @@ export class RustxTuiApp {
           }
           return undefined;
         }
+        if (this.#overlay === undefined && (matchesKey(data, "ctrl+p") || (this.#session === undefined && data === "/"))) {
+          const command = new ComposerCommand(text => {
+            this.#closeOverlay();
+            void this.#onSubmit(text, false, true, true);
+          }, () => this.#closeOverlay(), this.#session !== undefined);
+          this.#showPopup(command, { width: "90%", heightPercent: 50 });
+          return { consume: true };
+        }
         if (this.#session === undefined) {
           if (matchesKey(data, "ctrl+c")) { void this.quit(); return { consume: true }; }
           if (this.#overlay !== undefined) return undefined;
           if (matchesKey(data, "ctrl+r") || matchesKey(data, "enter")) void this.#selectors.openResumeSelector();
-          return { consume: true };
-        }
-        if (this.#overlay === undefined && matchesKey(data, "ctrl+p")) {
-          const command = new ComposerCommand(text => {
-            this.#closeOverlay();
-            void this.#onSubmit(text, false, true, true);
-          }, () => this.#closeOverlay());
-          this.#showPopup(command, { width: "90%", heightPercent: 50 });
           return { consume: true };
         }
         if (this.#overlay === undefined && matchesKey(data, "ctrl+r")) {
@@ -927,11 +928,10 @@ export class RustxTuiApp {
       return;
     }
     if (this.#switching) return;
-    if (commands && /^\/settings(?:\s|$)/.test(text.trim())) {
+    if (commands && /^\/(?:settings|plugins)(?:\s|$)/.test(text.trim())) {
       const lease = this.#presentationLease();
-      const result = await this.#dispatcher.submit(text);
-      if (result.kind === "inspect") this.#showInspection(result.title, result.body, lease);
-      else if (result.kind === "transient") this.#showTransient(result.level, result.text);
+      if (!preserveDraft) this.#editor.setText("");
+      await this.#handleOutcome(await this.#dispatcher.submit(text), lease);
       return;
     }
     if (this.#session === undefined) return;
@@ -961,7 +961,10 @@ export class RustxTuiApp {
     if (!preserveDraft) this.#editor.setText(agentMessage ? text : "");
     try {
       if (line === "/capabilities") {
-        this.#showInspection("Agent capabilities", renderResourceBanner(session.state, { workspace: this.#workspace }), lease);
+        let diagnostic = '';
+        try { await session.ensurePluginSkillOrigins(true); }
+        catch (error) { diagnostic = `\nPlugin origins unavailable · ${compactDiagnostic(error)}`; }
+        if (this.#isCurrentPresentationLease(lease)) this.#showInspection('Agent capabilities', renderResourceBanner(session.state, { workspace: this.#workspace }) + diagnostic, lease);
         return;
       }
       if (line === "/queue") {
@@ -1109,6 +1112,18 @@ export class RustxTuiApp {
   ): Promise<void> {
     if (!this.#isCurrentPresentationLease(lease)) return;
     switch (outcome.kind) {
+      case "plugins": {
+        let active = true;
+        const panel = new PluginPanel({ client: this.#host.client, session: lease.session,
+          current: () => active && this.#isCurrentPresentationLease(lease),
+          render: () => this.#tui.requestRender(), close: () => this.#closeOverlay(),
+          feedback: (level, text) => this.#showTransient(level, text),
+        });
+        let retire = () => {};
+        this.#showPopup(panel, { width: "95%", heightPercent: 85 }, () => { active = false; retire(); });
+        retire = panel.start();
+        break;
+      }
       case "inspect":
         this.#showInspection(outcome.title, outcome.body, lease);
         break;
@@ -1594,6 +1609,7 @@ export class RustxTuiApp {
       this.#selectedAgentId = undefined;
       this.#subagentListFocused = false;
     }
+    if (startupVisible(state)) void this.#session?.ensurePluginSkillOrigins().catch(() => {});
     this.#view.render(state, {
       preferences: this.#preferences,
       threadStatus:this.#session?this.#host.threadStatus(this.#session.target.conversation_id):undefined,

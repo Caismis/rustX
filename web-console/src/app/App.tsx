@@ -40,7 +40,7 @@ import { navigationPreferencesKey, readNavigationPreferences, restoreRoute, resu
 import { RecentInactiveViews, recentViewSnapshot } from './navigation/recent-views';
 import { SessionPins } from '../workspaces/session-pins';
 import type { AppServerClient } from '../client/app-server';
-import type { CompletedResponseView, SourceTarget } from '../../../protocol/app-server/v84';
+import type { CompletedResponseView, SourceTarget } from '../../../protocol/app-server/v85';
 import { CommandPanel, type CommandRequest } from './commands/CommandPanel';
 import { type ResponseAction } from './commands/native';
 import { available, commands } from './commands/registry';
@@ -79,6 +79,7 @@ import { createWorkflowPort } from './workflows/port';
 import { WorkflowsSurface } from './workflows/ui/WorkflowsSurface';
 import { HooksPage } from './resources/HooksPage';
 import { ResourceSurface } from './resources/ResourceSurface';
+import { IconPluginPinwheelOutline16 } from '../presentation/primitives/icons';
 import {McpIcon} from './resources/mcp/McpIcon';
 import { SidebarIcon } from '../presentation/sidebar/SidebarIcon';
 import { TaskManagerPage } from './scheduler/TaskManagerPage';
@@ -411,6 +412,7 @@ export function AppSurface({ client, workspaceHost, workspaceAuthority, connecti
         { id: 'mcp', label: tx('resources:mcp.title'), icon: <McpIcon size={18}/>, select: () => shell.send({type:'RESOURCES',module:'mcp'}) },
         { id: 'hooks', label: tx('resources:hooks.title'), icon: <SidebarIcon name="webhook"/>, select: () => shell.send({type:'RESOURCES',module:'hooks'}) },
         { id: 'skills', label: tx('resources:skills.title'), icon: <SidebarIcon name="braces"/>, select: () => shell.send({type:'RESOURCES',module:'skills'}) },
+        { id: 'plugins', label: tx('resources:plugins.title'), icon: <IconPluginPinwheelOutline16 size={18}/>, select: () => shell.send({type:'RESOURCES',module:'plugins'}) },
         { id: 'schedules', label: tx('sidebar:navigation.schedules'), icon: <SidebarIcon name="clock"/>, select: () => shell.send({ type: 'SCHEDULES' }) },
       ]}
       settings={{ id: 'settings', label: tx('settings:settings.settings'), icon: <SidebarIcon name="settings"/>, select: () => shell.send({ type: 'SETTINGS' }) }}
@@ -458,7 +460,9 @@ export function AppSurface({ client, workspaceHost, workspaceAuthority, connecti
     {primaryRoute.kind === 'schedules' && <TaskManagerPage client={client} host={workspaceHost} authority={workspaceAuthority} openSession={openTaskSession}/>}
     {primaryRoute.kind === 'workflows' && <WorkflowsSurface surface={workflows} authority={workspaceAuthority} />}
     {primaryRoute.kind === 'hooks' && <OverlayScope key={`hooks:${state.authorityRevision}`} className="primary-page" active><HooksPage client={client} session={activeSummary}/></OverlayScope>}
-    {(['subagents','mcp','skills'] as const).map(module=><OverlayScope key={`${module}:${state.authorityRevision}`} className="primary-page" active={primaryRoute.kind===module}><ResourceSurface module={module} visible={primaryRoute.kind===module} client={client} host={workspaceHost} authority={workspaceAuthority} associations={associations} initialWorkspace={workspace} executionSession={activeSummary}/></OverlayScope>)}
+    {(['subagents','mcp','skills','plugins'] as const).map(module=><OverlayScope key={`${module}:${state.authorityRevision}`} className="primary-page" active={primaryRoute.kind===module}><ResourceSurface module={module} visible={primaryRoute.kind===module} client={client} host={workspaceHost} authority={workspaceAuthority} associations={associations} initialWorkspace={workspace} executionSession={activeSummary}
+      pluginFocus={primaryRoute.kind === 'plugins' ? primaryRoute.pluginFocus : undefined}
+      openPlugin={pluginFocus => shell.send({ type: 'RESOURCES', module: 'plugins', pluginFocus })} /></OverlayScope>)}
     <div className="primary-page" hidden={!home} inert={!home}><FileLinks.Provider value={file => { previewOwner.showWorkbench(); void fileWorkbench.current?.openFile(file.path, file.line); }}><SessionPanelProvider><section className={`session-panel ${conversationCss.root}`} data-phase={activeSessionId ? 'active' : 'hero'} data-shell-route={center.kind} id="session-view" role="region" aria-labelledby={activeSessionId ? 'session-title' : undefined} aria-label={activeSessionId ? undefined : tx('agent:conversation-header.product-title')}>
       <ConversationHeader host={workspaceHost} authority={workspaceAuthority} client={client} sessionId={activeSessionId} summary={activeSummary} view={view} authorityRevision={state.authorityRevision}
         connected={connected} attached={attached} commandOpen={commandOpen}

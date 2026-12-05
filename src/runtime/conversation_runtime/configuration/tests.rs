@@ -81,6 +81,7 @@ async fn subagent_settlement_commits_the_current_staged_configuration() {
             resource_definitions: Vec::new(),
             resource_diagnostics: Vec::new(),
             authored: crate::local_runtime::configuration::generation::AuthoredConfiguration {
+                plugins: crate::local_runtime::plugin_management::AdoptedPlugins::default(),
                 component_revisions: std::collections::BTreeMap::new(),
                 source_revisions: std::collections::BTreeMap::new(),
                 effective: crate::local_runtime::configuration::settings::SourceDocumentView::default(),

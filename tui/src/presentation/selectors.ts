@@ -25,6 +25,7 @@
  * model selector reads the catalog directly.
  */
 
+import { pluginOrigin } from "./plugins.ts";
 import { sanitizeField } from "../sanitize.ts";
 
 import type {
@@ -75,6 +76,7 @@ export function originLabel(origin: ToolOrigin): string {
     return "native";
   }
   if ("host" in origin) return [origin.host.namespace, origin.host.name].filter(Boolean).join("/");
+  if ("mcp" in origin && origin.mcp.plugin) return `${pluginOrigin(origin.mcp.plugin.provenance)} · ${origin.mcp.server_id}/${origin.mcp.plugin.raw_tool}`;
   return "mcp" in origin ? `mcp:${origin.mcp.server_id}` : `python:${origin.managed_python.package}`;
 }
 

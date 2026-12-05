@@ -89,7 +89,7 @@ export async function startDogfood(scenario = 'web_console_dogfood', measurement
   process?: (process: { role: 'native' | 'provider_launcher'; pid: number }) => void;
   /** Runs after both original subprocesses exit, before fixture deletion. */
   afterExit?: () => void | Promise<void>;
-}, options: { imageMcp?: boolean; handshakeSeconds?: number; localWorkspacePicker?: boolean } = {}) {
+}, options: { imageMcp?: boolean; handshakeSeconds?: number; localWorkspacePicker?: boolean; localSessionRoots?: boolean } = {}) {
   const directory = mkdtempSync(join(tmpdir(), 'rustx-web-console-'));
   const settings = join(directory, 'rustx.toml');
   const workspaceA = join(directory, 'A'), workspaceB = join(directory, 'B');
@@ -189,6 +189,7 @@ timezone = "UTC"
     const startApp = async (listen = 'ws://127.0.0.1:0') => {
       const args = ['app-server', '--config', settings, '--runtime-root', join(directory, 'runtime'), '--listen', listen, '--token-file', tokenFile, '--product-host-token-file', productHostTokenFile];
       if (options.localWorkspacePicker) args.push('--local-workspace-picker');
+      if (options.localSessionRoots) args.push('--local-session-root', workspaceA, '--local-session-root', workspaceB);
       if (execution) args.push('--local-execution-session', execution.sessionId, '--local-execution-workspace', execution.workspace);
       app = spawn(binary, args, { env, stdio: ['pipe', 'pipe', 'pipe'] });
       appIdentity = nativeIdentity(app.pid);

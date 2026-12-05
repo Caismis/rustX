@@ -131,6 +131,7 @@ impl ProspectiveSessionConfig {
                 &source.workflows,
                 source.managed_python.clone(),
             );
+            config.plugin_packages.clear();
             config.hooks.clear();
             config.hook_grants.clear();
             config.phase_budget_ms.clear();
@@ -156,7 +157,12 @@ impl ProspectiveSessionConfig {
         };
         let (a, demand_a) = normalized(self);
         let (b, demand_b) = normalized(other);
-        if a != b || demand_a != demand_b {
+        if (&a, demand_a) != (&b, demand_b)
+            || self.plugin_mcp_servers != other.plugin_mcp_servers
+            || !self
+                .plugin_bindings
+                .same_capabilities(&other.plugin_bindings)
+        {
             return false;
         }
         let agents = self.admitted_agent_dependencies();

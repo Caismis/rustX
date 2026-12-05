@@ -11,6 +11,7 @@ import type { SessionTransition } from "../app-server/host.ts";
 export type CommandOutcome =
   | { kind: "none" }
   | { kind: "inspect"; title: string; body: string }
+  | { kind: "plugins" }
   | { kind: "inspect_agent"; agentId: string }
   | { kind: "transient"; level: "info" | "error"; text: string }
   | { kind: "choose_model"; models: CatalogModelView[] }

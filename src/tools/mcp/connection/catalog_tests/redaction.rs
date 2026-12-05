@@ -62,6 +62,7 @@ async fn incomplete_stderr_capture_cannot_publish_a_clipped_credential() {
         policy: crate::tools::types::ToolInvocationPolicy::default(),
         permissions: None,
         tool_permissions: std::collections::BTreeMap::new(),
+        plugin: None,
     };
     let connection = McpConnection::lazy(
         McpServerId::new("stderr-owner"),
@@ -171,6 +172,7 @@ async fn assert_malformed_stdio_redaction(secret: &str, test_name: &str) {
         policy: crate::tools::types::ToolInvocationPolicy::default(),
         permissions: None,
         tool_permissions: std::collections::BTreeMap::new(),
+        plugin: None,
     };
     let connection = McpConnection::lazy(
         McpServerId::new("credential-catalog"),
@@ -213,6 +215,8 @@ async fn assert_malformed_stdio_redaction(secret: &str, test_name: &str) {
         binding.policy,
         &generation.binding(),
         expected,
+        None,
+        None,
     );
     let (definition, executor) = &entries[0];
     let context = ToolExecutionContext::new(

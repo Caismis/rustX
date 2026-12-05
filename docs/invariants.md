@@ -11,6 +11,22 @@
   observers release watch borrows before acquiring State. Notification hints do
   not replace exact command identity or physical process settlement.
 
+## Agent Plugin packages
+
+- Resolution chooses one whole package per binding. A disabled, invalid or
+  unavailable winner still shadows its lower scopes. Runtime Skill and MCP
+  identities carry the winning package provenance.
+- A warm version check reads manifest and revision evidence. Retaining an
+  existing exact Client package skips asset traversal and transfer. Force
+  refresh changes package identity even when the version string matches.
+- Prepared components use the descriptor of the retained bytes. Package
+  leases follow frozen capabilities through execution and settlement, including
+  delegated work. Replacing the source cannot redirect an admitted call.
+- MCP selection, permission and dispatch use the registration and raw tool
+  name. The model-visible alias is allocated from the assembled catalog.
+- Saved intent, stale inventory and a successful write receipt are distinct
+  from proof of adoption by the current Session and Client.
+
 ## Bound Session resources
 
 - The Workspace definition wins a same-name MCP or valid Skill override.
@@ -654,7 +670,7 @@ schema are rejected rather than decoded with missing or invented workspace
 authority. The review-only
 intermediate schema history was never a supported format.
 
-SQLite schema 117 is the only accepted store. It binds admission-captured Workflow
+SQLite schema 118 is the only accepted store. It binds admission-captured Workflow
 run definition snapshots (`workflow_definition_snapshots`, `workflow_snapshot_chunks`,
 and `workflow_run_snapshots`) atomically to `WorkflowStarted` events, and adds the
 generated workflow-agent node index, without staging tables or mutable YAML fallbacks.
@@ -665,7 +681,7 @@ change fingerprints for text requests. Schema 84 also admits bounded native
 `WorkflowNodeInputRecorded` / `WorkflowNodeOutputRecorded` and their data-node kinds.
 Exact run/type/sequence and full-instance/type/sequence indexes bound Workflow
 trace lookups to the selected run and visit, including absent I/O and terminals.
-Any store other than schema 117 fails with
+Any store other than schema 118 fails with
 `SchemaVersionMismatch` at open, before historical reconstruction; no legacy
 fingerprint comparison, migration or compatibility reader is available.
 The Event envelope remains version 1; its framing did not change.
@@ -7024,7 +7040,7 @@ runtime supervision/quiescence contract.
   batch does not erase it; consumption of the obligation clears it. Recovery
   authenticates each pointer against its named row and, for `task`, against
   the canonical message provenance. Disagreement fails closed. Reopen folds
-  only rows after `through`. Schema 117 rejects every other store; the frontier
+  only rows after `through`. Schema 118 rejects every other store; the frontier
   has no older-shape reader;
 
 - recovery runs after the tool-runtime ownership transfer and before the
@@ -8593,7 +8609,7 @@ visibility cannot prove owner release. Revision/incarnation fences prevent old
 reads or delayed notifications from replacing newer status, and transport loss or
 observation gaps display unavailability rather than fabricated idle. Bounded
 read repair never loads a cold runtime or repeats semantic work. See the
-[status ownership matrix](app-server/shared-control.md#thread-runtime-status-v84-amendment).
+[status ownership matrix](app-server/shared-control.md#thread-runtime-status-v85-amendment).
 
 ## Workflow run snapshot identity, publication, and read authorization (Issue #552)
 

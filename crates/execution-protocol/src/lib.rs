@@ -30,7 +30,7 @@ pub mod watch;
 
 /// The only protocol revision this implementation speaks. Incompatible
 /// versions are explicitly rejected; there is no implicit downgrade.
-pub const PROTOCOL_VERSION: u16 = 11;
+pub const PROTOCOL_VERSION: u16 = 12;
 
 /// WebSocket path for this wire revision.
 pub const EXECUTION_PATH: &str = "/execution/v10";
@@ -491,6 +491,8 @@ pub enum Capability {
     ManagedPython,
     /// Inquiry and bounded synchronization of the Client's global User Skills.
     UserSkills,
+    /// Retained Agent Plugin package transfer and launch roots.
+    PluginPackages,
     /// Bounded byte-chunk content transfer and upload staging.
     ContentTransfer,
     /// Client-owned managed output: private allocation, unpublished
@@ -1085,6 +1087,15 @@ pub enum ClientRequest {
     Ping,
     /// A narrowly scoped inquiry about the Client's official User Skill root.
     UserSkills(crate::skills::Request),
+    /// Package transfer to the Client-owned plugin cache.
+    PluginPackages(crate::skills::Request),
+    /// Bounded operations under a retained plugin package.
+    ReadPluginPackage {
+        /// Exact package lease on this Client.
+        reference: crate::skills::ClientPluginRef,
+        /// A bounded read relative to the package.
+        request: crate::skills::PluginRead,
+    },
     /// One managed-process operation request — register, start, query,
     /// ordered output paging, stdin, resize, close, release.
     Process(crate::process::ProcessRequest),
@@ -1165,9 +1176,19 @@ pub enum ClientRequest {
     },
     /// Read one Workspace resource entry, resolving only contained links.
     ResolveResourceEntry {
-        /// Normal Workspace-relative components, or empty for the root.
+        /// Normal components relative to the Workspace or the supplied package root.
         relative_path: PathBuf,
+        /// Optional immediate installation under .agents/plugins, opened without following links.
+        package_root: Option<PathBuf>,
     },
+    /// Resolve an import entry within an explicit, admitted Workspace subtree.
+    ResolvePluginImportEntry {
+        relative_directory: PathBuf,
+        relative_path: PathBuf,
+        workspace_authority: String,
+    },
+    /// Get the stable opaque authority of the admitted Workspace plugin collection.
+    PluginSourceAuthority,
     /// One bounded page of a directory under the binding workspace.
     ReadDirectory {
         /// The workspace-relative directory path: normal components only,
@@ -1416,8 +1437,15 @@ pub enum EditRefusal {
 pub enum ClientReply {
     /// The reply to a `Ping`.
     Pong,
+    /// Stable opaque authority for the admitted Workspace plugin collection.
+    PluginSourceAuthority {
+        /// Lowercase SHA-256 digest.
+        authority: String,
+    },
     /// The result of a Client User Skill inquiry.
     UserSkills(crate::skills::Reply),
+    /// The result of a plugin package transfer operation.
+    PluginPackages(crate::skills::Reply),
     /// The reply to a `Process` request.
     Process(crate::process::ProcessReply),
     /// A reply from the Client-owned stdio MCP session.

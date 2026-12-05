@@ -1,4 +1,4 @@
-//! Rust authority for the App Server v84 envelope and method vocabulary.
+//! Rust authority for the App Server v85 envelope and method vocabulary.
 //!
 //! Request identities correlate responses on a connection. They carry no
 //! execution identity, persistence, or exactly-once guarantee.
@@ -12,7 +12,7 @@ use crate::runtime_client::types::{AttachmentId, RuntimeClientCursor};
 
 /// Independent of crate, journal, manifest and local stdio protocol versions.
 /// One version identifies the complete mandatory method vocabulary. No compatibility mode.
-pub const APP_SERVER_PROTOCOL_VERSION: u16 = 84;
+pub const APP_SERVER_PROTOCOL_VERSION: u16 = 85;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub enum JsonRpcVersion {
@@ -1253,9 +1253,15 @@ pub enum Method {
         #[serde(default)]
         explain: bool,
     },
+    #[serde(rename = "plugin/list")]
+    PluginList(crate::local_runtime::plugin_management::PluginList),
+    #[serde(rename = "plugin/refresh")]
+    PluginRefresh(crate::local_runtime::plugin_management::PluginRefresh),
     #[serde(rename = "configuration/sourceWrite")]
     SourcesWrite {
         target: crate::local_runtime::configuration::settings::SourceTarget,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        execution_session: Option<SessionId>,
         expected_revision: String,
         mutation: crate::local_runtime::configuration::settings::SourceMutation<
             Box<super::workflow_documents::WorkflowDocumentRef>,
@@ -1267,6 +1273,8 @@ pub enum Method {
     #[serde(rename = "session/inputsWrite")]
     SessionInputsWrite {
         session_id: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        plugin_edit: Option<crate::local_runtime::session_inputs::SessionPluginEdit>,
         #[schemars(range(max = 9_007_199_254_740_991_u64))]
         expected_revision: u64,
         #[serde(default)]
@@ -1315,6 +1323,7 @@ impl Method {
         match self {
             Self::Goal { control, .. } => !matches!(control, crate::goal::GoalControl::Show),
             Self::McpCatalog { .. }
+            | Self::PluginList(_)
             | Self::SkillsList { .. }
             | Self::SkillsRead { .. }
             | Self::FsReadFile { .. }
@@ -1483,6 +1492,7 @@ impl Method {
             | Self::InboundSteer { .. }
             | Self::TurnCancel { .. }
             | Self::SourcesWrite { .. }
+            | Self::PluginRefresh(_)
             | Self::SessionInputsWrite { .. }
             | Self::ConfigurationReconcile { .. } => true,
         }
@@ -2029,9 +2039,17 @@ pub enum MethodResult {
         scope: String,
         version: u64,
     },
+    Plugins {
+        page: Box<crate::local_runtime::plugin_management::PluginInventoryPage>,
+    },
+    PluginRefreshed {
+        result: crate::local_runtime::plugin_management::PluginRefreshResult,
+    },
     SourcesWritten {
         revision: String,
         configuration_revision: Option<u64>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        diagnostics: Vec<crate::plugins::PluginDiagnostic>,
     },
     ModelSet {
         settings_revision: u64,
@@ -2045,6 +2063,10 @@ pub enum MethodResult {
     HookCatalog { rules:Vec<crate::runtime::hooks::CatalogRule> },
     McpSource {
         authority: WorkspaceCatalogAuthority,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        plugins: Vec<crate::runtime::capability_inspection::ResourceDefinition>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        plugins_truncated: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         source: Option<
             crate::local_runtime::configuration::settings::SourceView<

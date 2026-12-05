@@ -1,12 +1,24 @@
-import type { McpProbeResult, ModelProbeOutcome, ModelProbeSource, SourceMutation, SourceScope, SourceSettings, SourceTarget } from '../../../protocol/app-server/v84.ts';
-import type { AttachmentTarget, CanonicalContentLocator, SessionFileReference } from '../../../protocol/app-server/v84.ts';
-import type { ErrorData, WorkflowAnalysisReport, WorkflowAnalysisQuery, WorkflowCheckReport, WorkflowFileDocument, WorkflowLibrary, WorkflowModelChoices, WorkflowModelChoicesQuery, WorkflowToolCatalog, WorkflowToolCatalogCursor } from '../../../protocol/app-server/v84.ts';
+import type { McpProbeResult, ModelProbeOutcome, ModelProbeSource, PluginDiagnostic, PluginInventoryPage, PluginList, PluginRefresh, PluginRefreshResult, Request1, SourceMutation, SourceScope, SourceSettings, SourceTarget } from '../../../protocol/app-server/v85.ts';
+import type { AttachmentTarget, CanonicalContentLocator, SessionFileReference } from '../../../protocol/app-server/v85.ts';
+import type { ErrorData, WorkflowAnalysisReport, WorkflowAnalysisQuery, WorkflowCheckReport, WorkflowFileDocument, WorkflowLibrary, WorkflowModelChoices, WorkflowModelChoicesQuery, WorkflowToolCatalog, WorkflowToolCatalogCursor } from '../../../protocol/app-server/v85.ts';
 import type { WorkflowEdit, WorkflowSource } from '../../../protocol/app-server/workflow-documents.ts';
 import type { DocumentRequest, DocumentResult } from '../../shared/documents.ts';
 import type { FileBytes, FileReadOptions } from '../../shared/file-preview.ts';
 export interface DeliveryRead { agent_id?: string; target: AttachmentTarget; locator: CanonicalContentLocator; delivery_index: number; read?: FileReadOptions }
 export interface DeliveryBytes extends FileBytes { file: SessionFileReference }
 export type ResourceTransferMutation = Extract<SourceMutation, { kind: 'resource_transfer' }>;
+type PluginConfigMutation = Extract<Extract<SourceMutation, { kind: 'config' }>['mutation'], { unit: `plugin_${string}` }>;
+export type PluginSourceMutation = Extract<SourceMutation, { kind: 'plugin_directory' }> | { kind: 'config'; mutation: PluginConfigMutation };
+export type PluginMcpCatalog = Omit<Extract<Request1, { method: 'mcp/catalog' }>['params'], 'target' | 'execution_session'>;
+export type WorkspacePluginOperation = ({
+  kind: 'plugin_list'; query: Omit<PluginList, 'target'>;
+} | {
+  kind: 'plugin_refresh'; refresh: Omit<PluginRefresh, 'target'>;
+} | {
+  kind: 'plugin_write'; expected_revision: string; mutation: PluginSourceMutation;
+} | {
+  kind: 'plugin_mcp_catalog'; query: PluginMcpCatalog;
+}) & { scope: WorkspaceAuthorityScope; native: string; expected_directory?: string; execution_session?: string };
 export type WorkspaceConfigurationOperation =
   | (({ kind: 'read' | 'reconcile' } | { kind: 'mcp_probe'; id: string; expected_revision: string } | { kind: 'model_probe'; model: string; source: ModelProbeSource } | { kind: 'write'; expected_revision: string; mutation: SourceMutation }) & { expected_directory?: string })
   | { kind: 'transfer'; scope: WorkspaceAuthorityScope; native: string; expected_directory: string; expected_revision: string; mutation: ResourceTransferMutation };
@@ -25,6 +37,11 @@ export interface WorkspaceConfigurationCommit {
 /** A Workspace configuration operation outcome: acknowledgement and
  * authoritative reread stay distinct facts for a write, so a failed reread can
  * never be mistaken for an uncommitted write. */
+export type WorkspacePluginResult =
+  | { kind: 'plugin_list'; page: PluginInventoryPage }
+  | { kind: 'plugin_refresh'; result: PluginRefreshResult }
+  | { kind: 'plugin_write'; revision: string; diagnostics?: PluginDiagnostic[] }
+  | { kind: 'plugin_mcp_catalog'; result: McpProbeResult };
 export type WorkspaceConfigurationResult =
   | { kind: 'transfer' }
   | { kind: 'mcp_probe'; result: McpProbeResult }
@@ -146,6 +163,7 @@ export interface ProductHostWorkspaces {
   openWorkspace?(scope: WorkspaceAuthorityScope, target: import('./desktop.ts').DesktopTarget, application: import('./desktop.ts').DesktopAppId): Promise<import('./desktop.ts').DesktopLaunch>;
   readDelivery?(scope: WorkspaceAuthorityScope, read: DeliveryRead, signal?: AbortSignal): Promise<DeliveryBytes>;
   configureWorkspace?(id: string, endpoint: string, operation: WorkspaceConfigurationOperation): Promise<WorkspaceConfigurationResult>;
+  configureWorkspacePlugins?(id: string, endpoint: string, operation: WorkspacePluginOperation): Promise<WorkspacePluginResult>;
   /** Workflow file authoring in one registration of exactly `scope`, the
    * Product Host authority that admitted the transaction, on exactly the
    * native App Server `native` (its `initialize` authority identity) the

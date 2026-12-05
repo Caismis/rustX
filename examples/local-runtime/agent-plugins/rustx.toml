@@ -1,0 +1,9 @@
+# Enable the package installed in this Workspace.
+[plugin_packages.cad]
+enabled = true
+
+[agent]
+skills = ["cad:review"]
+
+[agent.tools.sources]
+"plugin:cad:tools" = ["search"]

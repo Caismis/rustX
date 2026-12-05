@@ -5,6 +5,7 @@ use super::{
     CapabilityCoordinator, CapabilityPreparationError, CapabilitySourceState,
     PreparedCapabilityCandidate, ToolSourceId, select_tools,
 };
+use crate::runtime::identity::McpServerId;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -241,6 +242,13 @@ impl CapabilityCoordinator {
         let mut bindings = state.snapshot.mcp_servers().clone();
         let mut retained = BTreeMap::new();
         let mut resource_bindings = BTreeMap::new();
+        let mut live_catalogs = live_mcp_catalogs(&state);
+        let mut reserved_model_names = reserved_model_names(
+            &inputs.base_tool_registry.registrations(),
+            self.inner.extension_tools.registrations(),
+            &state.snapshot,
+            &live_catalogs,
+        );
         let mut advanced = std::collections::BTreeSet::new();
         for generation in &state.mcp_runtimes {
             let id = generation.server_id();
@@ -263,7 +271,7 @@ impl CapabilityCoordinator {
                         ),
                 );
             }
-            if let Some((epoch, Ok(discovery))) = generation.connection().catalog_snapshot() {
+            if let Some((epoch, discovery)) = live_catalogs.remove(id) {
                 let resources_changed = state.snapshot.resource_sources().contains(source)
                     != discovery.capabilities.resources;
                 if discovery.capabilities.resources {
@@ -278,7 +286,20 @@ impl CapabilityCoordinator {
                 } else {
                     resource_bindings.remove(source);
                 }
-                let live = live_registrations(source, generation, &bindings[id], discovery.tools);
+                let live = live_registrations(
+                    source,
+                    generation,
+                    &bindings[id],
+                    discovery.tools.clone(),
+                    live_plugin_aliases(
+                        &source_definitions_registrations(&state.snapshot, source),
+                        id,
+                        &bindings[id],
+                        &mut reserved_model_names,
+                        &discovery.tools,
+                    )?
+                    .as_ref(),
+                );
                 if authority.mcp_epochs.get(id) != Some(&epoch)
                     || resources_changed
                     || source_definitions(&authority.snapshot, source)
@@ -378,6 +399,13 @@ impl CapabilityCoordinator {
         let snapshot = &state.snapshot;
         let mut availability = state.availability.clone();
         let mut registrations = inputs.base_tool_registry.registrations();
+        let mut live_catalogs = live_mcp_catalogs(&state);
+        let mut reserved_model_names = reserved_model_names(
+            &inputs.base_tool_registry.registrations(),
+            self.inner.extension_tools.registrations(),
+            snapshot,
+            &live_catalogs,
+        );
         let mut retained_mcp = BTreeMap::new();
         let mut resource_bindings = BTreeMap::new();
         let mut mcp_epochs = state.mcp_epochs.clone();
@@ -412,7 +440,7 @@ impl CapabilityCoordinator {
                         .with_permissions(binding.permissions, binding.tool_permissions.clone()),
                 );
             }
-            if let Some((epoch, Ok(discovery))) = generation.connection().catalog_snapshot() {
+            if let Some((epoch, discovery)) = live_catalogs.remove(id) {
                 changed |= snapshot.resource_sources().contains(&source)
                     != discovery.capabilities.resources;
                 if discovery.capabilities.resources {
@@ -432,7 +460,16 @@ impl CapabilityCoordinator {
                     id,
                     binding.policy,
                     &generation.binding(),
-                    discovery.tools,
+                    discovery.tools.clone(),
+                    binding.plugin.as_ref(),
+                    live_plugin_aliases(
+                        &previous,
+                        id,
+                        binding,
+                        &mut reserved_model_names,
+                        &discovery.tools,
+                    )?
+                    .as_ref(),
                 )
                 .into_iter()
                 .map(|(definition, executor)| {
@@ -498,11 +535,129 @@ fn source_definitions<'a>(
         .collect()
 }
 
+type LiveCatalogs = BTreeMap<McpServerId, (u64, crate::tools::mcp::McpDiscoveryOutcome)>;
+
+fn live_mcp_catalogs(state: &super::CoordinatorState) -> LiveCatalogs {
+    state
+        .mcp_runtimes
+        .iter()
+        .filter_map(|generation| {
+            let (epoch, discovery) = generation.connection().catalog_snapshot()?;
+            Some((generation.server_id().clone(), (epoch, discovery.ok()?)))
+        })
+        .collect()
+}
+
+/// Every model-facing name a generation already owns.
+///
+/// Published plugin aliases are included: a refresh re-derives one source's
+/// aliases and must never hand a fresh tool a name another source already
+/// publishes.
+fn reserved_model_names(
+    base: &[crate::tools::executor::ToolRegistration],
+    extensions: &[crate::tools::executor::ToolRegistration],
+    snapshot: &super::CapabilitySnapshot,
+    live_catalogs: &LiveCatalogs,
+) -> std::collections::BTreeSet<String> {
+    let mut reserved: std::collections::BTreeSet<String> = crate::tools::mcp::RESOURCE_TOOL_NAMES
+        .iter()
+        .map(|name| (*name).to_owned())
+        .collect();
+    reserved.extend(
+        base.iter()
+            .chain(extensions)
+            .map(|registration| registration.definition.name.clone()),
+    );
+    reserved.extend(
+        snapshot
+            .available_tools()
+            .registrations()
+            .iter()
+            .map(|entry| entry.definition.name.clone()),
+    );
+    for (id, (_, catalog)) in live_catalogs {
+        if snapshot
+            .mcp_servers()
+            .get(id)
+            .is_some_and(|binding| binding.plugin.is_none())
+        {
+            reserved.extend(catalog.tools.iter().map(|tool| tool.name.clone()));
+        }
+    }
+    reserved
+}
+
+/// The previously published registrations of one source, for alias stability.
+fn source_definitions_registrations(
+    snapshot: &super::CapabilitySnapshot,
+    source: &ToolSourceId,
+) -> Vec<crate::tools::executor::ToolRegistration> {
+    snapshot
+        .available_tools()
+        .registrations()
+        .iter()
+        .filter(|entry| entry.definition.origin.source().as_ref() == Some(source))
+        .cloned()
+        .collect()
+}
+
+/// Keeps the published exposed names of a plugin source stable across a live
+/// catalog refresh, and allocates names only for genuinely new raw tools.
+fn live_plugin_aliases(
+    previous: &[crate::tools::executor::ToolRegistration],
+    server_id: &McpServerId,
+    binding: &crate::tools::mcp::McpServerBinding,
+    reserved: &mut std::collections::BTreeSet<String>,
+    tools: &[crate::tools::mcp::CanonicalMcpTool],
+) -> Result<Option<crate::tools::mcp::PluginAliasTable>, CapabilityPreparationError> {
+    let Some(origin) = binding.plugin.as_ref() else {
+        return Ok(None);
+    };
+    let mut table = crate::tools::mcp::PluginAliasTable::new();
+    for registration in previous {
+        if let crate::tools::types::ToolOrigin::Mcp {
+            plugin: Some(plugin),
+            ..
+        } = &registration.definition.origin
+        {
+            table.insert(
+                (server_id.clone(), plugin.raw_tool.clone()),
+                registration.definition.name.clone(),
+            );
+        }
+    }
+    let fresh: Vec<_> = tools
+        .iter()
+        .filter(|tool| !table.contains_key(&(server_id.clone(), tool.name.clone())))
+        .map(|tool| crate::tools::mcp::PluginToolIdentity {
+            registration: server_id.clone(),
+            plugin: origin.provenance.reference.name.clone(),
+            raw_server: origin.raw_server.clone(),
+            raw_tool: tool.name.clone(),
+        })
+        .collect();
+    if !fresh.is_empty() {
+        // A plugin tool is never published under its raw name: an exhausted
+        // allocation fails the refresh instead of leaking an unsafe name.
+        let allocated =
+            crate::tools::mcp::names::allocate(reserved, &fresh).map_err(|exhausted| {
+                CapabilityPreparationError::Mcp(format!(
+                    "plugin server {} publishes tool {:?} with no available model-facing name",
+                    exhausted.registration, exhausted.raw_tool
+                ))
+            })?;
+        reserved.extend(allocated.values().cloned());
+        table.extend(allocated);
+    }
+    Ok(Some(table))
+}
+
 fn live_registrations(
     source: &ToolSourceId,
     generation: &crate::tools::mcp::McpRuntimeGeneration,
     binding: &crate::tools::mcp::McpServerBinding,
     tools: Vec<crate::tools::mcp::CanonicalMcpTool>,
+    aliases: Option<&crate::tools::mcp::PluginAliasTable>,
 ) -> Vec<crate::tools::executor::ToolRegistration> {
     crate::tools::mcp::definitions_owned_for_source(
         source,
@@ -510,6 +665,8 @@ fn live_registrations(
         binding.policy,
         &generation.binding(),
         tools,
+        binding.plugin.as_ref(),
+        aliases,
     )
     .into_iter()
     .map(|(definition, executor)| {

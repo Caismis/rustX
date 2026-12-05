@@ -42,6 +42,7 @@ fn cfg274_admit_child(
             policy: crate::tools::types::ToolInvocationPolicy::default(),
             permissions: None,
             tool_permissions: std::collections::BTreeMap::new(),
+            plugin: None,
         },
     )]
     .into();
@@ -167,6 +168,7 @@ fn cfg274_all_freezes_exact_source_set_and_recovery_readmits_only_new_catalog() 
             tool.origin = ToolOrigin::Mcp {
                 server_id: crate::runtime::identity::McpServerId::new("github"),
                 source: None,
+                plugin: None,
             };
             tool
         }))
@@ -595,6 +597,7 @@ fn tool_node_admission_is_capability_plane_selection_without_agents() {
     tool.origin = ToolOrigin::Mcp {
         server_id: github,
         source: None,
+        plugin: None,
     };
     let available = crate::capabilities::AvailableToolCatalog::new(
         ToolRegistry::from_registrations([crate::tools::executor::ToolRegistration::plain(
@@ -671,6 +674,78 @@ fn tool_node_admission_is_capability_plane_selection_without_agents() {
     }
 }
 
+#[cfg(feature = "mcp-fixture")]
+#[tokio::test]
+async fn plug641_p2_workflow_source_selector_calls_raw_tool() {
+    use crate::capabilities::selection::{ExactToolSelector, ToolSelectionError, resolve_selector};
+    let plane = workflow_test_plane(1);
+    let (peer, candidate) = crate::capabilities::prepare_workflow_plugin(&plane.dir).await;
+    let available = candidate.available_tools();
+    let ready = candidate.availability();
+    let source = crate::capabilities::ToolSourceId::Mcp(crate::tools::mcp::plugin_registration(
+        "cad", "tools",
+    ));
+    let raw_tool = "search";
+    let exposed = "mcp__cad__tools__search";
+    let program = |name: &str| {
+        Arc::new(WorkflowProgram::compile(
+            WorkflowId::parse("verify").unwrap(),
+            serde_json::from_value(json!({
+                "description":"Plugin source verification", "block": {
+                    "input":schema(json!({}), &[]), "nodes": {"workflow_start":{"type":"start"},
+                        "check":{"type":"tool","selector":{"origin":"source","source_id":source.to_string(),"name":name},
+                            "arguments":{"type":"literal","value":{}}, "result":{"type":"text"}},
+                        "done":{"type":"return","outputs":[]}
+                    },"edges": [{"from":"workflow_start","to":"check"},{"from":"check","to":"done"}],}
+            }))
+            .unwrap(),
+        ).unwrap())
+    };
+    let selector = |name: &str| ExactToolSelector::Source {
+        source_id: source.clone(),
+        name: name.to_owned(),
+    };
+    assert_eq!(
+        resolve_selector(&selector(raw_tool), available, ready)
+            .unwrap()
+            .name,
+        exposed
+    );
+    assert!(matches!(
+        resolve_selector(&selector(exposed), available, ready),
+        Err(ToolSelectionError::ExactToolAbsent { .. })
+    ));
+
+    let registrations = ToolRegistry::from_registrations(available.registrations().iter().cloned())
+        .unwrap()
+        .validated_registrations();
+    let tool_runtime = crate::tools::runtime::ConversationToolRuntime::new(
+        plane.conversation_id.clone(),
+        plane.dir.path().join("workspace"),
+        plane.dir.path().join("artifacts"),
+    )
+    .unwrap();
+    let context = scoped_context(
+        &plane,
+        registrations,
+        ready.clone(),
+        full_access_lifecycle(),
+        tool_runtime,
+    );
+    let (_, cancellation) = workflow_cancellation();
+    workflow_runtime(&plane)
+        .run_test_foreground(
+            program(raw_tool),
+            ToolCallId::new("workflow-plugin"),
+            context,
+            json!({}),
+            cancellation,
+        )
+        .await
+        .unwrap();
+    assert_eq!(peer.calls(), [raw_tool]);
+}
+
 #[test]
 fn resource_authority_follows_effective_workflow_agent_selection_and_frozen_generation() {
     let plane = workflow_test_plane(1);
@@ -744,6 +819,7 @@ fn resource_authority_follows_effective_workflow_agent_selection_and_frozen_gene
     tool.origin = ToolOrigin::Mcp {
         server_id: crate::runtime::identity::McpServerId::new("github"),
         source: None,
+        plugin: None,
     };
     let with_tool = crate::capabilities::AvailableToolCatalog::metadata([tool])
         .with_resource_sources([source].into());

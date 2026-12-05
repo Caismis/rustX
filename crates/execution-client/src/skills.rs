@@ -22,12 +22,30 @@ pub(super) struct UserSkills {
     root: Option<PathBuf>,
     selected_collection: Option<PathBuf>,
     transfer: super::skill_transfer::Transfer,
+    plugins: super::skill_transfer::Transfer,
     // Preserve failed terminal cleanup across authenticated recovery.
     closed: Option<bool>,
     #[cfg(test)]
     dispatch_hold: Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>,
     #[cfg(test)]
     panic_after_reply: bool,
+}
+
+/// A data-lane lookup only shares committed leases with the transfer worker.
+pub(super) struct PluginAccess {
+    root: Option<PathBuf>,
+    leases: Arc<Mutex<super::skill_transfer::LeaseRegistry>>,
+}
+
+impl PluginAccess {
+    pub(super) fn launch(
+        &self,
+        reference: &rustx_execution_protocol::skills::ClientPluginRef,
+    ) -> io::Result<super::plugin_packages::LaunchBinding> {
+        let root = self.root.as_deref().ok_or(io::ErrorKind::NotFound)?;
+        let retained = super::skill_transfer::Transfer::plugin_root(&self.leases, root, reference)?;
+        super::plugin_packages::launch_binding(root, reference, retained)
+    }
 }
 
 /// A Skill cleanup keeps its physical owner across bounded waits and lane recovery.
@@ -91,6 +109,7 @@ impl SkillCleanup {
                 .into_inner()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             skills.transfer.abandon();
+            skills.plugins.abandon();
         }
     }
 
@@ -172,13 +191,141 @@ impl UserSkills {
     }
 
     pub(super) fn close(&mut self) -> bool {
-        *self
-            .closed
-            .get_or_insert_with(|| self.transfer.close().is_ok())
+        *self.closed.get_or_insert_with(|| {
+            let skills = self.transfer.close();
+            let plugins = self.plugins.close();
+            skills.and(plugins).is_ok()
+        })
     }
 
     pub(super) fn lane_lost(&mut self) -> io::Result<()> {
-        self.transfer.lane_lost()
+        let skills = self.transfer.lane_lost();
+        let plugins = self.plugins.lane_lost();
+        skills.and(plugins)
+    }
+
+    pub(super) fn plugin_access(&self) -> PluginAccess {
+        PluginAccess {
+            root: self.root.clone(),
+            leases: self.plugins.plugin_leases(),
+        }
+    }
+
+    pub(super) fn plugin_root(
+        &self,
+        reference: &rustx_execution_protocol::skills::ClientPluginRef,
+    ) -> io::Result<(PackageDirectory, PathBuf, Arc<File>)> {
+        super::skill_transfer::Transfer::plugin_root(
+            &self.plugins.plugin_leases(),
+            self.root.as_deref().ok_or(io::ErrorKind::NotFound)?,
+            reference,
+        )
+    }
+
+    pub(super) fn plugin_reply(
+        &mut self,
+        request: &Request,
+        workspace: &Path,
+        arbitration: &super::mutation::Arbitration,
+    ) -> rustx_execution_protocol::ClientReply {
+        use rustx_execution_protocol::ClientReply;
+        let mut dispatch = || -> io::Result<Reply> {
+            if self.closed.is_some() {
+                return Err(io::ErrorKind::NotConnected.into());
+            }
+            let root = self.root.as_deref().ok_or(io::ErrorKind::NotFound)?;
+            match request {
+                Request::ReleaseLease { lease } => Ok(self.plugins.release_lease(*lease)),
+                Request::BeginPluginInstallation {
+                    workspace_authority,
+                } => {
+                    let workspace =
+                        super::plugin_packages::workspace_root(workspace, workspace_authority)?;
+                    arbitration.check_grant()?;
+                    self.plugins
+                        .begin_installation(&workspace, workspace_authority)
+                }
+                Request::CapturePluginImport {
+                    relative_directory,
+                    workspace_authority,
+                } => {
+                    if !rustx_execution_protocol::skills::valid_package_path(relative_directory) {
+                        return Err(io::ErrorKind::InvalidInput.into());
+                    }
+                    let source =
+                        super::plugin_packages::workspace_root(workspace, workspace_authority)?
+                            .descend(relative_directory)?;
+                    self.plugins.capture_workspace(
+                        &source,
+                        &workspace.join(relative_directory),
+                        arbitration,
+                    )
+                }
+                Request::PublishPluginInstallation {
+                    binding,
+                    workspace_authority,
+                    manifest_digest,
+                    denied_paths,
+                } => {
+                    super::plugin_packages::validate_binding(binding)?;
+                    let workspace =
+                        super::plugin_packages::workspace_root(workspace, workspace_authority)?;
+                    self.plugins.publish_installation(
+                        &workspace,
+                        workspace_authority,
+                        binding,
+                        (manifest_digest, denied_paths),
+                        arbitration,
+                    )
+                }
+                Request::RemovePluginInstallation {
+                    binding,
+                    workspace_authority,
+                    installation_revision,
+                } => {
+                    super::plugin_packages::validate_binding(binding)?;
+                    let workspace =
+                        super::plugin_packages::workspace_root(workspace, workspace_authority)?;
+                    super::skill_transfer::Transfer::remove_installation(
+                        &workspace,
+                        binding,
+                        installation_revision,
+                        arbitration,
+                    )
+                }
+                Request::WorkspacePluginFileMode {
+                    path,
+                    workspace_authority,
+                    revision,
+                } => super::plugin_packages::workspace_file_mode(
+                    workspace,
+                    workspace_authority,
+                    path,
+                    revision,
+                ),
+                Request::CaptureWorkspace {
+                    installation,
+                    workspace_authority,
+                } => {
+                    let (source, path) = super::plugin_packages::workspace_package(
+                        workspace,
+                        installation,
+                        workspace_authority,
+                    )?;
+                    self.plugins.capture_workspace(&source, &path, arbitration)
+                }
+                _ => self.plugins.dispatch(
+                    root,
+                    &root.join(rustx_execution_protocol::skills::PLUGIN_CACHE),
+                    request,
+                    arbitration,
+                ),
+            }
+        };
+        dispatch().map_or_else(
+            |error| super::plugin_packages::error_reply(&error),
+            ClientReply::PluginPackages,
+        )
     }
 
     pub(super) fn reply(
@@ -225,6 +372,7 @@ impl UserSkills {
             root,
             selected_collection: None,
             transfer: super::skill_transfer::Transfer::default(),
+            plugins: super::skill_transfer::Transfer::for_plugins(),
             closed: None,
             #[cfg(test)]
             dispatch_hold: None,
@@ -901,6 +1049,24 @@ mod tests {
     use std::time::Duration;
 
     #[test]
+    fn plug641_mcp_launch_checks_leases_while_transfer_is_locked() {
+        let home = tempfile::tempdir().unwrap();
+        let registry = Mutex::new(UserSkills::from_home(Some(home.path().to_path_buf())));
+        let transfer = registry.lock().unwrap();
+        let access = transfer.plugin_access();
+        let reference = rustx_execution_protocol::skills::ClientPluginRef {
+            authority: "a".repeat(64),
+            cache_key: "b".repeat(64),
+            lease: "00000000-0000-4000-8000-000000000001".parse().unwrap(),
+        };
+        assert_eq!(
+            access.launch(&reference).err().unwrap().kind(),
+            io::ErrorKind::PermissionDenied
+        );
+        drop(transfer);
+    }
+
+    #[test]
     fn terminal_cleanup_does_not_start_after_an_expired_cutoff() {
         let cleanup = Arc::new(SkillCleanup::default());
         let started = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -1024,7 +1190,7 @@ mod tests {
 
         let home = tempfile::tempdir().unwrap();
         let workspace = home.path().canonicalize().unwrap();
-        let skills = Arc::new(Mutex::new(UserSkills::from_home(Some(workspace.clone()))));
+        let mut skills = UserSkills::from_home(Some(workspace.clone()));
         let authority = "a".repeat(64);
         let arbitration = super::super::mutation::Arbitration::new();
         for request in [
@@ -1045,11 +1211,7 @@ mod tests {
                 version: "b".repeat(64),
             },
         ] {
-            skills
-                .lock()
-                .unwrap()
-                .dispatch(&request, &arbitration)
-                .unwrap();
+            skills.dispatch(&request, &arbitration).unwrap();
         }
         let owner = workspace
             .join("rustx/.agents/skills/.rustx-sync")
@@ -1069,10 +1231,11 @@ mod tests {
             })
             .unwrap();
         if expired {
-            let mut registry = skills.lock().unwrap();
-            assert!(registry.close());
-            *registry = UserSkills::from_home(Some(workspace.clone()));
+            assert!(skills.close());
+            skills = UserSkills::from_home(Some(workspace.clone()));
         }
+        let plugin_access = skills.plugin_access();
+        let skills = Arc::new(Mutex::new(skills));
         let scratch = workspace.join("python-scratch");
         fs::create_dir(&scratch).unwrap();
         fs::write(scratch.join("owned"), b"private scratch").unwrap();
@@ -1159,6 +1322,7 @@ mod tests {
                 },
                 crate::mcp_environment::Grants::default(),
                 skills,
+                plugin_access,
                 &revocation,
                 if matches!(scenario, SessionCleanupCase::TerminalUnstarted) {
                     Duration::ZERO

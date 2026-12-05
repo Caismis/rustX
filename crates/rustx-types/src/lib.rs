@@ -20,6 +20,7 @@ pub mod events {
 }
 pub mod display_icon;
 pub mod package_io;
+pub mod plugins;
 pub mod toml_authoring;
 
 pub mod model {

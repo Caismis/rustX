@@ -93,6 +93,10 @@ impl ChildExecutionGrant {
             managed_output: std::sync::OnceLock::from(false),
             stdio_mcp: std::sync::OnceLock::from(stdio_mcp),
             user_skill_flights: super::skill_sync::SyncFlights::default(),
+            plugins: Mutex::default(),
+            plugin_pair_revision: Mutex::new(uuid::Uuid::new_v4()),
+            #[cfg(test)]
+            plugin_io: super::package_sync::PluginIo::default(),
             recovery_fence: None,
             workspace: workspace.to_path_buf(),
         };
@@ -142,6 +146,7 @@ struct Authority {
     operations: Mutex<BTreeMap<OperationId, ChildOperation>>,
     tickets: Mutex<BTreeMap<DecimalU64, u64>>,
     mcp_sources: Vec<ChildMcpSource>,
+    _plugin_packages: Vec<Arc<super::package_sync::RetainedPlugin>>,
     mcp_operations: Mutex<BTreeMap<OperationId, ChildMcpOperation>>,
     stop: rustx_process_supervisor::signal::ProcessSignal,
 }
@@ -202,6 +207,11 @@ impl ChildExecutionRelay {
             tickets: Mutex::default(),
             mcp_sources: resolved
                 .map_or_else(Vec::new, |resolved| Self::mcp_sources(resolved, workspace)),
+            _plugin_packages: resolved
+                .into_iter()
+                .flat_map(|resolved| resolved.materialization.sources.values())
+                .filter_map(|binding| binding.plugin.as_ref()?.retained.clone())
+                .collect(),
             mcp_operations: Mutex::default(),
             stop: rustx_process_supervisor::signal::ProcessSignal::new(),
         });
@@ -1150,7 +1160,7 @@ mod tests {
             environment: BTreeMap::new(),
             versions: vec!["2025-11-25".into()],
             legacy_version: None,
-            python_source: None,
+            root: rustx_execution_protocol::mcp::McpLaunchRoot::Workspace,
         };
         let authority = Authority {
             conversation: "child".into(),
@@ -1171,6 +1181,7 @@ mod tests {
                     resources: true,
                 },
             ],
+            _plugin_packages: Vec::new(),
             mcp_operations: Mutex::default(),
             stop: rustx_process_supervisor::signal::ProcessSignal::new(),
         };
@@ -1310,6 +1321,7 @@ with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as proof:
             policy: crate::tools::types::ToolInvocationPolicy::default(),
             permissions: None,
             tool_permissions: BTreeMap::new(),
+            plugin: None,
         };
         let launch = crate::tools::mcp::stdio_launch_spec(&authored, &source, &root)
             .unwrap()
@@ -1734,6 +1746,7 @@ with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as proof:
             policy: crate::tools::types::ToolInvocationPolicy::default(),
             permissions: None,
             tool_permissions: BTreeMap::new(),
+            plugin: None,
         };
         let ready_launch = crate::tools::mcp::stdio_launch_spec(&authored, &ready_source, &root)
             .unwrap()
@@ -1939,6 +1952,7 @@ with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as proof:
             )])),
             tickets: Mutex::default(),
             mcp_sources: Vec::new(),
+            _plugin_packages: Vec::new(),
             mcp_operations: Mutex::default(),
             stop: rustx_process_supervisor::signal::ProcessSignal::new(),
         };

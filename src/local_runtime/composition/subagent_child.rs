@@ -473,14 +473,15 @@ fn selected_capability_plan(
             ResolvedSubagentTool::Builtin { .. } => {}
             ResolvedSubagentTool::Source {
                 source_id,
-                name,
+                definition,
                 identity,
                 ..
             } => plan
                 .source_tools
                 .push(crate::capabilities::SelectedSourceTool {
                     source_id: source_id.clone(),
-                    name: name.clone(),
+                    raw_name: definition.source_local_name().to_owned(),
+                    exposed_name: definition.name.clone(),
                     identity: identity.clone(),
                 }),
         }

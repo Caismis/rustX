@@ -71,6 +71,7 @@ use super::SessionRuntimeManager;
 use crate::local_runtime::configuration::settings::SourceTarget;
 
 use crate::local_runtime::resource_directory::SOURCE_ENTRIES;
+use crate::plugins::{MANIFEST_PATH, PLUGIN_COLLECTION, PLUGIN_REFRESH_STATE, PluginBindingKey};
 
 /// Whether `actual` and `fixed`, two spellings of one name in one directory,
 /// are the entry a loader opening `fixed` reaches: the same file (a volume
@@ -264,8 +265,11 @@ fn owners(
         let names = SOURCE_ENTRIES
             .into_iter()
             .chain(rest.as_os_str().is_empty().then_some(guidance));
-        if let Some(name) = loader_name(&root, entry.as_os_str(), names, same) {
-            owners.push((target, root.join(name).join(rest)));
+        let owned = loader_name(&root, entry.as_os_str(), names, same)
+            .map(|name| root.join(name).join(rest))
+            .or_else(|| plugin_resource_entry(&root, entry.as_os_str(), rest, same));
+        if let Some(owned) = owned {
+            owners.push((target, owned));
         }
     }
     for (target, root) in skill_collections(user, workspaces) {
@@ -299,6 +303,49 @@ fn owners(
         }
     }
     owners
+}
+
+fn plugin_resource_entry(
+    root: &Path,
+    entry: &std::ffi::OsStr,
+    rest: &Path,
+    same: &impl Fn(&Path, &Path) -> bool,
+) -> Option<PathBuf> {
+    let name = loader_name(
+        root,
+        entry,
+        [PLUGIN_COLLECTION, PLUGIN_REFRESH_STATE].into_iter(),
+        same,
+    )?;
+    let path = root.join(name);
+    if name == PLUGIN_COLLECTION {
+        plugin_entry(&path, rest, same).then(|| path.join(rest))
+    } else {
+        rest.as_os_str().is_empty().then_some(path)
+    }
+}
+
+fn plugin_entry(collection: &Path, rest: &Path, same: &impl Fn(&Path, &Path) -> bool) -> bool {
+    let mut parts = rest.iter();
+    let Some(slot) = parts.next() else {
+        return true;
+    };
+    if slot
+        .to_str()
+        .is_none_or(|slot| PluginBindingKey::try_from(slot.to_owned()).is_err())
+    {
+        return false;
+    }
+    parts.next().is_none_or(|leaf| {
+        parts.next().is_none()
+            && loader_name(
+                &collection.join(slot),
+                leaf,
+                [MANIFEST_PATH].into_iter(),
+                same,
+            )
+            .is_some()
+    })
 }
 
 /// The Workspaces whose retained capture read an input file at or beneath
@@ -556,6 +603,7 @@ struct WatchPlan {
     skill_directories: BTreeMap<PathBuf, Vec<(SourceTarget, bool)>>,
     linked_directories: Vec<(SourceTarget, PathBuf, PathBuf)>,
     linked_inputs: Vec<(SourceTarget, PathBuf)>,
+    plugin_inputs: Vec<(SourceTarget, PathBuf)>,
 }
 
 impl WatchPlan {
@@ -675,6 +723,7 @@ fn watch_plan(sources: &KnownSources) -> WatchPlan {
             }
         }
     }
+    extend_plugin_watches(watches, &mut plan.plugin_inputs, user, workspaces);
     // One physical directory takes one watch: the platform shares a single
     // registration between its spellings, so removing one would end the
     // others. A fixed watch keeps its own spelling.
@@ -702,6 +751,39 @@ fn watch_plan(sources: &KnownSources) -> WatchPlan {
     }
     watches.retain(|path, _| path.is_dir());
     plan
+}
+
+fn extend_plugin_watches(
+    watches: &mut BTreeMap<PathBuf, RecursiveMode>,
+    plugin_inputs: &mut Vec<(SourceTarget, PathBuf)>,
+    user: &UserSourceRoots,
+    workspaces: &[PathBuf],
+) {
+    let user = (SourceTarget::User, user.resources.clone());
+    let workspace_roots = workspaces.iter().map(|workspace| {
+        (
+            SourceTarget::Workspace {
+                directory: workspace.clone(),
+            },
+            workspace.join(".agents"),
+        )
+    });
+    for (target, root) in std::iter::once(user).chain(workspace_roots) {
+        let collection = root.join(PLUGIN_COLLECTION);
+        for (directory, names) in crate::plugins::local_manifest_watch_paths(&collection) {
+            if let Some(parent) = directory.ancestors().find(|path| path.is_dir()) {
+                watches
+                    .entry(parent.to_path_buf())
+                    .or_insert(RecursiveMode::NonRecursive);
+            }
+            plugin_inputs.extend(
+                names
+                    .into_iter()
+                    .flatten()
+                    .map(|name| (target.clone(), directory.join(name))),
+            );
+        }
+    }
 }
 
 /// Register the watches for `sources` until the set no longer changes, so a
@@ -965,6 +1047,9 @@ impl SessionRuntimeManager {
                     for target in notified(&path, &sources, &same, &mut active)
                         .into_iter()
                         .chain(plan.skill_owners(&path, &same))
+                        .chain(plan.plugin_inputs.iter().filter_map(|(target, file)| {
+                            beneath(file, &path, &same).map(|_| target.clone())
+                        }))
                     {
                         if !targets.contains(&target) {
                             targets.push(target);

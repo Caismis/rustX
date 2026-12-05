@@ -374,7 +374,8 @@ pub trait OwnershipLock: std::fmt::Debug + Send + Sync {
 /// and independent asynchronous operation facts to the bounded native layout.
 /// Version 116 indexes foreground compaction independently of proactive work.
 /// Version 117 records fenced lifecycle hook obligations and their outcomes.
-pub const SQLITE_SCHEMA_VERSION: i64 = 117;
+/// Version 118 admits plugin-origin metadata in durable Tool facts.
+pub const SQLITE_SCHEMA_VERSION: i64 = 118;
 
 /// One operation in a deterministic admission fault script.
 #[cfg(any(test, feature = "test-hooks"))]

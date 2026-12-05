@@ -53,7 +53,7 @@ use std::sync::{Arc, Mutex};
 
 use tokio::io::AsyncReadExt;
 
-use crate::interactive_supervisor::RUSTX_CONTROL_ENV;
+use crate::interactive_supervisor::{RUSTX_CONTROL_ENV, SERVER_SPAWN_FAILURE};
 use crate::process_runner::{MAX_PROCESS_OUTPUT_BYTES, SupervisorEvent, SupervisorEventReader};
 use crate::supervised_unit::{EmergencyContainment, emergency_contain_group};
 use crate::supervised_unit::{MSG_START, send_owner_attached, send_terminal_ack, send_terminate};
@@ -101,6 +101,7 @@ enum UnitLifecycle {
 #[cfg(unix)]
 struct SettlementCell {
     state: Mutex<Option<UnitSettlement>>,
+    spawn_failed: std::sync::atomic::AtomicBool,
     notify: tokio::sync::Notify,
 }
 
@@ -109,6 +110,7 @@ impl SettlementCell {
     fn new() -> Self {
         Self {
             state: Mutex::new(None),
+            spawn_failed: std::sync::atomic::AtomicBool::new(false),
             notify: tokio::sync::Notify::new(),
         }
     }
@@ -568,6 +570,15 @@ impl SupervisedInteractiveProcess {
         self.supervisor_child_pid
     }
 
+    /// Whether the inner supervisor reported an executable launch failure.
+    /// Read this after the unit has settled.
+    #[must_use]
+    pub fn spawn_failed(&self) -> bool {
+        self.settlement
+            .spawn_failed
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     /// Requests orderly server retirement without using the business stdin.
     pub fn request_shutdown(&self) {
         if let Some(shutdown) = &self.shutdown {
@@ -636,6 +647,7 @@ async fn drive_interactive_unit(
         &mut shutdown_rx,
         &test_control,
         &signal,
+        &settlement,
     )
     .await;
     let _ = std::fs::remove_file(&socket_path);
@@ -800,6 +812,7 @@ async fn run_interactive_unit(
     shutdown_rx: &mut tokio::sync::mpsc::Receiver<()>,
     test_control: &InteractiveTestControl,
     signal: &crate::signal::ProcessSignal,
+    settlement: &SettlementCell,
 ) -> UnitSettlement {
     let control = match establish_outer_control(child, listener, test_control).await {
         StartupOutcome::Attached(control) => control,
@@ -899,6 +912,9 @@ async fn run_interactive_unit(
                 )) => {}
                 Ok(Some(SupervisorEvent::ProcessControlFailure { message })) => {
                     record_event(test_control, "process_control_failure");
+                    if message.starts_with(SERVER_SPAWN_FAILURE) {
+                        settlement.spawn_failed.store(true, std::sync::atomic::Ordering::Relaxed);
+                    }
                     // Test evidence from the actual failure frame, never lifecycle state.
                     #[cfg(test)]
                     if message == "injected setsid failure after the inner control connection" {

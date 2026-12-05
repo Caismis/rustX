@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, type ChangeEvent } from 'react';
-import type { SkillDisplay, SkillDisplayWrite, SkillIconMediaType, SkillIconUpload, SourceScope, SourceTarget } from '../../../../../protocol/app-server/v84';
+import type { PluginProvenance, SkillDisplay, SkillDisplayWrite, SkillIconMediaType, SkillIconUpload, SourceScope, SourceTarget } from '../../../../../protocol/app-server/v85';
 import type { AppServerClient } from '../../../client/app-server';
 import { useTranslation } from '../../../locale/react';
 import { Button } from '../../../presentation/primitives/Button';
@@ -13,6 +13,8 @@ import { PageTransactionFooter, usePageTransaction } from '../../settings/forms/
 import { useNavigationGuard } from '../../settings/forms/guard';
 import { IconPicker } from '../../workflows/ui/WorkflowIcon';
 import { SkillIcon, skillAssetUrl } from './SkillIcon';
+import { PluginProvenanceLink } from '../plugins/PluginProvenanceLink';
+import type { PluginFocus } from '../types';
 import { Input as TextInput } from '@/presentation/primitives/Input';
 import { Textarea } from '@/components/ui/textarea';
 
@@ -39,17 +41,18 @@ const IMAGE_TYPES: Readonly<Record<string, SkillIconMediaType>> = {
 /** In-page skill detail: native instructions are read-only, while the display
  * metadata (name, short description, icon) stages into the page transaction
  * and commits through the shared page footer. */
-export function SkillDetail({ client, target, executionSession, name, display, owner, write, onDelete, close, bodyDisabled = false }: {
+export function SkillDetail({ client, target, executionSession, name, display, owner, write, onDelete, close, bodyDisabled = false, provenance, openPlugin }: {
   client: AppServerClient; target: SourceTarget; executionSession?: string; name: string;
   display?: SkillDisplay | null; owner: SourceScope;
   write?: SkillDisplayWriter;
   onDelete?: () => void; close: () => void; bodyDisabled?: boolean;
+  provenance?: PluginProvenance | null; openPlugin?: (focus: PluginFocus) => void;
 }) {
   const tx = useTranslation();
   const guard = useNavigationGuard();
   const page = usePageTransaction();
   const setLocal = page?.setLocal;
-  const [content, setContent] = useState<{ text: string; path: string; description: string; owner: SourceScope }>();
+  const [content, setContent] = useState<{ text: string; path: string; description: string; owner: SourceScope; plugin?: PluginProvenance | null }>();
   const [error, setError] = useState('');
   useEffect(() => {
     setError(''); setContent(undefined);
@@ -67,7 +70,7 @@ export function SkillDetail({ client, target, executionSession, name, display, o
         revision = content.revision;
         if (content.next_offset == null) {
           const { location, description } = content.skill.catalog;
-          setContent({ text: splitFrontmatter(text)?.body ?? text, path: location, description, owner: content.skill.provenance.source });
+          setContent({ text: splitFrontmatter(text)?.body ?? text, path: location, description, owner: content.skill.provenance.source, plugin: content.skill.provenance.plugin });
           return;
         }
         offset = content.next_offset;
@@ -181,7 +184,8 @@ export function SkillDetail({ client, target, executionSession, name, display, o
   }, [setLocal, base, pending, edits, selectedImage, display, changed, write, saving, reading, client, target, name, tx]);
 
   const title = display?.authored.display_name ?? name;
-  const editable = !!write && !!display?.revision;
+  const plugin = provenance ?? content?.plugin;
+  const editable = !plugin && !!write && !!display?.revision;
   return <SettingsPageShell title={title} className={`${settingsContentCss.settings} ${settingsContentCss.page} min-w-0 [&_input:not([type=checkbox])]:min-w-[180px]`}
     bodyDisabled={bodyDisabled}
     breadcrumb={<SettingsBackButton label={tx('resources:skills.title')} current={title} onClick={() => guard.guard(close)} />}
@@ -192,8 +196,9 @@ export function SkillDetail({ client, target, executionSession, name, display, o
         <span className="flex-none px-[8px] py-[2px] rounded-[var(--dsw-radius-md)] bg-[var(--dsw-alias-bg-layer-3)] [color:var(--dsw-alias-label-secondary)] text-[12px] leading-[18px]">{tx(owner === 'user' ? 'resources:scope.global' : 'resources:scope.workspace')}</span>
         {content?.path && <code>{content.path}</code>}
       </div>
-      {onDelete && <Button variant="outline" size="sm" icon={<IconTrashOutline16 />} onClick={onDelete}>{tx('resources:skills.delete')}</Button>}
+      {!plugin && onDelete && <Button variant="outline" size="sm" icon={<IconTrashOutline16 />} onClick={onDelete}>{tx('resources:skills.delete')}</Button>}
     </div>
+    {plugin && <PluginProvenanceLink provenance={plugin} open={openPlugin} />}
     {editable && <SettingsGroup title={tx('resources:skills.edit-display')}>
       <SettingsRow label={tx('resources:skills.display-name')}>
         <TextInput value={draft.display_name ?? ''} maxLength={128} aria-label={tx('resources:skills.display-name')} disabled={saving}

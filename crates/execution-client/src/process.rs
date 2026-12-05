@@ -2858,7 +2858,7 @@ mod tests {
             ],
             cwd: PathBuf::new(), environment: BTreeMap::new(),
             versions: vec![rmcp::model::ProtocolVersion::V_2025_06_18.as_str().into()],
-            legacy_version: None, python_source: None,
+            legacy_version: None, root: rustx_execution_protocol::mcp::McpLaunchRoot::Workspace,
         };
         assert_eq!(
             sessions

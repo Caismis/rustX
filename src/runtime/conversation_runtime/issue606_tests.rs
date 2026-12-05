@@ -1401,6 +1401,7 @@ async fn scheduled_fixture_with(
             resource_definitions: Vec::new(),
             resource_diagnostics: Vec::new(),
             authored: crate::local_runtime::configuration::generation::AuthoredConfiguration {
+                plugins: crate::local_runtime::plugin_management::AdoptedPlugins::default(),
                 component_revisions: BTreeMap::new(),
                 source_revisions: BTreeMap::new(),
                 effective:

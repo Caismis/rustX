@@ -28,6 +28,7 @@ enum WorkspaceDocument<'a> {
         endpoint: &'a LocalExecutionEndpoint,
         path: PathBuf,
         captured: WorkspaceDocumentSnapshot,
+        plugin_pair_revision: uuid::Uuid,
     },
 }
 
@@ -81,6 +82,7 @@ impl UserConfigManager {
             runtime_root_origin: explicit,
             resource_io: crate::runtime::CancellationSignal::new(),
             repairs: repair::RepairLedger::default(),
+            plugin_index: std::sync::Arc::default(),
             #[cfg(test)]
             test_hooks: ConfigurationHooks::default(),
         })
@@ -281,7 +283,7 @@ impl UserConfigManager {
                 layers,
                 true,
                 credentials,
-                workspace.map(std::sync::Arc::as_ref),
+                workspace,
                 request.authoring.session_resources.as_ref(),
             )
             .and_then(|capture| {
@@ -304,10 +306,10 @@ impl UserConfigManager {
         });
         self.verify_documents(&documents, &revisions)
             .map_err(|error| error.to_string())?;
-        let manifest = context
-            .as_ref()
-            .map_or(&revisions, |capture| &capture.source_revisions);
-        let revision = source_manifest_revision(manifest);
+        let revision = context.as_ref().map_or_else(
+            |_| source_manifest_revision(&revisions),
+            |capture| capture.component_revisions[&application::ApplyUnit::Capabilities].clone(),
+        );
         let policy = IndependentPolicy {
             config: policy,
             effective: policy_effective,
@@ -419,11 +421,13 @@ impl UserConfigManager {
         let workspace_document = match endpoint {
             None => WorkspaceDocument::Authored(admit_source(&project_path)?),
             Some(endpoint) => {
+                let plugin_pair_revision = endpoint.plugin_pair_revision();
                 let captured = read_bound_document(endpoint, &project_path, "rustx.toml")?;
                 WorkspaceDocument::Bound {
                     endpoint,
                     path: project_path.clone(),
                     captured,
+                    plugin_pair_revision,
                 }
             }
         };
@@ -476,6 +480,8 @@ impl UserConfigManager {
             ..RuntimeLayer::default()
         };
         let mut provenance = BTreeMap::new();
+        let scoped_plugins =
+            [&user, &project].map(|layer| layer.plugin_packages.clone().unwrap_or_default());
         let scoped_workflows = [&user, &project].map(|layer| {
             layer
                 .agent
@@ -516,6 +522,15 @@ impl UserConfigManager {
                     "hook policy has User and Workspace source identities".into(),
                 ));
             }
+            if layer.plugin_packages.is_some() {
+                return Err(LaunchFailure::at(
+                    Some(document),
+                    "plugin_packages",
+                    "Session TOML cannot author plugin package bindings",
+                    "use SessionResources.plugins",
+                    "plugin package choices use Session resource overrides".into(),
+                ));
+            }
             revisions.insert(document.clone(), revision);
             let origin = Origin::Session {
                 document,
@@ -534,6 +549,17 @@ impl UserConfigManager {
                 }
             }
         }
+        let incarnation = match &workspace_document {
+            WorkspaceDocument::Authored(_) => "authored".to_owned(),
+            WorkspaceDocument::Bound {
+                plugin_pair_revision,
+                ..
+            } => plugin_pair_revision.to_string(),
+        };
+        let plugin_catalogs =
+            self.capture_plugins(Some(&locations.workspace), endpoint, Some(&incarnation));
+        revisions.extend(plugin_catalogs.revisions());
+        observed.clone_from(&revisions);
         Ok((
             LayerCapture {
                 revisions,
@@ -542,6 +568,8 @@ impl UserConfigManager {
                 merged,
                 provenance,
                 scoped_workflows,
+                scoped_plugins,
+                plugin_catalogs,
             },
             ConfigurationDocuments {
                 user: user_document,
@@ -584,6 +612,7 @@ impl UserConfigManager {
                 endpoint,
                 path,
                 captured,
+                ..
             } => {
                 let verified = read_bound_document(endpoint, path, "rustx.toml")?;
                 #[cfg(test)]
@@ -604,7 +633,33 @@ impl UserConfigManager {
             }
         }?;
         verify(&documents.user)?;
-        documents.hooks.verify()
+        documents.hooks.verify()?;
+        let (workspace_document, endpoint) = match &documents.workspace {
+            WorkspaceDocument::Authored(source) => (source.path(), None),
+            WorkspaceDocument::Bound { endpoint, path, .. } => (path.as_path(), Some(*endpoint)),
+        };
+        let checked_plugins = self.capture_plugins(workspace_document.parent(), endpoint, None);
+        if checked_plugins
+            .revisions()
+            .iter()
+            .any(|(path, checked)| revisions.get(path) != Some(checked))
+        {
+            return Err("plugin collection changed during capture; rescan to retry".into());
+        }
+        if let WorkspaceDocument::Bound {
+            endpoint,
+            plugin_pair_revision,
+            ..
+        } = documents.workspace
+            && (!checked_plugins.user.installations.is_empty()
+                || checked_plugins
+                    .workspace
+                    .is_some_and(|catalog| !catalog.installations.is_empty()))
+            && endpoint.plugin_pair_revision() != plugin_pair_revision
+        {
+            return Err("plugin execution Client changed during capture; rescan to retry".into());
+        }
+        Ok(())
     }
 
     fn resolve_captured_layers(
@@ -612,7 +667,7 @@ impl UserConfigManager {
         capture: LayerCapture,
         allow_unselected: bool,
         credentials: Option<&crate::credentials::CredentialSnapshot>,
-        workspace_endpoint: Option<&LocalExecutionEndpoint>,
+        workspace_endpoint: Option<&std::sync::Arc<LocalExecutionEndpoint>>,
         session_resources: Option<&super::super::session_inputs::SessionResources>,
     ) -> Result<SourceCapture, LaunchFailure> {
         let LayerCapture {
@@ -622,7 +677,26 @@ impl UserConfigManager {
             merged,
             mut provenance,
             scoped_workflows,
+            scoped_plugins: [user_plugins, workspace_plugins],
+            mut plugin_catalogs,
         } = capture;
+        let resolve = if workspace_endpoint.is_some() {
+            super::super::plugin_resources::PluginBindingSet::resolve_for_binding
+        } else {
+            super::super::plugin_resources::PluginBindingSet::resolve
+        };
+        let mut plugin_bindings = resolve(
+            &plugin_catalogs,
+            &user_plugins,
+            &workspace_plugins,
+            session_resources.map(|resources| &resources.plugins),
+        );
+        if let Some(endpoint) = workspace_endpoint {
+            plugin_bindings
+                .retain_packages(&mut plugin_catalogs, endpoint, &self.resource_io)
+                .map_err(|error| LaunchFailure::from(error.to_string()))?;
+        }
+        let workspace_endpoint = workspace_endpoint.map(std::sync::Arc::as_ref);
         for (root, scope) in [(
             self.sources.home_directory.join("rustx/.agents"),
             SourceScope::User,
@@ -794,11 +868,12 @@ impl UserConfigManager {
                 )
             })
             .collect();
-        let definitions = mcp
+        let mut definitions: Vec<_> = mcp
             .locations
             .iter()
             .map(
                 |(id, location)| crate::runtime::capability_inspection::ResourceDefinition {
+                    plugin: None,
                     family: crate::runtime::capability_inspection::ResourceFamily::Mcp,
                     name: id.to_string(),
                     location: location.clone(),
@@ -806,6 +881,31 @@ impl UserConfigManager {
                 },
             )
             .collect();
+        let (plugin_mcp_servers, plugin_diagnostics) =
+            super::super::composition::capture_plugin_mcp_bindings(&plugin_bindings, |id| {
+                config.mcp_servers.contains_key(id) || mcp.definitions.contains_key(id)
+            });
+        diagnostics.extend(plugin_diagnostics);
+        definitions.extend(
+            super::super::plugin_management::mcp_definitions(&plugin_catalogs, &plugin_bindings)
+                .into_iter()
+                .filter(|definition| {
+                    plugin_mcp_servers
+                        .keys()
+                        .any(|id| id.as_str() == definition.name)
+                }),
+        );
+        // Authored plugin selections survive disable, removal, and replacement.
+        // Only demand their registrations in the runtime when this cut supplies them.
+        config.agent.tools.sources.retain(|source, _| {
+            let crate::capabilities::ToolSourceId::Mcp(id) = source else {
+                return true;
+            };
+            !crate::tools::mcp::names::is_plugin_registration(id)
+                || plugin_mcp_servers.contains_key(id)
+                || config.mcp_servers.contains_key(id)
+                || mcp.definitions.contains_key(id)
+        });
         for (source, selection) in &config.agent.tools.sources {
             if let crate::capabilities::ToolSourceId::Mcp(id) = source {
                 let demanded = match selection {
@@ -815,6 +915,7 @@ impl UserConfigManager {
                     }
                 };
                 if demanded
+                    && !plugin_mcp_servers.contains_key(id)
                     && !mcp.definitions.contains_key(id)
                     && let Some(error) = mcp.invalid_scopes.last()
                 {
@@ -879,6 +980,9 @@ impl UserConfigManager {
             models,
             provenance,
             scoped_workflows,
+            plugin_catalogs,
+            plugin_bindings,
+            plugin_mcp_servers,
         })
     }
 
@@ -903,6 +1007,9 @@ impl UserConfigManager {
             models,
             provenance,
             scoped_workflows,
+            plugin_catalogs,
+            plugin_bindings,
+            plugin_mcp_servers,
         } = resolved;
         let host = &self.sources;
         let (workspace_endpoint, authored_identity) = match resource_source {
@@ -1030,7 +1137,7 @@ impl UserConfigManager {
                 error.to_string(),
             )
         };
-        let (skill_discovery, captured_skills) = if let Some(endpoint) = workspace_endpoint {
+        let (mut skill_discovery, captured_skills) = if let Some(endpoint) = workspace_endpoint {
             discovery
                 .discover_bound_observed(endpoint, &mut observed.skills)
                 .map_err(skill_error)?
@@ -1038,6 +1145,11 @@ impl UserConfigManager {
             let outcome = discovery.discover();
             (outcome.clone(), outcome)
         };
+        // Plugin identities join the already-merged native outcome, so every
+        // later consumer — exact selection, snapshot, subagent and Workflow
+        // resolution — sees one qualified name per plugin Skill.
+        skill_discovery
+            .admit_plugin_packages(plugin_skill_packages(&plugin_catalogs, &plugin_bindings));
         if let Some(crate::runtime::agent_profile::AgentSkillSelection::Exact(names)) =
             &config.agent.skills
         {
@@ -1108,7 +1220,13 @@ impl UserConfigManager {
             catalog: available_catalog,
             availability,
             native_leaves,
-        } = MetadataAdmission::compose(&config, &subagents, &workflows, &managed_python);
+        } = MetadataAdmission::compose(
+            &config,
+            &subagents,
+            &workflows,
+            &managed_python,
+            &plugin_mcp_servers,
+        );
         workflows.admit_metadata(
             &available_catalog,
             &availability,
@@ -1170,6 +1288,7 @@ impl UserConfigManager {
             role_sources
                 .iter()
                 .map(|(name, source)| ResourceDefinition {
+                    plugin: None,
                     family: ResourceFamily::Agent,
                     name: name.to_string(),
                     location: crate::runtime::resources::ResourceLocation {
@@ -1186,6 +1305,7 @@ impl UserConfigManager {
         );
         resource_definitions.extend(managed_python.locations.iter().map(|(id, location)| {
             ResourceDefinition {
+                plugin: None,
                 family: ResourceFamily::ManagedPython,
                 name: id.managed_python().expect("Python catalog identity").into(),
                 location: location.clone(),
@@ -1199,6 +1319,7 @@ impl UserConfigManager {
                 .map(|skill| (skill, true))
                 .chain(skill_discovery.invalid.iter().map(|skill| (skill, false)))
                 .map(|(skill, valid)| ResourceDefinition {
+                    plugin: skill.plugin.clone(),
                     family: ResourceFamily::Skill,
                     name: skill.name.clone(),
                     location: crate::runtime::resources::ResourceLocation {
@@ -1271,10 +1392,12 @@ impl UserConfigManager {
         }
         crate::package_io::check_cancelled(&self.resource_io)
             .map_err(|error| LaunchFailure::from(error.to_string()))?;
+        let plugin_revisions = plugin_catalogs.revisions();
         for (path, expected) in &revisions {
             // Resource roots were compared above; the two documents are
             // fenced through their admitted directories by the capture.
-            if path == &host.home_directory.join("rustx/.agents")
+            if plugin_revisions.contains_key(path)
+                || path == &host.home_directory.join("rustx/.agents")
                 || path == &locations.workspace.join(".agents")
                 || path == &user_resource_root.join("hooks")
                 || path == &locations.workspace.join(".agents/hooks")
@@ -1345,7 +1468,8 @@ impl UserConfigManager {
         diagnostics.dedup();
         diagnostics.truncate(256);
         inspection.resource_diagnostics = diagnostics;
-        let revision = source_manifest_revision(&revisions);
+        let revision =
+            plugin_binding_revision(source_manifest_revision(&revisions), &plugin_bindings);
         Ok(ProspectiveSessionConfig {
             component_revisions: [
                 application::ApplyUnit::ExecutionPolicy,
@@ -1359,6 +1483,9 @@ impl UserConfigManager {
             .collect(),
             source_revisions: revisions,
             effective,
+            plugin_catalogs,
+            plugin_bindings,
+            plugin_mcp_servers,
             skill_discovery,
             project_context_files,
             inspection,
@@ -1427,6 +1554,54 @@ pub(super) fn authored_workspace_identity(
         device: metadata.dev(),
         inode: metadata.ino(),
     })
+}
+
+/// The plugin-qualified Skill packages of every enabled whole-package binding.
+///
+/// Each package keeps its parsed frontmatter and marker bytes; only its
+/// runtime identity is qualified with the manifest name. The package root is
+/// the retained Client location when bound, or the physical installation.
+pub(in crate::local_runtime) fn plugin_skill_packages(
+    catalogs: &super::super::plugin_resources::PluginCatalogs,
+    bindings: &super::super::plugin_resources::PluginBindingSet,
+) -> Vec<crate::skills::SkillPackage> {
+    let mut packages: Vec<_> = bindings
+        .enabled()
+        .filter_map(|plugin| {
+            let source_id = &plugin.provenance.reference.source;
+            let root = plugin.retained.as_ref().map_or_else(
+                || {
+                    catalogs
+                        .get(source_id.scope)
+                        .map(|catalog| catalog.collection.join(source_id.binding.as_str()))
+                },
+                |retained| Some(retained.root.clone()),
+            )?;
+            let source = match source_id.scope {
+                crate::plugins::PluginSourceScope::User => crate::skills::SkillSource::User,
+                crate::plugins::PluginSourceScope::Workspace => {
+                    crate::skills::SkillSource::Workspace
+                }
+            };
+            Some((plugin, root, source))
+        })
+        .flat_map(|(plugin, root, source)| {
+            plugin.descriptor.skills.iter().filter_map(move |skill| {
+                crate::skills::SkillPackage::from_plugin(
+                    &plugin.provenance,
+                    &root,
+                    skill,
+                    source,
+                    plugin
+                        .retained
+                        .as_ref()
+                        .map(|package| package.lease.clone()),
+                )
+            })
+        })
+        .collect();
+    packages.sort_by(|left, right| left.name().cmp(right.name()));
+    packages
 }
 
 fn workspace_resource_failure(path: &Path, detail: impl std::fmt::Display) -> LaunchFailure {
@@ -1709,6 +1884,30 @@ pub(in crate::local_runtime) fn source_manifest_revision(
     format!("{:x}", hash.finalize())
 }
 
+fn plugin_binding_revision(
+    source_revision: String,
+    bindings: &super::super::plugin_resources::PluginBindingSet,
+) -> String {
+    let mut retained = bindings
+        .enabled()
+        .filter_map(|plugin| Some((plugin, plugin.retained.as_ref()?)))
+        .peekable();
+    if retained.peek().is_none() {
+        return source_revision;
+    }
+    let mut hash = Sha256::new();
+    hash.update(b"rustx-bound-plugin-revision-v1");
+    hash.update(source_revision);
+    for (plugin, package) in retained {
+        let binding = plugin.provenance.binding.as_str().as_bytes();
+        hash.update((binding.len() as u64).to_be_bytes());
+        hash.update(binding);
+        hash.update(plugin.cache_key.storage_key());
+        hash.update(package.pair.as_bytes());
+    }
+    format!("{:x}", hash.finalize())
+}
+
 /// The offline metadata-admission inputs of one composed configuration: the
 /// native and Workflow Tool metadata, every configured external source as
 /// `Unprepared`, and the native leaf identities. Capture and candidate
@@ -1728,6 +1927,7 @@ impl MetadataAdmission {
         subagents: &crate::runtime::subagent::AgentCatalog,
         workflows: &crate::runtime::workflow::WorkflowCatalog,
         managed_python: &crate::runtime::resources::ManagedPythonCatalog,
+        plugin_mcp_servers: &crate::tools::mcp::McpServerBindings,
     ) -> Self {
         let main_subagents =
             subagents.selected_definitions(&config.agent.agents.iter().cloned().collect());
@@ -1754,6 +1954,7 @@ impl MetadataAdmission {
         let availability = config
             .mcp_servers
             .keys()
+            .chain(plugin_mcp_servers.keys())
             .cloned()
             .map(crate::capabilities::ToolSourceId::Mcp)
             .chain(managed_python.packages().keys().cloned())

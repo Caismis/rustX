@@ -11,6 +11,8 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
+import { renderSkills, renderTools } from "../src/commands/presentation.ts";
+import type { PluginProvenance } from "../../protocol/app-server/v85.ts";
 import { reduce } from "../src/presentation/projection.ts";
 import { renderResourceBanner, displayPath } from "../src/ui/components/resources.ts";
 import { plainText } from "../src/ui/theme.ts";
@@ -43,6 +45,28 @@ describe("loaded resources", () => {
     assert.match(rendered, /^ {2}Builtin$/m);
     assert.match(rendered, /^ {4}bash$/m);
     assert.match(rendered, /^ {4}search$/m);
+  });
+
+  it("shows plugin-qualified names and their published origins in both inspection and the banner", () => {
+    const state = stateOf({});
+    const plugin: PluginProvenance = { binding: 'cad', reference: {
+      name: 'cad', source: {scope: 'workspace', authority: 'client-1', binding: 'cad'},
+      release: {kind: 'version', version: '1.2'},
+    } };
+    const skill = {...state.capabilities.skills![0]!, name: 'cad:check'};
+    const tool = {...state.capabilities.tools![0]!, name: 'cad__tools__measure', origin: {mcp: {
+      server_id: 'plugin:cad:tools', plugin: {provenance: plugin, raw_server: 'tools', raw_tool: 'measure'},
+    }}};
+    const published = {...state, capabilities: {...state.capabilities, skills: [skill], tools: [tool]},
+      resources: {...state.resources, inspection: {...state.resources.inspection!, skills: [
+        {name: skill.name, location: skill.location, source: 'workspace' as const, shadowed: [], plugin},
+      ], definitions: []}},
+    };
+    for (const [body, name] of [[banner(published), skill.name], [renderSkills(published), skill.name], [renderTools(published), tool.name]] as const) {
+      assert.ok(body.includes(name));
+      assert.match(body, /Plugin cad · cad 1\.2 · workspace\/cad · client-1/);
+    }
+    assert.ok(banner(published).includes(tool.name));
   });
 
   it("keeps context files in the runtime's own precedence order", () => {

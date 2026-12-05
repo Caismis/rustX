@@ -121,6 +121,8 @@ pub struct ResourceDefinition {
     pub family: ResourceFamily,
     pub name: String,
     pub location: crate::runtime::resources::ResourceLocation,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugin: Option<rustx_types::plugins::PluginProvenance>,
     pub valid: bool,
 }
 
@@ -344,6 +346,7 @@ impl CapabilityInspection {
                 .locations
                 .iter()
                 .map(|(id, location)| ResourceDefinition {
+                    plugin: None,
                     family: ResourceFamily::Workflow,
                     name: id.to_string(),
                     location: location.clone(),

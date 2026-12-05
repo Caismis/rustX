@@ -1,12 +1,16 @@
 //! Typed semantic-unit authoring. Native writers canonicalize rustX-owned documents.
 //! Typed CAS persistence transfers application responsibility to the native coordinator.
 use super::super::authoring::{
-    McpAuthoring, ModelLayer, RuntimeLayer, SubagentsLayer, TimeoutLayer, ToolDeadlineLayer,
+    AgentProfileLayer, McpAuthoring, ModelLayer, RuntimeLayer, SubagentsLayer, TimeoutLayer,
+    ToolDeadlineLayer,
 };
 use super::super::settings::{AdmittedSource, SourceDirectory, SourceReread};
 use super::{LaunchFailure, UserConfigManager};
+use crate::capabilities::{ToolSourceId, selection::SourceToolSelection};
 use crate::model::authoring::{Model, Provider};
 use crate::model::catalog::{CredentialSource, CredentialSourceView};
+use crate::runtime::agent_profile::AgentSkillSelection;
+use crate::runtime::identity::McpServerId;
 use crate::runtime::resources::SourceScope;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -268,6 +272,24 @@ pub enum ConfigMutation {
         id: crate::capabilities::ToolSourceId,
         authored: Option<crate::capabilities::selection::SourceToolSelection>,
     },
+    PluginPackage {
+        binding: crate::plugins::PluginBindingKey,
+        authored: Option<super::super::plugin_resources::PluginPackageLayer>,
+    },
+    PluginSkillSelected {
+        name: String,
+        selected: bool,
+    },
+    PluginToolSelection {
+        id: McpServerId,
+        edit: PluginToolSelectionEdit,
+    },
+    PluginMcpPolicy {
+        binding: crate::plugins::PluginBindingKey,
+        raw_server: String,
+        raw_tool: Option<String>,
+        permissions: Option<crate::runtime::permission::ResourcePermissionSet>,
+    },
     Skills {
         authored: Option<crate::runtime::agent_profile::AgentSkillSelection>,
     },
@@ -318,6 +340,15 @@ pub enum ConfigMutation {
         authored: Option<super::super::app_server_policy::AppServerPolicy>,
     },
 }
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum PluginToolSelectionEdit {
+    Tool { raw_tool: String, selected: bool },
+    All,
+    None,
+    Inherit,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 #[allow(clippy::large_enum_variant)] // Finite wire command; parsed and consumed once per CAS operation.
@@ -359,6 +390,9 @@ pub enum SourceMutation<D = Box<crate::workflow_file::WorkflowFileDocument>> {
         from: SourceScope,
         operation: TransferOperation,
         resource: ResourceTransfer,
+    },
+    PluginDirectory {
+        operation: super::super::plugin_management::PluginDirectoryOperation,
     },
     /// One whole-file edit of exactly `<scope>/.agents/workflows/<id>.yaml`
     /// (Issue #491). The expected revision is that file's.
@@ -655,8 +689,93 @@ fn identity_unit<K: Ord, V>(map: &mut Option<BTreeMap<K, V>>, key: K, value: Opt
         map.remove(&key);
     }
 }
+/// `None` for `exact` denotes `all`, which cannot represent one exclusion.
+fn edit_member(
+    exact: Option<&[String]>,
+    name: String,
+    selected: bool,
+) -> Result<Option<Vec<String>>, SettingsError> {
+    if name.is_empty() {
+        return Err(SettingsError::Invalid);
+    }
+    let Some(exact) = exact else {
+        return if selected {
+            Ok(None)
+        } else {
+            Err(SettingsError::Invalid)
+        };
+    };
+    if exact.contains(&name) == selected {
+        return Ok(None);
+    }
+    let mut names = exact.to_vec();
+    if selected {
+        names.push(name);
+    } else {
+        names.retain(|item| item != &name);
+    }
+    Ok(Some(names))
+}
+
+fn source_tools(agent: &AgentProfileLayer) -> Option<&BTreeMap<ToolSourceId, SourceToolSelection>> {
+    agent.tools.as_ref()?.sources.as_ref()
+}
+
+fn apply_plugin_tool_selection(
+    document: &mut RuntimeLayer,
+    inherited: Option<&AgentProfileLayer>,
+    id: McpServerId,
+    edit: PluginToolSelectionEdit,
+) -> Result<bool, SettingsError> {
+    if !crate::tools::mcp::names::is_plugin_registration(&id) {
+        return Err(SettingsError::Invalid);
+    }
+    let id = ToolSourceId::Mcp(id);
+    let local = document
+        .agent
+        .as_ref()
+        .and_then(source_tools)
+        .and_then(|sources| sources.get(&id));
+    let authored = match edit {
+        PluginToolSelectionEdit::Tool { raw_tool, selected } => {
+            let effective = local.or_else(|| inherited.and_then(source_tools)?.get(&id));
+            let exact: Option<&[String]> = match effective {
+                Some(SourceToolSelection::All) => None,
+                Some(SourceToolSelection::Exact(names)) => Some(names.as_slice()),
+                None => Some(&[]),
+            };
+            let Some(names) = edit_member(exact, raw_tool, selected)? else {
+                return Ok(false);
+            };
+            Some(SourceToolSelection::Exact(names))
+        }
+        PluginToolSelectionEdit::All => Some(SourceToolSelection::All),
+        PluginToolSelectionEdit::None => Some(SourceToolSelection::Exact(Vec::new())),
+        PluginToolSelectionEdit::Inherit => None,
+    };
+    if local == authored.as_ref() {
+        return Ok(false);
+    }
+    identity_unit(
+        &mut document
+            .agent
+            .get_or_insert_default()
+            .tools
+            .get_or_insert_default()
+            .sources,
+        id,
+        authored,
+    );
+    Ok(true)
+}
+
+/// Returns whether the document needs to be written.
 #[allow(clippy::too_many_lines)] // Exhaustive semantic-unit writer, with no recursive merge.
-fn apply(document: &mut RuntimeLayer, mutation: ConfigMutation) -> Result<(), SettingsError> {
+pub(in crate::local_runtime) fn apply(
+    document: &mut RuntimeLayer,
+    mutation: ConfigMutation,
+    inherited: Option<&AgentProfileLayer>,
+) -> Result<bool, SettingsError> {
     use ConfigMutation as M;
     match mutation {
         M::Provider { id, authored } => {
@@ -741,16 +860,86 @@ fn apply(document: &mut RuntimeLayer, mutation: ConfigMutation) -> Result<(), Se
                 .get_or_insert_default()
                 .builtin = authored;
         }
-        M::SourceTools { id, authored } => identity_unit(
-            &mut document
+        M::SourceTools { id, authored } => {
+            if matches!(&id, ToolSourceId::Mcp(id) if id.as_ref().starts_with(crate::tools::mcp::PLUGIN_MCP_NAMESPACE))
+            {
+                return Err(SettingsError::Invalid);
+            }
+            identity_unit(
+                &mut document
+                    .agent
+                    .get_or_insert_default()
+                    .tools
+                    .get_or_insert_default()
+                    .sources,
+                id,
+                authored,
+            );
+        }
+        M::PluginPackage { binding, authored } => {
+            let bindings = document
+                .plugin_packages
+                .get_or_insert_with(Default::default);
+            if let Some(authored) = authored {
+                bindings.insert(binding, authored);
+            } else {
+                bindings.remove(&binding);
+                if bindings.is_empty() {
+                    document.plugin_packages = None;
+                }
+            }
+        }
+        M::PluginMcpPolicy {
+            binding,
+            raw_server,
+            raw_tool,
+            permissions,
+        } => {
+            let package = document
+                .plugin_packages
+                .as_mut()
+                .and_then(|bindings| bindings.get_mut(&binding))
+                .ok_or(SettingsError::Invalid)?;
+            let policy = package.mcp.entry(raw_server.clone()).or_default();
+            if let Some(tool) = raw_tool {
+                if let Some(permissions) = permissions {
+                    policy.tools.insert(
+                        tool,
+                        super::super::plugin_resources::PluginToolPolicy { permissions },
+                    );
+                } else {
+                    policy.tools.remove(&tool);
+                }
+            } else {
+                policy.permissions = permissions;
+            }
+            if policy.permissions.is_none() && policy.tools.is_empty() {
+                package.mcp.remove(&raw_server);
+            }
+        }
+        M::PluginSkillSelected { name, selected } => {
+            if !name.split_once(':').is_some_and(|(plugin, skill)| {
+                !plugin.is_empty() && !skill.is_empty() && !skill.contains(':')
+            }) {
+                return Err(SettingsError::Invalid);
+            }
+            let effective = document
                 .agent
-                .get_or_insert_default()
-                .tools
-                .get_or_insert_default()
-                .sources,
-            id,
-            authored,
-        ),
+                .as_ref()
+                .and_then(|agent| agent.skills.as_ref())
+                .or_else(|| inherited.and_then(|agent| agent.skills.as_ref()));
+            let exact = match effective {
+                Some(AgentSkillSelection::Exact(names)) => Some(names.as_slice()),
+                Some(AgentSkillSelection::All) | None => None,
+            };
+            let Some(names) = edit_member(exact, name, selected)? else {
+                return Ok(false);
+            };
+            document.agent.get_or_insert_default().skills = Some(AgentSkillSelection::Exact(names));
+        }
+        M::PluginToolSelection { id, edit } => {
+            return apply_plugin_tool_selection(document, inherited, id, edit);
+        }
         M::Skills { authored } => {
             document.agent.get_or_insert_default().skills = authored;
         }
@@ -812,10 +1001,12 @@ fn apply(document: &mut RuntimeLayer, mutation: ConfigMutation) -> Result<(), Se
             document.app_server = authored;
         }
     }
-    Ok(())
+    Ok(true)
 }
 /// Private serialization is the only place authored literal credentials are emitted.
-fn encode(mut document: RuntimeLayer) -> Result<Vec<u8>, SettingsError> {
+pub(in crate::local_runtime) fn encode(
+    mut document: RuntimeLayer,
+) -> Result<Vec<u8>, SettingsError> {
     #[derive(Serialize)]
     struct PrivateProvider {
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -861,7 +1052,9 @@ impl UserConfigManager {
     fn authoring_inventory(
         &self,
         target: &SourceTarget,
-        skills: Option<crate::skills::SkillDiscoveryOutcome>,
+        mut skills: Option<crate::skills::SkillDiscoveryOutcome>,
+        plugin_catalogs: &crate::local_runtime::plugin_resources::PluginCatalogs,
+        plugin_bindings: &crate::local_runtime::plugin_resources::PluginBindingSet,
     ) -> crate::runtime::capability_inspection::CapabilityInspection {
         use crate::runtime::capability_inspection::{
             CapabilityInspection, ResourceDefinition, ResourceDiagnostic, ResourceFamily,
@@ -877,12 +1070,22 @@ impl UserConfigManager {
                 mcp.locations
                     .iter()
                     .map(|(id, location)| ResourceDefinition {
+                        plugin: None,
                         family: ResourceFamily::Mcp,
                         name: id.to_string(),
                         location: location.clone(),
                         valid: mcp.definitions.get(id).is_some_and(Result::is_ok),
                     }),
             );
+        inventory.definitions.extend(
+            super::super::plugin_management::mcp_definitions(plugin_catalogs, plugin_bindings)
+                .into_iter()
+                .filter(|definition| {
+                    !mcp.definitions
+                        .keys()
+                        .any(|id| id.as_str() == definition.name)
+                }),
+        );
         // A failed MCP document belongs to the document; a failed definition
         // belongs to exactly its own identity, never to its siblings in the
         // same document.
@@ -902,6 +1105,7 @@ impl UserConfigManager {
                 inventory
                     .definitions
                     .extend(sources.iter().map(|(name, source)| ResourceDefinition {
+                        plugin: None,
                         family: ResourceFamily::Agent,
                         name: name.to_string(),
                         location: ResourceLocation {
@@ -935,6 +1139,7 @@ impl UserConfigManager {
                             .locations
                             .iter()
                             .map(|(id, location)| ResourceDefinition {
+                                plugin: None,
                                 family: ResourceFamily::Workflow,
                                 name: id.to_string(),
                                 location: location.clone(),
@@ -965,6 +1170,7 @@ impl UserConfigManager {
                             .locations
                             .iter()
                             .map(|(id, location)| ResourceDefinition {
+                                plugin: None,
                                 family: ResourceFamily::ManagedPython,
                                 name: id.managed_python().expect("Python catalog identity").into(),
                                 location: location.clone(),
@@ -982,6 +1188,12 @@ impl UserConfigManager {
                     &error,
                 )),
         }
+        if let Some(skills) = &mut skills {
+            skills.admit_plugin_packages(super::capture::plugin_skill_packages(
+                plugin_catalogs,
+                plugin_bindings,
+            ));
+        }
         if let Some(skills) = skills {
             inventory.definitions.extend(
                 skills
@@ -990,6 +1202,7 @@ impl UserConfigManager {
                     .map(|skill| (skill, true))
                     .chain(skills.invalid.iter().map(|skill| (skill, false)))
                     .map(|(skill, valid)| ResourceDefinition {
+                        plugin: skill.plugin.clone(),
                         family: ResourceFamily::Skill,
                         name: skill.name.clone(),
                         valid,
@@ -1383,6 +1596,9 @@ impl UserConfigManager {
         // trees are the inputs of this source transaction. Bound process roots
         // and derived/presentation fields are not mutable source inputs.
         let mut manifest = resource_revisions.clone();
+        let plugin_catalogs = self.inspect_plugin_catalogs(target.workspace(), None);
+        let plugin_revisions = plugin_catalogs.revisions();
+        manifest.extend(plugin_revisions.clone());
         manifest.insert(user.clone(), revision(user_bytes.as_deref()));
         if let Some(path) = &workspace {
             manifest.insert(path.clone(), revision(workspace_bytes.as_deref()));
@@ -1430,7 +1646,22 @@ impl UserConfigManager {
                     .then(|| "Source cannot be resolved. Check the authored runtime policy.".into())
             }),
         };
-        let prospective_resources = Some(self.authoring_inventory(target, skills));
+        let authored_plugins = |path: &Path, bytes: Option<&[u8]>, workspace| {
+            super::capture::parse_layer(path, bytes.unwrap_or_default(), workspace)
+                .ok()
+                .and_then(|layer| layer.plugin_packages)
+                .unwrap_or_default()
+        };
+        let plugin_bindings = crate::local_runtime::plugin_resources::PluginBindingSet::resolve(
+            &plugin_catalogs,
+            &authored_plugins(&user, user_bytes.as_deref(), false),
+            &workspace
+                .as_deref()
+                .map_or_default(|path| authored_plugins(path, workspace_bytes.as_deref(), true)),
+            None,
+        );
+        let prospective_resources =
+            Some(self.authoring_inventory(target, skills, &plugin_catalogs, &plugin_bindings));
         let (repair_sequence, user_repair, workspace_repair) = self.repairs().snapshot(target);
         let result = SourceSettings {
             target: target.clone(),
@@ -1516,6 +1747,16 @@ impl UserConfigManager {
                 });
             }
         }
+        let actual_plugins = self
+            .capture_plugins(target.workspace(), None, None)
+            .revisions();
+        if plugin_revisions != actual_plugins {
+            return Err(SettingsError::Conflict {
+                scope: target.scope(),
+                expected: super::capture::source_manifest_revision(&plugin_revisions),
+                actual: super::capture::source_manifest_revision(&actual_plugins),
+            });
+        }
         let actual = self
             .discover_skills(target.workspace())
             .as_ref()
@@ -1552,7 +1793,15 @@ impl UserConfigManager {
                 }
                 self.global_guidance_path()
             }
+            SourceMutation::Mcp { id, .. }
+                if id
+                    .as_ref()
+                    .starts_with(crate::tools::mcp::names::PLUGIN_MCP_NAMESPACE) =>
+            {
+                return Err(SettingsError::Invalid);
+            }
             SourceMutation::Mcp { .. } => self.resource_root(target).join("mcp.toml"),
+            SourceMutation::PluginDirectory { .. } => return Err(SettingsError::Invalid),
             SourceMutation::Config { .. } | SourceMutation::RepairConfig { .. } => {
                 self.config_path(target)
             }
@@ -1683,7 +1932,9 @@ impl UserConfigManager {
                     .map_err(|_| SettingsError::Invalid)?;
                     super::semantics::source_semantics(&document)
                         .map_err(|_| SettingsError::Invalid)?;
-                    apply(&mut document, mutation)?;
+                    if !apply(&mut document, mutation, None)? {
+                        return Ok(actual);
+                    }
                     Some(encode(document)?)
                 }
                 SourceMutation::Agent { name, authored, .. } => authored
@@ -1713,7 +1964,8 @@ impl UserConfigManager {
                         scope,
                     )?
                 }
-                SourceMutation::ResourceTransfer { .. }
+                SourceMutation::PluginDirectory { .. }
+                | SourceMutation::ResourceTransfer { .. }
                 | SourceMutation::SkillDisplay { .. }
                 | SourceMutation::SkillDelete { .. } => {
                     unreachable!()
@@ -1981,6 +2233,7 @@ mod mcp_write_tests {
             ConfigMutation::Description {
                 authored: Some("updated description".into()),
             },
+            None,
         )
         .unwrap();
         let encoded = encode(document).unwrap();

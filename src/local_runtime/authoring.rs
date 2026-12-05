@@ -115,6 +115,8 @@ pub struct RuntimeLayer<P = crate::model::authoring::Provider, E = AuthoredEnvir
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub providers: Option<BTreeMap<String, P>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugin_packages: Option<super::plugin_resources::PluginPackageLayers>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hooks: Option<Vec<crate::runtime::hooks::HookRule>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hook_grants: Option<Vec<crate::runtime::hooks::WorkspaceHookGrant>>,
@@ -152,6 +154,7 @@ impl<P, E> Default for RuntimeLayer<P, E> {
     fn default() -> Self {
         Self {
             providers: None,
+            plugin_packages: None,
             hooks: None,
             hook_grants: None,
             phase_budget_ms: None,
@@ -191,6 +194,7 @@ impl<P, E> RuntimeLayer<P, E> {
                     .collect()
             }),
             models: self.models,
+            plugin_packages: self.plugin_packages,
             schema_version: self.schema_version,
             app_server: self.app_server,
             agent_id: self.agent_id,
@@ -644,6 +648,7 @@ impl RuntimeLayer {
             origins.entry(path.into()).or_insert(owner);
         }
         map(origins, "environment", config.environment.keys());
+        map(origins, "plugin_packages", config.plugin_packages.keys());
         map(origins, "mcp_servers", config.mcp_servers.keys());
     }
 
@@ -675,6 +680,13 @@ impl RuntimeLayer {
             origins,
         );
         named(&mut self.models, layer.models, "models", origin, origins);
+        named(
+            &mut self.plugin_packages,
+            layer.plugin_packages,
+            "plugin_packages",
+            origin,
+            origins,
+        );
         if let Some(agent) = layer.agent {
             self.agent
                 .get_or_insert_default()
@@ -713,7 +725,8 @@ impl RuntimeLayer {
             environment,
             hooks,
             hook_grants,
-            phase_budget_ms
+            phase_budget_ms,
+            plugin_packages
         );
         let mut grants = std::collections::BTreeSet::new();
         for grant in &config.hook_grants {

@@ -47,6 +47,7 @@ async fn stdio_preparation(dir: &tempfile::TempDir, test: &str) -> StdioPreparat
         policy: crate::tools::types::ToolInvocationPolicy::default(),
         permissions: None,
         tool_permissions: std::collections::BTreeMap::new(),
+        plugin: None,
     };
     let pause = Arc::new(ConnectOwnershipPause::default());
     let _release = ReleasePause(pause.clone());

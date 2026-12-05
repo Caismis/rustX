@@ -48,6 +48,22 @@ pub fn prefix(
     reader: &mut impl BufRead,
     signal: &CancellationSignal,
 ) -> io::Result<(Vec<u8>, usize)> {
+    read_prefix(reader, signal, false)
+}
+
+/// Read only an Agent Skills frontmatter block with whole-line delimiters.
+pub fn plugin_prefix(
+    reader: &mut impl BufRead,
+    signal: &CancellationSignal,
+) -> io::Result<(Vec<u8>, usize)> {
+    read_prefix(reader, signal, true)
+}
+
+fn read_prefix(
+    reader: &mut impl BufRead,
+    signal: &CancellationSignal,
+    strict: bool,
+) -> io::Result<(Vec<u8>, usize)> {
     let invalid = |message| io::Error::new(io::ErrorKind::InvalidData, message);
     let mut header = Vec::new();
     let mut first = true;
@@ -78,7 +94,8 @@ pub fn prefix(
         } else {
             bytes
         };
-        for &byte in bytes {
+        let skipped = used - bytes.len();
+        for (index, &byte) in bytes.iter().enumerate() {
             remaining = remaining
                 .checked_sub(1)
                 .ok_or_else(|| invalid("SKILL.md frontmatter exceeds 2 MiB"))?;
@@ -93,8 +110,26 @@ pub fn prefix(
                     "SKILL.md must start with a YAML frontmatter delimiter",
                 ));
             }
+            if strict && header.len() == 4 && !header.ends_with(b"\n") {
+                return Err(invalid(
+                    "SKILL.md frontmatter delimiter must be on its own line",
+                ));
+            }
             if header.len() >= 7 && header.ends_with(b"\n---") {
-                return Ok((header, MAX_FRONTMATTER_BYTES - remaining));
+                let consumed = MAX_FRONTMATTER_BYTES - remaining;
+                if strict {
+                    reader.consume(skipped + index + 1);
+                    if reader
+                        .fill_buf()?
+                        .first()
+                        .is_some_and(|byte| !matches!(byte, b'\r' | b'\n'))
+                    {
+                        return Err(invalid(
+                            "SKILL.md frontmatter delimiter must be on its own line",
+                        ));
+                    }
+                }
+                return Ok((header, consumed));
             }
         }
         reader.consume(used);

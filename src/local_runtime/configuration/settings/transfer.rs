@@ -50,6 +50,7 @@ pub enum TransferRejection {
     NameEnabled,
     ProtectedMcpValues,
     SameDirectory,
+    PluginImportSourceDenied,
 }
 
 impl ResourceTransfer {

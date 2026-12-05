@@ -50,6 +50,8 @@ mod managed_python;
 mod mcp;
 mod mcp_environment;
 mod mutation;
+mod plugin_packages;
+mod plugin_sources;
 mod process;
 mod saves;
 mod search;
@@ -202,6 +204,10 @@ fn main() -> ExitCode {
     }
 }
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "validates bootstrap and binds one Execution Client"
+)]
 fn run(
     binding_file: &Path,
     workspace: &Path,
@@ -318,6 +324,7 @@ fn run(
             Capability::StdioMcp,
             Capability::ManagedPython,
             Capability::UserSkills,
+            Capability::PluginPackages,
         ]),
         credential: bootstrap.credential,
     };
@@ -433,12 +440,15 @@ fn serve_session(
     reconnect: impl Fn(Instant) -> Result<Pair, PairFailure>,
     grants: mcp_environment::Grants,
 ) -> Result<(), String> {
+    let skills = skills::UserSkills::from_environment();
+    let plugin_access = skills.plugin_access();
     serve_session_with_cleanup(
         pair,
         root,
         reconnect,
         grants,
-        Arc::new(Mutex::new(skills::UserSkills::from_environment())),
+        Arc::new(Mutex::new(skills)),
+        plugin_access,
         &Arc::new(ClientRevocation::default()),
         rustx_execution_protocol::DETACHED_CLIENT_RETENTION,
         rustx_execution_client::workspace_python::cleanup_process_scratch,
@@ -456,6 +466,7 @@ fn serve_session_with_cleanup(
     reconnect: impl Fn(Instant) -> Result<Pair, PairFailure>,
     grants: mcp_environment::Grants,
     skills: Arc<Mutex<skills::UserSkills>>,
+    plugin_access: skills::PluginAccess,
     revocation: &Arc<ClientRevocation>,
     recovery_retention: Duration,
     cleanup_scratch: impl FnOnce() -> io::Result<()>,
@@ -477,7 +488,7 @@ fn serve_session_with_cleanup(
         let result = match maintenance {
             Ok(_) => {
                 let mut state = DataState {
-                    mcp: mcp::Sessions::default(),
+                    mcp: mcp::Sessions::with_packages(plugin_access),
                     python: managed_python::Catalog::new(&admission.workspace),
                     changes: changes::Changes::default(),
                     workspace_observation: changes::WorkspaceObservation::default(),
@@ -1158,6 +1169,37 @@ fn serve_requests(
                 request,
                 arbitration.clone(),
             )?,
+            ClientRequest::PluginPackages(request) => {
+                let registry = state.skills.clone();
+                let workspace = workspace.to_owned();
+                state.skill_lane.dispatch_work(
+                    &revocation.skill_worker,
+                    arbitration.clone(),
+                    move |grant| {
+                        registry
+                            .lock()
+                            .expect("Plugin packages")
+                            .plugin_reply(&request, &workspace, grant)
+                    },
+                )?
+            }
+            ClientRequest::ReadPluginPackage { reference, request } => {
+                let registry = state.skills.clone();
+                state.skill_lane.dispatch_work(
+                    &revocation.skill_worker,
+                    arbitration.clone(),
+                    move |_| {
+                        let package = registry
+                            .lock()
+                            .expect("Plugin packages")
+                            .plugin_root(&reference);
+                        package.map_or_else(
+                            |error| plugin_packages::error_reply(&error),
+                            |(root, _, _pin)| plugin_packages::read(&root, request),
+                        )
+                    },
+                )?
+            }
             ClientRequest::WorkspacePythonStatus => {
                 ClientReply::WorkspacePythonStatus(operations.workspace_python_status())
             }
@@ -1318,9 +1360,30 @@ fn serve_requests(
                 expected_revision.as_deref(),
             ),
             ClientRequest::GetMetadata { relative_path } => get_metadata(root, &relative_path),
-            ClientRequest::ResolveResourceEntry { relative_path } => {
-                resolve_resource_entry(root, workspace, &relative_path)
-            }
+            ClientRequest::ResolveResourceEntry {
+                relative_path,
+                package_root,
+            } => match package_root {
+                Some(path) => plugin_sources::resolve_entry(root, workspace, &path, &relative_path),
+                None => resolve_resource_entry(root, workspace, &relative_path),
+            },
+            ClientRequest::ResolvePluginImportEntry {
+                relative_directory,
+                relative_path,
+                workspace_authority,
+            } => plugin_packages::resolve_import_entry(
+                workspace,
+                &relative_directory,
+                &relative_path,
+                &workspace_authority,
+            ),
+            ClientRequest::PluginSourceAuthority => plugin_sources::authority(root, workspace)
+                .map_or_else(
+                    |error| ClientReply::Error {
+                        kind: read_error(&error),
+                    },
+                    |authority| ClientReply::PluginSourceAuthority { authority },
+                ),
             ClientRequest::WorkspaceChanges(request) => ClientReply::WorkspaceChanges(
                 state
                     .changes

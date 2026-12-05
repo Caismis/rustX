@@ -19,6 +19,10 @@ mod mcp;
 mod output;
 mod sibling;
 mod skill_sync;
+
+pub(crate) fn standing_plugin_authority(home: &Path) -> io::Result<[u8; 32]> {
+    skill_sync::standing_root_authority(home)
+}
 pub(crate) use mcp::{ReceiveExchange, StdioMcpBinding};
 pub(crate) use output::OutputBinding;
 use sibling::SiblingClient;
@@ -54,7 +58,9 @@ use super::super::session::SessionId;
 use super::{RuntimeManagerError, SessionRuntimeManager, error};
 
 mod delegation;
+mod package_sync;
 pub(crate) use delegation::{ChildExecutionGrant, ChildExecutionRelay, ChildExecutionSettlement};
+pub(crate) use package_sync::RetainedPlugin;
 
 /// One Session's local execution endpoint, published once.
 ///
@@ -103,6 +109,10 @@ pub struct LocalExecutionEndpoint {
     managed_output: std::sync::OnceLock<bool>,
     stdio_mcp: std::sync::OnceLock<bool>,
     user_skill_flights: skill_sync::SyncFlights,
+    plugins: Mutex<std::collections::BTreeMap<String, std::sync::Weak<RetainedPlugin>>>,
+    plugin_pair_revision: Mutex<uuid::Uuid>,
+    #[cfg(test)]
+    pub(crate) plugin_io: package_sync::PluginIo,
     recovery_fence: Option<rustx_execution_server::RecoveryFence>,
 }
 
@@ -112,6 +122,7 @@ pub(crate) struct UserSkillLease {
     endpoint: Arc<LocalExecutionEndpoint>,
     runtime: tokio::runtime::Handle,
     id: uuid::Uuid,
+    collection: rustx_execution_protocol::skills::PackageCollection,
 }
 
 impl UserSkillLease {
@@ -120,6 +131,7 @@ impl UserSkillLease {
             endpoint,
             runtime: tokio::runtime::Handle::current(),
             id: uuid::Uuid::new_v4(),
+            collection: rustx_execution_protocol::skills::PackageCollection::Skill,
         }
     }
 }
@@ -137,8 +149,11 @@ impl Eq for UserSkillLease {}
 impl Drop for UserSkillLease {
     fn drop(&mut self) {
         let endpoint = Arc::clone(&self.endpoint);
-        self.runtime
-            .spawn(endpoint.release_user_skill_lease(self.id, RETAINED_RELEASE_WAIT));
+        self.runtime.spawn(endpoint.release_package_lease(
+            self.collection,
+            self.id,
+            RETAINED_RELEASE_WAIT,
+        ));
     }
 }
 
@@ -458,6 +473,10 @@ impl LocalExecutionEndpoint {
             managed_output: std::sync::OnceLock::new(),
             stdio_mcp: std::sync::OnceLock::new(),
             user_skill_flights: skill_sync::SyncFlights::default(),
+            plugins: Mutex::default(),
+            plugin_pair_revision: Mutex::new(uuid::Uuid::nil()),
+            #[cfg(test)]
+            plugin_io: package_sync::PluginIo::default(),
             recovery_fence: None,
             workspace,
         }
@@ -619,6 +638,10 @@ impl LocalExecutionEndpoint {
                     .set(connection.supports(Capability::StdioMcp));
                 let _ = self.user_root.set(connection.user_root().to_owned());
                 let _ = self.admission.set(connection.admission().clone());
+                *self
+                    .plugin_pair_revision
+                    .lock()
+                    .expect("plugin pair revision") = uuid::Uuid::new_v4();
                 let retired = slot.replace(connection);
                 drop(slot);
                 drop(retired);
@@ -923,6 +946,13 @@ impl LocalExecutionEndpoint {
         }
     }
 
+    pub(crate) fn plugin_pair_revision(&self) -> uuid::Uuid {
+        *self
+            .plugin_pair_revision
+            .lock()
+            .expect("plugin pair revision")
+    }
+
     pub(crate) fn read_workspace_source<T>(
         &self,
         path: &Path,
@@ -1021,14 +1051,23 @@ impl LocalExecutionEndpoint {
         }
     }
 
-    async fn release_user_skill_lease(self: Arc<Self>, lease: uuid::Uuid, wait: Duration) {
+    async fn release_package_lease(
+        self: Arc<Self>,
+        collection: rustx_execution_protocol::skills::PackageCollection,
+        lease: uuid::Uuid,
+        wait: Duration,
+    ) {
         use rustx_execution_protocol::skills::{Reply, Request};
 
         while self.dispatch_open() {
             match self
                 .release_retained_record(wait, move |connection, deadline| {
                     connection
-                        .user_skill_transfer_until(&Request::ReleaseLease { lease }, deadline)
+                        .package_transfer_until(
+                            collection,
+                            &Request::ReleaseLease { lease },
+                            deadline,
+                        )
                         .map(|reply| reply == Reply::LeaseReleased)
                 })
                 .await
@@ -2677,7 +2716,7 @@ enum DataCapacity {
 
 #[derive(PartialEq, Eq)]
 pub(crate) struct WorkspaceDocumentSnapshot {
-    directory_identity: String,
+    pub(crate) directory_identity: String,
     pub(crate) document: Option<(Vec<u8>, FileStamp)>,
 }
 
@@ -4088,7 +4127,7 @@ impl SessionRuntimeManager {
 
     /// A restart loses its in-memory slots. Only a Session without a
     /// durable physical claim may use authored Workspace configuration.
-    pub(super) fn configuration_endpoint(
+    pub(in crate::local_runtime) fn configuration_endpoint(
         &self,
         session: &SessionId,
     ) -> Result<Option<Arc<LocalExecutionEndpoint>>, RuntimeManagerError> {
@@ -5159,11 +5198,11 @@ mod tests {
             RetainedRelease::Busy
         );
         let lease = uuid::Uuid::new_v4();
-        let cleanup = tokio::spawn(
-            endpoint
-                .clone()
-                .release_user_skill_lease(lease, Duration::from_secs(3)),
-        );
+        let cleanup = tokio::spawn(endpoint.clone().release_package_lease(
+            rustx_execution_protocol::skills::PackageCollection::Skill,
+            lease,
+            Duration::from_secs(3),
+        ));
         release.send(()).unwrap();
         busy.await.unwrap().unwrap();
         let client = tokio::task::spawn_blocking(move || {
@@ -6104,7 +6143,7 @@ mod tests {
             while let Ok(request) = read_record::<ClientRequest>(&mut client) {
                 let reply = match request {
                     ClientRequest::Ping => ClientReply::Pong,
-                    ClientRequest::ResolveResourceEntry { relative_path } => {
+                    ClientRequest::ResolveResourceEntry { relative_path, .. } => {
                         if relative_path == Path::new(".agents/mcp.toml") {
                             ClientReply::ResourceEntry {
                                 relative_path,
@@ -6386,6 +6425,7 @@ sensitive_headers = { Authorization = "$DENIED_TOKEN" }
             policy: crate::tools::types::ToolInvocationPolicy::default(),
             permissions: None,
             tool_permissions: std::collections::BTreeMap::new(),
+            plugin: None,
         }
     }
 

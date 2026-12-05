@@ -2,7 +2,7 @@ import { sameTarget } from '../../../protocol/app-server/attachment-identity';
 import { ATTACHMENT_REQUEST_CAPACITY, hasResponseDeadline, requestEffect, requestLane } from '../../../protocol/app-server/method-policy';
 import { OutcomeUncertain, RequestAdmissionDeferred, RequestNotDispatched, RpcFailure } from './errors';
 import { type ClientView, type OperationAdmission, type SessionView, type Socket, type Submission, type UncertainOperation } from './contracts';
-import type { MethodResult, Request, Request1, Response } from '../../../protocol/app-server/v84';
+import type { MethodResult, Request, Request1, Response } from '../../../protocol/app-server/v85';
 
 interface Pending {
   /** Pure actor authority, evaluated after caller-owned admission callbacks. */
@@ -106,7 +106,7 @@ export class RequestPipeline {
     // lifecycle settlement; live reads and new effects require the exact committed
     // attachment proof, captured once and checked again adjacent to socket send.
     let authority: (() => boolean) | undefined;
-    if ('target' in operation.params && 'session_id' in operation.params.target
+    if ('target' in operation.params && 'attachment_id' in operation.params.target
       && mayCommit(operation)
       && operation.method !== 'session/detach' && operation.method !== 'session/switchNode') {
       const target = operation.params.target, id = target.session_id;

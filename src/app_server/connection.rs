@@ -1030,6 +1030,8 @@ impl AppServerConnection {
                 | Method::SessionRecoverDeletion { .. }
                 | Method::SessionSwitchNode { .. }
                 | Method::SourcesWrite { .. }
+                | Method::PluginList(_)
+                | Method::PluginRefresh(_)
                 | Method::SourcesRead { .. }
                 | Method::SourcesPage { .. }
                 | Method::SourcesValueRead { .. }

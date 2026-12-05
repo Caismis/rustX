@@ -1,5 +1,5 @@
 import { useId, useRef, useState } from 'react';
-import type { ResourceTransfer, SourceScope, TransferOperation } from '../../../../../protocol/app-server/v84';
+import type { ResourceTransfer, SourceScope, TransferOperation } from '../../../../../protocol/app-server/v85';
 import { useTranslation } from '../../../locale/react';
 import { Button } from '../../../presentation/primitives/Button';
 import { Modal } from '../../../presentation/primitives/Modal';
@@ -90,7 +90,7 @@ export function TransferDialog({ intent, close, refresh, onReopen }: {
           refresh();
         }
       } else {
-        setFailure(native?.kind === 'resource_transfer_rejected' ? tx(`resources:transfer.${native.reason}`)
+        setFailure(native?.kind === 'resource_transfer_rejected' && native.reason !== 'plugin_import_source_denied' ? tx(`resources:transfer.${native.reason}`)
           : native?.kind === 'workflow_invalid' ? native.diagnostic.reason : tx('resources:transfer.failed'));
       }
     } finally {

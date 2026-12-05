@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import type { CanonicalContentLocator, SessionMessageVersion, SessionMessageVersionFamily, UserContentBlock } from '../../../../protocol/app-server/v84';
+import type { CanonicalContentLocator, SessionMessageVersion, SessionMessageVersionFamily, UserContentBlock } from '../../../../protocol/app-server/v85';
 import { canonicalLocatorKey } from '../../../../protocol/app-server/content-identity';
 import { readMessageBlocks } from './message-blocks';
 import { observationSourceIdentity, useObservationSource } from './ObservationSource';

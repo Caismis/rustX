@@ -179,7 +179,7 @@ async fn detach_then_shutdown(child: &mut Child) {
     terminate(child);
 }
 
-const INITIALIZE: &str = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":84,"client":{"name":"boundary","version":"1"},"presentation":{"images":false,"questionnaires":false,"reviews":false}}}"#;
+const INITIALIZE: &str = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":85,"client":{"name":"boundary","version":"1"},"presentation":{"images":false,"questionnaires":false,"reviews":false}}}"#;
 
 #[tokio::test]
 async fn app_server_stdio_real_process_shared_conformance() {
@@ -197,6 +197,49 @@ async fn app_server_stdio_real_process_shared_conformance() {
         assert!(child.wait().await.unwrap().success());
     }))
     .await;
+}
+
+#[tokio::test]
+async fn plug641_p4_installed_stdio_manages_global_without_session() {
+    use rustx::app_server::protocol::Method;
+    use serde_json::{Value, json};
+
+    bounded(Box::pin(async {
+        let fixture = Fixture::new().await;
+        let directory = fixture.root.path().join("home/rustx/.agents/plugins/demo");
+        std::fs::create_dir_all(&directory).unwrap();
+        std::fs::write(directory.join("plugin.json"), br#"{"$schema":"https://agent-plugins.org/schemas/1.0.0/plugin.schema.json","name":"demo","version":"1"}"#).unwrap();
+        std::fs::write(directory.join("mcp.json"), br#"{"$schema":"https://agent-plugins.org/schemas/1.0.0/mcp.schema.json","mcpServers":{"fixture":{"type":"stdio","command":"fixture-never-start-from-list"}}}"#).unwrap();
+        let mut child = fixture.command("stdio").spawn().unwrap();
+        let client = driver::jsonl(child.stdout.take().unwrap(), child.stdin.take().unwrap());
+        initialize_client(&client).await;
+        let request = |method: &str, params| serde_json::from_value::<Method>(json!({"method":method,"params":params})).unwrap();
+        let success = |response| {
+            let wire = serde_json::to_value(response).unwrap();
+            assert!(wire.get("error").is_none(), "{wire}");
+            wire["result"].clone()
+        };
+        let target = json!({"kind":"user"});
+        let list = || request("plugin/list", json!({"target":target,"limit":32}));
+        let page = success(rpc(&client, 2, list()).await)["page"].clone();
+        assert_eq!(page["data"][0]["item"]["relationship"], "unbound");
+        success(rpc(&client, 3, request("configuration/sourceWrite", json!({
+            "target":target,"expected_revision":page["document_revision"],
+            "mutation":{"kind":"config","mutation":{"unit":"plugin_package","binding":"demo","authored":{"enabled":true}}}
+        }))).await);
+        let page = success(rpc(&client, 4, list()).await)["page"].clone();
+        assert_eq!(page["data"][0]["item"]["relationship"], "owned");
+        assert_eq!(page["session"], Value::Null);
+        let refresh = |force| request("plugin/refresh", json!({"target":target,"binding":"demo","expected_revision":page["data"][0]["item"]["refresh_revision"],"force":force}));
+        assert_eq!(success(rpc(&client, 5, refresh(false)).await)["result"]["changed"], false);
+        assert_eq!(success(rpc(&client, 6, refresh(true)).await)["result"]["changed"], true);
+        let mcp = success(rpc(&client, 7, request("plugin/list", json!({"target":target,"binding":"demo","section":"mcp","limit":32}))).await);
+        assert_eq!(mcp["page"]["data"][0]["item"]["runs_on"], "execution_client");
+        assert_eq!(mcp["page"]["data"][0]["item"]["preparation"], "unprepared");
+        client.close().await;
+        detach_then_shutdown(&mut child).await;
+        assert!(child.wait().await.unwrap().success());
+    })).await;
 }
 
 #[tokio::test]
@@ -3711,9 +3754,9 @@ async fn app_server_websocket_authentication_framing_and_protocol_errors() {
         let old_offer = format!("rustx.app-server.v53, rustx-token.{}", driver::TOKEN);
         for offer in [
             None,
-            Some("rustx.app-server.v84"),
+            Some("rustx.app-server.v85"),
             Some(old_offer.as_str()),
-            Some("rustx.app-server.v84, rustx-token.wrong"),
+            Some("rustx.app-server.v85, rustx-token.wrong"),
         ] {
             let mut request = url.as_str().into_client_request().unwrap();
             if let Some(offer) = offer {
@@ -4307,7 +4350,7 @@ async fn driver_fails_pending_requests_with_the_transport_cause() {
                     |_: &Upgrade, mut response: Response| {
                         response.headers_mut().insert(
                             "sec-websocket-protocol",
-                            "rustx.app-server.v84".parse().unwrap(),
+                            "rustx.app-server.v85".parse().unwrap(),
                         );
                         Ok(response)
                     },
@@ -5653,7 +5696,7 @@ async fn app_server_ordinary_clients_have_equal_delivery_eligibility() {
             driver::try_socket(
                 &url,
                 &format!(
-                    "rustx.app-server.v84, {}, rustx-delivery-access.obsolete",
+                    "rustx.app-server.v85, {}, rustx-delivery-access.obsolete",
                     driver::credential_offer(driver::TOKEN)
                 )
             )
@@ -7398,6 +7441,7 @@ async fn server_sigkill_keeps_prior_client_binding_unavailable_after_restart() {
             &driver,
             82,
             Method::SessionInputsWrite {
+                plugin_edit: None,
                 session_id: session.clone(),
                 expected_revision: projection.revision,
                 session_config: Some(SessionInputChange::Replace(SessionConfigContent(

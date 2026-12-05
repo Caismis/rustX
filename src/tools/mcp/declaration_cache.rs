@@ -47,7 +47,11 @@ impl DeclarationKey {
 
         let credentials = binding.credentials.resolve().ok()?;
         let mut fingerprint = Fingerprint::new();
-        fingerprint.add(&serde_json::to_vec(binding).ok()?);
+        let mut semantic_binding = binding.clone();
+        if let Some(plugin) = &mut semantic_binding.plugin {
+            plugin.reference = None;
+        }
+        fingerprint.add(&serde_json::to_vec(&semantic_binding).ok()?);
         for secrets in [
             &credentials.environment,
             &credentials.headers,

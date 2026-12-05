@@ -214,6 +214,7 @@ impl Harness {
             policy: ToolInvocationPolicy::default(),
             permissions: None,
             tool_permissions: std::collections::BTreeMap::new(),
+            plugin: None,
         };
         let execution = if matches!(options.execution_owner, ExecutionOwner::Client) {
             let execution_root = directory.path().join("execution");
@@ -800,7 +801,8 @@ async fn task_input_uses_the_existing_questionnaire_owner() {
         requester.origin,
         crate::tools::types::ToolOrigin::Mcp {
             server_id: McpServerId::new(&harness.server),
-            source: None
+            source: None,
+            plugin: None,
         }
     );
     assert_eq!(requester.tool_name, harness.tool(TASK_INPUT_TOOL));

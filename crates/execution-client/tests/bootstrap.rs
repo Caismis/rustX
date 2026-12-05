@@ -3074,6 +3074,167 @@ fn file_tools_use_absolute_client_paths_and_protect_official_skills() {
 
 #[cfg(target_os = "linux")]
 #[test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "exercises package publication, leased launch and process settlement over the wire"
+)]
+fn plug641_p3_client_runs_a_bundled_executable_from_the_transferred_package() {
+    use base64::Engine as _;
+    use rustx_execution_protocol::mcp::{Launch, McpLaunchRoot, Reply, Request};
+    use rustx_execution_protocol::process::{OperationId, ProcessOperationKey};
+    use rustx_execution_protocol::skills::{
+        BatchEntry, ClientPluginRef, LeaseId, PackageCollection, Reply as PackageReply,
+        Request as PackageRequest,
+    };
+
+    let rig = rig_with(
+        [
+            Capability::Connection,
+            Capability::StdioMcp,
+            Capability::PluginPackages,
+        ]
+        .into(),
+    );
+    let (_home, home_path) = private_dir();
+    let mut child = client(&rig.bundle, &rig.workspace_path)
+        .env("HOME", &home_path)
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut connection = admit_pair(&rig, &mut child);
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let reference = ClientPluginRef {
+        authority: "a".repeat(64),
+        cache_key: "b".repeat(64),
+        lease: LeaseId::new_v4(),
+    };
+    let script = br#"#!/bin/sh
+set -eu
+[ "$PWD" = "$PLUGIN_DATA" ]
+[ "$1" = '--input=opaque/missing' ]
+[ "$2" = "$PLUGIN_ROOT" ]
+cat "${0%/*}/sibling" > "$PLUGIN_DATA/receipt"
+IFS= read -r request
+printf '%s\n' '{"jsonrpc":"2.0","id":0,"result":{"resultType":"complete","supportedVersions":["2025-06-18"],"capabilities":{"tools":{}},"ttlMs":0,"cacheScope":"private"}}'
+while IFS= read -r request; do :; done
+"#;
+    let batch = |path: &str, executable, content: &[u8]| BatchEntry::File {
+        path: path.into(),
+        executable,
+        data_base64: base64::engine::general_purpose::STANDARD.encode(content),
+    };
+    let mut transfer = |request| {
+        connection
+            .package_transfer_until(PackageCollection::Plugin, &request, deadline)
+            .unwrap()
+    };
+    assert_eq!(
+        transfer(PackageRequest::BeginSync {
+            authority: reference.authority.clone()
+        }),
+        PackageReply::SyncStarted
+    );
+    assert_eq!(
+        transfer(PackageRequest::BeginPackage {
+            version: reference.cache_key.clone()
+        }),
+        PackageReply::Accepted
+    );
+    assert_eq!(
+        transfer(PackageRequest::Entries {
+            entries: vec![
+                batch("plugin.json", false, br#"{"name":"fixture","version":"1"}"#),
+                batch("peer", true, script),
+                batch("sibling", false, b"bundled sibling"),
+            ]
+        }),
+        PackageReply::Accepted
+    );
+    assert!(matches!(
+        transfer(PackageRequest::PublishPlugin {
+            name: "fixture".into(),
+            version: Some("1".into()),
+            denied_paths: Vec::new(),
+        }),
+        PackageReply::Published { .. }
+    ));
+    assert_eq!(
+        transfer(PackageRequest::EndSync {
+            lease: Some(reference.lease)
+        }),
+        PackageReply::SyncEnded
+    );
+    let admission = connection.admission().clone();
+    let key = ProcessOperationKey {
+        incarnation: admission.server_incarnation,
+        session: admission.session,
+        instance: admission.instance,
+        generation: admission.generation,
+        operation: OperationId::new(),
+    };
+    let launch = Launch {
+        program: "./peer".into(),
+        args: vec!["--input=opaque/missing".into(), "${PLUGIN_ROOT}".into()],
+        cwd: "${PLUGIN_DATA}".into(),
+        environment: [("PATH".into(), "/usr/bin:/bin".into())].into(),
+        versions: vec!["2025-06-18".into()],
+        legacy_version: None,
+        root: McpLaunchRoot::Plugin(Box::new(reference.clone())),
+    };
+    let mut mcp = |request| connection.mcp_by(request, deadline, || Ok(())).unwrap();
+    assert_eq!(
+        mcp(Request::Open {
+            key: key.clone(),
+            source_id: "plugin:fixture:tools".into(),
+            launch
+        }),
+        Reply::Opening
+    );
+    loop {
+        match mcp(Request::State { key: key.clone() }) {
+            Reply::Ready { .. } => break,
+            Reply::Opening if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            reply => panic!("plugin failed to admit: {reply:?}"),
+        }
+    }
+    let receipt = home_path
+        .join("rustx")
+        .join(rustx_execution_protocol::skills::PLUGIN_DATA)
+        .join(&reference.authority)
+        .join("receipt");
+    assert_eq!(fs::read(receipt).unwrap(), b"bundled sibling");
+    assert!(!rig.workspace_path.join("peer").exists());
+
+    let lease = LeaseId::new_v4();
+    let mut transfer = |request| {
+        connection
+            .package_transfer_until(PackageCollection::Plugin, &request, deadline)
+            .unwrap()
+    };
+    assert_eq!(
+        transfer(PackageRequest::BeginSync {
+            authority: reference.authority.clone()
+        }),
+        PackageReply::SyncStarted
+    );
+    assert!(matches!(
+        transfer(PackageRequest::Retain {
+            version: reference.cache_key
+        }),
+        PackageReply::Retained { .. }
+    ));
+    assert_eq!(
+        transfer(PackageRequest::EndSync { lease: Some(lease) }),
+        PackageReply::SyncEnded
+    );
+    drop(connection);
+    expect_success(&mut child);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 #[allow(clippy::too_many_lines)] // Keep startup, disconnect, physical settlement and recovery in one proof.
 fn detaching_client_connection_stops_the_stdio_process_group() {
     use rustx_execution_protocol::mcp::{Launch, Reply, Request};
@@ -3103,7 +3264,7 @@ fn detaching_client_connection_stops_the_stdio_process_group() {
         environment: std::collections::BTreeMap::new(),
         versions: vec![rmcp::model::ProtocolVersion::V_2025_06_18.as_str().into()],
         legacy_version: None,
-        python_source: None,
+        root: rustx_execution_protocol::mcp::McpLaunchRoot::Workspace,
     };
     let deadline = Instant::now() + Duration::from_secs(10);
     assert!(matches!(
@@ -3217,7 +3378,7 @@ fn stdio_combined_shell_flags_allow_a_new_output_but_reject_missing_inputs() {
             environment: std::collections::BTreeMap::new(),
             versions: vec![rmcp::model::ProtocolVersion::V_2025_06_18.as_str().into()],
             legacy_version: None,
-            python_source: None,
+            root: rustx_execution_protocol::mcp::McpLaunchRoot::Workspace,
         };
         let deadline = Instant::now() + Duration::from_secs(10);
         assert!(matches!(
@@ -3251,7 +3412,7 @@ fn stdio_combined_shell_flags_allow_a_new_output_but_reject_missing_inputs() {
             environment: std::collections::BTreeMap::new(),
             versions: vec![rmcp::model::ProtocolVersion::V_2025_06_18.as_str().into()],
             legacy_version: None,
-            python_source: None,
+            root: rustx_execution_protocol::mcp::McpLaunchRoot::Workspace,
         };
         let missing_key = ProcessOperationKey {
             operation: OperationId::new(),
@@ -3366,7 +3527,7 @@ fn node_path_option_spellings_start_and_require_the_script() {
             environment: std::collections::BTreeMap::new(),
             versions: vec!["2025-06-18".into()],
             legacy_version: None,
-            python_source: None,
+            root: rustx_execution_protocol::mcp::McpLaunchRoot::Workspace,
         };
         let deadline = Instant::now() + Duration::from_secs(10);
         assert!(matches!(

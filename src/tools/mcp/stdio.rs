@@ -78,7 +78,9 @@ pub(crate) fn launch_spec(
                 .map(ToString::to_string)
                 .collect(),
             legacy_version: None,
-            python_source: Some(Box::new(source.key.clone())),
+            root: rustx_execution_protocol::mcp::McpLaunchRoot::ManagedPython(Box::new(
+                source.key.clone(),
+            )),
         }));
     }
     let McpTransportConfig::Stdio {
@@ -100,7 +102,21 @@ pub(crate) fn launch_spec(
             "Host credentials cannot be sent to a Client stdio MCP process".into(),
         ));
     }
-    let cwd = client_relative_cwd(workspace, cwd.as_deref())?;
+    let root = match &binding.plugin {
+        Some(plugin) => rustx_execution_protocol::mcp::McpLaunchRoot::Plugin(Box::new(
+            plugin.reference.clone().ok_or_else(|| {
+                McpError::Configuration(
+                    "Plugin stdio requires a retained package on the Execution Client".into(),
+                )
+            })?,
+        )),
+        None => rustx_execution_protocol::mcp::McpLaunchRoot::Workspace,
+    };
+    let cwd = if binding.plugin.is_some() {
+        cwd.clone().unwrap_or_default()
+    } else {
+        client_relative_cwd(workspace, cwd.as_deref())?
+    };
     let credentials = binding
         .credentials
         .resolve()
@@ -131,7 +147,7 @@ pub(crate) fn launch_spec(
         environment: explicit_environment,
         versions: preferred.iter().map(ToString::to_string).collect(),
         legacy_version: legacy.map(|version| version.to_string()),
-        python_source: None,
+        root,
     }))
 }
 
@@ -205,6 +221,11 @@ impl Session {
     ) -> Result<ClientTransportAdmission, McpError> {
         let cancellation = cancellation(signal.clone());
         let deadline = Instant::now() + STARTUP;
+        let command = credentials.redact(&launch.program.to_string_lossy());
+        let plugin = matches!(
+            launch.root,
+            rustx_execution_protocol::mcp::McpLaunchRoot::Plugin(_)
+        );
         let mut request = Request::Open {
             key: self.binding.key.clone(),
             source_id: source_id.to_owned(),
@@ -231,14 +252,16 @@ impl Session {
                 }
                 Reply::Opening => (),
                 Reply::StartupFailed { failure, stderr } => {
-                    let error = self.admission_error(failure);
+                    let error = self.admission_error(failure, &command, plugin);
                     let preview = match stderr {
                         StartupStderr::Complete { text } => credentials.redact(&text),
                         StartupStderr::Incomplete => "<incomplete stderr capture omitted>".into(),
                     };
                     return Err(super::connect::append_server_stderr(error, preview.trim()));
                 }
-                Reply::Failed(failure) => return Err(self.admission_error(failure)),
+                Reply::Failed(failure) => {
+                    return Err(self.admission_error(failure, &command, plugin));
+                }
                 _ => {
                     return Err(McpError::Discovery(
                         "Client stdio MCP closed during admission".into(),
@@ -256,8 +279,17 @@ impl Session {
         }
     }
 
-    fn admission_error(&self, failure: Failure) -> McpError {
+    fn admission_error(&self, failure: Failure, command: &str, plugin: bool) -> McpError {
         match failure {
+            Failure::Spawn if !command.is_empty() => {
+                let mut message = format!(
+                    "The Execution Client could not start {command:?}. Ensure the command and its interpreter are installed and executable on the Execution Client."
+                );
+                if plugin {
+                    message.push_str(" Package-relative commands must resolve inside the plugin.");
+                }
+                McpError::Discovery(message)
+            }
             Failure::UnsupportedRevision => McpError::ProtocolCompatibility(
                 "Client stdio MCP found no compatible revision".into(),
             ),

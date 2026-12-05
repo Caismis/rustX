@@ -540,6 +540,7 @@ mod tests {
                     policy: crate::tools::types::ToolInvocationPolicy::default(),
                     permissions: None,
                     tool_permissions: std::collections::BTreeMap::new(),
+                    plugin: None,
                 };
                 assert_eq!(
                     binding.http_header_value(template).unwrap(),

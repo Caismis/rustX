@@ -22,7 +22,7 @@ it("CFG3 reconnect reconstructs published and admitted generations without repla
   assert.equal(reconnect.attempt?.executionSettings?.resource_revision, "7");
 });
 
-it("CFG3 Plugins are native profile facts, independent of observations and current Todo state", () => {
+it("CFG3 Extensions are native profile facts, independent of observations and current Todo state", () => {
   const absent = replaceFromSnapshot(snapshot({
     effective_plugins: { goal: null, agent_status: null, todo: null },
     statuses: [agentStatus({ status_message_id: "m1", sections: [temporalSection()] })],

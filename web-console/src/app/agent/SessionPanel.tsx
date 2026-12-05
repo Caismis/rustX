@@ -3,6 +3,7 @@ import { useCallback, useEffect, useId, useMemo, useRef, useSyncExternalStore, t
 import type { AppServerClient } from '../../client/app-server';
 import { useTranslation } from '../../locale/react';
 import { observeComposition } from '../../presentation/primitives/keyboard-composition';
+import { SessionPlugins } from '../resources/plugins/SessionPlugins';
 import { BackgroundJobs } from './BackgroundJobs';
 import { SubagentsProgress, SubagentsSection, useHasSessionSubagents } from './SessionPanelSubagents';
 import { WorkingDirectory } from './WorkingDirectory';
@@ -112,6 +113,7 @@ export function SessionPanel({ client, sessionId }: { client: AppServerClient; s
  </div>
  </div>
  </section>
+ <SessionPlugins client={client} sessionId={sessionId} />
  {hasSubagents && ( <section className="sp-section pt-[4px] pb-[6px] has-[>.sp-body>[data-slot]:empty]:hidden has-[>.sp-body>[data-slot]>[data-slot]:only-child:empty]:hidden [[.sp-section:not(:has(>.sp-body>[data-slot]:empty)):not(:has(>.sp-body>[data-slot]>[data-slot]:only-child:empty))~&]:not-has-[>.sp-body>[data-slot]:empty]:not-has-[>.sp-body>[data-slot]>[data-slot]:only-child:empty]:mt-[2px] [[.sp-section:not(:has(>.sp-body>[data-slot]:empty)):not(:has(>.sp-body>[data-slot]>[data-slot]:only-child:empty))~&]:not-has-[>.sp-body>[data-slot]:empty]:not-has-[>.sp-body>[data-slot]>[data-slot]:only-child:empty]:pt-[8px] [[.sp-section:not(:has(>.sp-body>[data-slot]:empty)):not(:has(>.sp-body>[data-slot]>[data-slot]:only-child:empty))~&]:not-has-[>.sp-body>[data-slot]:empty]:not-has-[>.sp-body>[data-slot]>[data-slot]:only-child:empty]:[border-top:0.5px_solid_var(--dsw-alias-border-l2)]" aria-labelledby={subagentsTitleId} data-session-panel-section="subagents">
  <div className="flex items-center gap-[8px] min-h-[24px] px-[6px]">
  <h2 id={subagentsTitleId} className="flex-[0_1_auto] min-w-0 m-0 overflow-hidden [color:var(--dsw-alias-label-secondary)] [font:var(--dsw-font-xxs-12)] font-medium text-ellipsis whitespace-nowrap">{tx('common:subagents.list')}</h2>

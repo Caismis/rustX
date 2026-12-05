@@ -371,7 +371,8 @@ async fn one_folder_serves_multiple_tools_through_one_server_identity() {
             definition.origin,
             ToolOrigin::Mcp {
                 server_id: python_server_id("calc"),
-                source: None
+                source: None,
+                plugin: None,
             },
             "managed Python tools carry generic MCP provenance"
         );
@@ -820,6 +821,7 @@ async fn bound_stdio_startup_stderr_is_redacted_or_omitted() {
             policy: ToolInvocationPolicy::default(),
             permissions: None,
             tool_permissions: std::collections::BTreeMap::new(),
+            plugin: None,
         };
         let Err(McpError::Discovery(diagnostic)) = tokio::time::timeout(
             LIVENESS,
@@ -1163,7 +1165,8 @@ def greet(name: str) -> str:
         definition.origin,
         ToolOrigin::Mcp {
             server_id: server.server_id.clone(),
-            source: None
+            source: None,
+            plugin: None,
         },
         "the managed tool keeps canonical generic MCP provenance"
     );

@@ -2,6 +2,7 @@ import { traceFieldKey } from '../../../protocol/app-server/trace-identity.ts';
 import { attemptIdentityField, attemptIdentitySourceKey } from '../../../protocol/app-server/attempt-identity.ts';
 import { contentRefKey } from '../../../protocol/app-server/content-identity.ts';
 import { ContentCache } from '../../../protocol/app-server/content-cache.ts';
+import { compactDiagnostic } from '../diagnostic-text.ts';
 import { materializeSource } from '../../../protocol/app-server/source-observation.ts';
 import { isAttemptActive } from "../presentation/state.ts";
 import { archiveDestination } from "../app-server/archive.ts";
@@ -62,11 +63,11 @@ export interface DispatcherContext {
 const NO_CURRENT_WORKSPACE = 'No Session is focused, so there is no current Workspace. Name one with /settings workspace "<path>" repairs.';
 
 export class CommandDispatcher {
-  readonly #occupancyCuts = new WeakMap<AppServerSession, {domain:string;cut:import('../../../protocol/app-server/v84.ts').CheckpointReadCut}>();
-  readonly #attemptCuts=new WeakMap<AppServerSession,{identity:string;cut:import('../../../protocol/app-server/v84.ts').CheckpointReadCut}>();
+  readonly #occupancyCuts = new WeakMap<AppServerSession, {domain:string;cut:import('../../../protocol/app-server/v85.ts').CheckpointReadCut}>();
+  readonly #attemptCuts=new WeakMap<AppServerSession,{identity:string;cut:import('../../../protocol/app-server/v85.ts').CheckpointReadCut}>();
   #inspectionView = {};
-  readonly #observationPages = new WeakMap<AppServerSession, import('../../../protocol/app-server/v84.ts').CheckpointPage>();
-  readonly #agentPages = new WeakMap<AppServerSession, import('../../../protocol/app-server/v84.ts').CheckpointPage>();
+  readonly #observationPages = new WeakMap<AppServerSession, import('../../../protocol/app-server/v85.ts').CheckpointPage>();
+  readonly #agentPages = new WeakMap<AppServerSession, import('../../../protocol/app-server/v85.ts').CheckpointPage>();
   #context: DispatcherContext;
   // A retained command is one submission until its response is classified.
   // Other controls and commands (including on a replacement attachment) remain usable.
@@ -105,6 +106,7 @@ export class CommandDispatcher {
    */
   async submit(line: string): Promise<CommandOutcome> {
     const globalCommand = parseCommandLine(line);
+    if (globalCommand?.name === "/plugins") return globalCommand.argument ? usage("/plugins") : { kind: "plugins" };
     if (globalCommand?.name === "/settings") {
       try { return await this.#settings(globalCommand.argument); } catch (error) { return failure(error); }
     }
@@ -300,8 +302,11 @@ export class CommandDispatcher {
           return await this.#tree(session);
         case "/tools":
           return inspect("Tools", renderTools(state));
-        case "/skills":
-          return inspect("Skills", renderSkills(state));
+        case "/skills": {
+          try { await session.ensurePluginSkillOrigins(true); }
+          catch (error) { return inspect('Skills', `${renderSkills(session.state)}\nPlugin origins unavailable · ${compactDiagnostic(error)}`); }
+          return inspect('Skills', renderSkills(session.state));
+        }
         case "/todos":
           return inspect(
             "Todos",
@@ -591,7 +596,7 @@ export class CommandDispatcher {
     const usage = transient("error", 'usage: /settings [repairs] | [user | workspace ["<canonical absolute path>"]] [repairs | rescan | approval plan|automatic|full_access|inherit]');
     if (words.length === 1 && words[0] === "repairs") return this.#repairs("current");
     const owner = words.shift() ?? "user";
-    let target: import("../../../protocol/app-server/v84.ts").SourceTarget;
+    let target: import("../../../protocol/app-server/v85.ts").SourceTarget;
     if (owner === "user") target = { kind: "user" };
     else if (owner === "workspace" && words[0] === "repairs" && words.length === 1) return this.#repairs("current workspace");
     else if (owner === "workspace" && words[0]) target = { kind: "workspace", directory: words.shift()! };
@@ -629,10 +634,10 @@ export class CommandDispatcher {
    * retarget it, and a result from a replaced App Server is never shown.
    */
   async #repairs(
-    target: import("../../../protocol/app-server/v84.ts").SourceTarget | "current" | "current workspace",
+    target: import("../../../protocol/app-server/v85.ts").SourceTarget | "current" | "current workspace",
   ): Promise<CommandOutcome> {
     const { host, session } = this.#context;
-    let workspace: import("../../../protocol/app-server/v84.ts").SourceTarget | undefined;
+    let workspace: import("../../../protocol/app-server/v85.ts").SourceTarget | undefined;
     if (typeof target === "string") {
       if (session !== undefined) {
         const { summary } = await host.client.call("session/summary", { session_id: session.sessionId }, "session_summary");

@@ -2,7 +2,7 @@
 //! unsent draft; a single supervisor coalesces replacements while old physical
 //! owners settle. A claim removes the slot under that same lock, once.
 use super::composition::{
-    McpInitialSubmission, SubmissionIntent, admitted_source_demand, captured_mcp_bindings,
+    McpInitialSubmission, SubmissionIntent, admitted_source_demand, session_mcp_bindings,
 };
 use super::configuration::{AdmittedSessionConfig, UserConfigManager};
 use crate::capabilities::{McpPreparation, McpPreparationState, ToolSourceId};
@@ -50,8 +50,8 @@ impl Inputs {
             &paths.workflows,
             paths.managed_python.clone(),
         );
-        let mut bindings = captured_mcp_bindings(&paths.config, &paths.credentials)
-            .map_err(|error| error.to_string())?;
+        let mut bindings =
+            session_mcp_bindings(paths, &paths.credentials).map_err(|error| error.to_string())?;
         bindings.retain(|id, _| demand.sources.contains(&ToolSourceId::Mcp(id.clone())));
         let physical = std::fs::metadata(&paths.workspace).map_err(|error| error.to_string())?;
         Ok(Self {

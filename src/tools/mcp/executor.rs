@@ -11,11 +11,13 @@ use crate::runtime::identity::{McpServerId, ToolId};
 use crate::tools::deadline::ToolProgressCapability;
 use crate::tools::executor::{ToolExecutionContext, ToolExecutor};
 use crate::tools::types::{
-    ToolDefinition, ToolInvocation, ToolInvocationPolicy, ToolOrigin, ToolReplayPolicy,
+    PluginToolOrigin, ToolDefinition, ToolInvocation, ToolInvocationPolicy, ToolOrigin,
+    ToolReplayPolicy,
 };
 
 use super::generation::McpRuntimeBinding;
 use super::invocation::McpCallIdentity;
+use super::names::PluginAliasTable;
 use super::result::{failed_mcp, mcp_empty_terminal};
 use super::runtime::McpServerRuntime;
 use super::{McpError, bound_error, connection, identity};
@@ -280,6 +282,7 @@ pub fn definitions(
                 origin: ToolOrigin::Mcp {
                     server_id: server_id.clone(),
                     source: None,
+                    plugin: None,
                 },
             };
             (
@@ -299,20 +302,34 @@ pub fn definitions(
 /// generation. The generation owner remains with the candidate or published
 /// capability state; each executor acquires a short explicit execution lease
 /// when it runs.
+///
+/// `origin` and `aliases` describe a plugin-generated registration. A plugin
+/// tool keeps its raw remote name for routing, `ToolId` and exact-tool
+/// permissions, while the model sees the allocated exposed name.
 pub(crate) fn definitions_owned(
     server_id: &McpServerId,
     policy: ToolInvocationPolicy,
     binding: &McpRuntimeBinding,
     tools: Vec<CanonicalMcpTool>,
+    origin: Option<&super::PluginServerOrigin>,
+    aliases: Option<&PluginAliasTable>,
 ) -> Vec<(ToolDefinition, Arc<dyn ToolExecutor>)> {
     tools
         .into_iter()
         .map(|tool| {
             let executor = Arc::new(McpToolExecutor::new_owned(binding.clone(), tool.clone()));
             let id = ToolId::new(mcp_tool_id(server_id, &tool.name));
+            let exposed = if origin.is_some() {
+                aliases
+                    .and_then(|table| table.get(&(server_id.clone(), tool.name.clone())))
+                    .expect("every admitted plugin MCP tool has an allocated alias")
+                    .clone()
+            } else {
+                tool.name.clone()
+            };
             let definition = ToolDefinition {
                 id,
-                name: tool.name.clone(),
+                name: exposed,
                 description: tool.description,
                 input_schema: tool.input_schema.into(),
                 execution_policy: policy.execution,
@@ -320,6 +337,13 @@ pub(crate) fn definitions_owned(
                 origin: ToolOrigin::Mcp {
                     server_id: server_id.clone(),
                     source: None,
+                    plugin: origin.map(|origin| {
+                        Box::new(PluginToolOrigin {
+                            provenance: origin.provenance.clone(),
+                            raw_server: origin.raw_server.clone(),
+                            raw_tool: tool.name.clone(),
+                        })
+                    }),
                 },
             };
             (definition, executor as Arc<dyn ToolExecutor>)
@@ -342,7 +366,7 @@ pub(crate) fn with_binding_permissions(
     {
         *source = Some("workspace".to_owned());
     }
-    let remote_name = definition.name.clone();
+    let remote_name = definition.source_local_name().to_owned();
     let mut registration = crate::tools::executor::ToolRegistration::plain(definition, executor);
     if let Some(set) = binding
         .tool_permissions
@@ -401,7 +425,7 @@ pub fn source_tool_identity(
 ) -> crate::runtime::identity::SourceToolIdentity {
     identity::mcp_tool_identity(
         &source_server_id(source),
-        &definition.name,
+        definition.source_local_name(),
         &definition.description,
         &definition.input_schema,
         definition.execution_policy,
@@ -415,15 +439,24 @@ pub(crate) fn definitions_owned_for_source(
     policy: ToolInvocationPolicy,
     binding: &McpRuntimeBinding,
     tools: Vec<CanonicalMcpTool>,
+    origin: Option<&super::PluginServerOrigin>,
+    aliases: Option<&PluginAliasTable>,
 ) -> Vec<(ToolDefinition, Arc<dyn ToolExecutor>)> {
-    definitions_owned(server_id, policy, binding, tools)
+    definitions_owned(server_id, policy, binding, tools, origin, aliases)
         .into_iter()
         .map(|(mut definition, executor)| {
             definition.origin = match source {
-                crate::capabilities::ToolSourceId::Mcp(id) => ToolOrigin::Mcp {
-                    server_id: id.clone(),
-                    source: None,
-                },
+                crate::capabilities::ToolSourceId::Mcp(id) => {
+                    let plugin = match &definition.origin {
+                        ToolOrigin::Mcp { plugin, .. } => plugin.clone(),
+                        _ => None,
+                    };
+                    ToolOrigin::Mcp {
+                        server_id: id.clone(),
+                        source: None,
+                        plugin,
+                    }
+                }
                 crate::capabilities::ToolSourceId::ManagedPython(package) => {
                     ToolOrigin::ManagedPython {
                         package: package.clone(),

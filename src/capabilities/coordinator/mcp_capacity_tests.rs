@@ -48,6 +48,7 @@ fn configure(inputs: &mut CapabilityResourceInputs, phase: &str, count: usize) {
                 credentials: crate::credentials::SourceCredentials::default(),
                 permissions: None,
                 tool_permissions: BTreeMap::new(),
+                plugin: None,
             },
         );
     }

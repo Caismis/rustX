@@ -207,6 +207,65 @@ pub fn valid_entry_batch(entries: &[BatchEntry]) -> bool {
 /// The Server's unique identifier for one completed catalog capture.
 pub type LeaseId = uuid::Uuid;
 
+/// Client-owned storage for the shared package exchange.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PackageCollection {
+    /// The native User Skill collection.
+    Skill,
+    /// Product-owned plugin storage, outside plugin discovery.
+    Plugin,
+}
+
+/// Fixed Client product directory for retained plugin packages.
+pub const PLUGIN_CACHE: &str = ".rustx-plugin-cache";
+/// Fixed Client product directory for writable installation data.
+pub const PLUGIN_DATA: &str = ".rustx-plugin-data";
+
+/// The exact package pinned by a completed exchange on this Client.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClientPluginRef {
+    /// Digest of the stable installation identity.
+    pub authority: String,
+    /// Digest of the exact release and refresh identity.
+    pub cache_key: String,
+    /// Lease accepted by the Client before a launch can use it.
+    pub lease: LeaseId,
+}
+
+/// The metadata operations needed to read a retained plugin descriptor.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub enum PluginRead {
+    /// A standard package marker's metadata.
+    Metadata {
+        /// Path relative to the retained root.
+        path: PathBuf,
+    },
+    /// One page of a standard component directory.
+    Directory {
+        /// Path relative to the retained root.
+        path: PathBuf,
+        /// Page offset.
+        offset: u32,
+        /// Maximum number of entries.
+        limit: u32,
+        /// Revision of the first page.
+        revision: Option<String>,
+    },
+    /// One page of a standard marker file.
+    Range {
+        /// Path relative to the retained root.
+        path: PathBuf,
+        /// File offset.
+        offset: crate::DecimalU64,
+        /// Maximum number of bytes.
+        max_bytes: u32,
+        /// Stamp verified before the read.
+        revision: Option<String>,
+    },
+}
+
 /// An inquiry addressed to the Client's fixed User root.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
@@ -214,28 +273,46 @@ pub enum Request {
     /// Return the Client's local `~/rustx` and, if requested, inspect one
     /// freshly generated root-identity probe. Only the reserved probe name
     /// form is accepted; this is not an arbitrary file reader.
-    Root { probe: Option<String> },
+    Root {
+        probe: Option<String>,
+    },
     /// Inspect the Client-selected root directory itself, without reading files.
     RootIdentity,
     /// Return the locally resolved official collection and inspect only a
     /// reserved, fresh probe directly beneath it when requested.
-    Collection { probe: Option<String> },
+    Collection {
+        probe: Option<String>,
+    },
     /// Inspect package directory identities and their fixed `SKILL.md` files
     /// when the Client can rule out nested mounts. No arbitrary leaf path or
     /// file contents can be requested.
-    Packages { packages: Vec<PathBuf> },
+    Packages {
+        packages: Vec<PathBuf>,
+    },
     /// Inspect only named, collection-root Markdown files; no file body is read.
-    Standalone { names: Vec<String> },
+    Standalone {
+        names: Vec<String>,
+    },
     /// Hash only the named package's `SKILL.md`, with a fixed byte budget.
-    Digest { package: PathBuf },
+    Digest {
+        package: PathBuf,
+    },
     /// Enter one authority's owned cache and acquire its nonblocking sync lock.
-    BeginSync { authority: String },
+    BeginSync {
+        authority: String,
+    },
     /// Start a private stage if the opaque version key is still available.
-    BeginPackage { version: String },
+    BeginPackage {
+        version: String,
+    },
     /// Provisionally pin an existing immutable version in the current sync.
-    Retain { version: String },
+    Retain {
+        version: String,
+    },
     /// Create a bounded ordered group of directories and complete small files.
-    Entries { entries: Vec<BatchEntry> },
+    Entries {
+        entries: Vec<BatchEntry>,
+    },
     /// Open one new package-relative file in the private stage.
     BeginFile {
         path: PathBuf,
@@ -250,15 +327,59 @@ pub enum Request {
     },
     /// Close the current file after exactly its declared bytes were received.
     EndFile,
+    /// Snapshot a package already in the admitted Workspace into the current
+    /// private plugin stage without sending its assets across the connection.
+    CaptureWorkspace {
+        /// Immediate installation directory beneath `.agents/plugins`.
+        installation: String,
+        /// Standing authority of the admitted Workspace.
+        workspace_authority: String,
+    },
+    BeginPluginInstallation {
+        workspace_authority: String,
+    },
+    CapturePluginImport {
+        relative_directory: PathBuf,
+        workspace_authority: String,
+    },
+    PublishPluginInstallation {
+        binding: String,
+        workspace_authority: String,
+        manifest_digest: String,
+        denied_paths: Vec<PathBuf>,
+    },
+    RemovePluginInstallation {
+        binding: String,
+        workspace_authority: String,
+        installation_revision: String,
+    },
+    WorkspacePluginFileMode {
+        path: PathBuf,
+        workspace_authority: String,
+        revision: String,
+    },
     /// Publish the complete stage under its immutable version key.
     Publish,
+    /// Publish a plugin only after checking the manifest identity in the stage.
+    PublishPlugin {
+        /// Expected declared plugin name.
+        name: String,
+        /// Expected opaque version, if declared.
+        version: Option<String>,
+        /// Bounded preview of uncontained paths omitted from the copy.
+        denied_paths: Vec<PathBuf>,
+    },
     /// Discard a private stage, without deleting a published package.
     AbortPackage,
     /// Release the authority lock, keeping provisional pins only for a
     /// successful catalog capture identified by its lease.
-    EndSync { lease: Option<LeaseId> },
+    EndSync {
+        lease: Option<LeaseId>,
+    },
     /// Release every version pinned by this completed capture.
-    ReleaseLease { lease: LeaseId },
+    ReleaseLease {
+        lease: LeaseId,
+    },
 }
 
 /// Evidence from opening the fresh identity probe as a regular file.
@@ -289,12 +410,36 @@ pub struct PackageIdentity {
     pub marker: EntryIdentity,
 }
 
+/// Maximum number of denied plugin paths retained for diagnostics.
+pub const MAX_PLUGIN_DENIALS: usize = 8;
+/// Host-owned report stored inside an imported installation.
+pub const PLUGIN_IMPORT_DENIALS: &str = ".rustx-plugin-import-denials.json";
+/// JSON may escape quotes and backslashes in each relative path.
+pub const MAX_PLUGIN_DENIAL_BYTES: u64 =
+    (MAX_PLUGIN_DENIALS * (2 * MAX_PACKAGE_PATH_BYTES + 3) + 2) as u64;
+
+/// Validate the bounded preview of paths skipped during plugin capture.
+#[must_use]
+pub fn valid_plugin_denials(paths: &[PathBuf]) -> bool {
+    paths.len() <= MAX_PLUGIN_DENIALS && paths.iter().all(|path| valid_package_path(path))
+}
+
 /// The result of an inquiry.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub enum Reply {
+    PluginInstallationChanged,
+    PluginCaptured {
+        denied_paths: Vec<PathBuf>,
+    },
+    PluginFileMode {
+        executable: bool,
+    },
     /// The Client-local `~/rustx` and optional proof for the requested probe.
-    Root { path: PathBuf, probe: Option<Probe> },
+    Root {
+        path: PathBuf,
+        probe: Option<Probe>,
+    },
     /// The locally selected root and its optional no-follow directory identity.
     RootIdentity {
         path: PathBuf,
@@ -316,7 +461,9 @@ pub enum Reply {
         identities: Vec<Option<EntryIdentity>>,
     },
     /// The digest, or `None` when the instruction file is missing or too big.
-    Digest { digest: Option<Sha256Hex> },
+    Digest {
+        digest: Option<Sha256Hex>,
+    },
     /// The authority lock is held by this binding.
     SyncStarted,
     /// Another binding is synchronizing the same authority; no work started.
@@ -327,10 +474,14 @@ pub enum Reply {
     Retained {
         package: PathBuf,
         bytes: crate::DecimalU64,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        denied_paths: Vec<PathBuf>,
     },
     /// The immutable package was published; path is relative to the Client's
     /// official User Skill collection and names the package directory.
-    Published { package: PathBuf },
+    Published {
+        package: PathBuf,
+    },
     /// An immutable version already exists; no published bytes were changed.
     VersionExists,
     /// The authority lock and private stage were released.

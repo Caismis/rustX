@@ -13,9 +13,11 @@ use crate::app_server::rpc_error::{
 };
 use crate::local_runtime::{
     configuration::settings::{SettingsError, SourceTarget},
+    plugin_management::{PluginDirectoryOperation, PluginListTarget},
     session::SessionId,
     session_runtime_manager::{
-        LocalExecutionEndpoint, SessionRuntimeManager, SourceCatalogExecution,
+        LocalExecutionEndpoint, PluginRefreshError, SessionRuntimeManager, SourceCatalogExecution,
+        client_import, is_plugin_config,
     },
 };
 
@@ -23,6 +25,21 @@ use crate::local_runtime::{
 enum PrivateCatalogAccess {
     ReadOnly,
     Tools,
+}
+
+fn plugin_scope(target: &PluginListTarget) -> (SourceTarget, Option<SessionId>) {
+    match target {
+        PluginListTarget::User | PluginListTarget::Session { .. } => (SourceTarget::User, None),
+        PluginListTarget::Workspace {
+            directory,
+            execution_session,
+        } => (
+            SourceTarget::Workspace {
+                directory: directory.clone(),
+            },
+            execution_session.clone(),
+        ),
+    }
 }
 
 fn workspace_catalog_endpoint(
@@ -53,6 +70,67 @@ fn workspace_catalog_endpoint(
 }
 
 impl AppServerConnection {
+    async fn write_plugin_directory(
+        &self,
+        target: SourceTarget,
+        session: Option<SessionId>,
+        expected: String,
+        operation: PluginDirectoryOperation,
+        owner: ServerOperation,
+    ) -> Result<MethodResult, RpcError> {
+        let source_client = client_import(&operation);
+        let binding_target = if let Some((workspace, source_session)) = source_client {
+            if let Some(directory) = target.workspace() {
+                if directory != workspace || session.as_ref() != source_session {
+                    return Err(domain(ErrorData::InvalidParams));
+                }
+                (target.clone(), session)
+            } else {
+                if session.is_some() {
+                    return Err(domain(ErrorData::InvalidParams));
+                }
+                (
+                    SourceTarget::Workspace {
+                        directory: workspace.to_path_buf(),
+                    },
+                    source_session.cloned(),
+                )
+            }
+        } else {
+            (target.clone(), session)
+        };
+        self.with_catalog_execution(
+            binding_target.0,
+            binding_target.1,
+            owner,
+            PrivateCatalogAccess::ReadOnly,
+            move |manager, binding_target, execution, owner| async move {
+                let endpoint = workspace_catalog_endpoint(&manager, &binding_target, &execution)?;
+                let client_source = client_import(&operation).is_some();
+                tokio::task::spawn_blocking(move || {
+                    let _owner = owner;
+                    let (receipt, diagnostics) = manager
+                        .write_plugin_directory(
+                            &target,
+                            target.workspace().and(endpoint.as_ref()),
+                            client_source.then(|| endpoint.clone()).flatten(),
+                            &expected,
+                            operation,
+                        )
+                        .map_err(source_error)?;
+                    Ok(MethodResult::SourcesWritten {
+                        revision: receipt.revision,
+                        configuration_revision: receipt.configuration_revision,
+                        diagnostics,
+                    })
+                })
+                .await
+                .map_err(|_| domain(ErrorData::CommittedDurabilityUncertain))?
+            },
+        )
+        .await
+    }
+
     async fn validate_catalog_session(
         &self,
         target: &crate::local_runtime::configuration::settings::SourceTarget,
@@ -497,27 +575,36 @@ impl AppServerConnection {
                     return Ok(MethodResult::McpSource {
                         authority:
                             crate::app_server::protocol::WorkspaceCatalogAuthority::Authoring,
+                        plugins: Vec::new(),
+                        plugins_truncated: false,
                         source: None,
                     });
                 };
-                let source = tokio::task::spawn_blocking(move || {
+                let manager = self.host.manager().clone();
+                let (source, plugins, plugins_truncated) = tokio::task::spawn_blocking(move || {
                     let document =
                         crate::local_runtime::configuration::capture::read_bound_mcp(&endpoint)
                             .map_err(|_| domain(ErrorData::ExecutionUnavailable))?;
                     let path = endpoint
                         .workspace()
                         .join(crate::local_runtime::mcp_resources::WORKSPACE_DOCUMENT);
-                    Ok::<_, RpcError>(
-                        crate::local_runtime::configuration::settings::mcp_document_view(
-                            path,
-                            document.as_deref(),
-                        ),
-                    )
+                    let source = crate::local_runtime::configuration::settings::mcp_document_view(
+                        path,
+                        document.as_deref(),
+                    );
+                    let (plugins, truncated) = manager.bound_plugin_mcp_definitions(
+                        &target,
+                        &endpoint,
+                        source.authored.as_ref(),
+                    );
+                    Ok::<_, RpcError>((source, plugins, truncated))
                 })
                 .await
                 .map_err(|_| domain(ErrorData::OperationFailed))??;
                 Ok(MethodResult::McpSource {
                     authority: crate::app_server::protocol::WorkspaceCatalogAuthority::Client,
+                    plugins,
+                    plugins_truncated,
                     source: Some(source),
                 })
             }
@@ -739,14 +826,117 @@ impl AppServerConnection {
                     .map_err(|_| domain(ErrorData::OperationFailed))??;
                 Ok(MethodResult::WorkflowCheckReportReleased {})
             }
+            Method::PluginList(request) => {
+                let (target, session) = plugin_scope(&request.target);
+                self.with_catalog_execution(
+                    target,
+                    session,
+                    request_owner,
+                    PrivateCatalogAccess::ReadOnly,
+                    move |manager, source, execution, owner| async move {
+                        let endpoint = workspace_catalog_endpoint(&manager, &source, &execution)?;
+                        tokio::task::spawn_blocking(move || {
+                            let _owner = owner;
+                            let page = manager
+                                .list_plugins(request, &source, endpoint.as_deref())
+                                .map_err(source_error)?;
+                            Ok(MethodResult::Plugins {
+                                page: Box::new(page),
+                            })
+                        })
+                        .await
+                        .map_err(|_| domain(ErrorData::OperationFailed))?
+                    },
+                )
+                .await
+            }
+            Method::PluginRefresh(request) => {
+                let (target, session) = plugin_scope(&request.target);
+                self.with_catalog_execution(
+                    target,
+                    session,
+                    request_owner,
+                    PrivateCatalogAccess::ReadOnly,
+                    move |manager, source, execution, owner| async move {
+                        let endpoint = workspace_catalog_endpoint(&manager, &source, &execution)?;
+                        tokio::task::spawn_blocking(move || {
+                            let _owner = owner;
+                            manager
+                                .refresh_plugin(&request, &source, endpoint.as_deref())
+                                .map(|result| MethodResult::PluginRefreshed { result })
+                                .map_err(|error| match error {
+                                    PluginRefreshError::Source(error) => source_error(error),
+                                    PluginRefreshError::Session(error) => {
+                                        super::super::rpc_error::session_input_error(error)
+                                    }
+                                })
+                        })
+                        .await
+                        .map_err(|_| domain(ErrorData::CommittedDurabilityUncertain))?
+                    },
+                )
+                .await
+            }
             Method::SourcesWrite {
                 target,
+                execution_session,
                 expected_revision,
                 mutation,
             } => {
                 use crate::local_runtime::configuration::settings::SourceMutation;
                 use crate::local_runtime::workflow_authoring::WorkflowEdit;
                 let mutation = match mutation {
+                    SourceMutation::PluginDirectory { operation } => {
+                        return self
+                            .write_plugin_directory(
+                                target,
+                                execution_session,
+                                expected_revision,
+                                operation,
+                                request_owner,
+                            )
+                            .await;
+                    }
+                    SourceMutation::Config { mutation }
+                        if is_plugin_config(&mutation) || execution_session.is_some() =>
+                    {
+                        if execution_session.is_some() && target.workspace().is_none() {
+                            return Err(domain(ErrorData::InvalidParams));
+                        }
+                        return self
+                            .with_catalog_execution(
+                                target,
+                                execution_session,
+                                request_owner,
+                                PrivateCatalogAccess::ReadOnly,
+                                move |manager, target, execution, owner| async move {
+                                    let endpoint =
+                                        workspace_catalog_endpoint(&manager, &target, &execution)?;
+                                    tokio::task::spawn_blocking(move || {
+                                        let _owner = owner;
+                                        let receipt = manager
+                                            .write_plugin_config(
+                                                &target,
+                                                endpoint.as_deref(),
+                                                &expected_revision,
+                                                mutation,
+                                            )
+                                            .map_err(source_error)?;
+                                        Ok(MethodResult::SourcesWritten {
+                                            revision: receipt.revision,
+                                            configuration_revision: receipt.configuration_revision,
+                                            diagnostics: Vec::new(),
+                                        })
+                                    })
+                                    .await
+                                    .map_err(|_| domain(ErrorData::CommittedDurabilityUncertain))?
+                                },
+                            )
+                            .await;
+                    }
+                    _ if execution_session.is_some() => {
+                        return Err(domain(ErrorData::InvalidParams));
+                    }
                     SourceMutation::GlobalGuidance { document } => {
                         SourceMutation::GlobalGuidance { document }
                     }
@@ -812,6 +1002,7 @@ impl AppServerConnection {
                 Ok(MethodResult::SourcesWritten {
                     revision: receipt.revision,
                     configuration_revision: receipt.configuration_revision,
+                    diagnostics: Vec::new(),
                 })
             }
             Method::SessionInputsWrite {
@@ -819,6 +1010,7 @@ impl AppServerConnection {
                 expected_revision,
                 session_config,
                 session_resources,
+                plugin_edit,
             } => {
                 let revision = self
                     .host
@@ -828,6 +1020,7 @@ impl AppServerConnection {
                         expected_revision,
                         session_config,
                         session_resources,
+                        plugin_edit,
                         request_owner,
                     )
                     .await

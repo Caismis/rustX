@@ -17,9 +17,9 @@ use base64::Engine as _;
 use rustix::fs::{AtFlags, FlockOperation, Mode, OFlags};
 use rustx_confined_fs::PackageDirectory;
 use rustx_execution_protocol::skills::{
-    BatchEntry, CACHE_DIRECTORY as CACHE, CACHE_LOCK, LeaseId, MAX_BATCH_BYTES,
-    MAX_PACKAGE_ENTRIES, MAX_SKILL_BYTES, MAX_SKILL_CHUNK_BYTES, MAX_SYNC_BYTES, Reply, Request,
-    valid_cache_id, valid_entry_batch, valid_package_path,
+    BatchEntry, CACHE_DIRECTORY as CACHE, CACHE_LOCK, ClientPluginRef, LeaseId, MAX_BATCH_BYTES,
+    MAX_PACKAGE_ENTRIES, MAX_SKILL_BYTES, MAX_SKILL_CHUNK_BYTES, MAX_SYNC_BYTES, PLUGIN_CACHE,
+    PackageCollection, Reply, Request, valid_cache_id, valid_entry_batch, valid_package_path,
 };
 
 use super::mutation::Arbitration;
@@ -32,16 +32,20 @@ const VERSION_MARKER: &str = ".version";
 const INTENT_SUFFIX: &str = ".intent";
 const LEASE: &str = ".lease";
 const SIZE: &str = ".bytes";
+const PLUGIN_DENIALS: &str = ".plugin-denials";
 const MAX_CACHE_VERSIONS: usize = 1024;
 const MAX_CACHE_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 const MAX_CACHE_AUTHORITIES: usize = 64;
 
 #[derive(Default)]
 pub(super) struct Transfer {
+    plugins: bool,
     sync: Option<Sync>,
-    leases: BTreeMap<LeaseId, BTreeMap<String, Arc<File>>>,
+    leases: Arc<std::sync::Mutex<LeaseRegistry>>,
     shared_leases: BTreeMap<(String, String), Weak<File>>,
 }
+
+pub(super) type LeaseRegistry = BTreeMap<LeaseId, (String, BTreeMap<String, Arc<File>>)>;
 
 struct Sync {
     authority: String,
@@ -81,19 +85,59 @@ enum DecodedEntry<'a> {
 }
 
 impl Transfer {
+    pub(super) fn for_plugins() -> Self {
+        let mut transfer = Self::default();
+        transfer.plugins = true;
+        transfer
+    }
+
+    fn collection(&self) -> PackageCollection {
+        if self.plugins {
+            PackageCollection::Plugin
+        } else {
+            PackageCollection::Skill
+        }
+    }
+
+    pub(super) fn plugin_leases(&self) -> Arc<std::sync::Mutex<LeaseRegistry>> {
+        self.leases.clone()
+    }
+
+    pub(super) fn plugin_root(
+        leases: &std::sync::Mutex<LeaseRegistry>,
+        root: &Path,
+        reference: &ClientPluginRef,
+    ) -> io::Result<(PackageDirectory, PathBuf, Arc<File>)> {
+        let pin = leases
+            .lock()
+            .expect("Package leases")
+            .get(&reference.lease)
+            .filter(|(authority, _)| *authority == reference.authority)
+            .and_then(|(_, versions)| versions.get(&reference.cache_key))
+            .ok_or(io::ErrorKind::PermissionDenied)?
+            .clone();
+        let path = Path::new(PLUGIN_CACHE)
+            .join(CACHE)
+            .join(&reference.authority)
+            .join(&reference.cache_key)
+            .join("data");
+        let directory = PackageDirectory::open(root)?.descend(&path)?;
+        Ok((directory, root.join(path), pin))
+    }
+
     /// Give up only the in-memory owner when no terminal worker remains.
     /// The owned stage and journal remain for next-bind recovery;
     /// ordinary Drop still cleans stages while this explicit path performs no I/O.
     pub(super) fn abandon(&mut self) {
         self.sync = None;
-        self.leases.clear();
+        self.leases.lock().expect("Package leases").clear();
         self.shared_leases.clear();
     }
 
     /// Terminal teardown also releases leases retained across lane recovery.
     pub(super) fn close(&mut self) -> io::Result<()> {
         let cleanup = self.lane_lost();
-        self.leases.clear();
+        self.leases.lock().expect("Package leases").clear();
         self.shared_leases.clear();
         cleanup
     }
@@ -130,7 +174,25 @@ impl Transfer {
                 data_base64,
             } => self.chunk(offset.get(), data_base64),
             Request::EndFile => self.end_file(),
-            Request::Publish => self.publish(arbitration),
+            Request::Publish if !self.plugins => self.publish(arbitration),
+            Request::PublishPlugin {
+                name,
+                version,
+                denied_paths,
+            } if self.plugins => {
+                if !rustx_execution_protocol::skills::valid_plugin_denials(denied_paths) {
+                    return Err(io::ErrorKind::InvalidInput.into());
+                }
+                let sync = self.sync.as_ref().ok_or(io::ErrorKind::InvalidInput)?;
+                let stage = sync.stage.as_ref().ok_or(io::ErrorKind::InvalidInput)?;
+                super::plugin_packages::verify_manifest(&stage.data, name, version.as_deref())?;
+                if !denied_paths.is_empty() {
+                    let directory = sync.owner.child(OsStr::new(&stage.name))?;
+                    let bytes = serde_json::to_vec(denied_paths).map_err(io::Error::other)?;
+                    write_new(&directory, PLUGIN_DENIALS, &bytes)?;
+                }
+                self.publish(arbitration)
+            }
             Request::AbortPackage => {
                 self.abort()?;
                 Ok(Reply::Accepted)
@@ -142,7 +204,12 @@ impl Transfer {
 
     fn end_sync(&mut self, lease: Option<LeaseId>) -> io::Result<Reply> {
         if let Some(lease) = lease {
-            if self.leases.contains_key(&lease) {
+            if self
+                .leases
+                .lock()
+                .expect("Package leases")
+                .contains_key(&lease)
+            {
                 return Err(io::ErrorKind::AlreadyExists.into());
             }
             let sync = self.sync.take().ok_or(io::ErrorKind::InvalidInput)?;
@@ -154,7 +221,10 @@ impl Transfer {
                 return Err(io::ErrorKind::InvalidInput.into());
             }
             if !sync.retained.is_empty() {
-                self.leases.insert(lease, sync.retained);
+                self.leases
+                    .lock()
+                    .expect("Package leases")
+                    .insert(lease, (sync.authority, sync.retained));
             }
         } else {
             self.lane_lost()?;
@@ -164,7 +234,7 @@ impl Transfer {
     }
 
     pub(super) fn release_lease(&mut self, lease: LeaseId) -> Reply {
-        self.leases.remove(&lease);
+        self.leases.lock().expect("Package leases").remove(&lease);
         self.remove_dead_leases();
         Reply::LeaseReleased
     }
@@ -183,19 +253,42 @@ impl Transfer {
         if self.sync.is_some() || !valid_cache_id(authority) {
             return Err(io::ErrorKind::InvalidInput.into());
         }
-        if super::skills::UserSkills::collection_path(root)? != selected_collection {
-            return Err(io::ErrorKind::PermissionDenied.into());
-        }
-        // This root is chosen locally by the Client, not supplied on the
-        // wire. Resolve its configured aliases before pinning it; all cache
-        // descendants still use no-follow, descriptor-relative operations.
         let product = ensure_selected_collection(root)?;
-        let skills = ensure_selected_collection(selected_collection)?;
+        let collection = match self.collection() {
+            PackageCollection::Skill => {
+                if super::skills::UserSkills::collection_path(root)? != selected_collection {
+                    return Err(io::ErrorKind::PermissionDenied.into());
+                }
+                ensure_selected_collection(selected_collection)?
+            }
+            PackageCollection::Plugin => ensure_directory(&product, OsStr::new(PLUGIN_CACHE))?.0,
+        };
         product.verify()?;
+        self.begin_collection_sync(&collection, authority)
+    }
+
+    pub(super) fn begin_installation(
+        &mut self,
+        workspace: &PackageDirectory,
+        authority: &str,
+    ) -> io::Result<Reply> {
+        if self.sync.is_some() || !valid_cache_id(authority) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let (agents, _) = ensure_directory(workspace, OsStr::new(".agents"))?;
+        let stage = ensure_owned(&agents, OsStr::new(".rustx-plugin-install"))?;
+        self.begin_collection_sync(&stage, authority)
+    }
+
+    fn begin_collection_sync(
+        &mut self,
+        collection: &PackageDirectory,
+        authority: &str,
+    ) -> io::Result<Reply> {
         // Serialize creation and marker verification across Client processes.
         // Never truncate or unlink an existing file at this reserved name.
         let initializer = File::from(rustix::fs::openat(
-            skills.descriptor(),
+            collection.descriptor(),
             CACHE_LOCK,
             OFlags::RDWR | OFlags::CREATE | OFlags::NOFOLLOW | OFlags::CLOEXEC,
             Mode::from_raw_mode(0o600),
@@ -208,10 +301,15 @@ impl Transfer {
             Err(rustix::io::Errno::AGAIN) => return Ok(Reply::Busy),
             Err(error) => return Err(error.into()),
         }
-        let cache = ensure_owned(&skills, OsStr::new(CACHE))?;
+        let cache = ensure_owned(collection, OsStr::new(CACHE))?;
         cleanup_owner_initializations(&cache)?;
         cleanup_retired_authorities(&cache)?;
-        make_authority_room(&cache, authority)?;
+        let authority_limit = if self.plugins {
+            256
+        } else {
+            MAX_CACHE_AUTHORITIES
+        };
+        make_authority_room(&cache, authority, authority_limit)?;
         let owner = ensure_owned(&cache, OsStr::new(authority))?;
         let Some(lock) = lock_authority(&owner)? else {
             return Ok(Reply::Busy);
@@ -227,6 +325,200 @@ impl Transfer {
             retained: BTreeMap::new(),
         });
         Ok(Reply::SyncStarted)
+    }
+
+    pub(super) fn publish_installation(
+        &mut self,
+        workspace: &PackageDirectory,
+        authority: &str,
+        binding: &str,
+        (manifest_digest, denied_paths): (&str, &[PathBuf]),
+        arbitration: &Arbitration,
+    ) -> io::Result<Reply> {
+        use rustx_execution_protocol::skills::{PLUGIN_IMPORT_DENIALS, valid_plugin_denials};
+
+        if !valid_plugin_denials(denied_paths) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let agents = workspace.child(OsStr::new(".agents"))?;
+        let owner = agents
+            .child(OsStr::new(".rustx-plugin-install"))?
+            .child(OsStr::new(CACHE))?
+            .child(OsStr::new(authority))?;
+        let sync = self.sync.as_ref().ok_or(io::ErrorKind::InvalidInput)?;
+        if owner.entry_metadata(Path::new(""))? != sync.owner.entry_metadata(Path::new(""))? {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        let stage = sync
+            .stage
+            .as_ref()
+            .filter(|stage| !stage.failed && stage.file.is_none())
+            .ok_or(io::ErrorKind::InvalidInput)?;
+        let digest = super::plugin_packages::manifest_digest(&stage.data)?;
+        if digest != manifest_digest {
+            return Err(io::ErrorKind::AlreadyExists.into());
+        }
+        if !denied_paths.is_empty() {
+            let mut report = open_new(&stage.data, PLUGIN_IMPORT_DENIALS)?;
+            serde_json::to_writer(&mut report, denied_paths).map_err(io::Error::other)?;
+            report.sync_all()?;
+            rustix::fs::fsync(stage.data.descriptor())?;
+        }
+        let (collection, _) = ensure_directory(&agents, OsStr::new("plugins"))?;
+        let private = sync.owner.child(OsStr::new(&stage.name))?;
+        arbitration.with_grant(|| {
+            workspace.verify()?;
+            collection.verify()?;
+            private.verify()?;
+            stage.data.verify()?;
+            rustix::fs::renameat_with(
+                private.descriptor(),
+                "data",
+                collection.descriptor(),
+                binding,
+                rustix::fs::RenameFlags::NOREPLACE,
+            )?;
+            Ok(())
+        })?;
+        let _ = self.abort();
+        Ok(Reply::PluginInstallationChanged)
+    }
+
+    pub(super) fn remove_installation(
+        workspace: &PackageDirectory,
+        binding: &str,
+        expected: &str,
+        arbitration: &Arbitration,
+    ) -> io::Result<Reply> {
+        let agents = workspace.child(OsStr::new(".agents"))?;
+        let collection = agents.child(OsStr::new("plugins"))?;
+        let retired = ensure_owned(&agents, OsStr::new(".rustx-plugin-retired"))?;
+        let name = reserve_work(&retired, ".stage-")?;
+        let result = arbitration.with_grant(|| {
+            collection.verify()?;
+            retired.verify()?;
+            let stamp = collection.entry_metadata(Path::new(binding))?;
+            if !stamp.is_directory || stamp.revision != expected {
+                return Err(io::ErrorKind::AlreadyExists.into());
+            }
+            rustix::fs::renameat_with(
+                collection.descriptor(),
+                binding,
+                retired.descriptor(),
+                name.as_str(),
+                rustix::fs::RenameFlags::NOREPLACE,
+            )?;
+            Ok(())
+        });
+        if result.is_ok() {
+            let _ = remove_tree(&retired, OsStr::new(&name), &mut (MAX_PACKAGE_ENTRIES + 1));
+        }
+        let _ = remove_intent(&retired, &name);
+        result.map(|()| Reply::PluginInstallationChanged)
+    }
+
+    pub(super) fn capture_workspace(
+        &mut self,
+        source: &PackageDirectory,
+        path: &Path,
+        arbitration: &Arbitration,
+    ) -> io::Result<Reply> {
+        if !self.plugins {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        let mut denied_paths = Vec::new();
+        let result =
+            self.copy_local_directory(source, path, Path::new(""), arbitration, &mut denied_paths);
+        if result.is_err() {
+            self.abort()?;
+        }
+        result.map(|()| Reply::PluginCaptured { denied_paths })
+    }
+
+    fn copy_local_directory(
+        &mut self,
+        source: &PackageDirectory,
+        path: &Path,
+        relative: &Path,
+        arbitration: &Arbitration,
+        denied_paths: &mut Vec<PathBuf>,
+    ) -> io::Result<()> {
+        arbitration.check_grant()?;
+        let resolved = super::plugin_packages::resolve(source, path, relative)?;
+        let directory = source.descend(&resolved.relative_path)?;
+        let stage = self
+            .sync
+            .as_ref()
+            .and_then(|sync| sync.stage.as_ref())
+            .ok_or(io::ErrorKind::InvalidInput)?;
+        for name in directory.names(MAX_PACKAGE_ENTRIES.saturating_sub(stage.entries))? {
+            arbitration.check_grant()?;
+            let child = relative.join(name);
+            if child == Path::new(rustx_execution_protocol::skills::PLUGIN_IMPORT_DENIALS) {
+                continue;
+            }
+            if !valid_package_path(&child) {
+                return Err(io::ErrorKind::InvalidInput.into());
+            }
+            let Some(entry) = super::plugin_packages::resolve_copy_entry(source, path, &child)?
+            else {
+                if denied_paths.len() < rustx_execution_protocol::skills::MAX_PLUGIN_DENIALS {
+                    denied_paths.push(child);
+                }
+                continue;
+            };
+            if entry.metadata.is_directory {
+                self.entries(
+                    &[BatchEntry::Directory {
+                        path: child.clone(),
+                    }],
+                    arbitration,
+                )?;
+                self.copy_local_directory(source, path, &child, arbitration, denied_paths)?;
+            } else {
+                let mut file = source.file(&entry.relative_path)?;
+                if rustx_confined_fs::FileMetadata::of(&file)? != entry.metadata {
+                    return Err(io::ErrorKind::AlreadyExists.into());
+                }
+                let executable = file.metadata()?.mode() & 0o111 != 0;
+                self.begin_file(&child, entry.metadata.size, executable)?;
+                self.copy_local_file(&mut file, arbitration)?;
+                self.end_file()?;
+                if rustx_confined_fs::FileMetadata::of(&file)? != entry.metadata {
+                    return Err(io::ErrorKind::AlreadyExists.into());
+                }
+            }
+            if super::plugin_packages::resolve(source, path, &child)? != entry {
+                return Err(io::ErrorKind::AlreadyExists.into());
+            }
+        }
+        directory.verify()?;
+        if super::plugin_packages::resolve(source, path, relative)? != resolved {
+            return Err(io::ErrorKind::AlreadyExists.into());
+        }
+        Ok(())
+    }
+
+    fn copy_local_file(&mut self, input: &mut File, arbitration: &Arbitration) -> io::Result<()> {
+        let pending = self
+            .sync
+            .as_mut()
+            .and_then(|sync| sync.stage.as_mut())
+            .and_then(|stage| stage.file.as_mut())
+            .ok_or(io::ErrorKind::InvalidInput)?;
+        let mut buffer = vec![0; MAX_SKILL_CHUNK_BYTES];
+        while pending.received < pending.length {
+            arbitration.check_grant()?;
+            let remaining = (pending.length - pending.received).min(buffer.len() as u64);
+            let count =
+                input.read(&mut buffer[..usize::try_from(remaining).expect("bounded buffer")])?;
+            if count == 0 {
+                return Err(io::ErrorKind::UnexpectedEof.into());
+            }
+            pending.file.write_all(&buffer[..count])?;
+            pending.received += count as u64;
+        }
+        Ok(())
     }
 
     fn begin_package(&mut self, version: &str) -> io::Result<Reply> {
@@ -304,12 +596,34 @@ impl Transfer {
             sync.retained.insert(version.to_owned(), lease);
             sync.bytes += bytes;
         }
+        let denied_paths = if self.plugins {
+            match open_existing(&version_dir, PLUGIN_DENIALS) {
+                Ok(file) => {
+                    let mut bytes = Vec::new();
+                    file.take(65_537).read_to_end(&mut bytes)?;
+                    if bytes.len() > 65_536 {
+                        return Err(io::ErrorKind::InvalidData.into());
+                    }
+                    let paths: Vec<PathBuf> =
+                        serde_json::from_slice(&bytes).map_err(io::Error::other)?;
+                    if !rustx_execution_protocol::skills::valid_plugin_denials(&paths) {
+                        return Err(io::ErrorKind::InvalidData.into());
+                    }
+                    paths
+                }
+                Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
+                Err(error) => return Err(error),
+            }
+        } else {
+            Vec::new()
+        };
         Ok(Reply::Retained {
             package: PathBuf::from(CACHE)
                 .join(&sync.authority)
                 .join(version)
                 .join("data"),
             bytes: rustx_execution_protocol::DecimalU64::new(bytes),
+            denied_paths,
         })
     }
 
@@ -649,7 +963,7 @@ fn stage_parent<'a>(stage: &Stage, path: &'a Path) -> io::Result<(PackageDirecto
     Ok((parent, path.file_name().ok_or(io::ErrorKind::InvalidInput)?))
 }
 
-fn ensure_directory(
+pub(super) fn ensure_directory(
     parent: &PackageDirectory,
     name: &OsStr,
 ) -> io::Result<(PackageDirectory, bool)> {
@@ -842,20 +1156,19 @@ fn lock_authority(owner: &PackageDirectory) -> io::Result<Option<File>> {
 
 // The collection initializer stays locked through eviction and new-owner
 // creation. A resumed sync cannot reopen an authority while it is retired.
-fn make_authority_room(cache: &PackageDirectory, requested: &str) -> io::Result<()> {
+fn make_authority_room(cache: &PackageDirectory, requested: &str, limit: usize) -> io::Result<()> {
     let owners: Vec<_> = cache
-        .names(MAX_CACHE_AUTHORITIES * 2 + 1)?
+        .names(limit * 2 + 1)?
         .into_iter()
         .filter(|name| name.to_str().is_some_and(valid_cache_id))
         .collect();
     let mut remaining = owners.len();
-    if remaining < MAX_CACHE_AUTHORITIES || owners.iter().any(|name| name == OsStr::new(requested))
-    {
+    if remaining < limit || owners.iter().any(|name| name == OsStr::new(requested)) {
         return Ok(());
     }
     for name in owners {
         remaining -= usize::from(retire_inactive_authority(cache, name.as_os_str())?);
-        if remaining < MAX_CACHE_AUTHORITIES {
+        if remaining < limit {
             return Ok(());
         }
     }
@@ -1388,6 +1701,146 @@ mod tests {
 
     fn authority() -> String {
         "a".repeat(64)
+    }
+
+    #[test]
+    fn plug641_p3_forged_or_released_ref_is_refused() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().join("rustx");
+        let arbitration = Arbitration::new();
+        let mut transfer = Transfer::for_plugins();
+        let mut reference = ClientPluginRef {
+            authority: authority(),
+            cache_key: version('b'),
+            lease: "00000000-0000-4000-8000-000000000001".parse().unwrap(),
+        };
+        call(
+            &mut transfer,
+            &root,
+            &arbitration,
+            Request::BeginSync {
+                authority: reference.authority.clone(),
+            },
+        )
+        .unwrap();
+        transfer.begin_package(&reference.cache_key).unwrap();
+        transfer
+            .entries(
+                &[batch_file(
+                    "plugin.json",
+                    br#"{"name":"fixture","version":"1"}"#,
+                    false,
+                )],
+                &arbitration,
+            )
+            .unwrap();
+        call(
+            &mut transfer,
+            &root,
+            &arbitration,
+            Request::PublishPlugin {
+                name: "fixture".into(),
+                version: Some("1".into()),
+                denied_paths: Vec::new(),
+            },
+        )
+        .unwrap();
+        let leases = transfer.plugin_leases();
+        assert!(Transfer::plugin_root(&leases, &root, &reference).is_err());
+        transfer.end_sync(Some(reference.lease)).unwrap();
+        let (directory, _, process_lease) =
+            Transfer::plugin_root(&leases, &root, &reference).unwrap();
+        let forged = ClientPluginRef {
+            cache_key: version('c'),
+            ..reference.clone()
+        };
+        assert!(Transfer::plugin_root(&leases, &root, &forged).is_err());
+        let forged = ClientPluginRef {
+            authority: version('c'),
+            ..reference.clone()
+        };
+        assert!(Transfer::plugin_root(&leases, &root, &forged).is_err());
+        transfer.release_lease(reference.lease);
+        assert!(Transfer::plugin_root(&leases, &root, &reference).is_err());
+        directory.verify().unwrap();
+        assert_eq!(Arc::strong_count(&process_lease), 1);
+        reference.lease = "00000000-0000-4000-8000-000000000002".parse().unwrap();
+        assert!(Transfer::plugin_root(&leases, &root, &reference).is_err());
+    }
+
+    #[test]
+    fn plug641_p3_cold_copy_bounds_modes_links_and_aborts() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().join("rustx");
+        let source = home.path().join("source");
+        fs::create_dir(&source).unwrap();
+        fs::write(source.join("plugin.json"), br#"{"name":"fixture"}"#).unwrap();
+        fs::write(source.join("peer"), b"fixture").unwrap();
+        fs::set_permissions(source.join("peer"), fs::Permissions::from_mode(0o755)).unwrap();
+        std::os::unix::fs::symlink("peer", source.join("alias")).unwrap();
+        std::os::unix::fs::symlink("../outside", source.join("escape")).unwrap();
+        fs::write(home.path().join("outside"), b"private").unwrap();
+        let directory = PackageDirectory::open(&source).unwrap();
+        let arbitration = Arbitration::new();
+        let mut transfer = Transfer::for_plugins();
+        let version = version('b');
+        call(
+            &mut transfer,
+            &root,
+            &arbitration,
+            Request::BeginSync {
+                authority: authority(),
+            },
+        )
+        .unwrap();
+        assert!(transfer.retain(&version).is_err());
+        let oversized = fs::File::create(source.join("too-large")).unwrap();
+        oversized.set_len(MAX_SKILL_BYTES + 1).unwrap();
+        transfer.begin_package(&version).unwrap();
+        assert!(
+            transfer
+                .capture_workspace(&directory, &source, &arbitration)
+                .is_err()
+        );
+        assert!(transfer.sync.as_ref().unwrap().stage.is_none());
+        fs::remove_file(source.join("too-large")).unwrap();
+        transfer.begin_package(&version).unwrap();
+        std::os::unix::fs::symlink("missing", source.join("broken")).unwrap();
+        let Reply::PluginCaptured { denied_paths } = transfer
+            .capture_workspace(&directory, &source, &arbitration)
+            .unwrap()
+        else {
+            panic!("expected a captured package")
+        };
+        assert_eq!(
+            denied_paths,
+            [PathBuf::from("broken"), PathBuf::from("escape")]
+        );
+        let Reply::Published { package } = call(
+            &mut transfer,
+            &root,
+            &arbitration,
+            Request::PublishPlugin {
+                name: "fixture".into(),
+                version: None,
+                denied_paths: denied_paths.clone(),
+            },
+        )
+        .unwrap() else {
+            panic!("plugin must publish");
+        };
+        assert!(
+            matches!(transfer.retain(&version).unwrap(), Reply::Retained { denied_paths: observed, .. } if observed == denied_paths)
+        );
+        let installed = root.join(PLUGIN_CACHE).join(package);
+        assert!(!installed.join("escape").exists());
+        assert!(!installed.join("broken").exists());
+        let alias = installed.join("alias");
+        assert_eq!(fs::read(&alias).unwrap(), b"fixture");
+        assert_eq!(
+            fs::symlink_metadata(alias).unwrap().permissions().mode() & 0o700,
+            0o700
+        );
     }
 
     #[test]
@@ -2500,7 +2953,8 @@ mod tests {
             .unwrap(),
             Reply::Retained {
                 package,
-                bytes: DecimalU64::new(18)
+                bytes: DecimalU64::new(18),
+                denied_paths: Vec::new(),
             }
         );
         call(
@@ -2982,15 +3436,21 @@ mod tests {
             .begin_sync(&root, &collection, &authority())
             .unwrap();
         transfer.retain(&version('e')).unwrap();
-        let published_lease = &transfer.leases[&older][&version('e')];
-        let provisional_lease = &transfer.sync.as_ref().unwrap().retained[&version('e')];
-        assert!(Arc::ptr_eq(published_lease, provisional_lease));
-        assert_eq!(Arc::strong_count(published_lease), 2);
+        {
+            let leases = transfer.leases.lock().unwrap();
+            let published_lease = &leases[&older].1[&version('e')];
+            let provisional_lease = &transfer.sync.as_ref().unwrap().retained[&version('e')];
+            assert!(Arc::ptr_eq(published_lease, provisional_lease));
+            assert_eq!(Arc::strong_count(published_lease), 2);
+        }
         let current = LeaseId::new_v4();
         transfer.end_sync(Some(current)).unwrap();
-        let published_lease = &transfer.leases[&older][&version('e')];
-        let current_lease = &transfer.leases[&current][&version('e')];
-        assert!(Arc::ptr_eq(published_lease, current_lease));
+        {
+            let leases = transfer.leases.lock().unwrap();
+            let published_lease = &leases[&older].1[&version('e')];
+            let current_lease = &leases[&current].1[&version('e')];
+            assert!(Arc::ptr_eq(published_lease, current_lease));
+        }
         assert_eq!(transfer.shared_leases.len(), 1);
         let mut refreshes = Vec::new();
         for _ in 0..64 {
@@ -3000,14 +3460,15 @@ mod tests {
             transfer.retain(&version('e')).unwrap();
             let refresh = LeaseId::new_v4();
             transfer.end_sync(Some(refresh)).unwrap();
+            let leases = transfer.leases.lock().unwrap();
             assert!(Arc::ptr_eq(
-                &transfer.leases[&older][&version('e')],
-                &transfer.leases[&refresh][&version('e')]
+                &leases[&older].1[&version('e')],
+                &leases[&refresh].1[&version('e')]
             ));
             refreshes.push(refresh);
         }
         assert_eq!(
-            Arc::strong_count(&transfer.leases[&older][&version('e')]),
+            Arc::strong_count(&transfer.leases.lock().unwrap()[&older].1[&version('e')]),
             66
         );
         for refresh in refreshes {
@@ -3133,7 +3594,7 @@ mod tests {
         first.lane_lost().unwrap();
         first.lane_lost().unwrap();
         assert!(first.sync.is_none());
-        assert!(first.leases.contains_key(&lease));
+        assert!(first.leases.lock().unwrap().contains_key(&lease));
         assert!(!owner.join(version('f')).exists());
         assert!(fs::read_dir(&owner).unwrap().all(|entry| {
             !entry

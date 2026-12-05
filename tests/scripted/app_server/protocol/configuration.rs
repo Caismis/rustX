@@ -43,6 +43,7 @@ async fn web08_source_and_session_cas_cross_the_real_protocol_boundary() {
             &connection,
             2,
             Method::SourcesWrite {
+                execution_session: None,
                 target: crate::local_runtime::configuration::settings::SourceTarget::User,
                 expected_revision: expected.clone(),
                 mutation: SourceMutation::Config { mutation: crate::local_runtime::configuration::settings::ConfigMutation::RootModel {
@@ -73,6 +74,7 @@ async fn web08_source_and_session_cas_cross_the_real_protocol_boundary() {
             rejected(
                 &connection,
                 Method::SourcesWrite {
+                    execution_session: None,
                     target: crate::local_runtime::configuration::settings::SourceTarget::User,
                     expected_revision: expected,
                     mutation: SourceMutation::Config { mutation: crate::local_runtime::configuration::settings::ConfigMutation::RootModel { authored: None } }
@@ -221,6 +223,7 @@ async fn web08_catalog_commit_preserves_admitted_attempt_and_updates_cold_resolu
             &connection,
             103,
             Method::SourcesWrite {
+                execution_session: None,
                 target: crate::local_runtime::configuration::settings::SourceTarget::User,
                 expected_revision: projection.user.revision,
                 mutation: SourceMutation::Config {
@@ -536,6 +539,7 @@ async fn c12_mcp_source_commit_is_independent_of_session_revision() {
             rejected(
                 &connection,
                 Method::SourcesWrite {
+                    execution_session: None,
                     target: crate::local_runtime::configuration::settings::SourceTarget::User,
                     expected_revision: before.user_mcp.revision,
                     mutation: SourceMutation::Mcp {
@@ -554,6 +558,7 @@ async fn c12_mcp_source_commit_is_independent_of_session_revision() {
             &connection,
             2,
             Method::SourcesWrite {
+                execution_session: None,
                 target: crate::local_runtime::configuration::settings::SourceTarget::User,
                 expected_revision: fresh.user_mcp.revision,
                 mutation: SourceMutation::Mcp {
@@ -614,6 +619,7 @@ async fn cfg332_workspace_mcp_definition_and_config_have_independent_authoring_o
             &connection,
             1,
             Method::SourcesWrite {
+                execution_session: None,
                 target: crate::local_runtime::configuration::settings::SourceTarget::Workspace {
                     directory: f.workspaces[0].clone(),
                 },
@@ -667,6 +673,7 @@ async fn cfg332_workspace_mcp_definition_and_config_have_independent_authoring_o
             &connection,
             2,
             Method::SourcesWrite {
+                execution_session: None,
                 target: crate::local_runtime::configuration::settings::SourceTarget::Workspace {
                     directory: f.workspaces[0].clone(),
                 },

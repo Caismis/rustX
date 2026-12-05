@@ -33,6 +33,7 @@ pub struct AuthoredConfiguration {
     pub source_revisions: BTreeMap<PathBuf, String>,
     pub effective: SourceDocumentView,
     pub provenance: BTreeMap<String, Origin>,
+    pub(crate) plugins: super::super::plugin_management::AdoptedPlugins,
 }
 
 impl ProspectiveSessionConfig {
@@ -43,6 +44,9 @@ impl ProspectiveSessionConfig {
             source_revisions: self.source_revisions.clone(),
             effective: redact(self.effective.clone()),
             provenance: self.provenance.clone(),
+            plugins: super::super::plugin_management::AdoptedPlugins::from_bindings(
+                &self.plugin_bindings,
+            ),
         }
     }
 

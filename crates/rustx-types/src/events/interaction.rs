@@ -2564,6 +2564,7 @@ mod tests {
                 origin: ToolOrigin::Mcp {
                     server_id: crate::runtime::identity::McpServerId::new("github"),
                     source: None,
+                    plugin: None,
                 },
             },
             questionnaire,

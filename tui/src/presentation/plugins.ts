@@ -1,0 +1,54 @@
+import type { PluginComponent, PluginDiagnostic, PluginInventoryEntry, PluginRef, PluginProvenance } from '../../../protocol/app-server/v85.ts';
+import type { PluginInventory } from '../app-server/plugins.ts';
+import type { PresentationState } from './state.ts';
+import { sanitizeField } from '../sanitize.ts';
+
+export function referenceLabel(ref: PluginRef): string {
+  const { scope, authority, binding } = ref.source;
+  const version = ref.release.kind === 'version' ? ref.release.version : 'unversioned';
+  return sanitizeField(`${ref.name} ${version} · ${scope}/${binding} · ${authority}`);
+}
+
+export function pluginOrigin(plugin: PluginProvenance): string {
+  return `Plugin ${sanitizeField(plugin.binding)} · ${referenceLabel(plugin.reference)}`;
+}
+
+export function skillPlugin(state: PresentationState, skill: { name: string; location: string }) {
+  const origins = state.resources.inspection?.skills ?? state.pluginSkillOrigins;
+  return origins?.find(item => item.name === skill.name && item.location === skill.location)?.plugin;
+}
+
+export function pluginRow(entry: PluginInventoryEntry): string {
+  const ref = entry.effective_ref ?? entry.installation;
+  const origin = ref ? `${ref.source.scope}/${ref.source.binding} · ${ref.source.authority}` : entry.owner ?? 'origin unknown';
+  const name = entry.metadata?.name;
+  return sanitizeField([name && name !== entry.binding ? `${name} (${entry.binding})` : entry.binding,
+    entry.metadata?.version ?? (entry.metadata ? 'unversioned' : 'version unknown'),
+    entry.relationship, entry.desired_enabled ? 'enabled' : 'disabled', origin,
+    `application ${entry.application?.state ?? 'unknown'}`].join(' · '));
+}
+
+export function diagnosticLabel(item: PluginDiagnostic): string {
+  return sanitizeField(`${item.severity} · ${item.code} · ${item.boundary.kind} ${item.relative_location} · ${item.message}`);
+}
+
+function componentLines(item: PluginComponent): string[] {
+  if (item.kind === 'mcp') {
+    const summary = `${item.id} · ${item.transport} on ${item.runs_on} · ${item.preparation} · selection ${item.selection_mode ?? 'unknown'} · ${item.tool_count} tools`;
+    return item.preparation_diagnostic ? [summary, item.preparation_diagnostic] : [summary];
+  }
+  const name = item.kind === 'skill' ? item.name : `${item.exposed_name} (${item.id}/${item.raw_tool})`;
+  return [`${name} · ${item.selected == null ? 'selection unknown' : item.selected ? 'selected' : 'not selected'}`];
+}
+
+export function pluginDetail(inventory: PluginInventory, entry: PluginInventoryEntry): string {
+  const unit = inventory.page.session?.capability_unit;
+  const lines = [pluginRow(entry), entry.metadata?.description ?? '',
+    `Binding owner · ${entry.owner ?? 'unbound'}`, `Covered scopes · ${entry.shadowed_scopes.join(', ') || 'none'}`,
+    `${entry.skill_count} Skills · ${entry.mcp_count} MCP servers`,
+    ...(entry.application?.adopted_ref ? [`Adopted · ${referenceLabel(entry.application.adopted_ref)}`] : []),
+    ...(unit ? [`Capabilities · ${unit.status}${'diagnostic' in unit ? ` · ${unit.diagnostic}` : ''}`] : []),
+    ...inventory.references.map(ref => `Installation · ${referenceLabel(ref)}`),
+    ...inventory.components.flatMap(componentLines), ...inventory.diagnostics.map(diagnosticLabel), ...inventory.page.diagnostics.map(diagnosticLabel)];
+  return lines.filter(Boolean).map(line => sanitizeField(line)).join('\n\n');
+}

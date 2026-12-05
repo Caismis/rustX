@@ -36,6 +36,26 @@ Fixed reference commits from the plan (frozen snapshots, not
 `5ff54d8327917bca2cdbc9647d7da197afe8beed` on the EXEC-01 branch
 after it incorporated EXEC-02.
 
+## Agent Plugin packages (v12)
+
+The `PluginPackages` capability authorizes plugin retain and transfer. User
+packages stream from the Server. The bound Client captures Workspace packages
+from its authorized collection. A cache hit retains the exact published
+package. The Client validates the package reference and lease before launching
+a stdio process or reading a retained descriptor.
+
+The supervised stdio process starts in `PLUGIN_ROOT` by default. A `./`
+command must resolve inside the package. A bare executable such as `python3`
+and its dependencies must be available to the supervised Client environment.
+The Client expands `${PLUGIN_ROOT}` and `${PLUGIN_DATA}` once in arguments,
+environment values and `cwd`, and supplies both variables to the child.
+`PLUGIN_DATA` is writable and stable per Client installation across releases.
+
+Streamable HTTP connects from the Server using the configured URL and literal
+headers. `localhost` refers to the Server. Workspace-origin entries use the
+Workspace address and redirect policy, which excludes loopback and checks
+resolved dial addresses. The endpoint must be reachable from the Server.
+
 ## Decision
 
 ### Crate and naming boundary
@@ -1267,7 +1287,7 @@ never reopens.
 
 ### Host chunked results
 
-App Server v84 includes `uploadScope` on each delivered `item/tool/call`.
+App Server v85 includes `uploadScope` on each delivered `item/tool/call`.
 A Host combines that scope with the callback request ID, thread, turn, tool
 call and its own `UploadId` to address a candidate. Scope is specific to the
 receiving connection and subscription. Resubscription produces a new scope

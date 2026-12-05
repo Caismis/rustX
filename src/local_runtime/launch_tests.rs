@@ -2714,6 +2714,7 @@ fn cfg275_committed_end_to_end_example_uses_final_authoring_and_offline_admissio
     assert_eq!(launch.inspection.agents.len(), 4);
 }
 
+mod plugin_resolution;
 /// Shared source-owner regressions. CLI fixtures only author isolated inputs;
 /// every assertion below resolves through the same long-lived manager.
 mod session_resolution;

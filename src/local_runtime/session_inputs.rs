@@ -1,5 +1,6 @@
 //! Persisted Session authoring is content, with publication owned by the
 //! configuration application. It never describes process or private storage.
+use crate::plugins::{PluginBindingKey, PluginRef, PluginRelease, PluginSourceId};
 use crate::runtime::identity::McpServerId;
 use crate::runtime::subagent::SubagentName;
 use crate::runtime::workflow::WorkflowId;
@@ -35,11 +36,57 @@ pub struct SessionResources {
         deserialize_with = "crate::runtime::workflow::deserialize_unique_map"
     )]
     pub mcp: BTreeMap<McpServerId, String>,
+    #[serde(
+        default,
+        skip_serializing_if = "BTreeMap::is_empty",
+        deserialize_with = "crate::runtime::workflow::deserialize_unique_map"
+    )]
+    pub plugins: BTreeMap<PluginBindingKey, SessionPluginOverride>,
+}
+
+/// An exact package choice or an explicit disable at Session scope.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(
+    tag = "kind",
+    content = "reference",
+    rename_all = "snake_case",
+    deny_unknown_fields
+)]
+pub enum SessionPluginOverride {
+    Bind(PluginPin),
+    Disabled,
+}
+
+/// A persisted source and release selection. Reload generations belong to the installation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PluginPin {
+    pub source: PluginSourceId,
+    pub name: String,
+    pub release: PluginRelease,
+}
+
+impl From<&PluginRef> for PluginPin {
+    fn from(reference: &PluginRef) -> Self {
+        Self {
+            source: reference.source.clone(),
+            name: reference.name.clone(),
+            release: reference.release.clone(),
+        }
+    }
+}
+
+/// One binding edit in the Session settings transaction. A null value restores inheritance.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SessionPluginEdit {
+    pub binding: PluginBindingKey,
+    pub value: Option<SessionPluginOverride>,
 }
 
 impl SessionResources {
     pub(super) fn check_bounds(&self) -> Result<(), String> {
-        if self.agents.len() + self.workflows.len() + self.mcp.len()
+        if self.agents.len() + self.workflows.len() + self.mcp.len() + self.plugins.len()
             > MAX_SESSION_RESOURCE_DEFINITIONS
         {
             return Err("SessionResources exceeds 128 definitions".into());
@@ -51,8 +98,28 @@ impl SessionResources {
             .chain(self.mcp.values())
             .map(String::len)
             .fold(0usize, usize::saturating_add);
-        if bytes > MAX_SESSION_RESOURCE_BYTES {
+        if bytes > MAX_SESSION_RESOURCE_BYTES
+            || !self.plugins.is_empty()
+                && rustx_bounded_json::encode_capped_bytes(
+                    &self.plugins,
+                    MAX_SESSION_RESOURCE_BYTES.saturating_sub(bytes),
+                )
+                .is_err()
+        {
             return Err("SessionResources exceeds its total byte limit".into());
+        }
+        for choice in self.plugins.values() {
+            if let SessionPluginOverride::Bind(reference) = choice
+                && (!rustx_types::plugins::valid_plugin_name(&reference.name)
+                    || reference.source.authority.len() != 64
+                    || !reference
+                        .source
+                        .authority
+                        .bytes()
+                        .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)))
+            {
+                return Err("SessionResources contains an invalid plugin reference".into());
+            }
         }
         Ok(())
     }
@@ -146,6 +213,7 @@ impl std::fmt::Debug for SessionResources {
             .field("agents", &self.agents.len())
             .field("workflows", &self.workflows.len())
             .field("mcp", &self.mcp.len())
+            .field("plugins", &self.plugins.len())
             .finish()
     }
 }

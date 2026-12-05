@@ -107,7 +107,7 @@ use crate::runtime::identity::{ConversationId, MessageId};
 /// Version 15 persists execution ownership generations at the active-node visibility commit.
 /// Version 21 combines shared Auxiliary policy and resource permissions with
 /// model-derived compaction and source-identity preservation.
-pub const SESSION_CATALOG_SCHEMA_VERSION: u32 = 22;
+pub const SESSION_CATALOG_SCHEMA_VERSION: u32 = 23;
 
 /// The largest display name a Session may carry.
 pub const SESSION_NAME_LIMIT: usize = 120;

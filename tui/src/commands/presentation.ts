@@ -1,3 +1,4 @@
+import { pluginOrigin, skillPlugin } from "../presentation/plugins.ts";
 import { activeBackground, capabilitySummary, describeConfiguredAuxiliaryModel, describeConfiguredAuxiliaryProfile, describeConfiguredProfile, describeProfile, inactiveToolsByOrigin, latestAgentStatus, originLabel, outcomeLabel, skills, toolsByOrigin, unavailableInputModalities } from "../presentation/selectors.ts";
 import type { PresentationState } from "../presentation/state.ts";
 import { renderAgentStatusDetail } from "../ui/components/agent-status.ts";
@@ -235,8 +236,10 @@ export function renderSkills(state: PresentationState): string {
   return [
     `### Skills (capability revision ${state.capabilities.revision})`,
     ...catalog.map(
-      (skill) =>
-        `- \`${skill.name}\` (${skill.version_id}) — ${skill.description}\n  - location: \`${skill.location}\``,
+      (skill) => {
+        const origin = skillPlugin(state, skill);
+        return `- \`${skill.name}\` (${skill.version_id}) — ${skill.description}\n  - location: \`${skill.location}\`${origin ? `\n  - ${pluginOrigin(origin)}` : ""}`;
+      },
     ),
   ].join("\n");
 }
@@ -367,7 +370,7 @@ export function renderSettings(state: PresentationState, configuration?: import(
     `Published generation: ${configuration?.generation ?? state.resources.revision}`,
     renderModel(state),
     `Approval policy: ${state.effectiveApprovalMode}`,
-    `Plugins: ${JSON.stringify(state.effectivePlugins)}`,
+    `Extensions: ${JSON.stringify(state.effectivePlugins)}`,
     ...(configuration ? [
       `Root default model: ${configuration.root_agent.model?.model ?? "none"}`,
       `Session explicit model: ${configuration.session_model?.model ?? "none"}`,

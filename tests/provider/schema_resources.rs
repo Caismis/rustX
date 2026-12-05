@@ -49,8 +49,24 @@ fn declaration(schema: &Value) -> ToolDefinition {
         origin: ToolOrigin::Mcp {
             server_id: McpServerId::new("remote"),
             source: None,
+            plugin: None,
         },
     }
+}
+
+fn plugin_alias() -> String {
+    use rustx::tools::mcp::{PluginToolIdentity, names, plugin_registration};
+    let identity = PluginToolIdentity {
+        registration: plugin_registration("cad", "model tools"),
+        plugin: "cad".to_owned(),
+        raw_server: "model tools".to_owned(),
+        raw_tool: "review drawing ".repeat(8),
+    };
+    names::allocate(&std::collections::BTreeSet::new(), &[identity])
+        .unwrap()
+        .into_values()
+        .next()
+        .unwrap()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -144,6 +160,11 @@ async fn remote_schema_references_cannot_disclose_host_resources_to_any_provider
         };
         let mut request = crate::common::simple_request(protocol, "schema-fixture", "inspect");
         request.tools = registry.model_definitions();
+        let alias = plugin_alias();
+        let mut plugin_tool = request.tools[0].clone();
+        plugin_tool.id = ToolId::new("plugin-review-drawing");
+        plugin_tool.name.clone_from(&alias);
+        request.tools.push(plugin_tool);
         let events = crate::common::collect_events(adapter.as_ref(), request).await;
         assert!(matches!(events.last(), Some(ModelEvent::Completed { .. })));
         assert_eq!(provider.attempt_count(), 1);
@@ -157,6 +178,11 @@ async fn remote_schema_references_cannot_disclose_host_resources_to_any_provider
             "the supplied schema reaches {protocol:?}"
         );
         let body: Value = serde_json::from_str(&body).unwrap();
+        let tools = body["tools"].as_array().unwrap();
+        assert!(tools.iter().any(|tool| match protocol {
+            ModelProtocol::OpenAiChatCompletions => tool["function"]["name"] == alias,
+            _ => tool["name"] == alias,
+        }));
         let schema = match protocol {
             ModelProtocol::OpenAiChatCompletions => &body["tools"][0]["function"]["parameters"],
             ModelProtocol::OpenAiResponses => &body["tools"][0]["parameters"],
