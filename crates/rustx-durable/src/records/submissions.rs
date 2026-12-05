@@ -101,6 +101,33 @@ pub fn set_submission_status(
     Ok(())
 }
 
+/// Replace one submission's status and record in place. The correlation and
+/// channel id are its identity; they never change.
+pub fn update_submission(
+    connection: &rusqlite::Connection,
+    conversation: &ConversationId,
+    channel: &str,
+    id: u64,
+    status: &str,
+    record: &impl serde::Serialize,
+) -> Result<(), ConversationStoreError> {
+    let record = encode(record, "submission")?;
+    connection
+        .execute(
+            "UPDATE submissions SET status = ?4, record = ?5
+             WHERE conversation_id = ?1 AND channel = ?2 AND id = ?3",
+            rusqlite::params![
+                conversation.as_str(),
+                channel,
+                sequence(id)?,
+                status,
+                record
+            ],
+        )
+        .map_err(|error| sql_error("update submission", &error))?;
+    Ok(())
+}
+
 /// Read one submission by its channel id.
 pub fn read_submission(
     connection: &rusqlite::Connection,

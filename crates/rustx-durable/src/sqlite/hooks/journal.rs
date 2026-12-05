@@ -1,8 +1,10 @@
 //! Hook Journal facts and disposition receipts inside native transactions.
-use super::{Error, HookClock, decode, encode, reserve, sql, storage};
-use crate::hooks::{FrozenHook, HookFence};
+use super::{
+    Error, HookClock, RunRecord, encode, occurrence_of, reserve, run_of, runs_of, storage,
+};
+use crate::hooks::HookFence;
 use chrono::Utc;
-use rusqlite::{Transaction, params};
+use rusqlite::Transaction;
 use rustx_types::events::types::RuntimeEvent;
 use rustx_types::hooks::{HookDisposition, HookOutcome, HookPhase};
 use rustx_types::runtime::identity::{AttemptId, ConversationId};
@@ -41,6 +43,8 @@ impl HookJournal<'_> {
         Ok(())
     }
 
+    /// Append the Started or Settled fact of one run, reading its frozen rule
+    /// and the occurrence it belongs to from the task records.
     pub(super) fn append_hook_fact(
         &self,
         tx: &Transaction<'_>,
@@ -49,34 +53,17 @@ impl HookJournal<'_> {
         disposition: Option<HookDisposition>,
     ) -> Result<(), Error> {
         use rustx_types::events::types::{RuntimeEvent, RuntimeEventEnvelope};
-        use rustx_types::runtime::identity::{AttemptId, EventId, TurnId};
-        let (phase, attempt, turn, frozen, outcome, evidence): (
-            String,
-            Option<String>,
-            Option<String>,
-            String,
-            Option<String>,
-            Option<String>,
-        ) = tx
-            .query_row(
-                "SELECT phase, attempt_id, turn_id, frozen, outcome, evidence
-                 FROM hook_occurrences
-                 JOIN hook_runs USING(occurrence_key)
-                 WHERE occurrence_key=?1 AND ordinal=?2",
-                params![key, ordinal],
-                |r| {
-                    Ok((
-                        r.get(0)?,
-                        r.get(1)?,
-                        r.get(2)?,
-                        r.get(3)?,
-                        r.get(4)?,
-                        r.get(5)?,
-                    ))
-                },
-            )
-            .map_err(sql)?;
-        let rule: FrozenHook = decode(&frozen)?;
+        use rustx_types::runtime::identity::EventId;
+        let record = occurrence_of(tx, key)?;
+        let (run, _) = run_of(tx, key, ordinal)?
+            .ok_or_else(|| storage("missing hook run for its journal fact"))?;
+        let RunRecord {
+            rule,
+            outcome,
+            evidence,
+            ..
+        } = run;
+        let evidence = evidence.map(Box::new);
         let run_id =
             blake3::hash(encode(&(self.conversation_id.as_str(), key, ordinal))?.as_bytes())
                 .to_hex()
@@ -90,21 +77,21 @@ impl HookJournal<'_> {
                     [id.as_str()],
                     |row| row.get::<_, u64>(0),
                 )
-                .map_err(sql)
+                .map_err(super::sql)
             })
             .transpose()?;
         let run = rustx_types::hooks::HookRunIdentity {
             ledger_position,
             run_id: run_id.clone(),
-            phase: decode(&phase)?,
+            phase: record.plan.phase,
             scoped_rule_id: rule.scoped_rule_id,
             tool_call_id: rule.tool_call_id,
         };
         let event = if let Some(disposition) = disposition {
             RuntimeEvent::HookRunSettled {
-                evidence: evidence.as_deref().map(decode).transpose()?,
+                evidence,
                 run,
-                outcome: outcome.as_deref().map(decode).transpose()?,
+                outcome,
                 disposition,
             }
         } else {
@@ -124,8 +111,8 @@ impl HookJournal<'_> {
                 tool_occurrence: None,
                 observation: None,
                 conversation_id: self.conversation_id.clone(),
-                attempt_id: attempt.map(AttemptId::new),
-                turn_id: turn.map(TurnId::new),
+                attempt_id: record.plan.attempt_id.clone(),
+                turn_id: record.plan.turn_id.clone(),
                 timestamp: Utc::now(),
                 event,
             },
@@ -142,21 +129,22 @@ impl HookJournal<'_> {
     ) -> Result<(), Error> {
         // Physical cleanup of an in-flight handler remains with its backend. The
         // caller must settle that owner before recording a live terminal here.
-        let changed = tx
-            .execute(
-                "UPDATE hook_runs
-                 SET state=3, claim_epoch=claim_epoch+1, outcome=CASE WHEN state=1 THEN ?3 ELSE
-                 outcome END, disposition=?4
-                 WHERE occurrence_key=?1 AND ordinal=?2 AND state<3",
-                params![
-                    key,
-                    ordinal,
-                    encode(&HookOutcome::OutcomeUnknown)?,
-                    encode(&disposition)?
-                ],
-            )
-            .map_err(sql)?;
-        if changed != 0 {
+        let changed = super::update_run(
+            tx,
+            key,
+            ordinal,
+            |run| run.state < 3,
+            |run| {
+                if run.state == 1 {
+                    run.outcome = Some(HookOutcome::OutcomeUnknown);
+                }
+                run.state = 3;
+                run.epoch = run.epoch.saturating_add(1);
+                run.disposition = Some(disposition);
+                Ok(())
+            },
+        )?;
+        if changed {
             self.append_hook_fact(tx, key, ordinal, Some(disposition))?;
         }
         Ok(())
@@ -168,22 +156,22 @@ impl HookJournal<'_> {
         fence: &HookFence,
         disposition: HookDisposition,
     ) -> Result<(), Error> {
-        let count = tx
-            .execute(
-                "UPDATE hook_runs
-                 SET state=3, disposition=?5
-                 WHERE occurrence_key=?1 AND ordinal=?2 AND owner_id=?3 AND claim_epoch=?4 AND
-                 state=2",
-                params![
-                    fence.occurrence_key,
-                    fence.ordinal,
-                    fence.owner_id,
-                    fence.claim_epoch,
-                    encode(&disposition)?
-                ],
-            )
-            .map_err(sql)?;
-        if count != 1 {
+        let changed = super::update_run(
+            tx,
+            &fence.occurrence_key,
+            fence.ordinal,
+            |run| {
+                run.state == 2
+                    && run.owner.as_deref() == Some(fence.owner_id.as_str())
+                    && run.epoch == fence.claim_epoch
+            },
+            |run| {
+                run.state = 3;
+                run.disposition = Some(disposition);
+                Ok(())
+            },
+        )?;
+        if !changed {
             return Err(Error::InvalidReference("stale hook application".into()));
         }
         self.append_hook_fact(tx, &fence.occurrence_key, fence.ordinal, Some(disposition))
@@ -299,35 +287,14 @@ impl HookJournal<'_> {
         else {
             return Ok(());
         };
-        let mut stmt = tx
-            .prepare_cached(
-                "SELECT ordinal, state, owner_id, claim_epoch
-                 FROM hook_runs
-                 WHERE occurrence_key=?1 AND state<3
-                 ORDER BY ordinal",
-            )
-            .map_err(sql)?;
-        let rows = stmt
-            .query_map([&boundary.key], |r| {
-                Ok((
-                    r.get::<_, usize>(0)?,
-                    r.get::<_, u64>(1)?,
-                    r.get::<_, Option<String>>(2)?,
-                    r.get::<_, u64>(3)?,
-                ))
-            })
-            .map_err(sql)?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(sql)?;
-        drop(stmt);
-        for (ordinal, state, owner, epoch) in rows {
-            if state == 2 {
-                let fence = HookFence {
-                    occurrence_key: boundary.key.clone(),
-                    ordinal,
-                    claim_epoch: epoch,
-                    owner_id: owner.ok_or_else(|| storage("missing hook owner"))?,
-                };
+        for (ordinal, run) in runs_of(tx, &boundary.key)? {
+            if run.state >= 3 {
+                continue;
+            }
+            if run.state == 2 {
+                let fence = run
+                    .fence(&boundary.key, ordinal)
+                    .ok_or_else(|| storage("missing hook owner"))?;
                 self.apply(tx, &fence, disposition)?;
             } else {
                 self.retire_hook_in_tx(tx, &boundary.key, ordinal, disposition)?;
@@ -339,55 +306,73 @@ impl HookJournal<'_> {
         boundary.state = crate::hooks::StopBoundaryState::Spent;
         self.stop_transition(tx, attempt, (!terminal && spent).then_some(boundary))
     }
+    /// Retire every open tool-phase run of one Attempt. Occurrences are found
+    /// by the attempt in their record, in the same ordered pass as before.
     pub fn retire_tool_hooks(
         &self,
         tx: &Transaction<'_>,
         attempt: &AttemptId,
         cancelled: bool,
     ) -> Result<(), Error> {
-        let mut stmt = tx
+        let conversation = self.conversation_id.clone();
+        let mut statement = tx
             .prepare_cached(
-                "SELECT o.occurrence_key, r.ordinal, o.phase, r.state
-                 FROM hook_occurrences o INDEXED BY hook_occurrence_attempt
-                 CROSS
-                 JOIN hook_runs r USING(occurrence_key)
-                 WHERE o.attempt_id=?1 AND r.state<3 AND o.phase IN (?2, ?3)",
+                "SELECT id, record FROM tasks
+                 WHERE conversation_id=?1 AND kind=?2 AND status<>'terminal'
+                   AND json_extract(record,'$.plan.attempt_id')=?3
+                   AND json_extract(record,'$.plan.phase') IN (?4,?5)
+                 ORDER BY id",
             )
-            .map_err(sql)?;
-        let mut rows = stmt
+            .map_err(super::sql)?;
+        let rows = statement
             .query_map(
-                params![
+                rusqlite::params![
+                    conversation.as_str(),
+                    super::OCCURRENCE_KIND,
                     attempt.as_str(),
-                    encode(&HookPhase::PreToolUse)?,
-                    encode(&HookPhase::PostToolUse)?
+                    phase_name(HookPhase::PreToolUse),
+                    phase_name(HookPhase::PostToolUse)
                 ],
-                |r| {
-                    Ok((
-                        r.get::<_, String>(0)?,
-                        r.get::<_, usize>(1)?,
-                        r.get::<_, String>(2)?,
-                        r.get::<_, i64>(3)?,
-                    ))
-                },
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
             )
-            .map_err(sql)?
+            .map_err(super::sql)?
             .collect::<Result<Vec<_>, _>>()
-            .map_err(sql)?;
-        drop(stmt);
-        rows.sort_unstable_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
-        for (key, ordinal, phase, state) in rows {
-            let known_observer =
-                state == 2 && decode::<HookPhase>(&phase)? == HookPhase::PostToolUse;
-            let disposition = match (cancelled, known_observer) {
-                (true, true) => HookDisposition::ObservedBeforeAttemptTerminal,
-                (false, true) => HookDisposition::RecordedBeforeRecoveryTerminal,
-                (true, false) => HookDisposition::DisplacedByCancellation,
-                (false, false) => HookDisposition::DisplacedByRecoveryTerminal,
-            };
-            self.retire_hook_in_tx(tx, &key, ordinal, disposition)?;
+            .map_err(super::sql)?;
+        drop(statement);
+        let mut plans = Vec::with_capacity(rows.len());
+        for (key, _) in rows {
+            let phase = occurrence_of(tx, &key)?.plan.phase;
+            plans.push((key, phase));
+        }
+        for (key, phase) in plans {
+            for (ordinal, run) in runs_of(tx, &key)? {
+                if run.state >= 3 {
+                    continue;
+                }
+                let known_observer = run.state == 2 && phase == HookPhase::PostToolUse;
+                let disposition = match (cancelled, known_observer) {
+                    (true, true) => HookDisposition::ObservedBeforeAttemptTerminal,
+                    (false, true) => HookDisposition::RecordedBeforeRecoveryTerminal,
+                    (true, false) => HookDisposition::DisplacedByCancellation,
+                    (false, false) => HookDisposition::DisplacedByRecoveryTerminal,
+                };
+                self.retire_hook_in_tx(tx, &key, ordinal, disposition)?;
+            }
         }
         Ok(())
     }
+}
+
+/// The phase name as it appears inside the occurrence record's JSON.
+fn phase_name(phase: HookPhase) -> String {
+    match phase {
+        HookPhase::SessionStart => "session_start",
+        HookPhase::UserPromptSubmit => "user_prompt_submit",
+        HookPhase::PreToolUse => "pre_tool_use",
+        HookPhase::PostToolUse => "post_tool_use",
+        HookPhase::Stop => "stop",
+    }
+    .into()
 }
 
 pub(in crate::sqlite) fn before_attempt_terminal(

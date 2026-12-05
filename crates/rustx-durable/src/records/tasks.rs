@@ -194,6 +194,34 @@ pub fn count_tasks(
     u64::try_from(count).map_err(|_| ConversationStoreError::SequenceExhausted)
 }
 
+/// Read the tasks of one kind whose id is at or after `from` and before
+/// `before`, in id order, at most `limit`. The primary key is
+/// `(conversation, kind, id)`, so this is one index range.
+pub fn read_tasks_between(
+    connection: &rusqlite::Connection,
+    conversation: &ConversationId,
+    kind: &str,
+    from: &str,
+    before: &str,
+    limit: u32,
+) -> Result<Vec<Task>, ConversationStoreError> {
+    let mut statement = connection
+        .prepare_cached(
+            "SELECT id, kind, status, due_at, record FROM tasks
+             WHERE conversation_id = ?1 AND kind = ?2 AND id >= ?3 AND id < ?4
+             ORDER BY id LIMIT ?5",
+        )
+        .map_err(|error| sql_error("prepare task range read", &error))?;
+    let rows = statement
+        .query_map(
+            rusqlite::params![conversation.as_str(), kind, from, before, limit],
+            task_row,
+        )
+        .map_err(|error| sql_error("read task range", &error))?;
+    rows.collect::<Result<Vec<_>, _>>()
+        .map_err(|error| sql_error("read task range row", &error))
+}
+
 /// Read the tasks of one kind and status whose id is at or after `from` and
 /// before `before` and whose due key is after `after_due`, in `(due_at, id)`
 /// order, at most `limit`.

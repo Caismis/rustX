@@ -117,11 +117,14 @@ fn warmed_turn_write_work_is_fixed() {
 
     // Attempt terminalization checks the Stop frontier and seeks tool-hook obligations
     // by Attempt. These two reads add 22 VM steps and no writes to a hook-free turn.
+    // Retiring tool hooks now seeks open `tasks` kind `hook_occurrence` rows and
+    // filters the frozen plan in SQL, so each turn pays three more VM steps than the
+    // dedicated Attempt index did. Commits, WAL frames and index entries are unchanged.
     let expected = [
         TurnWork {
             calls: 575,
             prepares: 18,
-            steps: 18_790,
+            steps: 18_793,
             commits: 7,
             wal_frames: 260,
             event_index_entries: 58,
@@ -129,7 +132,7 @@ fn warmed_turn_write_work_is_fixed() {
         TurnWork {
             calls: 1310,
             prepares: 38,
-            steps: 42_150,
+            steps: 42_153,
             commits: 13,
             wal_frames: 548,
             event_index_entries: 112,

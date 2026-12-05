@@ -367,3 +367,35 @@ fn live_writer_readiness_budget_ignores_wall_clock_steps() {
         HookClaimResult::Claimed(_)
     ));
 }
+
+#[test]
+fn hook_state_lives_in_the_generic_tables_only() {
+    use crate::CanonicalStore;
+    let store = store();
+    store.initialize(&[]).unwrap();
+    let now = Utc::now();
+    store
+        .reserve_hook_occurrence(&occurrence(), Some(now))
+        .unwrap();
+    let connection = store.lock().unwrap();
+    for table in ["hook_occurrences", "hook_submissions", "hook_runs"] {
+        assert!(
+            !crate::sqlite::schema::has_table(&connection, table).unwrap(),
+            "{table}"
+        );
+    }
+    let kinds: Vec<(String, i64)> = connection
+        .prepare("SELECT kind, COUNT(*) FROM tasks GROUP BY kind ORDER BY kind")
+        .unwrap()
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(
+        kinds,
+        [
+            ("hook_occurrence".to_owned(), 1),
+            ("hook_run".to_owned(), 2)
+        ]
+    );
+}
