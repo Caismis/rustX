@@ -48,8 +48,8 @@ to watchers every 100 ms and stored with the next commit or after `PERSIST_WITHI
 
 | Turn | rustX fixture today | pi durable | This design |
 |---|---:|---:|---:|
-| Text | 7 | 4 | 3 |
-| One tool | 13 | 11 | 6 |
+| Text | 7 (production Agent Loop: 9) | 4 | 3 |
+| One tool | 13 (production Agent Loop: 25) | 11 | 6 |
 
 Text: accept and adopt input with attempt and turn start; request start before the provider call; settlement.
 One tool: accept; request start; settlement with tool start; tool result with next turn start; request start;
@@ -87,3 +87,5 @@ Each unit leaves the product working end to end and lands as its own commit on `
 2. `/fork` creates a separate Session; `/clone` is removed.
 3. The seven dropped guarantees are accepted.
 4. Units L0 to L6 run autonomously, each verified, committed and pushed.
+5. Durability matches pi durable. Everything beyond that is kept as light as possible: when a rustX guarantee exceeds
+   pi's, delete it rather than port it.

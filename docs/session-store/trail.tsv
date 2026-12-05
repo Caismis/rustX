@@ -4,3 +4,5 @@ time	unit	decision_or_result	evidence
 2026-12-05T10:40	L1	version gates removed; lib 5413 pass, tui 1398, web 5525	e96ae0dbd
 2026-12-05T11:30	design	base candidate 2 (events=entries, per-conversation leases, 6 tables); graft durable request start from candidate 1	docs/session-store/design.md
 2026-12-05T11:40	design	operator: request start durable; fork stays new Session; remove /clone; accept 7 dropped guarantees; run autonomously	ask_user_question
+2026-12-05T12:00	design	operator: durability guarantees match pi durable; everything else as lightweight as possible (prefer deletion over preserving rustX-only guarantees)	chat
+2026-12-05T12:35	L0	production Agent Loop counts: text 9 commits/135104 WAL bytes, one-tool 25/306088; 4 and 12 of them are mark_native_observation_ready	02aebf910 src/runtime_client/host/tests/commit_count_tests.rs
