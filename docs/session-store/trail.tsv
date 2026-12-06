@@ -46,3 +46,4 @@ time	unit	decision_or_result	evidence
 2026-12-07T07:20	E1/E2	whole-value reads (6 content tables, -4295) and canonical messages in entries (message_ledger + 3 inherited tables, +133); text 3/78,288 tool 6/168,872 busy 8/175,304; E3 blocked: per-append trace count O(history), draft in stash 653764026; recurring flake cold_wss_root_byte_overflow (execution connection is busy)	b46d633ae
 2026-12-07T12:15	E3	observation_models gone, trace count carried forward (bounded), -4844; text 3/62,208 tool 6/136,712 busy 8/139,928; E4 draft stashed: insert-then-update of message row raises VM steps 45%	1fa258702
 2026-12-07T12:15	flake fix	cold_wss_* busy: test bug (no retry on bounded busy signal); 2 CPUs before 3/3 fail, after 6/6 pass	e4e3e80ba
+2026-12-07T15:10	E4	events table gone, journal on entries (position = rowid, partial wire index); C8 text 11,737->11,733 tool 27,260->26,944 VM steps; text 3/61,672 tool 6/133,496; full matrix pending	d571fcfcf
