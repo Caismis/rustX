@@ -11,7 +11,7 @@ use crate::sqlite::canonical::canonical_observation_batch;
 use crate::sqlite::canonical::canonical_observation_receipt;
 use crate::sqlite::canonical::ledger::ensure_surface_head;
 use crate::sqlite::canonical::set_canonical_range;
-use crate::sqlite::inbox::load_pending_until;
+use crate::sqlite::inbox::{load_pending_until, queued};
 use crate::sqlite::journal::persist_event_tx_deferred;
 use crate::sqlite::journal::persist_event_tx_with_requests;
 use crate::sqlite::publication::clear_publication_staging;
@@ -332,26 +332,20 @@ impl SqliteConversationStore {
         }
         // The active attempt adopts only steering input. The queued rows keep
         // their exact identities and remain available to the next admission.
-        let removed = transaction
+        let adopted_count = transaction
             .execute_cached(
-                "DELETE FROM pending_inbound WHERE sequence <= ?1
-                 AND (NOT ?2 OR json_extract(message_json, '$.kind') IS NOT 'queued_message')",
+                concat!("UPDATE submissions SET status='adopted', record=json_object('id',json_extract(record,'$.id'))
+                         WHERE ", queued!(), " AND id<=?1
+                         AND (NOT ?2 OR json_extract(record,'$.kind') IS NOT 'queued_message')"),
                 params![seq_to_i64(watermark.get())?, steering_only],
             )
             .map_err(|error| {
-                crate::sqlite::sqlite_error(&error, format!("adopt pending delete: {error}"))
+                crate::sqlite::sqlite_error(&error, format!("adopt inbound submission: {error}"))
             })?;
-        if removed != items.len() {
+        if adopted_count != items.len() {
             return Err(ConversationStoreError::InvalidReference(
-                "pending adoption deleted a different set of rows".into(),
+                "pending adoption updated a different set of rows".into(),
             ));
-        }
-        for item in &items {
-            // The removed native pending row fences these derived bytes even
-            // if cleanup fails; their deletion cannot refuse adoption.
-            let _ = optional_display_layout(transaction, || {
-                content::clear_pending(transaction, &item.sequence.get().to_string())
-            })?;
         }
         if !items.is_empty() {
             transaction.execute_cached("UPDATE rustx_store SET pending_observation_count=pending_observation_count-?1,reading_mutation_revision=reading_mutation_revision+1 WHERE id=1",[items.len() as u64]).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
@@ -560,8 +554,12 @@ impl SqliteConversationStore {
             } else {
                 let pending: bool = transaction
                     .query_row_cached(
-                        "SELECT EXISTS(SELECT 1 FROM pending_inbound
-                         WHERE json_extract(message_json, '$.kind') IS NOT 'queued_message' AND (?1=0 OR json_extract(message_json,'$.source')='human'))",
+                        concat!(
+                            "SELECT EXISTS(SELECT 1 FROM submissions INDEXED BY submissions_queued WHERE ",
+                            queued!(),
+                            " AND json_extract(record,'$.kind') IS NOT 'queued_message'
+                                    AND (?1=0 OR json_extract(record,'$.source')='human'))"
+                        ),
                         [settlement.stop_hooks.is_some()],
                         |row| row.get(0),
                     )

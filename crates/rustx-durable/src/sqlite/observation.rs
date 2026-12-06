@@ -1189,48 +1189,26 @@ pub fn pending_page(
         return Err(ConversationStoreError::ObservationCutExpired);
     }
     let total = at.pending_total;
-    let mut statement=connection.prepare_cached("SELECT p.sequence,p.revision,p.observation_header,p.observation_transcript,CASE WHEN octet_length(p.correlation)<=75 THEN p.correlation END FROM pending_inbound p WHERE p.sequence>?1 AND p.sequence<=?2 ORDER BY p.sequence LIMIT ?3").map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
-    let rows = statement
-        .query_map(
-            params![after.unwrap_or(0), at.pending_through, page_limit],
-            |row| {
-                Ok((
-                    row.get::<_, u64>(0)?,
-                    row.get::<_, u64>(1)?,
-                    row.get::<_, Vec<u8>>(2)?,
-                    row.get::<_, Option<u64>>(3)?,
-                    row.get::<_, Option<String>>(4)?,
-                ))
-            },
-        )
-        .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-    let mut headers = Vec::with_capacity(page_limit);
-    for row in rows {
-        let (sequence, revision, bytes, transcript_cursor, correlation) =
-            row.map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-        if bytes.len() > HEADER_ENCODED_MAX {
-            return Err(storage("pending header exceeds bound"));
-        }
-        let stored: index::StoredPendingHeader =
-            serde_json::from_slice(&bytes).map_err(|error| storage(error.to_string()))?;
-        if stored.revision != revision {
-            return Err(storage("pending header revision mismatch"));
-        }
-        let mut message = stored.message;
-        message.transcript_cursor = transcript_cursor.map(crate::TranscriptCursor::new);
-        headers.push(crate::observation::PendingHeader {
-            sequence,
-            revision,
-            message,
-            input_id: crate::observation::app_server_input_id(correlation.as_deref()),
-        });
-    }
-    let next_sequence = if let Some(last) = headers.last() {
-        let more:bool=connection.query_row_cached("SELECT EXISTS(SELECT 1 FROM pending_inbound p WHERE p.sequence>?1 AND p.sequence<=?2)",params![last.sequence,at.pending_through],|row|row.get(0)).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
-        more.then_some(last.sequence)
-    } else {
-        None
-    };
+    let mut rows = super::inbox::pending_observation_rows(
+        connection,
+        after.unwrap_or(0),
+        at.pending_through,
+        page_limit + 1,
+    )?;
+    let has_more = rows.len() > page_limit;
+    rows.truncate(page_limit);
+    let next_sequence = has_more.then(|| rows.last().expect("nonempty page").sequence.get());
+    let headers = rows
+        .into_iter()
+        .map(|item| {
+            Ok(crate::observation::PendingHeader {
+                sequence: item.sequence.get(),
+                revision: item.revision,
+                message: index::pending_message_header(connection, conversation, item.message)?,
+                input_id: crate::observation::app_server_input_id(item.correlation.as_deref()),
+            })
+        })
+        .collect::<Result<_, ConversationStoreError>>()?;
     Ok(crate::observation::PendingHeaderPage {
         cut: at.clone(),
         total,
@@ -1258,25 +1236,28 @@ pub fn pending_value(
     if !at.reconstructible_from(&actual) {
         return Err(ConversationStoreError::ObservationCutExpired);
     }
-    let retained:Option<(u64,u64)>=connection.query_row("SELECT p.revision,f.readable_end FROM pending_inbound p JOIN content_frontiers f ON f.source_kind='pending' AND f.source_id=?3 AND f.block_index=0 AND f.representation='j' AND f.revision=p.revision+1 WHERE p.sequence=?1 AND p.sequence<=?2",params![sequence,at.pending_through,super::content::keys::read(connection,"pending",&sequence.to_string())?],|row|Ok((row.get(0)?,row.get(1)?))).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
-    let (revision, readable_end) = retained
-        .ok_or_else(|| ConversationStoreError::InvalidReference("pending source expired".into()))?;
+    let item = if sequence <= at.pending_through {
+        super::inbox::load_pending_exact(
+            connection,
+            crate::inbound::InboundSequence::new(sequence),
+        )?
+    } else {
+        None
+    }
+    .ok_or_else(|| ConversationStoreError::InvalidReference("pending source expired".into()))?;
+    let encoded = serde_json::to_vec(&rustx_types::observation::structural_json::encoded(
+        &item.message,
+    ))
+    .map_err(|error| storage(format!("pending detail: {error}")))?;
+    let readable_end = encoded.len() as u64;
     if offset > readable_end {
         return Err(ConversationStoreError::InvalidContentRange);
     }
-    let end_offset = offset
-        .checked_add(u64::from(max_bytes))
-        .ok_or(ConversationStoreError::InvalidContentRange)?
-        .min(readable_end);
-    let bytes = crate::sqlite::content::pending_range_bytes(
-        connection,
-        sequence,
-        revision
-            .checked_add(1)
-            .ok_or_else(|| storage("pending revision exhausted"))?,
-        offset,
-        end_offset,
-    )?;
+    let end_offset = (offset + u64::from(max_bytes)).min(readable_end);
+    let start = usize::try_from(offset).map_err(|_| ConversationStoreError::InvalidContentRange)?;
+    let end =
+        usize::try_from(end_offset).map_err(|_| ConversationStoreError::InvalidContentRange)?;
+    let bytes = encoded[start..end].to_vec();
     Ok(crate::observation::ObservationValueChunk {
         bytes,
         end_offset,

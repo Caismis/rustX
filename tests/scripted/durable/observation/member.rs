@@ -5,167 +5,16 @@ use crate::durable::sqlite::test_support::statistics_inherited_seed;
 use crate::durable::sqlite::test_support::*;
 use crate::durable::sqlite::*;
 use crate::durable::{
-    CanonicalStore, InboxStore, JournalStore, ObservationStore, ProjectionStore, RequestStore,
+    CanonicalStore, JournalStore, ObservationStore, ProjectionStore, RequestStore,
 };
 use crate::durable::{ConversationStore, ConversationStoreError, LineageSeed};
 use chrono::Utc;
 use rusqlite::params;
 use rustx_types::events::types::{RuntimeEvent, RuntimeEventEnvelope};
-use rustx_types::message::types::{MessageBlock, UserMessageBlock};
+use rustx_types::message::types::MessageBlock;
 use rustx_types::model::finish::ModelFinishReason;
 use rustx_types::runtime::identity::{AttemptId, ConversationId, MessageId, ToolId};
 use rustx_types::tools::types::{ToolCall, ToolExecutionResult};
-
-// Member headers are optional reads over original committed provenance.
-#[test]
-fn t09_t12_t19_pending_layout_cleanup_failure_cannot_refuse_native_adoption() {
-    for table in ["content_segments", "content_frontiers"] {
-        let store = store();
-        store.initialize(&[]).unwrap();
-        let accepted = store
-            .accept_inbound(draft(&"original accepted body🙂".repeat(4000)))
-            .unwrap();
-        let before = accepted.read_cut.clone();
-        // Populate both the inline first chunk and overflow table so either
-        // injected DELETE failure exercises a real retained source row.
-        let mut bytes = Vec::new();
-        let mut offset = 0;
-        loop {
-            let chunk = store
-                .pending_value_read(&before, accepted.sequence.get(), offset, 65_536)
-                .unwrap();
-            bytes.extend_from_slice(&chunk.bytes);
-            let Some(next) = chunk.next_offset else { break };
-            offset = next;
-        }
-        let original: UserMessageBlock = crate::durable::observation::bounded::decode_domain_value(
-            serde_json::from_slice(&bytes).unwrap(),
-        )
-        .unwrap();
-        assert_eq!(original, accepted.message);
-        store.lock().unwrap().execute_batch(&format!(
-            "CREATE TRIGGER pending_cleanup_fault BEFORE DELETE ON {table} WHEN OLD.source_kind='pending' BEGIN SELECT RAISE(FAIL,'optional pending cleanup'); END;"
-        )).unwrap();
-        let adopted = store.adopt_pending_batch(accepted.sequence, None).unwrap();
-        assert_eq!(adopted.items.len(), 1);
-        assert_eq!(adopted.items[0].message, accepted.message);
-        assert_eq!(
-            store.load_pending().unwrap(),
-            [] as [crate::durable::inbox::PendingInboundItem; 0]
-        );
-        assert_eq!(
-            store.load_canonical().unwrap(),
-            vec![MessageBlock::User(accepted.message.clone())]
-        );
-        assert_eq!(
-            adopted.read_cut.mutation_revision,
-            before.mutation_revision + 1
-        );
-        assert_eq!(adopted.read_cut.pending_total, 0);
-        assert_eq!(adopted.read_cut.ledger_through, 1);
-        assert_eq!(adopted.read_cut.transcript, before.transcript + 1);
-        let event = adopted.adoption.as_ref().unwrap();
-        assert!(
-            matches!(&event.event, RuntimeEvent::InboundTurnAdopted { message_ids } if message_ids == std::slice::from_ref(&accepted.message_id))
-        );
-        assert_eq!(event.sequence, before.journal + 1);
-        assert_eq!(
-            store.read_events(Some(before.journal), 1).unwrap().events[0].event,
-            event.event
-        );
-        assert!(!event.observation.native_batch().unwrap().source_unavailable);
-        assert!(!adopted.canonical_receipts[0].observation.source_unavailable);
-        assert_eq!(adopted.pending_observation.as_ref().unwrap().total, 0);
-        assert_stale_pending_layout_is_unreachable(
-            &store,
-            &before,
-            &adopted.read_cut,
-            accepted.sequence.get(),
-        );
-        store
-            .lock()
-            .unwrap()
-            .execute_batch("DROP TRIGGER pending_cleanup_fault")
-            .unwrap();
-        let next = store
-            .accept_inbound(draft("new original occurrence"))
-            .unwrap();
-        assert!(next.sequence > accepted.sequence);
-        assert!(
-            store
-                .pending_value_read(&next.read_cut, next.sequence.get(), 0, 65_536)
-                .is_ok()
-        );
-        assert!(matches!(
-            store.pending_value_read(&next.read_cut, accepted.sequence.get(), 0, 65_536),
-            Err(ConversationStoreError::InvalidReference(_))
-        ));
-        store.adopt_pending_batch(next.sequence, None).unwrap();
-        let connection = store.lock().unwrap();
-        let source_id = crate::durable::sqlite::content::keys::read(
-            &connection,
-            "pending",
-            &next.sequence.get().to_string(),
-        )
-        .unwrap();
-        let remaining: u64 = connection.query_row("SELECT COUNT(*) FROM content_frontiers WHERE source_kind='pending' AND source_id=?1",[source_id],|row|row.get(0)).unwrap();
-        assert_eq!(
-            remaining, 0,
-            "unfaulted cleanup still removes derived bytes"
-        );
-    }
-}
-
-pub(crate) fn assert_stale_pending_layout_is_unreachable(
-    store: &SqliteConversationStore,
-    before: &crate::durable::reading::ConversationReadCut,
-    after: &crate::durable::reading::ConversationReadCut,
-    sequence: u64,
-) {
-    let connection = store.lock().unwrap();
-    for table in ["content_segments", "content_frontiers"] {
-        let remaining: u64 = connection
-            .query_row(
-                &format!(
-                    "SELECT COUNT(*) FROM {table} WHERE source_kind='pending' AND source_id=?1"
-                ),
-                [crate::durable::sqlite::content::keys::read(
-                    &connection,
-                    "pending",
-                    &sequence.to_string(),
-                )
-                .unwrap()],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert!(
-            remaining > 0,
-            "failed cleanup is real, not inferred from an empty source"
-        );
-    }
-    drop(connection);
-    assert!(matches!(
-        store.pending_value_read(before, sequence, 0, 65_536),
-        Err(ConversationStoreError::ObservationCutExpired)
-    ));
-    assert!(matches!(
-        store.pending_header_page(before, None, 32),
-        Err(ConversationStoreError::ObservationCutExpired)
-    ));
-    assert!(matches!(
-        store.pending_value_read(after, sequence, 0, 65_536),
-        Err(ConversationStoreError::InvalidReference(_))
-    ));
-    let page = store.pending_header_page(after, None, 32).unwrap();
-    assert_eq!(page.total, 0);
-    assert!(page.headers.is_empty() && page.next_sequence.is_none());
-    let mut foreign = after.clone();
-    foreign.conversation_id = ConversationId::new("conv_2be184c1-ab11-725b-82c3-81daea936198");
-    assert!(matches!(
-        store.pending_value_read(&foreign, sequence, 0, 65_536),
-        Err(ConversationStoreError::ObservationCutExpired)
-    ));
-}
 
 pub(crate) fn original_event_result_ranges(
     store: &SqliteConversationStore,

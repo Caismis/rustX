@@ -257,16 +257,16 @@ fn hidden_context_carriers_do_not_encode_inbound_sequences_in_rowids() {
             receipt.selected.as_ref().unwrap().sequence,
             u64::try_from(sequence).unwrap()
         );
-        let carrier: i64 = store
+        let has_carrier: bool = store
             .lock()
             .unwrap()
             .query_row(
-                "SELECT position FROM transcript_entries WHERE reference_id=?1",
+                "SELECT EXISTS(SELECT 1 FROM transcript_entries WHERE reference_id=?1)",
                 [accepted.message_id.as_str()],
                 |row| row.get(0),
             )
             .unwrap();
-        assert!(carrier < 0);
+        assert!(!has_carrier);
         store.adopt_pending_batch(accepted.sequence, None).unwrap();
         store
             .append_canonical(&request_context_message("canonical-after", "context"))
@@ -279,7 +279,7 @@ fn hidden_context_carriers_do_not_encode_inbound_sequences_in_rowids() {
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .unwrap();
-        assert_eq!(adopted, (carrier, true));
+        assert!(adopted.0 < 0 && adopted.1);
         let count: u64 = connection
             .query_row(
                 "SELECT count(*) FROM transcript_entries WHERE position<0 AND header_json IS NOT NULL",

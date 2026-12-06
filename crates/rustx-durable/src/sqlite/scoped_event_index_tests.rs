@@ -415,8 +415,8 @@ fn primary_and_unique_keys_replace_duplicate_btrees_for_bounded_seeks() {
     }
     for (sql, bound) in [
         (
-            "SELECT sequence FROM pending_inbound WHERE sequence>7 ORDER BY sequence LIMIT 32",
-            "INTEGER PRIMARY KEY",
+            "SELECT id FROM submissions WHERE conversation_id='c' AND channel='inbound' AND status='queued' AND id>7 ORDER BY id LIMIT 32",
+            "id>?",
         ),
         (
             "SELECT position FROM message_ledger WHERE message_id='message'",

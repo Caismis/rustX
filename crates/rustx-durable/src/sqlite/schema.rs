@@ -489,21 +489,6 @@ pub fn create_schema(connection: &mut Connection) -> Result<(), ConversationStor
                 PRIMARY KEY(owner_anchor,ordinal),
                 UNIQUE(owner_anchor,model_hash)
             ) WITHOUT ROWID;
-            CREATE TABLE IF NOT EXISTS pending_inbound (
-                sequence INTEGER PRIMARY KEY,
-                observation_header BLOB CHECK(observation_header IS NULL OR length(observation_header)<=16384),
-                observation_transcript INTEGER,
-                revision INTEGER NOT NULL DEFAULT 0 CHECK(revision >= 0),
-                message_id TEXT NOT NULL UNIQUE,
-                message_json TEXT NOT NULL,
-                correlation TEXT
-            );
-            CREATE TABLE IF NOT EXISTS inbound_correlation (
-                correlation TEXT PRIMARY KEY,
-                sequence INTEGER NOT NULL,
-                message_id TEXT NOT NULL UNIQUE
-            );
-            CREATE INDEX IF NOT EXISTS pending_scheduler_correlation ON pending_inbound(correlation) WHERE correlation GLOB 'scheduler:*';
             CREATE TABLE IF NOT EXISTS message_ledger (
                 observation_trace_summary BLOB CHECK(observation_trace_summary IS NULL OR length(observation_trace_summary)<=16384),
                 observation_accepted_request INTEGER,

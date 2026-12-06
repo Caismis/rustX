@@ -14,9 +14,7 @@ use rusqlite::{Connection, params};
 use rustx_conversation::{SurfaceOp, SurfaceRevision};
 use rustx_publication::PublicationAudit;
 use rustx_types::events::types::{RuntimeEvent, RuntimeEventEnvelope};
-use rustx_types::message::types::{
-    AssistantContentBlock, InboundKind, MessageBlock, UserMessageBlock,
-};
+use rustx_types::message::types::{AssistantContentBlock, InboundKind, MessageBlock};
 use rustx_types::runtime::identity::MessageId;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -259,28 +257,9 @@ pub fn load_transcript_item(
             let message = if let Some(json) = ledger_json {
                 decode::<MessageBlock>(&json, "transcript message")?
             } else {
-                let json: String = connection
-                    .query_row(
-                        "SELECT message_json FROM pending_inbound WHERE message_id=?1",
-                        [reference_id],
-                        |row| row.get(0),
-                    )
-                    .optional()
-                    .map_err(|error| {
-                        crate::sqlite::sqlite_error(
-                            &error,
-                            format!("transcript pending lookup: {error}"),
-                        )
-                    })?
-                    .ok_or_else(|| {
-                        ConversationStoreError::InvalidReference(format!(
-                            "transcript message reference {reference_id} has no durable owner"
-                        ))
-                    })?;
-                MessageBlock::User(decode::<UserMessageBlock>(
-                    &json,
-                    "transcript pending message",
-                )?)
+                return Err(ConversationStoreError::InvalidReference(format!(
+                    "transcript message reference {reference_id} has no durable owner"
+                )));
             };
             if rustx_conversation::message_id_of(&message).as_str() != reference_id {
                 return Err(ConversationStoreError::InvalidReference(format!(

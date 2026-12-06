@@ -1668,23 +1668,12 @@ pub fn load_user_notification_tx(
     message_id: &MessageId,
     domain: &str,
 ) -> Result<UserMessageBlock, ConversationStoreError> {
-    let pending_json: Option<String> = transaction
-        .query_row(
-            "SELECT message_json FROM pending_inbound WHERE message_id=?1",
-            [message_id.as_str()],
-            |row| row.get(0),
-        )
-        .map_err(|error| {
-            sqlite_error(&error, format!("{domain} notification reference: {error}"))
-        })?;
-    let message = if let Some(json) = pending_json {
-        MessageBlock::User(decode::<UserMessageBlock>(
-            &json,
-            "detached pending notification",
-        )?)
-    } else {
-        load_message_tx(transaction, message_id)?
-    };
+    let message =
+        if let Some(pending) = super::inbox::pending_message(transaction, message_id.as_str())? {
+            MessageBlock::User(pending)
+        } else {
+            load_message_tx(transaction, message_id)?
+        };
     let MessageBlock::User(notification) = message else {
         return Err(ConversationStoreError::InvalidReference(format!(
             "{domain} terminal fact references non-User notification {message_id}"

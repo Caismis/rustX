@@ -138,7 +138,7 @@ struct TurnCommits {
 }
 
 #[allow(clippy::too_many_lines)] // one complete deterministic fixture boundary
-async fn measure_turn(tool: bool) -> TurnCommits {
+async fn measure_turn(tool: bool, queue_follow_up: bool) -> TurnCommits {
     let definition = file_read_definition();
     let mut registry = ToolRegistry::new();
     if tool {
@@ -146,12 +146,17 @@ async fn measure_turn(tool: bool) -> TurnCommits {
             .register(definition.clone(), Arc::new(FileReadTool))
             .expect("register the fixture read tool");
     }
+    let (release, gate) = model_release();
     let scripts = if tool {
         vec![
             one_turn_stop(),
             tool_call_step(&definition),
             one_turn_stop(),
         ]
+    } else if queue_follow_up {
+        let mut busy = one_turn_stop();
+        busy.insert(1, GatedStep::ParkUntilReleased(gate));
+        vec![one_turn_stop(), busy, one_turn_stop()]
     } else {
         vec![one_turn_stop(), one_turn_stop()]
     };
@@ -222,13 +227,30 @@ async fn measure_turn(tool: bool) -> TurnCommits {
         }))
         .await
         .expect("measured inbound");
-    receive_until(&subscription, |event| {
-        matches!(
-            event.event.as_ref(),
-            RuntimeClientEvent::AttemptSettled { .. }
-        )
-    })
-    .await;
+    if queue_follow_up {
+        await_adapter_request_count(&adapter, 2).await;
+        fixture
+            .host
+            .inner
+            .queue_inbound(
+                vec![crate::message::UserContentBlock::Text(TextBlock {
+                    text: "answer the follow-up".into(),
+                })],
+                &uuid::Uuid::new_v4().to_string(),
+            )
+            .expect("queue while the measured request is busy");
+        assert_eq!(adapter.requests().len(), 2);
+        release.send_replace(true);
+    }
+    for _ in 0..=usize::from(queue_follow_up) {
+        receive_until(&subscription, |event| {
+            matches!(
+                event.event.as_ref(),
+                RuntimeClientEvent::AttemptSettled { .. }
+            )
+        })
+        .await;
+    }
     fixture.host.projection_settled().await;
     while let EventDelivery::Event(_) = subscription.try_next() {}
 
@@ -240,13 +262,7 @@ async fn measure_turn(tool: bool) -> TurnCommits {
 
     assert_eq!(
         adapter.requests().len(),
-        if tool { 3 } else { 2 },
-        "{}",
-        if tool {
-            "warm, tool-calling, and answer requests"
-        } else {
-            "warm and measured requests"
-        }
+        2 + usize::from(tool || queue_follow_up)
     );
     fixture.runtime.shutdown().await.expect("shutdown");
     measured
@@ -328,8 +344,8 @@ async fn held_partials_commit_once_per_elapsed_second() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn warmed_production_turn_commits_are_fixed() {
-    let text = measure_turn(false).await;
-    let tool = measure_turn(true).await;
+    let text = measure_turn(false, false).await;
+    let tool = measure_turn(true, false).await;
     eprintln!(
         "production turn commits: text={} wal_bytes={} tool={} wal_bytes={}",
         text.commits, text.wal_bytes, tool.commits, tool.wal_bytes
@@ -338,4 +354,18 @@ async fn warmed_production_turn_commits_are_fixed() {
     assert_eq!(tool.commits, 6, "one warmed one-tool turn");
     assert!(text.wal_bytes > 0, "text turn wrote WAL frames");
     assert!(tool.wal_bytes > 0, "tool turn wrote WAL frames");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn warmed_busy_turn_and_queued_follow_up_commits_are_fixed() {
+    let busy = measure_turn(false, true).await;
+    eprintln!(
+        "production busy-path commits: busy={} wal_bytes={}",
+        busy.commits, busy.wal_bytes
+    );
+    assert_eq!(
+        busy.commits, 8,
+        "text turn plus input queued while busy and its follow-up"
+    );
+    assert!(busy.wal_bytes > 0);
 }

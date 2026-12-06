@@ -221,8 +221,8 @@ fn committed_prefix_retirement_failure_poisons_the_store() {
     let connection = fixture.store.lock().unwrap();
     connection
         .execute(
-            "INSERT INTO inbound_correlation(correlation,sequence,message_id)
-             VALUES('force-retirement',99,'force-retirement-message')",
+            "INSERT INTO submissions(conversation_id,channel,id,correlation,status,record)
+             SELECT conversation_id,'inbound',99,'force-retirement','adopted',json_object('id','force-retirement-message') FROM rustx_store WHERE id=1",
             [],
         )
         .unwrap();
@@ -1095,12 +1095,9 @@ fn final_model_missing_pending_receipt_marks_the_entire_adoption_family_unavaila
     let fixture = FinalFixture::new();
     fixture.store.accept_inbound(draft("selected")).unwrap();
     let selected = fixture.store.select_pending_batch().unwrap().unwrap();
-    let remaining = fixture
-        .store
-        .accept_inbound(draft("retained pending"))
-        .unwrap();
+    fixture.store.accept_inbound(draft("retained pending")).unwrap();
     fixture.store.lock().unwrap().execute_batch(
-        "CREATE TRIGGER damage_final_pending AFTER UPDATE OF observation_witness ON events WHEN json_extract(NEW.event_json,'$.event.type')='inbound_turn_adopted' BEGIN UPDATE pending_inbound SET observation_header=x'7b'; END;"
+        "CREATE TRIGGER damage_final_pending AFTER UPDATE OF observation_witness ON events WHEN json_extract(NEW.event_json,'$.event.type')='inbound_turn_adopted' BEGIN UPDATE submissions SET record=json_object('id','damaged') WHERE channel='inbound' AND status='queued'; END;"
     ).unwrap();
     let result = fixture.settle(Some(selected.watermark)).unwrap();
     let shared = result.provider.observation.native_arc().unwrap();
@@ -1126,9 +1123,7 @@ fn final_model_missing_pending_receipt_marks_the_entire_adoption_family_unavaila
         result.canonical_receipt.observation.native_release_sequence,
         shared.journal_range.map(|(_, last)| last)
     );
-    let pending = fixture.store.load_pending().unwrap();
-    assert_eq!(pending.len(), 1);
-    assert_eq!(pending[0].message_id, remaining.message_id);
+    assert!(fixture.store.load_pending().is_err());
     assert_eq!(fixture.store.load_canonical().unwrap().len(), 2);
 }
 

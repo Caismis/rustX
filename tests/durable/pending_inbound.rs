@@ -1238,7 +1238,7 @@ fn mutation_failed_sql_transaction_changes_neither_payload_nor_revision() {
     let (store, path) = file_store();
     let accepted = store.accept_inbound(human("old")).unwrap();
     let connection = rusqlite::Connection::open(path).unwrap();
-    connection.execute_batch("CREATE TRIGGER reject_pending_update AFTER UPDATE ON pending_inbound BEGIN SELECT RAISE(ABORT, 'test rollback'); END;").unwrap();
+    connection.execute_batch("CREATE TRIGGER reject_pending_update AFTER UPDATE ON submissions WHEN OLD.channel='inbound' BEGIN SELECT RAISE(ABORT, 'test rollback'); END;").unwrap();
     assert!(
         store
             .edit_pending(&pending_ref(&accepted), "never committed")

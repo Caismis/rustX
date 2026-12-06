@@ -1993,68 +1993,7 @@ fn t08_t14_t15_many_blocks_keep_original_metadata_and_advancing_frontiers() {
 }
 
 #[test]
-fn t08_t12_t15_t20_pending_sequence_reads_giant_identity_without_body_deserialization() {
-    use crate::durable::{InboundDraft, PendingInboundRef, PendingMutationOutcome};
-    use crate::message::types::{InboundKind, UserContentBlock, UserSource};
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("pending-giant-id.sqlite");
-    let conversation = ConversationId::new("conv_601cccec-75c7-703d-af18-cdf2cb42a8c9");
-    let store = SqliteConversationStore::open(conversation, &path).unwrap();
-    store.initialize(&[]).unwrap();
-    let accepted = store
-        .accept_inbound(InboundDraft {
-            message_id: Some(MessageId::new("id雪".repeat(400_000))),
-            source: UserSource::Human,
-            kind: InboundKind::Message,
-            content: vec![UserContentBlock::Text(TextBlock {
-                text: "body".repeat(400_000),
-            })],
-            timestamp: chrono::DateTime::from_timestamp(1_700_000_000, 0).unwrap(),
-            correlation: None,
-        })
-        .unwrap();
-    let cut = store.observation_read_cut().unwrap();
-    let page = store.pending_header_page(&cut.read, None, 32).unwrap();
-    assert!(page.headers[0].message.identity.is_none());
-    let connection = rusqlite::Connection::open(&path).unwrap();
-    connection
-        .execute(
-            "UPDATE pending_inbound SET message_json='invalid original body' WHERE sequence=?1",
-            [accepted.sequence.get()],
-        )
-        .unwrap();
-    drop(connection);
-    let chunk = store
-        .pending_value_read(&cut.read, accepted.sequence.get(), 65_530, 65_536)
-        .unwrap();
-    assert_eq!(chunk.bytes.len(), 65_536);
-    assert_eq!(chunk.next_offset, Some(131_066));
-    let (rows, bytes) = SqliteConversationStore::content_read_work();
-    assert_eq!(rows, 2);
-    assert!(bytes <= 131_072);
-    let descriptor = PendingInboundRef {
-        sequence: accepted.sequence,
-        revision: 1,
-    };
-    assert_eq!(
-        serde_json::to_value(&descriptor)
-            .unwrap()
-            .as_object()
-            .unwrap()
-            .len(),
-        2
-    );
-    // A stale revision is refused by the scalar authority probe before even
-    // touching the deliberately corrupted enormous original Message JSON.
-    assert_eq!(
-        store.remove_pending(&descriptor).unwrap(),
-        PendingMutationOutcome::Conflict
-    );
-}
-
-#[test]
-fn t10_t14_t19_derived_canonical_and_pending_headers_do_not_refuse_native_commit() {
-    use crate::durable::InboundDraft;
+fn t10_t14_t19_derived_canonical_header_does_not_refuse_native_commit() {
     use crate::message::types::{InboundKind, UserContentBlock, UserMessageBlock, UserSource};
     use crate::observation::content::CanonicalContentLocator;
     let directory = tempfile::tempdir().unwrap();
@@ -2109,31 +2048,6 @@ fn t10_t14_t19_derived_canonical_and_pending_headers_do_not_refuse_native_commit
             .is_err(),
         "display hole is unavailable, never an empty boundary page"
     );
-    connection
-        .execute_batch(
-            "CREATE TRIGGER reject_pending_header BEFORE UPDATE OF observation_header ON pending_inbound
-             BEGIN SELECT RAISE(ABORT,'derived pending header unavailable'); END;",
-        )
-        .unwrap();
-    let accepted = store
-        .accept_inbound(InboundDraft {
-            message_id: Some(MessageId::new("original-pending")),
-            source: UserSource::Human,
-            kind: InboundKind::Message,
-            content: vec![UserContentBlock::Text(TextBlock {
-                text: "pending decision".into(),
-            })],
-            timestamp,
-            correlation: None,
-        })
-        .unwrap();
-    // Native inbox remains authoritative and actionable despite missing display layout.
-    assert_eq!(accepted.message_id.as_str(), "original-pending");
-    assert!(accepted.pending_observation.is_none());
-    let pending = store.load_pending().unwrap();
-    assert_eq!(pending.len(), 1);
-    assert_eq!(pending[0].message, accepted.message);
-    assert_eq!(store.observation_read_cut().unwrap().read.pending_total, 1);
 }
 
 #[test]

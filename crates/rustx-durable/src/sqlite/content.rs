@@ -614,22 +614,6 @@ fn range_bytes_segmented(
     )?;
     Ok(bytes)
 }
-pub fn pending_range_bytes(
-    connection: &Connection,
-    sequence: u64,
-    revision: u64,
-    offset: u64,
-    end: u64,
-) -> Result<Vec<u8>, ConversationStoreError> {
-    range_bytes_at(
-        connection,
-        ("pending", &sequence.to_string(), 0, Rep::CanonicalJsonV1),
-        revision,
-        offset,
-        end,
-    )
-}
-
 fn range_bytes_query(
     connection: &Connection,
     sql: &str,
@@ -675,36 +659,6 @@ fn range_bytes_query(
         if (bytes.len() - before) as u64 != end - offset {
             return Err(invalid());
         }
-    }
-    Ok(())
-}
-pub fn index_pending(
-    connection: &Connection,
-    message: &rustx_types::message::types::UserMessageBlock,
-    sequence: u64,
-    revision: u64,
-) -> Result<(), ConversationStoreError> {
-    let key = sequence.to_string();
-    clear_pending(connection, &key)?;
-    // Pending detail is a typed native domain read, independent of the
-    // CanonicalJsonV1 ContentRef source representation. Keep owned u64 fields
-    // as decimal strings while arbitrary payload JSON retains its exact shape.
-    super::content_encoding::put_native(
-        connection,
-        ("pending", key.as_str(), 0, Rep::CanonicalJsonV1),
-        revision.checked_add(1).ok_or_else(invalid)?,
-        message,
-    )
-    .map(|_| ())
-}
-pub fn clear_pending(connection: &Connection, id: &str) -> Result<(), ConversationStoreError> {
-    for sql in [
-        "DELETE FROM content_segments WHERE source_kind='pending' AND source_id=?1",
-        "DELETE FROM content_frontiers WHERE source_kind='pending' AND source_id=?1",
-    ] {
-        connection
-            .execute_cached(sql, [keys::read(connection, "pending", id)?])
-            .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
     }
     Ok(())
 }

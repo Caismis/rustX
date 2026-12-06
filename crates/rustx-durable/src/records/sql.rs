@@ -49,6 +49,12 @@ CREATE UNIQUE INDEX IF NOT EXISTS submissions_by_correlation
     ON submissions(conversation_id, channel, correlation) WHERE correlation IS NOT NULL;
 CREATE INDEX IF NOT EXISTS submissions_queued
     ON submissions(conversation_id, channel, id) WHERE status = 'queued';
+CREATE UNIQUE INDEX IF NOT EXISTS inbound_submission_message
+    ON submissions(conversation_id, json_extract(record, '$.id'))
+    WHERE channel = 'inbound' AND (status = 'queued' OR correlation IS NOT NULL);
+CREATE INDEX IF NOT EXISTS queued_scheduled_inbound
+    ON submissions(conversation_id, correlation)
+    WHERE channel = 'inbound' AND status = 'queued' AND correlation GLOB 'scheduler:*';
 
 CREATE TABLE IF NOT EXISTS tasks (
     conversation_id TEXT NOT NULL REFERENCES conversations(id),

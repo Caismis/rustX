@@ -320,7 +320,7 @@ fn immutable_inline_first_preserves_empty_boundary_and_two_slice_reads() {
 
 #[test]
 #[cfg(test)]
-fn immutable_inline_first_json_native_and_pending_keep_exact_bytes() {
+fn immutable_inline_first_json_and_native_keep_exact_bytes() {
     #[derive(serde::Serialize, schemars::JsonSchema)]
     struct Native {
         sequence: u64,
@@ -339,13 +339,6 @@ fn immutable_inline_first_json_native_and_pending_keep_exact_bytes() {
         index_structural_value(&connection, "native", "native", 0, &value).unwrap(),
         expected.len() as u64
     );
-    super::super::content_encoding::put_native(
-        &connection,
-        ("pending", "7", 0, Rep::CanonicalJsonV1),
-        9,
-        &value,
-    )
-    .unwrap();
     for offset in (0..expected.len()).step_by(31_337) {
         let end = (offset + 31_337).min(expected.len());
         assert_eq!(
@@ -356,10 +349,6 @@ fn immutable_inline_first_json_native_and_pending_keep_exact_bytes() {
                 end as u64
             )
             .unwrap(),
-            expected[offset..end]
-        );
-        assert_eq!(
-            pending_range_bytes(&connection, 7, 9, offset as u64, end as u64).unwrap(),
             expected[offset..end]
         );
     }

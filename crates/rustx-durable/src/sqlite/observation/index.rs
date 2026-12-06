@@ -187,6 +187,52 @@ pub fn index_message_capture(
         index_blocks(connection, message)?;
     }
     let conversation = identity(connection)?;
+    let (mut header, captured_bindings) = capture_message_header(
+        connection,
+        &conversation,
+        message,
+        position,
+        transcript_cursor,
+    )?;
+    let (bytes, prepared) = if retain_publication {
+        if let Some(bytes) = bounded_bytes(&header, HEADER_ENCODED_MAX) {
+            // The common path encodes once and moves its exact admitted draft.
+            (
+                bytes,
+                Some(PublicationHeader {
+                    header,
+                    captured_bindings,
+                }),
+            )
+        } else {
+            // Only a head that needs trimming retains a bounded pre-trim copy.
+            // This private limit never narrows the public header admission.
+            let prepared = (rustx_types::observation::preflight::bounded_fit(&header, 128 * 1024)
+                == Some(true))
+            .then(|| PublicationHeader {
+                header: header.clone(),
+                captured_bindings,
+            });
+            (message_header_bytes(&mut header)?, prepared)
+        }
+    } else {
+        (message_header_bytes(&mut header)?, None)
+    };
+    // Hidden carriers use their own negative rowids, independent of the full
+    // width Ledger/Inbound coordinates. MIN is a primary-key endpoint seek.
+    connection.execute_cached("INSERT INTO transcript_entries(position,reference_kind,reference_id,ledger_position,header_json) VALUES(COALESCE((SELECT position FROM transcript_entries WHERE native_reference_kind='message' AND native_reference_id=?1),(SELECT position FROM transcript_entries WHERE reference_kind='message' AND reference_id=?1),(SELECT CASE WHEN MIN(position)<0 THEN MIN(position)-1 ELSE -1 END FROM transcript_entries)),'message',?1,?2,?3) ON CONFLICT(position) DO UPDATE SET reference_kind=excluded.reference_kind,reference_id=excluded.reference_id,ledger_position=excluded.ledger_position,header_json=excluded.header_json",params![message.id().as_str(),position.map(seq_to_i64).transpose()?,bytes]).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
+    index_tool_result(connection, message, position)?;
+    Ok(prepared)
+}
+
+#[allow(clippy::too_many_lines)]
+fn capture_message_header(
+    connection: &Connection,
+    conversation: &ConversationId,
+    message: &MessageBlock,
+    position: Option<u64>,
+    transcript_cursor: Option<crate::TranscriptCursor>,
+) -> Result<(MessageHeader, usize), ConversationStoreError> {
     let (role, kind, count) = kind(message);
     let mut capture = Capture::new(1);
     // A descriptor must never change a native semantic family when growing
@@ -199,7 +245,7 @@ pub fn index_message_capture(
         _ => true,
     };
     let display = (semantic_fits && message.id().as_str().len() <= 256)
-        .then(|| capture.message(message, &conversation, &["display".into()]));
+        .then(|| capture.message(message, conversation, &["display".into()]));
     if display.is_none() && count > 0 {
         capture.frontier("display/content", count as u64, 0, Some(0));
     }
@@ -212,7 +258,7 @@ pub fn index_message_capture(
     }
     let payload_deferred = !capture.content.is_empty();
     if position.is_some() {
-        canonical_bindings(connection, &conversation, &mut capture)?;
+        canonical_bindings(connection, conversation, &mut capture)?;
     } else {
         // Pending inbound is not canonical content; no locator may claim otherwise.
         capture.content.clear();
@@ -220,7 +266,7 @@ pub fn index_message_capture(
     let captured_bindings = capture.content.len();
     let metadata_deferred = append_message_metadata(
         connection,
-        &conversation,
+        conversation,
         message,
         count,
         position,
@@ -286,35 +332,23 @@ pub fn index_message_capture(
             .collections
             .push(crate::observation::delivery::frontier(head));
     }
-    let (bytes, prepared) = if retain_publication {
-        if let Some(bytes) = bounded_bytes(&header, HEADER_ENCODED_MAX) {
-            // The common path encodes once and moves its exact admitted draft.
-            (
-                bytes,
-                Some(PublicationHeader {
-                    header,
-                    captured_bindings,
-                }),
-            )
-        } else {
-            // Only a head that needs trimming retains a bounded pre-trim copy.
-            // This private limit never narrows the public header admission.
-            let prepared = (rustx_types::observation::preflight::bounded_fit(&header, 128 * 1024)
-                == Some(true))
-            .then(|| PublicationHeader {
-                header: header.clone(),
-                captured_bindings,
-            });
-            (message_header_bytes(&mut header)?, prepared)
-        }
-    } else {
-        (message_header_bytes(&mut header)?, None)
-    };
-    // Hidden carriers use their own negative rowids, independent of the full
-    // width Ledger/Inbound coordinates. MIN is a primary-key endpoint seek.
-    connection.execute_cached("INSERT INTO transcript_entries(position,reference_kind,reference_id,ledger_position,header_json) VALUES(COALESCE((SELECT position FROM transcript_entries WHERE native_reference_kind='message' AND native_reference_id=?1),(SELECT position FROM transcript_entries WHERE reference_kind='message' AND reference_id=?1),(SELECT CASE WHEN MIN(position)<0 THEN MIN(position)-1 ELSE -1 END FROM transcript_entries)),'message',?1,?2,?3) ON CONFLICT(position) DO UPDATE SET reference_kind=excluded.reference_kind,reference_id=excluded.reference_id,ledger_position=excluded.ledger_position,header_json=excluded.header_json",params![message.id().as_str(),position.map(seq_to_i64).transpose()?,bytes]).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
-    index_tool_result(connection, message, position)?;
-    Ok(prepared)
+    Ok((header, captured_bindings))
+}
+
+pub(super) fn pending_message_header(
+    connection: &Connection,
+    conversation: &ConversationId,
+    message: rustx_types::message::types::UserMessageBlock,
+) -> Result<MessageHeader, ConversationStoreError> {
+    let (mut header, _) = capture_message_header(
+        connection,
+        conversation,
+        &MessageBlock::User(message),
+        None,
+        None,
+    )?;
+    message_header_bytes(&mut header)?;
+    Ok(header)
 }
 
 pub fn index_message(
@@ -814,54 +848,6 @@ pub fn index_blocks(
             }
         }
     }
-    Ok(())
-}
-
-/// Revision-tagged pending header stored in `pending_inbound.observation_header`.
-/// Binds the derived display header to the exact native pending revision so a
-/// stale header can never be served if a later native revision update cannot
-/// overwrite or clear `observation_header`.
-#[derive(serde::Serialize, serde::Deserialize)]
-pub(in crate::sqlite) struct StoredPendingHeader {
-    pub(in crate::sqlite) revision: u64,
-    pub(in crate::sqlite) message: MessageHeader,
-}
-
-/// Same native pending transaction stores a finite read header ahead of the original body.
-pub fn index_pending_header(
-    connection: &Connection,
-    sequence: u64,
-    revision: u64,
-    id: &rustx_types::runtime::identity::MessageId,
-    transcript: Option<u64>,
-) -> Result<(), ConversationStoreError> {
-    let bytes: Vec<u8> = connection
-        .query_row_cached(
-            "SELECT header_json FROM transcript_entries WHERE reference_kind='message' AND reference_id=?1",
-            [id.as_str()],
-            |row| row.get(0),
-        )
-        .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-    if bytes.len() > HEADER_ENCODED_MAX {
-        return Err(storage("pending source header exceeds bound"));
-    }
-    let message: MessageHeader =
-        serde_json::from_slice(&bytes).map_err(|error| storage(error.to_string()))?;
-    let mut stored = StoredPendingHeader { revision, message };
-    let encoded = if let Some(encoded) = bounded_bytes(&stored, HEADER_ENCODED_MAX) {
-        encoded
-    } else {
-        stored.message.deferred = true;
-        stored.message.display = None;
-        bounded_bytes(&stored, HEADER_ENCODED_MAX)
-            .ok_or_else(|| storage("pending source header exceeds bound"))?
-    };
-    connection
-        .execute_cached(
-            "UPDATE pending_inbound SET observation_header=?1,observation_transcript=COALESCE(?2,observation_transcript) WHERE sequence=?3",
-            params![encoded, transcript, sequence],
-        )
-        .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
     Ok(())
 }
 

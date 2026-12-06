@@ -554,9 +554,9 @@ impl SqliteConversationStore {
         .map(|instant| crate::records::tasks::instant_at(&instant))
         .transpose()?;
         let mut pending = Vec::new();
-        let mut statement=tx.prepare("SELECT p.correlation,p.message_json FROM pending_inbound p JOIN inbound_correlation c ON c.correlation=p.correlation AND c.message_id=p.message_id AND c.sequence=p.sequence WHERE p.correlation GLOB 'scheduler:*' ORDER BY p.correlation LIMIT 256").map_err(sql)?;
+        let mut statement=tx.prepare("SELECT correlation,record FROM submissions WHERE conversation_id=?1 AND channel='inbound' AND status='queued' AND correlation GLOB 'scheduler:*' ORDER BY correlation LIMIT 256").map_err(sql)?;
         let rows = statement
-            .query_map([], |row| {
+            .query_map([self.conversation_id.as_str()], |row| {
                 Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
             })
             .map_err(sql)?;
@@ -663,7 +663,7 @@ impl SqliteConversationStore {
         let prefix = format!("scheduler:{}:*", id.ordinal);
         let outstanding: bool = tx
             .query_row(
-                "SELECT EXISTS(SELECT 1 FROM pending_inbound WHERE correlation GLOB 'scheduler:*' AND correlation GLOB ?1)
+                "SELECT EXISTS(SELECT 1 FROM submissions WHERE conversation_id=?2 AND channel='inbound' AND status='queued' AND correlation GLOB 'scheduler:*' AND correlation GLOB ?1)
                     OR EXISTS(SELECT 1 FROM tasks WHERE conversation_id=?2 AND kind=?3 AND status<>'terminal'
                               AND json_extract(record,'$.trigger_id.schedule_id.ordinal')=?4)",
                 params![prefix, self.conversation_id.as_str(), super::scheduled_workflow::START_KIND, id.ordinal],
@@ -675,7 +675,7 @@ impl SqliteConversationStore {
         }
         let count: u64 = tx
             .query_row(
-                "SELECT (SELECT COUNT(*) FROM (SELECT 1 FROM pending_inbound WHERE correlation GLOB 'scheduler:*' LIMIT 256))
+                "SELECT (SELECT COUNT(*) FROM (SELECT 1 FROM submissions WHERE conversation_id=?1 AND channel='inbound' AND status='queued' AND correlation GLOB 'scheduler:*' LIMIT 256))
                       + (SELECT COUNT(*) FROM (SELECT 1 FROM tasks WHERE conversation_id=?1 AND kind=?2 AND status<>'terminal' LIMIT 256))",
                 params![self.conversation_id.as_str(), super::scheduled_workflow::START_KIND],
                 |row| row.get(0),

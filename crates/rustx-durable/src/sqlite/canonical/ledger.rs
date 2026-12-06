@@ -506,14 +506,6 @@ fn append_message_ledger_with_capture(
         .transpose()?;
     let retain_publication = publication_header.is_some();
     let captured = optional_display_layout(transaction, || {
-        if allowed_pending_message_id.is_some() && transcript_cursor.is_some() {
-            // The canonical header takes over the unique message reference
-            // from the mailbox's temporary display row.
-            transaction.execute_cached(
-                "DELETE FROM transcript_entries WHERE position<0 AND reference_kind='message' AND reference_id=?1",
-                [id.as_str()],
-            ).map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-        }
         content::index_message(transaction, message)?;
         let position = nonnegative(position, "header ledger position")?;
         observation::index::index_message_capture(
@@ -739,13 +731,8 @@ pub fn message_exists(
     connection: &Connection,
     message_id: &MessageId,
 ) -> Result<bool, ConversationStoreError> {
-    connection
-        .query_row_cached(
-            "SELECT EXISTS(SELECT 1 FROM pending_inbound WHERE message_id=?1) OR EXISTS(SELECT 1 FROM message_ledger WHERE message_id=?1)",
-            [message_id.as_str()],
-            |row| row.get(0),
-        )
-        .map_err(|error| crate::sqlite::sqlite_error(&error,format!("message identity probe: {error}")))
+    Ok(pending_message_exists(connection, message_id)?
+        || ledger_message_exists(connection, message_id)?)
 }
 
 #[cfg(any(test, feature = "test-hooks"))]

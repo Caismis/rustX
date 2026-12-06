@@ -111,7 +111,6 @@ fn report(tool: bool, phases: &BTreeMap<(&'static str, String), PhaseWork>) {
 fn warmed_turn_write_work_is_fixed() {
     // Include the bounded occurrence seeks that distinguish a requested tool
     // from actual execution, alongside adoption and Workflow indexing.
-    // Adoption also moves the temporary pending header onto its canonical row.
     // Schema 115's sparse Compaction Call index adds eight VM steps per
     // native INSERT (six text / twelve tool). Keep the integrated baseline exact.
 
@@ -125,21 +124,24 @@ fn warmed_turn_write_work_is_fixed() {
     // Adoption membership and Tool associations need no derived SQL writes.
     // Extracting auxiliary Call ownership from model request events adds
     // four VM steps per native INSERT and leaves WAL frames unchanged.
+    // Queued submissions replace the inbox rows and temporary transcript
+    // headers, saving statements and WAL frames. Using the queued index
+    // also keeps the cost independent of previously adopted inputs.
     let expected = [
         TurnWork {
-            calls: 479,
+            calls: 464,
             prepares: 24,
-            steps: 14_893,
+            steps: 14_884,
             commits: 7,
-            wal_frames: 233,
+            wal_frames: 224,
             event_index_entries: 58,
         },
         TurnWork {
-            calls: 1090,
+            calls: 1075,
             prepares: 50,
-            steps: 32_359,
+            steps: 32_378,
             commits: 13,
-            wal_frames: 518,
+            wal_frames: 507,
             event_index_entries: 112,
         },
     ];
