@@ -33,3 +33,6 @@ time	unit	decision_or_result	evidence
 2026-12-06T13:55	L4-14/15	request snapshot/owner/config tables -> frozen request document (-1022); parity fields provider/retry limit/delay/cache-write (+185, protocol 86->87); suite green; text 3/113,664 tool 6/252,488	3a77eb75f
 2026-12-06T14:40	L4-16	prompt+tool catalog -> content-addressed documents; 3 request_trace_catalog* tables gone; -808 net; suite green; text 3/112,592 tool 6/250,880	ec03c59f9
 2026-12-06T16:35	L4-17..20	request source readers/indexes, native input manifest, trace contexts/associations -> frozen request documents + journal; 9 tables gone; -13,268 net; suite green; text 3/89,544 tool 6/204,248	64ff58cd2
+2026-12-06T18:10	L4-06..08	aux calls, aux audit, inbound tables gone (9 tables, -5180 net); suite green; text 3/88,472 tool 6/204,248 busy 8/199,424	65c14c8c0
+2026-12-06T18:10	L4-09	deferred into Phase E: request prep reads canonical projected history, so queued input cannot be adopted inside request-start until history lives in entries	chat
+2026-12-06T18:10	review-l4-16-20	fix 1,2,3,5; accept 4	chat
