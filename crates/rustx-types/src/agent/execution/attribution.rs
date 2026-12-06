@@ -12,12 +12,6 @@ pub enum Phase {
     Commit,
     CommitEvidence,
     ContextProjection,
-    Source,
-    SourceCapture,
-    SourceLookup,
-    SourceLeaf,
-    SourceScalar,
-    SourceGeometry,
     ContextObserve,
     ContextMeasure,
     InputAssembly,
@@ -29,42 +23,6 @@ pub struct PhaseProfile {
     pub total_us: u128,
 }
 
-/// Inclusive actual Source I/O. Lookup and leaf work are subsets of request work.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct SourceWork {
-    pub samples: u64,
-    pub native_header_queries: u64,
-    pub native_node_queries: u64,
-    pub index_pages: u64,
-    pub index_bytes: u64,
-    pub metadata_blobs: u64,
-    pub metadata_bytes: u64,
-    pub new_leaves: u64,
-    pub new_nodes: u64,
-    pub new_fragment_bytes: u64,
-    pub header_decodes: u64,
-}
-impl SourceWork {
-    fn add(&mut self, value: Self) {
-        self.samples += value.samples;
-        self.native_header_queries += value.native_header_queries;
-        self.native_node_queries += value.native_node_queries;
-        self.index_pages += value.index_pages;
-        self.index_bytes += value.index_bytes;
-        self.metadata_blobs += value.metadata_blobs;
-        self.metadata_bytes += value.metadata_bytes;
-        self.new_leaves += value.new_leaves;
-        self.new_nodes += value.new_nodes;
-        self.new_fragment_bytes += value.new_fragment_bytes;
-        self.header_decodes += value.header_decodes;
-    }
-}
-#[derive(Clone, Copy)]
-pub enum SourceScope {
-    Request,
-    Lookup,
-    Leaf,
-}
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ContextWork {
     pub anchor_roots: u64,
@@ -79,24 +37,6 @@ pub struct NativeWork {
     pub new_items: u64,
     pub index_queries: u64,
     pub hash_bytes: u64,
-}
-impl SourceWork {
-    #[must_use]
-    pub fn since(&self, previous: &Self) -> Self {
-        Self {
-            samples: self.samples - previous.samples,
-            native_header_queries: self.native_header_queries - previous.native_header_queries,
-            native_node_queries: self.native_node_queries - previous.native_node_queries,
-            index_pages: self.index_pages - previous.index_pages,
-            index_bytes: self.index_bytes - previous.index_bytes,
-            metadata_blobs: self.metadata_blobs - previous.metadata_blobs,
-            metadata_bytes: self.metadata_bytes - previous.metadata_bytes,
-            new_leaves: self.new_leaves - previous.new_leaves,
-            new_nodes: self.new_nodes - previous.new_nodes,
-            new_fragment_bytes: self.new_fragment_bytes - previous.new_fragment_bytes,
-            header_decodes: self.header_decodes - previous.header_decodes,
-        }
-    }
 }
 impl ContextWork {
     #[must_use]
@@ -128,18 +68,9 @@ pub struct AgentRequestProfile {
     pub commit: PhaseProfile,
     pub commit_evidence: PhaseProfile,
     pub context_projection: PhaseProfile,
-    pub source: PhaseProfile,
-    pub source_capture: PhaseProfile,
-    pub source_lookup: PhaseProfile,
-    pub source_leaf: PhaseProfile,
-    pub source_scalar: PhaseProfile,
-    pub source_geometry: PhaseProfile,
     pub context_observe: PhaseProfile,
     pub context_measure: PhaseProfile,
     pub input_assembly: PhaseProfile,
-    pub source_work: SourceWork,
-    pub source_lookup_work: SourceWork,
-    pub source_leaf_work: SourceWork,
     pub context_work: ContextWork,
     pub native_work: NativeWork,
 }
@@ -148,19 +79,6 @@ static ACTIVE: Mutex<Option<Arc<Mutex<AgentRequestProfile>>>> = Mutex::new(None)
 
 pub fn active() -> bool {
     ACTIVE.lock().unwrap().is_some()
-}
-pub fn record_source(scope: SourceScope, work: SourceWork) {
-    let active = ACTIVE.lock().unwrap().clone();
-    let Some(active) = active else {
-        return;
-    };
-    let mut profile = active.lock().unwrap();
-    match scope {
-        SourceScope::Request => &mut profile.source_work,
-        SourceScope::Lookup => &mut profile.source_lookup_work,
-        SourceScope::Leaf => &mut profile.source_leaf_work,
-    }
-    .add(work);
 }
 pub fn record_context(work: ContextWork) {
     let active = ACTIVE.lock().unwrap().clone();
@@ -239,12 +157,6 @@ impl Drop for Timer {
             Phase::Commit => &mut profile.commit,
             Phase::CommitEvidence => &mut profile.commit_evidence,
             Phase::ContextProjection => &mut profile.context_projection,
-            Phase::Source => &mut profile.source,
-            Phase::SourceCapture => &mut profile.source_capture,
-            Phase::SourceLookup => &mut profile.source_lookup,
-            Phase::SourceLeaf => &mut profile.source_leaf,
-            Phase::SourceScalar => &mut profile.source_scalar,
-            Phase::SourceGeometry => &mut profile.source_geometry,
             Phase::ContextObserve => &mut profile.context_observe,
             Phase::ContextMeasure => &mut profile.context_measure,
             Phase::InputAssembly => &mut profile.input_assembly,

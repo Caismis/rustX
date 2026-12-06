@@ -556,7 +556,7 @@ fn append_write_cost_by_history() {
 }
 
 #[test]
-fn colocated_source_mutation_preserves_native_seats_but_native_mutation_revokes_them() {
+fn native_item_mutation_revokes_committed_seats() {
     let mut connection = connection();
     let owner = Owner::install(
         &connection,
@@ -574,8 +574,6 @@ fn colocated_source_mutation_preserves_native_seats_but_native_mutation_revokes_
     transaction.commit().unwrap();
     selection.commit(&owner);
     let epoch = owner.epoch.load(Ordering::Acquire);
-    connection.execute("UPDATE native_input_nodes SET source_native_digest=zeroblob(32),source_hash=zeroblob(32),source_metadata=x'7b' WHERE id=?1", [root.id]).unwrap();
-    assert_eq!(owner.epoch.load(Ordering::Acquire), epoch);
     assert_eq!(load(&connection, Some(root)).unwrap(), input);
     let changes = connection.total_changes();
     assert_eq!(

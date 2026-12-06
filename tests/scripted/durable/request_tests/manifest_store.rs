@@ -144,16 +144,9 @@ mod scale {
                 .unwrap()
                 .query_row("SELECT count(*) FROM native_input_nodes", [], |r| r.get(0))
                 .unwrap();
-            observation_request::composed::take_work();
             let committed = store
                 .commit_model_turn_start(&[], &snapshot, Utc::now())
                 .unwrap();
-            let source = observation_request::composed::take_work();
-            assert_eq!(
-                source.new_leaves, 1,
-                "Source captures only the new native occurrence: {source:?}"
-            );
-            assert!(source.max_source_metadata <= 65536 && source.max_index_page <= 65536);
             assert_eq!(
                 take_request_input_reconstructions(),
                 (0, 0),

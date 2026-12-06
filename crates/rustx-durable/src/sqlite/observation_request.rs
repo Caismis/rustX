@@ -7,10 +7,7 @@ use crate::observation::{
 use crate::sqlite::statements::FixedStatements;
 use rustx_types::runtime::identity::RequestId;
 use std::io::Write;
-pub mod composed;
 mod frozen_read;
-#[cfg(any(test, feature = "test-hooks"))]
-pub use composed::exercise_workspace_spill;
 use frozen_read::RequestRead;
 mod input;
 pub mod provenance;
@@ -85,28 +82,6 @@ impl Write for SourceWriter<'_> {
 fn encoded_path(path: &[String]) -> Result<String, ConversationStoreError> {
     serde_json::to_string(path).map_err(|error| storage(error.to_string()))
 }
-#[allow(clippy::too_many_arguments)] // The native request start plus its trigger proof.
-pub fn index_selection(
-    connection: &Connection,
-    trigger_free: bool,
-    source_sequence: u64,
-    scope: &rustx_types::runtime::identity::ConversationId,
-    messages: &rustx_types::model::selected_input::SelectedModelInput,
-    snapshot: &crate::model::snapshot::RequestSnapshot,
-    selection: &super::manifest::Selection,
-    configuration: &super::native_request::FreshConfiguration,
-) -> Result<(), ConversationStoreError> {
-    composed::index_selection(
-        connection,
-        trigger_free,
-        source_sequence,
-        scope,
-        messages,
-        snapshot,
-        selection,
-        configuration,
-    )
-}
 pub fn index_state_source(
     connection: &Connection,
     kind: &'static str,
@@ -160,12 +135,6 @@ fn provenance_source(
         encoded_bytes,
     }
 }
-#[cfg(any(test, feature = "test-hooks"))]
-thread_local! { static HEADER_CONSTRUCTIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
-#[cfg(any(test, feature = "test-hooks"))]
-pub fn take_header_constructions() -> usize {
-    HEADER_CONSTRUCTIONS.with(|count| count.replace(0))
-}
 fn input_view(
     connection: &Connection,
     scope: &rustx_types::runtime::identity::ConversationId,
@@ -178,8 +147,6 @@ fn input_view(
     ),
     ConversationStoreError,
 > {
-    #[cfg(any(test, feature = "test-hooks"))]
-    HEADER_CONSTRUCTIONS.with(|count| count.set(count.get() + 1));
     let original = match frozen {
         rustx_types::model::projected::FrozenModelInput::Original(original) => Some(original),
         _ => None,
@@ -382,65 +349,6 @@ pub fn field_coordinates(
     Ok(coordinates)
 }
 use state_preview::Field as StoredField;
-// Count original entries, including duplicate object keys. Value normalization
-// remains last-wins, exactly as the previous inline-preview producer.
-fn original_node_count(bytes: &[u8]) -> Result<u64, ConversationStoreError> {
-    struct Count(u64);
-    impl<'de> serde::Deserialize<'de> for Count {
-        fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-            struct Counter;
-            impl<'de> serde::de::Visitor<'de> for Counter {
-                type Value = Count;
-                fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                    formatter.write_str("original bounded JSON nodes")
-                }
-                fn visit_unit<E: serde::de::Error>(self) -> Result<Count, E> {
-                    Ok(Count(1))
-                }
-                fn visit_bool<E: serde::de::Error>(self, _: bool) -> Result<Count, E> {
-                    Ok(Count(1))
-                }
-                fn visit_i64<E: serde::de::Error>(self, _: i64) -> Result<Count, E> {
-                    Ok(Count(1))
-                }
-                fn visit_u64<E: serde::de::Error>(self, _: u64) -> Result<Count, E> {
-                    Ok(Count(1))
-                }
-                fn visit_f64<E: serde::de::Error>(self, _: f64) -> Result<Count, E> {
-                    Ok(Count(1))
-                }
-                fn visit_str<E: serde::de::Error>(self, _: &str) -> Result<Count, E> {
-                    Ok(Count(1))
-                }
-                fn visit_seq<A: serde::de::SeqAccess<'de>>(
-                    self,
-                    mut seq: A,
-                ) -> Result<Count, A::Error> {
-                    let mut nodes = 1_u64;
-                    while let Some(Count(count)) = seq.next_element::<Count>()? {
-                        nodes = (nodes + count).min(33);
-                    }
-                    Ok(Count(nodes))
-                }
-                fn visit_map<A: serde::de::MapAccess<'de>>(
-                    self,
-                    mut map: A,
-                ) -> Result<Count, A::Error> {
-                    let mut nodes = 1_u64;
-                    while map.next_key::<serde::de::IgnoredAny>()?.is_some() {
-                        let Count(count) = map.next_value::<Count>()?;
-                        nodes = (nodes + count).min(33);
-                    }
-                    Ok(Count(nodes))
-                }
-            }
-            deserializer.deserialize_any(Counter)
-        }
-    }
-    serde_json::from_slice::<Count>(bytes)
-        .map(|Count(count)| count)
-        .map_err(|_| storage("native original field node evidence unavailable"))
-}
 fn header_columns(table: &str) -> Result<&'static str, ConversationStoreError> {
     if table != "state_observation_fields" {
         return Err(storage("unknown native state header table"));

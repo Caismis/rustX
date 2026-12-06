@@ -294,11 +294,6 @@ impl FreshConfiguration {
         })
     }
 
-    #[must_use]
-    pub fn identity(&self) -> (&str, &str) {
-        (&self.prompt.digest, &self.catalog.digest)
-    }
-
     fn bytes(&self) -> usize {
         self.prompt.json.len() + self.catalog.json.len()
     }

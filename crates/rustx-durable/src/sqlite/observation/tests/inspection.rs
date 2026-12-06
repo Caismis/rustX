@@ -537,12 +537,11 @@ pub fn inspection_definition_bytes(
 }
 
 #[test]
-fn t10_t12_t19_request_and_assistant_tool_facts_survive_missing_optional_layout() {
+fn request_and_assistant_tool_inspection_retain_original_facts() {
     use crate::observation::{TraceFactKind, TraceFactQuery, TraceFactScope};
     use base64::Engine as _;
     let store = store();
     store.initialize(&[]).unwrap();
-    store.lock().unwrap().execute_batch("CREATE TRIGGER fail_entire_request_layout BEFORE INSERT ON request_source_roots BEGIN SELECT RAISE(FAIL,'optional entire request layout'); END;").unwrap();
     let (request, start) = inspection_request(&store, 0, "original native schema");
     let (message, committed, occurrence) = inspection_assistant(&store, &request);
     let mut tool = envelope(
@@ -618,11 +617,6 @@ fn t10_t12_t19_request_and_assistant_tool_facts_survive_missing_optional_layout(
             .events[0],
         tool
     );
-    store
-        .lock()
-        .unwrap()
-        .execute_batch("DROP TRIGGER fail_entire_request_layout")
-        .unwrap();
     inspection_result(&store, &request);
     let (next, _) = inspection_request(&store, 1, "healthy original schema");
     let (_, _, next_occurrence) = inspection_assistant(&store, &next);

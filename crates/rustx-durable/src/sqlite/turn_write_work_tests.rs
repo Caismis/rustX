@@ -122,21 +122,22 @@ fn warmed_turn_write_work_is_fixed() {
     // dedicated Attempt index did. Commits, WAL frames and index entries are unchanged.
     // Native Todo lookup and Compaction event indexing change the VM work
     // without adding commits or event index entries for ordinary turns.
+    // Frozen request inspection no longer writes request-source indexes.
     let expected = [
         TurnWork {
-            calls: 557,
+            calls: 491,
             prepares: 24,
-            steps: 17_693,
+            steps: 15_405,
             commits: 7,
-            wal_frames: 254,
+            wal_frames: 232,
             event_index_entries: 58,
         },
         TurnWork {
-            calls: 1274,
+            calls: 1120,
             prepares: 50,
-            steps: 39_937,
+            steps: 33_683,
             commits: 13,
-            wal_frames: 545,
+            wal_frames: 497,
             event_index_entries: 112,
         },
     ];

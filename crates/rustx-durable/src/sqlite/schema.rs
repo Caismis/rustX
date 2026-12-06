@@ -735,7 +735,6 @@ pub fn create_schema(connection: &mut Connection) -> Result<(), ConversationStor
         .map_err(|error| {
             crate::sqlite::sqlite_error(&error, format!("create generic records: {error}"))
         })?;
-    observation_request::composed::create_schema(connection)?;
     observation_request::state_preview::create_schema(connection)?;
     auxiliary::create_schema(connection)?;
     projection::create_auxiliary_lineage_schema(connection)?;
@@ -994,7 +993,6 @@ impl SqliteConversationStore {
         conversation_id: ConversationId,
         connection: Connection,
     ) -> Result<Self, ConversationStoreError> {
-        observation_request::composed::install_workspace(&connection)?;
         // Native capture, receipts and publication alternate on one connection.
         // A repeated-turn trace observed 171 distinct prepared shapes even with
         // the old 64-entry cache. Give that fixed workload 256 bounded slots;
@@ -1032,8 +1030,7 @@ impl SqliteConversationStore {
             Arc::clone(&statistics),
             Arc::clone(&transaction_writes),
         )?;
-        let event_guard =
-            event_insert::Guard::new(&connection, statistics, Some(manifest.geometry_cache()));
+        let event_guard = event_insert::Guard::new(&connection, statistics);
         Ok(Self::from_connection_owner(
             conversation_id,
             Arc::new(ConnectionOwner {

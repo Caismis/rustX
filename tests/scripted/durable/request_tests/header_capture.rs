@@ -90,16 +90,13 @@ pub(super) fn original_provenance_bytes(
 }
 
 #[test]
-fn t08_t14_t19_request_headers_are_constructed_once_with_exact_legacy_headers_and_raw_provenance() {
+fn request_headers_match_legacy_headers_and_raw_provenance() {
     let (store, snapshot) = header_capture_fixture();
     let canonical = store.load_canonical().unwrap();
-    observation_request::composed::take_work();
     let started = store
         .commit_model_turn_start(&[], &snapshot, Utc::now())
         .unwrap()
         .started;
-    let work = observation_request::composed::take_work();
-    assert_eq!(work.new_leaves, snapshot.input.len());
     let headers = captured_header_rows(&store.lock().unwrap(), started.sequence);
     assert_eq!(headers.len(), snapshot.input.len());
     assert!(headers.iter().all(|bytes| bytes.len() <= 16_384));
@@ -169,7 +166,6 @@ fn t08_t19_generic_json_message_lookalikes_never_claim_native_header_placeholder
     store.initialize(&[]).unwrap();
     let opaque = serde_json::json!({"messages":[{"content":{"opaque":true},"collections":["original"],"deferred":true,"integer":u64::MAX}]});
     let connection = store.lock().unwrap();
-    observation_request::take_header_constructions();
     crate::durable::read_layout::take_field_preview_work();
     observation_request::index_state_source(
         &connection,
@@ -178,19 +174,9 @@ fn t08_t19_generic_json_message_lookalikes_never_claim_native_header_placeholder
         &crate::durable::read_layout::SeekableObservationSource::new(&opaque).unwrap(),
     )
     .unwrap();
-    assert_eq!(observation_request::take_header_constructions(), 0);
     let (computed, skipped) = crate::durable::read_layout::take_field_preview_work();
     assert_eq!(computed, 0, "generic state previews are now lazy too");
     assert!(skipped > 0);
-    assert_eq!(
-        connection
-            .query_row("SELECT count(*) FROM request_source_roots", [], |row| row
-                .get::<_, u64>(
-                0
-            ))
-            .unwrap(),
-        0
-    );
     let chunk = observation_request::read_from(
         &connection,
         "opaque-header-test",

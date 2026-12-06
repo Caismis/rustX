@@ -34,8 +34,8 @@ pub use super::journal::{
 };
 use super::{
     SqliteConversationStore, content, journal_prefix, manifest, nonnegative, observation_receipt,
-    observation_request, observation_trace, optional_display_layout, projection, reading,
-    seq_to_i64, sequence_from_i64, storage,
+    observation_trace, optional_display_layout, projection, reading, seq_to_i64, sequence_from_i64,
+    storage,
 };
 use crate::model::snapshot::RequestSnapshot;
 use crate::process_death;
@@ -443,15 +443,9 @@ pub fn validate_fresh_input_binding(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)] // Native start inputs plus its transaction-local optional fragment session.
-pub fn index_request_read_layouts(
+fn index_request_read_layouts(
     transaction: &Transaction<'_>,
-    trigger_free: bool,
-    scope: &ConversationId,
     snapshot: &RequestSnapshot,
-    configuration: &native_request::FreshConfiguration,
-    input: &rustx_types::model::selected_input::SelectedModelInput,
-    selection: &manifest::Selection,
     retry_message_id: Option<&MessageId>,
     context: &[MessageBlock],
     event: &RuntimeEventEnvelope,
@@ -473,18 +467,6 @@ pub fn index_request_read_layouts(
             observation_trace::request_core(transaction, event, snapshot)
         })?;
     }
-    let _ = optional_display_layout(transaction, || {
-        observation_request::index_selection(
-            transaction,
-            trigger_free,
-            event.sequence,
-            scope,
-            input,
-            snapshot,
-            selection,
-            configuration,
-        )
-    })?;
     let _ = optional_display_layout(transaction, || {
         observation_trace::index_context(transaction, event.sequence, snapshot, context)
     })?;
@@ -867,27 +849,11 @@ impl SqliteConversationStore {
                 "request start sequence changed during admission".into(),
             ));
         }
-        let source_input = input.as_ref().map_or_else(
-            || snapshot.input.messages(),
-            |r| {
-                rustx_types::model::selected_input::SelectedInputManifest::from_messages(
-                    &self.conversation_id,
-                    &r.messages,
-                )
-                .messages()
-            },
-        );
-        // Proven once before the optional layouts and again before the final
-        // binding check: unchanged schema cookies mean no DDL ran in between.
+        // Check for trigger changes through the remaining writes.
         let trigger_free = self.conn.event_guard.can_prepare(transaction)?;
         index_request_read_layouts(
             transaction,
-            trigger_free,
-            &self.conversation_id,
             snapshot,
-            &configuration,
-            &source_input,
-            selection,
             retry_message_id.as_ref(),
             context,
             &persisted.event,

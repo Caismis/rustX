@@ -28,11 +28,11 @@ fn response_cache_prime(
 }
 
 #[test]
-fn completed_response_and_transcript_owner_survive_real_request_workspace_spill() {
+fn completed_response_and_transcript_owner_survive_later_journal_append() {
     let store = store();
     store.initialize(&[]).unwrap();
-    let attempt = response_start(&store, "workspace-spill");
-    response_message(&store, &attempt, "workspace-spill-message");
+    let attempt = response_start(&store, "later-journal");
+    response_message(&store, &attempt, "later-journal-message");
     response_complete(&store, &attempt);
     let before = store.observation_read_cut().unwrap();
     let original = response_cache_prime(&store, &before, &response_page_at(&store, &before));
@@ -41,24 +41,7 @@ fn completed_response_and_transcript_owner_survive_real_request_workspace_spill(
         .unwrap();
     assert_eq!(old.transcript.entries, original.entries);
     assert_eq!(old.transcript_rows.len(), 1);
-    {
-        let connection = store.lock().unwrap();
-        let schema: u64 = connection
-            .query_row("PRAGMA temp.schema_version", [], |row| row.get(0))
-            .unwrap();
-        let transaction = connection.unchecked_transaction().unwrap();
-        // Push 257 real facts through the same spill/SQLite sorting/index
-        // builder used by request capture, then commit its workspace cleanup.
-        super::super::observation_request::exercise_workspace_spill(&transaction).unwrap();
-        assert_eq!(
-            transaction
-                .query_row("PRAGMA temp.schema_version", [], |row| row.get::<_, u64>(0))
-                .unwrap(),
-            schema
-        );
-        transaction.commit().unwrap();
-    }
-    response_start(&store, "workspace-spill-new-journal");
+    response_start(&store, "later-journal-new-journal");
     let after = store.observation_read_cut().unwrap();
     super::super::observation_response::read_work();
     super::super::observation_response::cache_work();

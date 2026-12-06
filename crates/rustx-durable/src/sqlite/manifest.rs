@@ -1,11 +1,10 @@
-//! Native selected-input topology. Optional Source metadata never enters these digests.
+//! Native selected-input topology.
 use super::statements::FixedStatements;
 use super::{
     Arc, AtomicU64, Connection, ConversationStoreError, Digest, Mutex, Ordering, Sha256, decode,
     nonnegative, params, seq_to_i64, storage,
 };
 
-pub mod geometry;
 #[cfg(test)]
 mod tests;
 use rustx_types::model::projected::FrozenModelInput;
@@ -44,10 +43,8 @@ pub struct Selection {
     pub root: Option<NodeRef>,
     seats: Vec<(std::sync::Weak<InputNode>, NodeRef)>,
     epoch: u64,
-    pub geometry: geometry::Session,
 }
 
-// Frozen bodies are immutable, so filling optional Source never rewrites them.
 const ITEM_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS native_input_items(id INTEGER PRIMARY KEY,item_json TEXT NOT NULL CHECK(typeof(item_json)='text' AND length(CAST(item_json AS BLOB))<=67108864))";
 const NODE_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS native_input_nodes (
         id INTEGER PRIMARY KEY,digest BLOB NOT NULL CHECK(typeof(digest)='blob' AND length(digest)=32),
@@ -57,9 +54,6 @@ const NODE_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS native_input_nodes (
         left_id INTEGER REFERENCES native_input_nodes(id),right_id INTEGER REFERENCES native_input_nodes(id),
         left_digest BLOB,right_digest BLOB,
         item_id INTEGER REFERENCES native_input_items(id),
-        source_native_digest BLOB CHECK(source_native_digest IS NULL OR (typeof(source_native_digest)='blob' AND length(source_native_digest)=32)),
-        source_hash BLOB CHECK(source_hash IS NULL OR (typeof(source_hash)='blob' AND length(source_hash)=32)),
-        source_metadata BLOB CHECK(source_metadata IS NULL OR (typeof(source_metadata)='blob' AND length(source_metadata)<=65536)),
         CHECK((typeof(item_id)='integer' AND item_id>0 AND item_digest IS NOT NULL AND count=1 AND height=1 AND left_id IS NULL AND right_id IS NULL AND left_digest IS NULL AND right_digest IS NULL) OR (item_id IS NULL AND item_digest IS NULL AND typeof(left_id)='integer' AND left_id>0 AND typeof(right_id)='integer' AND right_id>0 AND typeof(left_digest)='blob' AND length(left_digest)=32 AND typeof(right_digest)='blob' AND length(right_digest)=32))
     )";
 pub fn create_schema(connection: &Connection) -> Result<(), ConversationStoreError> {
@@ -108,25 +102,16 @@ fn decoded_header(id: u64, row: HeaderRow) -> Result<NodeRef, ConversationStoreE
 }
 /// One node row joined with the actual rows of both children. Child headers
 /// still come from their own stored rows, never from the parent's copies.
-macro_rules! node_sql {
-    ($source:literal) => {
-        concat!(
-            "SELECT CASE WHEN typeof(n.digest)='blob' AND length(n.digest)=32 THEN n.digest END,n.count,n.height,",
-            "CASE WHEN typeof(n.item_digest)='blob' AND length(n.item_digest)=32 THEN n.item_digest END,n.left_id,n.right_id,",
-            "CASE WHEN typeof(n.left_digest)='blob' AND length(n.left_digest)=32 THEN n.left_digest END,",
-            "CASE WHEN typeof(n.right_digest)='blob' AND length(n.right_digest)=32 THEN n.right_digest END,",
-            "CASE WHEN typeof(n.item_id)='integer' AND n.item_id>0 THEN n.item_id END,",
-            "l.id,CASE WHEN typeof(l.digest)='blob' AND length(l.digest)=32 THEN l.digest END,l.count,l.height,",
-            "r.id,CASE WHEN typeof(r.digest)='blob' AND length(r.digest)=32 THEN r.digest END,r.count,r.height,",
-            $source,
-            " FROM native_input_nodes n LEFT JOIN native_input_nodes l ON l.id=n.left_id",
-            " LEFT JOIN native_input_nodes r ON r.id=n.right_id WHERE n.id=?1"
-        )
-    };
-}
-const NODE_SQL: &str = node_sql!("NULL");
-const NODE_SOURCE_SQL: &str = node_sql!(
-    "CASE WHEN typeof(n.source_metadata)='blob' AND length(n.source_metadata)<=65536 AND n.source_native_digest=?2 AND n.source_hash=?3 THEN n.source_metadata END"
+const NODE_SQL: &str = concat!(
+    "SELECT CASE WHEN typeof(n.digest)='blob' AND length(n.digest)=32 THEN n.digest END,n.count,n.height,",
+    "CASE WHEN typeof(n.item_digest)='blob' AND length(n.item_digest)=32 THEN n.item_digest END,n.left_id,n.right_id,",
+    "CASE WHEN typeof(n.left_digest)='blob' AND length(n.left_digest)=32 THEN n.left_digest END,",
+    "CASE WHEN typeof(n.right_digest)='blob' AND length(n.right_digest)=32 THEN n.right_digest END,",
+    "CASE WHEN typeof(n.item_id)='integer' AND n.item_id>0 THEN n.item_id END,",
+    "l.id,CASE WHEN typeof(l.digest)='blob' AND length(l.digest)=32 THEN l.digest END,l.count,l.height,",
+    "r.id,CASE WHEN typeof(r.digest)='blob' AND length(r.digest)=32 THEN r.digest END,r.count,r.height",
+    " FROM native_input_nodes n LEFT JOIN native_input_nodes l ON l.id=n.left_id",
+    " LEFT JOIN native_input_nodes r ON r.id=n.right_id WHERE n.id=?1"
 );
 type ChildRow = (Option<u64>, Option<Vec<u8>>, Option<u64>, Option<u8>);
 fn child_header(id: u64, row: ChildRow) -> Result<NodeRef, ConversationStoreError> {
@@ -145,24 +130,8 @@ type NodeRow = (
     Option<Vec<u8>>,
     Option<u64>,
 );
-type JoinedRow = (HeaderRow, NodeRow, ChildRow, ChildRow, Option<Vec<u8>>);
+type JoinedRow = (HeaderRow, NodeRow, ChildRow, ChildRow);
 pub fn node(connection: &Connection, expected: &NodeRef) -> Result<Node, ConversationStoreError> {
-    node_row(connection, expected, None).map(|(node, _)| node)
-}
-/// Reads a node and, in the same row, its optional Source metadata bytes,
-/// selected only while the row carries exactly `source_hash`.
-pub fn node_with_source(
-    connection: &Connection,
-    expected: &NodeRef,
-    source_hash: &[u8; 32],
-) -> Result<(Node, Option<Vec<u8>>), ConversationStoreError> {
-    node_row(connection, expected, Some(source_hash))
-}
-fn node_row(
-    connection: &Connection,
-    expected: &NodeRef,
-    source_hash: Option<&[u8; 32]>,
-) -> Result<(Node, Option<Vec<u8>>), ConversationStoreError> {
     #[cfg(any(test, feature = "test-hooks"))]
     NODE_READ_WORK.with(|work| {
         let (headers, shapes) = work.get();
@@ -188,20 +157,13 @@ fn node_row(
             ),
             (row.get(9)?, row.get(10)?, row.get(11)?, row.get(12)?),
             (row.get(13)?, row.get(14)?, row.get(15)?, row.get(16)?),
-            row.get(17)?,
         ))
     };
     // Read this node's identity and shape together with its children's
     // actual headers. No construction or historical proof is reused.
-    let (head, shape, left_row, right_row, source) = match source_hash {
-        None => connection.query_row_cached(NODE_SQL, [id], read),
-        Some(hash) => connection.query_row_cached(
-            NODE_SOURCE_SQL,
-            params![id, expected.digest.as_slice(), hash.as_slice()],
-            read,
-        ),
-    }
-    .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
+    let (head, shape, left_row, right_row) = connection
+        .query_row_cached(NODE_SQL, [id], read)
+        .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
     let actual = decoded_header(expected.id, head)?;
     if actual != *expected {
         return Err(invalid("native selected input node identity"));
@@ -240,7 +202,7 @@ fn node_row(
         }
         _ => return Err(invalid("native selected node closed shape")),
     };
-    Ok((Node { kind }, source))
+    Ok(Node { kind })
 }
 // Use the item digest certified by the node shape to bind the exact body.
 // Keep the byte cap in SQL so a rejected leaf never allocates its body in Rust.
@@ -289,7 +251,6 @@ pub fn persist(
         root: None,
         seats: Vec::new(),
         epoch: owner.epoch.load(Ordering::Acquire),
-        geometry: geometry::Session::new(&owner.geometry),
     };
     if let Some(root) = &input.root {
         selected.root = Some(persist_node(connection, root, owner, &mut selected)?);
@@ -407,7 +368,6 @@ pub struct Owner {
     pub bodies: Arc<rustx_conversation::bodies::CanonicalBodies>,
     pub id: u64,
     pub epoch: Arc<AtomicU64>,
-    geometry: Arc<geometry::Cache>,
     pub frontier: AtomicU64,
     pub journal_frontier: AtomicU64,
     versions: Mutex<Option<(u64, u64)>>,
@@ -420,14 +380,12 @@ struct MutationColumns {
     journal: Vec<i32>,
     activation: Vec<i32>,
     bootstrap: Vec<i32>,
-    source: Vec<i32>,
 }
 impl MutationColumns {
     fn read(connection: &Connection) -> Self {
         // Preupdate accessors accept logical schema ordinals, including virtual
         // generated columns. table_info omits and renumbers those columns;
         // table_xinfo preserves the ordinals SQLite converts to stored fields.
-        let source = std::cell::RefCell::new(Vec::new());
         let columns = |table: &str| {
             connection
                 .prepare(&format!("PRAGMA table_xinfo({table})"))
@@ -438,11 +396,7 @@ impl MutationColumns {
                 .expect("native dependency columns")
                 .filter_map(|row| {
                     let (index, name) = row.expect("native dependency column");
-                    if table == "native_input_nodes" && name.starts_with("source_") {
-                        source.borrow_mut().push(index);
-                    }
                     let native = match table {
-                        "native_input_nodes" => !name.starts_with("source_"),
                         "message_ledger" => {
                             matches!(name.as_str(), "position" | "message_id" | "message_json")
                         }
@@ -462,7 +416,6 @@ impl MutationColumns {
             journal: columns("events"),
             activation: columns("projection_activations"),
             bootstrap: columns("bootstrap_identity"),
-            source: source.into_inner(),
         }
     }
 }
@@ -583,7 +536,6 @@ impl Owner {
         Arc::new(Self {
             bodies: Arc::default(),
             id: NEXT_OWNER.fetch_add(1, Ordering::Relaxed),
-            geometry: geometry::Cache::new(Arc::clone(&epoch)),
             epoch,
             frontier: AtomicU64::new(0),
             journal_frontier: AtomicU64::new(0),
@@ -619,7 +571,6 @@ impl Owner {
                     append.observe(table, change);
                     response.observe(table, change);
                     statistics.observe(table, change);
-                    watched.geometry.observe(table, change, &columns.source);
                     let invalidates = columns.invalidates(&watched, table, change);
                     if invalidates {
                         watched.invalidate();
@@ -627,7 +578,6 @@ impl Owner {
                 },
             ))
             .map_err(|error| storage(format!("install native input observer: {error}")))?;
-        owner.geometry.enable();
         Ok(owner)
     }
     fn invalidate(&self) {
@@ -663,9 +613,6 @@ impl Owner {
         *versions = Some(actual);
         Ok(self.epoch.load(Ordering::Acquire))
     }
-    pub fn geometry_cache(&self) -> Arc<geometry::Cache> {
-        Arc::clone(&self.geometry)
-    }
 }
 
 impl Selection {
@@ -673,7 +620,6 @@ impl Selection {
         if self.epoch != owner.epoch.load(Ordering::Acquire) {
             return;
         }
-        self.geometry.commit();
         for (weak, node) in self.seats {
             if let Some(input) = weak.upgrade() {
                 *input.stored.lock().expect("committed native input seat") =
