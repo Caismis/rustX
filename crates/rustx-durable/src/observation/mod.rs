@@ -67,7 +67,7 @@ pub struct ResponsePageItem {
 pub struct ResponsePage {
     /// Same length and order as the selections, including rows with no owner.
     pub items: Vec<ResponsePageItem>,
-    pub statistics: crate::observation::statistics::ConversationStatistics,
+    pub statistics: Option<crate::observation::statistics::ConversationStatistics>,
 }
 
 /// Bounded live checkpoint domains observed together at one native read cut.

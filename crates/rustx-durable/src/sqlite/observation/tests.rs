@@ -10,7 +10,7 @@ use rustx_types::runtime::identity::{AttemptId, ConversationId, TurnId};
 mod event_probe;
 pub mod inspection;
 #[test]
-fn t10_t15_t20_trace_count_hole_is_unavailable_without_refusing_native_commit() {
+fn trace_count_is_pinned_by_journal_cut_and_survives_a_rejected_append() {
     let id = ConversationId::new("conv_2be184c1-ab11-725b-82c3-81daea936179");
     let store = SqliteConversationStore::in_memory(id.clone()).unwrap();
     let make = |label: &str| {
@@ -25,25 +25,23 @@ fn t10_t15_t20_trace_count_hole_is_unavailable_without_refusing_native_commit() 
     };
     let first = store.append_event(make("first")).unwrap();
     assert_eq!(store.observation_trace_total(first.sequence).unwrap(), 1);
-    store.lock().unwrap().execute_batch("CREATE TRIGGER trace_layout_failure BEFORE UPDATE OF observation_trace_total ON events WHEN NEW.sequence=2 BEGIN SELECT RAISE(FAIL,'derived count failure'); END;").unwrap();
+    store
+        .lock()
+        .unwrap()
+        .execute_batch(
+            "ALTER TABLE events ADD COLUMN reject_test_event INTEGER CHECK(event_id!='rejected');",
+        )
+        .unwrap();
+    assert!(store.append_event(make("rejected")).is_err());
+    assert_eq!(store.event_high_watermark().unwrap(), first.sequence);
     let second = store.append_event(make("second")).unwrap();
+    assert_eq!(second.sequence, 2);
     assert_eq!(
-        second.sequence, 2,
-        "native fact committed despite derived fault"
+        second.observation.native_batch().unwrap().trace_total,
+        Some(2)
     );
-    assert!(
-        second
-            .observation
-            .native_batch()
-            .unwrap()
-            .trace_total
-            .is_none()
-    );
-    assert!(store.observation_trace_total(2).is_err());
-    assert_eq!(store.observation_trace_total(1).unwrap(), 1);
-    let connection = store.lock().unwrap();
-    let plan:String=connection.query_row("EXPLAIN QUERY PLAN SELECT sequence FROM events INDEXED BY events_aggregate_holes_idx WHERE observation_aggregate_holes>0 AND observation_aggregate_holes IN (2,3,6,7) AND sequence<=2",[],|row|row.get(3)).unwrap();
-    assert!(plan.contains("events_aggregate_holes_idx"), "{plan}");
+    assert_eq!(store.observation_trace_total(second.sequence).unwrap(), 2);
+    assert_eq!(store.observation_trace_total(first.sequence).unwrap(), 1);
 }
 
 #[test]

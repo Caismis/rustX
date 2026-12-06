@@ -4,7 +4,7 @@ use crate::sqlite::inbox::pending_message_exists;
 use crate::sqlite::statements::FixedStatements;
 use crate::sqlite::{
     decode, encode, map_insert_error, nonnegative, observation, observation_state,
-    observation_trace, optional_display_layout, projection, seq_to_i64, storage,
+    optional_display_layout, projection, seq_to_i64, storage,
 };
 use crate::{ConversationStoreError, DurableConversationHead, TranscriptCursor};
 use rusqlite::OptionalExtension;
@@ -12,9 +12,7 @@ use rusqlite::{Connection, Transaction, params};
 use rustx_conversation::{SurfaceOp, SurfaceRevision};
 use rustx_types::events::types::RuntimeEventEnvelope;
 use rustx_types::message::types::{InboundKind, MessageBlock, UserSource};
-use rustx_types::runtime::identity::{
-    AttemptId, ConversationId, MessageId, ToolCallId, ToolId, TurnId,
-};
+use rustx_types::runtime::identity::{AttemptId, MessageId, ToolCallId, ToolId, TurnId};
 use std::collections::BTreeSet;
 
 pub fn ensure_surface_head(transaction: &Transaction<'_>) -> Result<(), ConversationStoreError> {
@@ -637,18 +635,6 @@ fn append_message_entry(
         // A proof escapes only after the whole original optional domain commits.
         *publication_header = captured.flatten();
     }
-    let _ = optional_display_layout(transaction, || {
-        let conversation: String = transaction
-            .query_row_cached(
-                "SELECT conversation_id FROM rustx_store WHERE id=1",
-                [],
-                |row| row.get(0),
-            )
-            .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-        let conversation = ConversationId::parse(conversation).map_err(storage)?;
-        let position = nonnegative(position, "native Trace C position")?;
-        observation_trace::index_canonical(transaction, &conversation, position, message)
-    })?;
     if let Some(cursor) = transcript_cursor {
         patch_message_transcript(transaction, &id, cursor)?;
     }

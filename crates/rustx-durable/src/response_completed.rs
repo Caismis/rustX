@@ -90,8 +90,7 @@ pub fn decorate_through(
     page: &mut RuntimeClientTranscriptPage,
     through: u64,
 ) -> Result<(), ConversationStoreError> {
-    validate_decoration_cut(page, through)?;
-    decorate_numeric(store, page, through)
+    decorate_numeric(store, page, through, true)
 }
 
 /// Read whole-conversation usage independently of runtime/resource initialization.
@@ -107,12 +106,7 @@ pub fn decorate_window(
     page: &mut RuntimeClientTranscriptPage,
     through: u64,
 ) -> Result<(), ConversationStoreError> {
-    validate_decoration_cut(page, through)?;
-    decorate_numeric(store, page, through)?;
-    // Whole-conversation totals have a separate native live projection. A
-    // historical window never scans all unrelated Attempts to rebuild it.
-    page.statistics = None;
-    Ok(())
+    decorate_numeric(store, page, through, false)
 }
 
 #[cfg(any(test, feature = "test-hooks"))]
@@ -275,11 +269,12 @@ fn decorate_numeric(
     store: &dyn ConversationStore,
     page: &mut RuntimeClientTranscriptPage,
     through: u64,
+    include_statistics: bool,
 ) -> Result<(), ConversationStoreError> {
     validate_decoration_cut(page, through)?;
     let cut = page.source_cut.as_ref().expect("validated native cut");
     let selections = response_page_selections(page);
-    let facts = store.observation_response_page(cut, &selections)?;
+    let facts = store.observation_response_page(cut, &selections, include_statistics)?;
     apply_page_facts(page, through, facts)
 }
 
@@ -302,7 +297,7 @@ pub fn apply_page_facts(
 pub fn apply_page_items<'a>(
     page: &mut RuntimeClientTranscriptPage,
     through: u64,
-    statistics: ConversationStatistics,
+    statistics: Option<ConversationStatistics>,
     mut items: impl Iterator<Item = std::borrow::Cow<'a, crate::observation::ResponsePageItem>>,
 ) -> Result<(), ConversationStoreError> {
     validate_decoration_cut(page, through)?;
@@ -350,7 +345,7 @@ pub fn apply_page_items<'a>(
         entry.turn_process = process;
         entry.completed_response = response;
     }
-    page.statistics = Some(statistics);
+    page.statistics = statistics;
     for row in &mut page.deferred_entries {
         let facts = items.next().expect("one result per bounded selection");
         if facts.process.is_none() && facts.response.is_none() {

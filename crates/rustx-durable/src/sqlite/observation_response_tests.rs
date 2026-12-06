@@ -140,7 +140,7 @@ fn bounded_response_page_combines_ordinary_and_deferred_limit() {
         kind: ResponsePageSelectionKind::Process,
     };
     assert!(matches!(
-        store.observation_response_page(&cut, &[selection]),
+        store.observation_response_page(&cut, &[selection], true),
         Err(ConversationStoreError::InvalidReference(_))
     ));
 }
@@ -248,45 +248,28 @@ fn bounded_response_page_reopens_and_preserves_old_cut_after_external_append() {
 }
 
 #[test]
-fn bounded_response_page_keeps_execution_hole_and_selected_source_validation() {
-    for column in ["observation_execution", "observation_members"] {
-        let store = store();
-        store.initialize(&[]).unwrap();
-        let attempt = response_start(&store, "corrupt");
-        response_message(&store, &attempt, "corrupt-message");
-        response_complete(&store, &attempt);
-        let cut = store.observation_read_cut().unwrap();
-        let page = response_page_at(&store, &cut);
-        // An earlier hole must still fail when the selected terminal layout is intact.
-        store
-            .lock()
-            .unwrap()
-            .execute(
-                &format!(
-                    "UPDATE events SET {column}=NULL WHERE observation_assistant_ledger IS NOT NULL"
-                ),
-                [],
-            )
-            .unwrap();
-        let mut old = page.clone();
-        let mut bulk = page;
-        assert!(
-            crate::response_completed::native_oracle_decorate_through(
-                &store,
-                &mut old,
-                cut.read.journal
-            )
-            .is_err()
-        );
-        assert!(
-            crate::response_completed::decorate_through(&store, &mut bulk, cut.read.journal)
-                .is_err()
-        );
-    }
+fn bounded_response_page_validates_selected_canonical_events() {
+    let store = store();
+    store.initialize(&[]).unwrap();
+    let attempt = response_start(&store, "corrupt");
+    response_message(&store, &attempt, "corrupt-message");
+    response_complete(&store, &attempt);
+    let cut = store.observation_read_cut().unwrap();
+    let page = response_page_at(&store, &cut);
+    store.lock().unwrap().execute(
+        "UPDATE events SET event_json=json_set(event_json,'$.sequence',999999) WHERE observation_assistant_ledger IS NOT NULL",
+        [],
+    ).unwrap();
+    let mut old = page.clone();
+    let mut bulk = page;
+    assert!(crate::response_completed::native_oracle_decorate_through(&store, &mut old, cut.read.journal).is_err());
+    assert!(crate::response_completed::decorate_through(&store, &mut bulk, cut.read.journal).is_err());
 }
 
 #[test]
 fn bounded_response_page_does_not_read_retry_for_running_response() {
+    use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+
     for deferred in [false, true] {
         let store = store();
         store.initialize(&[]).unwrap();
@@ -298,19 +281,12 @@ fn bounded_response_page_does_not_read_retry_for_running_response() {
         };
         response_message(&store, &attempt, &id);
         let cut = store.observation_read_cut().unwrap();
-        {
-            let connection = store.lock().unwrap();
-            let (sequence, bytes): (u64, Vec<u8>) = connection.query_row("SELECT sequence,observation_execution FROM events WHERE observation_assistant_ledger IS NOT NULL", [], |row| Ok((row.get(0)?, row.get(1)?))).unwrap();
-            let mut value: serde_json::Value = observation_codec::decode(&bytes).unwrap();
-            // Private execution tuple: request group, last request sequence.
-            value[3][4] = serde_json::json!(999_999);
-            connection
-                .execute(
-                    "UPDATE events SET observation_execution=?2 WHERE sequence=?1",
-                    params![sequence, observation_codec::encode_admitted(&value).unwrap()],
-                )
-                .unwrap();
-        }
+        store.lock().unwrap().authorizer(Some(|context: AuthContext<'_>| {
+            match context.action {
+                AuthAction::Read { table_name: "document_revisions", column_name: "content" } => Authorization::Deny,
+                _ => Authorization::Allow,
+            }
+        })).unwrap();
         let page = assert_response_page_oracle(&store, &cut);
         assert!(
             page.entries

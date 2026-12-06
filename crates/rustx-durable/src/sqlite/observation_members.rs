@@ -2,78 +2,35 @@
 use super::{Connection, ConversationStoreError, OptionalExtension, params, storage};
 use crate::sqlite::statements::FixedStatements;
 use rustx_types::events::types::{RuntimeEvent, RuntimeEventEnvelope};
-mod storage;
-pub type Captured = super::append_facts::Captured<crate::observation::AttemptMemberCounts>;
-#[cfg(any(test, feature = "test-hooks"))]
-thread_local! {
-    static READ_WORK: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
-}
-#[cfg(any(test, feature = "test-hooks"))]
-pub fn take_read_work() -> (usize, usize) {
-    READ_WORK.with(|work| work.replace((0, 0)))
-}
-pub fn encode(
-    value: &crate::observation::AttemptMemberCounts,
-) -> Result<Vec<u8>, ConversationStoreError> {
-    storage::encode(value)
-}
-pub fn decode(
-    bytes: &[u8],
-) -> Result<crate::observation::AttemptMemberCounts, ConversationStoreError> {
-    #[cfg(any(test, feature = "test-hooks"))]
-    READ_WORK.with(|work| {
-        let (decoded, reused) = work.get();
-        work.set((decoded + 1, reused));
-    });
-    storage::decode(bytes)
-}
+pub type Captured = crate::observation::AttemptMemberCounts;
+
 pub fn members(
     connection: &Connection,
     attempt: &rustx_types::runtime::identity::AttemptId,
     through: u64,
-) -> Result<crate::observation::AttemptMemberCounts, ConversationStoreError> {
-    members_prepared(connection, attempt, through, None)
-}
-pub fn members_prepared(
-    connection: &Connection,
-    attempt: &rustx_types::runtime::identity::AttemptId,
-    through: u64,
-    previous: Option<&Captured>,
-) -> Result<crate::observation::AttemptMemberCounts, ConversationStoreError> {
-    let missing: bool = connection.query_row_cached(
-        concat!("SELECT EXISTS(SELECT 1 FROM events INDEXED BY events_observation_member_holes_idx WHERE attempt_key = ", crate::sqlite::event_owner_key::attempt_parameter!("?1"), " AND sequence<=?2 AND observation_members_required=1 AND observation_members IS NULL)"),
-        params![attempt.as_str(), through], |row| row.get(0),
-    ).map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?;
-    if missing {
-        return Err(storage("native member header unavailable"));
+) -> Result<Captured, ConversationStoreError> {
+    let mut counts = Captured::default();
+    let mut statement = connection
+        .prepare_cached(&super::reading::attempt_facts::LINEAGE)
+        .map_err(|error| super::sqlite_error(&error, error.to_string()))?;
+    let row_error = |error: rusqlite::Error| super::sqlite_error(&error, error.to_string());
+    let mut rows = statement
+        .query(params![attempt.as_str(), through])
+        .map_err(row_error)?;
+    while let Some(row) = rows.next().map_err(row_error)? {
+        let json: String = row.get(0).map_err(row_error)?;
+        let sequence: u64 = row.get(1).map_err(row_error)?;
+        let event: RuntimeEventEnvelope = super::decode(&json, "attempt membership event")?;
+        if event.sequence != sequence || event.attempt_id.as_ref() != Some(attempt) {
+            return Err(storage(
+                "member ownership differs from native Journal coordinates",
+            ));
+        }
+        counts = apply(connection, &event, counts)?;
     }
-    let bytes: Option<Vec<u8>> = connection
-        .query_row_cached(
-            super::event_heads::MEMBERS,
-            params![attempt.as_str(), through],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-    bytes.map_or_else(
-        || Ok(crate::observation::AttemptMemberCounts::default()),
-        |bytes| {
-            // The current hole check and head selection remain authoritative.
-            // An earlier append's value proves this exact cell only while its
-            // bytes still match, including after intervening native writes.
-            if let Some(value) = previous.and_then(|capture| capture.reuse(&bytes)) {
-                #[cfg(any(test, feature = "test-hooks"))]
-                READ_WORK.with(|work| {
-                    let (decoded, reused) = work.get();
-                    work.set((decoded, reused + 1));
-                });
-                Ok(value)
-            } else {
-                decode(&bytes)
-            }
-        },
-    )
+    Ok(counts)
 }
+
 #[must_use]
 pub fn requires_members(event: &RuntimeEventEnvelope) -> bool {
     event.attempt_id.is_some()
@@ -198,22 +155,25 @@ pub fn prepare_event(
     connection: &Connection,
     event: &RuntimeEventEnvelope,
     previous: Option<&Captured>,
-) -> Result<
-    Option<super::append_facts::Captured<crate::observation::AttemptMemberCounts>>,
-    ConversationStoreError,
-> {
+) -> Result<Option<Captured>, ConversationStoreError> {
     if !requires_members(event) {
         return Ok(None);
     }
     let Some(attempt) = &event.attempt_id else {
         return Ok(None);
     };
-    let mut counts = members_prepared(
-        connection,
-        attempt,
-        event.sequence.saturating_sub(1),
-        previous,
-    )?;
+    let counts = match previous {
+        Some(counts) => counts.clone(),
+        None => members(connection, attempt, event.sequence.saturating_sub(1))?,
+    };
+    apply(connection, event, counts).map(Some)
+}
+
+fn apply(
+    connection: &Connection,
+    event: &RuntimeEventEnvelope,
+    mut counts: Captured,
+) -> Result<Captured, ConversationStoreError> {
     counts.process = Some(process_event(connection, event, counts.process.take())?);
     if let RuntimeEvent::AttemptCompleted { finish_reason, .. } = &event.event {
         counts.completed_response = counts.final_message_locator.is_some()
@@ -222,31 +182,40 @@ pub fn prepare_event(
                 rustx_types::model::finish::ModelFinishReason::Stop
                     | rustx_types::model::finish::ModelFinishReason::Refusal
             );
-        return Ok(Some(super::append_facts::Captured {
-            bytes: encode(&counts)?,
-            value: counts,
-        }));
+        return Ok(counts);
     }
     let RuntimeEvent::AssistantMessageCommitted {
         message_id,
         aborted,
     } = &event.event
     else {
-        return Ok(Some(super::append_facts::Captured {
-            bytes: encode(&counts)?,
-            value: counts,
-        }));
+        return Ok(counts);
     };
     counts.completed_response = false;
-    let header = super::observation::message(connection, message_id)?
-        .ok_or_else(|| storage("committed native message header absent"))?;
+    let super::MessageBlock::Assistant(message) =
+        super::canonical::ledger::load_message(connection, message_id)?
+    else {
+        return Err(storage(
+            "committed native process message is not an assistant",
+        ));
+    };
     counts.message_count = counts
         .message_count
         .checked_add(1)
         .ok_or_else(|| storage("native process message count exhausted"))?;
+    let tool_calls = message
+        .content
+        .iter()
+        .filter(|block| {
+            matches!(
+                block,
+                rustx_types::message::types::AssistantContentBlock::ToolCall(_)
+            )
+        })
+        .count() as u64;
     counts.tool_call_count = counts
         .tool_call_count
-        .checked_add(header.tool_call_count)
+        .checked_add(tool_calls)
         .ok_or_else(|| storage("native process Tool count exhausted"))?;
     let cursor:Option<u64>=connection.query_row_cached("SELECT position FROM transcript_entries WHERE native_reference_kind='message' AND native_reference_id=?1",[message_id.as_str()],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
     if let Some(cursor) = cursor {
@@ -261,104 +230,125 @@ pub fn prepare_event(
     if !aborted {
         member_identity(connection, &event.conversation_id, &mut counts, message_id)?;
     }
-    Ok(Some(super::append_facts::Captured {
-        bytes: encode(&counts)?,
-        value: counts,
-    }))
+    Ok(counts)
 }
-pub fn seed_members(
+pub fn inherited_members(
     connection: &Connection,
-    seed: &crate::LineageSeed,
-) -> Result<(), ConversationStoreError> {
-    for (ordinal, turn) in seed.turns().iter().enumerate() {
-        let mut counts = crate::observation::AttemptMemberCounts {
-            process: Some(crate::observation::MemberProcessHeader {
-                conversation_id: turn.id.conversation_id.clone(),
-                attempt_id: (turn.id.attempt_id.as_str().len() <= 512)
-                    .then(|| turn.id.attempt_id.clone()),
-                attempt_id_source: if turn.id.attempt_id.as_str().len() > 512 {
-                    Some(super::observation_identity::inherited(
-                        connection,
-                        crate::observation::turn::InheritedAttemptIdentityKind::Turn,
-                        ordinal as u64,
-                    )?)
-                } else {
-                    None
-                },
-                event_id: None,
-                outcome: turn.outcome.clone().into(),
-                started_at: turn.started_at,
-                ended_at: turn.ended_at,
-                native_start: None,
-                native_terminal: None,
-                owner_anchor: 0,
-            }),
-            ..Default::default()
-        };
-        for id in &turn.process_message_ids {
-            let header = super::observation::message(connection, id)?
-                .ok_or_else(|| storage("inherited native member header absent"))?;
-            counts.message_count = counts
-                .message_count
-                .checked_add(1)
-                .ok_or_else(|| storage("native member count exhausted"))?;
-            counts.tool_call_count = counts
-                .tool_call_count
-                .checked_add(header.tool_call_count)
-                .ok_or_else(|| storage("native member Tool count exhausted"))?;
-            let cursor:Option<u64>=connection.query_row_cached("SELECT position FROM transcript_entries WHERE native_reference_kind='message' AND native_reference_id=?1",[id.as_str()],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
-            if let Some(cursor) = cursor {
-                counts.first_cursor = Some(
-                    counts
-                        .first_cursor
-                        .map_or(crate::TranscriptCursor::new(cursor), |previous| {
-                            crate::TranscriptCursor::new(previous.get().min(cursor))
-                        }),
-                );
-            }
+    ordinal: u64,
+) -> Result<Captured, ConversationStoreError> {
+    let turn = super::provenance::turn_at(connection, super::seq_to_i64(ordinal)?)?;
+    let mut counts = crate::observation::AttemptMemberCounts {
+        process: Some(crate::observation::MemberProcessHeader {
+            conversation_id: turn.id.conversation_id.clone(),
+            attempt_id: (turn.id.attempt_id.as_str().len() <= 512)
+                .then(|| turn.id.attempt_id.clone()),
+            attempt_id_source: if turn.id.attempt_id.as_str().len() > 512 {
+                Some(super::observation_identity::inherited(
+                    connection,
+                    crate::observation::turn::InheritedAttemptIdentityKind::Turn,
+                    ordinal,
+                )?)
+            } else {
+                None
+            },
+            event_id: None,
+            outcome: turn.outcome.clone().into(),
+            started_at: turn.started_at,
+            ended_at: turn.ended_at,
+            native_start: None,
+            native_terminal: None,
+            owner_anchor: 0,
+        }),
+        ..Default::default()
+    };
+    for id in &turn.process_message_ids {
+        let header = super::observation::message(connection, id)?
+            .ok_or_else(|| storage("inherited native member header absent"))?;
+        counts.message_count = counts
+            .message_count
+            .checked_add(1)
+            .ok_or_else(|| storage("native member count exhausted"))?;
+        counts.tool_call_count = counts
+            .tool_call_count
+            .checked_add(header.tool_call_count)
+            .ok_or_else(|| storage("native member Tool count exhausted"))?;
+        let cursor:Option<u64>=connection.query_row_cached("SELECT position FROM transcript_entries WHERE native_reference_kind='message' AND native_reference_id=?1",[id.as_str()],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
+        if let Some(cursor) = cursor {
+            counts.first_cursor = Some(
+                counts
+                    .first_cursor
+                    .map_or(crate::TranscriptCursor::new(cursor), |previous| {
+                        crate::TranscriptCursor::new(previous.get().min(cursor))
+                    }),
+            );
         }
-        let response = seed.completed_responses().iter().find(|response| {
-            response.origin.conversation_id == turn.id.conversation_id
-                && response.origin.attempt_id == turn.id.attempt_id
-        });
-        if let Some(response) = response {
-            let conversation: String = connection
-                .query_row(
-                    "SELECT conversation_id FROM rustx_store WHERE id=1",
-                    [],
-                    |row| row.get(0),
-                )
-                .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-            member_identity(
-                connection,
-                &rustx_types::runtime::identity::ConversationId::new(conversation),
-                &mut counts,
-                &response.closing_message_id,
-            )?;
-            counts.completed_response = true;
-        }
-        connection
-            .execute(
-                "UPDATE document_revisions SET observation_members=?2 WHERE kind='turn_provenance' AND scope=(SELECT conversation_id FROM rustx_store WHERE id=1) AND provenance_ordinal=?1",
-                params![ordinal, encode(&counts)?],
-            )
-            .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
     }
-    Ok(())
+    let closing: Option<(String, String)> = connection.query_row_cached(
+            "SELECT scope,provenance_payload->>'$.closing_message_id' FROM document_revisions WHERE kind='response_provenance' AND scope=(SELECT conversation_id FROM rustx_store WHERE id=1) AND json_extract(provenance_payload,'$.origin.conversation_id')=?1 AND json_extract(provenance_payload,'$.origin.attempt_id')=?2 LIMIT 1",
+            params![turn.id.conversation_id.as_str(), turn.id.attempt_id.as_str()],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        ).optional().map_err(|error| super::sqlite_error(&error, error.to_string()))?;
+    if let Some((conversation, closing)) = closing {
+        member_identity(
+            connection,
+            &rustx_types::runtime::identity::ConversationId::new(conversation),
+            &mut counts,
+            &rustx_types::runtime::identity::MessageId::new(closing),
+        )?;
+        counts.completed_response = true;
+    }
+    Ok(counts)
 }
+
+fn attempt_for_message(
+    connection: &Connection,
+    message: &str,
+    through: u64,
+) -> Result<Option<String>, ConversationStoreError> {
+    connection.query_row_cached(
+        "SELECT attempt_id FROM events INDEXED BY events_message_id_kind_idx WHERE event_message_id=?1 AND event_kind='assistant_message_committed' AND sequence<=?2 ORDER BY sequence DESC LIMIT 1",
+        params![message, through], |row| row.get(0),
+    ).optional().map(Option::flatten).map_err(|error| super::sqlite_error(&error, error.to_string()))
+}
+
+pub fn latest_for_ledger(
+    connection: &Connection,
+    position: u64,
+    through: u64,
+) -> Result<Option<u64>, ConversationStoreError> {
+    let message: String = connection
+        .query_row_cached(
+            "SELECT message_id FROM entries WHERE message_ordinal=?1",
+            [position],
+            |row| row.get(0),
+        )
+        .map_err(|error| super::sqlite_error(&error, error.to_string()))?;
+    let Some(attempt) = attempt_for_message(connection, &message, through)? else {
+        return Ok(None);
+    };
+    connection.query_row_cached(
+        concat!("SELECT max(sequence) FROM events INDEXED BY events_attempt_kind_idx WHERE attempt_key=", crate::sqlite::event_owner_key::attempt_parameter!("?1"), " AND event_kind IN ('assistant_message_committed','attempt_completed','attempt_cancelled','attempt_failed','attempt_timed_out','attempt_limit_exceeded') AND sequence<=?2"),
+        params![attempt, through], |row| row.get(0),
+    ).map_err(|error| super::sqlite_error(&error, error.to_string()))
+}
+
 pub fn message_members(
     connection: &Connection,
     message_id: &rustx_types::runtime::identity::MessageId,
     through: u64,
-) -> Result<Option<crate::observation::AttemptMemberCounts>, ConversationStoreError> {
-    let bytes:Option<Option<Vec<u8>>>=connection.query_row("SELECT p.observation_members FROM entries m JOIN document_revisions p ON p.scope=m.conversation_id AND p.kind='turn_provenance' AND p.key=CAST(m.turn_ordinal AS TEXT) WHERE m.message_id=?1",[message_id.as_str()],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
-    if let Some(bytes) = bytes {
-        let bytes = bytes.ok_or_else(|| storage("inherited member header unavailable"))?;
-        return decode(&bytes).map(Some);
+) -> Result<Option<Captured>, ConversationStoreError> {
+    let ordinal: Option<u64> = connection
+        .query_row_cached(
+            "SELECT turn_ordinal FROM entries WHERE message_id=?1 AND turn_ordinal IS NOT NULL",
+            [message_id.as_str()],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|error| super::sqlite_error(&error, error.to_string()))?;
+    if let Some(ordinal) = ordinal {
+        return inherited_members(connection, ordinal).map(Some);
     }
-    let attempt:Option<Option<String>>=connection.query_row("SELECT attempt_id FROM events INDEXED BY events_message_id_kind_idx WHERE event_message_id=?1 AND event_kind='assistant_message_committed' AND sequence<=?2 ORDER BY sequence DESC LIMIT 1",params![message_id.as_str(),through],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
-    attempt
-        .flatten()
+    attempt_for_message(connection, message_id.as_str(), through)?
         .map(|attempt| {
             members(
                 connection,
@@ -372,17 +362,12 @@ pub fn message_members(
 pub fn at_sequence(
     connection: &Connection,
     sequence: u64,
-) -> Result<crate::observation::AttemptMemberCounts, ConversationStoreError> {
-    let bytes: Option<Vec<u8>> = connection
-        .query_row_cached(
-            "SELECT observation_members FROM events WHERE sequence=?1",
-            [sequence],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?
-        .flatten();
-    decode_members(bytes)
+) -> Result<Captured, ConversationStoreError> {
+    let event = super::journal::find_event_at_sequence(connection, sequence)?
+        .filter(requires_members)
+        .ok_or_else(|| storage("native member event unavailable"))?;
+    let attempt = event.attempt_id.as_ref().expect("member event has attempt");
+    members(connection, attempt, sequence)
 }
 
 fn inherited_terminal_at(
@@ -477,33 +462,14 @@ pub fn transcript_process(
             return Ok(None);
         };
         super::observation_turn::inherited(connection, ordinal)?;
-        let bytes: Option<Vec<u8>> = connection
-            .query_row(
-                "SELECT observation_members FROM document_revisions WHERE kind='turn_provenance' AND scope=(SELECT conversation_id FROM rustx_store WHERE id=1) AND provenance_ordinal=?1",
-                [ordinal],
-                |row| row.get(0),
-            )
-            .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-        decode_members(bytes)?
+        inherited_members(connection, ordinal)?
     } else {
-        let missing: bool = connection.query_row_cached("SELECT EXISTS(SELECT 1 FROM events INDEXED BY events_owner_holes_idx WHERE observation_owner_holes>0 AND observation_owner_holes IN (4,5,6,7) AND sequence<=?1)", [cut.read.journal], |row|row.get(0)).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
-        if missing {
-            return Err(storage("native member header unavailable"));
-        }
-        let anchor: Option<Option<u64>> = connection.query_row("SELECT observation_member_anchor FROM events INDEXED BY events_observation_assistant_ledger_idx WHERE observation_assistant_ledger=?1 AND observation_assistant_ledger IS NOT NULL AND sequence<=?2 ORDER BY sequence DESC LIMIT 1", params![position,cut.read.journal], |row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
-        let Some(anchor) = anchor.flatten() else {
+        let Some(sequence) = latest_for_ledger(connection, position, cut.read.journal)? else {
             return Ok(None);
         };
-        let bytes: Option<Vec<u8>> = connection.query_row("SELECT observation_members FROM events INDEXED BY events_observation_member_anchor_idx WHERE observation_member_anchor=?1 AND observation_members IS NOT NULL AND sequence<=?2 ORDER BY sequence DESC LIMIT 1", params![anchor,cut.read.journal], |row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
-        decode_members(bytes)?
+        at_sequence(connection, sequence)?
     };
     process_view(connection, cut, counts, None)
-}
-fn decode_members(
-    bytes: Option<Vec<u8>>,
-) -> Result<crate::observation::AttemptMemberCounts, ConversationStoreError> {
-    let bytes = bytes.ok_or_else(|| storage("native member header unavailable"))?;
-    decode(&bytes)
 }
 pub fn process_view(
     connection: &Connection,
@@ -617,14 +583,7 @@ pub fn inherited_process(
             "inherited terminal seat differs from native turn header",
         ));
     }
-    let bytes: Option<Vec<u8>> = connection
-        .query_row(
-            "SELECT observation_members FROM document_revisions WHERE kind='turn_provenance' AND scope=(SELECT conversation_id FROM rustx_store WHERE id=1) AND provenance_ordinal=?1",
-            [ordinal],
-            |row| row.get(0),
-        )
-        .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-    let counts = decode_members(bytes)?;
+    let counts = inherited_members(connection, ordinal)?;
     let owner = counts
         .process
         .as_ref()
@@ -647,73 +606,4 @@ pub fn inherited_process(
         ));
     }
     process_view(connection, cut, counts, Some(fallback))
-}
-
-#[cfg(test)]
-mod plan_reuse_tests {
-    use super::*;
-    use rusqlite::StatementStatus;
-    use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
-    use std::sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    };
-
-    #[test]
-    fn member_lookup_reuses_plan_but_reads_current_row() {
-        let connection = Connection::open_in_memory().unwrap();
-        connection
-            .execute_batch(
-                "CREATE TABLE events(sequence INTEGER PRIMARY KEY, observation_members BLOB)",
-            )
-            .unwrap();
-        let mut members = crate::observation::AttemptMemberCounts::default();
-        connection
-            .execute(
-                "INSERT INTO events VALUES(1, ?1)",
-                [encode(&members).unwrap()],
-            )
-            .unwrap();
-        let prepares = Arc::new(AtomicUsize::new(0));
-        let count = Arc::clone(&prepares);
-        connection
-            .authorizer(Some(move |context: AuthContext<'_>| {
-                if matches!(
-                    context.action,
-                    AuthAction::Read {
-                        table_name: "events",
-                        column_name: "observation_members"
-                    }
-                ) {
-                    count.fetch_add(1, Ordering::SeqCst);
-                }
-                Authorization::Allow
-            }))
-            .unwrap();
-        assert_eq!(at_sequence(&connection, 1).unwrap(), members);
-        assert!(prepares.swap(0, Ordering::SeqCst) > 0);
-        let sql = "SELECT observation_members FROM events WHERE sequence=?1";
-        let statement = connection.prepare_cached(sql).unwrap();
-        let steps = statement.get_status(StatementStatus::VmStep);
-        assert!(steps > 0);
-        statement.reset_status(StatementStatus::VmStep);
-        drop(statement);
-        members.message_count = 3;
-        connection
-            .execute(
-                "UPDATE events SET observation_members=?1 WHERE sequence=1",
-                [encode(&members).unwrap()],
-            )
-            .unwrap();
-        prepares.store(0, Ordering::SeqCst);
-        assert_eq!(at_sequence(&connection, 1).unwrap(), members);
-        assert_eq!(prepares.load(Ordering::SeqCst), 0);
-        assert_eq!(
-            connection
-                .prepare_cached(sql)
-                .unwrap()
-                .get_status(StatementStatus::VmStep),
-            steps
-        );
-    }
 }

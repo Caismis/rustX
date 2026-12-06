@@ -1,9 +1,8 @@
 //! Borrowed original-event capture, independent of optional body/summary layouts.
 use super::{
     Connection, ConversationStoreError, OptionalExtension, TraceAdoptionClass, TraceBootstrapFact,
-    TraceCanonicalSummary, TraceFactData, TraceFactHeader, TraceFactKind, TraceFieldKind,
-    TraceFieldSource, TraceTerminalClass, TraceTerminalHeader, decode, encode, encode_fact, header,
-    params, storage, value_source,
+    TraceFactData, TraceFactHeader, TraceFactKind, TraceFieldKind, TraceFieldSource,
+    TraceTerminalClass, TraceTerminalHeader, params, storage, value_source,
 };
 use crate::observation::trace::{TraceLocation, TracePreview, TraceToolOutcome};
 use crate::sqlite::statements::FixedStatements;
@@ -448,22 +447,16 @@ fn adoption(
         if first.len() < 8 {
             first.push(position);
         }
-        let bytes: Option<Vec<u8>> = connection
-            .query_row_cached(
-                "SELECT observation_trace_summary FROM entries WHERE message_ordinal=?1",
-                [position],
-                |row| row.get(0),
-            )
-            .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-        let summary: TraceCanonicalSummary = super::decode(
-            &bytes.ok_or_else(|| storage("native adopted classification unavailable"))?,
-        )?;
-        human &= summary.ordinary_input
+        let message = super::super::canonical::ledger::load_message(connection, id)?;
+        let super::super::MessageBlock::User(message) = message else {
+            return Err(storage("adoption references a non-user message"));
+        };
+        human &= message.kind == rustx_types::message::types::InboundKind::Message
             && matches!(
-                summary.source,
-                Some(rustx_types::message::types::UserSource::Human)
+                message.source,
+                rustx_types::message::types::UserSource::Human
             );
-        if let Some(rustx_types::message::types::UserSource::Agent { agent_id }) = summary.source {
+        if let rustx_types::message::types::UserSource::Agent { agent_id } = message.source {
             if let Some(previous) = &sender {
                 unanimous &= previous == &agent_id;
             } else {
@@ -484,6 +477,7 @@ fn adoption(
         unanimous_agent: unanimous.then_some(sender).flatten(),
     })
 }
+#[allow(clippy::too_many_lines)] // Keep the closed mapping from Journal events to Trace facts together.
 fn core_data(
     connection: &Connection,
     event: &RuntimeEventEnvelope,
@@ -501,11 +495,39 @@ fn core_data(
                 "request_id",
                 request_id.as_str(),
             )?;
+            let frozen: Option<(u32, String)> = connection.query_row_cached(
+                "SELECT content->>'$.snapshot.identity.retry_number', content->>'$.snapshot.provisional_message_id'
+                   FROM document_revisions WHERE scope=?1 AND kind='request' AND key=?2 AND position=?3",
+                params![event.conversation_id.as_str(), request_id.as_str(), event.sequence],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            ).optional().map_err(|error| super::super::sqlite_error(&error, error.to_string()))?;
+            let (retry_number, assistant_message_id) = if let Some((retry, message)) = frozen {
+                let message = if message.len() <= 512 {
+                    Some(rustx_types::runtime::identity::MessageId::new(message))
+                } else {
+                    fields.push(TraceFieldSource::Value {
+                        field: TraceFieldKind::ProvisionalMessageId,
+                        domain: format!(
+                            "trace.records.{}.detail.request.assistant_message_id",
+                            event.sequence
+                        ),
+                        item_offset: 0,
+                        path: Vec::new(),
+                        encoded_bytes: super::super::observation_request_summary::serialized_bytes(
+                            &message,
+                        )?,
+                    });
+                    None
+                };
+                (Some(retry), message)
+            } else {
+                (None, None)
+            };
             Ok(TraceFactData::RequestStart {
                 start_sequence: event.sequence,
-                retry_number: None,
+                retry_number,
                 request_id: (request_id.as_str().len() <= 512).then(|| request_id.clone()),
-                assistant_message_id: None,
+                assistant_message_id,
             })
         }
         E::AssistantMessageCommitted { message_id, .. } => {
@@ -986,100 +1008,30 @@ fn data(
         _ => terminal_data(connection, event, fields, execution, pending),
     }
 }
-pub struct Prepared {
-    pub bytes: Vec<u8>,
-    pub owner: Option<u64>,
-}
-impl Prepared {
-    pub fn insert_dependencies(
-        &self,
-        connection: &Connection,
-        event: &RuntimeEventEnvelope,
-    ) -> Result<(), ConversationStoreError> {
-        if let E::AssistantMessageCommitted { message_id, .. } = &event.event {
-            capture_assistant_relations(connection, event, message_id);
-        }
-        Ok(())
-    }
-}
-fn capture_assistant_relations(
+pub fn owner_at(
     connection: &Connection,
-    event: &RuntimeEventEnvelope,
-    message_id: &rustx_types::runtime::identity::MessageId,
-) {
-    let _ = super::super::optional_display_layout(connection, || {
-        capture_accepted_relation(connection, event, message_id)
-    });
+    sequence: u64,
+) -> Result<Option<u64>, ConversationStoreError> {
+    let mut event = super::super::journal::find_event_at_sequence(connection, sequence)?
+        .ok_or_else(|| storage("native Trace owner fact unavailable"))?;
+    event.tool_occurrence = super::super::observation::tool_occurrence_receipt(connection, &event)?;
+    terminal_owner(connection, &event)
 }
-pub fn index_event(
+
+pub fn header_from_event(
     connection: &Connection,
-    event: &RuntimeEventEnvelope,
-    execution: Option<&super::super::observation_execution::Captured>,
-) -> Result<(), ConversationStoreError> {
-    if let Some(prepared) = prepare_event(connection, event, execution, false)? {
-        connection.prepare_cached("UPDATE events SET observation_trace_fact=?2,observation_trace_owner=?3 WHERE sequence=?1")
-            .and_then(|mut statement| statement.execute(params![event.sequence, prepared.bytes, prepared.owner]))
-            .map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?;
+    mut event: RuntimeEventEnvelope,
+) -> Result<TraceFactHeader, ConversationStoreError> {
+    if !super::required(&event) {
+        return Err(ConversationStoreError::InvalidReference(
+            "event is outside the Trace".into(),
+        ));
     }
-    Ok(())
-}
-pub fn prepare_event(
-    connection: &Connection,
-    event: &RuntimeEventEnvelope,
-    execution: Option<&super::super::observation_execution::Captured>,
-    pending: bool,
-) -> Result<Option<Prepared>, ConversationStoreError> {
-    if event.event.is_auxiliary_model_request()
-        || matches!(
-            event.event,
-            E::AuxiliaryCallStarted { .. } | E::AuxiliaryCallSettled { .. }
-        )
-    {
-        return Ok(None);
-    }
-    let Some(kind) =
-        TraceFactKind::parse(super::super::observation_event::native_kind(&event.event))
-    else {
-        return Ok(None);
-    };
-    if let E::ModelRequestStarted { request_id, .. } = &event.event {
-        let retained: bool = connection
-            .query_row_cached(
-                "SELECT EXISTS(SELECT 1 FROM document_revisions WHERE kind='request' AND key=?1 AND scope=(SELECT conversation_id FROM rustx_store WHERE id=1))",
-                [request_id.as_str()],
-                |row| row.get(0),
-            )
-            .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-        if retained {
-            return Ok(None);
-        } // The native caller captures core after actual J binding.
-    }
-    let mut canonical_fields_ready = None;
-    if let E::AssistantMessageCommitted { message_id, .. } = &event.event {
-        // Presentation refresh is separate from this J row's own identity,
-        // location and lifecycle proof. Reads still prefer retained raw spans.
-        let staged: bool = connection.query_row_cached(
-            "SELECT EXISTS(SELECT 1 FROM document_revisions INDEXED BY live_document_message_idx WHERE scope=(SELECT conversation_id FROM rustx_store WHERE id=1) AND kind='live' AND revision=1 AND json_extract(content,'$.start.message_id')=?1 AND json_extract(content,'$.settlement') IS NULL)",
-            [message_id.as_str()], |row| row.get(0),
-        ).map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?;
-        canonical_fields_ready = Some(
-            !staged
-                && super::super::optional_display_layout(connection, || {
-                    refresh_raw_bindings(
-                        connection,
-                        &event.conversation_id,
-                        position(connection, message_id)?
-                            .ok_or_else(|| storage("original Assistant C absent"))?,
-                    )
-                })?
-                .is_some(),
-        );
-        if !pending {
-            capture_assistant_relations(connection, event, message_id);
-        }
-    }
+    let kind = TraceFactKind::parse(super::super::observation_event::native_kind(&event.event))
+        .ok_or_else(|| storage("unknown native Trace kind"))?;
+    event.tool_occurrence = super::super::observation::tool_occurrence_receipt(connection, &event)?;
     let mut fields = Vec::new();
-    let header = TraceFactHeader {
+    Ok(TraceFactHeader {
         sequence: event.sequence,
         timestamp: event.timestamp,
         kind,
@@ -1087,87 +1039,16 @@ pub fn prepare_event(
             .event
             .model_request_owner()
             .map(crate::observation::RequestOwnerKind::from),
-        owner_anchor: terminal_owner(connection, event)?,
-        location: location(connection, event, pending)?,
-        fact: data(connection, event, &mut fields, execution, pending)?,
-        bootstrap: bootstrap(connection, event, pending)?,
-        canonical_fields_ready,
+        owner_anchor: terminal_owner(connection, &event)?,
+        location: location(connection, &event, false)?,
+        fact: data(connection, &event, &mut fields, None, false)?,
+        bootstrap: bootstrap(connection, &event, false)?,
+        canonical_fields_ready: matches!(event.event, E::AssistantMessageCommitted { .. })
+            .then_some(true),
         fields,
-    };
-    Ok(Some(Prepared {
-        bytes: encode_fact(&header)?,
-        owner: header.owner_anchor,
-    }))
-}
-fn save(connection: &Connection, header: &TraceFactHeader) -> Result<(), ConversationStoreError> {
-    connection.prepare_cached("UPDATE events SET observation_trace_fact=?2,observation_trace_owner=?3 WHERE sequence=?1").map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?.execute(params![header.sequence,encode_fact(header)?,header.owner_anchor]).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
-    Ok(())
-}
-pub fn request_core(
-    connection: &Connection,
-    event: &RuntimeEventEnvelope,
-    snapshot: &crate::model::snapshot::RequestSnapshot,
-) -> Result<(), ConversationStoreError> {
-    let prepared = prepare_request_core(connection, event, snapshot, false)?;
-    connection.execute_cached("UPDATE events SET observation_trace_fact=?2,observation_trace_owner=?3 WHERE sequence=?1",params![event.sequence,prepared.bytes,prepared.owner]).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
-    Ok(())
-}
-
-pub fn prepare_request_core(
-    connection: &Connection,
-    event: &RuntimeEventEnvelope,
-    snapshot: &crate::model::snapshot::RequestSnapshot,
-    pending: bool,
-) -> Result<Prepared, ConversationStoreError> {
-    let mut fields = Vec::new();
-    alias(
-        &mut fields,
-        event,
-        TraceFieldKind::RequestId,
-        "request_id",
-        snapshot.request_id.as_str(),
-    )?;
-    if snapshot.provisional_message_id.as_str().len() > 512 {
-        fields.push(TraceFieldSource::Value {
-            field: TraceFieldKind::ProvisionalMessageId,
-            domain: format!(
-                "trace.records.{}.detail.request.assistant_message_id",
-                event.sequence
-            ),
-            item_offset: 0,
-            path: Vec::new(),
-            encoded_bytes: super::super::observation_request_summary::serialized_bytes(
-                &snapshot.provisional_message_id.as_str(),
-            )?,
-        });
-    }
-    let header = TraceFactHeader {
-        sequence: event.sequence,
-        timestamp: event.timestamp,
-        kind: TraceFactKind::ModelRequestStarted,
-        owner: event
-            .event
-            .model_request_owner()
-            .map(crate::observation::RequestOwnerKind::from),
-        owner_anchor: Some(event.sequence),
-        location: location(connection, event, pending)?,
-        bootstrap: None,
-        canonical_fields_ready: None,
-        fields,
-        fact: TraceFactData::RequestStart {
-            start_sequence: event.sequence,
-            retry_number: Some(snapshot.identity.retry_number),
-            request_id: (snapshot.request_id.as_str().len() <= 512)
-                .then(|| snapshot.request_id.clone()),
-            assistant_message_id: (snapshot.provisional_message_id.as_str().len() <= 512)
-                .then(|| snapshot.provisional_message_id.clone()),
-        },
-    };
-    Ok(Prepared {
-        bytes: encode_fact(&header)?,
-        owner: header.owner_anchor,
     })
 }
+
 pub fn tool_status(status: &Status) -> (TraceToolOutcome, Option<TracePreview>) {
     let (_, outcome, detail) = self::status(status);
     (outcome, detail)
@@ -1199,116 +1080,16 @@ fn bootstrap(
                 .attempt_id
                 .as_ref()
                 .ok_or_else(|| storage("original Turn has no Attempt"))?;
-            let previous = find(
-                connection,
-                concat!(
-                    "SELECT sequence FROM events INDEXED BY events_attempt_kind_idx WHERE attempt_key = ",
+            let number = connection.query_row_cached(
+                concat!("SELECT count(*) FROM events INDEXED BY events_attempt_kind_idx WHERE attempt_key=",
                     crate::sqlite::event_owner_key::attempt_parameter!("?1"),
-                    " AND event_kind='turn_started' AND sequence<?2 ORDER BY sequence DESC LIMIT 1"
-                ),
-                params![attempt.as_str(), event.sequence],
-            )?;
-            let number = if let Some(previous) = previous {
-                match header(connection, previous, event.sequence)?.bootstrap {
-                    Some(TraceBootstrapFact::Turn { number }) => number
-                        .checked_add(1)
-                        .ok_or_else(|| storage("native Turn count overflow"))?,
-                    _ => return Err(storage("native Turn count evidence unavailable")),
-                }
-            } else {
-                1
-            };
+                    " AND event_kind='turn_started' AND sequence<=?2"),
+                params![attempt.as_str(), event.sequence], |row| row.get(0),
+            ).map_err(|error| super::super::sqlite_error(&error, error.to_string()))?;
             Some(TraceBootstrapFact::Turn { number })
         }
         _ => None,
     })
-}
-
-fn refresh_raw_bindings(
-    connection: &Connection,
-    conversation: &rustx_types::runtime::identity::ConversationId,
-    position: u64,
-) -> Result<(), ConversationStoreError> {
-    let bytes: Option<Vec<u8>> = connection
-        .query_row_cached(
-            "SELECT observation_trace_summary FROM entries WHERE message_ordinal=?1",
-            [position],
-            |row| row.get(0),
-        )
-        .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-    let mut summary: TraceCanonicalSummary =
-        decode(&bytes.ok_or_else(|| storage("native canonical Trace summary unavailable"))?)?;
-    let mut changed = false;
-    for call in &mut summary.calls {
-        for field in &mut call.fields {
-            changed |= prefer_original_raw(connection, conversation, field)?;
-        }
-    }
-    if changed {
-        connection
-            .execute_cached(
-                "UPDATE entries SET observation_trace_summary=?2 WHERE message_ordinal=?1",
-                params![position, encode(&summary)?],
-            )
-            .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-    } else {
-        validate_unchanged_header(&summary)?;
-    }
-    Ok(())
-}
-// Deserialization can supply omitted Option fields. Retain the existing typed
-// encoding admission even when an unchanged binding needs no physical rewrite.
-fn validate_unchanged_header(value: &impl serde::Serialize) -> Result<(), ConversationStoreError> {
-    crate::observation::bounded::bounded_len(value, super::HEADER_ENCODED_MAX)
-        .map(|_| ())
-        .ok_or_else(|| storage("native Trace header exceeds bound"))
-}
-/// Mandatory original raw retention precedes this optional presentation update.
-/// A failed update leaves the original J header's false readiness marker intact.
-pub fn settle_fields(
-    connection: &Connection,
-    event: &RuntimeEventEnvelope,
-) -> Result<(), ConversationStoreError> {
-    let E::AssistantMessageCommitted { message_id, .. } = &event.event else {
-        return Ok(());
-    };
-    refresh_raw_bindings(
-        connection,
-        &event.conversation_id,
-        position(connection, message_id)?.ok_or_else(|| storage("original Assistant C absent"))?,
-    )?;
-    let mut fact = super::header(connection, event.sequence, event.sequence)?;
-    fact.canonical_fields_ready = Some(true);
-    save(connection, &fact)
-}
-pub fn prefer_original_raw(
-    connection: &Connection,
-    conversation: &rustx_types::runtime::identity::ConversationId,
-    field: &mut TraceFieldSource,
-) -> Result<bool, ConversationStoreError> {
-    if let TraceFieldSource::Content {
-        field: TraceFieldKind::Arguments,
-        binding,
-    } = field
-    {
-        let raw = crate::sqlite::content::descriptor(
-            connection,
-            conversation,
-            &binding.content_ref.source,
-            rustx_types::observation::content::ContentRepresentation::RawJsonUtf8,
-        )?;
-        if let Some(raw) = raw {
-            if *binding.content_ref != raw {
-                binding.content_ref = raw.into();
-                return Ok(true);
-            }
-        } else if binding.content_ref.representation
-            == rustx_types::observation::content::ContentRepresentation::RawJsonUtf8
-        {
-            return Err(storage("required original raw Tool arguments unavailable"));
-        }
-    }
-    Ok(false)
 }
 
 /// Keep the producing request on the canonical assistant in the settlement transaction.
@@ -1341,22 +1122,5 @@ pub fn bind_producing_request(
             params![request, message_id.as_str()],
         ).map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
     }
-    Ok(())
-}
-
-// The optional reverse lookup serves request acceptance pages before slice 3.
-fn capture_accepted_relation(
-    connection: &Connection,
-    event: &RuntimeEventEnvelope,
-    message_id: &rustx_types::runtime::identity::MessageId,
-) -> Result<(), ConversationStoreError> {
-    connection.execute_cached(
-        "UPDATE entries AS message SET observation_accepted_request=(
-             SELECT r.position FROM document_revisions r
-             WHERE r.scope=message.conversation_id AND r.kind='request' AND r.key=message.producing_request_id
-             AND r.position<?2)
-         WHERE message_id=?1 AND producing_request_id IS NOT NULL AND observation_accepted_request IS NULL",
-        params![message_id.as_str(), event.sequence],
-    ).map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
     Ok(())
 }

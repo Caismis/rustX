@@ -30,8 +30,7 @@ use super::request::validate_request_start_metadata;
 use super::schema::presentation_statements;
 use super::{
     SqliteConversationStore, decode, encode, journal_prefix, observation, observation_event,
-    observation_execution, observation_members, observation_occupancy, observation_receipt,
-    observation_request, observation_state, observation_statistics, observation_trace,
+    observation_execution, observation_members, observation_receipt, observation_state,
     observation_turn, optional_display_layout, seq_to_i64, sequence_from_i64, storage,
 };
 use crate::model::snapshot::RequestSnapshot;
@@ -573,8 +572,6 @@ impl JournalStore for SqliteConversationStore {
                 .next()
                 .map_err(|error| crate::sqlite::sqlite_error(&error, "presentation row failed"))?
             {
-                #[cfg(any(test, feature = "test-hooks"))]
-                observation_statistics::original_read();
                 let event = if matches!(query.scope, crate::presentation::FactScope::All) {
                     decode_journal_row(row, &self.conversation_id)?
                 } else {
@@ -857,7 +854,6 @@ pub fn persist_event_tx_with_requests(
         &mut event,
         &json,
         prepare_observation,
-        validated_start.map(|proof| proof.snapshot),
         publication,
         previous_members,
     )? {
@@ -898,7 +894,7 @@ fn persist_event_isolated(
 ) -> Result<PersistedEvent, ConversationStoreError> {
     let sequence = seq_to_i64(event.sequence)?;
     transaction
-        .prepare_cached("INSERT INTO events(sequence,event_id,conversation_id,attempt_id,turn_id,event_json,event_timestamp,observation_trace_required,observation_statistics_required,observation_kind,observation_members_required,observation_turn_required,observation_trace_fact_required,observation_execution_required,observation_unavailable,event_json_digest) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,1,?15)")
+        .prepare_cached("INSERT INTO events(sequence,event_id,conversation_id,attempt_id,turn_id,event_json,event_timestamp,observation_kind,observation_turn_required,observation_unavailable,event_json_digest) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,1,?10)")
         .and_then(|mut statement| statement.execute(params![
                 sequence,
                 event.event_id.as_str(),
@@ -907,13 +903,8 @@ fn persist_event_isolated(
                 event.turn_id.as_ref().map(ToString::to_string),
                 json,
                 event.timestamp.to_rfc3339(),
-                observation_statistics::is_trace_anchor(&event.event),
-                observation_statistics::requires_statistics(&event),
                 Some(observation_event::native_kind(&event.event)),
-                observation_members::requires_members(&event),
                 observation_turn::required(&event),
-                observation_trace::required(&event),
-                observation_execution::required(&event),
                 observation_event::event_digest(json),
             ]))
         .map_err(|error| crate::sqlite::sqlite_error(&error,format!("insert runtime event: {error}")))?;
@@ -923,18 +914,6 @@ fn persist_event_isolated(
     // Aggregate ownership and Trace capture use this exact canonical occurrence.
     // Resolve it before either domain prepares its request/execution facts.
     event.tool_occurrence = observation::tool_occurrence_receipt(transaction, &event)?;
-    let statistics_required = observation_statistics::is_trace_anchor(&event.event)
-        || observation_statistics::requires_statistics(&event)
-        || observation_members::requires_members(&event);
-    let aggregate_facts = statistics_required
-        .then(|| {
-            optional_display_layout(transaction, || {
-                append_facts::aggregates(transaction, &event)
-            })
-        })
-        .transpose()?
-        .flatten();
-    let statistics_available = !statistics_required || aggregate_facts.is_some();
     // Publish only native canonical ownership resolved in this append transaction.
     let assistant_available = if let RuntimeEvent::AssistantMessageCommitted {
         message_id, ..
@@ -962,71 +941,24 @@ fn persist_event_isolated(
     } else {
         true
     };
-    let execution_required = observation_execution::required(&event);
-    let execution_facts = execution_required
-        .then(|| {
-            optional_display_layout(transaction, || {
-                observation_execution::event(transaction, &event)
-            })
-        })
-        .transpose()?
-        .flatten()
-        .flatten();
-    let execution_available = !execution_required || execution_facts.is_some();
-    let request_required = matches!(
-        event.event,
-        RuntimeEvent::ModelRequestCompleted { .. }
-            | RuntimeEvent::ModelRequestFailed { .. }
-            | RuntimeEvent::CompactionCompleted { .. }
-    );
-    let request_available = !request_required
-        || optional_display_layout(transaction, || {
-            observation_occupancy::event(transaction, &event)?;
-            if let Some(bytes) = observation_request::prepare_terminal(transaction, &event)? {
-                transaction
-                    .execute_cached(
-                        "UPDATE events SET observation_request_terminal=?2 WHERE sequence=?1",
-                        params![sequence, bytes],
-                    )
-                    .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-            }
-            Ok(())
-        })?
-        .is_some();
+    let (trace_total, trace_anchor_total) =
+        super::observation_statistics::next_trace_total(transaction, &event)?;
+    if let Some(total) = trace_anchor_total {
+        transaction
+            .execute_cached(
+                "UPDATE events SET trace_anchor_total=?2 WHERE sequence=?1",
+                params![sequence, total],
+            )
+            .map_err(|error| sqlite_error(&error, error.to_string()))?;
+    }
+    let execution_facts = super::optional_display_value(observation_execution::prepare_terminal(
+        transaction,
+        &event,
+    ))?
+    .flatten();
     let witness_facts =
         observation_event::index_optional(transaction, &event, execution_facts.as_ref())?;
     let witness_available = witness_facts.available;
-    let trace_available = optional_display_layout(transaction, || {
-        observation_trace::index_event(transaction, &event, execution_facts.as_ref())?;
-        if matches!(event.event, RuntimeEvent::ToolExecutionStarted { .. })
-            && observation_trace::tool_request_owner(transaction, &event)?.is_some()
-        {
-            // Only positive, captured request ownership removes this execution
-            // phase from the global root list. Its own header stays indexed.
-            transaction
-                .execute_cached(
-                    "UPDATE events SET observation_trace_fact_required=0 WHERE sequence=?1",
-                    [sequence],
-                )
-                .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-        }
-        Ok(())
-    })?
-    .is_some();
-    if let Some(statistics) = &aggregate_facts
-        && !statistics.trace_anchor
-        && observation_statistics::is_trace_anchor(&event.event)
-    {
-        let _ = optional_display_layout(transaction, || {
-            transaction
-                .execute_cached(
-                    "UPDATE events SET observation_trace_required=0 WHERE sequence=?1",
-                    [sequence],
-                )
-                .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-            Ok(())
-        })?;
-    }
     transaction
         .prepare_cached("UPDATE rustx_store SET next_event_sequence=?1 WHERE id=1")
         .and_then(|mut statement| statement.execute([sequence]))
@@ -1069,17 +1001,11 @@ fn persist_event_isolated(
     let turn_required = observation_turn::required(&event)
         || matches!(event.event, RuntimeEvent::InboundTurnAdopted { .. });
     let turn_available = !turn_required
-        || optional_display_layout(transaction, || {
-            observation_turn::event(transaction, &event, aggregate_facts.as_ref())
-        })?
-        .is_some();
-    if statistics_available
-        && assistant_available
+        || optional_display_layout(transaction, || observation_turn::event(transaction, &event))?
+            .is_some();
+    if assistant_available
         && tool_available
-        && execution_available
-        && request_available
         && witness_available
-        && trace_available
         && transcript_available
         && turn_available
     {
@@ -1101,7 +1027,7 @@ fn persist_event_isolated(
                 &event,
                 witness_facts.witness.as_ref(),
                 execution_facts.as_ref(),
-                None,
+                Some(trace_total),
             )
         })
         .flatten()
@@ -1110,7 +1036,6 @@ fn persist_event_isolated(
         event,
         transcript_cursor,
         facts: append_facts::Facts {
-            request_trace_prepared: false,
             canonical_publication_prepared: false,
             witness: witness_facts.witness,
             execution: execution_facts,

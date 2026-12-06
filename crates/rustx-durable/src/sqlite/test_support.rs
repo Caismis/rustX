@@ -1536,29 +1536,6 @@ pub fn deny_selected_original_columns(
 }
 
 #[must_use]
-pub fn deny_trace_original_columns(
-    context: rusqlite::hooks::AuthContext<'_>,
-) -> rusqlite::hooks::Authorization {
-    use rusqlite::hooks::{AuthAction, Authorization};
-    match context.action {
-        AuthAction::Read {
-            table_name,
-            column_name,
-        } if matches!(
-            (table_name, column_name),
-            (
-                "events",
-                "event_json" | "attempt_id" | "turn_id" | "event_id"
-            ) | ("entries", "message_id" | "message_json")
-        ) =>
-        {
-            Authorization::Deny
-        }
-        _ => Authorization::Allow,
-    }
-}
-
-#[must_use]
 pub fn trace_arguments_reference(
     fields: &[crate::observation::trace::TraceFieldSource],
 ) -> rustx_types::observation::content::ContentRef {

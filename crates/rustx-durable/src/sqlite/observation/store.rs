@@ -120,8 +120,11 @@ impl ObservationStore for SqliteConversationStore {
             observation_request::validate_start(transaction, source_sequence, cut.read.journal)?;
             let position: Option<u64> = transaction
                 .query_row(
-                    "SELECT message_ordinal FROM entries WHERE observation_accepted_request=?1",
-                    [source_sequence],
+                    "SELECT m.message_ordinal FROM document_revisions r
+                       JOIN entries m ON m.conversation_id=r.scope AND m.producing_request_id=r.key
+                       JOIN events e ON e.event_kind='assistant_message_committed' AND e.event_message_id=m.message_id
+                     WHERE r.kind='request' AND r.position=?1 AND e.sequence>?1 AND e.sequence<=?2",
+                    params![source_sequence, cut.read.journal],
                     |row| row.get(0),
                 )
                 .optional()
@@ -484,6 +487,7 @@ impl ObservationStore for SqliteConversationStore {
         &self,
         cut: &crate::observation::ObservationReadCut,
         selections: &[crate::observation::ResponsePageSelection],
+        include_statistics: bool,
     ) -> Result<crate::observation::ResponsePage, ConversationStoreError> {
         let connection = self.lock()?;
         let transaction = connection
@@ -495,6 +499,7 @@ impl ObservationStore for SqliteConversationStore {
             &self.conversation_id,
             cut,
             selections,
+            include_statistics,
         )
     }
 
@@ -510,13 +515,9 @@ impl ObservationStore for SqliteConversationStore {
                 "response source beyond native transcript cut".into(),
             ));
         }
-        let missing:bool=connection.query_row_cached("SELECT EXISTS(SELECT 1 FROM events INDEXED BY events_owner_holes_idx WHERE observation_owner_holes>0 AND observation_owner_holes IN (4,5,6,7) AND sequence<=?1)",[cut.read.journal],|row|row.get(0)).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
-        if missing {
-            return Err(storage("native response owner header unavailable"));
-        }
         let position:Option<u64>=connection.query_row("SELECT message_ordinal FROM entries INDEXED BY entries_native_transcript_idx WHERE native_transcript=?1 AND native_transcript IS NOT NULL AND message_ordinal<=?2",params![transcript_cursor,cut.ledger_through],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
         let Some(mut position) = position else {
-            let sequence:Option<u64>=connection.query_row("SELECT sequence FROM events INDEXED BY events_observation_transcript_idx WHERE observation_transcript=?1 AND observation_transcript IS NOT NULL AND sequence<=?2 AND observation_members IS NOT NULL",params![transcript_cursor,cut.read.journal],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
+            let sequence:Option<u64>=connection.query_row("SELECT sequence FROM events INDEXED BY events_observation_transcript_idx WHERE observation_transcript=?1 AND observation_transcript IS NOT NULL AND sequence<=?2 AND event_kind IN ('attempt_failed','attempt_cancelled','attempt_timed_out','attempt_limit_exceeded')",params![transcript_cursor,cut.read.journal],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
             return Ok(sequence
                 .map(|sequence| crate::observation::ResponseIdentitySource::Attempt { sequence }));
         };
@@ -525,9 +526,9 @@ impl ObservationStore for SqliteConversationStore {
         if let Some(proposal) = proposal {
             position = proposal;
         }
-        let anchor: Option<Option<u64>> = connection.query_row("SELECT observation_member_anchor FROM events INDEXED BY events_observation_assistant_ledger_idx WHERE observation_assistant_ledger=?1 AND observation_assistant_ledger IS NOT NULL AND sequence<=?2 ORDER BY sequence DESC LIMIT 1",params![position,cut.read.journal],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
-        if let Some(anchor) = anchor.flatten() {
-            let sequence:u64=connection.query_row("SELECT sequence FROM events INDEXED BY events_observation_member_anchor_idx WHERE observation_member_anchor=?1 AND observation_members IS NOT NULL AND sequence<=?2 ORDER BY sequence DESC LIMIT 1",params![anchor,cut.read.journal],|row|row.get(0)).map_err(|error|crate::sqlite::sqlite_error(&error,"native response member header unavailable"))?;
+        if let Some(sequence) =
+            observation_members::latest_for_ledger(&connection, position, cut.read.journal)?
+        {
             return Ok(Some(crate::observation::ResponseIdentitySource::Attempt {
                 sequence,
             }));

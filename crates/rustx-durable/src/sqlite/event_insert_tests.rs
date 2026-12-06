@@ -54,7 +54,7 @@ fn prepared_event_insert_materializes_complete_rows_without_transient_updates() 
     assert_eq!(event_insert::take_work(), (3, 0));
     assert_eq!(event_rows(&store)[0], old[0]);
     let connection = store.lock().unwrap();
-    let holes: u64 = connection.query_row("SELECT count(*) FROM events WHERE observation_aggregate_holes>0 OR observation_owner_holes>0 OR observation_unavailable=1", [], |row|row.get(0)).unwrap();
+    let holes: u64 = connection.query_row("SELECT count(*) FROM events WHERE observation_owner_holes>0 OR observation_unavailable=1", [], |row|row.get(0)).unwrap();
     assert_eq!(holes, 0);
     drop(connection);
     assert_eq!(
@@ -65,82 +65,17 @@ fn prepared_event_insert_materializes_complete_rows_without_transient_updates() 
 }
 
 #[test]
-fn prepared_readonly_domains_avoid_savepoints_and_preserve_isolated_read_failure() {
-    for damaged in [false, true] {
-        let prepared = store();
-        let isolated = store();
-        for store in [&prepared, &isolated] {
-            store.initialize(&[]).unwrap();
-            if damaged {
-                store
-                    .lock()
-                    .unwrap()
-                    .execute(
-                        "UPDATE rustx_store SET observation_statistics=x'7b' WHERE id=1",
-                        [],
-                    )
-                    .unwrap();
-            }
-        }
-        isolated.lock().unwrap().execute_batch("CREATE TEMP TRIGGER native_first_read_failure AFTER INSERT ON events BEGIN SELECT NEW.sequence; END").unwrap();
-        take_optional_layout_work();
-        let attempt = response_start(&prepared, "readonly-prepare");
-        // Execution, source and Trace each own a savepoint.
-        assert_eq!(take_optional_layout_work(), 3);
-        response_start(&isolated, "readonly-prepare");
-        assert_eq!(event_rows(&prepared), event_rows(&isolated));
-        assert_eq!(prepared.read_events(None, 8).unwrap().events.len(), 1);
-        let unavailable = prepared
-            .observation_event_witness(1, 1)
-            .unwrap()
-            .unwrap()
-            .source_unavailable;
-        assert_eq!(unavailable, damaged);
-        assert_eq!(prepared.observation_statistics(1).is_err(), damaged);
-        if !damaged {
-            let message = assistant_message("readonly-message", "same exact body");
-            for store in [&prepared, &isolated] {
-                store.append_canonical(&message).unwrap();
-            }
-            let event = envelope(
-                prepared.conversation_id(),
-                "readonly-message-committed",
-                Some(attempt.clone()),
-                RuntimeEvent::AssistantMessageCommitted {
-                    aborted: false,
-                    message_id: message.id().clone(),
-                },
-            );
-            // Isolate the Journal writer's work from canonical capture. The
-            // public append_event deliberately rejects this specialized kind;
-            // canonical transitions call this same validated writer internally.
-            let append = |store: &SqliteConversationStore| {
-                let mut connection = store.lock().unwrap();
-                let transaction = connection
-                    .transaction_with_behavior(TransactionBehavior::Immediate)
-                    .unwrap();
-                take_optional_layout_work();
-                persist_event_tx(
-                    &store.conn.event_guard,
-                    &transaction,
-                    store.conversation_id(),
-                    event.clone(),
-                )
-                .unwrap();
-                transaction.commit().unwrap();
-                take_optional_layout_work()
-            };
-            // Aggregate, Ledger lookup and pending Turn add no empty savepoint.
-            assert_eq!(append(&prepared), 5);
-            append(&isolated);
-            assert_eq!(event_rows(&prepared), event_rows(&isolated));
-            take_optional_layout_work();
-            response_complete(&prepared, &attempt);
-            assert_eq!(take_optional_layout_work(), 3);
-            response_complete(&isolated, &attempt);
-            assert_eq!(event_rows(&prepared), event_rows(&isolated));
-        }
-    }
+fn prepared_readonly_domains_avoid_extra_savepoints() {
+    let store = store();
+    store.initialize(&[]).unwrap();
+    take_optional_layout_work();
+    let attempt = response_start(&store, "readonly-prepare");
+    assert_eq!(take_optional_layout_work(), 1);
+    assert_eq!(store.observation_statistics(1).unwrap().turns, 1);
+    response_message(&store, &attempt, "readonly-message");
+    response_complete(&store, &attempt);
+    assert_eq!(store.observation_statistics(3).unwrap().completed_responses, 1);
+    assert_eq!(store.observation_trace_total(3).unwrap(), 2);
 }
 
 #[test]
@@ -205,83 +140,39 @@ fn prepared_event_rows_match_native_first_isolation_at_historical_cuts() {
 }
 
 #[test]
-fn prepared_insert_constraint_failure_isolates_only_rejected_aggregate_domain() {
+fn prepared_insert_witness_failure_preserves_original_facts() {
     let store = store();
     store.initialize(&[]).unwrap();
-    let attempt = response_start(&store, "constraint-aggregate");
+    let attempt = response_start(&store, "constraint-witness");
     let old = event_rows(&store);
-    store.lock().unwrap().execute_batch("ALTER TABLE events ADD COLUMN reject_aggregate INTEGER CHECK(sequence!=2 OR observation_statistics IS NULL);").unwrap();
+    store.lock().unwrap().execute_batch("ALTER TABLE events ADD COLUMN reject_witness INTEGER CHECK(sequence!=2 OR observation_witness IS NULL);").unwrap();
     event_insert::take_work();
-    response_message(&store, &attempt, "constraint-aggregate-message");
+    response_message(&store, &attempt, "constraint-witness-message");
     assert_eq!(event_insert::take_work(), (0, 1));
-    let connection = store.lock().unwrap();
-    let state: (bool,bool,bool,bool,bool,bool) = connection.query_row("SELECT observation_statistics IS NULL,observation_members IS NULL,observation_trace_total IS NULL,observation_execution IS NOT NULL,observation_witness IS NOT NULL,observation_trace_fact IS NOT NULL FROM events WHERE sequence=2", [], |row|Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?,row.get(4)?,row.get(5)?))).unwrap();
-    assert_eq!(state, (true, true, true, true, true, true));
-    drop(connection);
     let rows = event_rows(&store);
     assert_eq!(&rows[0][..old[0].len()], &old[0]);
     assert_eq!(store.load_canonical().unwrap().len(), 1);
     assert_eq!(store.read_events(None, 8).unwrap().events.len(), 2);
-    assert!(store.observation_statistics(2).is_err());
-    assert!(
-        store
-            .observation_event_witness(2, 2)
-            .unwrap()
-            .unwrap()
-            .source_unavailable
-    );
+    assert_eq!(store.observation_trace_total(2).unwrap(), 2);
+    assert!(store.observation_event_witness(2, 2).unwrap().is_none());
+    assert_eq!(store.observation_statistics(2).unwrap().turns, 1);
 }
 
 #[test]
-fn prepared_request_insert_captures_trace_core_once_and_rolls_back_failed_model_domain() {
-    for rejected_domain in [None, Some("event"), Some("model")] {
-        let reject_execution = rejected_domain.is_some();
-        let store = store();
-        store.initialize(&[]).unwrap();
-        match rejected_domain {
-            Some("event") => store.lock().unwrap().execute_batch("ALTER TABLE events ADD COLUMN reject_execution INTEGER CHECK(observation_execution IS NULL);").unwrap(),
-            Some("model") => store.lock().unwrap().execute_batch("ALTER TABLE observation_models ADD COLUMN reject_model INTEGER CHECK(first_sequence!=1);").unwrap(),
-            _ => {},
-        }
-        let writes = count_event_writes(&store);
-        event_insert::take_work();
-        let (snapshot, sequence) = inspection_request(&store, 0, "finite schema");
-        assert_eq!(sequence, 1);
-        let connection = store.lock().unwrap();
-        let (models, execution, trace):(u64,bool,bool)=connection.query_row("SELECT (SELECT count(*) FROM observation_models),observation_execution IS NOT NULL,observation_trace_fact IS NOT NULL FROM events WHERE sequence=1",[],|row|Ok((row.get(0)?,row.get(1)?,row.get(2)?))).unwrap();
-        assert_eq!(
-            (models, execution, trace),
-            (u64::from(!reject_execution), !reject_execution, true)
-        );
-        let foreign_keys: u64 = connection
-            .query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |row| {
-                row.get(0)
-            })
-            .unwrap();
-        assert_eq!(foreign_keys, 0);
-        if reject_execution {
-            assert_eq!(event_insert::take_work(), (0, 1));
-            let bytes: u64 = connection
-                .query_row(
-                    "SELECT count(*) FROM observation_models WHERE first_sequence=1",
-                    [],
-                    |row| row.get(0),
-                )
-                .unwrap();
-            assert_eq!(
-                bytes, 0,
-                "no speculative model source survives rejected execution domain"
-            );
-        } else {
-            assert_eq!(event_insert::take_work(), (1, 0));
-            assert_eq!(*writes.lock().unwrap(), (1, 0));
-        }
-        drop(connection);
-        assert_eq!(
-            store.load_request_snapshot(&snapshot.request_id).unwrap(),
-            snapshot
-        );
-    }
+fn prepared_request_projects_model_and_trace_from_one_original_event() {
+    let store = store();
+    store.initialize(&[]).unwrap();
+    let writes = count_event_writes(&store);
+    event_insert::take_work();
+    let (snapshot, sequence) = inspection_request(&store, 0, "finite schema");
+    assert_eq!(sequence, 1);
+    assert_eq!(event_insert::take_work(), (1, 0));
+    assert_eq!(*writes.lock().unwrap(), (1, 0));
+    let cut = store.observation_read_cut().unwrap();
+    let models = store.observation_models_at(&cut, sequence, 0, 8).unwrap();
+    assert_eq!(models.total, 1);
+    assert_eq!(store.observation_trace_total(sequence).unwrap(), 1);
+    assert_eq!(store.load_request_snapshot(&snapshot.request_id).unwrap(), snapshot);
 }
 
 #[test]
@@ -672,12 +563,11 @@ fn prepared_transcript_header_constraint_failure_preserves_native_history_and_ol
 }
 
 #[test]
-fn prepared_tool_definition_child_rejection_keeps_own_fact_and_later_catalog_independent() {
+fn prepared_tool_definition_keeps_own_fact_and_later_catalog_independent() {
     use crate::observation::{TraceFactKind, TraceFactQuery, TraceFactScope};
     let store = store();
     store.initialize(&[]).unwrap();
     let (request, _) = inspection_request(&store, 0, "original model definition");
-    store.lock().unwrap().execute_batch("ALTER TABLE entries ADD COLUMN reject_accepted_request INTEGER CHECK(observation_accepted_request IS NULL);").unwrap();
     let writes = count_event_writes(&store);
     event_insert::take_work();
     let (message, event, occurrence) = inspection_assistant(&store, &request);
@@ -720,9 +610,6 @@ fn prepared_tool_definition_child_rejection_keeps_own_fact_and_later_catalog_ind
         })
         .unwrap();
     assert_eq!(foreign_keys, 0);
-    connection
-        .execute_batch("ALTER TABLE entries DROP COLUMN reject_accepted_request;")
-        .unwrap();
     drop(connection);
     inspection_result(&store, &request);
     let (next, _) = inspection_request(&store, 1, "later original model definition");

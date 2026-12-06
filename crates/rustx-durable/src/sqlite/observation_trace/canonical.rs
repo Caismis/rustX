@@ -1,10 +1,9 @@
-//! Same-C summaries capture borrowed native fields; reads never hydrate bodies.
+//! Trace summaries from the original canonical message.
 use super::{
     Connection, ConversationStoreError, HEADER_ENCODED_MAX, TraceCanonicalSummary, TraceFieldKind,
-    TraceFieldSource, TraceToolProposalSummary, params, storage,
+    TraceFieldSource, TraceToolProposalSummary, storage,
 };
 use crate::observation::trace::{TraceArtifact, TraceContextKind, TracePreview, TraceToolCall};
-use crate::sqlite::statements::FixedStatements;
 use rustx_types::message::types::{
     AssistantContentBlock as A, ContextKind, InboundKind, MessageBlock, UserContentBlock as U,
 };
@@ -262,12 +261,12 @@ pub(super) fn proposal_from(
         fields,
     })
 }
-pub fn index_canonical(
+pub fn summary(
     connection: &Connection,
     conversation: &rustx_types::runtime::identity::ConversationId,
     position: u64,
     message: &MessageBlock,
-) -> Result<(), ConversationStoreError> {
+) -> Result<TraceCanonicalSummary, ConversationStoreError> {
     let (attachments, truncated) = artifacts(message);
     let mut summary = TraceCanonicalSummary {
         aborted: message.is_aborted_assistant(),
@@ -351,46 +350,20 @@ pub fn index_canonical(
                 next_offset: next,
             });
     }
-    seal_canonical(connection, position, &mut summary)
-}
-
-fn seal_canonical(
-    connection: &Connection,
-    position: u64,
-    summary: &mut TraceCanonicalSummary,
-) -> Result<(), ConversationStoreError> {
-    let bytes = loop {
-        if let Some(bytes) =
-            rustx_types::observation::bounded::bounded_bytes(summary, HEADER_ENCODED_MAX)
-        {
-            break bytes;
-        }
+    while rustx_types::observation::bounded::bounded_bytes(&summary, HEADER_ENCODED_MAX).is_none() {
         summary.truncated = true;
         if let Some(call) = summary.calls.pop() {
             let frontier = summary
                 .collections
-                .iter_mut()
-                .find(|frontier| frontier.domain == format!("messages.ledger:{position}.tools"))
+                .last_mut()
                 .expect("native calls frontier");
             frontier.loaded = summary.calls.len() as u64;
             frontier.next_offset = Some(u64::from(call.occurrence.block_index.get()));
-            continue;
+        } else if summary.attachments.pop().is_none() && summary.preview.take().is_none() {
+            return Err(storage("native canonical Trace descriptor cannot fit"));
         }
-        if summary.attachments.pop().is_some() {
-            continue;
-        }
-        if summary.preview.take().is_some() {
-            continue;
-        }
-        return Err(storage("native canonical Trace descriptor cannot fit"));
-    };
-    connection
-        .execute_cached(
-            "UPDATE entries SET observation_trace_summary=?2 WHERE message_ordinal=?1",
-            params![position, bytes],
-        )
-        .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-    Ok(())
+    }
+    Ok(summary)
 }
 
 fn append_blocks_frontier(

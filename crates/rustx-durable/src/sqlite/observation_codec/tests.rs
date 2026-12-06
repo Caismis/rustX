@@ -1,11 +1,8 @@
-use super::super::{observation_event, observation_members, observation_trace};
+use super::super::observation_event;
 use super::*;
-use crate::observation::{
-    AttemptMemberCounts, ObservationEventWitness, TraceFactData, TraceFactHeader, TraceFactKind,
-    TraceTerminalClass, TraceTerminalHeader,
-};
+use crate::observation::ObservationEventWitness;
 use rustx_types::observation::bounded::bounded_bytes;
-use rustx_types::runtime::identity::{AttemptId, ConversationId, EventId, MessageId, TurnId};
+use rustx_types::runtime::identity::{AttemptId, EventId, TurnId};
 
 fn witness() -> ObservationEventWitness {
     ObservationEventWitness {
@@ -32,67 +29,6 @@ fn witness() -> ObservationEventWitness {
     }
 }
 
-fn trace() -> TraceFactHeader {
-    TraceFactHeader {
-        owner: Some(crate::observation::RequestOwnerKind::Agent),
-        sequence: u64::MAX,
-        timestamp: witness().timestamp,
-        kind: TraceFactKind::ModelRequestCompleted,
-        owner_anchor: Some(u64::MAX),
-        location: crate::observation::trace::TraceLocation::default(),
-        fields: Vec::new(),
-        fact: TraceFactData::Terminal(TraceTerminalHeader {
-            class: TraceTerminalClass::Completed,
-            tool_outcome: None,
-            detail: None,
-            failure_kind: None,
-            usage: None,
-            generation: Some(
-                rustx_types::model::generation_evidence::GenerationEvidence {
-                    dispatch_after_start_ms: None,
-                    first_output_ms: Some(1),
-                    last_output_ms: None,
-                    terminal_ms: u64::MAX,
-                },
-            ),
-        }),
-        bootstrap: None,
-        canonical_fields_ready: Some(false),
-    }
-}
-
-fn members() -> AttemptMemberCounts {
-    use rustx_types::observation::content::{
-        CanonicalContentComponent, CanonicalContentLocator, ContentRef, ContentRepresentation,
-        ContentSource,
-    };
-    AttemptMemberCounts {
-        message_count: u64::MAX,
-        tool_call_count: 2,
-        first_cursor: Some(crate::TranscriptCursor::new(1)),
-        final_message_id: Some(MessageId::new("final")),
-        final_message_locator: Some(CanonicalContentLocator::ByLedgerPosition {
-            position: u64::MAX,
-        }),
-        final_message_id_deferred: true,
-        final_message_id_source: Some(ContentRef {
-            conversation_id: ConversationId::new("conv_36524fd8-f674-7fc2-8125-06d01fee0e18"),
-            source: ContentSource::CanonicalMessageBlock {
-                component: CanonicalContentComponent::MessageMetadata,
-                locator: CanonicalContentLocator::ByMessageId {
-                    message_id: MessageId::new("final"),
-                },
-                block_index: rustx_types::message::types::ContentBlockIndex::new(0),
-            },
-            representation: ContentRepresentation::RawJsonUtf8,
-            content_revision: 1,
-            readable_end: u64::MAX,
-        }),
-        completed_response: true,
-        process: None,
-    }
-}
-
 #[test]
 fn compact_observation_records_preserve_public_bytes_tags_options_and_opaque_numbers() {
     let original = witness();
@@ -100,20 +36,6 @@ fn compact_observation_records_preserve_public_bytes_tags_options_and_opaque_num
     let restored = observation_event::decode_witness(&bytes, false, None).unwrap();
     assert_eq!(
         serde_json::to_vec(&restored).unwrap(),
-        serde_json::to_vec(&original).unwrap()
-    );
-    assert!(bytes.len() < serde_json::to_vec(&original).unwrap().len());
-    let original = trace();
-    let bytes = observation_trace::encode_fact(&original).unwrap();
-    assert_eq!(
-        serde_json::to_vec(&observation_trace::decode_fact(&bytes).unwrap()).unwrap(),
-        serde_json::to_vec(&original).unwrap()
-    );
-    assert!(bytes.len() < serde_json::to_vec(&original).unwrap().len());
-    let original = members();
-    let bytes = observation_members::encode(&original).unwrap();
-    assert_eq!(
-        serde_json::to_vec(&observation_members::decode(&bytes).unwrap()).unwrap(),
         serde_json::to_vec(&original).unwrap()
     );
     assert!(bytes.len() < serde_json::to_vec(&original).unwrap().len());
@@ -177,35 +99,17 @@ fn compact_observation_borrowed_decoder_rejects_every_trailing_marker_and_trunca
         &observation_event::encode_witness(&original).unwrap(),
         |bytes| observation_event::decode_witness(bytes, false, None),
     );
-    let original = trace();
-    check(
-        &original,
-        &observation_trace::encode_fact(&original).unwrap(),
-        observation_trace::decode_fact,
-    );
-    let original = members();
-    check(
-        &original,
-        &observation_members::encode(&original).unwrap(),
-        observation_members::decode,
-    );
 }
 
 #[test]
 fn compact_observation_records_reject_old_json_wrong_arity_trailing_and_expanded_oversize() {
     let witness = witness();
-    let trace = trace();
-    let members = members();
     assert!(
         observation_event::decode_witness(&serde_json::to_vec(&witness).unwrap(), false, None)
             .is_err()
     );
-    assert!(observation_trace::decode_fact(&serde_json::to_vec(&trace).unwrap()).is_err());
-    assert!(observation_members::decode(&serde_json::to_vec(&members).unwrap()).is_err());
     for bytes in [vec![0x90], vec![0x91, 0xc0]] {
         assert!(observation_event::decode_witness(&bytes, false, None).is_err());
-        assert!(observation_trace::decode_fact(&bytes).is_err());
-        assert!(observation_members::decode(&bytes).is_err());
     }
     let mut bytes = observation_event::encode_witness(&witness).unwrap();
     bytes.push(0xc0);
@@ -323,22 +227,6 @@ fn compact_observation_writers_keep_original_json_admission_at_exact_boundaries(
             observation_event::encode_witness(&witness).is_ok(),
             size == lower
         );
-    }
-    let mut members = members();
-    let mut lower = 0;
-    let mut upper = 20_000;
-    while lower + 1 < upper {
-        let middle = usize::midpoint(lower, upper);
-        members.final_message_id = Some(MessageId::new("x".repeat(middle)));
-        if bounded_bytes(&members, 16_384).is_some() {
-            lower = middle;
-        } else {
-            upper = middle;
-        }
-    }
-    for size in [lower, upper] {
-        members.final_message_id = Some(MessageId::new("x".repeat(size)));
-        assert_eq!(observation_members::encode(&members).is_ok(), size == lower);
     }
 }
 
@@ -472,8 +360,6 @@ fn compact_observation_read_certificate_visits_normal_public_values_once() {
         assert_eq!(counted.calls.get(), 1, "no subsequent JSON encoding walk");
     }
     check(&witness());
-    check(&trace());
-    check(&members());
 }
 
 // A valid stored cell need not pass today's conservative writer admission.
@@ -571,42 +457,6 @@ fn compact_observation_read_certificate_preserves_exact_public_byte_boundary() {
 }
 
 #[test]
-fn compact_tuple_reader_counts_actual_json_before_ignoring_fields() {
-    #[derive(Deserialize)]
-    struct Selected {
-        keep: u64,
-    }
-    for ignored in [
-        serde_json::json!(null),
-        serde_json::json!("水\n\u{0000}"),
-        serde_json::json!(vec![1.0_f64; 3900]),
-    ] {
-        let record = (serde_json::json!({"keep":u64::MAX,"ignored":ignored}),);
-        let json = serde_json::to_vec(&record).unwrap();
-        let binary = encode_admitted(&record).unwrap();
-        let selected: (Selected,) = decode_json_tuple(&binary, json.len()).unwrap();
-        assert_eq!(selected.0.keep, u64::MAX);
-        assert!(decode_json_tuple::<(Selected,)>(&binary, json.len() - 1).is_err());
-        let selected_json = serde_json::to_vec(&(serde_json::json!({"keep":u64::MAX}),)).unwrap();
-        assert!(decode_json_tuple::<(Selected,)>(&binary, selected_json.len()).is_err());
-    }
-    let ordered = (
-        std::collections::BTreeMap::from([
-            ("z".to_owned(), vec![-0.0, 1.0, f64::MIN_POSITIVE]),
-            ("a".to_owned(), vec![f64::MAX]),
-        ]),
-        i64::MIN,
-        u64::MAX,
-    );
-    let json = serde_json::to_vec(&ordered).unwrap();
-    let binary = encode_admitted(&ordered).unwrap();
-    let restored: (std::collections::BTreeMap<String, Vec<f64>>, i64, u64) =
-        decode_json_tuple(&binary, json.len()).unwrap();
-    assert_eq!(serde_json::to_vec(&restored).unwrap(), json);
-    assert_eq!(restored.0["z"][0].to_bits(), (-0.0_f64).to_bits());
-}
-
-#[test]
 fn compact_tuple_reader_prescans_hostile_values_and_rejects_every_suffix() {
     thread_local! { static TYPED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
     struct Probe;
@@ -629,28 +479,22 @@ fn compact_tuple_reader_prescans_hostile_values_and_rejects_every_suffix() {
         vec![0x91, 0x81, 0xc4, 0x01, b'x', 0xc0],
         depth,
     ] {
-        assert!(decode_json_tuple::<Probe>(&bytes, 16_384).is_err());
+        assert!(decode::<Probe>(&bytes).is_err());
         assert_eq!(TYPED.with(std::cell::Cell::get), 0);
     }
     for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
         let bytes = encode_admitted(&(value,)).unwrap();
-        assert!(decode_json_tuple::<Probe>(&bytes, 16_384).is_err());
+        assert!(decode::<Probe>(&bytes).is_err());
         assert_eq!(TYPED.with(std::cell::Cell::get), 0);
     }
     let bytes = encode_admitted(&(u64::MAX,)).unwrap();
     for length in 0..bytes.len() {
-        assert!(decode_json_tuple::<(u64,)>(&bytes[..length], 16_384).is_err());
+        assert!(decode::<(u64,)>(&bytes[..length]).is_err());
     }
     for marker in 0..=255 {
         let mut trailing = bytes.clone();
         trailing.push(marker);
-        assert!(
-            decode_json_tuple::<(u64,)>(&trailing, 16_384).is_err(),
-            "marker {marker}"
-        );
+        assert!(decode::<(u64,)>(&trailing).is_err(), "marker {marker}");
     }
-    assert_eq!(
-        decode_json_tuple::<(u64,)>(&bytes, 16_384).unwrap(),
-        (u64::MAX,)
-    );
+    assert_eq!(decode::<(u64,)>(&bytes).unwrap(), (u64::MAX,));
 }

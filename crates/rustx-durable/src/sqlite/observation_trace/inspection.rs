@@ -57,13 +57,13 @@ pub(in crate::sqlite) fn definition_at(
 ) -> Result<Option<TraceFieldSource>, ConversationStoreError> {
     let catalog = crate::sqlite::request::configuration::catalog_at(connection, start)
         .map_err(|error| storage(error.to_string()))?;
-    let Some(definition) = catalog
+    let Some((definition, tool)) = catalog
         .iter()
-        .position(|definition| definition.id.as_str() == tool_id)
+        .enumerate()
+        .find(|(_, definition)| definition.id.as_str() == tool_id)
     else {
         return Ok(None);
     };
-    let tool = &catalog[definition];
     let value = crate::observation::trace::TraceToolDefinition {
         tool_id: tool.id.clone(),
         name: tool.name.clone(),
@@ -98,17 +98,32 @@ pub fn adoption_page(
             "invalid bounded adoption page".into(),
         ));
     }
-    let TraceFactData::Adoption {
-        total,
-        first_ledger_positions,
-        ..
-    } = header(connection, sequence, cut.read.journal)?.fact
-    else {
+    if sequence == 0 || sequence > cut.read.journal {
         return Err(ConversationStoreError::InvalidReference(
-            "Trace source is not an original adoption".into(),
+            "Trace adoption beyond original J cut".into(),
         ));
+    }
+    let (total, first): (u64, Option<u64>) = connection
+        .query_row_cached(
+            "SELECT json_array_length(e.event_json,'$.event.message_ids'), l.message_ordinal
+             FROM events e LEFT JOIN entries l
+               ON l.message_id=json_extract(e.event_json,'$.event.message_ids[0]')
+             WHERE e.sequence=?1 AND e.event_kind='inbound_turn_adopted'",
+            [sequence],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .map_err(|error| storage(error.to_string()))?
+        .ok_or_else(|| {
+            ConversationStoreError::InvalidReference(
+                "Trace source is not an original adoption".into(),
+            )
+        })?;
+    let first = if total == 0 {
+        0
+    } else {
+        first.ok_or_else(|| storage("original adoption member evidence differs"))?
     };
-    let first = first_ledger_positions.first().copied().unwrap_or(0);
     let visible = cut
         .ledger_through
         .saturating_add(1)

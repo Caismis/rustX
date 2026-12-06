@@ -586,7 +586,6 @@ pub struct StoreGuard<'a> {
     changes: u64,
     conversation_id: &'a ConversationId,
     observer: &'a Mutex<JournalObserverBinding>,
-    event_guard: &'a event_insert::Guard,
 }
 impl StoreGuard<'_> {
     /// Every Conversation writer carries the held live prefix in its transaction.
@@ -637,7 +636,6 @@ impl Drop for StoreGuard<'_> {
                 .expect("restore SQLite progress policy");
             writer_busy_policy(&self.connection).expect("restore SQLite busy policy");
         }
-        self.event_guard.publish_statistics(&self.connection);
         if self.connection.total_changes() == self.changes || !self.connection.is_autocommit() {
             return;
         }
@@ -822,7 +820,6 @@ impl SqliteConversationStore {
             changes,
             conversation_id: &self.conversation_id,
             observer: &self.journal_observer,
-            event_guard: &self.conn.event_guard,
         })
     }
     /// Runs `read` inside one native read snapshot: the leased connection opens
@@ -1428,11 +1425,6 @@ mod scoped_event_index_tests;
 
 #[cfg(test)]
 mod event_holes_tests;
-
-#[cfg(any(test, feature = "test-hooks"))]
-pub mod event_heads;
-#[cfg(not(any(test, feature = "test-hooks")))]
-mod event_heads;
 
 pub mod statements;
 

@@ -8,14 +8,10 @@ mod tests;
 use crate::ProjectionStore;
 use rusqlite::OptionalExtension;
 use sha2::Digest;
-#[cfg(any(test, feature = "test-hooks"))]
-pub mod ledger;
-#[cfg(not(any(test, feature = "test-hooks")))]
 pub mod ledger;
 pub(super) mod tools;
 pub mod transcript;
 
-#[cfg(any(test, feature = "test-hooks"))]
 use self::ledger::{
     append_seeded_ledger_message, append_transcript_reference, ensure_surface_head, load_head,
     load_message, load_surface_history, load_transcript_reference, reconstruct_surface,
@@ -30,8 +26,7 @@ use super::journal::{
 };
 use super::{
     SqliteConversationStore, append_validation, content, decode, encode, journal_prefix,
-    nonnegative, observation, observation_members, observation_occupancy, observation_receipt,
-    observation_state, observation_statistics, observation_tools, observation_trace,
+    nonnegative, observation, observation_receipt, observation_state, observation_tools,
     observation_turn, optional_display_layout, projection, provenance, reading, seq_to_i64,
     storage,
 };
@@ -392,13 +387,7 @@ impl CanonicalStore for SqliteConversationStore {
                     )
                     .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
                 let _ = optional_display_layout(&transaction, || {
-                    observation::index::index_message(&transaction, message, Some(position))?;
-                    observation_trace::index_canonical(
-                        &transaction,
-                        &self.conversation_id,
-                        position,
-                        message,
-                    )
+                    observation::index::index_message(&transaction, message, Some(position))
                 })?;
             }
             if revision != SurfaceRevision::INITIAL {
@@ -418,12 +407,6 @@ impl CanonicalStore for SqliteConversationStore {
                     ],
                 )
                 .map_err(|error| crate::sqlite::sqlite_error(&error,format!("insert bootstrap identity: {error}")))?;
-            let _ = optional_display_layout(&transaction, || {
-                observation_statistics::seed(&transaction, seed.turns())
-            })?;
-            let _ = optional_display_layout(&transaction, || {
-                observation_occupancy::inherited(&transaction, occupancy.as_ref())
-            })?;
             provenance::persist(&transaction, seed)?;
 
             // The original identity and provenance now exist together. Derived
@@ -438,9 +421,6 @@ impl CanonicalStore for SqliteConversationStore {
                 .map_err(|error| {
                     crate::sqlite::sqlite_error(&error, format!("mark lineage bootstrap: {error}"))
                 })?;
-            let _ = optional_display_layout(&transaction, || {
-                observation_members::seed_members(&transaction, seed)
-            })?;
             let _ = optional_display_layout(&transaction, || {
                 observation_turn::seed(&transaction, seed)
             })?;

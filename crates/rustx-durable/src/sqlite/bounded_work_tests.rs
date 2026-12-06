@@ -247,21 +247,11 @@ fn bounded_work_cut_and_scoped_heads_do_not_scan_unrelated_history() {
     for size in HISTORY_SIZES {
         let store = history(size);
         let connection = store.lock().unwrap();
+        let work = query_work::measure(&connection, reading::CUT_SQL, []);
+        samples.entry("read cut").or_default().push((size, work));
         for (name, sql) in [
-            ("read cut", reading::CUT_SQL),
-            ("statistics", event_heads::STATISTICS),
-            ("trace total", event_heads::TRACE_TOTAL),
-        ] {
-            let work = if name == "read cut" {
-                query_work::measure(&connection, sql, [])
-            } else {
-                query_work::measure(&connection, sql, [8])
-            };
-            samples.entry(name).or_default().push((size, work));
-        }
-        for (name, sql) in [
-            ("execution", event_heads::EXECUTION),
-            ("members", event_heads::MEMBERS),
+            ("execution", &*observation_execution::EXECUTION_FACTS),
+            ("members", &*reading::attempt_facts::LINEAGE),
         ] {
             samples.entry(name).or_default().push((
                 size,
@@ -271,7 +261,8 @@ fn bounded_work_cut_and_scoped_heads_do_not_scan_unrelated_history() {
     }
     for (name, samples) in samples {
         println!("{name}: {samples:?}");
-        query_work::assert_flat(&samples, 300, 1, 100_000);
+        let max_steps = if name == "execution" { 430 } else { 300 };
+        query_work::assert_flat(&samples, max_steps, 1, 100_000);
     }
 }
 

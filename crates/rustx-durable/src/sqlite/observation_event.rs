@@ -366,16 +366,8 @@ fn mandatory_capture(
     ) && occupancy.is_none();
     let witness = ObservationEventWitness {
         occupancy,
-        trace_total: if let Some(pending) = pending {
-            pending_trace_total(connection, event, pending)?
-        } else {
-            super::optional_display_value(super::observation_statistics::trace_total(
-                connection,
-                event.sequence,
-            ))?
-        },
-        // The committing row starts unavailable. Its final marker is ORed
-        // into this witness by the reader after all auxiliary writes finish.
+        trace_total: trace_total(connection, event, pending)?,
+        // The reader includes the committing row's final availability marker.
         source_unavailable: missing,
         transcript_cursor: pending.and_then(|pending| pending.transcript_cursor),
         sequence: event.sequence,
@@ -490,24 +482,18 @@ pub struct SourceCapture {
     pub available: bool,
     pub witness: Captured,
 }
-fn pending_trace_total(
+fn trace_total(
     connection: &Connection,
     event: &RuntimeEventEnvelope,
-    pending: &super::append_facts::PendingEvent<'_>,
+    pending: Option<&super::append_facts::PendingEvent<'_>>,
 ) -> Result<Option<u64>, ConversationStoreError> {
-    if pending.statistics.map_or_else(
-        || super::observation_statistics::is_trace_anchor(&event.event),
-        |statistics| statistics.trace_anchor,
-    ) {
-        Ok(pending
-            .statistics
-            .and_then(|statistics| statistics.trace_total))
-    } else {
-        super::optional_display_value(super::observation_statistics::trace_total(
-            connection,
-            event.sequence.saturating_sub(1),
-        ))
+    if let Some(pending) = pending {
+        return Ok(Some(pending.trace_total));
     }
+    super::optional_display_value(super::observation_statistics::trace_total(
+        connection,
+        event.sequence,
+    ))
 }
 
 pub fn prepare_pending(
@@ -655,14 +641,7 @@ fn capture_with_paths(
     ) && occupancy.is_none();
     let witness = ObservationEventWitness {
         occupancy,
-        trace_total: if let Some(pending) = pending {
-            pending_trace_total(connection, event, pending)?
-        } else {
-            super::optional_display_value(super::observation_statistics::trace_total(
-                connection,
-                event.sequence,
-            ))?
-        },
+        trace_total: trace_total(connection, event, pending)?,
         source_unavailable: missing,
         transcript_cursor: pending.and_then(|pending| pending.transcript_cursor),
         sequence: event.sequence,

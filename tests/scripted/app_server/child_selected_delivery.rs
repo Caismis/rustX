@@ -169,7 +169,7 @@ async fn selected_child_delivery_with_trace_fault() {
         .unwrap()
         .join("conversation.sqlite");
     let connection = rusqlite::Connection::open(&path).unwrap();
-    let (sequence, header): (u64, Vec<u8>) = connection.query_row("SELECT sequence,observation_trace_fact FROM events WHERE observation_kind='attempt_started' ORDER BY sequence LIMIT 1", [], |row|Ok((row.get(0)?,row.get(1)?))).unwrap();
+    let (sequence, header): (u64, Vec<u8>) = connection.query_row("SELECT sequence,event_json_digest FROM events WHERE observation_kind='attempt_started' ORDER BY sequence LIMIT 1", [], |row|Ok((row.get(0)?,row.get(1)?))).unwrap();
     assert_ne!(header, [] as [u8; 0]);
     let facts = child
         .store
@@ -190,7 +190,7 @@ async fn selected_child_delivery_with_trace_fault() {
     assert_eq!(
         connection
             .execute(
-                "UPDATE events SET observation_trace_fact=NULL WHERE sequence=?1",
+                "UPDATE events SET event_json_digest=zeroblob(32) WHERE sequence=?1",
                 [sequence]
             )
             .unwrap(),
@@ -232,7 +232,7 @@ async fn selected_child_delivery_with_trace_fault() {
     assert_eq!(
         connection
             .execute(
-                "UPDATE events SET observation_trace_fact=?1 WHERE sequence=?2",
+                "UPDATE events SET event_json_digest=?1 WHERE sequence=?2",
                 rusqlite::params![header, sequence]
             )
             .unwrap(),

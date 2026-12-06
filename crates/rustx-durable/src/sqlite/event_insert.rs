@@ -2,10 +2,9 @@
 //! compound INSERT rolls back all preparation before native-first isolation.
 use super::{
     Connection, ConversationId, ConversationStoreError, MessageBlock, OptionalExtension,
-    PublicationFrame, PublicationSettlement, PublicationStreamId, RequestSnapshot, RuntimeEvent,
+    PublicationFrame, PublicationSettlement, PublicationStreamId, RuntimeEvent,
     RuntimeEventEnvelope, Transaction, TranscriptCursor, append_facts, content, observation,
-    observation_event, observation_execution, observation_members, observation_occupancy,
-    observation_receipt, observation_request, observation_statistics, observation_trace,
+    observation_event, observation_execution, observation_members, observation_receipt,
     observation_turn, optional_display_layout, params,
 };
 use crate::sqlite::canonical::ledger::append_transcript_reference;
@@ -18,23 +17,14 @@ use rustx_types::events::types::EphemeralObservation;
 /// caller's pinned transaction, so external DDL cannot race the proof.
 pub struct Guard {
     installed: Option<(i64, i64)>,
-    statistics: std::sync::Arc<observation_statistics::FoldCache>,
-    execution: observation_execution::FoldCache,
 }
 impl Guard {
     #[must_use]
     #[cfg(test)]
     pub fn uninstalled() -> Self {
-        Self {
-            installed: None,
-            statistics: observation_statistics::FoldCache::uninstalled(),
-            execution: observation_execution::FoldCache::default(),
-        }
+        Self { installed: None }
     }
-    pub fn new(
-        connection: &Connection,
-        statistics: std::sync::Arc<observation_statistics::FoldCache>,
-    ) -> Self {
+    pub fn new(connection: &Connection) -> Self {
         let installed = connection
             .unchecked_transaction()
             .ok()
@@ -45,14 +35,7 @@ impl Guard {
                     .and_then(|_| schema_versions(&transaction).ok());
                 transaction.commit().ok().and(installed)
             });
-        if installed.is_none() {
-            statistics.disable();
-        }
-        Self {
-            installed,
-            statistics,
-            execution: observation_execution::FoldCache::default(),
-        }
+        Self { installed }
     }
     pub fn can_prepare(&self, connection: &Connection) -> Result<bool, ConversationStoreError> {
         if let Some(installed) = self.installed {
@@ -65,7 +48,6 @@ impl Guard {
                 _ => {}
             }
         }
-        self.statistics.disable();
         match no_custom_triggers(connection) {
             Ok(available) => Ok(available),
             Err(
@@ -74,9 +56,6 @@ impl Guard {
             ) => Err(error),
             Err(_) => Ok(false),
         }
-    }
-    pub fn publish_statistics(&self, connection: &Connection) {
-        self.statistics.publish(connection);
     }
 }
 fn schema_versions(connection: &Connection) -> Result<(i64, i64), ConversationStoreError> {
@@ -112,16 +91,14 @@ pub struct CanonicalPublication<'a> {
 
 #[allow(clippy::struct_excessive_bools)] // Independent domain availability and two fixed native owner preparations.
 struct Row {
-    aggregates: Option<append_facts::Aggregates>,
+    members: Option<observation_members::Captured>,
     assistant_ledger: Option<u64>,
-    execution: Option<observation_execution::Prepared>,
-    occupancy: Option<Vec<u8>>,
-    request_terminal: Option<Vec<u8>>,
+    execution: Option<observation_execution::Captured>,
     source: Option<observation_event::SourceCapture>,
-    trace: Option<observation_trace::Prepared>,
     turn: Option<observation_turn::Prepared>,
     transcript: Option<TranscriptCursor>,
-    request_trace_prepared: bool,
+    trace_total: u64,
+    trace_anchor_total: Option<u64>,
     canonical_publication_prepared: bool,
     available: bool,
 }
@@ -139,7 +116,6 @@ pub fn prepared(
     event: &mut RuntimeEventEnvelope,
     json: &str,
     prepare_observation: bool,
-    snapshot: Option<&RequestSnapshot>,
     publication: Option<&CanonicalPublication<'_>>,
     previous_members: Option<&observation_members::Captured>,
 ) -> Result<Option<Inserted>, ConversationStoreError> {
@@ -169,14 +145,7 @@ pub fn prepared(
         .map_err(|error| {
             crate::sqlite::sqlite_error(&error, format!("prepare native event: {error}"))
         })?;
-    let row = match prepare(
-        guard,
-        transaction,
-        event,
-        snapshot,
-        publication,
-        previous_members,
-    ) {
+    let row = match prepare(transaction, event, publication, previous_members) {
         Ok(row) => row,
         Err(
             error @ (ConversationStoreError::OperationCancelled
@@ -219,15 +188,7 @@ pub fn prepared(
         let (ok, isolated) = work.get();
         work.set((ok + 1, isolated));
     });
-    finish(
-        guard,
-        transaction,
-        conversation,
-        event,
-        row,
-        prepare_observation,
-    )
-    .map(Some)
+    finish(transaction, conversation, event, row, prepare_observation).map(Some)
 }
 
 fn rollback(connection: &Connection) -> Result<(), ConversationStoreError> {
@@ -245,10 +206,8 @@ fn rollback(connection: &Connection) -> Result<(), ConversationStoreError> {
 
 #[allow(clippy::too_many_lines)]
 fn prepare(
-    guard: &Guard,
     transaction: &Transaction<'_>,
     event: &mut RuntimeEventEnvelope,
-    snapshot: Option<&RequestSnapshot>,
     publication: Option<&CanonicalPublication<'_>>,
     previous_members: Option<&observation_members::Captured>,
 ) -> Result<Row, ConversationStoreError> {
@@ -266,23 +225,14 @@ fn prepare(
         )?;
     }
     event.tool_occurrence = observation::tool_occurrence_receipt(transaction, event)?;
-    let aggregate_required = observation_statistics::is_trace_anchor(&event.event)
-        || observation_statistics::requires_statistics(event)
-        || observation_members::requires_members(event);
-    let aggregates = aggregate_required
-        // The builder only reads and encodes. Its stored columns are installed
-        // by the final INSERT under the outer preparation savepoint.
-        .then(|| {
-            super::optional_display_value(append_facts::prepare_aggregates_cached(
-                transaction,
-                event,
-                previous_members,
-                Some(&guard.statistics),
-            ))
-        })
-        .transpose()?
-        .flatten();
-    let mut available = !aggregate_required || aggregates.is_some();
+    let required = observation_members::requires_members(event);
+    let members = super::optional_display_value(observation_members::prepare_event(
+        transaction,
+        event,
+        previous_members,
+    ))?
+    .flatten();
+    let mut available = !required || members.is_some();
     let assistant_ledger =
         if let RuntimeEvent::AssistantMessageCommitted { message_id, .. } = &event.event {
             let captured = super::optional_display_value(
@@ -300,40 +250,9 @@ fn prepare(
         } else {
             None
         };
-    let execution_required = observation_execution::required(event);
-    let execution = execution_required
-        .then(|| {
-            optional_display_layout(transaction, || {
-                observation_execution::prepare_cached(
-                    transaction,
-                    event,
-                    true,
-                    Some(&guard.execution),
-                )
-            })
-        })
-        .transpose()?
-        .flatten()
-        .flatten();
-    available &= !execution_required || execution.is_some();
-    let request_required = matches!(
-        event.event,
-        RuntimeEvent::ModelRequestCompleted { .. }
-            | RuntimeEvent::ModelRequestFailed { .. }
-            | RuntimeEvent::CompactionCompleted { .. }
-    );
-    let (occupancy, request_terminal) = if request_required {
-        let captured = optional_display_layout(transaction, || {
-            Ok((
-                observation_occupancy::prepare(transaction, event)?,
-                observation_request::prepare_terminal(transaction, event)?,
-            ))
-        })?;
-        available &= captured.is_some();
-        captured.unwrap_or_default()
-    } else {
-        (None, None)
-    };
+    let execution =
+        super::optional_display_value(observation_execution::prepare_terminal(transaction, event))?
+            .flatten();
     let transcript = match event.event {
         RuntimeEvent::AttemptCancelled { .. }
         | RuntimeEvent::AttemptFailed { .. }
@@ -352,27 +271,16 @@ fn prepare(
         }
         _ => None,
     };
+    let (trace_total, trace_anchor_total) =
+        super::observation_statistics::next_trace_total(transaction, event)?;
     let pending = append_facts::PendingEvent {
-        statistics: aggregates.as_ref().map(|value| &value.statistics),
-        execution: execution.as_ref().map(|value| &value.capture),
+        execution: execution.as_ref(),
         transcript_cursor: transcript,
         assistant_ledger,
+        trace_total,
     };
     let source = observation_event::prepare_pending(transaction, event, &pending)?;
     available &= source.as_ref().is_some_and(|source| source.available);
-    let trace = if let Some(snapshot) = snapshot {
-        // Fresh core is its own optional domain, as in request admission.
-        // Failure leaves its Trace hole without poisoning the independent
-        // original-event witness/source domain.
-        Some(optional_display_layout(transaction, || {
-            observation_trace::prepare_request_core(transaction, event, snapshot, true)
-        })?)
-    } else {
-        optional_display_layout(transaction, || {
-            observation_trace::prepare_event(transaction, event, pending.execution, true)
-        })?
-    };
-    available &= trace.is_some();
     let turn_required = observation_turn::required(event)
         || matches!(event.event, RuntimeEvent::InboundTurnAdopted { .. });
     let turn = turn_required
@@ -382,7 +290,6 @@ fn prepare(
             super::optional_display_value(observation_turn::prepare(
                 transaction,
                 event,
-                pending.statistics,
                 Some(&pending),
             ))
         })
@@ -404,23 +311,21 @@ fn prepare(
                 kind,
                 event,
                 cursor,
-                aggregates.as_ref().and_then(|value| value.members.as_ref()),
+                members.as_ref(),
                 pending.execution,
             )
         })?
         .is_some();
     }
     Ok(Row {
-        aggregates,
+        members,
         assistant_ledger,
         execution,
-        occupancy,
-        request_terminal,
         source,
-        trace: trace.flatten(),
         turn,
         transcript,
-        request_trace_prepared: snapshot.is_some(),
+        trace_total,
+        trace_anchor_total,
         canonical_publication_prepared: publication.is_some(),
         available,
     })
@@ -432,23 +337,9 @@ fn insert(
     json: &str,
     row: &Row,
 ) -> Result<(), ConversationStoreError> {
-    let aggregate = row.aggregates.as_ref();
     let source = row.source.as_ref();
     let turn = row.turn.as_ref();
     let occurrence = event.tool_occurrence.as_ref();
-    // An execution phase owned by an already recorded request is not a
-    // second global Tool row. Keep its header available to owner-scoped reads.
-    let trace_fact_required = observation_trace::required(event)
-        && !(matches!(event.event, RuntimeEvent::ToolExecutionStarted { .. })
-            && row
-                .trace
-                .as_ref()
-                .and_then(|trace| trace.owner)
-                .is_some_and(|owner| owner != event.sequence));
-    let trace_anchor = aggregate.map_or_else(
-        || observation_statistics::is_trace_anchor(&event.event),
-        |value| value.statistics.trace_anchor,
-    );
     let phase = match event.event {
         RuntimeEvent::ToolCallRequested { .. } | RuntimeEvent::ToolExecutionStarted { .. } => {
             Some(1)
@@ -462,34 +353,21 @@ fn insert(
     let _probe = super::start_probe::for_event(event, super::AuxiliaryStartProbe::ObservationJson);
     connection.execute_cached(
         "INSERT INTO events(sequence,event_id,conversation_id,attempt_id,turn_id,event_json,event_timestamp,
-        observation_trace_required,observation_statistics_required,observation_kind,observation_members_required,observation_turn_required,observation_trace_fact_required,observation_execution_required,
-        observation_trace_total,observation_statistics,observation_members,observation_member_anchor,
-        observation_assistant_ledger,observation_tool_ledger,observation_tool_block,observation_tool_phase,observation_execution,observation_execution_owner,
-        observation_occupancy,observation_witness,observation_trace_fact,observation_trace_owner,
-        observation_transcript,observation_turn_header,observation_turn_anchor,observation_turn_ordinal,observation_turn_prompt,observation_turn_prompt_positive,observation_unavailable,observation_request_terminal,event_json_digest)
-        VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29,?30,?31,?32,?33,?34,?35,?36,?37)",
+        observation_kind,observation_turn_required,
+        observation_assistant_ledger,observation_tool_ledger,observation_tool_block,observation_tool_phase,
+        observation_witness,
+        observation_transcript,observation_turn_header,observation_turn_anchor,observation_turn_ordinal,observation_turn_prompt,observation_turn_prompt_positive,observation_unavailable,event_json_digest,trace_anchor_total)
+        VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23)",
         params![event.sequence,event.event_id.as_str(),event.conversation_id.as_str(),event.attempt_id.as_ref().map(ToString::to_string),event.turn_id.as_ref().map(ToString::to_string),json,event.timestamp.to_rfc3339(),
-            trace_anchor,observation_statistics::requires_statistics(event),Some(observation_event::native_kind(&event.event)),observation_members::requires_members(event),observation_turn::required(event),trace_fact_required,observation_execution::required(event),
-            aggregate.and_then(|value|value.statistics.trace_total),aggregate.and_then(|value|value.statistics.statistics.as_ref()).map(|value|&value.bytes),aggregate.and_then(|value|value.members.as_ref()).map(|value|&value.bytes),aggregate.and_then(append_facts::Aggregates::member_anchor),
-            row.assistant_ledger,occurrence.map(|value|value.ledger_position),occurrence.map(|value|value.block_index.get()),occurrence.and(phase),row.execution.as_ref().map(|value|&value.capture.bytes),row.execution.as_ref().map(|value|value.owner),
-            row.occupancy,source.map(|value|&value.witness.bytes),row.trace.as_ref().map(|value|&value.bytes),row.trace.as_ref().and_then(|value|value.owner),
-            row.transcript.map(TranscriptCursor::get),turn.and_then(|value|value.header.as_ref()),turn.and_then(|value|value.anchor),turn.and_then(|value|value.ordinal),turn.and_then(|value|value.prompt.as_ref()),turn.and_then(|value|value.prompt.as_ref()).is_some_and(|bytes|!bytes.is_empty()),!row.available,row.request_terminal,super::observation_event::event_digest(json)])
+            Some(observation_event::native_kind(&event.event)),observation_turn::required(event),
+            row.assistant_ledger,occurrence.map(|value|value.ledger_position),occurrence.map(|value|value.block_index.get()),occurrence.and(phase),
+            source.map(|value|&value.witness.bytes),
+            row.transcript.map(TranscriptCursor::get),turn.and_then(|value|value.header.as_ref()),turn.and_then(|value|value.anchor),turn.and_then(|value|value.ordinal),turn.and_then(|value|value.prompt.as_ref()),turn.and_then(|value|value.prompt.as_ref()).is_some_and(|bytes|!bytes.is_empty()),!row.available,super::observation_event::event_digest(json),row.trace_anchor_total])
         .map_err(|error|crate::sqlite::sqlite_error(&error,format!("insert prepared runtime event: {error}")))?;
-    // Immediate foreign keys require the native J row before its model and
-    // adoption children. Their values were prepared above without rereading
-    // history. A failed child rolls back this entire candidate, then the
-    // native-first algorithm isolates the actual rejected optional domain.
-    if let Some(execution) = &row.execution {
-        execution.insert_dependencies(connection, event)?;
-    }
-    if let Some(trace) = &row.trace {
-        trace.insert_dependencies(connection, event)?;
-    }
     Ok(())
 }
 
 fn finish(
-    guard: &Guard,
     transaction: &Transaction<'_>,
     conversation: &ConversationId,
     event: &mut RuntimeEventEnvelope,
@@ -505,14 +383,7 @@ fn finish(
             crate::sqlite::sqlite_error(&error, format!("update event sequence: {error}"))
         })?;
     let witness = row.source.map(|source| source.witness);
-    let execution = row.execution.map(|execution| execution.capture);
-    // The pending witness counted Trace through this J: an anchor's own new
-    // total, otherwise the count through its predecessor, which this row
-    // neither extends nor leaves a hole in. Only the native row and rows of
-    // other tables were written since that read in this guarded transaction.
-    let trace_total = witness
-        .as_ref()
-        .and_then(|witness| witness.value.trace_total);
+    let execution = row.execution;
     event.observation = prepare_observation
         .then(|| {
             observation_receipt::single_prepared(
@@ -521,7 +392,7 @@ fn finish(
                 event,
                 witness.as_ref(),
                 execution.as_ref(),
-                trace_total,
+                Some(row.trace_total),
             )
         })
         .flatten()
@@ -529,14 +400,10 @@ fn finish(
     Ok(Inserted {
         transcript_cursor: row.transcript,
         facts: append_facts::Facts {
-            request_trace_prepared: row.request_trace_prepared,
             canonical_publication_prepared: row.canonical_publication_prepared,
             witness,
             execution,
-            members: row.aggregates.and_then(|aggregate| {
-                aggregate.statistics.remember(&guard.statistics);
-                aggregate.members
-            }),
+            members: row.members,
         },
     })
 }

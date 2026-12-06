@@ -21,7 +21,6 @@ pub struct Dependencies {
     pub journal: u64,
     pub ledger: u64,
     pub transcript: u64,
-    pub execution_from: Option<u64>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -49,11 +48,9 @@ struct Entry {
     selection: ResponsePageSelection,
     cut: ObservationReadCut,
     item: Arc<ResponsePageItem>,
-    execution_from: Option<u64>,
 }
 pub struct Hit {
     pub item: Arc<ResponsePageItem>,
-    pub execution_from: Option<u64>,
 }
 struct Row {
     header: super::super::observation::TranscriptRowProof,
@@ -93,8 +90,6 @@ impl Owner {
                 "events",
                 vec![
                     ("sequence", Domain::Journal),
-                    ("observation_execution_owner", Domain::Journal),
-                    ("observation_member_anchor", Domain::Journal),
                     ("observation_assistant_ledger", Domain::Ledger),
                     ("observation_transcript", Domain::Transcript),
                 ],
@@ -292,7 +287,6 @@ impl Owner {
             })
             .map(|entry| Hit {
                 item: entry.item.clone(),
-                execution_from: entry.execution_from,
             }))
     }
     pub fn insert(
@@ -344,7 +338,6 @@ impl Owner {
             selection: selection.clone(),
             cut: cut.clone(),
             item: item.clone(),
-            execution_from: dependencies.execution_from,
         });
         Ok(Some(item))
     }

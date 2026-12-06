@@ -344,13 +344,13 @@ impl TraceIndexFault {
             rusqlite::Connection::open(fixture.directory.path().join("conversation.sqlite"))
                 .unwrap();
         let (sequence, original): (i64, rusqlite::types::Value) = connection.query_row(
-            "SELECT sequence,observation_trace_fact FROM events WHERE observation_trace_fact_required=1 AND observation_trace_fact IS NOT NULL ORDER BY sequence LIMIT 1",
+            "SELECT sequence,event_json_digest FROM events WHERE observation_kind='attempt_started' ORDER BY sequence LIMIT 1",
             [], |row| Ok((row.get(0)?, row.get(1)?)),
         ).unwrap();
         assert_eq!(
             connection
                 .execute(
-                    "UPDATE events SET observation_trace_fact=NULL WHERE sequence=?1",
+                    "UPDATE events SET event_json_digest=zeroblob(32) WHERE sequence=?1",
                     [sequence]
                 )
                 .unwrap(),
@@ -368,7 +368,7 @@ impl TraceIndexFault {
             assert_eq!(
                 self.connection
                     .execute(
-                        "UPDATE events SET observation_trace_fact=?1 WHERE sequence=?2",
+                        "UPDATE events SET event_json_digest=?1 WHERE sequence=?2",
                         rusqlite::params![original, self.sequence]
                     )
                     .unwrap(),

@@ -2539,51 +2539,45 @@ fn t10_t19_live_document_avoids_derived_display_writes_and_preserves_original_ra
 }
 
 #[test]
-fn t10_t19_derived_journal_families_fence_observation_without_refusing_native_request() {
-    for trigger in [
-        "CREATE TRIGGER reject_read_family BEFORE INSERT ON observation_models BEGIN SELECT RAISE(ABORT,'derived models unavailable'); END;",
-        "CREATE TRIGGER reject_read_family BEFORE UPDATE OF observation_statistics ON events BEGIN SELECT RAISE(ABORT,'derived statistics unavailable'); END;",
-    ] {
-        let durable = Durable::new();
-        let store = durable.open();
-        store.initialize(&[]).unwrap();
-        let connection = rusqlite::Connection::open(&durable.path).unwrap();
-        connection.execute_batch(trigger).unwrap();
-        let (request, start) = prepared_test_stream(&store, "source-family-failure");
-        let unavailable: bool = connection.query_row(
-            "SELECT observation_unavailable FROM events WHERE json_extract(event_json,'$.event.type')='model_request_started'",
-            [], |row| row.get(0),
-        ).unwrap();
-        assert!(unavailable);
-        let witness = store.observation_event_witness(1, 1).unwrap().unwrap();
-        assert!(witness.source_unavailable);
-        assert_eq!(witness.event_kind, "model_request_started");
-        // Observation rejection never rolls back the authoritative request
-        // snapshot, provider outcome, staging, release or canonical commit.
-        assert_eq!(
-            store.load_request_snapshot(&request).unwrap().request_id,
-            request
-        );
-        store
-            .stage_publication_frames(&start, &[text(0, &start, "semantic execution continues")])
-            .unwrap();
-        commit_provider_outcome(&store, "source-family-failure", &request);
-        store
-            .commit_publication_terminal(
-                &start,
-                &[frame(&start, 1, PublicationPayload::TerminalOnly)],
-            )
-            .unwrap();
-        let message = assistant(&start.message_id, "semantic execution continues");
-        store
-            .commit_canonical_publication(
-                &start.stream_id,
-                &message,
-                committed_event(&start.message_id, "source-family-failure"),
-            )
-            .unwrap();
-        assert_eq!(store.load_canonical().unwrap(), vec![message]);
-    }
+fn t10_t19_statistics_source_failure_does_not_refuse_native_request() {
+    let durable = Durable::new();
+    let store = durable.open();
+    store.initialize(&[]).unwrap();
+    let (request, start) = prepared_test_stream(&store, "source-family-failure");
+    let connection = rusqlite::Connection::open(&durable.path).unwrap();
+    let witness = store.observation_event_witness(1, 1).unwrap().unwrap();
+    assert_eq!(witness.event_kind, "model_request_started");
+    assert!(store.observation_statistics(1).is_ok());
+    connection
+        .execute(
+            "UPDATE events SET event_json_digest=zeroblob(32) WHERE sequence=1",
+            [],
+        )
+        .unwrap();
+    assert!(store.observation_statistics(1).is_err());
+    assert_eq!(
+        store.load_request_snapshot(&request).unwrap().request_id,
+        request
+    );
+    store
+        .stage_publication_frames(&start, &[text(0, &start, "semantic execution continues")])
+        .unwrap();
+    commit_provider_outcome(&store, "source-family-failure", &request);
+    store
+        .commit_publication_terminal(
+            &start,
+            &[frame(&start, 1, PublicationPayload::TerminalOnly)],
+        )
+        .unwrap();
+    let message = assistant(&start.message_id, "semantic execution continues");
+    store
+        .commit_canonical_publication(
+            &start.stream_id,
+            &message,
+            committed_event(&start.message_id, "source-family-failure"),
+        )
+        .unwrap();
+    assert_eq!(store.load_canonical().unwrap(), vec![message]);
 }
 
 #[test]

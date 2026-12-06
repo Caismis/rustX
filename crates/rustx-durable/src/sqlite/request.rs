@@ -32,8 +32,8 @@ pub use super::journal::{
     persist_event_tx_internal,
 };
 use super::{
-    SqliteConversationStore, journal_prefix, nonnegative, observation_receipt, observation_trace,
-    optional_display_layout, projection, reading, seq_to_i64, sequence_from_i64, storage,
+    SqliteConversationStore, journal_prefix, nonnegative, observation_receipt, projection, reading,
+    seq_to_i64, sequence_from_i64, storage,
 };
 use crate::model::snapshot::RequestSnapshot;
 use crate::process_death;
@@ -344,20 +344,6 @@ pub fn validate_fresh_input_binding(
         return Err(ConversationStoreError::InvalidReference(
             "fresh request stored Snapshot differs from exact admitted values".into(),
         ));
-    }
-    Ok(())
-}
-
-fn index_request_read_layouts(
-    transaction: &Transaction<'_>,
-    snapshot: &RequestSnapshot,
-    event: &RuntimeEventEnvelope,
-    request_trace_prepared: bool,
-) -> Result<(), ConversationStoreError> {
-    if !request_trace_prepared {
-        let _ = optional_display_layout(transaction, || {
-            observation_trace::request_core(transaction, event, snapshot)
-        })?;
     }
     Ok(())
 }
@@ -739,12 +725,7 @@ impl SqliteConversationStore {
         }
         // Check for trigger changes through the remaining writes.
         let trigger_free = self.conn.event_guard.can_prepare(transaction)?;
-        index_request_read_layouts(
-            transaction,
-            snapshot,
-            &persisted.event,
-            persisted.facts.request_trace_prepared,
-        )?; // Todo progress is a conversation-owned semantic coordinate, not a
+        // Todo progress is a conversation-owned semantic coordinate, not a
         // Surface append count. Advance it only for the first request of a
         // logical primary step and do so after this start's request context
         // and ModelRequestStarted fact have staged. The enclosing transaction

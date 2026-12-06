@@ -727,6 +727,7 @@ pub trait ObservationStore: Send + Sync + 'static {
         &self,
         cut: &crate::observation::ObservationReadCut,
         selections: &[crate::observation::ResponsePageSelection],
+        include_statistics: bool,
     ) -> Result<crate::observation::ResponsePage, ConversationStoreError>;
 
     /// Best-effort maintenance of reconstructible connection caches. In-memory

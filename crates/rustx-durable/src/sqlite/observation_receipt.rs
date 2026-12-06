@@ -129,13 +129,17 @@ pub fn single_prepared(
     execution: Option<&super::observation_execution::Captured>,
     trace_total: Option<u64>,
 ) -> Option<Arc<NativeObservationBatch>> {
-    let mut evidence =
-        stored_events(connection, &[(event, witness)], Some(event.sequence))?.into_iter();
-    let evidence = evidence.next()?;
-    let transition = NativeObservationTransition::Single(evidence.witness);
-    let summary = terminal_witness(&transition)
-        .and(evidence.execution.as_deref())
-        .and_then(|bytes| super::observation_execution::decode_summary(bytes, execution).ok());
+    let witness = stored_events(connection, &[(event, witness)])?.pop()?;
+    let transition = NativeObservationTransition::Single(witness);
+    let summary = terminal_witness(&transition).and_then(|witness| {
+        super::observation_execution::summary_at_sequence_prepared(
+            connection,
+            witness.sequence,
+            execution,
+        )
+        .ok()
+        .flatten()
+    });
     batch_with_summary(
         connection,
         conversation,
@@ -154,38 +158,30 @@ type WitnessRequest<'a> = (
     &'a RuntimeEventEnvelope,
     Option<&'a super::observation_event::Captured>,
 );
-struct StoredEvent {
-    witness: ObservationEventWitness,
-    execution: Option<Vec<u8>>,
-}
 fn witness_request((event, facts): PreparedEvent<'_>) -> WitnessRequest<'_> {
     (event, facts.and_then(|facts| facts.witness.as_ref()))
 }
 
-/// The native family has at most four fixed members. Read each final stored
-/// witness and the selected terminal execution in one query; a malformed
-/// execution cell stays independently absent, as in the ordinary batch reader.
+/// Read the witnesses for the at most four facts in one native transaction.
 fn stored_events(
     connection: &Connection,
     inputs: &[WitnessRequest<'_>],
-    execution_sequence: Option<u64>,
-) -> Option<Vec<StoredEvent>> {
+) -> Option<Vec<ObservationEventWitness>> {
     if inputs.is_empty() || inputs.len() > 4 {
         return None;
     }
     let sequence: [Option<u64>; 4] =
         std::array::from_fn(|index| inputs.get(index).map(|(event, _)| event.sequence));
-    let mut statement = connection.prepare_cached("SELECT e.sequence,e.observation_witness,e.observation_unavailable,CASE WHEN e.sequence=?5 THEN e.observation_execution END FROM events e WHERE e.sequence IN(?1,?2,?3,?4)").ok()?;
+    let mut statement = connection.prepare_cached("SELECT e.sequence,e.observation_witness,e.observation_unavailable FROM events e WHERE e.sequence IN(?1,?2,?3,?4)").ok()?;
     let mut rows = statement
         .query(super::params![
             sequence[0],
             sequence[1],
             sequence[2],
             sequence[3],
-            execution_sequence
         ])
         .ok()?;
-    let mut evidence: Vec<Option<StoredEvent>> =
+    let mut evidence: Vec<Option<ObservationEventWitness>> =
         std::iter::repeat_with(|| None).take(inputs.len()).collect();
     while let Some(row) = rows.next().ok()? {
         let sequence: u64 = row.get(0).ok()?;
@@ -196,10 +192,7 @@ fn stored_events(
         let missing = row.get(2).ok()?;
         let witness =
             super::observation_event::decode_witness(&bytes, missing, inputs[index].1).ok()?;
-        evidence[index] = Some(StoredEvent {
-            witness,
-            execution: row.get::<_, Option<Vec<u8>>>(3).ok().flatten(),
-        });
+        evidence[index] = Some(witness);
     }
     evidence.into_iter().collect()
 }
@@ -228,7 +221,6 @@ pub fn attempt_first_turn(
     let mut evidence = stored_events(
         connection,
         &[witness_request(attempt), witness_request(turn)],
-        None,
     )?
     .into_iter();
     batch(
@@ -237,8 +229,8 @@ pub fn attempt_first_turn(
         Some((attempt.0.sequence, turn.0.sequence)),
         None,
         NativeObservationTransition::AttemptFirstTurn {
-            attempt: Box::new(evidence.next()?.witness),
-            turn: Box::new(evidence.next()?.witness),
+            attempt: Box::new(evidence.next()?),
+            turn: Box::new(evidence.next()?),
         },
     )
 }
@@ -277,33 +269,35 @@ pub fn model_turn_settlement(
         }
         None => (canonical.0.sequence, None),
     };
-    let execution_sequence =
-        matches!(boundary, Some(ModelTurnBoundaryEvents::Completed { .. })).then_some(last);
-    let mut evidence = stored_events(connection, &inputs, execution_sequence)?.into_iter();
-    let provider = Box::new(evidence.next()?.witness);
-    let canonical_witness = Box::new(evidence.next()?.witness);
+    let mut evidence = stored_events(connection, &inputs)?.into_iter();
+    let provider = Box::new(evidence.next()?);
+    let canonical_witness = Box::new(evidence.next()?);
     let mut summary = None;
     let boundary = match boundary {
         Some(ModelTurnBoundaryEvents::PendingHooks { .. }) => {
             Some(ModelTurnObservationBoundary::PendingHooks {
-                turn: Box::new(evidence.next()?.witness),
+                turn: Box::new(evidence.next()?),
             })
         }
         Some(ModelTurnBoundaryEvents::Completed { .. }) => {
-            let turn = Box::new(evidence.next()?.witness);
+            let turn = Box::new(evidence.next()?);
             let attempt = evidence.next()?;
-            summary = attempt.execution.as_deref().and_then(|bytes| {
-                super::observation_execution::decode_summary(bytes, execution).ok()
-            });
+            summary = super::observation_execution::summary_at_sequence_prepared(
+                connection,
+                attempt.sequence,
+                execution,
+            )
+            .ok()
+            .flatten();
             Some(ModelTurnObservationBoundary::Completed {
                 turn,
-                attempt: Box::new(attempt.witness),
+                attempt: Box::new(attempt),
             })
         }
         Some(ModelTurnBoundaryEvents::Adopted { canonical, .. }) => {
             Some(ModelTurnObservationBoundary::Adopted {
-                turn: Box::new(evidence.next()?.witness),
-                adoption: Box::new(evidence.next()?.witness),
+                turn: Box::new(evidence.next()?),
+                adoption: Box::new(evidence.next()?),
                 canonical,
             })
         }

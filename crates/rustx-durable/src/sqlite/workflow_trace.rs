@@ -13,7 +13,7 @@ mod query_work;
 // Journal cut. In particular, missing I/O and terminal facts do not scan
 // later visits or unrelated runs to prove absence.
 pub const TOOL_START_SQL: &str = concat!(
-    "SELECT observation_trace_owner FROM events INDEXED BY events_observation_tool_idx WHERE event_tool_call_id=?1 AND attempt_key = ",
+    "SELECT sequence FROM events INDEXED BY events_observation_tool_idx WHERE event_tool_call_id=?1 AND attempt_key = ",
     crate::sqlite::event_owner_key::attempt_parameter!("?2"),
     " AND event_kind='tool_execution_started' AND sequence<=?3 LIMIT 2"
 );
@@ -183,7 +183,10 @@ fn parent_tool(
         .map_err(|error| storage(error.to_string()))?
         .collect::<Result<Vec<u64>, _>>()
         .map_err(|error| storage(error.to_string()))?;
-    Ok(parents.first().copied().filter(|_| parents.len() == 1))
+    match parents.as_slice() {
+        [sequence] => super::observation_trace::owner_at(connection, *sequence),
+        _ => Ok(None),
+    }
 }
 
 fn owning_request(
@@ -194,8 +197,10 @@ fn owning_request(
         return Ok(None);
     };
     connection.query_row_cached(
-        "SELECT m.observation_accepted_request FROM events e JOIN entries m ON m.message_ordinal=e.observation_tool_ledger
-         WHERE e.sequence=?1 AND e.event_kind='tool_call_requested'",
+        "SELECT r.position FROM events e
+           JOIN entries m ON m.message_ordinal=e.observation_tool_ledger
+           JOIN document_revisions r ON r.scope=m.conversation_id AND r.kind='request' AND r.key=m.producing_request_id
+         WHERE e.sequence=?1 AND e.event_kind='tool_call_requested' AND r.position<e.sequence",
         [parent], |row| row.get(0),
     ).optional().map(Option::flatten).map_err(|error| storage(error.to_string()))
 }

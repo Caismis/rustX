@@ -351,14 +351,15 @@ fn turn_start_ordinal_and_header_failure_keeps_native_and_other_layouts() {
         )).unwrap();
         start(&store, "atomic-turn-fault");
         let connection = store.lock().unwrap();
-        let state: (bool,bool,bool,bool,bool) = connection.query_row(
-            "SELECT observation_turn_ordinal IS NULL,observation_turn_header IS NULL,observation_turn_anchor IS NULL,observation_witness IS NOT NULL,observation_statistics IS NOT NULL FROM events WHERE sequence=1", [],
-            |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?,row.get(4)?)),
+        let state: (bool,bool,bool,bool) = connection.query_row(
+            "SELECT observation_turn_ordinal IS NULL,observation_turn_header IS NULL,observation_turn_anchor IS NULL,observation_witness IS NOT NULL FROM events WHERE sequence=1", [],
+            |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?)),
         ).unwrap();
-        assert_eq!(state, (true, true, true, true, true));
+        assert_eq!(state, (true, true, true, true));
         drop(connection);
         assert_eq!(store.read_events(None, 64).unwrap().events.len(), 1);
         assert_eq!(store.conversation_turns(0, 64).unwrap().turns.len(), 1);
         assert!(store.observation_turns(Some(0), 64).is_err());
+        assert_eq!(store.observation_statistics(1).unwrap().turns, 1);
     }
 }

@@ -41,8 +41,6 @@ CREATE TABLE IF NOT EXISTS entries (
     membership_digest TEXT GENERATED ALWAYS AS (record->>'$.inherited.digest') VIRTUAL,
     observation_membership_digest BLOB CHECK(observation_membership_digest IS NULL OR length(observation_membership_digest)=32),
     observation_membership_witness BLOB CHECK(observation_membership_witness IS NULL OR length(observation_membership_witness)=32),
-    observation_trace_summary BLOB CHECK(observation_trace_summary IS NULL OR length(observation_trace_summary)<=16384),
-    observation_accepted_request INTEGER,
     observation_identity_digest BLOB CHECK(observation_identity_digest IS NULL OR length(observation_identity_digest)=32),
     native_transcript INTEGER,
     human_activity_at TEXT,
@@ -67,7 +65,7 @@ CREATE INDEX IF NOT EXISTS entries_by_inherited_turn ON entries(turn_ordinal,mes
     WHERE turn_ordinal IS NOT NULL;
 CREATE INDEX IF NOT EXISTS entries_inherited_membership ON entries(conversation_id, message_id)
     WHERE membership_digest IS NOT NULL;
-CREATE UNIQUE INDEX IF NOT EXISTS entries_accepted_request_idx ON entries(observation_accepted_request) WHERE observation_accepted_request IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS entries_producing_request_idx ON entries(conversation_id,producing_request_id) WHERE producing_request_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS entries_first_human_idx ON entries(message_ordinal) WHERE ordinary_human=1;
 CREATE UNIQUE INDEX IF NOT EXISTS entries_native_transcript_idx ON entries(native_transcript) WHERE native_transcript IS NOT NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS entries_tool_result_idx ON entries(
@@ -138,7 +136,6 @@ CREATE TABLE IF NOT EXISTS document_revisions (
     observation_json_witness BLOB CHECK(observation_json_witness IS NULL OR length(observation_json_witness)=32),
     observation_turn_display BLOB CHECK(observation_turn_display IS NULL OR length(observation_turn_display)<=16384),
     display_provenance BLOB CHECK(display_provenance IS NULL OR length(display_provenance)<=16384),
-    observation_members BLOB CHECK(observation_members IS NULL OR length(observation_members)<=49152),
     observation_json BLOB CHECK(observation_json IS NULL OR length(observation_json)<=16384),
     PRIMARY KEY(scope, kind, key, revision)
 ) STRICT, WITHOUT ROWID;

@@ -320,53 +320,19 @@ fn forbid_final_staging(fixture: &FinalFixture) {
 }
 
 #[test]
-fn final_model_settlement_reuses_members_and_keeps_trigger_changed_head_authoritative() {
-    for changed in [false, true] {
-        let fixture = FinalFixture::new();
-        if changed {
-            // A real intervening event changes the canonical member head.
-            // Custom trigger ordering keeps the native-first isolation path;
-            // no earlier typed value may overwrite this changed evidence.
-            let counts = crate::observation::AttemptMemberCounts {
-                message_count: 9,
-                ..Default::default()
-            };
-            let bytes = observation_members::encode(&counts).unwrap();
-            let connection = fixture.store.lock().unwrap();
-            connection
-                .execute_batch("CREATE TEMP TABLE member_replacement(bytes BLOB NOT NULL)")
-                .unwrap();
-            connection
-                .execute("INSERT INTO member_replacement VALUES(?1)", [bytes])
-                .unwrap();
-            connection.execute_batch(
-                "CREATE TEMP TRIGGER replace_member_head AFTER INSERT ON events WHEN json_extract(NEW.event_json,'$.event.type')='turn_completed' BEGIN UPDATE events SET observation_members=(SELECT bytes FROM member_replacement) WHERE observation_kind='assistant_message_committed'; END;"
-            ).unwrap();
-        }
-        observation_members::take_read_work();
-        let committed = fixture.settle(None).unwrap();
-        let (decoded, reused) = observation_members::take_read_work();
-        if changed {
-            assert!(decoded > 0);
-            assert_eq!(reused, 0);
-        } else {
-            assert_eq!((decoded, reused), (0, 1));
-        }
-        let through = fixture.store.observation_read_cut().unwrap().read.journal;
-        let counts = observation_members::members(
-            &fixture.store.lock().unwrap(),
-            &fixture.start.attempt_id,
-            through,
-        )
-        .unwrap();
-        assert_eq!(counts.message_count, if changed { 9 } else { 1 });
-        assert_eq!(counts.completed_response, !changed);
-        assert_eq!(
-            fixture.store.load_canonical().unwrap(),
-            vec![fixture.message]
-        );
-        assert!(committed.provider.observation.is_some());
-    }
+fn final_model_settlement_reads_members_from_committed_messages() {
+    let fixture = FinalFixture::new();
+    let committed = fixture.settle(None).unwrap();
+    let through = fixture.store.observation_read_cut().unwrap().read.journal;
+    let counts = observation_members::members(
+        &fixture.store.lock().unwrap(),
+        &fixture.start.attempt_id,
+        through,
+    ).unwrap();
+    assert_eq!(counts.message_count, 1);
+    assert!(counts.completed_response);
+    assert_eq!(fixture.store.load_canonical().unwrap(), vec![fixture.message]);
+    assert!(committed.provider.observation.is_some());
 }
 
 #[test]
@@ -1219,7 +1185,7 @@ fn prepared_final_raw_constraint_failure_preserves_native_error_priority_and_rol
 fn prepared_final_derived_constraint_retry_retains_original_raw_exactly_once() {
     let mut fixture = FinalFixture::new();
     fixture.frames = final_tool_frames(&mut fixture);
-    fixture.store.lock().unwrap().execute_batch("ALTER TABLE events ADD COLUMN reject_canonical_execution INTEGER CHECK(observation_kind!='assistant_message_committed' OR observation_execution IS NULL);").unwrap();
+    fixture.store.lock().unwrap().execute_batch("ALTER TABLE events ADD COLUMN reject_assistant_coordinate INTEGER CHECK(observation_assistant_ledger IS NULL);").unwrap();
     event_insert::take_work();
     let mut candidate = fixture.candidate(None);
     candidate.boundary = None;
@@ -1230,8 +1196,7 @@ fn prepared_final_derived_constraint_retry_retains_original_raw_exactly_once() {
         .unwrap();
     assert_eq!(raw.len(), 1);
     assert_eq!(raw[0].bytes, "{ \"z\": 2, \"a\": \"水\" }".as_bytes());
-    let (execution, trace, unavailable):(bool,bool,bool)=connection.query_row("SELECT observation_execution IS NULL,observation_trace_fact IS NOT NULL,observation_unavailable FROM events WHERE sequence=?1",[result.canonical.sequence],|row|Ok((row.get(0)?,row.get(1)?,row.get(2)?))).unwrap();
-    assert_eq!((execution, trace, unavailable), (true, true, true));
+    assert!(result.canonical.observation.native_batch().unwrap().source_unavailable);
     assert_eq!(
         observation_trace::header(
             &connection,

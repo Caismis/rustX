@@ -143,22 +143,23 @@ fn warmed_turn_write_work_is_fixed() {
     // extraction work, and the combined rows change the pages written by this fixture.
     // The inherited membership index adds a fixed check without writing index rows
     // for ordinary turns, so validating a seed on attach can skip local messages.
+    // Deriving observation from Journal facts removes per-event index writes.
     let expected = [
         TurnWork {
-            calls: 410,
+            calls: 346,
             prepares: 24,
-            steps: 14_712,
+            steps: 11_737,
             commits: 7,
-            wal_frames: 212,
-            event_index_entries: 58,
+            wal_frames: 163,
+            event_index_entries: 32,
         },
         TurnWork {
-            calls: 974,
+            calls: 841,
             prepares: 48,
-            steps: 33_635,
+            steps: 27_260,
             commits: 13,
-            wal_frames: 477,
-            event_index_entries: 112,
+            wal_frames: 383,
+            event_index_entries: 65,
         },
     ];
     let actual = [false, true].map(|tool| {

@@ -109,25 +109,11 @@ pub fn read_work() -> (usize, usize) {
     READ_WORK.with(std::cell::Cell::get)
 }
 
-pub fn event(
+fn reading(
     connection: &Connection,
     event: &RuntimeEventEnvelope,
-) -> Result<(), ConversationStoreError> {
-    if let Some(bytes) = prepare(connection, event)? {
-        connection
-            .execute(
-                "UPDATE events SET observation_occupancy=?1 WHERE sequence=?2",
-                params![bytes, event.sequence],
-            )
-            .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-    }
-    Ok(())
-}
-pub fn prepare(
-    connection: &Connection,
-    event: &RuntimeEventEnvelope,
-) -> Result<Option<Vec<u8>>, ConversationStoreError> {
-    let value = match &event.event {
+) -> Result<Option<RuntimeClientContextOccupancy>, ConversationStoreError> {
+    Ok(match &event.event {
         RuntimeEvent::ModelRequestCompleted {
             owner: crate::model::snapshot::ModelRequestOwner::Agent { .. },
             request_id,
@@ -151,32 +137,8 @@ pub fn prepare(
                 Some(format!("context.occupancy.{}.model", event.sequence)),
             )
         }),
-        _ => return Ok(None),
-    };
-    let bytes = rustx_types::observation::bounded::bounded_bytes(&value, 16_384)
-        .ok_or_else(|| storage("native occupancy header exceeds bound"))?;
-    Ok(Some(bytes))
-}
-
-pub fn inherited(
-    connection: &Connection,
-    occupancy: Option<&rustx_types::context::occupancy::ContextOccupancy>,
-) -> Result<(), ConversationStoreError> {
-    let value = occupancy.map(|value| {
-        RuntimeClientContextOccupancy::from_native(
-            value,
-            Some("context.occupancy.inherited.model".into()),
-        )
-    });
-    let bytes = rustx_types::observation::bounded::bounded_bytes(&value, 16_384)
-        .ok_or_else(|| storage("inherited occupancy header exceeds bound"))?;
-    connection
-        .execute(
-            "UPDATE bootstrap_identity SET occupancy_observation=?1 WHERE id=1",
-            [bytes],
-        )
-        .map(|_| ())
-        .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))
+        _ => None,
+    })
 }
 
 pub fn read(
@@ -185,89 +147,64 @@ pub fn read(
 ) -> Result<Option<RuntimeClientContextOccupancy>, ConversationStoreError> {
     #[cfg(any(test, feature = "test-hooks"))]
     READ_WORK.with(|work| work.set((0, 0)));
-    let mut selected: Option<(u64, Option<Vec<u8>>)> = None;
+    let mut selected = None;
     for kind in [
         "model_request_completed",
         "model_request_failed",
         "compaction_completed",
     ] {
-        let row: Option<(u64, Option<Vec<u8>>)> = if kind == "compaction_completed" {
-            // Fix the index's middle expression even though the kind implies
-            // eligibility, so SQLite can seek and order directly by sequence.
-            connection
-                .query_row_cached(
-                    "SELECT sequence,observation_occupancy
-                     FROM events INDEXED BY events_context_reading_idx
-                     WHERE event_kind=?1
-                       AND (event_kind='compaction_completed'
-                            OR (COALESCE(json_type(event_json,'$.event.usage.input_tokens'),'null')!='null'
-                                AND event_owner_kind='agent'))=1
-                       AND sequence<=?2
-                     ORDER BY sequence DESC LIMIT 1",
-                    params![kind, through],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
-                )
-                .optional()
-                .map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?
-        } else {
-            let candidate: Option<(u64, Option<Vec<u8>>, bool)> = connection.query_row_cached(
-                "SELECT e.sequence,e.observation_occupancy,
-                    EXISTS(SELECT 1 FROM document_revisions d JOIN events started ON started.sequence=d.position
-                        WHERE d.scope=e.conversation_id AND d.kind='request' AND d.key=e.event_request_id
-                          AND started.event_kind='model_request_started' AND started.event_owner_kind='agent'
-                          AND started.event_request_id=d.key AND started.attempt_id=e.attempt_id AND started.turn_id=e.turn_id
-                          AND started.event_json->'$.event.owner.identity'=e.event_json->'$.event.owner.identity')
-                 FROM events e INDEXED BY events_context_reading_idx
-                 WHERE e.event_kind=?1
-                   AND (e.event_kind='compaction_completed'
-                        OR (COALESCE(json_type(e.event_json,'$.event.usage.input_tokens'),'null')!='null'
-                            AND e.event_owner_kind='agent'))=1
-                   AND e.sequence<=?2 ORDER BY e.sequence DESC LIMIT 1",
-                params![kind, through],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-            ).optional().map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?;
-            candidate.map(|(sequence, bytes, valid)| {
-                if !valid {
-                    return Err(ConversationStoreError::InvalidReference(
-                        "primary occupancy fact has missing or inconsistent mandatory ownership".into(),
-                    ));
-                }
-                Ok((sequence, bytes))
-            }).transpose()?
-        };
-        #[cfg(any(test, feature = "test-hooks"))]
-        if let Some((_, bytes)) = &row {
-            READ_WORK.with(|work| {
-                let (rows, total) = work.get();
-                work.set((rows + 1, total + bytes.as_ref().map_or(0, Vec::len)));
-            });
-        }
-        if row
-            .as_ref()
-            .is_some_and(|row| selected.as_ref().is_none_or(|old| row.0 > old.0))
-        {
-            selected = row;
-        }
-    }
-    let bytes = if let Some((_, bytes)) = selected {
-        bytes.ok_or_else(|| storage("native occupancy reading source unavailable"))?
-    } else {
-        let row: Option<Option<Vec<u8>>> = connection
+        let sequence: Option<u64> = connection
             .query_row_cached(
-                "SELECT occupancy_observation FROM bootstrap_identity WHERE id=1",
-                [],
+                "SELECT sequence FROM events INDEXED BY events_context_reading_idx
+             WHERE event_kind=?1 AND sequence<=?2
+               AND (event_kind='compaction_completed'
+                    OR (COALESCE(json_type(event_json,'$.event.usage.input_tokens'),'null')!='null'
+                        AND event_owner_kind='agent'))=1
+             ORDER BY sequence DESC LIMIT 1",
+                params![kind, through],
                 |row| row.get(0),
             )
             .optional()
-            .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-        let Some(bytes) = row else {
-            return Ok(None);
-        };
-        #[cfg(any(test, feature = "test-hooks"))]
-        READ_WORK.with(|work| work.set((1, bytes.as_ref().map_or(0, Vec::len))));
-        bytes.ok_or_else(|| storage("inherited occupancy reading source unavailable"))?
+            .map_err(|error| super::sqlite_error(&error, error.to_string()))?;
+        selected = selected.max(sequence);
+    }
+    let value = if let Some(sequence) = selected {
+        let event = super::journal::find_event_at_sequence(connection, sequence)?
+            .ok_or_else(|| storage("native occupancy fact unavailable"))?;
+        if !matches!(event.event, RuntimeEvent::CompactionCompleted { .. }) {
+            let valid: bool = connection.query_row_cached(
+                "SELECT EXISTS(SELECT 1 FROM events e
+                    JOIN document_revisions d ON d.scope=e.conversation_id AND d.kind='request' AND d.key=e.event_request_id
+                    JOIN events started ON started.sequence=d.position
+                    WHERE e.sequence=?1 AND started.sequence<e.sequence
+                      AND started.event_kind='model_request_started' AND started.event_owner_kind='agent'
+                      AND started.event_request_id=d.key AND started.attempt_id=e.attempt_id AND started.turn_id=e.turn_id
+                      AND started.event_json->'$.event.owner.identity'=e.event_json->'$.event.owner.identity')",
+                [sequence], |row| row.get(0),
+            ).map_err(|error| super::sqlite_error(&error, error.to_string()))?;
+            if !valid {
+                return Err(ConversationStoreError::InvalidReference(
+                    "primary occupancy fact has missing or inconsistent mandatory ownership".into(),
+                ));
+            }
+        }
+        reading(connection, &event)?
+    } else {
+        super::canonical::read_inherited_occupancy(connection)?
+            .as_ref()
+            .map(|value| {
+                RuntimeClientContextOccupancy::from_native(
+                    value,
+                    Some("context.occupancy.inherited.model".into()),
+                )
+            })
     };
-    serde_json::from_slice(&bytes).map_err(|_| storage("native occupancy header is corrupt"))
+    #[cfg(any(test, feature = "test-hooks"))]
+    if let Some(value) = &value {
+        READ_WORK
+            .with(|work| work.set((1, serde_json::to_vec(value).map_or(0, |bytes| bytes.len()))));
+    }
+    Ok(value)
 }
 
 pub fn model_read(

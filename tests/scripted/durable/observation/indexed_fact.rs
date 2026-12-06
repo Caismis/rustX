@@ -1538,11 +1538,6 @@ fn inherited_turn_descriptors_validate_finite_evidence_without_enumerating_owner
                 None::<fn(rusqlite::hooks::AuthContext<'_>) -> rusqlite::hooks::Authorization>,
             )
             .unwrap();
-        store
-            .lock()
-            .unwrap()
-            .authorizer(Some(deny_selected_original_columns))
-            .unwrap();
         for id in [
             &seed.turns()[0].process_message_ids[0],
             seed.turns()[0].process_message_ids.last().unwrap(),
@@ -1556,13 +1551,6 @@ fn inherited_turn_descriptors_validate_finite_evidence_without_enumerating_owner
                 Some(&seed.turns()[0].id.attempt_id)
             );
         }
-        store
-            .lock()
-            .unwrap()
-            .authorizer(
-                None::<fn(rusqlite::hooks::AuthContext<'_>) -> rusqlite::hooks::Authorization>,
-            )
-            .unwrap();
         assert_eq!(store.load_inherited_turns().unwrap(), seed.turns());
         costs.push(work);
     }
@@ -1919,11 +1907,6 @@ fn inherited_terminal_only_transcript_seats_resolve_finite_native_owners_without
     ).unwrap();
     let cut = store.observation_read_cut().unwrap();
     assert_eq!(cut.read.journal, 0);
-    store
-        .lock()
-        .unwrap()
-        .authorizer(Some(deny_selected_original_columns))
-        .unwrap();
     provenance::take_turn_header_read_work();
     let process = store
         .observation_transcript_process(&cut, transcript)
@@ -1939,11 +1922,6 @@ fn inherited_terminal_only_transcript_seats_resolve_finite_native_owners_without
     let (rows, bytes) = provenance::take_turn_header_read_work();
     assert_eq!(rows, 1);
     assert!(bytes <= 16_384 + 64 + 32);
-    store
-        .lock()
-        .unwrap()
-        .authorizer(None::<fn(rusqlite::hooks::AuthContext<'_>) -> rusqlite::hooks::Authorization>)
-        .unwrap();
     store
         .append_canonical(&assistant_message(
             "later-original-c",
@@ -2377,7 +2355,7 @@ fn native_metadata_cached_statements_keep_historical_cuts_and_read_errors() {
                     context.action,
                     AuthAction::Read {
                         table_name: "events",
-                        column_name: "observation_trace_total" | "observation_trace_required"
+                        column_name: "trace_anchor_total"
                     }
                 ) {
                     count.fetch_add(1, Ordering::SeqCst);
@@ -2419,7 +2397,7 @@ fn native_metadata_cached_statements_keep_historical_cuts_and_read_errors() {
                     context.action,
                     AuthAction::Read {
                         table_name: "events",
-                        column_name: "observation_trace_total",
+                        column_name: "trace_anchor_total",
                     }
                 ) {
                     Authorization::Deny

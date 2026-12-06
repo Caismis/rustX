@@ -13,15 +13,11 @@ mod event;
 pub(super) use event::bind_producing_request;
 mod inspection;
 mod request;
-pub(super) use request::previous_primary;
-mod storage;
-pub use canonical::index_canonical;
-pub use event::settle_fields;
-pub use event::{
-    Prepared, index_event, prepare_event, prepare_request_core, request_core, tool_request_owner,
-};
+pub(super) use event::owner_at;
+pub use event::tool_request_owner;
 pub(super) use inspection::definition_at;
 pub use inspection::{adoption_page, tool_definition};
+pub(super) use request::previous_primary;
 pub use request::{context, predecessor, retry_failure};
 
 /// Count and seek at most 1,025 operation-owned source rows. Native
@@ -256,60 +252,6 @@ fn encode(value: &impl serde::Serialize) -> Result<Vec<u8>, ConversationStoreErr
     rustx_types::observation::bounded::bounded_bytes(value, HEADER_ENCODED_MAX)
         .ok_or_else(|| storage("native Trace header exceeds bound"))
 }
-pub fn encode_fact(value: &TraceFactHeader) -> Result<Vec<u8>, ConversationStoreError> {
-    storage::encode(value)
-}
-pub fn decode_fact(bytes: &[u8]) -> Result<TraceFactHeader, ConversationStoreError> {
-    #[cfg(any(test, feature = "test-hooks"))]
-    READ_WORK.with(|work| {
-        let (rows, total) = work.get();
-        work.set((rows + 1, total + bytes.len()));
-    });
-    storage::decode(bytes)
-}
-type HeaderRow = (
-    Option<Vec<u8>>,
-    Option<String>,
-    String,
-    Option<u64>,
-    Option<String>,
-);
-
-fn header_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<HeaderRow> {
-    Ok((
-        row.get(0)?,
-        row.get(1)?,
-        row.get(2)?,
-        row.get(3)?,
-        row.get(4)?,
-    ))
-}
-
-fn decode_header(row: HeaderRow, sequence: u64) -> Result<TraceFactHeader, ConversationStoreError> {
-    let (bytes, kind, time, owner, source_owner) = row;
-    let source_owner = source_owner
-        .map(|value| {
-            serde_json::from_value::<crate::observation::RequestOwnerKind>(
-                serde_json::Value::String(value),
-            )
-            .map_err(|_| storage("original request owner is corrupt"))
-        })
-        .transpose()?;
-    let header =
-        decode_fact(&bytes.ok_or_else(|| storage("native Trace fact header unavailable"))?)?;
-    if header.sequence != sequence
-        || Some(header.kind.as_str()) != kind.as_deref()
-        || header.timestamp.to_rfc3339() != time
-        || header.owner_anchor != owner
-        || header.owner != source_owner
-    {
-        return Err(storage(
-            "native Trace fact header disagrees with original J",
-        ));
-    }
-    Ok(header)
-}
-
 pub fn header(
     connection: &Connection,
     sequence: u64,
@@ -322,91 +264,38 @@ pub fn header(
     }
     #[cfg(any(test, feature = "test-hooks"))]
     HEADER_QUERIES.with(|count| count.set(count.get() + 1));
-    let row = connection.prepare_cached("SELECT observation_trace_fact,observation_kind,event_timestamp,observation_trace_owner,e.event_owner_kind FROM events e WHERE sequence=?1").map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?.query_row(
-        [sequence],header_row).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
-    decode_header(
-        row.ok_or_else(|| {
-            ConversationStoreError::InvalidReference("original Trace J absent".into())
-        })?,
-        sequence,
-    )
-}
-
-/// Candidate seeks and truncation have already fixed at most 32 rows. Only
-/// these rows' independent headers are fetched, in the same validation order
-/// as individual `header()` calls; unrelated damaged bodies are never read.
-fn headers(
-    connection: &Connection,
-    sequences: &[u64],
-    ascending: bool,
-) -> Result<Vec<TraceFactHeader>, ConversationStoreError> {
-    if sequences.is_empty() {
-        return Ok(Vec::new());
+    let source: Option<(String, Vec<u8>)> = connection
+        .query_row_cached(
+            "SELECT event_json,event_json_digest FROM events WHERE sequence=?1",
+            [sequence],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .map_err(|error| super::sqlite_error(&error, error.to_string()))?;
+    let (json, digest) = source.ok_or_else(|| {
+        ConversationStoreError::InvalidReference("original Trace J absent".into())
+    })?;
+    if digest != super::observation_event::event_digest(&json) {
+        return Err(storage("Trace source differs from Journal fact"));
     }
-    let sql = if ascending {
-        "SELECT observation_trace_fact,observation_kind,event_timestamp,observation_trace_owner,e.event_owner_kind,sequence FROM events e WHERE sequence IN(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29,?30,?31,?32) ORDER BY sequence ASC"
-    } else {
-        "SELECT observation_trace_fact,observation_kind,event_timestamp,observation_trace_owner,e.event_owner_kind,sequence FROM events e WHERE sequence IN(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29,?30,?31,?32) ORDER BY sequence DESC"
-    };
-    let keys: [Option<u64>; 32] = std::array::from_fn(|index| sequences.get(index).copied());
+    let event: rustx_types::events::types::RuntimeEventEnvelope =
+        super::decode(&json, "Trace event")?;
+    if event.sequence != sequence {
+        return Err(storage("Trace envelope disagrees with Journal position"));
+    }
+    let value = event::header_from_event(connection, event)?;
     #[cfg(any(test, feature = "test-hooks"))]
-    HEADER_QUERIES.with(|count| count.set(count.get() + 1));
-    let mut statement = connection
-        .prepare_cached(sql)
-        .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-    let mut rows = statement
-        .query(rusqlite::params_from_iter(keys))
-        .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-    let mut result = Vec::with_capacity(sequences.len());
-    for &sequence in sequences {
-        let row = rows
-            .next()
-            .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?
-            .ok_or_else(|| {
-                ConversationStoreError::InvalidReference("original Trace J absent".into())
-            })?;
-        if row
-            .get::<_, u64>(5)
-            .map_err(|error| storage(error.to_string()))?
-            != sequence
-        {
-            return Err(ConversationStoreError::InvalidReference(
-                "original Trace J absent".into(),
-            ));
-        }
-        result.push(decode_header(
-            header_row(row).map_err(|error| storage(error.to_string()))?,
-            sequence,
-        )?);
-    }
-    Ok(result)
-}
-fn hook_filters(
-    kind: TraceFactKind,
-    query: &TraceFactQuery,
-    owned: bool,
-) -> (&'static str, &'static str, bool) {
-    let distinct_hook = if !owned
-        && kind == TraceFactKind::HookRunSettled
-        && query.kinds.contains(&TraceFactKind::HookRunStarted)
-        && query.kinds.iter().all(|k| k.is_anchor())
-    {
-        " AND observation_trace_owner=sequence"
-    } else {
-        ""
-    };
-    let is_hook = matches!(
-        kind,
-        TraceFactKind::HookRunStarted | TraceFactKind::HookRunSettled
-    );
-    let ledger_filter = if is_hook {
-        " AND COALESCE(json_extract(event_json,'$.event.run.ledger_position'),0)<=?7"
-    } else {
-        ""
-    };
-    (distinct_hook, ledger_filter, is_hook)
+    READ_WORK.with(|work| {
+        let (rows, bytes) = work.get();
+        work.set((
+            rows + 1,
+            bytes + serde_json::to_vec(&value).map_or(0, |value| value.len()),
+        ));
+    });
+    Ok(value)
 }
 
+#[allow(clippy::too_many_lines)] // Select, order and validate the candidates within the requested cut.
 pub fn facts(
     connection: &Connection,
     cut: &ObservationReadCut,
@@ -422,13 +311,6 @@ pub fn facts(
         ));
     }
     let through = cut.read.journal;
-    if matches!(query.scope, TraceFactScope::All | TraceFactScope::Agent) {
-        let missing:bool=connection.query_row_cached("SELECT EXISTS(SELECT 1 FROM events INDEXED BY events_aggregate_holes_idx WHERE observation_aggregate_holes>0 AND observation_aggregate_holes IN (1,3,5,7) AND sequence>?1 AND sequence<=?2 AND sequence<?3)",params![query.after,through,query.before.unwrap_or(through.saturating_add(1))],|row|row.get(0)).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
-        if missing {
-            return Err(storage("native Trace fact header unavailable"));
-        }
-    }
-    let before = query.before.unwrap_or(through.saturating_add(1));
     let owner = match query.scope {
         TraceFactScope::All | TraceFactScope::Agent => None,
         TraceFactScope::Owner { anchor_sequence } => {
@@ -440,74 +322,95 @@ pub fn facts(
                     "Trace owner is not an original anchor".into(),
                 ));
             }
-            let missing:bool=connection.query_row_cached("SELECT EXISTS(SELECT 1 FROM events INDEXED BY events_aggregate_holes_idx WHERE observation_aggregate_holes>0 AND observation_aggregate_holes IN (1,3,5,7) AND sequence>=?1 AND sequence<=?2)",params![anchor_sequence,through],|row|row.get(0)).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
-            if missing {
-                return Err(storage("native Trace owner relationship unavailable"));
-            }
             Some(anchor_sequence)
         }
     };
-    // Required membership is written with the original event before optional
-    // Trace capture. It excludes auxiliary facts while retaining primary facts
-    // whose header or ownership is missing, so those failures remain visible.
-    // Seek only bounded numeric candidates per closed kind, then fetch <=32
-    // headers. No original body and no growing multi-kind sort is read.
+    let before = query.before.unwrap_or(through.saturating_add(1));
     let mut sequences = Vec::with_capacity(query.limit * query.kinds.len());
     for kind in &query.kinds {
-        if matches!(query.scope, TraceFactScope::Agent)
-            && !matches!(
-                kind,
-                TraceFactKind::ModelRequestStarted
-                    | TraceFactKind::ModelRequestCompleted
-                    | TraceFactKind::ModelRequestFailed
-            )
-        {
+        let request = matches!(
+            kind,
+            TraceFactKind::ModelRequestStarted
+                | TraceFactKind::ModelRequestCompleted
+                | TraceFactKind::ModelRequestFailed
+        );
+        if matches!(query.scope, TraceFactScope::Agent) && !request {
             continue;
         }
-        let (index, predicate) = match query.scope {
-            TraceFactScope::Owner { .. } => {
-                ("events_trace_owner_idx", "observation_trace_owner=?5")
-            }
-            TraceFactScope::Agent | TraceFactScope::All => (
-                "events_primary_trace_kind_idx",
-                "observation_trace_fact_required=1",
-            ),
-        };
-        let (kind_column, kind_value) = if owner.is_some() {
-            (
-                "observation_kind",
-                rusqlite::types::Value::Text(kind.as_str().into()),
-            )
-        } else {
-            (
-                super::event_kind_key::OBSERVATION,
-                super::event_kind_key::parameter(kind.as_str()),
-            )
-        };
-        let (distinct_hook, ledger_filter, is_hook) = hook_filters(*kind, query, owner.is_some());
-        let sql = format!(
-            "SELECT sequence FROM events INDEXED BY {index} WHERE {kind_column}=?1 AND sequence<?2 AND sequence>?3 AND sequence<=?4 AND {predicate}{distinct_hook}{ledger_filter} ORDER BY sequence {} LIMIT ?6",
-            if query.ascending { "ASC" } else { "DESC" }
+        let is_hook = matches!(
+            kind,
+            TraceFactKind::HookRunStarted | TraceFactKind::HookRunSettled
         );
-        let mut statement = connection
-            .prepare_cached(&sql)
-            .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
+        let standalone_hook = owner.is_none()
+            && *kind == TraceFactKind::HookRunSettled
+            && query.kinds.contains(&TraceFactKind::HookRunStarted)
+            && query.kinds.iter().all(|kind| kind.is_anchor());
+        let execution_start = owner.is_none() && *kind == TraceFactKind::ToolExecutionStarted;
+        let check_owner = owner.is_some() || standalone_hook || execution_start;
+        let sql = format!(
+            "SELECT sequence FROM events INDEXED BY {index} WHERE {column}=?1
+             AND sequence<?2 AND sequence>?3 AND sequence<=?4 {filter}
+             ORDER BY sequence {order} LIMIT ?5",
+            index = if request {
+                "events_primary_request_kind_idx"
+            } else {
+                "events_kind_idx"
+            },
+            column = if request {
+                "event_kind"
+            } else {
+                super::event_kind_key::NATIVE
+            },
+            filter = if request {
+                "AND event_owner_kind='agent'"
+            } else if is_hook {
+                "AND COALESCE(json_extract(event_json,'$.event.run.ledger_position'),0)<=?6"
+            } else {
+                ""
+            },
+            order = if query.ascending { "ASC" } else { "DESC" },
+        );
+        let kind_value = if request {
+            rusqlite::types::Value::Text(kind.as_str().into())
+        } else {
+            super::event_kind_key::parameter(kind.as_str())
+        };
+        let limit = if check_owner {
+            -1
+        } else {
+            i64::try_from(query.limit).expect("bounded Trace limit")
+        };
         let bindings: &[&dyn rusqlite::ToSql] = &[
             &kind_value,
             &before,
-            &query.after,
+            &query.after.max(owner.unwrap_or(1) - 1),
             &through,
-            &owner,
-            &query.limit,
+            &limit,
             &cut.ledger_through,
         ];
+        let mut statement = connection
+            .prepare_cached(&sql)
+            .map_err(|error| super::sqlite_error(&error, error.to_string()))?;
         let rows = statement
-            .query_map(&bindings[..if is_hook { 7 } else { 6 }], |row| {
+            .query_map(&bindings[..if is_hook { 6 } else { 5 }], |row| {
                 row.get::<_, u64>(0)
             })
-            .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-        for row in rows {
-            sequences.push(row.map_err(|error| storage(error.to_string()))?);
+            .map_err(|error| super::sqlite_error(&error, error.to_string()))?;
+        let mut accepted = 0;
+        for sequence in rows {
+            let sequence =
+                sequence.map_err(|error| super::sqlite_error(&error, error.to_string()))?;
+            if check_owner {
+                let anchor = event::owner_at(connection, sequence)?;
+                if anchor != owner.or(Some(sequence)) {
+                    continue;
+                }
+            }
+            sequences.push(sequence);
+            accepted += 1;
+            if accepted == query.limit {
+                break;
+            }
         }
     }
     sequences.sort_unstable();
@@ -516,7 +419,10 @@ pub fn facts(
         sequences.reverse();
     }
     sequences.truncate(query.limit);
-    headers(connection, &sequences, query.ascending)
+    sequences
+        .into_iter()
+        .map(|sequence| header(connection, sequence, through))
+        .collect()
 }
 pub fn summary(
     connection: &Connection,
@@ -544,44 +450,25 @@ pub fn canonical(
             "Trace C beyond original cut".into(),
         ));
     }
-    canonical_fields_ready(connection, cut, position)?;
-    let bytes: Option<Option<Vec<u8>>> = connection
-        .query_row_cached(
-            "SELECT observation_trace_summary FROM entries WHERE message_ordinal=?1",
-            [position],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-    let mut summary: TraceCanonicalSummary = decode(
-        &bytes
-            .flatten()
-            .ok_or_else(|| storage("native canonical Trace summary unavailable"))?,
-    )?;
-    for call in &mut summary.calls {
-        for field in &mut call.fields {
-            event::prefer_original_raw(connection, &cut.read.conversation_id, field)?;
-        }
+    let (id, json): (String, String) = connection.query_row_cached(
+        "SELECT message_id,message_json FROM entries WHERE conversation_id=?1 AND message_ordinal=?2",
+        params![cut.read.conversation_id.as_str(), position],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    ).map_err(|error| super::sqlite_error(&error, error.to_string()))?;
+    let message: super::MessageBlock = super::decode(&json, "canonical Trace message")?;
+    if message.id().as_str() != id {
+        return Err(storage(
+            "canonical Trace message disagrees with entry identity",
+        ));
     }
+    let mut summary =
+        canonical::summary(connection, &cut.read.conversation_id, position, &message)?;
     for frontier in &mut summary.collections {
         if frontier.domain == format!("messages.ledger:{position}.tools") {
             frontier.revision = cut.read.journal;
         }
     }
     Ok(summary)
-}
-fn canonical_fields_ready(
-    connection: &Connection,
-    cut: &ObservationReadCut,
-    position: u64,
-) -> Result<(), ConversationStoreError> {
-    let committed:Option<u64>=connection.query_row("SELECT sequence FROM events INDEXED BY events_observation_assistant_ledger_idx WHERE observation_assistant_ledger=?1 AND observation_assistant_ledger IS NOT NULL AND sequence<=?2 ORDER BY sequence DESC LIMIT 1",params![position,cut.read.journal],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
-    if let Some(committed) = committed
-        && header(connection, committed, cut.read.journal)?.canonical_fields_ready == Some(false)
-    {
-        return Err(storage("native canonical Trace fields unavailable"));
-    }
-    Ok(())
 }
 pub fn tool_result(
     connection: &Connection,
@@ -617,7 +504,6 @@ pub fn proposal(
             "Trace proposal beyond C cut".into(),
         ));
     }
-    let summary = canonical(connection, cut, occurrence.ledger_position)?;
     let owner = super::canonical::tools::assistant(connection, occurrence.ledger_position)?;
     let (ordinal, call) = super::canonical::tools::call_at(&owner, occurrence.block_index)?;
     if ordinal != occurrence.tool_ordinal {
@@ -625,7 +511,7 @@ pub fn proposal(
             "Trace proposal occurrence differs from native C".into(),
         ));
     }
-    let mut proposal = canonical::proposal_from(
+    let proposal = canonical::proposal_from(
         connection,
         &cut.read.conversation_id,
         occurrence.ledger_position,
@@ -633,17 +519,6 @@ pub fn proposal(
         ordinal,
         call,
     )?;
-    if let Some(captured) = summary
-        .calls
-        .into_iter()
-        .find(|captured| captured.occurrence.block_index == occurrence.block_index)
-    {
-        proposal.fields = captured.fields;
-    } else {
-        for field in &mut proposal.fields {
-            event::prefer_original_raw(connection, &cut.read.conversation_id, field)?;
-        }
-    }
     encode(&proposal)?;
     Ok(proposal)
 }

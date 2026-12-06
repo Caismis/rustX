@@ -29,7 +29,6 @@ struct Reader<'a> {
     completed_executions: bool,
     fully_proven: bool,
     native_user_without_response: bool,
-    hole_free_from: Option<u64>,
     members: BTreeMap<u64, AttemptMemberCounts>,
     processes: BTreeMap<u64, Option<TurnProcessView>>,
     inherited: BTreeMap<u64, Option<InheritedResponseHeader>>,
@@ -43,6 +42,7 @@ pub fn read(
     conversation: &ConversationId,
     cut: &ObservationReadCut,
     selections: &[ResponsePageSelection],
+    include_statistics: bool,
 ) -> Result<ResponsePage, ConversationStoreError> {
     if selections.len() > HEADER_PAGE_MAX {
         return Err(ConversationStoreError::InvalidReference(
@@ -50,12 +50,12 @@ pub fn read(
         ));
     }
     let validated = super::observation::ValidatedCut::new(transaction, conversation, cut)?;
-    Ok(read_validated(&validated, owner, selections)?.into_page())
+    Ok(read_validated(&validated, owner, selections, include_statistics)?.into_page())
 }
 
 pub struct Read {
     pub items: Vec<ReadItem>,
-    pub statistics: crate::observation::statistics::ConversationStatistics,
+    pub statistics: Option<crate::observation::statistics::ConversationStatistics>,
 }
 impl Read {
     fn into_page(self) -> ResponsePage {
@@ -106,6 +106,7 @@ pub fn read_validated(
     validated: &super::observation::ValidatedCut<'_, '_>,
     owner: &Owner,
     selections: &[ResponsePageSelection],
+    include_statistics: bool,
 ) -> Result<Read, ConversationStoreError> {
     let connection = validated.connection()?;
     let cut = validated.expected();
@@ -123,14 +124,6 @@ pub fn read_validated(
             "response source beyond native transcript cut".into(),
         ));
     }
-    // Every selected row used the original source lookup, which refuses a hole
-    // anywhere in this Journal prefix. The witness is identical for the whole page.
-    if !selections.is_empty() {
-        let missing: bool = connection.prepare_cached("SELECT EXISTS(SELECT 1 FROM events INDEXED BY events_owner_holes_idx WHERE observation_owner_holes>0 AND observation_owner_holes IN (4,5,6,7) AND sequence<=?1)").and_then(|mut statement| statement.query_row([cut.read.journal], |row| row.get(0))).map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?;
-        if missing {
-            return Err(storage("native response owner header unavailable"));
-        }
-    }
     let mut reader = Reader {
         connection,
         conversation,
@@ -145,7 +138,6 @@ pub fn read_validated(
         completed_executions: true,
         fully_proven: true,
         native_user_without_response: false,
-        hole_free_from: None,
         executions: BTreeMap::new(),
         members: BTreeMap::new(),
         processes: BTreeMap::new(),
@@ -159,7 +151,9 @@ pub fn read_validated(
     }
     Ok(Read {
         items,
-        statistics: super::observation_statistics::read_validated(validated)?,
+        statistics: include_statistics
+            .then(|| super::observation_statistics::read_validated(validated))
+            .transpose()?,
     })
 }
 
@@ -197,12 +191,6 @@ impl Reader<'_> {
         if let Some(position) = summary.closing_ledger_position {
             self.ledger(position);
         }
-        let mut deps = self.dependencies.get();
-        deps.execution_from = Some(
-            deps.execution_from
-                .map_or(anchor, |prior| prior.min(anchor)),
-        );
-        self.dependencies.set(deps);
         self.completed_executions &= summary.terminal_kind.is_some();
     }
     fn execution(
@@ -273,10 +261,11 @@ impl Reader<'_> {
         position: u64,
     ) -> Result<Option<ResponseIdentitySource>, ConversationStoreError> {
         self.ledger(position);
-        let anchor: Option<Option<u64>> = self.connection.prepare_cached("SELECT observation_member_anchor FROM events INDEXED BY events_observation_assistant_ledger_idx WHERE observation_assistant_ledger=?1 AND observation_assistant_ledger IS NOT NULL AND sequence<=?2 ORDER BY sequence DESC LIMIT 1").and_then(|mut statement| statement.query_row(params![position,self.cut.read.journal], |row| row.get(0))).optional().map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?;
-        if let Some(anchor) = anchor.flatten() {
-            self.journal(anchor);
-            let sequence: u64 = self.connection.prepare_cached("SELECT sequence FROM events INDEXED BY events_observation_member_anchor_idx WHERE observation_member_anchor=?1 AND observation_members IS NOT NULL AND sequence<=?2 ORDER BY sequence DESC LIMIT 1").and_then(|mut statement| statement.query_row(params![anchor,self.cut.read.journal], |row| row.get(0))).map_err(|error| crate::sqlite::sqlite_error(&error,"native response member header unavailable"))?;
+        if let Some(sequence) = super::observation_members::latest_for_ledger(
+            self.connection,
+            position,
+            self.cut.read.journal,
+        )? {
             self.journal(sequence);
             return Ok(Some(ResponseIdentitySource::Attempt { sequence }));
         }
@@ -293,8 +282,8 @@ impl Reader<'_> {
     {
         #[cfg(any(test, feature = "test-hooks"))]
         CACHE_WORK.with(|work| {
-            let (hits, reads, holes) = work.get();
-            work.set((hits, reads + 1, holes));
+            let (hits, reads) = work.get();
+            work.set((hits, reads + 1));
         });
         let mut deps = self.dependencies.get();
         deps.transcript = deps.transcript.max(cursor);
@@ -308,7 +297,7 @@ impl Reader<'_> {
             // their own validation; they are not ordinary assistant members.
             let process =
                 super::observation_members::transcript_process(self.connection, self.cut, cursor)?;
-            let sequence: Option<u64> = self.connection.prepare_cached("SELECT sequence FROM events INDEXED BY events_observation_transcript_idx WHERE observation_transcript=?1 AND observation_transcript IS NOT NULL AND sequence<=?2 AND observation_members IS NOT NULL").and_then(|mut statement| statement.query_row(params![cursor,self.cut.read.journal], |row| row.get(0))).optional().map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?;
+            let sequence: Option<u64> = self.connection.prepare_cached("SELECT sequence FROM events INDEXED BY events_observation_transcript_idx WHERE observation_transcript=?1 AND observation_transcript IS NOT NULL AND sequence<=?2 AND event_kind IN ('attempt_failed','attempt_cancelled','attempt_timed_out','attempt_limit_exceeded')").and_then(|mut statement| statement.query_row(params![cursor,self.cut.read.journal], |row| row.get(0))).optional().map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?;
             if let Some(sequence) = sequence {
                 self.journal(sequence);
             }
@@ -550,13 +539,10 @@ impl Reader<'_> {
         if let Some(snapshot) = self.snapshot
             && let Some(hit) = self.cache.get(snapshot, self.cut, selection)?
         {
-            if let Some(from) = hit.execution_from {
-                self.check_execution_holes(from)?;
-            }
             #[cfg(any(test, feature = "test-hooks"))]
             CACHE_WORK.with(|work| {
-                let (hits, reads, holes) = work.get();
-                work.set((hits + 1, reads, holes));
+                let (hits, reads) = work.get();
+                work.set((hits + 1, reads));
             });
             return Ok(ReadItem {
                 value: None,
@@ -567,9 +553,7 @@ impl Reader<'_> {
         // carry all prior native dependencies without repeating their SQL. The
         // execution-hole interval is item-specific: a previous owner must not
         // make a later owner fail for an unrelated earlier hole.
-        let mut deps = self.dependencies.get();
-        deps.execution_from = None;
-        self.dependencies.set(deps);
+
         self.completed_executions = true;
         self.fully_proven = true;
         self.native_user_without_response = false;
@@ -605,24 +589,6 @@ impl Reader<'_> {
             owner,
         })
     }
-    fn check_execution_holes(&mut self, from: u64) -> Result<(), ConversationStoreError> {
-        if self.hole_free_from.is_some_and(|prior| prior <= from) {
-            return Ok(());
-        }
-        #[cfg(any(test, feature = "test-hooks"))]
-        CACHE_WORK.with(|work| {
-            let (hits, reads, holes) = work.get();
-            work.set((hits, reads, holes + 1));
-        });
-        let missing: bool = self.connection.prepare_cached("SELECT EXISTS(SELECT 1 FROM events INDEXED BY events_owner_holes_idx WHERE observation_owner_holes>0 AND observation_owner_holes IN (1,3,5,7) AND sequence>=?1 AND sequence<=?2)")
-            .and_then(|mut statement| statement.query_row(params![from,self.cut.read.journal], |row| row.get(0))).map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?;
-        if missing {
-            return Err(storage("native execution header evidence unavailable"));
-        }
-        self.hole_free_from = Some(from);
-        Ok(())
-    }
-
     fn read_item(
         &mut self,
         selection: &ResponsePageSelection,
@@ -717,12 +683,12 @@ pub fn read_work() -> (usize, usize) {
 
 #[cfg(any(test, feature = "test-hooks"))]
 thread_local! {
-    static CACHE_WORK: std::cell::Cell<(usize, usize, usize)> = const { std::cell::Cell::new((0, 0, 0)) };
+    static CACHE_WORK: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
 }
-/// Cache hits, original native-owner queries, and retained current-prefix hole queries.
+/// Cache hits and original native-owner queries.
 #[cfg(any(test, feature = "test-hooks"))]
-pub fn cache_work() -> (usize, usize, usize) {
-    CACHE_WORK.with(|work| work.replace((0, 0, 0)))
+pub fn cache_work() -> (usize, usize) {
+    CACHE_WORK.with(|work| work.replace((0, 0)))
 }
 
 #[cfg(any(test, feature = "test-hooks"))]

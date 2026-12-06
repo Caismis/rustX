@@ -32,11 +32,6 @@ fn t08_t12_t14_t19_giant_native_membership_witness_binds_exact_numeric_c() {
         Err(ConversationStoreError::ResourceBoundExceeded(_))
     ));
     let cut = store.observation_read_cut().unwrap();
-    store
-        .lock()
-        .unwrap()
-        .authorizer(Some(deny_selected_original_columns))
-        .unwrap();
     let process = store
         .observation_transcript_process(&cut, 2)
         .unwrap()
@@ -51,11 +46,6 @@ fn t08_t12_t14_t19_giant_native_membership_witness_binds_exact_numeric_c() {
     assert_eq!(process.message_count, 0);
     assert!(process.final_message_id.is_none());
     assert!(process.final_message_id_source.is_some());
-    store
-        .lock()
-        .unwrap()
-        .authorizer(None::<fn(rusqlite::hooks::AuthContext<'_>) -> rusqlite::hooks::Authorization>)
-        .unwrap();
     let connection = store.lock().unwrap();
     connection.execute(
         "UPDATE entries SET record=json_set(record,'$.inherited',json((SELECT record->'$.inherited' FROM entries WHERE message_ordinal=2))),

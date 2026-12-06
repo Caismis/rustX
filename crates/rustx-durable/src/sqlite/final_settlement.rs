@@ -5,7 +5,7 @@ use super::{
     Arc, ConversationStoreError, InboundSequence, MessageBlock, PublicationFrame,
     PublicationSettlement, PublicationStreamId, PublicationStreamStart, RuntimeEventEnvelope,
     SqliteConversationStore, Transaction, TranscriptCommitReceipt, append_validation, content,
-    observation_receipt, optional_display_layout, params, reading, seq_to_i64, storage,
+    observation_receipt, params, reading, seq_to_i64, storage,
 };
 use crate::sqlite::canonical::canonical_observation_batch;
 use crate::sqlite::canonical::canonical_observation_receipt;
@@ -207,9 +207,6 @@ impl SqliteConversationStore {
         )?;
         if !persisted.facts.canonical_publication_prepared {
             content::settle_canonical(transaction, stream_id, message, final_frames)?;
-            let _ = optional_display_layout(transaction, || {
-                super::observation_trace::settle_fields(transaction, &persisted.event)
-            })?;
         }
         // Final raw bytes and T are now fixed. Reuse only this transaction's
         // successful pre-trim capture, retaining full repair after any failure.

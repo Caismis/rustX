@@ -4,8 +4,8 @@
 //! that may create a store initialize any missing objects; constructors for
 //! existing stores validate only the bound Conversation identity.
 
+use super::observation_response;
 use super::{ConnectionSlot, event_insert};
-use super::{observation_response, observation_statistics};
 use crate::sqlite::statements::FixedStatements;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
@@ -462,19 +462,7 @@ pub fn create_schema(connection: &mut Connection) -> Result<(), ConversationStor
                 UNIQUE(native_reference_kind,native_reference_id)
             );
             CREATE UNIQUE INDEX IF NOT EXISTS transcript_entries_ledger_idx ON transcript_entries(ledger_position) WHERE ledger_position IS NOT NULL;
-            CREATE TABLE IF NOT EXISTS observation_models (
-                owner_anchor INTEGER NOT NULL REFERENCES events(sequence),
-                ordinal INTEGER NOT NULL CHECK(ordinal>=0),
-                first_sequence INTEGER NOT NULL REFERENCES events(sequence) ON DELETE CASCADE,
-                request_alias TEXT CHECK(request_alias IS NULL OR length(CAST(request_alias AS BLOB))<=512),
-                request_encoded_bytes INTEGER NOT NULL CHECK(request_encoded_bytes>=2),
-                model_hash BLOB NOT NULL CHECK(length(model_hash)=32),
-                encoded_bytes INTEGER NOT NULL CHECK(encoded_bytes>=0),
-                PRIMARY KEY(owner_anchor,ordinal),
-                UNIQUE(owner_anchor,model_hash)
-            ) WITHOUT ROWID;
             CREATE TABLE IF NOT EXISTS bootstrap_identity (
-                occupancy_observation BLOB CHECK(occupancy_observation IS NULL OR length(occupancy_observation)<=16384),
                 id INTEGER PRIMARY KEY CHECK(id=1),
                 message_count INTEGER NOT NULL,
                 history_digest TEXT NOT NULL,
@@ -524,23 +512,17 @@ pub fn create_schema(connection: &mut Connection) -> Result<(), ConversationStor
             CREATE UNIQUE INDEX IF NOT EXISTS rustx_store_conversation_idx ON rustx_store(conversation_id COLLATE BINARY);
             ", crate::sqlite::schema::events::table!(), ";
             CREATE UNIQUE INDEX IF NOT EXISTS events_alias_idx ON events(event_id) WHERE event_id != conversation_id || '-event-' || sequence;
-            CREATE INDEX IF NOT EXISTS events_aggregate_holes_idx ON events(observation_aggregate_holes) WHERE observation_aggregate_holes>0;
             CREATE INDEX IF NOT EXISTS events_owner_holes_idx ON events(observation_owner_holes) WHERE observation_owner_holes>0;
-            CREATE INDEX IF NOT EXISTS events_trace_owner_idx ON events(observation_trace_owner,observation_kind) WHERE observation_trace_owner IS NOT NULL;
             CREATE INDEX IF NOT EXISTS events_observation_assistant_ledger_idx ON events(observation_assistant_ledger) WHERE observation_assistant_ledger IS NOT NULL;
-            CREATE INDEX IF NOT EXISTS events_aggregate_heads_idx ON events(observation_aggregate_heads) WHERE observation_aggregate_heads>0;
             CREATE INDEX IF NOT EXISTS events_observation_tool_lifecycle_idx ON events(observation_tool_ledger,observation_tool_block,observation_tool_phase) WHERE observation_tool_phase IS NOT NULL;
             CREATE INDEX IF NOT EXISTS events_observation_tool_idx ON events(event_tool_call_id,attempt_key,event_kind) WHERE event_tool_call_id IS NOT NULL;
-            CREATE INDEX IF NOT EXISTS events_attempt_heads_idx ON events(attempt_key,observation_attempt_heads) WHERE observation_attempt_heads>0;
-            CREATE INDEX IF NOT EXISTS events_observation_member_holes_idx ON events(attempt_key) WHERE observation_members_required=1 AND observation_members IS NULL;
-            CREATE INDEX IF NOT EXISTS events_observation_member_anchor_idx ON events(observation_member_anchor) WHERE observation_members IS NOT NULL;
+            CREATE INDEX IF NOT EXISTS events_trace_anchors_idx ON events(sequence) WHERE trace_anchor_total IS NOT NULL;
             CREATE INDEX IF NOT EXISTS events_observation_unavailable_idx ON events(sequence) WHERE observation_unavailable=1;
             CREATE UNIQUE INDEX IF NOT EXISTS events_observation_transcript_idx ON events(observation_transcript) WHERE observation_transcript IS NOT NULL;
             CREATE UNIQUE INDEX IF NOT EXISTS events_observation_turn_ordinal_idx ON events(observation_turn_ordinal) WHERE observation_turn_ordinal IS NOT NULL;
             CREATE INDEX IF NOT EXISTS events_observation_turn_anchor_idx ON events(observation_turn_anchor) WHERE observation_turn_header IS NOT NULL;
             CREATE INDEX IF NOT EXISTS events_observation_turn_prompt_idx ON events(attempt_key) WHERE observation_turn_prompt_positive=1;
             CREATE INDEX IF NOT EXISTS events_observation_turn_prompt_holes_idx ON events(attempt_key) WHERE observation_kind='inbound_turn_adopted' AND observation_turn_prompt IS NULL;
-            CREATE INDEX IF NOT EXISTS events_execution_owner_idx ON events(observation_execution_owner) WHERE observation_execution IS NOT NULL;
             CREATE TABLE IF NOT EXISTS lifecycle_state (
                 id INTEGER PRIMARY KEY,
                 lifecycle_key TEXT NOT NULL UNIQUE,
@@ -834,16 +816,13 @@ impl SqliteConversationStore {
             )
             .map_err(|error| storage(format!("configure stable SQLite plans: {error}")))?;
         let append_validation = append_validation::Owner::new(&connection)?;
-        let statistics = observation_statistics::FoldCache::new(&connection)?;
         let transaction_writes = Arc::new(AtomicBool::new(false));
         let rollback_writes = Arc::clone(&transaction_writes);
-        let statistics_rollback = Arc::clone(&statistics);
         let rollback = Arc::clone(&append_validation);
         connection
             .rollback_hook(Some(move || {
                 if rollback_writes.swap(false, Ordering::AcqRel) {
                     rollback.invalidate();
-                    statistics_rollback.invalidate();
                 }
             }))
             .map_err(|error| storage(format!("install canonical rollback observer: {error}")))?;
@@ -852,10 +831,9 @@ impl SqliteConversationStore {
             &connection,
             Arc::clone(&append_validation),
             Arc::clone(&response),
-            Arc::clone(&statistics),
             Arc::clone(&transaction_writes),
         )?;
-        let event_guard = event_insert::Guard::new(&connection, statistics);
+        let event_guard = event_insert::Guard::new(&connection);
         Ok(Self::from_connection_owner(
             conversation_id,
             Arc::new(ConnectionOwner {

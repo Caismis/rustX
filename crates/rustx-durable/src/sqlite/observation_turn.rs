@@ -52,9 +52,8 @@ pub struct Prepared {
 pub fn event(
     connection: &Connection,
     event: &RuntimeEventEnvelope,
-    statistics: Option<&super::observation_statistics::Prepared>,
 ) -> Result<(), ConversationStoreError> {
-    let prepared = prepare(connection, event, statistics, None)?;
+    let prepared = prepare(connection, event, None)?;
     if let Some(bytes) = prepared.header {
         if let Some(ordinal) = prepared.ordinal {
             connection.execute_cached("UPDATE events SET observation_turn_header=?2,observation_turn_anchor=?3,observation_turn_ordinal=?4 WHERE sequence=?1",params![event.sequence,bytes,prepared.anchor,ordinal]).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
@@ -75,7 +74,6 @@ pub fn event(
 pub fn prepare(
     connection: &Connection,
     event: &RuntimeEventEnvelope,
-    statistics: Option<&super::observation_statistics::Prepared>,
     pending: Option<&super::append_facts::PendingEvent<'_>>,
 ) -> Result<Prepared, ConversationStoreError> {
     let mut prepared = Prepared::default();
@@ -103,7 +101,7 @@ pub fn prepare(
         return Ok(prepared);
     };
     let mut state = if start == event.sequence {
-        start_layout(connection, event, attempt, statistics, pending.is_some())?
+        start_layout(connection, event, attempt)?
     } else {
         layout(connection, start, event.sequence.saturating_sub(1))?
     };
@@ -194,18 +192,11 @@ fn start_layout(
     connection: &Connection,
     event: &RuntimeEventEnvelope,
     attempt: &AttemptId,
-    statistics: Option<&super::observation_statistics::Prepared>,
-    pending: bool,
 ) -> Result<Layout, ConversationStoreError> {
-    let ordinal = if pending {
-        statistics
-            .and_then(|statistics| statistics.statistics.as_ref())
-            .ok_or_else(|| storage("native statistics header unavailable"))?
-            .value
-            .turns
-    } else {
-        super::observation_statistics::read(connection, event.sequence)?.turns
-    };
+    let ordinal = connection.query_row_cached(
+        "SELECT COALESCE((SELECT max(observation_turn_ordinal) FROM events INDEXED BY events_observation_turn_ordinal_idx WHERE observation_turn_ordinal IS NOT NULL AND sequence<?1),(SELECT turn_count FROM bootstrap_identity WHERE id=1),0)+1",
+        [event.sequence], |row| row.get(0),
+    ).map_err(|error| super::sqlite_error(&error, error.to_string()))?;
     if ordinal == 0 || ordinal > SAFE {
         return Err(storage("turn ordinal exceeds protocol range"));
     }
@@ -390,17 +381,7 @@ pub fn seed(
             .checked_add(1)
             .filter(|value| *value <= SAFE)
             .ok_or_else(|| storage("turn ordinal exceeds protocol range"))?;
-        let bytes: Option<Vec<u8>> = connection
-            .query_row(
-                "SELECT observation_members FROM document_revisions WHERE kind='turn_provenance' AND scope=(SELECT conversation_id FROM rustx_store WHERE id=1) AND provenance_ordinal=?1",
-                [ordinal],
-                |row| row.get(0),
-            )
-            .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-        let members = super::observation_members::decode(
-            &bytes.ok_or_else(|| storage("inherited turn members unavailable"))?,
-        )
-        .map_err(|_| storage("inherited turn members corrupt"))?;
+        let members = super::observation_members::inherited_members(connection, ordinal)?;
         let cursor = if let Some(cursor) = members.first_cursor {
             Some(cursor)
         } else {
@@ -492,6 +473,20 @@ pub fn inherited(
     super::provenance::validate_turn_cursor(connection, header.cursor)?;
     Ok(header)
 }
+fn turn_total(connection: &Connection, through: u64) -> Result<u64, ConversationStoreError> {
+    connection
+        .query_row_cached(
+            concat!(
+                "SELECT COALESCE((SELECT observation_turn_ordinal FROM events INDEXED BY events_kind_idx WHERE ",
+                crate::sql!("event_kind"),
+                "=x'0002' AND observation_turn_required=1 AND sequence<=?1 ORDER BY sequence DESC LIMIT 1),
+                (SELECT turn_count FROM bootstrap_identity WHERE id=1),0)"
+            ),
+            [through],
+            |row| row.get(0),
+        )
+        .map_err(|error| super::sqlite_error(&error, error.to_string()))
+}
 fn validate_header(header: &ObservedTurn) -> Result<(), ConversationStoreError> {
     if header.ordinal == 0
         || header.ordinal > SAFE
@@ -515,11 +510,11 @@ pub fn selected(
     if ordinal == 0 || ordinal > SAFE {
         return Err(ConversationStoreError::InvalidContentRange);
     }
-    let missing:bool=connection.query_row_cached("SELECT EXISTS(SELECT 1 FROM events INDEXED BY events_owner_holes_idx WHERE observation_owner_holes>0 AND observation_owner_holes IN (2,3,6,7) AND sequence<=?1)",[cut.journal],|row|row.get(0)).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
+    let missing:bool=connection.query_row_cached("SELECT EXISTS(SELECT 1 FROM events INDEXED BY events_owner_holes_idx WHERE observation_owner_holes>0 AND sequence<=?1)",[cut.journal],|row|row.get(0)).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
     if missing {
         return Err(storage("native turn display source unavailable"));
     }
-    let total = super::observation_statistics::read(connection, cut.journal)?.turns;
+    let total = turn_total(connection, cut.journal)?;
     if ordinal > total {
         return Err(ConversationStoreError::InvalidReference(
             "turn ordinal beyond captured outline".into(),
@@ -565,11 +560,11 @@ pub fn page(
         return Err(ConversationStoreError::InvalidContentRange);
     }
     let cut = super::reading::cut(connection, conversation)?;
-    let missing:bool=connection.query_row_cached("SELECT EXISTS(SELECT 1 FROM events INDEXED BY events_owner_holes_idx WHERE observation_owner_holes>0 AND observation_owner_holes IN (2,3,6,7) AND sequence<=?1)",[cut.journal],|row|row.get(0)).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
+    let missing:bool=connection.query_row_cached("SELECT EXISTS(SELECT 1 FROM events INDEXED BY events_owner_holes_idx WHERE observation_owner_holes>0 AND sequence<=?1)",[cut.journal],|row|row.get(0)).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
     if missing {
         return Err(storage("native turn display source unavailable"));
     }
-    let total = super::observation_statistics::read(connection, cut.journal)?.turns;
+    let total = turn_total(connection, cut.journal)?;
     let last = total.saturating_sub(1) / limit as u64 * limit as u64;
     let offset = offset.unwrap_or(last).min(last);
     if offset > SAFE {

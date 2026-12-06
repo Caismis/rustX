@@ -1265,10 +1265,10 @@ async fn t13_lost_huge_root_attach_receipt_is_reconciled_without_second_admissio
 async fn t07_t13_source_failure_fences_registration_without_replay_loss_or_cursor_consumption() {
     bounded(async {
         use futures_util::FutureExt;
-        struct SourceFault { connection: rusqlite::Connection, original: Vec<u8> }
+        struct SourceFault { connection: rusqlite::Connection, original: String }
         impl SourceFault {
             fn restore(&self) {
-                assert_eq!(self.connection.execute("UPDATE bootstrap_identity SET occupancy_observation=?1 WHERE id=1",[&self.original]).unwrap(),1);
+                assert_eq!(self.connection.execute("UPDATE bootstrap_identity SET occupancy_json=?1 WHERE id=1",[&self.original]).unwrap(),1);
             }
         }
         impl Drop for SourceFault { fn drop(&mut self) { self.restore(); } }
@@ -1319,8 +1319,8 @@ async fn t07_t13_source_failure_fences_registration_without_replay_loss_or_curso
         drop(access);
         let original_cut=store.observation_read_cut().unwrap();
         let original_journal=store.read_events(None,32).unwrap().events;
-        let original=source.query_row("SELECT occupancy_observation FROM bootstrap_identity WHERE id=1",[],|row|row.get::<_,Vec<u8>>(0)).unwrap();
-        assert_eq!(source.execute("UPDATE bootstrap_identity SET occupancy_observation=NULL WHERE id=1",[]).unwrap(),1);
+        let original=source.query_row("SELECT occupancy_json FROM bootstrap_identity WHERE id=1",[],|row|row.get::<_,String>(0)).unwrap();
+        assert_eq!(source.execute("UPDATE bootstrap_identity SET occupancy_json='{' WHERE id=1",[]).unwrap(),1);
         let fault=SourceFault {connection:source,original};
         native.fail_projection_read_for_test("same-fence source failure");
         loop {

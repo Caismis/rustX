@@ -558,9 +558,7 @@ pub fn index_pending_native_event(
     kind: &str,
     event: &rustx_types::events::types::RuntimeEventEnvelope,
     cursor: crate::TranscriptCursor,
-    members: Option<
-        &crate::sqlite::append_facts::Captured<crate::observation::AttemptMemberCounts>,
-    >,
+    members: Option<&crate::observation::AttemptMemberCounts>,
     execution: Option<&crate::sqlite::observation_execution::Captured>,
 ) -> Result<(), ConversationStoreError> {
     let header = if kind == "attempt_terminal" {
@@ -570,7 +568,7 @@ pub fn index_pending_native_event(
         let counts = members.ok_or_else(|| storage("native member header unavailable"))?;
         let process = crate::sqlite::observation_members::pending_process_view(
             &cut,
-            counts.value.clone(),
+            counts.clone(),
             cursor,
             event.sequence,
             execution,

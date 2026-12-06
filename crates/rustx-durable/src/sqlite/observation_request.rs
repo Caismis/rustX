@@ -281,38 +281,11 @@ fn typed_value<T: serde::Serialize + schemars::JsonSchema>(
     .map_err(|error| storage(error.to_string()))
 }
 
-pub fn prepare_terminal(
-    connection: &Connection,
+fn outcome_header(
     event: &rustx_types::events::types::RuntimeEventEnvelope,
-) -> Result<Option<Vec<u8>>, ConversationStoreError> {
-    use rustx_types::events::types::RuntimeEvent;
-    let (RuntimeEvent::ModelRequestCompleted {
-        request_id: request,
-        ..
-    }
-    | RuntimeEvent::ModelRequestFailed {
-        request_id: request,
-        ..
-    }) = &event.event
-    else {
-        return Ok(None);
-    };
-    // A Journal may truthfully retain a request terminal whose immutable
-    // input source is unavailable. Display indexing must not reject that
-    // execution fact or invent a frozen source to make it readable.
-    let retained: bool = connection
-        .query_row_cached(
-            "SELECT EXISTS(SELECT 1 FROM document_revisions WHERE kind='request' AND key=?1 AND scope=(SELECT conversation_id FROM rustx_store WHERE id=1))",
-            [request.as_str()],
-            |row| row.get(0),
-        )
-        .map_err(|error| sqlite_error(&error, error.to_string()))?;
-    if !retained {
-        return Ok(None);
-    }
-    let source = crate::observation::trace::frozen_request_outcome(&event.event)
-        .expect("matched native request terminal");
-    let encoded_bytes = super::content::structural_json(&source)?.len() as u64;
+    source: &crate::observation::trace::frozen::RequestOutcomeSource<'_>,
+) -> Result<crate::observation::RequestObservationOutcome, ConversationStoreError> {
+    let encoded_bytes = super::content::structural_json(source)?.len() as u64;
     let failure_deferred = source
         .failure
         .as_ref()
@@ -321,7 +294,7 @@ pub fn prepare_terminal(
         .failure
         .as_ref()
         .map(crate::observation::trace::frozen::BorrowedFailure::header);
-    let header = crate::observation::RequestObservationOutcome {
+    Ok(crate::observation::RequestObservationOutcome {
         terminal_sequence: event.sequence,
         event_id: (event.event_id.as_str().len() <= 512).then(|| event.event_id.clone()),
         usage: source.usage.clone(),
@@ -329,10 +302,40 @@ pub fn prepare_terminal(
         generation: source.generation,
         failure_deferred,
         encoded_bytes,
+    })
+}
+
+fn terminal_at(
+    connection: &Connection,
+    source_sequence: u64,
+    through: u64,
+) -> Result<Option<rustx_types::events::types::RuntimeEventEnvelope>, ConversationStoreError> {
+    validate_start(connection, source_sequence, through)?;
+    let terminal: Option<Option<u64>> = connection
+        .query_row_cached(
+            "SELECT min(sequence) FROM (
+           SELECT min(e.sequence) AS sequence FROM events e JOIN document_revisions d
+             ON d.scope=e.conversation_id AND d.key=e.event_request_id
+             WHERE d.kind='request' AND d.position=?1 AND e.event_kind='model_request_completed'
+           UNION ALL
+           SELECT min(e.sequence) AS sequence FROM events e JOIN document_revisions d
+             ON d.scope=e.conversation_id AND d.key=e.event_request_id
+             WHERE d.kind='request' AND d.position=?1 AND e.event_kind='model_request_failed'
+         )",
+            [source_sequence],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|error| sqlite_error(&error, error.to_string()))?;
+    let Some(terminal) = terminal.flatten().filter(|sequence| *sequence <= through) else {
+        return Ok(None);
     };
-    let bytes = rustx_types::observation::bounded::bounded_bytes(&header, 16_384)
-        .ok_or_else(|| storage("native request outcome header exceeds bound"))?;
-    Ok(Some(bytes))
+    if terminal <= source_sequence {
+        return Err(storage("request terminal precedes the frozen request"));
+    }
+    super::journal::find_event_at_sequence(connection, terminal)?
+        .map(Some)
+        .ok_or_else(|| storage("native request outcome unavailable"))
 }
 
 pub fn outcome_at(
@@ -340,25 +343,13 @@ pub fn outcome_at(
     source_sequence: u64,
     through: u64,
 ) -> Result<Option<crate::observation::RequestObservationOutcome>, ConversationStoreError> {
-    validate_start(connection, source_sequence, through)?;
-    let row: Option<(Option<u64>, Option<Vec<u8>>)> = connection.query_row_cached(
-        "SELECT e.sequence, e.observation_request_terminal
-         FROM document_revisions d LEFT JOIN events e ON e.sequence=(SELECT min(sequence) FROM (
-           SELECT min(sequence) AS sequence FROM events WHERE event_request_id=d.key AND event_kind='model_request_completed'
-           UNION ALL
-           SELECT min(sequence) AS sequence FROM events WHERE event_request_id=d.key AND event_kind='model_request_failed'
-         )) WHERE d.kind='request' AND d.position=?1",
-        [source_sequence], |row| Ok((row.get(0)?, row.get(1)?)),
-    ).optional().map_err(|error| storage(error.to_string()))?;
-    let (terminal, bytes) =
-        row.ok_or_else(|| storage("original Request snapshot source absent"))?;
-    if terminal.is_none_or(|sequence| sequence > through) {
-        return Ok(None);
-    }
-    let bytes = bytes.ok_or_else(|| storage("native Request outcome header unavailable"))?;
-    serde_json::from_slice(&bytes)
-        .map(Some)
-        .map_err(|_| storage("native Request outcome header corrupt"))
+    terminal_at(connection, source_sequence, through)?
+        .map(|event| {
+            let source = crate::observation::trace::frozen_request_outcome(&event.event)
+                .ok_or_else(|| storage("native request outcome unavailable"))?;
+            outcome_header(&event, &source)
+        })
+        .transpose()
 }
 pub fn outcome_read_at(
     connection: &Connection,
@@ -368,13 +359,11 @@ pub fn outcome_read_at(
     offset: u64,
     max_bytes: u32,
 ) -> Result<ObservationValueChunk, ConversationStoreError> {
-    let header = outcome_at(connection, source_sequence, through)?.ok_or_else(|| {
+    let event = terminal_at(connection, source_sequence, through)?.ok_or_else(|| {
         ConversationStoreError::InvalidReference(
             "request terminal source is outside native cut".into(),
         )
     })?;
-    let event = super::journal::find_event_at_sequence(connection, header.terminal_sequence)?
-        .ok_or_else(|| storage("native request outcome unavailable"))?;
     let source = crate::observation::trace::frozen_request_outcome(&event.event)
         .ok_or_else(|| storage("native request outcome unavailable"))?;
     let bytes = match path

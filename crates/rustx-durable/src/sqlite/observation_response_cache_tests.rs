@@ -49,7 +49,7 @@ fn completed_response_and_transcript_owner_survive_later_journal_append() {
         .observation_checkpoint_head(&after, after.read.journal, 32, &|| false)
         .unwrap();
     assert_eq!(super::super::observation_response::read_work(), (0, 0));
-    assert_eq!(super::super::observation_response::cache_work(), (1, 0, 1));
+    assert_eq!(super::super::observation_response::cache_work(), (1, 0));
     assert_eq!(current.transcript.entries, original.entries);
     assert!(old.transcript_rows[0].same_owner(&current.transcript_rows[0]));
     assert_response_page_oracle(&store, &after);
@@ -90,8 +90,8 @@ fn response_cache_assert_fresh(
 #[test]
 fn response_cache_revalidates_same_connection_sources_and_survives_rollback() {
     for mutation in [
-        "UPDATE events SET observation_execution=x'7b' WHERE observation_kind='attempt_completed'",
-        "UPDATE events SET observation_members=x'7b' WHERE observation_kind='attempt_completed'",
+        "UPDATE events SET event_json=json_remove(event_json,'$.event.finish_reason') WHERE observation_kind='attempt_completed'",
+        "UPDATE events SET event_json=json_set(event_json,'$.sequence',999999) WHERE observation_kind='assistant_message_committed'",
         "UPDATE transcript_entries SET header_json=CAST(json_set(header_json,'$.role','user') AS BLOB)",
         "UPDATE entries SET native_transcript=NULL",
         "UPDATE entries SET record=json_set(record,'$.surface_revision',2) WHERE kind='message'",
@@ -144,15 +144,15 @@ fn response_cache_external_write_invalidates_and_reopen_has_no_stale_owner() {
     let cut = reader.observation_read_cut().unwrap();
     let page = response_page_at(&reader, &cut);
     response_cache_prime(&reader, &cut, &page);
-    let (sequence, bytes): (u64, Vec<u8>) = writer.lock().unwrap().query_row(
-        "SELECT sequence,observation_execution FROM events WHERE observation_kind='attempt_completed'",
+    let (sequence, json): (u64, String) = writer.lock().unwrap().query_row(
+        "SELECT sequence,event_json FROM events WHERE observation_kind='attempt_completed'",
         [], |row| Ok((row.get(0)?, row.get(1)?)),
     ).unwrap();
     writer
         .lock()
         .unwrap()
         .execute(
-            "UPDATE events SET observation_execution=x'7b' WHERE sequence=?1",
+            "UPDATE events SET event_json=json_remove(event_json,'$.event.finish_reason') WHERE sequence=?1",
             [sequence],
         )
         .unwrap();
@@ -161,8 +161,8 @@ fn response_cache_external_write_invalidates_and_reopen_has_no_stale_owner() {
         .lock()
         .unwrap()
         .execute(
-            "UPDATE events SET observation_execution=?2 WHERE sequence=?1",
-            params![sequence, bytes],
+            "UPDATE events SET event_json=?2 WHERE sequence=?1",
+            params![sequence, json],
         )
         .unwrap();
     let restored = response_cache_assert_fresh(&reader, &cut, &page).unwrap();
@@ -176,39 +176,30 @@ fn response_cache_external_write_invalidates_and_reopen_has_no_stale_owner() {
 }
 
 #[test]
-fn response_cache_keeps_old_cut_and_checks_new_unrelated_execution_and_member_holes() {
-    for column in ["observation_execution", "observation_members"] {
-        let store = store();
-        store.initialize(&[]).unwrap();
-        let attempt = response_start(&store, "cache-hole-original");
-        response_message(&store, &attempt, "cache-hole-message");
-        response_complete(&store, &attempt);
-        let before = store.observation_read_cut().unwrap();
-        let original_page = response_page_at(&store, &before);
-        let original = response_cache_prime(&store, &before, &original_page);
-        let later = response_start(&store, "cache-hole-later");
-        response_complete(&store, &later);
-        let after = store.observation_read_cut().unwrap();
-        let page = response_page_at(&store, &after);
-        response_cache_assert_fresh(&store, &after, &page).unwrap();
-        store
-            .lock()
-            .unwrap()
-            .execute(
-                &format!("UPDATE events SET {column}=NULL WHERE sequence>?1"),
-                [before.read.journal],
-            )
-            .unwrap();
-        assert!(response_cache_assert_fresh(&store, &after, &page).is_none());
-        assert_eq!(
-            response_cache_assert_fresh(&store, &before, &original_page),
-            Some(original)
-        );
-    }
+fn response_cache_validates_statistics_against_the_requested_journal_cut() {
+    let store = store();
+    store.initialize(&[]).unwrap();
+    let attempt = response_start(&store, "cache-original");
+    response_message(&store, &attempt, "cache-message");
+    response_complete(&store, &attempt);
+    let before = store.observation_read_cut().unwrap();
+    let original_page = response_page_at(&store, &before);
+    let original = response_cache_prime(&store, &before, &original_page);
+    let later = response_start(&store, "cache-later");
+    response_complete(&store, &later);
+    let after = store.observation_read_cut().unwrap();
+    let page = response_page_at(&store, &after);
+    response_cache_assert_fresh(&store, &after, &page).unwrap();
+    store.lock().unwrap().execute(
+        "UPDATE events SET event_json=json_remove(event_json,'$.event.finish_reason') WHERE sequence=?1",
+        [after.read.journal],
+    ).unwrap();
+    assert!(response_cache_assert_fresh(&store, &after, &page).is_none());
+    assert_eq!(response_cache_assert_fresh(&store, &before, &original_page), Some(original));
 }
 
 #[test]
-fn response_cache_new_member_alias_cannot_reuse_an_old_completed_owner() {
+fn response_cache_keeps_separate_native_owners() {
     let store = store();
     store.initialize(&[]).unwrap();
     let old = response_start(&store, "cache-old-owner");
@@ -221,14 +212,12 @@ fn response_cache_new_member_alias_cannot_reuse_an_old_completed_owner() {
     response_complete(&store, &later);
     let after = store.observation_read_cut().unwrap();
     let page = response_page_at(&store, &after);
-    let healthy = response_cache_assert_fresh(&store, &after, &page).unwrap();
+    response_cache_assert_fresh(&store, &after, &page).unwrap();
     store.lock().unwrap().execute(
-        "UPDATE events SET observation_member_anchor=(SELECT observation_member_anchor FROM events WHERE observation_assistant_ledger IS NOT NULL LIMIT 1) WHERE sequence=?1",
-        [after.read.journal],
+        "UPDATE events SET event_json=json_remove(event_json,'$.event.finish_reason') WHERE sequence=?1",
+        [before.read.journal],
     ).unwrap();
-    let changed = response_cache_assert_fresh(&store, &after, &page);
-    assert_ne!(changed.as_ref(), Some(&healthy));
-    response_cache_assert_fresh(&store, &before, &old_page).unwrap();
+    assert!(response_cache_assert_fresh(&store, &after, &page).is_none());
 }
 
 #[test]

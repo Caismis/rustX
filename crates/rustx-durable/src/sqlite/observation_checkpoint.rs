@@ -24,7 +24,7 @@ pub fn read(
     after_transcript();
     let selections = response::response_page_selections(&transcript);
     let mut facts =
-        super::observation_response::read_validated(&validated, response_owner, &selections)?;
+        super::observation_response::read_validated(&validated, response_owner, &selections, true)?;
     response::apply_page_items(
         &mut transcript,
         through,

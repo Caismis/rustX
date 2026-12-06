@@ -61,9 +61,6 @@ fn trace_fact_batch_matches_point_reads_at_old_cuts_and_page_bounds() {
     sequences.extend(trace_batch_append(&store, 20, 20));
     let latest = store.observation_read_cut().unwrap();
     let connection = store.lock().unwrap();
-    connection
-        .authorizer(Some(deny_trace_original_columns))
-        .unwrap();
     for cut in [&old_cut, &latest] {
         for ascending in [false, true] {
             for limit in [1, 7, 32] {
@@ -102,7 +99,7 @@ fn trace_fact_batch_matches_point_reads_at_old_cuts_and_page_bounds() {
                     observation_trace::facts(&connection, cut, &query).unwrap(),
                     expected
                 );
-                assert_eq!(observation_trace::take_header_queries(), 1);
+                assert_eq!(observation_trace::take_header_queries(), selected.len());
                 assert_eq!(observation_trace::read_work().0, selected.len());
             }
         }
@@ -120,9 +117,6 @@ fn trace_fact_batch_matches_point_reads_at_old_cuts_and_page_bounds() {
         [] as [crate::durable::trace::TraceFactHeader; 0]
     );
     assert_eq!(observation_trace::take_header_queries(), 0);
-    connection
-        .authorizer(None::<fn(rusqlite::hooks::AuthContext<'_>) -> rusqlite::hooks::Authorization>)
-        .unwrap();
 }
 
 #[test]
@@ -144,7 +138,7 @@ fn trace_fact_batch_keeps_selected_corruption_order_and_unselected_rows_unread()
     let first = observation_trace::header(&connection, sequences[0], cut.read.journal).unwrap();
     connection
         .execute(
-            "UPDATE events SET observation_trace_fact=x'7b' WHERE sequence=?1",
+            "UPDATE events SET event_json_digest=zeroblob(32) WHERE sequence=?1",
             [sequences[7]],
         )
         .unwrap();
@@ -157,13 +151,13 @@ fn trace_fact_batch_keeps_selected_corruption_order_and_unselected_rows_unread()
 
     connection
         .execute(
-            "UPDATE events SET observation_trace_fact=x'7b' WHERE sequence=?1",
+            "UPDATE events SET event_json_digest=zeroblob(32) WHERE sequence=?1",
             [sequences[0]],
         )
         .unwrap();
     connection
         .execute(
-            "UPDATE events SET event_timestamp='different retained clock' WHERE sequence=?1",
+            "UPDATE events SET event_json_digest=NULL WHERE sequence=?1",
             [sequences[1]],
         )
         .unwrap();
@@ -180,13 +174,13 @@ fn trace_fact_batch_keeps_selected_corruption_order_and_unselected_rows_unread()
     assert_ne!(failures[0], failures[1]);
     connection
         .execute(
-            "UPDATE events SET observation_trace_fact=NULL WHERE sequence=?1",
+            "UPDATE events SET event_json_digest=zeroblob(32) WHERE sequence=?1",
             [sequences[2]],
         )
         .unwrap();
     query.before = None;
     assert!(
-        matches!(observation_trace::facts(&connection, &cut, &query), Err(ConversationStoreError::Storage(message)) if message == "native Trace fact header unavailable")
+        matches!(observation_trace::facts(&connection, &cut, &query), Err(ConversationStoreError::Storage(message)) if message == "Trace source differs from Journal fact")
     );
 }
 
@@ -227,15 +221,15 @@ fn trace_fact_batch_preserves_owner_anchor_validation_before_holes() {
         observation_trace::facts(&connection, &cut, &query).unwrap(),
         expected
     );
-    assert_eq!(observation_trace::take_header_queries(), 2);
+    assert_eq!(observation_trace::take_header_queries(), expected.len() + 1);
     connection
         .execute(
-            "UPDATE events SET observation_trace_fact=NULL WHERE sequence=?1",
+            "UPDATE events SET event_json_digest=zeroblob(32) WHERE sequence=?1",
             [terminal],
         )
         .unwrap();
     assert!(
-        matches!(observation_trace::facts(&connection, &cut, &query), Err(ConversationStoreError::Storage(message)) if message == "native Trace owner relationship unavailable")
+        matches!(observation_trace::facts(&connection, &cut, &query), Err(ConversationStoreError::Storage(message)) if message == "Trace source differs from Journal fact")
     );
     assert_eq!(
         observation_trace::facts(&connection, &old_cut, &query).unwrap(),
@@ -243,7 +237,7 @@ fn trace_fact_batch_preserves_owner_anchor_validation_before_holes() {
     );
     connection
         .execute(
-            "UPDATE events SET observation_trace_fact=x'7b' WHERE sequence=?1",
+            "UPDATE events SET event_json_digest=zeroblob(32) WHERE sequence=?1",
             [start],
         )
         .unwrap();
@@ -286,7 +280,7 @@ fn trace_raw_seed() -> (LineageSeed, Vec<u8>) {
 }
 
 #[test]
-fn trace_kind_candidates_remain_independent_of_changed_native_json_kind() {
+fn trace_kind_candidates_validate_selected_native_json() {
     use crate::durable::observation::{TraceFactKind, TraceFactQuery, TraceFactScope};
     let store = store();
     store.initialize(&[]).unwrap();
@@ -315,39 +309,11 @@ fn trace_kind_candidates_remain_independent_of_changed_native_json_kind() {
     assert_eq!(retained[0].sequence, original.sequence);
     {
         let connection = store.lock().unwrap();
-        // This remains valid JSON and moves only the native kind index key.
-        // A native-index-driven Trace query would silently lose the retained
-        // own fact before its independent header validation could run.
         connection.execute(
-            "UPDATE events SET event_json=json_set(event_json,'$.event.type','turn_started') WHERE sequence=?1",
+            "UPDATE events SET event_json=json_set(event_json,'$.sequence',999999) WHERE sequence=?1",
             [original.sequence],
         ).unwrap();
-        let native_candidates: u64 = connection
-            .query_row(
-                concat!(
-                    "SELECT COUNT(*) FROM events INDEXED BY events_kind_idx WHERE ",
-                    rustx_durable::sql!("event_kind"),
-                    "=x'0002'",
-                    " AND sequence=?1"
-                ),
-                [original.sequence],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert_eq!(native_candidates, 0);
     }
-    assert_eq!(
-        store.observation_trace_facts(&cut, &query).unwrap(),
-        retained
-    );
-    store
-        .lock()
-        .unwrap()
-        .execute(
-            "UPDATE events SET observation_trace_fact=x'7b' WHERE sequence=?1",
-            [original.sequence],
-        )
-        .unwrap();
     assert!(matches!(
         store.observation_trace_facts(&cut, &query),
         Err(ConversationStoreError::Storage(_))
@@ -500,11 +466,6 @@ fn t08_t12_t14_t19_headless_request_keeps_real_giant_owner_fields_without_native
         .sequence;
     let native = store.observation_read_cut().unwrap();
     let cut = crate::runtime_client::trace_observation::history_store_cut(&store).unwrap();
-    store
-        .lock()
-        .unwrap()
-        .authorizer(Some(deny_trace_original_columns))
-        .unwrap();
     let query = |kinds| TraceFactQuery {
         scope: TraceFactScope::All,
         kinds,
@@ -534,11 +495,6 @@ fn t08_t12_t14_t19_headless_request_keeps_real_giant_owner_fields_without_native
     );
     assert_eq!(facts[0].location, facts[1].location);
     assert!(facts[0].location.attempt_id.is_none() && facts[0].location.step_id.is_none());
-    store
-        .lock()
-        .unwrap()
-        .authorizer(None::<fn(rusqlite::hooks::AuthContext<'_>) -> rusqlite::hooks::Authorization>)
-        .unwrap();
     trace_assert_headless_fields(&store, &cut, &facts[0], &snapshot, first);
     assert_eq!(store.load_request_snapshot(&next.request_id).unwrap(), next);
 }
@@ -680,11 +636,6 @@ fn t08_t14_t15_t19_trace_arguments_preserve_original_raw_spelling_and_missing_fr
         .unwrap();
     let reference = trace_arguments_reference(&proposal.fields);
     assert_eq!(reference.representation, ContentRepresentation::RawJsonUtf8);
-    store
-        .lock()
-        .unwrap()
-        .authorizer(Some(deny_trace_original_columns))
-        .unwrap();
     let canonical = store.observation_trace_canonical_summary(&cut, 1).unwrap();
     assert_eq!(
         trace_arguments_reference(&canonical.calls[0].fields),
@@ -707,11 +658,6 @@ fn t08_t14_t15_t19_trace_arguments_preserve_original_raw_spelling_and_missing_fr
     store
         .lock()
         .unwrap()
-        .authorizer(None::<fn(rusqlite::hooks::AuthContext<'_>) -> rusqlite::hooks::Authorization>)
-        .unwrap();
-    store
-        .lock()
-        .unwrap()
         .execute(
             "UPDATE entries SET record=json_set(record,'$.raw_tool_arguments',json('null')) WHERE message_ordinal=1",
             [],
@@ -723,75 +669,6 @@ fn t08_t14_t15_t19_trace_arguments_preserve_original_raw_spelling_and_missing_fr
     ));
     assert!(store.content_read(&reference, 0, 65_536).is_err());
     assert_eq!(store.load_canonical().unwrap(), original);
-}
-#[test]
-fn t10_t14_t19_trace_raw_refresh_fault_keeps_native_commit_and_never_falls_back() {
-    use crate::durable::observation::{
-        TraceFactData, TraceFactKind, TraceFactQuery, TraceFactScope,
-    };
-    use rustx_types::observation::content::ContentRepresentation;
-    let store = store();
-    // Initial canonical capture succeeds; only the post-raw refresh fails.
-    store.lock().unwrap().execute_batch("CREATE TRIGGER trace_raw_refresh_fault BEFORE UPDATE OF observation_trace_summary ON entries WHEN OLD.observation_trace_summary IS NOT NULL BEGIN SELECT RAISE(FAIL,'optional raw refresh'); END;").unwrap();
-    let (seed, _) = trace_raw_seed();
-    store.initialize_lineage(&seed).unwrap();
-    let original = store.load_canonical().unwrap();
-    let cut = store.observation_read_cut().unwrap();
-    let proposal = store
-        .observation_trace_tool_proposal(&cut, &trace_raw_occurrence())
-        .unwrap();
-    assert_eq!(
-        trace_arguments_reference(&proposal.fields).representation,
-        ContentRepresentation::RawJsonUtf8
-    );
-    store
-        .lock()
-        .unwrap()
-        .execute(
-            "UPDATE entries SET record=json_set(record,'$.raw_tool_arguments',json('null')) WHERE message_ordinal=1",
-            [],
-        )
-        .unwrap();
-    assert!(matches!(
-        store.observation_trace_tool_proposal(&cut, &trace_raw_occurrence()),
-        Err(ConversationStoreError::Storage(_))
-    ));
-    assert_eq!(store.load_canonical().unwrap(), original);
-    let store = self::store();
-    store.lock().unwrap().execute_batch("CREATE TRIGGER trace_raw_refresh_fault BEFORE UPDATE OF observation_trace_summary ON entries WHEN OLD.observation_trace_summary IS NOT NULL BEGIN SELECT RAISE(FAIL,'optional raw refresh'); END;").unwrap();
-    let (message, _, committed) = trace_commit_raw_publication(&store);
-    let fresh = store.observation_read_cut().unwrap();
-    let fact = store
-        .observation_trace_facts(
-            &fresh,
-            &TraceFactQuery {
-                scope: TraceFactScope::All,
-                kinds: vec![TraceFactKind::AssistantMessageCommitted],
-                before: None,
-                after: 0,
-                ascending: true,
-                limit: 1,
-            },
-        )
-        .unwrap()
-        .pop()
-        .unwrap();
-    assert_eq!(fact.sequence, committed.sequence);
-    assert!(matches!(fact.fact, TraceFactData::AssistantCommit { .. }));
-    assert_eq!(fact.canonical_fields_ready, Some(false));
-    assert!(matches!(
-        store.observation_trace_tool_proposal(&fresh, &trace_raw_occurrence()),
-        Err(ConversationStoreError::Storage(_))
-    ));
-    assert_eq!(
-        store
-            .read_events(Some(committed.sequence - 1), 1)
-            .unwrap()
-            .events[0]
-            .sequence,
-        committed.sequence
-    );
-    assert_eq!(store.load_canonical().unwrap(), vec![message]);
 }
 #[test]
 fn t08_t10_t14_t19_published_trace_raw_fields_bind_after_original_retention() {
@@ -839,27 +716,6 @@ fn t08_t10_t14_t19_published_trace_raw_fields_bind_after_original_retention() {
         Err(ConversationStoreError::Storage(_))
     ));
     assert_eq!(store.load_canonical().unwrap(), vec![message]);
-}
-pub(super) fn deny_trace_original_columns(
-    context: rusqlite::hooks::AuthContext<'_>,
-) -> rusqlite::hooks::Authorization {
-    use rusqlite::hooks::{AuthAction, Authorization};
-    match context.action {
-        AuthAction::Read {
-            table_name,
-            column_name,
-        } if matches!(
-            (table_name, column_name),
-            (
-                "events",
-                "event_json" | "attempt_id" | "turn_id" | "event_id"
-            ) | ("entries", "message_id" | "message_json")
-        ) =>
-        {
-            Authorization::Deny
-        }
-        _ => Authorization::Allow,
-    }
 }
 pub(super) fn trace_large_request(store: &SqliteConversationStore) -> (RequestSnapshot, u64, u64) {
     // RequestStart requires each Original model input record <=1 MiB.
@@ -927,11 +783,6 @@ fn t08_t14_t15_t19_trace_headers_are_bounded_and_scalar_ranges_read_frozen_value
     let original = store.load_request_snapshot(&snapshot.request_id).unwrap();
     assert_eq!(original, snapshot);
     SqliteConversationStore::trace_read_work();
-    store
-        .lock()
-        .unwrap()
-        .authorizer(Some(deny_trace_original_columns))
-        .unwrap();
     let facts = store
         .observation_trace_facts(
             &cut,
@@ -979,11 +830,6 @@ fn t08_t14_t15_t19_trace_headers_are_bounded_and_scalar_ranges_read_frozen_value
     let (rows, bytes) = SqliteConversationStore::trace_read_work();
     assert!(rows <= 4);
     assert!(bytes <= 4 * 16_384);
-    store
-        .lock()
-        .unwrap()
-        .authorizer(None::<fn(rusqlite::hooks::AuthContext<'_>) -> rusqlite::hooks::Authorization>)
-        .unwrap();
     let client_cut = crate::runtime_client::trace_observation::history_store_cut(&store).unwrap();
     let chunk = crate::runtime_client::trace_observation::field_read(
         &store,
@@ -1120,7 +966,7 @@ pub(super) fn trace_original_failure_bytes(
     actual
 }
 #[test]
-fn execution_model_routing_rejects_a_foreign_owner_in_the_stored_layout() {
+fn execution_model_routing_rejects_a_foreign_journal_owner() {
     let store = store();
     store.initialize(&[]).unwrap();
     let mut requests = Vec::new();
@@ -1161,22 +1007,17 @@ fn execution_model_routing_rejects_a_foreign_owner_in_the_stored_layout() {
     assert_eq!(expected.names.len(), 1);
     assert_eq!(expected.names[0].value.as_ref(), Some(model));
     let connection = store.lock().unwrap();
-    let original: Vec<u8> = connection
+    let original: String = connection
         .query_row(
-            "SELECT observation_execution FROM events WHERE sequence=?1",
+            "SELECT event_json FROM events WHERE sequence=?1",
             [request],
             |row| row.get(0),
         )
         .unwrap();
-    let mut layout: serde_json::Value = observation_codec::decode(&original).unwrap();
-    layout[0] = serde_json::json!(requests[1].1);
     connection
         .execute(
-            "UPDATE events SET observation_execution=?2 WHERE sequence=?1",
-            params![
-                request,
-                observation_codec::encode_admitted(&layout).unwrap()
-            ],
+            "UPDATE events SET event_json=json_set(event_json,'$.attempt_id',?2) WHERE sequence=?1",
+            params![request, requests[1].0.as_str()],
         )
         .unwrap();
     drop(connection);
@@ -1193,7 +1034,7 @@ fn execution_model_routing_rejects_a_foreign_owner_in_the_stored_layout() {
         .lock()
         .unwrap()
         .execute(
-            "UPDATE events SET observation_execution=?2 WHERE sequence=?1",
+            "UPDATE events SET event_json=?2 WHERE sequence=?1",
             params![request, original],
         )
         .unwrap();
@@ -1269,11 +1110,6 @@ fn t08_t14_t15_t19_execution_models_and_failure_use_numeric_original_request_sou
         .unwrap()
         .sequence;
     let cut = store.observation_read_cut().unwrap();
-    store
-        .lock()
-        .unwrap()
-        .authorizer(Some(deny_trace_original_columns))
-        .unwrap();
     assert_eq!(
         store.observation_execution_at(&before, started).unwrap(),
         frozen
@@ -1288,11 +1124,6 @@ fn t08_t14_t15_t19_execution_models_and_failure_use_numeric_original_request_sou
     assert!(summary.failure_deferred);
     assert!(summary.failure.is_some());
     assert_eq!(summary.terminal_sequence, Some(terminal));
-    store
-        .lock()
-        .unwrap()
-        .authorizer(None::<fn(rusqlite::hooks::AuthContext<'_>) -> rusqlite::hooks::Authorization>)
-        .unwrap();
     trace_assert_execution_model(&store, &cut, started, request, &snapshot);
     let actual = trace_original_failure_bytes(&store, &cut, terminal);
     assert_eq!(actual, expected);
@@ -1303,7 +1134,7 @@ fn t08_t14_t15_t19_execution_models_and_failure_use_numeric_original_request_sou
 }
 
 #[test]
-fn t10_t14_t19_execution_required_header_fault_preserves_native_terminal_and_frozen_state() {
+fn t10_t14_t19_execution_detects_terminal_owner_corruption_at_the_selected_cut() {
     let store = store();
     let attempt = AttemptId::new("execution-header-fault");
     let start = store
@@ -1319,7 +1150,6 @@ fn t10_t14_t19_execution_required_header_fault_preserves_native_terminal_and_fro
         .sequence;
     let before = store.observation_read_cut().unwrap();
     let frozen = store.observation_execution_at(&before, start).unwrap();
-    store.lock().unwrap().execute_batch("CREATE TRIGGER execution_header_fault BEFORE UPDATE OF observation_execution ON events WHEN NEW.observation_kind='attempt_failed' BEGIN SELECT RAISE(FAIL,'optional execution reading'); END;").unwrap();
     let original = RuntimeEvent::AttemptFailed {
         attempt_id: attempt.clone(),
         error: rustx_types::events::types::AttemptFailure::Runtime {
@@ -1348,11 +1178,6 @@ fn t10_t14_t19_execution_required_header_fault_preserves_native_terminal_and_fro
         store.observation_execution_at(&before, start).unwrap(),
         frozen
     );
-    let error = store.observation_execution_at(&after, start).unwrap_err();
-    assert!(matches!(
-        crate::runtime_client::RuntimeClientError::observation_store_error(error),
-        crate::runtime_client::RuntimeClientError::ObservationUnavailable { .. }
-    ));
     assert_eq!(
         store
             .read_events(Some(receipt.sequence - 1), 1)
@@ -1360,6 +1185,19 @@ fn t10_t14_t19_execution_required_header_fault_preserves_native_terminal_and_fro
             .events[0]
             .event,
         original
+    );
+    store.lock().unwrap().execute(
+        "UPDATE events SET event_json=json_set(event_json,'$.attempt_id','foreign-attempt') WHERE sequence=?1",
+        [receipt.sequence],
+    ).unwrap();
+    let error = store.observation_execution_at(&after, start).unwrap_err();
+    assert!(matches!(
+        crate::runtime_client::RuntimeClientError::observation_store_error(error),
+        crate::runtime_client::RuntimeClientError::ObservationUnavailable { .. }
+    ));
+    assert_eq!(
+        store.observation_execution_at(&before, start).unwrap(),
+        frozen
     );
 }
 
@@ -1675,146 +1513,27 @@ fn t08_t12_t19_native_request_summary_survives_large_original_canonical_input() 
 }
 
 #[test]
-fn trace_unchanged_bindings_do_not_rewrite_summaries_() {
-    use crate::durable::sqlite::test_support::{response_message, response_start};
+fn repeated_trace_reads_do_not_write_to_the_store() {
     let store = store();
-    store.initialize(&[]).unwrap();
-    store.lock().unwrap().execute_batch(
-        "CREATE TEMP TABLE trace_writes(kind TEXT);
-         CREATE TEMP TRIGGER count_summary AFTER UPDATE OF observation_trace_summary ON entries BEGIN INSERT INTO trace_writes VALUES('summary'); END;"
-    ).unwrap();
-    let attempt = response_start(&store, "unchanged-trace");
-    response_message(&store, &attempt, "unchanged-trace-message");
-    let connection = store.lock().unwrap();
-    let writes: u64 = connection
-        .query_row("SELECT count(*) FROM trace_writes", [], |row| row.get(0))
-        .unwrap();
-    // The canonical summary is installed once. Its subsequent event refresh
-    // authenticates that stored summary without issuing a no-op rewrite.
-    assert_eq!(writes, 1);
-    drop(connection);
-
-    let store = self::store();
     let (message, _, committed) = trace_commit_raw_publication(&store);
-    let connection = store.lock().unwrap();
-    connection.execute_batch(
-        "CREATE TEMP TABLE trace_writes(kind TEXT);
-         CREATE TEMP TRIGGER count_summary AFTER UPDATE OF observation_trace_summary ON entries BEGIN INSERT INTO trace_writes VALUES('summary'); END;"
-    ).unwrap();
-    let before: Vec<u8> = connection
-        .query_row(
-            "SELECT observation_trace_summary FROM entries WHERE message_ordinal=1",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
-    observation_trace::settle_fields(&connection, &committed).unwrap();
-    let writes: u64 = connection
-        .query_row("SELECT count(*) FROM trace_writes", [], |row| row.get(0))
-        .unwrap();
-    assert_eq!(writes, 0);
-    let after: Vec<u8> = connection
-        .query_row(
-            "SELECT observation_trace_summary FROM entries WHERE message_ordinal=1",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
-    assert_eq!(after, before);
-    connection
-        .execute(
-            "UPDATE entries SET observation_trace_summary=?1 WHERE message_ordinal=1",
-            [b"[".as_slice()],
-        )
-        .unwrap();
-    assert!(observation_trace::settle_fields(&connection, &committed).is_err());
-    connection
-        .execute(
-            "UPDATE entries SET observation_trace_summary=?1 WHERE message_ordinal=1",
-            [&before],
-        )
-        .unwrap();
-    observation_trace::settle_fields(&connection, &committed).unwrap();
-    connection
-        .execute(
-            "UPDATE entries SET record=json_set(record,'$.raw_tool_arguments',json('null')) WHERE message_ordinal=1",
-            [],
-        )
-        .unwrap();
-    assert!(observation_trace::settle_fields(&connection, &committed).is_err());
-    drop(connection);
+    let cut = store.observation_read_cut().unwrap();
+    let before = store.lock().unwrap().total_changes();
+    let read = || {
+        store
+            .observation_trace_tool_proposal(&cut, &trace_raw_occurrence())
+            .unwrap()
+    };
+    assert_eq!(format!("{:?}", read()), format!("{:?}", read()));
+    assert_eq!(store.lock().unwrap().total_changes(), before);
     assert_eq!(store.load_canonical().unwrap(), vec![message]);
     assert_eq!(
         store
             .read_events(Some(committed.sequence - 1), 1)
             .unwrap()
             .events[0]
-            .sequence,
-        committed.sequence
+            .event,
+        committed.event
     );
-}
-
-#[test]
-fn trace_unchanged_bindings_keep_typed_encoding_admission() {
-    let store = store();
-    let (_, _, committed) = trace_commit_raw_publication(&store);
-    let connection = store.lock().unwrap();
-    let before: Vec<u8> = connection
-        .query_row(
-            "SELECT observation_trace_summary FROM entries WHERE message_ordinal=1",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
-    let mut value: serde_json::Value = serde_json::from_slice(&before).unwrap();
-    // serde permits omitted Option fields. The stored bytes still fit, while
-    // encoding the decoded typed object must restore these fields and fail.
-    let object = value.as_object_mut().unwrap();
-    for key in [
-        "source",
-        "context_kind",
-        "identity",
-        "preview",
-        "tool_outcome",
-        "tool_detail",
-    ] {
-        object.remove(key);
-    }
-    object.insert("fields".into(), serde_json::json!([]));
-    object.insert("calls".into(), serde_json::json!([]));
-    object.insert("collections".into(), serde_json::json!([]));
-    object.insert("identity".into(), serde_json::json!(""));
-    let base = serde_json::to_vec(&value).unwrap().len();
-    value["identity"] =
-        serde_json::json!("x".repeat(crate::durable::observation::HEADER_ENCODED_MAX - base));
-    let bytes = serde_json::to_vec(&value).unwrap();
-    assert_eq!(bytes.len(), crate::durable::observation::HEADER_ENCODED_MAX);
-    let decoded: crate::durable::observation::TraceCanonicalSummary =
-        serde_json::from_slice(&bytes).unwrap();
-    assert!(
-        rustx_types::observation::bounded::bounded_bytes(
-            &decoded,
-            crate::durable::observation::HEADER_ENCODED_MAX
-        )
-        .is_none()
-    );
-    connection
-        .execute(
-            "UPDATE entries SET observation_trace_summary=?1 WHERE message_ordinal=1",
-            [bytes],
-        )
-        .unwrap();
-    assert!(matches!(
-        observation_trace::settle_fields(&connection, &committed),
-        Err(ConversationStoreError::Storage(_))
-    ));
-    connection
-        .execute(
-            "UPDATE entries SET observation_trace_summary=?1 WHERE message_ordinal=1",
-            [before],
-        )
-        .unwrap();
-    observation_trace::settle_fields(&connection, &committed).unwrap();
 }
 
 #[test]

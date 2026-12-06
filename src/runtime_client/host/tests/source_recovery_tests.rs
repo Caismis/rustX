@@ -4,16 +4,16 @@ use crate::durable::{JournalStore, ObservationStore};
 
 pub(super) struct OccupancySourceFault {
     connection: rusqlite::Connection,
-    original: Option<Vec<u8>>,
+    original: Option<String>,
 }
 impl OccupancySourceFault {
     pub(super) fn new(fixture: &HostFixture) -> Self {
         let connection =
             rusqlite::Connection::open(fixture.directory.path().join("conversation.sqlite"))
                 .expect("the original native Store");
-        let original: Option<Vec<u8>> = connection
+        let original: Option<String> = connection
             .query_row(
-                "SELECT occupancy_observation FROM bootstrap_identity WHERE id=1",
+                "SELECT occupancy_json FROM bootstrap_identity WHERE id=1",
                 [],
                 |row| row.get(0),
             )
@@ -25,7 +25,7 @@ impl OccupancySourceFault {
         assert_eq!(
             connection
                 .execute(
-                    "UPDATE bootstrap_identity SET occupancy_observation=NULL WHERE id=1",
+                    "UPDATE bootstrap_identity SET occupancy_json='{' WHERE id=1",
                     [],
                 )
                 .unwrap(),
@@ -40,7 +40,7 @@ impl OccupancySourceFault {
         assert_eq!(
             self.connection
                 .execute(
-                    "UPDATE bootstrap_identity SET occupancy_observation=?1 WHERE id=1",
+                    "UPDATE bootstrap_identity SET occupancy_json=?1 WHERE id=1",
                     [self.original.as_deref()],
                 )
                 .unwrap(),

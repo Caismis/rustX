@@ -251,9 +251,8 @@ pub(crate) fn assert_deferred_original_schema(
 }
 
 #[test]
-fn t10_t14_t19_member_seed_failure_preserves_original_lineage_and_explicit_unavailability() {
+fn t10_t14_t19_member_reads_reject_damaged_inherited_sources() {
     let store = store();
-    store.lock().unwrap().execute_batch("CREATE TRIGGER member_seed_fault BEFORE UPDATE OF observation_members ON document_revisions WHEN NEW.kind='turn_provenance' BEGIN SELECT RAISE(FAIL,'derived member seed fault'); END;").unwrap();
     let seed = statistics_inherited_seed();
     store.initialize_lineage(&seed).unwrap();
     assert_eq!(store.load_canonical().unwrap().as_slice(), seed.canonical());
@@ -280,6 +279,11 @@ fn t10_t14_t19_member_seed_failure_preserves_original_lineage_and_explicit_unava
             .unwrap(),
         1
     );
+    assert_eq!(store.observation_statistics(0).unwrap().model_requests, 9);
+    store.lock().unwrap().execute(
+        "UPDATE document_revisions SET content=json_set(content,'$.digest','damaged') WHERE kind='turn_provenance'",
+        [],
+    ).unwrap();
     let error = store
         .observation_member_counts(&MessageId::new("inherited-stats-answer"), 0)
         .unwrap_err();
@@ -288,7 +292,6 @@ fn t10_t14_t19_member_seed_failure_preserves_original_lineage_and_explicit_unava
         crate::runtime_client::RuntimeClientError::observation_store_error(error),
         crate::runtime_client::RuntimeClientError::ObservationUnavailable { .. }
     ));
-    assert_eq!(store.observation_statistics(0).unwrap().model_requests, 9);
 }
 
 #[test]
@@ -369,18 +372,6 @@ fn t08_t14_t19_giant_final_member_identity_is_deferred_until_original_terminal()
             .unwrap(),
         Some(before)
     );
-    store
-        .lock()
-        .unwrap()
-        .execute(
-            "UPDATE events SET observation_members=NULL WHERE sequence=?1",
-            [terminal.sequence],
-        )
-        .unwrap();
-    assert!(matches!(
-        store.observation_member_counts(&id, terminal.sequence),
-        Err(ConversationStoreError::Storage(_))
-    ));
     assert_eq!(
         store
             .read_events(Some(terminal.sequence - 1), 1)
@@ -389,6 +380,14 @@ fn t08_t14_t19_giant_final_member_identity_is_deferred_until_original_terminal()
             .sequence,
         terminal.sequence
     );
+    store.lock().unwrap().execute(
+        "UPDATE events SET event_json=json_remove(event_json,'$.event.finish_reason') WHERE sequence=?1",
+        [terminal.sequence],
+    ).unwrap();
+    assert!(matches!(
+        store.observation_member_counts(&id, terminal.sequence),
+        Err(ConversationStoreError::Storage(_))
+    ));
     assert_eq!(store.load_messages(&[id]).unwrap().len(), 1);
 }
 

@@ -242,12 +242,7 @@ fn all_scope_and_public_timeline_survive_every_auxiliary_request_phase() {
     for (ordinal, completed) in [(0, false), (1, true)] {
         let call = auxiliary_call(&store, ordinal);
         assert_unchanged();
-        let (request, start) = auxiliary_start(&store, &call);
-        let membership: (bool, bool) = store.lock().unwrap().query_row(
-            "SELECT observation_trace_fact_required,observation_trace_fact IS NOT NULL FROM events WHERE sequence=?1",
-            [start.sequence], |row| Ok((row.get(0)?, row.get(1)?)),
-        ).unwrap();
-        assert_eq!(membership, (false, false));
+        let (request, _) = auxiliary_start(&store, &call);
         assert_unchanged();
         auxiliary_settle(&store, &request, completed);
         assert_unchanged();
@@ -396,7 +391,7 @@ fn captured_primary_trace_survives_later_auxiliary_and_primary_terminals() {
         .lock()
         .unwrap()
         .execute(
-            "UPDATE events SET observation_trace_fact=NULL WHERE sequence=?1",
+            "UPDATE events SET event_json_digest=zeroblob(32) WHERE sequence=?1",
             [terminal.sequence],
         )
         .unwrap();
@@ -415,34 +410,22 @@ fn captured_primary_trace_survives_later_auxiliary_and_primary_terminals() {
 }
 
 #[test]
-fn missing_primary_header_remains_a_read_failure_after_optional_capture_fault() {
+fn invalid_primary_journal_evidence_is_a_trace_read_failure() {
     let store = store();
     store.initialize(&[]).unwrap();
     let (primary, started) = primary_start(&store, 0);
     let call = auxiliary_call(&store, 0);
     let (request, _) = auxiliary_start(&store, &call);
     auxiliary_settle(&store, &request, true);
+    let terminal = primary_terminal(&store, &primary, true);
     store
         .lock()
         .unwrap()
-        .execute_batch(
-            "CREATE TEMP TRIGGER fail_primary_trace_capture
-         BEFORE UPDATE OF observation_trace_fact ON events
-         WHEN NEW.observation_kind='model_request_completed'
-           AND NEW.observation_trace_fact_required=1
-         BEGIN SELECT RAISE(ABORT,'primary Trace capture failure'); END;",
+        .execute(
+            "UPDATE events SET event_json_digest=zeroblob(32) WHERE sequence=?1",
+            [terminal.sequence],
         )
         .unwrap();
-    let terminal = primary_terminal(&store, &primary, true);
-    let membership: (bool, bool) = store.lock().unwrap().query_row(
-        "SELECT observation_trace_fact_required,observation_trace_fact IS NULL FROM events WHERE sequence=?1",
-        [terminal.sequence], |row| Ok((row.get(0)?, row.get(1)?)),
-    ).unwrap();
-    assert_eq!(
-        membership,
-        (true, true),
-        "the optional capture fault must be consumed"
-    );
     let cut = store.observation_read_cut().unwrap();
     for scope in [
         TraceFactScope::All,
@@ -481,9 +464,9 @@ fn corrupt_primary_owner_cannot_be_filtered_into_an_empty_successful_page() {
         let (_, auxiliary_started) = auxiliary_start(&store, &call);
         let cut = store.observation_read_cut().unwrap();
         let mutation = if remove_owner {
-            "UPDATE events SET event_json=json_remove(event_json,'$.event.owner') WHERE sequence=?1"
+            "UPDATE events SET event_json=json_remove(event_json,'$.event.owner.identity') WHERE sequence=?1"
         } else {
-            "UPDATE events SET event_json=json_set(event_json,'$.event.owner.type','auxiliary') WHERE sequence=?1"
+            "UPDATE events SET event_json=json_set(event_json,'$.event.owner.identity.attempt_id','wrong-attempt') WHERE sequence=?1"
         };
         let changed = store
             .lock()
@@ -498,7 +481,16 @@ fn corrupt_primary_owner_cannot_be_filtered_into_an_empty_successful_page() {
         }
         assert!(
             store
-                .observation_request_predecessor_at(started.sequence, cut.read.journal)
+                .observation_trace_facts(
+                    &cut,
+                    &requests(
+                        TraceFactScope::Owner {
+                            anchor_sequence: started.sequence
+                        },
+                        true,
+                        1
+                    )
+                )
                 .is_err()
         );
     }

@@ -40,7 +40,7 @@ fn checkpoint_head_keeps_one_wal_snapshot_across_concurrent_source_changes() {
             .lock()
             .unwrap()
             .execute(
-                "UPDATE events SET observation_members=NULL WHERE observation_members_required=1",
+                "UPDATE events SET event_json=json_set(event_json,'$.sequence',999999) WHERE observation_assistant_ledger IS NOT NULL",
                 [],
             )
             .unwrap();
@@ -99,9 +99,9 @@ fn checkpoint_head_preserves_cut_bound_and_source_error_order() {
     }
     for damage in [
         "UPDATE transcript_entries SET header_json=x'7b'",
-        "UPDATE events SET observation_members=NULL WHERE observation_members_required=1",
-        "UPDATE bootstrap_identity SET occupancy_observation=x'7b' WHERE id=1",
-        "UPDATE events SET observation_trace_required=1,observation_trace_total=NULL",
+        "UPDATE events SET event_json=json_set(event_json,'$.sequence',999999) WHERE observation_assistant_ledger IS NOT NULL",
+        "UPDATE bootstrap_identity SET occupancy_json='{' WHERE id=1",
+        "UPDATE events SET trace_anchor_total='damaged' WHERE trace_anchor_total IS NOT NULL",
     ] {
         let damaged = super::store();
         damaged.initialize(&[]).unwrap();
@@ -191,7 +191,6 @@ fn checkpoint_read_reuses_one_actual_native_head_for_response_and_statistics() {
         super::super::reading::CUT_SQL,
         "SELECT next_event_sequence,(SELECT COALESCE(MAX(message_ordinal),0) FROM entries),next_transcript_position FROM rustx_store WHERE id=1",
         "SELECT next_event_sequence FROM rustx_store WHERE id=1",
-        "SELECT EXISTS(SELECT 1 FROM events INDEXED BY events_aggregate_holes_idx WHERE observation_aggregate_holes>0 AND observation_aggregate_holes IN (4,5,6,7) AND sequence>?1 AND sequence<=?2)",
     ];
     {
         let connection = store.lock().unwrap();
@@ -203,7 +202,7 @@ fn checkpoint_read_reuses_one_actual_native_head_for_response_and_statistics() {
     assert_eq!(actual, expected);
     let connection = store.lock().unwrap();
     let counts: Vec<_> = queries.into_iter().map(|query| connection.prepare_cached(query).unwrap().get_status(rusqlite::StatementStatus::Run)).collect();
-    assert_eq!(counts, [1, 0, 0, 1], "one actual cut; neither redundant native-head query; statistics hole proof still executes");
+    assert_eq!(counts, [1, 0, 0], "one actual cut without redundant native-head queries");
 }
 
 #[test]
@@ -235,10 +234,9 @@ fn transaction_cut_proof_rejects_writes_and_savepoint_rollback_without_reusing_f
 #[test]
 fn checkpoint_shared_cut_preserves_order_when_multiple_native_domains_are_corrupt() {
     for damage in [
-        "UPDATE transcript_entries SET header_json=x'7b'; UPDATE events SET observation_statistics=x'7b' WHERE observation_statistics IS NOT NULL",
-        "UPDATE events SET observation_members=NULL WHERE observation_members_required=1; UPDATE events SET observation_statistics=x'7b' WHERE observation_statistics IS NOT NULL",
-        "UPDATE events SET observation_statistics=x'7b' WHERE observation_statistics IS NOT NULL; UPDATE bootstrap_identity SET occupancy_observation=x'7b' WHERE id=1",
-        "UPDATE bootstrap_identity SET occupancy_observation=x'7b' WHERE id=1; UPDATE events SET observation_trace_required=1,observation_trace_total=NULL",
+        "UPDATE transcript_entries SET header_json=x'7b'; UPDATE events SET event_json=json_set(event_json,'$.sequence',999999) WHERE observation_assistant_ledger IS NOT NULL",
+        "UPDATE events SET event_json=json_set(event_json,'$.sequence',999999) WHERE observation_assistant_ledger IS NOT NULL; UPDATE bootstrap_identity SET occupancy_json='{' WHERE id=1",
+        "UPDATE bootstrap_identity SET occupancy_json='{' WHERE id=1; UPDATE events SET trace_anchor_total='damaged' WHERE trace_anchor_total IS NOT NULL",
     ] {
         let store = store();
         store.initialize(&[]).unwrap();

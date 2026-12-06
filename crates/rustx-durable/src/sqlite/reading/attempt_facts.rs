@@ -28,7 +28,7 @@ const LINEAGE_KINDS: &[&str] = &[
 pub static EXECUTION: LazyLock<String> = LazyLock::new(|| ordered(EXECUTION_KINDS));
 pub static LINEAGE: LazyLock<String> = LazyLock::new(|| ordered(LINEAGE_KINDS));
 
-fn ordered(kinds: &[&str]) -> String {
+pub(in crate::sqlite) fn ordered(kinds: &[&str]) -> String {
     // Only the closed literal kind lists above enter SQL. ?1 and ?2 are shared
     // by every branch, including nullable/mismatched native owner cases.
     let branches = kinds
