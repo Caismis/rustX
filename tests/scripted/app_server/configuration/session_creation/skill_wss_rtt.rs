@@ -273,7 +273,17 @@ async fn client_script(endpoint: Endpoint, argv: Vec<String>) -> serde_json::Val
             output_cap: 64 * 1024,
         };
         let cutoff = Instant::now() + Duration::from_secs(30);
-        let exchange = |request| endpoint.process_until(&request, cutoff).unwrap();
+        let exchange = |request: ProcessRequest| loop {
+            match endpoint.process_until(&request, cutoff) {
+                Err(error)
+                    if error.kind() == std::io::ErrorKind::WouldBlock
+                        && Instant::now() < cutoff =>
+                {
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                reply => break reply.unwrap(),
+            }
+        };
         assert!(matches!(
             exchange(ProcessRequest::Register {
                 key: key.clone(),
