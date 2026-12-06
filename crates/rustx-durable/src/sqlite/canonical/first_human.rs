@@ -4,7 +4,7 @@ use super::{
 };
 use crate::store::canonical::FirstHumanSource;
 
-pub const FIRST_HUMAN_SQL: &str = "SELECT position,message_id,title_source_text,position>(SELECT message_count FROM bootstrap_identity WHERE id=1) FROM message_ledger INDEXED BY message_ledger_first_human_idx WHERE ordinary_human=1 ORDER BY position LIMIT 1";
+pub const FIRST_HUMAN_SQL: &str = "SELECT message_ordinal,message_id,title_source_text,message_ordinal>(SELECT message_count FROM bootstrap_identity WHERE id=1) FROM entries INDEXED BY entries_first_human_idx WHERE ordinary_human=1 ORDER BY message_ordinal LIMIT 1";
 
 pub fn read(
     connection: &Connection,
@@ -122,7 +122,7 @@ mod tests {
             .unwrap();
         assert!(
             plan.iter()
-                .any(|line| line.contains("message_ledger_first_human_idx"))
+                .any(|line| line.contains("entries_first_human_idx"))
         );
         assert!(!plan.iter().any(|line| line.contains("TEMP B-TREE")));
     }

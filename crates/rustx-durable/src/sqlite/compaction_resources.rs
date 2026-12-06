@@ -19,7 +19,7 @@ pub fn cut(
     let reading = super::reading::cut(connection, conversation)?;
     let ledger: i64 = connection
         .query_row_cached(
-            "SELECT coalesce(max(position),0) FROM message_ledger",
+            "SELECT coalesce(max(message_ordinal),0) FROM entries",
             [],
             |row| row.get(0),
         )
@@ -122,7 +122,7 @@ pub fn messages(
         {
             return Err(bound("oversized or duplicate compaction keyed read"));
         }
-        let mut query = connection.prepare_cached("SELECT position,CASE WHEN octet_length(message_json)<=?3 THEN message_json END,octet_length(message_json) FROM message_ledger WHERE message_id=?1 AND position<=?2")
+        let mut query = connection.prepare_cached("SELECT message_ordinal,CASE WHEN octet_length(message_json)<=?3 THEN message_json END,octet_length(message_json) FROM entries WHERE message_id=?1 AND message_ordinal<=?2")
             .map_err(|e| storage(e.to_string()))?;
         for id in ids {
             let row = query
@@ -149,7 +149,7 @@ pub fn messages(
                 .push((nonnegative(row.0, "Ledger position")?, message));
         }
     } else {
-        let mut query = connection.prepare_cached("SELECT position,CASE WHEN octet_length(message_json)<=?3 THEN message_json END,octet_length(message_json),message_id FROM message_ledger WHERE position>?1 AND position<=?2 ORDER BY position LIMIT ?4")
+        let mut query = connection.prepare_cached("SELECT message_ordinal,CASE WHEN octet_length(message_json)<=?3 THEN message_json END,octet_length(message_json),message_id FROM entries WHERE message_ordinal>?1 AND message_ordinal<=?2 ORDER BY message_ordinal LIMIT ?4")
             .map_err(|e| storage(e.to_string()))?;
         let mut rows = query
             .query(params![
@@ -401,7 +401,7 @@ pub fn dependency(
             body: Some(body),
         });
     }
-    let row:Option<(u64,Option<String>)> = connection.query_row("SELECT position,CASE WHEN octet_length(message_json)<=?3 THEN rustx_content_digest(message_json) END FROM message_ledger WHERE message_id=?1 AND position<=?2",params![source.message_id.as_str(),cut.ledger.0,limits.record_bytes],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(|e|storage(e.to_string()))?;
+    let row:Option<(u64,Option<String>)> = connection.query_row("SELECT message_ordinal,CASE WHEN octet_length(message_json)<=?3 THEN rustx_content_digest(message_json) END FROM entries WHERE message_id=?1 AND message_ordinal<=?2",params![source.message_id.as_str(),cut.ledger.0,limits.record_bytes],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(|e|storage(e.to_string()))?;
     let (position, digest) = row.ok_or_else(|| {
         ConversationStoreError::InvalidReference("missing immutable provenance fact".into())
     })?;

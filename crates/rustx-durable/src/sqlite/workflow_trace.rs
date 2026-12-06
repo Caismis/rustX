@@ -194,7 +194,7 @@ fn owning_request(
         return Ok(None);
     };
     connection.query_row_cached(
-        "SELECT m.observation_accepted_request FROM events e JOIN message_ledger m ON m.position=e.observation_tool_ledger
+        "SELECT m.observation_accepted_request FROM events e JOIN entries m ON m.message_ordinal=e.observation_tool_ledger
          WHERE e.sequence=?1 AND e.event_kind='tool_call_requested'",
         [parent], |row| row.get(0),
     ).optional().map(Option::flatten).map_err(|error| storage(error.to_string()))

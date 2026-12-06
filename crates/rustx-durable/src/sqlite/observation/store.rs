@@ -120,7 +120,7 @@ impl ObservationStore for SqliteConversationStore {
             observation_request::validate_start(transaction, source_sequence, cut.read.journal)?;
             let position: Option<u64> = transaction
                 .query_row(
-                    "SELECT position FROM message_ledger WHERE observation_accepted_request=?1",
+                    "SELECT message_ordinal FROM entries WHERE observation_accepted_request=?1",
                     [source_sequence],
                     |row| row.get(0),
                 )
@@ -514,7 +514,7 @@ impl ObservationStore for SqliteConversationStore {
         if missing {
             return Err(storage("native response owner header unavailable"));
         }
-        let position:Option<u64>=connection.query_row("SELECT position FROM message_ledger INDEXED BY message_ledger_native_transcript_idx WHERE native_transcript=?1 AND native_transcript IS NOT NULL AND position<=?2",params![transcript_cursor,cut.ledger_through],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
+        let position:Option<u64>=connection.query_row("SELECT message_ordinal FROM entries INDEXED BY entries_native_transcript_idx WHERE native_transcript=?1 AND native_transcript IS NOT NULL AND message_ordinal<=?2",params![transcript_cursor,cut.ledger_through],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
         let Some(mut position) = position else {
             let sequence:Option<u64>=connection.query_row("SELECT sequence FROM events INDEXED BY events_observation_transcript_idx WHERE observation_transcript=?1 AND observation_transcript IS NOT NULL AND sequence<=?2 AND observation_members IS NOT NULL",params![transcript_cursor,cut.read.journal],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
             return Ok(sequence
@@ -532,7 +532,7 @@ impl ObservationStore for SqliteConversationStore {
                 sequence,
             }));
         }
-        let ordinal:Option<u64>=connection.query_row("SELECT ordinal FROM inherited_response_provenance WHERE closing_ledger_position=?1",[position],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
+        let ordinal:Option<u64>=connection.query_row("SELECT provenance_ordinal FROM document_revisions WHERE kind='response_provenance' AND scope=(SELECT conversation_id FROM rustx_store WHERE id=1) AND closing_ledger_position=?1",[position],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
         Ok(
             ordinal
                 .map(|ordinal| crate::observation::ResponseIdentitySource::Inherited { ordinal }),
@@ -545,7 +545,7 @@ impl ObservationStore for SqliteConversationStore {
     ) -> Result<Option<crate::observation::InheritedResponseHeader>, ConversationStoreError> {
         let connection = self.lock()?;
         observation::validate(&connection, &self.conversation_id, cut)?;
-        let bytes:Option<Vec<u8>>=connection.query_row("SELECT display_provenance FROM inherited_response_provenance WHERE ordinal=?1 AND closing_ledger_position<=?2",params![ordinal,cut.ledger_through],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
+        let bytes:Option<Vec<u8>>=connection.query_row("SELECT display_provenance FROM document_revisions WHERE kind='response_provenance' AND scope=(SELECT conversation_id FROM rustx_store WHERE id=1) AND provenance_ordinal=?1 AND closing_ledger_position<=?2",params![ordinal,cut.ledger_through],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
         bytes
             .map(|bytes| serde_json::from_slice(&bytes).map_err(|error| storage(error.to_string())))
             .transpose()
@@ -769,7 +769,7 @@ impl ObservationStore for SqliteConversationStore {
         observation_request::validate_start(&connection, source_sequence, through)?;
         let position: Option<u64> = connection
             .query_row(
-                "SELECT (SELECT position FROM message_ledger WHERE message_id=d.content->>'$.retry_message_id') FROM document_revisions d WHERE d.kind='request' AND d.position=?1",
+                "SELECT (SELECT message_ordinal FROM entries WHERE message_id=d.content->>'$.retry_message_id') FROM document_revisions d WHERE d.kind='request' AND d.position=?1",
                 [source_sequence],
                 |row| row.get(0),
             )
@@ -789,7 +789,7 @@ impl ObservationStore for SqliteConversationStore {
         observation_request::validate_start(&connection, source_sequence, through)?;
         let position: Option<u64> = connection
             .query_row(
-                "SELECT (SELECT position FROM message_ledger WHERE message_id=d.content->>'$.retry_message_id') FROM document_revisions d WHERE d.kind='request' AND d.position=?1",
+                "SELECT (SELECT message_ordinal FROM entries WHERE message_id=d.content->>'$.retry_message_id') FROM document_revisions d WHERE d.kind='request' AND d.position=?1",
                 [source_sequence],
                 |row| row.get(0),
             )
@@ -812,7 +812,7 @@ impl ObservationStore for SqliteConversationStore {
         let connection = self.lock()?;
         let position: Option<u64> = connection
             .query_row(
-                "SELECT (SELECT position FROM message_ledger WHERE message_id=d.content->>'$.retry_message_id') FROM document_revisions d WHERE d.kind='request' AND d.key=?1 AND d.scope=(SELECT conversation_id FROM rustx_store WHERE id=1)",
+                "SELECT (SELECT message_ordinal FROM entries WHERE message_id=d.content->>'$.retry_message_id') FROM document_revisions d WHERE d.kind='request' AND d.key=?1 AND d.scope=(SELECT conversation_id FROM rustx_store WHERE id=1)",
                 [request_id.as_str()],
                 |row| row.get(0),
             )
@@ -1138,7 +1138,7 @@ impl ObservationStore for SqliteConversationStore {
                 position,
             } => connection
                 .query_row(
-                    "SELECT ordinary_user FROM message_ledger WHERE position=?1",
+                    "SELECT ordinary_user FROM entries WHERE message_ordinal=?1",
                     [position],
                     |row| row.get(0),
                 )
@@ -1186,7 +1186,7 @@ impl ObservationStore for SqliteConversationStore {
         let connection = self.lock()?;
         connection
             .query_row_cached(
-                "SELECT position FROM message_ledger WHERE message_id=?1",
+                "SELECT message_ordinal FROM entries WHERE message_id=?1",
                 [message_id.as_str()],
                 |row| row.get(0),
             )
@@ -1612,7 +1612,7 @@ fn response_identity_text(
         crate::observation::ResponseIdentitySource::Inherited { ordinal } => {
             let exists: bool = connection
                 .query_row(
-                    "SELECT EXISTS(SELECT 1 FROM inherited_response_provenance WHERE ordinal=?1 AND closing_ledger_position<=?2)",
+                    "SELECT EXISTS(SELECT 1 FROM document_revisions WHERE kind='response_provenance' AND scope=(SELECT conversation_id FROM rustx_store WHERE id=1) AND provenance_ordinal=?1 AND closing_ledger_position<=?2)",
                     params![ordinal,cut.ledger_through],
                     |row| row.get(0),
                 )
@@ -1628,7 +1628,7 @@ fn response_identity_text(
                 _ => "$.origin.closing_message_id",
             };
             connection.query_row_cached(
-                "SELECT json_extract(payload,?2) FROM inherited_response_provenance WHERE ordinal=?1", params![ordinal, path], |row| row.get(0),
+                "SELECT json_extract(provenance_payload,?2) FROM document_revisions WHERE kind='response_provenance' AND scope=(SELECT conversation_id FROM rustx_store WHERE id=1) AND provenance_ordinal=?1", params![ordinal, path], |row| row.get(0),
             ).map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))
         }
     }

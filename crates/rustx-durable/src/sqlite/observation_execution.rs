@@ -307,7 +307,7 @@ pub fn prepare_cached(
             state.summary.closing_message_id =
                 (message_id.as_str().len() <= 256).then(|| message_id.clone());
             state.summary.closing_ledger_position = connection
-                .prepare_cached("SELECT position FROM message_ledger WHERE message_id=?1")
+                .prepare_cached("SELECT message_ordinal FROM entries WHERE message_id=?1")
                 .and_then(|mut statement| {
                     statement.query_row([message_id.as_str()], |row| row.get(0))
                 })

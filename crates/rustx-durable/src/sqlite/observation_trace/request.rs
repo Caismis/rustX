@@ -120,7 +120,7 @@ pub fn context(
                 EXISTS(SELECT 1 FROM events WHERE event_message_id=ids.value AND event_kind='context_contribution_emitted' AND event_request_id=r.key AND sequence<=?4)
          FROM document_revisions r
          JOIN json_each(r.content, '$.snapshot.request_context_ids') ids
-         LEFT JOIN message_ledger c ON c.message_id = ids.value
+         LEFT JOIN entries c ON c.message_id = ids.value
          LEFT JOIN json_each(r.content, '$.snapshot.contributions') metadata
            ON metadata.value->>'$.message_id' = ids.value
          WHERE r.kind = 'request' AND r.position = ?1 AND ids.key >= ?2 AND ids.key < ?3

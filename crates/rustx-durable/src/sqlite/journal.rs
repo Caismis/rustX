@@ -848,6 +848,7 @@ pub fn persist_event_tx_with_requests(
             "insert runtime event: UNIQUE constraint failed: events.event_id",
         ));
     }
+    super::observation_trace::bind_producing_request(transaction, &event)?;
     let json = encode(&event, "runtime event")?;
     let persisted = if let Some(inserted) = event_insert::prepared(
         guard,
@@ -940,7 +941,7 @@ fn persist_event_isolated(
     } = &event.event
     {
         optional_display_layout(transaction, || {
-            transaction.execute_cached("UPDATE events SET observation_assistant_ledger=(SELECT position FROM message_ledger WHERE message_id=?2) WHERE sequence=?1",params![sequence,message_id.as_str()]).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
+            transaction.execute_cached("UPDATE events SET observation_assistant_ledger=(SELECT message_ordinal FROM entries WHERE message_id=?2) WHERE sequence=?1",params![sequence,message_id.as_str()]).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
             Ok(())
         })?.is_some()
     } else {

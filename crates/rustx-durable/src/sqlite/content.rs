@@ -66,7 +66,7 @@ pub fn canonical_position(
     let position = match locator {
         CanonicalContentLocator::ByMessageId { message_id } => connection
             .query_row_cached(
-                "SELECT position FROM message_ledger WHERE message_id=?1",
+                "SELECT message_ordinal FROM entries WHERE message_id=?1",
                 [message_id.as_str()],
                 |row| row.get::<_, u64>(0),
             )
@@ -79,7 +79,7 @@ pub fn canonical_position(
             }
             let exists: bool = connection
                 .query_row_cached(
-                    "SELECT EXISTS(SELECT 1 FROM message_ledger WHERE position=?1)",
+                    "SELECT EXISTS(SELECT 1 FROM entries WHERE message_ordinal=?1)",
                     [*position],
                     |row| row.get(0),
                 )
@@ -464,7 +464,7 @@ pub(crate) fn message_at(
 ) -> Result<MessageBlock, ConversationStoreError> {
     let json: String = connection
         .query_row_cached(
-            "SELECT message_json FROM message_ledger WHERE position=?1",
+            "SELECT message_json FROM entries WHERE message_ordinal=?1",
             [position],
             |row| row.get(0),
         )
@@ -648,7 +648,7 @@ fn raw_at(
 ) -> Result<BTreeMap<u32, String>, ConversationStoreError> {
     let json: String = connection
         .query_row_cached(
-            "SELECT raw_tool_arguments FROM message_ledger WHERE position=?1",
+            "SELECT raw_tool_arguments FROM entries WHERE message_ordinal=?1",
             [position],
             |row| row.get(0),
         )
@@ -681,7 +681,7 @@ pub fn settle_canonical(
     if !arguments.is_empty() {
         connection
             .execute_cached(
-                "UPDATE message_ledger SET raw_tool_arguments=?2 WHERE message_id=?1",
+                "UPDATE entries SET record=json_set(record,'$.raw_tool_arguments',json(?2)) WHERE message_id=?1",
                 params![
                     message.id().as_str(),
                     super::encode(&arguments, "canonical raw arguments")?
@@ -724,7 +724,7 @@ pub fn store_raw_arguments(
 ) -> Result<(), ConversationStoreError> {
     let raw = std::str::from_utf8(&item.bytes).map_err(|_| invalid())?;
     connection.execute_cached(
-        "UPDATE message_ledger SET raw_tool_arguments=json_set(raw_tool_arguments,?2,?3) WHERE message_id=?1",
+        "UPDATE entries SET record=json_set(record,'$.raw_tool_arguments',json_set(raw_tool_arguments,?2,?3)) WHERE message_id=?1",
         params![item.message_id.as_str(), format!("$.\"{}\"", item.block_index.get()), raw],
     ).map_err(|error| super::sqlite_error(&error, error.to_string()))?;
     Ok(())

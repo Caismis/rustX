@@ -262,7 +262,7 @@ fn position(
 ) -> Result<Option<u64>, ConversationStoreError> {
     find(
         connection,
-        "SELECT position FROM message_ledger WHERE message_id=?1",
+        "SELECT message_ordinal FROM entries WHERE message_id=?1",
         [id.as_str()],
     )
 }
@@ -450,7 +450,7 @@ fn adoption(
         }
         let bytes: Option<Vec<u8>> = connection
             .query_row_cached(
-                "SELECT observation_trace_summary FROM message_ledger WHERE position=?1",
+                "SELECT observation_trace_summary FROM entries WHERE message_ordinal=?1",
                 [position],
                 |row| row.get(0),
             )
@@ -1231,7 +1231,7 @@ fn refresh_raw_bindings(
 ) -> Result<(), ConversationStoreError> {
     let bytes: Option<Vec<u8>> = connection
         .query_row_cached(
-            "SELECT observation_trace_summary FROM message_ledger WHERE position=?1",
+            "SELECT observation_trace_summary FROM entries WHERE message_ordinal=?1",
             [position],
             |row| row.get(0),
         )
@@ -1247,7 +1247,7 @@ fn refresh_raw_bindings(
     if changed {
         connection
             .execute_cached(
-                "UPDATE message_ledger SET observation_trace_summary=?2 WHERE position=?1",
+                "UPDATE entries SET observation_trace_summary=?2 WHERE message_ordinal=?1",
                 params![position, encode(&summary)?],
             )
             .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
@@ -1311,34 +1311,52 @@ pub fn prefer_original_raw(
     Ok(false)
 }
 
-// Optional accepted-input presentation cannot suppress this Assistant's own
-// original C/J fact when the request body read layout is missing.
+/// Keep the producing request on the canonical assistant in the settlement transaction.
+pub fn bind_producing_request(
+    connection: &Connection,
+    event: &RuntimeEventEnvelope,
+) -> Result<(), ConversationStoreError> {
+    let (E::AssistantMessageCommitted { message_id, .. }, Some(attempt), Some(step)) =
+        (&event.event, &event.attempt_id, &event.turn_id)
+    else {
+        return Ok(());
+    };
+    let request: Option<String> = connection.query_row_cached(
+        concat!(
+            "SELECT CASE WHEN count(*)=1 THEN min(r.key) END FROM events e INDEXED BY events_step_kind_idx ",
+            "JOIN document_revisions r ON r.kind='request' AND r.position=e.sequence ",
+            "AND r.scope=(SELECT conversation_id FROM rustx_store WHERE id=1) ",
+            "WHERE e.attempt_key = ",
+            crate::sqlite::event_owner_key::attempt_parameter!("?1"),
+            " AND e.turn_key = (", crate::sqlite::event_owner_key::turn!("?2"),
+            ") AND e.event_kind='model_request_started' AND e.sequence<?3 ",
+            "AND r.content->>'$.snapshot.provisional_message_id'=?4"
+        ),
+        params![attempt.as_str(), step.as_str(), event.sequence, message_id.as_str()],
+        |row| row.get(0),
+    ).map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
+    if let Some(request) = request {
+        connection.execute_cached(
+            "UPDATE entries SET record=json_set(record,'$.producing_request_id',?1) WHERE message_id=?2",
+            params![request, message_id.as_str()],
+        ).map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
+    }
+    Ok(())
+}
+
+// The optional reverse lookup serves request acceptance pages before slice 3.
 fn capture_accepted_relation(
     connection: &Connection,
     event: &RuntimeEventEnvelope,
     message_id: &rustx_types::runtime::identity::MessageId,
 ) -> Result<(), ConversationStoreError> {
-    if let (Some(attempt), Some(step)) = (&event.attempt_id, &event.turn_id) {
-        let start: Option<u64> = connection.query_row_cached(
-            concat!(
-                "SELECT CASE WHEN count(*)=1 THEN min(e.sequence) END FROM events e INDEXED BY events_step_kind_idx ",
-                "JOIN document_revisions r ON r.kind='request' AND r.position=e.sequence ",
-                "AND r.scope=(SELECT conversation_id FROM rustx_store WHERE id=1) ",
-                "WHERE e.attempt_key = ",
-                crate::sqlite::event_owner_key::attempt_parameter!("?1"),
-                " AND e.turn_key = (", crate::sqlite::event_owner_key::turn!("?2"),
-                ") AND e.event_kind='model_request_started' AND e.sequence<?3 ",
-                "AND r.content->>'$.snapshot.provisional_message_id'=?4"
-            ),
-            params![attempt.as_str(), step.as_str(), event.sequence, message_id.as_str()],
-            |row| row.get(0),
-        ).map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-        if let Some(start) = start {
-            connection.execute_cached(
-                "UPDATE message_ledger SET observation_accepted_request=?1 WHERE message_id=?2 AND observation_accepted_request IS NULL",
-                params![start, message_id.as_str()],
-            ).map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-        }
-    }
+    connection.execute_cached(
+        "UPDATE entries AS message SET observation_accepted_request=(
+             SELECT r.position FROM document_revisions r
+             WHERE r.scope=message.conversation_id AND r.kind='request' AND r.key=message.producing_request_id
+             AND r.position<?2)
+         WHERE message_id=?1 AND producing_request_id IS NOT NULL AND observation_accepted_request IS NULL",
+        params![message_id.as_str(), event.sequence],
+    ).map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
     Ok(())
 }

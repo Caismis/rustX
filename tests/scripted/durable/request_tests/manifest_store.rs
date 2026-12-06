@@ -181,7 +181,7 @@ fn request_start_rejects_canonical_trigger_mutation_and_retries_atomically() {
             |r| r.get(0),
         )
         .unwrap();
-    store.lock().unwrap().execute_batch("CREATE TEMP TRIGGER mutate_selected_original AFTER INSERT ON document_revisions WHEN NEW.kind='request' BEGIN UPDATE message_ledger SET message_json=json_set(message_json,'$.content[0].text','corrupt trigger') WHERE position=1; END;").unwrap();
+    store.lock().unwrap().execute_batch("CREATE TEMP TRIGGER mutate_selected_original AFTER INSERT ON document_revisions WHEN NEW.kind='request' BEGIN UPDATE entries SET record=json_set(record,'$.message',json(json_set(message_json,'$.content[0].text','corrupt trigger'))) WHERE message_ordinal=1; END;").unwrap();
     assert!(matches!(
         store.commit_model_turn_start(&[], &snapshot, Utc::now()),
         Err(ConversationStoreError::InvalidReference(_))

@@ -23,7 +23,7 @@ pub fn tool_definition(
         .map(|event| event.sequence);
     let start: Option<u64> = connection
         .query_row_cached(
-            "SELECT observation_accepted_request FROM message_ledger WHERE position=?1",
+            "SELECT r.position FROM entries m LEFT JOIN document_revisions r ON r.scope=m.conversation_id AND r.kind='request' AND r.key=m.producing_request_id WHERE m.message_ordinal=?1",
             [occurrence.ledger_position],
             |row| row.get(0),
         )
@@ -122,7 +122,7 @@ pub fn adoption_page(
     let mut member = connection
         .prepare_cached(
             "SELECT l.message_id = json_extract(e.event_json,'$.event.message_ids[' || ?2 || ']')
-         FROM events e JOIN message_ledger l ON l.position = ?3 WHERE e.sequence = ?1",
+         FROM events e JOIN entries l ON l.message_ordinal = ?3 WHERE e.sequence = ?1",
         )
         .map_err(|error| storage(error.to_string()))?;
     let mut verify = |ordinal| {

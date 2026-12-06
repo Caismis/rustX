@@ -473,33 +473,6 @@ pub fn create_schema(connection: &mut Connection) -> Result<(), ConversationStor
                 PRIMARY KEY(owner_anchor,ordinal),
                 UNIQUE(owner_anchor,model_hash)
             ) WITHOUT ROWID;
-            CREATE TABLE IF NOT EXISTS message_ledger (
-                observation_trace_summary BLOB CHECK(observation_trace_summary IS NULL OR length(observation_trace_summary)<=16384),
-                observation_accepted_request INTEGER,
-                observation_identity_digest BLOB CHECK(observation_identity_digest IS NULL OR length(observation_identity_digest)=32),
-                native_transcript INTEGER,
-                human_activity_at TEXT,
-                human_activity_max_seconds INTEGER,
-                human_activity_max_nanos INTEGER,
-                opening_preview TEXT,
-                ordinary_user INTEGER NOT NULL DEFAULT 0 CHECK(ordinary_user IN (0,1)),
-                ordinary_human INTEGER NOT NULL DEFAULT 0 CHECK(ordinary_human IN (0,1)),
-                title_source_text TEXT CHECK(title_source_text IS NULL OR length(CAST(title_source_text AS BLOB))<=4096),
-                native_todo INTEGER NOT NULL DEFAULT 0 CHECK(native_todo IN (0,1)),
-                todo_publication INTEGER NOT NULL DEFAULT 0 CHECK(todo_publication IN (0,1)),
-                position INTEGER PRIMARY KEY,
-                message_id TEXT NOT NULL UNIQUE,
-                message_json TEXT NOT NULL,
-                raw_tool_arguments TEXT NOT NULL DEFAULT '{}' CHECK(json_valid(raw_tool_arguments))
-            );
-            CREATE UNIQUE INDEX IF NOT EXISTS message_ledger_accepted_request_idx ON message_ledger(observation_accepted_request) WHERE observation_accepted_request IS NOT NULL;
-            CREATE INDEX IF NOT EXISTS message_ledger_first_human_idx ON message_ledger(position) WHERE ordinary_human=1;
-            CREATE UNIQUE INDEX IF NOT EXISTS message_ledger_identity_position_idx ON message_ledger(position,message_id);
-            CREATE UNIQUE INDEX IF NOT EXISTS message_ledger_native_transcript_idx ON message_ledger(native_transcript) WHERE native_transcript IS NOT NULL;
-            CREATE UNIQUE INDEX IF NOT EXISTS message_ledger_tool_result_idx ON message_ledger(
-                json_extract(message_json,'$.occurrence.assistant_message_id'),
-                json_extract(message_json,'$.occurrence.block_index')
-            ) WHERE CASE WHEN json_valid(message_json) THEN json_extract(message_json,'$.role') END='tool';
             CREATE TABLE IF NOT EXISTS bootstrap_identity (
                 occupancy_observation BLOB CHECK(occupancy_observation IS NULL OR length(occupancy_observation)<=16384),
                 id INTEGER PRIMARY KEY CHECK(id=1),
@@ -514,38 +487,6 @@ pub fn create_schema(connection: &mut Connection) -> Result<(), ConversationStor
                 projection_count INTEGER NOT NULL DEFAULT 0 CHECK(projection_count>=0),
                 projection_digest TEXT NOT NULL DEFAULT ''
             );
-            CREATE TABLE IF NOT EXISTS inherited_turn_provenance (
-                observation_turn_display_witness BLOB CHECK(observation_turn_display_witness IS NULL OR length(observation_turn_display_witness)=32),
-                observation_json_witness BLOB CHECK(observation_json_witness IS NULL OR length(observation_json_witness)=32),
-                observation_turn_display BLOB CHECK(observation_turn_display IS NULL OR length(observation_turn_display)<=16384),
-                display_provenance BLOB CHECK(display_provenance IS NULL OR length(display_provenance)<=16384),
-                observation_members BLOB CHECK(observation_members IS NULL OR length(observation_members)<=49152),
-                observation_json BLOB CHECK(observation_json IS NULL OR length(observation_json)<=16384),
-                ordinal INTEGER PRIMARY KEY CHECK(ordinal>=0),
-                payload_digest TEXT NOT NULL,
-                payload TEXT NOT NULL
-            );
-            CREATE UNIQUE INDEX IF NOT EXISTS inherited_turn_identity_idx ON inherited_turn_provenance(json_extract(payload,'$.id.conversation_id'),json_extract(payload,'$.id.attempt_id'));
-            CREATE TABLE IF NOT EXISTS inherited_response_provenance (
-                closing_ledger_position INTEGER NOT NULL UNIQUE,
-                display_provenance BLOB CHECK(display_provenance IS NULL OR length(display_provenance)<=16384),
-                ordinal INTEGER PRIMARY KEY CHECK(ordinal>=0),
-                payload TEXT NOT NULL,
-                payload_digest TEXT NOT NULL
-            );
-            CREATE UNIQUE INDEX IF NOT EXISTS inherited_response_closing_idx ON inherited_response_provenance(json_extract(payload,'$.closing_message_id'));
-            CREATE INDEX IF NOT EXISTS inherited_response_owner_idx ON inherited_response_provenance(json_extract(payload,'$.origin.conversation_id'),json_extract(payload,'$.origin.attempt_id'),ordinal);
-            CREATE TABLE IF NOT EXISTS inherited_message_membership (
-                observation_identity_digest BLOB CHECK(observation_identity_digest IS NULL OR length(observation_identity_digest)=32),
-                observation_membership_witness BLOB CHECK(observation_membership_witness IS NULL OR length(observation_membership_witness)=32),
-                assistant_ledger_position INTEGER NOT NULL UNIQUE,
-                turn_ordinal INTEGER REFERENCES inherited_turn_provenance(ordinal),
-                response_ordinal INTEGER REFERENCES inherited_response_provenance(ordinal),
-                membership_digest TEXT NOT NULL,
-                assistant_message_id TEXT PRIMARY KEY REFERENCES message_ledger(message_id),
-                FOREIGN KEY(assistant_ledger_position,assistant_message_id) REFERENCES message_ledger(position,message_id)
-            );
-            CREATE INDEX IF NOT EXISTS inherited_membership_turn_idx ON inherited_message_membership(turn_ordinal,assistant_message_id);
             CREATE TABLE IF NOT EXISTS projection_checkpoints (
                 checkpoint_id TEXT PRIMARY KEY,
                 candidate_fingerprint TEXT NOT NULL,
@@ -605,11 +546,7 @@ pub fn create_schema(connection: &mut Connection) -> Result<(), ConversationStor
                 lifecycle_key TEXT NOT NULL UNIQUE,
                 terminal_sequence INTEGER
             );
-            CREATE INDEX IF NOT EXISTS message_ledger_transcript_position_idx ON message_ledger(position) WHERE native_transcript IS NOT NULL;
-            CREATE INDEX IF NOT EXISTS message_ledger_todo_idx ON message_ledger(position) WHERE native_todo=1;
-            CREATE INDEX IF NOT EXISTS message_ledger_todo_publication_idx ON message_ledger(position) WHERE todo_publication=1;
-            CREATE INDEX IF NOT EXISTS message_ledger_opening_idx ON message_ledger(position) WHERE ordinary_user=1;
-            CREATE INDEX IF NOT EXISTS message_ledger_human_activity_idx ON message_ledger(position) WHERE human_activity_at IS NOT NULL;
+
 
             "),
         )

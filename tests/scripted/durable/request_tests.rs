@@ -148,7 +148,7 @@ fn invalid_agent_status_metadata_is_rejected_by_durable_decode() {
     let connection = Connection::open(&path).unwrap();
     connection
         .execute(
-            "UPDATE message_ledger SET message_json=?1 WHERE message_id=?2",
+            "UPDATE entries SET record=json_set(record,'$.message',json(?1)) WHERE message_id=?2",
             params![encoded, message_id.as_str()],
         )
         .unwrap();
@@ -2058,7 +2058,7 @@ fn missing_frozen_original_ledger_dependency_fails_closed() {
         connection.execute_batch("PRAGMA foreign_keys=OFF").unwrap();
         connection
             .execute(
-                "DELETE FROM message_ledger WHERE message_id=?1",
+                "DELETE FROM entries WHERE message_id=?1",
                 [missing_message_id.as_str()],
             )
             .unwrap();
@@ -2164,7 +2164,10 @@ fn exact_frozen_request_needs_no_surface_history_replay() {
     store
         .lock()
         .unwrap()
-        .execute("DELETE FROM entries WHERE kind='message'", [])
+        .execute(
+            "UPDATE entries SET record=json_set(record,'$.surface_revision',2) WHERE message_id='seed'",
+            [],
+        )
         .unwrap();
     assert!(
         store

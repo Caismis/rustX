@@ -86,7 +86,7 @@ fn validate_canonical_provenance(
     if expected.ledger_through == 0 {
         return Ok(());
     }
-    let (journal,transcript): (Option<u64>,Option<u64>)=connection.prepare_cached("SELECT h.journal_position,l.native_transcript FROM message_ledger l LEFT JOIN transcript_entries h ON h.ledger_position=l.position WHERE l.position=?1").map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?.query_row([expected.ledger_through],|row|Ok((row.get(0)?,row.get(1)?))).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?.ok_or_else(||storage("native canonical source position missing"))?;
+    let (journal,transcript): (Option<u64>,Option<u64>)=connection.prepare_cached("SELECT h.journal_position,l.native_transcript FROM entries l LEFT JOIN transcript_entries h ON h.ledger_position=l.message_ordinal WHERE l.message_ordinal=?1").map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?.query_row([expected.ledger_through],|row|Ok((row.get(0)?,row.get(1)?))).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?.ok_or_else(||storage("native canonical source position missing"))?;
     let journal = journal.ok_or_else(|| storage("native canonical cut provenance unavailable"))?;
     if journal > expected.read.journal
         || transcript.is_some_and(|position| position > expected.read.transcript)
@@ -568,7 +568,7 @@ pub fn message(
     connection: &Connection,
     message_id: &rustx_types::runtime::identity::MessageId,
 ) -> Result<Option<MessageHeader>, ConversationStoreError> {
-    let bytes:Option<Vec<u8>>=connection.query_row_cached("SELECT h.header_json FROM message_ledger m JOIN transcript_entries h ON h.reference_kind='message' AND h.reference_id=m.message_id WHERE m.message_id=?1",[message_id.as_str()],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
+    let bytes:Option<Vec<u8>>=connection.query_row_cached("SELECT h.header_json FROM entries m JOIN transcript_entries h ON h.reference_kind='message' AND h.reference_id=m.message_id WHERE m.message_id=?1",[message_id.as_str()],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
     bytes
         .map(|bytes| {
             if bytes.len() > HEADER_ENCODED_MAX {
@@ -1266,8 +1266,8 @@ pub fn tool_occurrence_receipt(
         | RuntimeEvent::ToolExecutionFailed { tool_call_id, .. } => tool_call_id,
         RuntimeEvent::ToolMessageCommitted { message_id, .. } => {
             let occurrence: Option<(u64,u32)> = connection.query_row_cached(
-                "SELECT a.position,json_extract(r.message_json,'$.occurrence.block_index')
-                 FROM message_ledger r JOIN message_ledger a ON a.message_id=json_extract(r.message_json,'$.occurrence.assistant_message_id')
+                "SELECT a.message_ordinal,json_extract(r.message_json,'$.occurrence.block_index')
+                 FROM entries r JOIN entries a ON a.message_id=json_extract(r.message_json,'$.occurrence.assistant_message_id')
                  WHERE r.message_id=?1 AND json_extract(r.message_json,'$.role')='tool'", [message_id.as_str()],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             ).optional().map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
@@ -1337,7 +1337,7 @@ pub fn surface_boundaries(
     }
     let total: u64 = connection
         .query_row_cached(
-            "SELECT COUNT(*) FROM message_ledger WHERE ordinary_user=1 AND position<=?1",
+            "SELECT COUNT(message_ordinal) FROM entries WHERE ordinary_user=1 AND message_ordinal<=?1",
             [through.get()],
             |row| row.get(0),
         )
@@ -1349,10 +1349,10 @@ pub fn surface_boundaries(
     }
     let mut statement = connection
         .prepare_cached(
-            "SELECT m.position, h.header_json FROM message_ledger m
-             LEFT JOIN transcript_entries h ON h.ledger_position=m.position AND h.reference_kind='message'
-             WHERE m.ordinary_user=1 AND m.position<=?1
-             ORDER BY m.position LIMIT ?2 OFFSET ?3",
+            "SELECT m.message_ordinal, h.header_json FROM entries m
+             LEFT JOIN transcript_entries h ON h.ledger_position=m.message_ordinal AND h.reference_kind='message'
+             WHERE m.ordinary_user=1 AND m.message_ordinal<=?1
+             ORDER BY m.message_ordinal LIMIT ?2 OFFSET ?3",
         )
         .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
     let rows = statement

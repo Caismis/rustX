@@ -100,9 +100,9 @@ impl Owner {
                 ],
             ),
             (
-                "message_ledger",
+                "entries",
                 vec![
-                    ("position", Domain::Ledger),
+                    ("message_ordinal", Domain::Ledger),
                     ("native_transcript", Domain::Transcript),
                 ],
             ),
@@ -113,7 +113,6 @@ impl Owner {
                     ("position", Domain::TranscriptEntry),
                 ],
             ),
-            ("entries", vec![("position", Domain::Ledger)]),
             ("document_revisions", vec![("position", Domain::Journal)]),
         ] {
             // xinfo preserves SQLite's logical column ordinals across virtual columns.
@@ -210,7 +209,7 @@ impl Owner {
                 PreUpdateCase::Unknown => true,
             })
         } else {
-            table.starts_with("inherited_")
+            false
         };
         if invalidates {
             self.invalidate();

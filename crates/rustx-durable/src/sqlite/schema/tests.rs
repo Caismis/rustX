@@ -118,7 +118,7 @@ fn physical_pages_preserve_blob_limits_and_overflow_payloads() {
             [&header],
         )
         .unwrap();
-    connection.execute("INSERT INTO message_ledger(position,message_id,message_json) VALUES(1,'large-message',?1)", [&body]).unwrap();
+    connection.execute("INSERT INTO entries(conversation_id,position,context,kind,at,record) SELECT conversation_id,1,1,'message',0,json_object('id','large-message','message_ordinal',1,'surface_revision',1,'message',json(?1)) FROM rustx_store WHERE id=1", [&body]).unwrap();
     let restored_header: Vec<u8> = connection
         .query_row(
             "SELECT header_json FROM transcript_entries WHERE position=1",
@@ -128,7 +128,7 @@ fn physical_pages_preserve_blob_limits_and_overflow_payloads() {
         .unwrap();
     let restored_body: String = connection
         .query_row(
-            "SELECT message_json FROM message_ledger WHERE position=1",
+            "SELECT message_json FROM entries WHERE message_ordinal=1",
             [],
             |r| r.get(0),
         )
@@ -143,7 +143,7 @@ fn physical_pages_preserve_blob_limits_and_overflow_payloads() {
             )
             .is_err()
     );
-    for table in ["transcript_entries", "message_ledger"] {
+    for table in ["transcript_entries", "entries"] {
         let overflow: i64 = connection
             .query_row(
                 "SELECT count(*) FROM dbstat WHERE name=?1 AND pagetype='overflow'",
@@ -161,7 +161,7 @@ fn physical_pages_preserve_blob_limits_and_overflow_payloads() {
     drop(store);
     let reopened = Connection::open(path).unwrap();
     let restored: (Vec<u8>, String) = reopened.query_row(
-        "SELECT (SELECT header_json FROM transcript_entries WHERE position=1), (SELECT message_json FROM message_ledger WHERE position=1)",
+        "SELECT (SELECT header_json FROM transcript_entries WHERE position=1), (SELECT message_json FROM entries WHERE message_ordinal=1)",
         [], |row| Ok((row.get(0)?, row.get(1)?)),
     ).unwrap();
     assert_eq!(restored, (header, body));
@@ -179,7 +179,7 @@ fn checkpoint_window_preserves_a_slow_reader_and_closes_cleanly() {
     reader.execute_batch("BEGIN").unwrap();
     let count = || {
         reader
-            .query_row("SELECT count(*) FROM message_ledger", [], |row| {
+            .query_row("SELECT COUNT(message_ordinal) FROM entries", [], |row| {
                 row.get::<_, u64>(0)
             })
             .unwrap()

@@ -57,7 +57,7 @@ pub struct Owner {
 }
 impl Owner {
     pub fn new(connection: &Connection) -> Result<Arc<Self>, ConversationStoreError> {
-        let mut statement = connection.prepare("SELECT cid,name FROM pragma_table_xinfo('message_ledger') WHERE name IN ('position','message_id') ORDER BY name")
+        let mut statement = connection.prepare("SELECT cid,name FROM pragma_table_xinfo('entries') WHERE name IN ('message_ordinal','message_id') ORDER BY name")
             .map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?;
         let columns = statement
             .query_map([], |row| row.get::<_, i32>(0))
@@ -118,7 +118,7 @@ impl Owner {
     pub fn observe(&self, table: &str, change: &PreUpdateCase) {
         let invalidates = match (table, change) {
             (
-                "message_ledger",
+                "entries",
                 PreUpdateCase::Update {
                     old_value_accessor: old,
                     new_value_accessor: new,
@@ -153,7 +153,7 @@ impl Owner {
             }),
             (_, PreUpdateCase::Unknown)
             | (
-                "message_ledger"
+                "entries"
                 | "rustx_store"
                 | "projection_head"
                 | "projection_checkpoints"
@@ -163,7 +163,7 @@ impl Owner {
             _ => false,
         };
         if invalidates
-            && table == "message_ledger"
+            && table == "entries"
             && match change {
                 PreUpdateCase::Insert(new) => new.get_query_depth() != 0,
                 PreUpdateCase::Update { .. }

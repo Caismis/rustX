@@ -359,7 +359,7 @@ async fn t08_t14_t19_delivery_corruption_and_failed_tool_keep_native_authority()
     let diagnostic = rusqlite::Connection::open(&path).unwrap();
     diagnostic
         .execute(
-            "UPDATE message_ledger SET message_json='{}' WHERE position=2",
+            "UPDATE entries SET record=json_set(record,'$.message',json('{}')) WHERE message_ordinal=2",
             [],
         )
         .unwrap();
@@ -369,7 +369,7 @@ async fn t08_t14_t19_delivery_corruption_and_failed_tool_keep_native_authority()
     ));
     diagnostic
         .execute(
-            "UPDATE message_ledger SET message_json=?1 WHERE position=2",
+            "UPDATE entries SET record=json_set(record,'$.message',json(?1)) WHERE message_ordinal=2",
             [serde_json::to_string(&originals[0]).unwrap()],
         )
         .unwrap();

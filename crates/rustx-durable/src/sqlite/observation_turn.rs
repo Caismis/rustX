@@ -141,7 +141,7 @@ pub fn prepare(
         }
         let cursor: Option<u64> = connection
             .query_row_cached(
-                "SELECT native_transcript FROM message_ledger WHERE position=?1",
+                "SELECT native_transcript FROM entries WHERE message_ordinal=?1",
                 [position],
                 |row| row.get(0),
             )
@@ -392,7 +392,7 @@ pub fn seed(
             .ok_or_else(|| storage("turn ordinal exceeds protocol range"))?;
         let bytes: Option<Vec<u8>> = connection
             .query_row(
-                "SELECT observation_members FROM inherited_turn_provenance WHERE ordinal=?1",
+                "SELECT observation_members FROM document_revisions WHERE kind='turn_provenance' AND scope=(SELECT conversation_id FROM rustx_store WHERE id=1) AND provenance_ordinal=?1",
                 [ordinal],
                 |row| row.get(0),
             )
@@ -469,7 +469,7 @@ fn canonical_position(
 ) -> Result<u64, ConversationStoreError> {
     connection
         .query_row_cached(
-            "SELECT position FROM message_ledger WHERE message_id=?1",
+            "SELECT message_ordinal FROM entries WHERE message_id=?1",
             [id.as_str()],
             |row| row.get(0),
         )
@@ -604,7 +604,7 @@ pub fn by_identity(
     let ordinal = if let Some(ordinal) = local {
         ordinal
     } else {
-        let inherited:u64=connection.query_row("SELECT ordinal FROM inherited_turn_provenance INDEXED BY inherited_turn_identity_idx WHERE json_extract(payload,'$.id.conversation_id')=?1 AND json_extract(payload,'$.id.attempt_id')=?2",params![id.conversation_id.as_str(),id.attempt_id.as_str()],|row|row.get(0)).map_err(|_|ConversationStoreError::InvalidReference("turn absent from this conversation".into()))?;
+        let inherited:u64=connection.query_row("SELECT provenance_ordinal FROM document_revisions WHERE kind='turn_provenance' AND scope=(SELECT conversation_id FROM rustx_store WHERE id=1) AND json_extract(provenance_payload,'$.id.conversation_id')=?1 AND json_extract(provenance_payload,'$.id.attempt_id')=?2",params![id.conversation_id.as_str(),id.attempt_id.as_str()],|row|row.get(0)).map_err(|_|ConversationStoreError::InvalidReference("turn absent from this conversation".into()))?;
         inherited
             .checked_add(1)
             .ok_or(ConversationStoreError::InvalidContentRange)?

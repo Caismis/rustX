@@ -17,8 +17,7 @@ fn t08_t12_t14_t19_giant_native_membership_witness_binds_exact_numeric_c() {
     let original = "native-member🙂水".repeat(70_000);
     let inherited = member_completed_lineage(&original);
     let mut canonical = inherited.canonical().to_vec();
-    // A real independent User C has no Assistant membership row of its own,
-    // so the negative reaches the paired native FK rather than UNIQUE(L).
+    // An independent user entry has no inherited Assistant membership.
     canonical.push(user_message("other-native-position", "Other body"));
     // Import all actual immutable C together. This proof never asks the native
     // model working set to materialize the giant original closing identity.
@@ -58,13 +57,12 @@ fn t08_t12_t14_t19_giant_native_membership_witness_binds_exact_numeric_c() {
         .authorizer(None::<fn(rusqlite::hooks::AuthContext<'_>) -> rusqlite::hooks::Authorization>)
         .unwrap();
     let connection = store.lock().unwrap();
-    let error = connection.execute("UPDATE inherited_message_membership SET assistant_ledger_position=3 WHERE assistant_ledger_position=2",[]).unwrap_err();
-    assert!(
-        matches!(error, rusqlite::Error::SqliteFailure(ref code, _) if code.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_FOREIGNKEY),
-        "native composite FK remains authoritative: {error}"
-    );
-    connection.execute_batch("PRAGMA foreign_keys=OFF").unwrap();
-    connection.execute("UPDATE inherited_message_membership SET assistant_ledger_position=3 WHERE assistant_ledger_position=2",[]).unwrap();
+    connection.execute(
+        "UPDATE entries SET record=json_set(record,'$.inherited',json((SELECT record->'$.inherited' FROM entries WHERE message_ordinal=2))),
+         observation_membership_digest=(SELECT observation_membership_digest FROM entries WHERE message_ordinal=2),
+         observation_membership_witness=(SELECT observation_membership_witness FROM entries WHERE message_ordinal=2) WHERE message_ordinal=3",
+        [],
+    ).unwrap();
     assert!(
         crate::durable::sqlite::observation_membership::validate(&connection, 3).is_err(),
         "another valid C cannot inherit the old native identity witness"
@@ -73,7 +71,7 @@ fn t08_t12_t14_t19_giant_native_membership_witness_binds_exact_numeric_c() {
 #[test]
 fn t10_t14_t19_membership_read_witness_failure_preserves_native_lineage() {
     let store = store();
-    store.lock().unwrap().execute_batch("CREATE TRIGGER membership_read_fault BEFORE UPDATE OF observation_membership_witness ON inherited_message_membership BEGIN SELECT RAISE(FAIL,'optional membership witness'); END;").unwrap();
+    store.lock().unwrap().execute_batch("CREATE TRIGGER membership_read_fault BEFORE UPDATE OF observation_membership_witness ON entries BEGIN SELECT RAISE(FAIL,'optional membership witness'); END;").unwrap();
     let seed = member_completed_lineage("native-member-witness-fault");
     store.initialize_lineage(&seed).unwrap();
     assert_eq!(store.load_canonical().unwrap().as_slice(), seed.canonical());
@@ -82,7 +80,7 @@ fn t10_t14_t19_membership_read_witness_failure_preserves_native_lineage() {
         store.load_inherited_responses().unwrap(),
         seed.completed_responses()
     );
-    assert!(store.lock().unwrap().query_row("SELECT observation_membership_witness IS NULL FROM inherited_message_membership WHERE assistant_ledger_position=2",[],|row|row.get::<_,bool>(0)).unwrap());
+    assert!(store.lock().unwrap().query_row("SELECT observation_membership_witness IS NULL FROM entries WHERE message_ordinal=2",[],|row|row.get::<_,bool>(0)).unwrap());
     let cut = store.observation_read_cut().unwrap();
     let error = store.observation_transcript_process(&cut, 2).unwrap_err();
     assert!(matches!(
@@ -117,7 +115,11 @@ pub(super) fn corrupt_selected_membership_metadata(
             .unwrap();
         connection
             .execute(
-                &format!("UPDATE {table} SET {column}=?1 WHERE {key}=2"),
+                &if column == "membership_digest" {
+                    format!("UPDATE {table} SET record=json_set(record,'$.inherited.digest',?1) WHERE {key}=2")
+                } else {
+                    format!("UPDATE {table} SET {column}=?1 WHERE {key}=2")
+                },
                 [oversized],
             )
             .unwrap();
@@ -152,22 +154,18 @@ fn t08_t14_t19_membership_sql_bounds_reject_corruption_before_metadata_allocatio
     store.initialize_lineage(&seed).unwrap();
     let cut = store.observation_read_cut().unwrap();
     let cases = [
-        ("message_ledger", "observation_identity_digest", "position"),
+        ("entries", "observation_identity_digest", "message_ordinal"),
         (
-            "inherited_message_membership",
-            "observation_identity_digest",
-            "assistant_ledger_position",
+            "entries",
+            "observation_membership_digest",
+            "message_ordinal",
         ),
         (
-            "inherited_message_membership",
+            "entries",
             "observation_membership_witness",
-            "assistant_ledger_position",
+            "message_ordinal",
         ),
-        (
-            "inherited_message_membership",
-            "membership_digest",
-            "assistant_ledger_position",
-        ),
+        ("entries", "membership_digest", "message_ordinal"),
     ];
     for (table, column, key) in cases {
         let original = corrupt_selected_membership_metadata(&store, table, column, key);
@@ -188,7 +186,11 @@ fn t08_t14_t19_membership_sql_bounds_reject_corruption_before_metadata_allocatio
                 .unwrap();
             connection
                 .execute(
-                    &format!("UPDATE {table} SET {column}=?1 WHERE {key}=2"),
+                    &if column == "membership_digest" {
+                    format!("UPDATE {table} SET record=json_set(record,'$.inherited.digest',?1) WHERE {key}=2")
+                } else {
+                    format!("UPDATE {table} SET {column}=?1 WHERE {key}=2")
+                },
                     [original],
                 )
                 .unwrap();
@@ -287,7 +289,7 @@ fn t08_t12_t14_t19_selected_delivery_reads_the_numeric_giant_owner() {
     store
         .lock()
         .unwrap()
-        .execute_batch("UPDATE message_ledger SET message_json='{}' WHERE position=2;")
+        .execute_batch("UPDATE entries SET record=json_set(record,'$.message',json('{}')) WHERE message_ordinal=2;")
         .unwrap();
     assert!(matches!(
         store.observation_file_delivery(&locator, 0),

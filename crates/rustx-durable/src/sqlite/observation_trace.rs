@@ -10,6 +10,7 @@ use crate::observation::{
 use crate::sqlite::statements::FixedStatements;
 mod canonical;
 mod event;
+pub(super) use event::bind_producing_request;
 mod inspection;
 mod request;
 pub(super) use request::previous_primary;
@@ -546,7 +547,7 @@ pub fn canonical(
     canonical_fields_ready(connection, cut, position)?;
     let bytes: Option<Option<Vec<u8>>> = connection
         .query_row_cached(
-            "SELECT observation_trace_summary FROM message_ledger WHERE position=?1",
+            "SELECT observation_trace_summary FROM entries WHERE message_ordinal=?1",
             [position],
             |row| row.get(0),
         )

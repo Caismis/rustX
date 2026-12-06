@@ -16,11 +16,10 @@ pub(super) mod tools;
 pub mod transcript;
 
 #[cfg(any(test, feature = "test-hooks"))]
-use self::ledger::append_message_ledger;
 use self::ledger::{
-    append_seeded_ledger_message, append_surface_entry, append_transcript_reference,
-    ensure_surface_head, load_head, load_message, load_surface_history, load_transcript_reference,
-    reconstruct_surface, replay_surface_history, update_surface_head,
+    append_seeded_ledger_message, append_transcript_reference, ensure_surface_head, load_head,
+    load_message, load_surface_history, load_transcript_reference, reconstruct_surface,
+    replay_surface_history, update_surface_head,
 };
 use self::transcript::{
     inherited_transcript_through, load_canonical_rows, load_transcript_item, load_transcript_page,
@@ -155,7 +154,7 @@ impl CanonicalStore for SqliteConversationStore {
         let connection = self.lock()?;
         let row: Option<(String, String)> = connection
             .query_row_cached(
-                "SELECT message_id,message_json FROM message_ledger INDEXED BY message_ledger_todo_publication_idx WHERE todo_publication=1 ORDER BY position DESC LIMIT 1",
+                "SELECT message_id,message_json FROM entries INDEXED BY entries_todo_publication_idx WHERE todo_publication=1 ORDER BY message_ordinal DESC LIMIT 1",
                 [],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
@@ -333,7 +332,9 @@ impl CanonicalStore for SqliteConversationStore {
             provenance::verify_seed_membership(&transaction, seed)?;
         } else {
             let existing: i64 = transaction
-                .query_row("SELECT COUNT(*) FROM message_ledger", [], |row| row.get(0))
+                .query_row("SELECT COUNT(message_ordinal) FROM entries", [], |row| {
+                    row.get(0)
+                })
                 .map_err(|error| {
                     crate::sqlite::sqlite_error(&error, format!("bootstrap ledger probe: {error}"))
                 })?;
@@ -343,18 +344,21 @@ impl CanonicalStore for SqliteConversationStore {
                 ));
             }
             ensure_surface_head(&transaction)?;
-            // The two parts of the seed go to their two durable homes, in two
-            // passes rather than one, because they are not the same order:
-            // the Ledger is written in canonical commit order, and a
-            // compaction summary the source produced *last* is the fact its
-            // Surface shows *first*. Fusing the passes would force one order
-            // on both and reproduce neither.
             let append_terminals =
                 |predecessor: Option<&MessageId>| -> Result<(), ConversationStoreError> {
                     for (index, turn) in seed.turns().iter().enumerate() {
                         if turn.process_message_ids.is_empty()
                             && turn.preceding_message_id.as_ref() == predecessor
                         {
+                            crate::records::entries::append_entry(
+                                &transaction,
+                                &self.conversation_id,
+                                crate::records::entries::EntryContext::None,
+                                "inherited_turn",
+                                None,
+                                chrono::Utc::now().timestamp_millis(),
+                                &serde_json::json!({"provenance_id": index.to_string()}),
+                            )?;
                             append_transcript_reference(
                                 &transaction,
                                 "inherited_turn",
@@ -365,9 +369,14 @@ impl CanonicalStore for SqliteConversationStore {
                     Ok(())
                 };
             append_terminals(None)?;
-            for message in messages {
-                append_seeded_ledger_message(&transaction, message)?;
-                append_terminals(Some(&rustx_conversation::message_id_of(message)))?;
+            let mut revision = SurfaceRevision::INITIAL;
+            for (message, SurfaceOp::Append { message_id }) in
+                messages.iter().zip(seed.surface_history())
+            {
+                debug_assert_eq!(message.id(), message_id);
+                revision = revision.next();
+                append_seeded_ledger_message(&transaction, message, revision)?;
+                append_terminals(Some(message_id))?;
             }
             for item in seed.raw_tool_arguments() {
                 content::store_raw_arguments(&transaction, item)?;
@@ -377,7 +386,7 @@ impl CanonicalStore for SqliteConversationStore {
                     .ok_or_else(|| storage("raw Tool canonical source missing"))?;
                 let position: u64 = transaction
                     .query_row_cached(
-                        "SELECT position FROM message_ledger WHERE message_id=?1",
+                        "SELECT message_ordinal FROM entries WHERE message_id=?1",
                         [item.message_id.as_str()],
                         |row| row.get(0),
                     )
@@ -391,12 +400,6 @@ impl CanonicalStore for SqliteConversationStore {
                         message,
                     )
                 })?;
-            }
-            // A validated seed introduces each canonical message once, in Ledger order.
-            let mut revision = SurfaceRevision::INITIAL;
-            for SurfaceOp::Append { message_id } in seed.surface_history() {
-                revision = revision.next();
-                append_surface_entry(&transaction, revision, message_id)?;
             }
             if revision != SurfaceRevision::INITIAL {
                 update_surface_head(&transaction, revision, 0)?;
@@ -504,8 +507,8 @@ impl CanonicalStore for SqliteConversationStore {
         };
         let mut statement = connection
             .prepare(
-                "SELECT message_json FROM message_ledger
-                 ORDER BY position LIMIT ?1",
+                "SELECT message_json FROM entries WHERE message_ordinal IS NOT NULL
+                 ORDER BY message_ordinal LIMIT ?1",
             )
             .map_err(|error| {
                 crate::sqlite::sqlite_error(&error, format!("bootstrap history query: {error}"))
@@ -569,7 +572,7 @@ impl CanonicalStore for SqliteConversationStore {
                     json_extract(message_json, '$.role') = 'user'
                     AND json_extract(message_json, '$.source') = 'human'
                     AND json_extract(message_json, '$.kind') = 'message'
-             FROM message_ledger WHERE message_id = ?1",
+             FROM entries WHERE message_id = ?1",
             )
             .map_err(|error| {
                 crate::sqlite::sqlite_error(&error, format!("Ledger input authorship: {error}"))
@@ -636,7 +639,7 @@ impl CanonicalStore for SqliteConversationStore {
         let position = content::canonical_position(&connection, locator)?;
         let revision: Option<u64> = connection
             .query_row(
-                "SELECT e.position FROM entries e WHERE e.conversation_id=(SELECT conversation_id FROM rustx_store WHERE id=1) AND e.position=?1 AND e.context=1 AND e.kind='message'",
+                "SELECT message_ordinal FROM entries WHERE conversation_id=(SELECT conversation_id FROM rustx_store WHERE id=1) AND surface_revision=?1",
                 [position],
                 |row| row.get(0),
             )
@@ -651,7 +654,7 @@ impl CanonicalStore for SqliteConversationStore {
         let revision: Option<i64> = self
             .lock()?
             .query_row(
-                "SELECT position FROM message_ledger WHERE message_id=?1 AND EXISTS(SELECT 1 FROM entries e WHERE e.conversation_id=(SELECT conversation_id FROM rustx_store WHERE id=1) AND e.position=message_ledger.position AND e.context=1 AND e.kind='message')",
+                "SELECT message_ordinal FROM entries WHERE message_id=?1 AND surface_revision IS NOT NULL",
                 [message_id.as_str()],
                 |row| row.get(0),
             )
@@ -703,7 +706,7 @@ impl CanonicalStore for SqliteConversationStore {
     ) -> Result<MessageId, ConversationStoreError> {
         let connection = self.lock()?;
         let position = content::canonical_position(&connection, locator)?;
-        let id:Option<String>=connection.query_row("SELECT message_id FROM message_ledger WHERE ordinary_user=1 AND position<=?1 AND position=?2",params![seq_to_i64(boundary_revision.get())?,position],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
+        let id:Option<String>=connection.query_row("SELECT message_id FROM entries WHERE ordinary_user=1 AND message_ordinal<=?1 AND message_ordinal=?2",params![seq_to_i64(boundary_revision.get())?,position],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
         id.map(MessageId::new).ok_or_else(|| {
             ConversationStoreError::InvalidReference(
                 "Surface boundary locator/revision mismatch".into(),
@@ -719,7 +722,7 @@ impl CanonicalStore for SqliteConversationStore {
         let position = content::canonical_position(&connection, locator)?;
         let id: Option<String> = connection
             .query_row(
-                "SELECT message_id FROM message_ledger WHERE position<=?1 AND position=?2",
+                "SELECT message_id FROM entries WHERE message_ordinal<=?1 AND message_ordinal=?2",
                 params![seq_to_i64(boundary_revision.get())?, position],
                 |row| row.get(0),
             )
@@ -968,7 +971,7 @@ impl CanonicalStore for SqliteConversationStore {
         let after = after_position.unwrap_or(0);
         let limit = i64::try_from(limit).map_err(|_| storage("page limit is too large"))?;
         let mut statement = connection
-            .prepare("SELECT position,message_json,message_id FROM message_ledger WHERE position > ?1 ORDER BY position LIMIT ?2")
+            .prepare("SELECT message_ordinal,message_json,message_id FROM entries WHERE message_ordinal > ?1 ORDER BY message_ordinal LIMIT ?2")
             .map_err(|error| crate::sqlite::sqlite_error(&error,format!("canonical page: {error}")))?;
         let mut rows = statement.query(params![after, limit]).map_err(|error| {
             crate::sqlite::sqlite_error(&error, format!("canonical page query: {error}"))
@@ -1035,7 +1038,7 @@ impl CanonicalStore for SqliteConversationStore {
             .prepare(
                 "SELECT t.position,t.native_reference_kind,t.native_reference_id FROM transcript_entries t
              WHERE (t.native_reference_kind='message' AND EXISTS
-               (SELECT 1 FROM message_ledger m WHERE m.message_id=t.native_reference_id)
+               (SELECT 1 FROM entries m WHERE m.message_id=t.native_reference_id)
                AND (t.position<=?1 OR t.native_reference_id IN (SELECT value FROM json_each(?2))))
              OR (t.native_reference_kind='inherited_turn' AND t.position<=?1)
              OR (t.native_reference_kind IN ('interaction_event','configuration_event','attempt_terminal') AND EXISTS
@@ -1172,7 +1175,7 @@ pub fn canonical_observation_batch(
     for (id, _) in items {
         let position: u64 = connection
             .query_row_cached(
-                "SELECT position FROM message_ledger WHERE message_id=?1",
+                "SELECT message_ordinal FROM entries WHERE message_id=?1",
                 [id.as_str()],
                 |row| row.get(0),
             )
@@ -1231,7 +1234,7 @@ pub struct CanonicalSourceScalars {
 // Each timed human row carries the greatest timestamp through its position.
 // Seeking the last such row preserves max-time semantics at any historical cut,
 // including out-of-order timestamps, without scanning later history by time.
-pub const HUMAN_ACTIVITY_SQL: &str = "SELECT human_activity_max_seconds,human_activity_max_nanos FROM message_ledger INDEXED BY message_ledger_human_activity_idx WHERE human_activity_at IS NOT NULL AND position<=?1 ORDER BY position DESC LIMIT 1";
+pub const HUMAN_ACTIVITY_SQL: &str = "SELECT human_activity_max_seconds,human_activity_max_nanos FROM entries INDEXED BY entries_human_activity_idx WHERE human_activity_at IS NOT NULL AND message_ordinal<=?1 ORDER BY message_ordinal DESC LIMIT 1";
 
 pub fn complete_canonical_scalars(
     connection: &Connection,
@@ -1244,10 +1247,10 @@ pub fn complete_canonical_scalars(
         .optional()
         .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
     let opening: Option<Option<String>> = connection.query_row_cached(
-        "SELECT opening_preview FROM message_ledger INDEXED BY message_ledger_opening_idx WHERE ordinary_user=1 AND position<=?1 ORDER BY position LIMIT 1",
+        "SELECT opening_preview FROM entries INDEXED BY entries_opening_idx WHERE ordinary_user=1 AND message_ordinal<=?1 ORDER BY message_ordinal LIMIT 1",
         [cut.ledger_through], |row| row.get(0),
     ).optional().map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?;
-    let first_human_position = connection.query_row_cached("SELECT position FROM message_ledger INDEXED BY message_ledger_first_human_idx WHERE ordinary_human=1 AND position<=?1 ORDER BY position LIMIT 1",[cut.ledger_through],|row|row.get::<_,u64>(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
+    let first_human_position = connection.query_row_cached("SELECT message_ordinal FROM entries INDEXED BY entries_first_human_idx WHERE ordinary_human=1 AND message_ordinal<=?1 ORDER BY message_ordinal LIMIT 1",[cut.ledger_through],|row|row.get::<_,u64>(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
     Ok(CanonicalSourceScalars {
         human_activity_at: activity
             .map(|(seconds, nanos)| {
@@ -1325,7 +1328,7 @@ pub fn ordinary_user_by_id(
     id: &MessageId,
 ) -> Result<bool, ConversationStoreError> {
     connection
-        .prepare_cached("SELECT ordinary_user FROM message_ledger WHERE message_id=?1")
+        .prepare_cached("SELECT ordinary_user FROM entries WHERE message_id=?1")
         .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?
         .query_row([id.as_str()], |row| row.get(0))
         .optional()
@@ -1365,10 +1368,9 @@ pub fn append_assistant_history_fixture(
         }
         let message = MessageBlock::Assistant(assistant.clone());
         validate_canonical_event_for_message(&message, &event.event)?;
-        append_message_ledger(&transaction, &message, None)?;
         head.active_message_ids.push(assistant.id.clone());
         head.revision = head.revision.next();
-        append_surface_entry(&transaction, head.revision, &assistant.id)?;
+        append_seeded_ledger_message(&transaction, &message, head.revision)?;
         persist_event_tx(
             &store.conn.event_guard,
             &transaction,
@@ -1528,15 +1530,15 @@ impl SqliteConversationStore {
         match locator {
             CanonicalContentLocator::ByMessageId { message_id } => select_ordinary_human_boundary(
                 &connection,
-                "SELECT message_id,position,position FROM message_ledger
-                 WHERE message_id=?1 AND ordinary_human=1 AND EXISTS(SELECT 1 FROM entries e WHERE e.conversation_id=(SELECT conversation_id FROM rustx_store WHERE id=1) AND e.position=message_ledger.position AND e.context=1 AND e.kind='message')",
+                "SELECT message_id,message_ordinal,surface_revision FROM entries
+                 WHERE message_id=?1 AND ordinary_human=1 AND surface_revision IS NOT NULL",
                 [message_id.as_str()],
             ),
             CanonicalContentLocator::ByLedgerPosition { position } => {
                 select_ordinary_human_boundary(
                     &connection,
-                    "SELECT message_id,position,position FROM message_ledger
-                 WHERE position=?1 AND ordinary_human=1 AND EXISTS(SELECT 1 FROM entries e WHERE e.conversation_id=(SELECT conversation_id FROM rustx_store WHERE id=1) AND e.position=message_ledger.position AND e.context=1 AND e.kind='message')",
+                    "SELECT message_id,message_ordinal,surface_revision FROM entries
+                 WHERE message_ordinal=?1 AND ordinary_human=1 AND surface_revision IS NOT NULL",
                     [position],
                 )
             }
@@ -1551,11 +1553,11 @@ impl SqliteConversationStore {
         let connection = self.lock()?;
         select_ordinary_human_boundary(
             &connection,
-            "SELECT message_id,position,position
-             FROM message_ledger INDEXED BY message_ledger_first_human_idx
-             WHERE ordinary_human=1 AND position>(SELECT message_count FROM bootstrap_identity WHERE id=1)
-                 AND EXISTS(SELECT 1 FROM entries e WHERE e.conversation_id=(SELECT conversation_id FROM rustx_store WHERE id=1) AND e.position=message_ledger.position AND e.context=1 AND e.kind='message')
-             ORDER BY position LIMIT 1",
+            "SELECT message_id,message_ordinal,surface_revision
+             FROM entries INDEXED BY entries_first_human_idx
+             WHERE ordinary_human=1 AND message_ordinal>(SELECT message_count FROM bootstrap_identity WHERE id=1)
+                 AND surface_revision IS NOT NULL
+             ORDER BY message_ordinal LIMIT 1",
         [],
         )
     }
@@ -1723,7 +1725,7 @@ fn prefix_cut(
     // Pending frontier; presentation pins the mutable-body epoch.
     let transcript: Option<i64> = connection
         .query_row_cached(
-            "SELECT MAX(native_transcript) FROM message_ledger WHERE position<=?1",
+            "SELECT MAX(native_transcript) FROM entries WHERE message_ordinal<=?1",
             [seq_to_i64(ledger_through)?],
             |row| row.get(0),
         )
@@ -1767,7 +1769,7 @@ fn prefix_cut(
 
 /// The canonical message identity and recorded Journal frontier of one Ledger
 /// position. Both lookups are primary/unique index seeks.
-const MESSAGE_FRONTIER_SQL: &str = "SELECT l.message_id,t.journal_position FROM message_ledger l LEFT JOIN transcript_entries t ON t.ledger_position=l.position WHERE l.position=?1";
+const MESSAGE_FRONTIER_SQL: &str = "SELECT l.message_id,t.journal_position FROM entries l LEFT JOIN transcript_entries t ON t.ledger_position=l.message_ordinal WHERE l.message_ordinal=?1";
 
 /// Direct message facts carry the exact Attempt identity in an indexed
 /// generated column.

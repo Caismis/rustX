@@ -119,7 +119,7 @@ fn native_tool_page_keeps_one_snapshot_and_rechecks_after_external_changes() {
     let competing = writer.clone();
     super::super::observation_tools::probe_after_associations(move || {
         assert_eq!(competing.lock().unwrap().execute(
-            "UPDATE message_ledger SET raw_tool_arguments=json_set(raw_tool_arguments,'$.\"0\"',?1) WHERE position=1",
+            "UPDATE entries SET record=json_set(record,'$.raw_tool_arguments',json_set(raw_tool_arguments,'$.\"0\"',?1)) WHERE message_ordinal=1",
             [r#"{"b":2,"a":1}"#],
         ).unwrap(), 1);
     });
@@ -138,7 +138,7 @@ fn native_tool_page_keeps_one_snapshot_and_rechecks_after_external_changes() {
         Some(r#"{"b":2,"a":1}"#)
     );
     assert_ne!(changed, original);
-    writer.lock().unwrap().execute("UPDATE message_ledger SET raw_tool_arguments=?1 WHERE position=1", ["null"]).unwrap();
+    writer.lock().unwrap().execute("UPDATE entries SET record=json_set(record,'$.raw_tool_arguments',json(?1)) WHERE message_ordinal=1", ["null"]).unwrap();
     assert!(
         reader
             .transcript_tool_headers(&cut, &locator, 0, 32)
@@ -149,7 +149,7 @@ fn native_tool_page_keeps_one_snapshot_and_rechecks_after_external_changes() {
         reader.lock().unwrap().is_autocommit(),
         "the failed page rolls back its read transaction"
     );
-    writer.lock().unwrap().execute("UPDATE message_ledger SET raw_tool_arguments=?1 WHERE position=1", ["{}"]).unwrap();
+    writer.lock().unwrap().execute("UPDATE entries SET record=json_set(record,'$.raw_tool_arguments',json(?1)) WHERE message_ordinal=1", ["{}"]).unwrap();
     assert_eq!(
         reader
             .transcript_tool_headers(&cut, &locator, 0, 32)
@@ -180,7 +180,7 @@ fn native_tool_page_retains_raw_priority_and_cut_errors() {
         page.headers[0].arguments_json.as_deref(),
         Some(std::str::from_utf8(raw).unwrap())
     );
-    store.lock().unwrap().execute("UPDATE message_ledger SET raw_tool_arguments='null' WHERE position=1", []).unwrap();
+    store.lock().unwrap().execute("UPDATE entries SET record=json_set(record,'$.raw_tool_arguments',json('null')) WHERE message_ordinal=1", []).unwrap();
     let error = store
         .transcript_tool_headers(&cut, &locator, 0, 32)
         .unwrap_err();

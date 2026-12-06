@@ -404,7 +404,7 @@ fn candidate(
         .lock()
         .unwrap()
         .query_row(
-            "SELECT message_json FROM message_ledger ORDER BY position LIMIT 1",
+            "SELECT message_json FROM entries ORDER BY message_ordinal LIMIT 1",
             [],
             |row| row.get(0),
         )
@@ -718,7 +718,10 @@ fn missing_head_content_or_original_dependencies_never_fall_back_to_identity() {
             }
             _ => {
                 connection
-                    .execute("UPDATE message_ledger SET message_json='{}'", [])
+                    .execute(
+                        "UPDATE entries SET record=json_set(record,'$.message',json('{}'))",
+                        [],
+                    )
                     .unwrap();
             }
         }
@@ -891,7 +894,7 @@ fn ordinary_projection_preparation_does_not_hydrate_retired_summary_provenance()
         2,
         "only the visible Original and post-base Tail are hydrated; 1000 retired provenance facts are scalar integrity reads"
     );
-    store.lock().unwrap().execute("UPDATE message_ledger SET message_json=replace(message_json,'content 1','corrupt 1') WHERE message_id='M1'",[]).unwrap();
+    store.lock().unwrap().execute("UPDATE entries SET record=json_set(record,'$.message',json(replace(message_json,'content 1','corrupt 1'))) WHERE message_id='M1'",[]).unwrap();
     assert!(
         store.projected_history().is_err(),
         "provenance-only corruption still fails closed"
@@ -3578,7 +3581,7 @@ fn append_retains_checkpoint_original_dependency_validation() {
         );
         // Deliberate external corruption of the Original dependency. The
         // candidate and activation remain unchanged and must not be reblessed.
-        connection.execute_batch("PRAGMA foreign_keys=OFF; DELETE FROM message_ledger WHERE message_id='M1'; PRAGMA foreign_keys=ON").unwrap();
+        connection.execute_batch("PRAGMA foreign_keys=OFF; DELETE FROM entries WHERE message_id='M1'; PRAGMA foreign_keys=ON").unwrap();
         assert!(
             matches!(crate::durable::sqlite::canonical::ledger::append_head(&connection), Err(ConversationStoreError::InvalidReference(detail)) if detail.contains("Original dependency"))
         );
@@ -3853,11 +3856,15 @@ fn ordinary_recovery_reads_no_completed_canonical_bodies_at_8_64_512_4096() {
 
 #[test]
 fn recovery_rejects_corrupt_canonical_identity_without_pending_tools() {
-    for expression in ["zeroblob(4097)", "x'ff'", "CAST(x'ff' AS TEXT)"] {
+    for expression in [
+        "replace(hex(zeroblob(4097)),'00','x')",
+        "NULL",
+        "CAST(x'ff' AS TEXT)",
+    ] {
         let store = store();
         store.initialize(&[message(1)]).unwrap();
         store.lock().unwrap().execute_batch(&format!(
-            "PRAGMA foreign_keys=OFF; UPDATE message_ledger SET message_id={expression}; PRAGMA foreign_keys=ON"
+            "PRAGMA foreign_keys=OFF; UPDATE entries SET record=json_set(record,'$.id',{expression}); PRAGMA foreign_keys=ON"
         )).unwrap();
         assert!(store.load_head().is_err(), "{expression}");
         assert!(
@@ -4009,7 +4016,7 @@ fn recovery_result_ownership_uses_exact_primary_evidence_at_the_fact_cut() {
         .lock()
         .unwrap()
         .execute(
-            "UPDATE message_ledger SET message_json=json_set(message_json,'$.occurrence.block_index',1) WHERE message_id=?1",
+            "UPDATE entries SET record=json_set(record,'$.message',json(json_set(message_json,'$.occurrence.block_index',1))) WHERE message_id=?1",
             [result.id().as_str()],
         )
         .unwrap();
@@ -4023,7 +4030,7 @@ fn recovery_result_ownership_uses_exact_primary_evidence_at_the_fact_cut() {
         .lock()
         .unwrap()
         .execute(
-            "UPDATE message_ledger SET message_json=json_set(message_json,'$.occurrence.block_index',0) WHERE message_id=?1",
+            "UPDATE entries SET record=json_set(record,'$.message',json(json_set(message_json,'$.occurrence.block_index',0))) WHERE message_id=?1",
             [result.id().as_str()],
         )
         .unwrap();
@@ -4031,7 +4038,7 @@ fn recovery_result_ownership_uses_exact_primary_evidence_at_the_fact_cut() {
         .lock()
         .unwrap()
         .query_row(
-            "SELECT message_json FROM message_ledger WHERE message_id=?1",
+            "SELECT message_json FROM entries WHERE message_id=?1",
             [result.id().as_str()],
             |row| row.get(0),
         )
@@ -4043,23 +4050,33 @@ fn recovery_result_ownership_uses_exact_primary_evidence_at_the_fact_cut() {
     );
     let mut unknown: serde_json::Value = serde_json::from_str(&original).unwrap();
     unknown["occurrence"]["unknown"] = serde_json::json!(true);
-    for (damaged, reason) in [
-        (duplicate, "duplicate field"),
-        (serde_json::to_string(&unknown).unwrap(), "unknown field"),
+    for (damaged, reason, structured) in [
+        (duplicate, "duplicate field", true),
+        (
+            serde_json::to_string(&unknown).unwrap(),
+            "unknown field",
+            true,
+        ),
         (
             original.replacen("\"block_index\":0", "\"block_index\":-0", 1),
             "floating point",
+            true,
         ),
         (
             original.replacen("\"role\":", "role:", 1),
             "key must be a string",
+            false,
         ),
     ] {
         store
             .lock()
             .unwrap()
             .execute(
-                "UPDATE message_ledger SET message_json=?1 WHERE message_id=?2",
+                if structured {
+                    "UPDATE entries SET record=json_set(record,'$.message',json(?1)) WHERE message_id=?2"
+                } else {
+                    "UPDATE entries SET record=json_set(record,'$.message',?1) WHERE message_id=?2"
+                },
                 params![damaged, result.id().as_str()],
             )
             .unwrap();
@@ -4078,7 +4095,7 @@ fn recovery_result_ownership_uses_exact_primary_evidence_at_the_fact_cut() {
         .lock()
         .unwrap()
         .execute(
-            "UPDATE message_ledger SET message_json=?1 WHERE message_id=?2",
+            "UPDATE entries SET record=json_set(record,'$.message',json(?1)) WHERE message_id=?2",
             params![original, result.id().as_str()],
         )
         .unwrap();

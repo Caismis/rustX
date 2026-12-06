@@ -245,7 +245,7 @@ fn t12_t14_t19_request_shapes_keep_old_requests_exact_after_header_and_raw_json_
         .unwrap();
     let before: String = connection
         .query_row(
-            "SELECT message_json FROM message_ledger WHERE position=1",
+            "SELECT message_json FROM entries WHERE message_ordinal=1",
             [],
             |row| row.get(0),
         )
@@ -257,7 +257,7 @@ fn t12_t14_t19_request_shapes_keep_old_requests_exact_after_header_and_raw_json_
     );
     connection
         .execute(
-            "UPDATE message_ledger SET message_json=?1 WHERE position=1",
+            "UPDATE entries SET record=json_set(record,'$.message',json(?1)) WHERE message_ordinal=1",
             [replacement],
         )
         .unwrap();

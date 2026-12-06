@@ -35,8 +35,8 @@ impl MutationColumns {
                 .filter_map(|row| {
                     let (index, name) = row.expect("native dependency column");
                     let native = match table {
-                        "message_ledger" => {
-                            matches!(name.as_str(), "position" | "message_id" | "message_json")
+                        "entries" => {
+                            matches!(name.as_str(), "message_ordinal" | "record")
                         }
                         "events" => matches!(name.as_str(), "sequence" | "event_id" | "event_json"),
                         _ => !name.starts_with("observation_"),
@@ -45,8 +45,8 @@ impl MutationColumns {
                 })
                 .collect::<Vec<_>>()
         };
-        let canonical = columns("message_ledger");
-        assert_eq!(canonical.len(), 3);
+        let canonical = columns("entries");
+        assert_eq!(canonical.len(), 2);
         Self {
             canonical,
             journal: columns("events"),
@@ -84,14 +84,26 @@ impl MutationColumns {
                     _ => true,
                 }
             }),
-            ("message_ledger", PreUpdateCase::Insert(new)) => {
-                at_or_before(new.get_new_row_id(), &watched.frontier)
+            ("entries", PreUpdateCase::Insert(new)) => {
+                match new.get_new_column_value(self.canonical[1]) {
+                    Ok(rusqlite::types::ValueRef::Integer(ordinal)) => {
+                        at_or_before(ordinal, &watched.frontier)
+                    }
+                    Ok(rusqlite::types::ValueRef::Null) => false,
+                    _ => true,
+                }
             }
-            ("message_ledger", PreUpdateCase::Delete(old)) => {
-                at_or_before(old.get_old_row_id(), &watched.frontier)
+            ("entries", PreUpdateCase::Delete(old)) => {
+                match old.get_old_column_value(self.canonical[1]) {
+                    Ok(rusqlite::types::ValueRef::Integer(ordinal)) => {
+                        at_or_before(ordinal, &watched.frontier)
+                    }
+                    Ok(rusqlite::types::ValueRef::Null) => false,
+                    _ => true,
+                }
             }
             (
-                "message_ledger",
+                "entries",
                 PreUpdateCase::Update {
                     old_value_accessor: old,
                     new_value_accessor: new,

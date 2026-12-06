@@ -87,10 +87,9 @@ impl SqliteConversationStore {
         Ok((
             ConversationArchiveFrontiers {
                 journal: max("events", "sequence")?,
-                messages: max("message_ledger", "position")?,
+                messages: max("entries", "message_ordinal")?,
                 surface: conn.query_row(
-                    "SELECT coalesce(max(position),0) FROM entries
-                     WHERE conversation_id=?1 AND context=1 AND kind='message'",
+                    "SELECT coalesce(max(surface_revision),0) FROM entries WHERE conversation_id=?1",
                     [self.conversation_id.as_str()], |row| row.get(0),
                 ).map_err(error)?,
                 requests: conn.query_row("SELECT coalesce(max(position),0) FROM document_revisions WHERE kind='request'", [], |row| row.get(0)).map_err(error)?,
@@ -114,16 +113,22 @@ impl SqliteConversationStore {
             let connection = self.lock().map_err(error)?;
             let selected: Option<(i64, String, Option<String>)> = connection
                 .query_row(
-                    "SELECT e.position, json_extract(e.record,'$'), m.message_id
-                 FROM entries e LEFT JOIN message_ledger m
-                 ON m.position=e.position AND m.message_id=json_extract(e.record,'$')
-                 WHERE e.conversation_id=?1 AND e.context=1 AND e.kind='message'
-                 AND e.position>?2 AND e.position<=?3 ORDER BY e.position LIMIT 1",
+                    "SELECT surface_revision, message_id, CASE WHEN surface_revision=message_ordinal THEN json_extract(message_json,'$.id') END
+                 FROM entries WHERE conversation_id=?1
+                 AND surface_revision>?2 AND surface_revision<=?3 ORDER BY surface_revision LIMIT 1",
                     params![self.conversation_id.as_str(), after, through],
                     |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
                 )
                 .optional()
                 .map_err(error)?;
+            let after_revision = after.max(0);
+            if after_revision < through
+                && selected
+                    .as_ref()
+                    .is_none_or(|row| row.0 != after_revision + 1)
+            {
+                return Err(error("Surface archive has a missing revision"));
+            }
             return selected
                 .map(|(revision, message_id, ledger_message_id)| {
                     let operation = super::canonical::ledger::surface_append_operation(
@@ -201,7 +206,7 @@ pub enum Authority {
 impl Authority {
     fn columns(self) -> (&'static str, &'static str, &'static str) {
         match self {
-            Self::Messages => ("message_ledger", "position", "message_json"),
+            Self::Messages => ("entries", "message_ordinal", "message_json"),
             Self::Surface | Self::Requests | Self::Projections => {
                 unreachable!("this authority requires its native logical record reader")
             }

@@ -46,8 +46,8 @@ fn todo_position(
 ) -> Result<Option<u64>, ConversationStoreError> {
     connection
         .query_row_cached(
-            "SELECT position FROM message_ledger INDEXED BY message_ledger_todo_idx
-         WHERE native_todo=1 AND position BETWEEN ?1 AND ?2 ORDER BY position DESC LIMIT 1",
+            "SELECT message_ordinal FROM entries INDEXED BY entries_todo_idx
+         WHERE native_todo=1 AND message_ordinal BETWEEN ?1 AND ?2 ORDER BY message_ordinal DESC LIMIT 1",
             params![first, last],
             |row| row.get(0),
         )
@@ -61,7 +61,7 @@ fn todo_message(
 ) -> Result<MessageBlock, ConversationStoreError> {
     let json: String = connection
         .query_row_cached(
-            "SELECT message_json FROM message_ledger WHERE position=?1 AND native_todo=1",
+            "SELECT message_json FROM entries WHERE message_ordinal=?1 AND native_todo=1",
             [position],
             |row| row.get(0),
         )

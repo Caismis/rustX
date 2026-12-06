@@ -205,7 +205,7 @@ fn bounded_response_page_preserves_inherited_membership_and_corruption_refusal()
         let cut = store.observation_read_cut().unwrap();
         assert_response_page_oracle(&store, &cut);
         let page = response_page_at(&store, &cut);
-        store.lock().unwrap().execute_batch("PRAGMA ignore_check_constraints=ON; UPDATE inherited_message_membership SET observation_membership_witness=NULL; PRAGMA ignore_check_constraints=OFF;").unwrap();
+        store.lock().unwrap().execute_batch("PRAGMA ignore_check_constraints=ON; UPDATE entries SET observation_membership_witness=NULL WHERE membership_digest IS NOT NULL; PRAGMA ignore_check_constraints=OFF;").unwrap();
         let mut old = page.clone();
         let mut bulk = page;
         assert!(

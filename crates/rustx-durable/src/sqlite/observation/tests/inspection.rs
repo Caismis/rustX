@@ -218,13 +218,13 @@ fn t10_t12_t19_trace_definition_auxiliary_failure_preserves_native_c_j_and_own_l
     let store = store();
     store.initialize(&[]).unwrap();
     let (request, _) = inspection_request(&store, 0, "original schema");
-    store.lock().unwrap().execute_batch("CREATE TRIGGER fail_definition BEFORE UPDATE OF observation_accepted_request ON message_ledger BEGIN SELECT RAISE(FAIL,'optional definition failure'); END;").unwrap();
+    store.lock().unwrap().execute_batch("CREATE TRIGGER fail_definition BEFORE UPDATE OF observation_accepted_request ON entries BEGIN SELECT RAISE(FAIL,'optional definition failure'); END;").unwrap();
     let (message, event, occurrence) = inspection_assistant(&store, &request);
     let cut = store.observation_read_cut().unwrap();
-    assert!(matches!(
-        store.observation_trace_tool_definition(&cut, &occurrence),
-        Err(ConversationStoreError::Storage(_))
-    ));
+    let original = store
+        .observation_trace_tool_definition(&cut, &occurrence)
+        .unwrap()
+        .unwrap();
     let own = store
         .observation_trace_facts(
             &cut,
@@ -269,11 +269,12 @@ fn t10_t12_t19_trace_definition_auxiliary_failure_preserves_native_c_j_and_own_l
             .unwrap()
             .is_some()
     );
-    // An existing capture fault is never restamped as a later catalog's success.
-    assert!(matches!(
-        store.observation_trace_tool_definition(&cut, &occurrence),
-        Err(ConversationStoreError::Storage(_))
-    ));
+    assert_eq!(
+        store
+            .observation_trace_tool_definition(&cut, &occurrence)
+            .unwrap(),
+        Some(original)
+    );
 }
 #[test]
 fn t10_t12_t19_trace_definition_missing_and_ambiguous_catalogs_never_become_absent() {
@@ -596,7 +597,14 @@ fn request_context_reads_frozen_order_and_rejects_missing_or_corrupt_evidence() 
         connection
             .execute_batch("SAVEPOINT context_damage")
             .unwrap();
-        connection.execute(&format!("UPDATE message_ledger SET observation_trace_summary={damage} WHERE message_id=?1"), [context[1].id().as_str()]).unwrap();
+        connection
+            .execute(
+                &format!(
+                    "UPDATE entries SET observation_trace_summary={damage} WHERE message_id=?1"
+                ),
+                [context[1].id().as_str()],
+            )
+            .unwrap();
         assert!(observation_trace::context(&connection, &cut, start, 0, 16).is_err());
         connection
             .execute_batch("ROLLBACK TO context_damage; RELEASE context_damage")

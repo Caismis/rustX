@@ -172,7 +172,7 @@ fn t08_t12_t14_t19_giant_inherited_owner_and_response_only_owner_have_real_ordin
 #[test]
 fn t10_t14_t19_provenance_display_failure_preserves_native_bootstrap_and_owner_field() {
     let store = store();
-    store.lock().unwrap().execute_batch("CREATE TRIGGER owner_display_fault BEFORE UPDATE OF display_provenance ON inherited_turn_provenance BEGIN SELECT RAISE(FAIL,'derived owner display'); END; CREATE TRIGGER owner_turn_page_fault BEFORE UPDATE OF observation_json ON inherited_turn_provenance BEGIN SELECT RAISE(FAIL,'derived turn page'); END;").unwrap();
+    store.lock().unwrap().execute_batch("CREATE TRIGGER owner_display_fault BEFORE UPDATE OF display_provenance ON document_revisions WHEN NEW.kind='turn_provenance' BEGIN SELECT RAISE(FAIL,'derived owner display'); END; CREATE TRIGGER owner_turn_page_fault BEFORE UPDATE OF observation_json ON document_revisions WHEN NEW.kind='turn_provenance' BEGIN SELECT RAISE(FAIL,'derived turn page'); END;").unwrap();
     let seed = owner_seed("native-provenance-owner", true);
     store.initialize_lineage(&seed).unwrap();
     assert_eq!(store.load_inherited_turns().unwrap(), seed.turns());

@@ -131,7 +131,7 @@ fn surface_entries_keep_original_identity_and_old_revisions() {
         .unwrap();
     let connection = store.lock().unwrap();
     let bindings = connection
-        .prepare("SELECT position, json_extract(record,'$') FROM entries WHERE context=1 AND kind='message' ORDER BY position")
+        .prepare("SELECT surface_revision, message_id FROM entries WHERE kind='message' ORDER BY surface_revision")
         .unwrap()
         .query_map([], |row| Ok((row.get::<_, u64>(0)?, row.get::<_, String>(1)?)))
         .unwrap()

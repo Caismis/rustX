@@ -1044,7 +1044,7 @@ fn activation_coordinates(
         .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
     let ledger = transaction
         .query_row_cached(
-            "SELECT coalesce(max(position),0) FROM message_ledger",
+            "SELECT coalesce(max(message_ordinal),0) FROM entries",
             [],
             |row| row.get(0),
         )

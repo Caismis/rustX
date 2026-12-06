@@ -386,7 +386,7 @@ fn seal_canonical(
     };
     connection
         .execute_cached(
-            "UPDATE message_ledger SET observation_trace_summary=?2 WHERE position=?1",
+            "UPDATE entries SET observation_trace_summary=?2 WHERE message_ordinal=?1",
             params![position, bytes],
         )
         .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;

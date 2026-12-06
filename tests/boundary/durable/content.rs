@@ -90,9 +90,13 @@ fn canonical_ranges_slice_original_multibyte_bytes_after_reopen() {
             text.as_bytes()[offset..end]
         );
     }
-    rusqlite::Connection::open(&path).unwrap().execute(
-        "UPDATE message_ledger SET message_json='invalid JSON' WHERE message_id='large-message'", [],
-    ).unwrap();
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute(
+            "UPDATE entries SET record=json_set(record,'$.message','invalid JSON') WHERE message_id='large-message'",
+            [],
+        )
+        .unwrap();
     assert!(store.content_read(&reference, 0, 1).is_err());
 }
 
@@ -125,7 +129,10 @@ fn t15_t20_message_and_transcript_headers_advance_without_source_body_reads() {
     // snapshot/Surface bootstrap nor a hidden canonical-body load is used.
     let connection = rusqlite::Connection::open(&path).unwrap();
     connection
-        .execute("UPDATE message_ledger SET message_json='invalid JSON'", [])
+        .execute(
+            "UPDATE entries SET record=json_set(record,'$.message','invalid JSON')",
+            [],
+        )
         .unwrap();
     let store = SqliteConversationStore::open(conversation, &path).unwrap();
     let tail = store.message_header_page(&captured, None, 32).unwrap();
@@ -239,9 +246,9 @@ fn t15_t20_message_and_transcript_headers_advance_without_source_body_reads() {
             )
             .is_err()
     );
-    let plan: String = connection.query_row("EXPLAIN QUERY PLAN SELECT h.header_json FROM message_ledger m CROSS JOIN transcript_entries h WHERE m.position>41 AND m.position<=73 AND h.reference_kind='message' AND h.reference_id=m.message_id ORDER BY m.position LIMIT 32", [], |row| row.get(3)).unwrap();
+    let plan: String = connection.query_row("EXPLAIN QUERY PLAN SELECT h.header_json FROM entries m CROSS JOIN transcript_entries h WHERE m.message_ordinal>41 AND m.message_ordinal<=73 AND h.reference_kind='message' AND h.reference_id=m.message_id ORDER BY m.message_ordinal LIMIT 32", [], |row| row.get(3)).unwrap();
     assert!(
-        plan.contains("SEARCH m USING COVERING INDEX message_ledger_identity_position_idx"),
+        plan.contains("SEARCH m USING INDEX sqlite_autoindex_entries_1"),
         "{plan}"
     );
     assert!(!plan.contains("SCAN"));
@@ -327,7 +334,7 @@ fn t08_t15_tool_result_headers_keep_deferred_content_and_use_canonical_ownership
     rusqlite::Connection::open(&path)
         .unwrap()
         .execute(
-            "UPDATE message_ledger SET message_json='invalid JSON' WHERE position=2",
+            "UPDATE entries SET record=json_set(record,'$.message','invalid JSON') WHERE message_ordinal=2",
             [],
         )
         .unwrap();
@@ -1755,14 +1762,10 @@ fn t08_t15_t20_surface_boundary_pages_read_native_headers_without_surface_or_mes
     let connection = rusqlite::Connection::open(&path).unwrap();
     connection
         .execute(
-            "UPDATE message_ledger SET message_json='invalid JSON' WHERE position<73",
+            "UPDATE entries SET record=json_set(record,'$.message','invalid JSON') WHERE message_ordinal<73",
             [],
         )
         .unwrap();
-    connection
-        .execute_batch("UPDATE entries SET record=json_quote('unavailable') WHERE kind='message'")
-        .unwrap();
-    drop(connection);
     let store = SqliteConversationStore::open(conversation, &path).unwrap();
     let through = SurfaceRevision::new(73);
     let mut offset = 0;
@@ -2119,7 +2122,7 @@ fn corrupt_tool_result_and_terminal_payload(path: &std::path::Path) {
     let connection = rusqlite::Connection::open(path).unwrap();
     connection
         .execute(
-            "UPDATE message_ledger SET message_json='invalid JSON' WHERE position=2",
+            "UPDATE entries SET record=json_set(record,'$.message','invalid JSON') WHERE message_ordinal=2",
             [],
         )
         .unwrap();
@@ -2552,7 +2555,7 @@ fn t08_t15_t20_missing_middle_descriptor_never_skips_native_history() {
     }
     let counts: (u64, u64) = connection
         .query_row(
-            "SELECT (SELECT COUNT(*) FROM message_ledger),(SELECT COUNT(*) FROM transcript_entries)",
+            "SELECT (SELECT COUNT(message_ordinal) FROM entries),(SELECT COUNT(*) FROM transcript_entries)",
             [],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
@@ -2637,7 +2640,7 @@ fn t14_t19_complete_canonical_replacement_carries_earlier_native_effects() {
     assert_scalar_source_reads_ignore_original_bodies(&store, &connection, &follow.observation);
     connection
         .execute(
-            "UPDATE message_ledger SET message_json='invalid JSON' WHERE position=?1",
+            "UPDATE entries SET record=json_set(record,'$.message','invalid JSON') WHERE message_ordinal=?1",
             [last_todo.source_ledger_position],
         )
         .unwrap();
@@ -2654,7 +2657,9 @@ fn t14_t19_complete_canonical_replacement_carries_earlier_native_effects() {
         "unreadable Todo cannot refuse a canonical append"
     );
     let count: u64 = connection
-        .query_row("SELECT COUNT(*) FROM message_ledger", [], |row| row.get(0))
+        .query_row("SELECT COUNT(message_ordinal) FROM entries", [], |row| {
+            row.get(0)
+        })
         .unwrap();
     assert_eq!(count, 14);
     assert_complete_canonical_index_plans(&connection);
@@ -2666,7 +2671,7 @@ fn assert_scalar_source_reads_ignore_original_bodies(
     expected: &crate::durable::CanonicalObservationBatch,
 ) {
     connection.execute_batch(
-        "CREATE TEMP TABLE native_body_backup AS SELECT position,message_json FROM message_ledger WHERE position IN(1,2); UPDATE message_ledger SET message_json='invalid JSON' WHERE position IN(1,2)",
+        "CREATE TEMP TABLE native_body_backup AS SELECT message_ordinal,record FROM entries WHERE message_ordinal IN(1,2); UPDATE entries SET record=json_set(record,'$.message','invalid JSON') WHERE message_ordinal IN(1,2)",
     ).unwrap();
     assert!(store.canonical_scalar_sources_match(expected).unwrap());
     assert_eq!(
@@ -2679,7 +2684,7 @@ fn assert_scalar_source_reads_ignore_original_bodies(
         "complete Source head and scalar reads never deserialize original bodies",
     );
     connection.execute_batch(
-        "UPDATE message_ledger SET message_json=(SELECT message_json FROM native_body_backup b WHERE b.position=message_ledger.position) WHERE position IN(1,2); DROP TABLE native_body_backup",
+        "UPDATE entries SET record=(SELECT b.record FROM native_body_backup b WHERE b.message_ordinal=entries.message_ordinal) WHERE message_ordinal IN(1,2); DROP TABLE native_body_backup",
     ).unwrap();
 }
 
@@ -2718,12 +2723,12 @@ fn canonical_complete_tail(index: u32, time: chrono::DateTime<chrono::Utc>) -> M
 fn assert_complete_canonical_index_plans(connection: &rusqlite::Connection) {
     for (sql, index) in [
         (
-            "EXPLAIN QUERY PLAN SELECT opening_preview FROM message_ledger INDEXED BY message_ledger_opening_idx WHERE ordinary_user=1 AND position<=14 ORDER BY position LIMIT 1",
-            "message_ledger_opening_idx",
+            "EXPLAIN QUERY PLAN SELECT opening_preview FROM entries INDEXED BY entries_opening_idx WHERE ordinary_user=1 AND message_ordinal<=14 ORDER BY message_ordinal LIMIT 1",
+            "entries_opening_idx",
         ),
         (
-            "EXPLAIN QUERY PLAN SELECT human_activity_max_seconds,human_activity_max_nanos FROM message_ledger INDEXED BY message_ledger_human_activity_idx WHERE human_activity_at IS NOT NULL AND position<=14 ORDER BY position DESC LIMIT 1",
-            "message_ledger_human_activity_idx",
+            "EXPLAIN QUERY PLAN SELECT human_activity_max_seconds,human_activity_max_nanos FROM entries INDEXED BY entries_human_activity_idx WHERE human_activity_at IS NOT NULL AND message_ordinal<=14 ORDER BY message_ordinal DESC LIMIT 1",
+            "entries_human_activity_idx",
         ),
     ] {
         let plan: String = connection.query_row(sql, [], |row| row.get(3)).unwrap();

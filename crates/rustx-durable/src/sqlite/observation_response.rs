@@ -260,7 +260,7 @@ impl Reader<'_> {
         if let Some(header) = self.inherited.get(&ordinal) {
             return Ok(header.clone());
         }
-        let bytes: Option<Vec<u8>> = self.connection.prepare_cached("SELECT display_provenance FROM inherited_response_provenance WHERE ordinal=?1 AND closing_ledger_position<=?2").and_then(|mut statement| statement.query_row(params![ordinal, self.cut.ledger_through], |row| row.get(0))).optional().map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?;
+        let bytes: Option<Vec<u8>> = self.connection.prepare_cached("SELECT display_provenance FROM document_revisions WHERE kind='response_provenance' AND scope=(SELECT conversation_id FROM rustx_store WHERE id=1) AND provenance_ordinal=?1 AND closing_ledger_position<=?2").and_then(|mut statement| statement.query_row(params![ordinal, self.cut.ledger_through], |row| row.get(0))).optional().map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?;
         let header: Option<InheritedResponseHeader> = bytes
             .map(|bytes| serde_json::from_slice(&bytes).map_err(|error| storage(error.to_string())))
             .transpose()?;
@@ -280,7 +280,7 @@ impl Reader<'_> {
             self.journal(sequence);
             return Ok(Some(ResponseIdentitySource::Attempt { sequence }));
         }
-        let ordinal: Option<u64> = self.connection.prepare_cached("SELECT ordinal FROM inherited_response_provenance WHERE closing_ledger_position=?1").and_then(|mut statement| statement.query_row([position], |row| row.get(0))).optional().map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?;
+        let ordinal: Option<u64> = self.connection.prepare_cached("SELECT provenance_ordinal FROM document_revisions WHERE kind='response_provenance' AND scope=(SELECT conversation_id FROM rustx_store WHERE id=1) AND closing_ledger_position=?1").and_then(|mut statement| statement.query_row([position], |row| row.get(0))).optional().map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?;
         Ok(ordinal.map(|ordinal| ResponseIdentitySource::Inherited { ordinal }))
     }
 
@@ -299,7 +299,7 @@ impl Reader<'_> {
         let mut deps = self.dependencies.get();
         deps.transcript = deps.transcript.max(cursor);
         self.dependencies.set(deps);
-        let position: Option<u64> = self.connection.prepare_cached("SELECT position FROM message_ledger INDEXED BY message_ledger_native_transcript_idx WHERE native_transcript=?1 AND native_transcript IS NOT NULL AND position<=?2").and_then(|mut statement| statement.query_row(params![cursor,self.cut.ledger_through], |row| row.get(0))).optional().map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?;
+        let position: Option<u64> = self.connection.prepare_cached("SELECT message_ordinal FROM entries INDEXED BY entries_native_transcript_idx WHERE native_transcript=?1 AND native_transcript IS NOT NULL AND message_ordinal<=?2").and_then(|mut statement| statement.query_row(params![cursor,self.cut.ledger_through], |row| row.get(0))).optional().map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?;
         let Some(position) = position else {
             // This delegated reader does not return its native-terminal
             // dependencies. Preserve its full validation without certifying it.
@@ -336,7 +336,7 @@ impl Reader<'_> {
             self.native_user_without_response = role == "user" && source.is_none();
             return Ok((None, source));
         }
-        let inherited: Option<Option<u64>> = self.connection.prepare_cached("SELECT turn_ordinal FROM inherited_message_membership WHERE assistant_ledger_position=?1").and_then(|mut statement| statement.query_row([process_position], |row| row.get(0))).optional().map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?;
+        let inherited: Option<Option<u64>> = self.connection.prepare_cached("SELECT turn_ordinal FROM entries WHERE message_ordinal=?1 AND membership_digest IS NOT NULL").and_then(|mut statement| statement.query_row([process_position], |row| row.get(0))).optional().map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?;
         if cursor <= self.cut.inherited_through.get() && inherited.is_none() {
             return Err(storage("inherited native member relationship absent"));
         }
@@ -383,7 +383,7 @@ impl Reader<'_> {
         )?;
         let revision: Option<u64> = self
             .connection
-            .prepare_cached("SELECT e.position FROM entries e WHERE e.conversation_id=(SELECT conversation_id FROM rustx_store WHERE id=1) AND e.position=?1 AND e.context=1 AND e.kind='message'")
+            .prepare_cached("SELECT message_ordinal FROM entries WHERE surface_revision=?1 AND conversation_id=(SELECT conversation_id FROM rustx_store WHERE id=1)")
             .and_then(|mut statement| statement.query_row([position], |row| row.get(0)))
             .optional()
             .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
@@ -406,7 +406,7 @@ impl Reader<'_> {
         let position: Option<u64> = self
             .connection
             .prepare_cached(
-                "SELECT (SELECT position FROM message_ledger WHERE message_id=d.content->>'$.retry_message_id') FROM document_revisions d WHERE d.kind='request' AND d.position=?1",
+                "SELECT (SELECT message_ordinal FROM entries WHERE message_id=d.content->>'$.retry_message_id') FROM document_revisions d WHERE d.kind='request' AND d.position=?1",
             )
             .and_then(|mut statement| statement.query_row([request], |row| row.get(0)))
             .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
@@ -652,7 +652,7 @@ impl Reader<'_> {
                 ResponsePageSelectionKind::Message(id) => {
                     let position: u64 = self
                         .connection
-                        .prepare_cached("SELECT position FROM message_ledger WHERE message_id=?1")
+                        .prepare_cached("SELECT message_ordinal FROM entries WHERE message_id=?1")
                         .and_then(|mut statement| {
                             statement.query_row([id.as_str()], |row| row.get(0))
                         })

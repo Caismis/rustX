@@ -70,7 +70,7 @@ fn checkpoint_tool_proof_revalidates_an_owning_message_change() {
     let first = store.observation_checkpoint_head(&cut, cut.read.journal, 32, &|| false).unwrap();
     // Update the owning raw arguments while keeping the response metadata unchanged.
     assert_eq!(store.lock().unwrap().execute(
-        "UPDATE message_ledger SET raw_tool_arguments=json_set(raw_tool_arguments,'$.\"0\"',?1) WHERE position=1",
+        "UPDATE entries SET record=json_set(record,'$.raw_tool_arguments',json_set(raw_tool_arguments,'$.\"0\"',?1)) WHERE message_ordinal=1",
         [r#"{"b":2,"a":1}"#],
     ).unwrap(), 1);
     super::super::observation_response::cache_work();
@@ -85,12 +85,12 @@ fn checkpoint_tool_proof_revalidates_an_owning_message_change() {
     {
         let connection = store.lock().unwrap();
         connection.execute_batch("SAVEPOINT tool_payload_rollback").unwrap();
-        assert_eq!(connection.execute("UPDATE message_ledger SET raw_tool_arguments='null' WHERE position=1", []).unwrap(), 1);
+        assert_eq!(connection.execute("UPDATE entries SET record=json_set(record,'$.raw_tool_arguments',json('null')) WHERE message_ordinal=1", []).unwrap(), 1);
         connection.execute_batch("ROLLBACK TO tool_payload_rollback; RELEASE tool_payload_rollback").unwrap();
     }
     let restored = store.observation_checkpoint_head(&cut, cut.read.journal, 32, &|| false).unwrap();
     assert_eq!(restored, changed);
-    assert_eq!(store.lock().unwrap().execute("UPDATE message_ledger SET raw_tool_arguments='null' WHERE position=1", []).unwrap(), 1);
+    assert_eq!(store.lock().unwrap().execute("UPDATE entries SET record=json_set(record,'$.raw_tool_arguments',json('null')) WHERE message_ordinal=1", []).unwrap(), 1);
     let expected = checkpoint_head_oracle(&store, &cut, cut.read.journal, 32).unwrap_err();
     let actual = store.observation_checkpoint_head(&cut, cut.read.journal, 32, &|| false).unwrap_err();
     assert_eq!(actual.to_string(), expected.to_string());
@@ -101,7 +101,7 @@ fn checkpoint_tool_proof_rechecks_external_witness_and_result_corruption() {
     for damage in [
         "UPDATE transcript_entries SET tool_result_json=x'7b' WHERE ledger_position=2",
         "UPDATE events SET observation_witness=x'7b' WHERE observation_kind='tool_execution_completed'",
-        "UPDATE message_ledger SET message_json=json_set(message_json,'$.content[0].name','changed exact native name') WHERE position=1",
+        "UPDATE entries SET record=json_set(record,'$.message',json(json_set(message_json,'$.content[0].name','changed exact native name'))) WHERE message_ordinal=1",
     ] {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("tool-proof.sqlite");

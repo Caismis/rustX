@@ -194,7 +194,7 @@ fn transcript_tool_reads_seek_occurrences_and_result_message_indexes() {
         .unwrap()
         .join("\n");
     assert!(
-        plan.contains("SEARCH message_ledger USING INDEX message_ledger_tool_result_idx"),
+        plan.contains("SEARCH entries USING INDEX entries_tool_result_idx"),
         "{plan}"
     );
     assert!(
@@ -463,7 +463,7 @@ fn corrupt_surface_operation_reference_fails_closed() {
     let store = store();
     store.initialize(&[user_message("a", "A")]).unwrap();
     let connection = store.conn.lock().unwrap();
-    connection.execute_batch("PRAGMA foreign_keys=OFF; UPDATE entries SET record=json_quote('missing') WHERE position=1 AND kind='message'; PRAGMA foreign_keys=ON").unwrap();
+    connection.execute_batch("PRAGMA foreign_keys=OFF; UPDATE entries SET record=json_set(record,'$.id','missing') WHERE position=1 AND kind='message'; PRAGMA foreign_keys=ON").unwrap();
     drop(connection);
     assert_eq!(store.load_head().unwrap().revision, SurfaceRevision::new(1));
     assert!(matches!(
@@ -540,7 +540,7 @@ fn t14_canonical_after_boundary_uses_original_ledger_and_selected_revision() {
             .unwrap();
         connection
             .execute(
-                "UPDATE message_ledger SET message_json='unreadable original body' WHERE position=?1",
+                "UPDATE entries SET record=json_set(record,'$.message','unreadable original body') WHERE message_ordinal=?1",
                 [closing.ledger_position],
             )
             .unwrap();

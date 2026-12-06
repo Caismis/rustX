@@ -475,7 +475,7 @@ fn final_model_tool_raw_suffixes_reopen_with_or_without_a_checkpoint() {
         }
         forbid_final_staging(&fixture);
         let frontier = fixture.store.presentation_frontier().unwrap();
-        fixture.store.lock().unwrap().execute_batch("CREATE TRIGGER fail_final_raw BEFORE UPDATE OF raw_tool_arguments ON message_ledger WHEN NEW.raw_tool_arguments!='{}' BEGIN SELECT RAISE(FAIL,'mandatory raw retention'); END;").unwrap();
+        fixture.store.lock().unwrap().execute_batch("CREATE TRIGGER fail_final_raw BEFORE UPDATE OF record ON entries WHEN NEW.raw_tool_arguments!='{}' BEGIN SELECT RAISE(FAIL,'mandatory raw retention'); END;").unwrap();
         let mut candidate = fixture.candidate(None);
         candidate.boundary = None;
         assert!(fixture.store.settle_model_turn(candidate).is_err());
@@ -1183,7 +1183,7 @@ fn prepared_final_settlement_writes_each_event_once_with_final_raw_trace_binding
 fn prepared_final_raw_constraint_failure_preserves_native_error_priority_and_rolls_back() {
     let mut fixture = FinalFixture::new();
     fixture.frames = final_tool_frames(&mut fixture);
-    fixture.store.lock().unwrap().execute_batch("ALTER TABLE message_ledger ADD COLUMN reject_raw INTEGER CHECK(raw_tool_arguments='{}');").unwrap();
+    fixture.store.lock().unwrap().execute_batch("ALTER TABLE entries ADD COLUMN reject_raw INTEGER CHECK(raw_tool_arguments='{}');").unwrap();
     let before = fixture.store.presentation_frontier().unwrap();
     let mut candidate = fixture.candidate(None);
     candidate.boundary = None;
@@ -1204,10 +1204,10 @@ fn prepared_final_raw_constraint_failure_preserves_native_error_priority_and_rol
     assert!(fixture.store.settle_model_turn(candidate).is_err());
     assert_eq!(fixture.store.presentation_frontier().unwrap(), before);
     let connection = fixture.store.lock().unwrap();
-    let leaked: (u64,u64,u64) = connection.query_row("SELECT (SELECT count(*) FROM documents WHERE kind='live'),(SELECT count(*) FROM message_ledger WHERE raw_tool_arguments!='{}'),(SELECT count(*) FROM events WHERE sequence>3)", [], |row|Ok((row.get(0)?,row.get(1)?,row.get(2)?))).unwrap();
+    let leaked: (u64,u64,u64) = connection.query_row("SELECT (SELECT count(*) FROM documents WHERE kind='live'),(SELECT COUNT(message_ordinal) FROM entries WHERE raw_tool_arguments!='{}'),(SELECT count(*) FROM events WHERE sequence>3)", [], |row|Ok((row.get(0)?,row.get(1)?,row.get(2)?))).unwrap();
     assert_eq!(leaked, (0, 0, 0));
     connection
-        .execute_batch("ALTER TABLE message_ledger DROP COLUMN reject_raw;")
+        .execute_batch("ALTER TABLE entries DROP COLUMN reject_raw;")
         .unwrap();
     drop(connection);
     let mut candidate = fixture.candidate(None);
@@ -1360,7 +1360,7 @@ fn publication_header_keeps_shared_failure_repair_and_custom_trigger_order() {
             };
             fixture.store.lock().unwrap().execute_batch(sql).unwrap();
         }
-        original.store.lock().unwrap().execute_batch("CREATE TEMP TRIGGER original_display_order AFTER INSERT ON message_ledger BEGIN SELECT NEW.position; END").unwrap();
+        original.store.lock().unwrap().execute_batch("CREATE TEMP TRIGGER original_display_order AFTER INSERT ON entries BEGIN SELECT NEW.message_ordinal; END").unwrap();
         observation::take_publication_capture_work();
         let settle = |fixture: &FinalFixture| {
             fixture.store.settle_model_turn(fixture.candidate(None)).unwrap()
@@ -1434,7 +1434,7 @@ fn bounded_work_staged_publication_and_final_settlement_sql() {
         }
         let baseline = &samples[0].1;
         assert!(baseline.keys().any(|sql| sql.starts_with("INSERT INTO events")));
-        assert!(baseline.keys().any(|sql| sql.starts_with("INSERT INTO message_ledger")));
+        assert!(baseline.keys().any(|sql| sql.starts_with("INSERT INTO entries")));
         for (history, statements) in &samples {
             assert_eq!(statements.len(), baseline.len(), "tools {tools}, history {history}");
             for (sql, work) in statements {

@@ -390,7 +390,7 @@ fn primary_and_unique_keys_replace_duplicate_btrees_for_bounded_seeks() {
     let connection = store.lock().unwrap();
     for retired in [
         "pending_inbound_sequence_idx",
-        "message_ledger_id_idx",
+        "entries_id_idx",
         "transcript_entries_reference_idx",
         "surface_ops_revision_idx",
         "publication_frames_stream_idx",
@@ -419,7 +419,7 @@ fn primary_and_unique_keys_replace_duplicate_btrees_for_bounded_seeks() {
             "id>?",
         ),
         (
-            "SELECT position FROM message_ledger WHERE message_id='message'",
+            "SELECT message_ordinal FROM entries WHERE message_id='message'",
             "message_id=?",
         ),
         (

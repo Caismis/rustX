@@ -419,7 +419,7 @@ pub fn rebind_canonical_display(
     // Rebind deferred Tool arguments to their retained original raw encoding at C.
     let position: i64 = transaction
         .query_row_cached(
-            "SELECT position FROM message_ledger WHERE message_id=?1",
+            "SELECT message_ordinal FROM entries WHERE message_id=?1",
             [message.id().as_str()],
             |row| row.get(0),
         )

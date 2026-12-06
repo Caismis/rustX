@@ -186,7 +186,7 @@ fn result_position(
     };
     connection
         .query_row_cached(
-            "SELECT position FROM message_ledger WHERE message_id=?1",
+            "SELECT message_ordinal FROM entries WHERE message_id=?1",
             [message_id.as_str()],
             |row| row.get(0),
         )

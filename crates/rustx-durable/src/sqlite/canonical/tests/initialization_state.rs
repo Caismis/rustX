@@ -36,7 +36,7 @@ fn native_initialization_state_distinguishes_fresh_empty_and_inherited_without_p
         .unwrap();
     for sql in [
         "SELECT occupancy_json FROM bootstrap_identity WHERE id=1",
-        "SELECT message_json FROM message_ledger WHERE position=1",
+        "SELECT message_json FROM entries WHERE message_ordinal=1",
     ] {
         let error = store.lock().unwrap().prepare(sql).err().unwrap();
         assert_eq!(

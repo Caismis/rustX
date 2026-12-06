@@ -1,9 +1,7 @@
 //! `entries`: the position-ordered record spine of one Conversation.
 //!
-//! During L4 `position` is allocated from the same `rustx_store`
-//! `next_event_sequence` counter as `events.sequence`, inside the caller's
-//! transaction. A domain can therefore move onto `entries` alone, gaps are
-//! impossible, and cross-domain order survives while `events` still exists.
+//! Entry positions are allocated under the conversation writer. The Journal
+//! retains its independent sequence until Journal facts move onto entries.
 
 use super::{encode, sql_error};
 use crate::ConversationStoreError;
@@ -60,7 +58,7 @@ pub fn append_entry(
     record: &impl serde::Serialize,
 ) -> Result<u64, ConversationStoreError> {
     let record = encode(record, "entry")?;
-    let position = allocate_position(transaction)?;
+    let position = allocate_position(transaction, conversation)?;
     let head = head.map(position_to_i64).transpose()?;
     transaction
         .execute(
@@ -138,25 +136,20 @@ pub fn read_entries(
     Ok(entries)
 }
 
-/// Read and advance the shared position counter of this store.
-fn allocate_position(connection: &rusqlite::Connection) -> Result<i64, ConversationStoreError> {
+fn allocate_position(
+    connection: &rusqlite::Connection,
+    conversation: &ConversationId,
+) -> Result<i64, ConversationStoreError> {
     let current: i64 = connection
         .query_row(
-            "SELECT next_event_sequence FROM rustx_store WHERE id = 1",
-            [],
+            "SELECT coalesce(max(position),0) FROM entries WHERE conversation_id=?1",
+            [conversation.as_str()],
             |row| row.get(0),
         )
         .map_err(|error| sql_error("read entry position", &error))?;
-    let position = current
+    current
         .checked_add(1)
-        .ok_or(ConversationStoreError::SequenceExhausted)?;
-    connection
-        .execute(
-            "UPDATE rustx_store SET next_event_sequence = ?1 WHERE id = 1",
-            [position],
-        )
-        .map_err(|error| sql_error("advance entry position", &error))?;
-    Ok(position)
+        .ok_or(ConversationStoreError::SequenceExhausted)
 }
 
 fn position_to_u64(value: i64) -> Result<u64, ConversationStoreError> {
@@ -176,7 +169,7 @@ mod tests {
     use rustx_types::runtime::identity::ConversationId;
 
     #[test]
-    fn positions_are_gap_free_and_share_the_event_counter() {
+    fn positions_are_gap_free_and_independent_of_wire_sequence() {
         let conversation = ConversationId::generate();
         let store = SqliteConversationStore::in_memory(conversation.clone()).expect("store");
         let mut guard = store.lock().expect("lock");
@@ -221,8 +214,6 @@ mod tests {
 
         connection.commit().expect("commit");
         drop(guard);
-        // An event appended through the ordinary journal continues the same
-        // counter, so no gap appears between the two record families.
         let event = crate::sqlite::test_support::envelope(
             &conversation,
             "event-after-entries",
@@ -236,7 +227,7 @@ mod tests {
         let appended = crate::store::journal::JournalStore::append_event(&store, event)
             .expect("append event")
             .sequence;
-        assert_eq!(appended, 4);
+        assert_eq!(appended, 1);
 
         let mut guard = store.lock().expect("lock");
         let connection = guard.transaction().expect("transaction");

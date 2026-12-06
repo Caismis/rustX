@@ -30,11 +30,55 @@ CREATE TABLE IF NOT EXISTS entries (
     head            INTEGER,
     at              INTEGER NOT NULL,
     record          TEXT    NOT NULL CHECK(json_valid(record)),
+    message_ordinal INTEGER GENERATED ALWAYS AS (record->>'$.message_ordinal') STORED,
+    surface_revision INTEGER GENERATED ALWAYS AS (record->>'$.surface_revision') VIRTUAL,
+    message_id      TEXT GENERATED ALWAYS AS (record->>'$.id') STORED,
+    message_json    TEXT GENERATED ALWAYS AS (record->>'$.message') VIRTUAL,
+    raw_tool_arguments TEXT GENERATED ALWAYS AS (coalesce(record->'$.raw_tool_arguments','{}')) VIRTUAL,
+    producing_request_id TEXT GENERATED ALWAYS AS (record->>'$.producing_request_id') VIRTUAL,
+    turn_ordinal     INTEGER GENERATED ALWAYS AS (record->>'$.inherited.turn') VIRTUAL,
+    response_ordinal INTEGER GENERATED ALWAYS AS (record->>'$.inherited.response') VIRTUAL,
+    membership_digest TEXT GENERATED ALWAYS AS (record->>'$.inherited.digest') VIRTUAL,
+    observation_membership_digest BLOB CHECK(observation_membership_digest IS NULL OR length(observation_membership_digest)=32),
+    observation_membership_witness BLOB CHECK(observation_membership_witness IS NULL OR length(observation_membership_witness)=32),
+    observation_trace_summary BLOB CHECK(observation_trace_summary IS NULL OR length(observation_trace_summary)<=16384),
+    observation_accepted_request INTEGER,
+    observation_identity_digest BLOB CHECK(observation_identity_digest IS NULL OR length(observation_identity_digest)=32),
+    native_transcript INTEGER,
+    human_activity_at TEXT,
+    human_activity_max_seconds INTEGER,
+    human_activity_max_nanos INTEGER,
+    opening_preview TEXT,
+    ordinary_user INTEGER NOT NULL DEFAULT 0 CHECK(ordinary_user IN (0,1)),
+    ordinary_human INTEGER NOT NULL DEFAULT 0 CHECK(ordinary_human IN (0,1)),
+    title_source_text TEXT CHECK(title_source_text IS NULL OR length(CAST(title_source_text AS BLOB))<=4096),
+    native_todo INTEGER NOT NULL DEFAULT 0 CHECK(native_todo IN (0,1)),
+    todo_publication INTEGER NOT NULL DEFAULT 0 CHECK(todo_publication IN (0,1)),
+    UNIQUE(message_ordinal),
+    UNIQUE(message_id),
     PRIMARY KEY(conversation_id, position),
     CHECK((context = 3) = (head IS NOT NULL))
 ) STRICT, WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS entries_context ON entries(conversation_id, position) WHERE context <> 0;
 CREATE INDEX IF NOT EXISTS entries_heads ON entries(conversation_id, position) WHERE context = 3;
+CREATE UNIQUE INDEX IF NOT EXISTS entries_by_surface_revision ON entries(conversation_id,surface_revision)
+    WHERE surface_revision IS NOT NULL;
+CREATE INDEX IF NOT EXISTS entries_by_inherited_turn ON entries(turn_ordinal,message_id)
+    WHERE turn_ordinal IS NOT NULL;
+CREATE INDEX IF NOT EXISTS entries_inherited_membership ON entries(conversation_id, message_id)
+    WHERE membership_digest IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS entries_accepted_request_idx ON entries(observation_accepted_request) WHERE observation_accepted_request IS NOT NULL;
+CREATE INDEX IF NOT EXISTS entries_first_human_idx ON entries(message_ordinal) WHERE ordinary_human=1;
+CREATE UNIQUE INDEX IF NOT EXISTS entries_native_transcript_idx ON entries(native_transcript) WHERE native_transcript IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS entries_tool_result_idx ON entries(
+                json_extract(message_json,'$.occurrence.assistant_message_id'),
+                json_extract(message_json,'$.occurrence.block_index')
+            ) WHERE CASE WHEN json_valid(message_json) THEN json_extract(message_json,'$.role') END='tool';
+CREATE INDEX IF NOT EXISTS entries_transcript_position_idx ON entries(message_ordinal) WHERE native_transcript IS NOT NULL;
+CREATE INDEX IF NOT EXISTS entries_todo_idx ON entries(message_ordinal) WHERE native_todo=1;
+CREATE INDEX IF NOT EXISTS entries_todo_publication_idx ON entries(message_ordinal) WHERE todo_publication=1;
+CREATE INDEX IF NOT EXISTS entries_opening_idx ON entries(message_ordinal) WHERE ordinary_user=1;
+CREATE INDEX IF NOT EXISTS entries_human_activity_idx ON entries(message_ordinal) WHERE human_activity_at IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS submissions (
     conversation_id TEXT    NOT NULL REFERENCES conversations(id),
@@ -86,6 +130,16 @@ CREATE TABLE IF NOT EXISTS document_revisions (
     position INTEGER,
     due_at   TEXT,
     content  TEXT    NOT NULL CHECK(json_valid(content)),
+    provenance_ordinal INTEGER GENERATED ALWAYS AS (content->>'$.provenance_ordinal') VIRTUAL,
+    provenance_payload TEXT GENERATED ALWAYS AS (content->'$.payload') VIRTUAL,
+    provenance_digest TEXT GENERATED ALWAYS AS (content->>'$.digest') VIRTUAL,
+    closing_ledger_position INTEGER GENERATED ALWAYS AS (content->>'$.closing_ledger_position') VIRTUAL,
+    observation_turn_display_witness BLOB CHECK(observation_turn_display_witness IS NULL OR length(observation_turn_display_witness)=32),
+    observation_json_witness BLOB CHECK(observation_json_witness IS NULL OR length(observation_json_witness)=32),
+    observation_turn_display BLOB CHECK(observation_turn_display IS NULL OR length(observation_turn_display)<=16384),
+    display_provenance BLOB CHECK(display_provenance IS NULL OR length(display_provenance)<=16384),
+    observation_members BLOB CHECK(observation_members IS NULL OR length(observation_members)<=49152),
+    observation_json BLOB CHECK(observation_json IS NULL OR length(observation_json)<=16384),
     PRIMARY KEY(scope, kind, key, revision)
 ) STRICT, WITHOUT ROWID;
 CREATE UNIQUE INDEX IF NOT EXISTS documents_request_position
@@ -93,4 +147,14 @@ CREATE UNIQUE INDEX IF NOT EXISTS documents_request_position
 CREATE INDEX IF NOT EXISTS documents_schedule_due
     ON document_revisions(scope, json_extract(content, '$.state'), due_at, key)
     WHERE kind='schedule' AND due_at IS NOT NULL;
+CREATE INDEX IF NOT EXISTS documents_provenance_by_ordinal
+    ON document_revisions(kind,provenance_ordinal) WHERE kind IN ('turn_provenance','response_provenance');
+CREATE UNIQUE INDEX IF NOT EXISTS documents_inherited_turn_identity
+    ON document_revisions(scope,json_extract(provenance_payload,'$.id.conversation_id'),json_extract(provenance_payload,'$.id.attempt_id'))
+    WHERE kind='turn_provenance';
+CREATE UNIQUE INDEX IF NOT EXISTS documents_inherited_response_closing
+    ON document_revisions(scope,closing_ledger_position) WHERE kind='response_provenance';
+CREATE INDEX IF NOT EXISTS documents_inherited_response_owner
+    ON document_revisions(scope,json_extract(provenance_payload,'$.origin.conversation_id'),json_extract(provenance_payload,'$.origin.attempt_id'),provenance_ordinal)
+    WHERE kind='response_provenance';
 ";

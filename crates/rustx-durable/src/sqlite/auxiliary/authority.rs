@@ -15,7 +15,7 @@ use super::{
 pub fn ledger_frontier(connection: &Connection) -> Result<u64, ConversationStoreError> {
     let value: i64 = connection
         .query_row(
-            "SELECT coalesce(max(position),0) FROM message_ledger",
+            "SELECT coalesce(max(message_ordinal),0) FROM entries",
             [],
             |row| row.get(0),
         )
@@ -31,8 +31,8 @@ pub fn require_message_in_ledger(
 ) -> Result<(), ConversationStoreError> {
     let exists: bool = connection
         .query_row(
-            "SELECT EXISTS(SELECT 1 FROM message_ledger
-             WHERE message_id=?1 AND position<=?2)",
+            "SELECT EXISTS(SELECT 1 FROM entries
+             WHERE message_id=?1 AND message_ordinal<=?2)",
             params![message_id.as_str(), seq_to_i64(through)?],
             |row| row.get(0),
         )
@@ -53,8 +53,8 @@ pub fn require_human_message_in_ledger(
     let exists: bool = connection
         .query_row(
             "SELECT EXISTS(
-               SELECT 1 FROM message_ledger
-               WHERE message_id=?1 AND position<=?2
+               SELECT 1 FROM entries
+               WHERE message_id=?1 AND message_ordinal<=?2
                  AND json_extract(message_json,'$.role')='user'
                  AND json_extract(message_json,'$.source')='human'
              )",

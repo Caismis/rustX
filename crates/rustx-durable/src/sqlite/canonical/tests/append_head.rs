@@ -15,7 +15,7 @@ fn append_frontier_matches_materialized_head_with_sparse_positions() {
         .initialize(&[user_message("a", "A"), user_message("b", "B")])
         .unwrap();
     let connection = store.conn.lock().unwrap();
-    connection.execute_batch("PRAGMA foreign_keys=OFF; UPDATE message_ledger SET position=7 WHERE position=2; PRAGMA foreign_keys=ON").unwrap();
+    connection.execute_batch("PRAGMA foreign_keys=OFF; UPDATE entries SET record=json_set(record,'$.message_ordinal',7) WHERE message_ordinal=2; PRAGMA foreign_keys=ON").unwrap();
     connection
         .execute("UPDATE rustx_store SET surface_revision=7", [])
         .unwrap();
@@ -43,18 +43,22 @@ fn append_frontier_matches_materialized_head_with_sparse_positions() {
 
 #[test]
 fn append_frontier_rejects_corrupt_identity_bytes_and_rolls_back() {
-    for expression in ["zeroblob(4097)", "x'ff'", "CAST(x'ff' AS TEXT)"] {
+    for expression in [
+        "replace(hex(zeroblob(4097)),'00','x')",
+        "NULL",
+        "CAST(x'ff' AS TEXT)",
+    ] {
         let store = store();
         store.initialize(&[user_message("a", "A")]).unwrap();
         {
             let connection = store.conn.lock().unwrap();
-            connection.execute_batch(&format!("PRAGMA foreign_keys=OFF; UPDATE message_ledger SET message_id={expression}; PRAGMA foreign_keys=ON")).unwrap();
+            connection.execute_batch(&format!("PRAGMA foreign_keys=OFF; UPDATE entries SET record=json_set(record,'$.id',{expression}); PRAGMA foreign_keys=ON")).unwrap();
             assert!(load_head(&connection).is_err(), "{expression}");
             assert!(append_head(&connection).is_err(), "{expression}");
         }
         assert!(store.append_canonical(&user_message("b", "B")).is_err());
         let connection = store.conn.lock().unwrap();
-        let counts: (i64,i64,i64) = connection.query_row("SELECT (SELECT count(*) FROM message_ledger),(SELECT count(*) FROM entries WHERE kind='message'),(SELECT surface_revision FROM rustx_store)", [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
+        let counts: (i64,i64,i64) = connection.query_row("SELECT (SELECT COUNT(message_ordinal) FROM entries),(SELECT count(*) FROM entries WHERE kind='message'),(SELECT surface_revision FROM rustx_store)", [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
         assert_eq!(counts, (1, 1, 1));
     }
 }
@@ -65,7 +69,7 @@ fn append_frontier_retains_exact_working_set_boundary() {
     store.initialize(&[]).unwrap();
     {
         let connection = store.conn.lock().unwrap();
-        connection.execute_batch("WITH RECURSIVE ids(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM ids WHERE n<8192) INSERT INTO message_ledger(position,message_id,message_json) SELECT n,printf('id-%d',n),'{}' FROM ids; UPDATE rustx_store SET surface_revision=8192").unwrap();
+        connection.execute_batch("WITH RECURSIVE ids(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM ids WHERE n<8192) INSERT INTO entries(conversation_id,position,context,kind,at,record) SELECT s.conversation_id,n,1,'message',0,json_object('id',printf('id-%d',n),'message_ordinal',n,'surface_revision',n,'message',json('{}')) FROM ids CROSS JOIN rustx_store s WHERE s.id=1; UPDATE rustx_store SET surface_revision=8192").unwrap();
         assert_eq!(
             load_head(&connection).unwrap().active_message_ids.len(),
             8192
@@ -152,13 +156,13 @@ fn append_certificate_tracks_identity_mutation_and_ignores_derived_columns() {
         .lock()
         .unwrap()
         .execute(
-            "UPDATE message_ledger SET opening_preview='derived' WHERE message_id='a'",
+            "UPDATE entries SET opening_preview='derived' WHERE message_id='a'",
             [],
         )
         .unwrap();
     store.append_canonical(&user_message("b", "B")).unwrap();
     assert_eq!(append_validation::take_work(), (0, 1));
-    store.conn.lock().unwrap().execute_batch("PRAGMA foreign_keys=OFF; UPDATE message_ledger SET message_id=CAST(x'ff' AS TEXT) WHERE message_id='a'; PRAGMA foreign_keys=ON").unwrap();
+    store.conn.lock().unwrap().execute_batch("PRAGMA foreign_keys=OFF; UPDATE entries SET record=json_set(record,'$.id',CAST(x'ff' AS TEXT)) WHERE message_id='a'; PRAGMA foreign_keys=ON").unwrap();
     assert!(store.append_canonical(&user_message("c", "C")).is_err());
     assert_eq!(append_validation::take_work(), (1, 0));
     assert!(!store.conn.append_validation.has_certificate());
@@ -297,7 +301,7 @@ fn append_certificate_checks_external_writers_and_reopen() {
     append_validation::take_work();
     let external = Connection::open(&path).unwrap();
     external
-        .execute("UPDATE message_ledger SET opening_preview='external'", [])
+        .execute("UPDATE entries SET opening_preview='external'", [])
         .unwrap();
     store.append_canonical(&user_message("b", "B")).unwrap();
     assert_eq!(append_validation::take_work(), (1, 0));
@@ -315,7 +319,7 @@ fn append_certificate_checks_external_writers_and_reopen() {
     transaction.commit().unwrap();
     external
         .execute(
-            "UPDATE message_ledger SET opening_preview='between commit and seat'",
+            "UPDATE entries SET opening_preview='between commit and seat'",
             [],
         )
         .unwrap();
@@ -385,7 +389,7 @@ fn append_certificate_rechecks_schema_and_mutations_inside_batch() {
         .unwrap();
     assert_eq!(append_validation::take_work(), (1, 0));
     transaction
-        .execute("DELETE FROM message_ledger WHERE message_id='a'", [])
+        .execute("DELETE FROM entries WHERE message_id='a'", [])
         .unwrap();
     validation
         .append(&transaction, &user_message("d", "D"), None)
@@ -408,7 +412,7 @@ fn append_certificate_rejects_trigger_changed_identity_on_next_append() {
     let store = store();
     store.initialize(&[]).unwrap();
     store.append_canonical(&user_message("a", "A")).unwrap();
-    store.conn.lock().unwrap().execute_batch("PRAGMA foreign_keys=OFF; CREATE TEMP TRIGGER corrupt_certificate_identity AFTER INSERT ON main.message_ledger WHEN new.message_id='b' BEGIN UPDATE message_ledger SET message_id=CAST(x'ff' AS TEXT) WHERE message_id='a'; END").unwrap();
+    store.conn.lock().unwrap().execute_batch("PRAGMA foreign_keys=OFF; CREATE TEMP TRIGGER corrupt_certificate_identity AFTER INSERT ON main.entries WHEN new.message_id='b' BEGIN UPDATE entries SET record=json_set(record,'$.id',CAST(x'ff' AS TEXT)) WHERE message_id='a'; END").unwrap();
     append_validation::take_work();
     store.append_canonical(&user_message("b", "B")).unwrap();
     assert_eq!(append_validation::take_work(), (1, 0));
@@ -455,7 +459,7 @@ fn append_certificate_preserves_checkpoint_original_dependencies() {
             .active_message_ids,
         ["a", "d", "e"].map(MessageId::new)
     );
-    store.conn.lock().unwrap().execute_batch("PRAGMA foreign_keys=OFF; DELETE FROM message_ledger WHERE message_id='a'; PRAGMA foreign_keys=ON").unwrap();
+    store.conn.lock().unwrap().execute_batch("PRAGMA foreign_keys=OFF; DELETE FROM entries WHERE message_id='a'; PRAGMA foreign_keys=ON").unwrap();
     assert!(store.append_canonical(&user_message("f", "F")).is_err());
     assert!(!store.conn.append_validation.has_certificate());
     assert!(!ledger_message_exists(&store.conn.lock().unwrap(), &MessageId::new("f")).unwrap());
@@ -467,7 +471,7 @@ fn append_certificate_does_not_certify_trigger_replacement() {
     store.initialize(&[]).unwrap();
     store.append_canonical(&user_message("a", "A")).unwrap();
     let mut connection = store.conn.lock().unwrap();
-    connection.execute_batch("PRAGMA foreign_keys=OFF; CREATE TEMP TRIGGER replace_certificate_identity BEFORE INSERT ON main.message_ledger WHEN new.message_id='b' BEGIN UPDATE message_ledger SET message_id=CAST(x'ff' AS TEXT) WHERE message_id='a'; INSERT INTO message_ledger(position,message_id,message_json) VALUES(new.position,new.message_id,new.message_json); SELECT RAISE(IGNORE); END").unwrap();
+    connection.execute_batch("PRAGMA foreign_keys=OFF; CREATE TEMP TRIGGER replace_certificate_identity BEFORE INSERT ON main.entries WHEN new.message_id='b' BEGIN UPDATE entries SET record=json_set(record,'$.id',CAST(x'ff' AS TEXT)) WHERE message_id='a'; INSERT INTO entries(conversation_id,position,context,kind,at,record) VALUES(new.conversation_id,new.position,new.context,new.kind,new.at,new.record); SELECT RAISE(IGNORE); END").unwrap();
     append_validation::take_work();
     let mut validation = append_validation::Batch::begin(&store.conn.append_validation);
     let transaction = connection
@@ -499,7 +503,9 @@ fn read_only_rollback_preserves_committed_append_proof_but_write_rollback_fences
             let connection = store.lock().unwrap();
             let transaction = connection.unchecked_transaction().unwrap();
             let count: u64 = transaction
-                .query_row("SELECT count(*) FROM message_ledger", [], |row| row.get(0))
+                .query_row("SELECT COUNT(message_ordinal) FROM entries", [], |row| {
+                    row.get(0)
+                })
                 .unwrap();
             assert_eq!(count, i + 1);
             // Native readers drop their read transaction, which runs ROLLBACK.
@@ -585,7 +591,7 @@ fn an_identity_frontier_that_disagrees_with_the_ledger_fails_closed() {
     // An anchor at a missing Ledger position is equally rejected.
     {
         let connection = store.conn.lock().unwrap();
-        connection.execute_batch("PRAGMA foreign_keys=OFF; UPDATE message_ledger SET position=5 WHERE position=2; UPDATE rustx_store SET surface_revision=5,canonical_identity_through=2,canonical_identity_count=2; PRAGMA foreign_keys=ON").unwrap();
+        connection.execute_batch("PRAGMA foreign_keys=OFF; UPDATE entries SET record=json_set(record,'$.message_ordinal',5) WHERE message_ordinal=2; UPDATE rustx_store SET surface_revision=5,canonical_identity_through=2,canonical_identity_count=2; PRAGMA foreign_keys=ON").unwrap();
     }
     assert!(matches!(
         store.validate_head(),

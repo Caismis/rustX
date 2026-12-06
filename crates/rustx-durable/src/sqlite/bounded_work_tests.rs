@@ -202,7 +202,7 @@ fn assert_warm_request_and_tool_turn_sql(fixed_selection: bool) {
     assert!(
         first
             .keys()
-            .any(|sql| sql.starts_with("INSERT INTO message_ledger"))
+            .any(|sql| sql.starts_with("INSERT INTO entries"))
     );
     for (size, statements) in &samples {
         for (sql, work) in statements {
@@ -505,7 +505,7 @@ fn bounded_work_append_revision_uses_canonical_metadata_and_survives_reopen() {
             .lock()
             .unwrap()
             .query_row(
-                "SELECT position FROM entries WHERE kind='message' AND record=json_quote(?1)",
+                "SELECT surface_revision FROM entries WHERE message_id=?1",
                 [id],
                 |row| row.get(0),
             )
@@ -838,6 +838,7 @@ fn bounded_work_new_reads_preserve_typed_cancellation_and_rollback() {
     let result = canonical::ledger::append_seeded_ledger_message(
         &transaction,
         &user_message("cancelled", "cancelled"),
+        rustx_conversation::SurfaceRevision::new(1),
     );
     transaction.trace_v2(TraceEventCodes::empty(), None);
     transaction
@@ -851,8 +852,10 @@ fn bounded_work_new_reads_preserve_typed_cancellation_and_rollback() {
     transaction.rollback().unwrap();
     assert_eq!(
         connection
-            .query_row("SELECT count(*) FROM message_ledger", [], |row| row
-                .get::<_, u64>(0))
+            .query_row("SELECT COUNT(message_ordinal) FROM entries", [], |row| row
+                .get::<_, u64>(
+                0
+            ))
             .unwrap(),
         1
     );

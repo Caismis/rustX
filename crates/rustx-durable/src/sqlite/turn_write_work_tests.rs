@@ -139,21 +139,25 @@ fn warmed_turn_write_work_is_fixed() {
     // The store root records the open-call count so an attach at a settled
     // boundary can skip replay of historical tool proposals.
     // Whole-value reads remove content index writes and retain raw arguments on the message.
+    // Entries own message values and Surface revisions. Their record columns add JSON
+    // extraction work, and the combined rows change the pages written by this fixture.
+    // The inherited membership index adds a fixed check without writing index rows
+    // for ordinary turns, so validating a seed on attach can skip local messages.
     let expected = [
         TurnWork {
-            calls: 411,
+            calls: 410,
             prepares: 24,
-            steps: 13_570,
+            steps: 14_712,
             commits: 7,
-            wal_frames: 203,
+            wal_frames: 212,
             event_index_entries: 58,
         },
         TurnWork {
-            calls: 976,
+            calls: 974,
             prepares: 48,
-            steps: 29_811,
+            steps: 33_635,
             commits: 13,
-            wal_frames: 459,
+            wal_frames: 477,
             event_index_entries: 112,
         },
     ];

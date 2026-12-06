@@ -37,8 +37,8 @@ fn assert_surface_replay_rejects(store: &SqliteConversationStore) {
 #[test]
 fn historical_surface_preserves_invalid_reference_for_invalid_ledger_identity() {
     for damage in [
-        "UPDATE message_ledger SET message_id=CAST(message_id AS BLOB) WHERE position=1",
-        "UPDATE message_ledger SET message_id=CAST(x'80' AS TEXT) WHERE position=1",
+        "UPDATE entries SET record=json_set(record,'$.id',NULL) WHERE message_ordinal=1",
+        "UPDATE entries SET record=json_set(record,'$.id',CAST(x'80' AS TEXT)) WHERE message_ordinal=1",
     ] {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("surface.sqlite");
@@ -55,7 +55,7 @@ fn historical_surface_preserves_invalid_reference_for_invalid_ledger_identity() 
         raw.execute_batch(damage).unwrap();
         let original_exists: bool = raw
             .query_row(
-                "SELECT EXISTS(SELECT 1 FROM message_ledger WHERE message_id=?1)",
+                "SELECT EXISTS(SELECT 1 FROM entries WHERE message_id=?1)",
                 ["original"],
                 |row| row.get(0),
             )
@@ -97,7 +97,7 @@ fn check_damage_before_and_after_reopen(damage: &str) {
 #[test]
 fn historical_surface_rejects_relabelled_ledger_identity() {
     check_damage_before_and_after_reopen(
-        "UPDATE message_ledger SET message_id='relabelled' WHERE position=1",
+        "UPDATE entries SET record=json_set(record,'$.id','relabelled') WHERE message_ordinal=1",
     );
 }
 
@@ -110,19 +110,21 @@ fn historical_surface_rejects_valid_but_wrong_ledger_position() {
 
 #[test]
 fn historical_surface_rejects_deleted_ledger_row() {
-    check_damage_before_and_after_reopen("DELETE FROM message_ledger WHERE position=1");
+    check_damage_before_and_after_reopen("DELETE FROM entries WHERE message_ordinal=1");
 }
 
 #[test]
 fn historical_surface_rejects_recreated_ledger_row() {
     check_damage_before_and_after_reopen(
-        "DELETE FROM message_ledger WHERE position=1; INSERT INTO message_ledger(position,message_id,message_json) SELECT 1,'replacement',json_set(message_json,'$.id','replacement') FROM message_ledger WHERE position=2",
+        "DELETE FROM entries WHERE message_ordinal=1; INSERT INTO entries(conversation_id,position,context,kind,at,record) SELECT conversation_id,1,1,'message',0,json_object('id','replacement','message_ordinal',1,'surface_revision',1,'message',json(message_json)) FROM entries WHERE message_ordinal=2",
     );
 }
 
 #[test]
 fn historical_surface_rejects_original_identity_recreated_elsewhere() {
-    check_damage_before_and_after_reopen("UPDATE message_ledger SET position=3 WHERE position=1");
+    check_damage_before_and_after_reopen(
+        "UPDATE entries SET record=json_set(record,'$.message_ordinal',3) WHERE message_ordinal=1",
+    );
 }
 
 #[test]
@@ -154,7 +156,7 @@ fn historical_surface_archive_rejects_relabelled_ledger_identity() {
     store
         .initialize(&[user_message("original", "body")])
         .unwrap();
-    store.lock().unwrap().execute_batch("PRAGMA foreign_keys=OFF; UPDATE message_ledger SET message_id='relabelled' WHERE position=1").unwrap();
+    store.lock().unwrap().execute_batch("PRAGMA foreign_keys=OFF; UPDATE entries SET record=json_set(record,'$.id','relabelled') WHERE message_ordinal=1").unwrap();
     let archived = store.archive_record(Authority::Surface, 0, 1);
     assert!(archived.is_err(), "damaged Surface exported: {archived:?}");
 }
@@ -202,6 +204,6 @@ fn historical_surface_lineage_copy_keeps_original_operations() {
             message_id: MessageId::new("original")
         }]
     );
-    destination.lock().unwrap().execute_batch("PRAGMA foreign_keys=OFF; UPDATE message_ledger SET message_id='relabelled' WHERE position=1").unwrap();
+    destination.lock().unwrap().execute_batch("PRAGMA foreign_keys=OFF; UPDATE entries SET record=json_set(record,'$.id','relabelled') WHERE message_ordinal=1").unwrap();
     assert_surface_readers_reject(&destination);
 }

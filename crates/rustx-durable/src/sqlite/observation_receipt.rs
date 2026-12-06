@@ -595,10 +595,10 @@ pub fn status_sources(
     snapshot.contributions.iter().enumerate().filter_map(|(ordinal, contribution)| {
         if !snapshot.request_context_ids.contains(&contribution.message_id) { return None; }
         contribution.presentation.as_ref()?;
-        let position: u64 = connection.query_row_cached("SELECT position FROM message_ledger WHERE message_id=?1",[contribution.message_id.as_str()],|row|row.get(0)).ok()?;
+        let position: u64 = connection.query_row_cached("SELECT message_ordinal FROM entries WHERE message_id=?1",[contribution.message_id.as_str()],|row|row.get(0)).ok()?;
         let locator = Locator::ByLedgerPosition {position};
         let reference = |locator: &Locator, component: Component, representation: Rep| crate::sqlite::content::descriptor(connection,conversation,&ContentSource::CanonicalMessageBlock {component,locator:locator.clone(),block_index:rustx_types::message::types::ContentBlockIndex::new(0)},representation).ok().flatten();
-        let target = contribution.opportunities.fresh_inbound.as_ref().and_then(|fresh| connection.query_row("SELECT m.position,t.position FROM message_ledger m LEFT JOIN transcript_entries t ON t.native_reference_kind='message' AND t.native_reference_id=m.message_id WHERE m.message_id=?1",[fresh.target_message_id.as_str()],|row|Ok((row.get::<_,u64>(0)?,row.get::<_,Option<u64>>(1)?))).ok());
+        let target = contribution.opportunities.fresh_inbound.as_ref().and_then(|fresh| connection.query_row("SELECT m.message_ordinal,t.position FROM entries m LEFT JOIN transcript_entries t ON t.native_reference_kind='message' AND t.native_reference_id=m.message_id WHERE m.message_id=?1",[fresh.target_message_id.as_str()],|row|Ok((row.get::<_,u64>(0)?,row.get::<_,Option<u64>>(1)?))).ok());
         let target_locator=target.map(|(position,_)|Locator::ByLedgerPosition {position});
         Some(crate::StatusObservationSource {
             contribution_ordinal:ordinal as u64,

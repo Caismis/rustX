@@ -95,7 +95,7 @@ fn t14_t19_t20_fresh_request_start_reconstructs_original_input_once_and_replays_
 fn t14_t19_fresh_start_rejects_snapshot_and_original_changes_after_selection_atomically() {
     for action in [
         "UPDATE document_revisions SET content=json_set(content,'$.snapshot.effective_system_prompt','changed original R') WHERE kind='request' AND key=NEW.key;",
-        "UPDATE message_ledger SET message_json=json_set(message_json,'$.content[0].text','changed original C') WHERE position=1;",
+        "UPDATE entries SET record=json_set(record,'$.message',json(json_set(message_json,'$.content[0].text','changed original C'))) WHERE message_ordinal=1;",
     ] {
         let (store, snapshot, messages) = fresh_start_fixture();
         store.lock().unwrap().execute_batch(&format!(
@@ -152,7 +152,7 @@ fn t14_t19_generic_request_start_reference_still_reconstructs_and_rejects_tamper
     assert!(validate_event_reference(&transaction, &foreign).is_err());
     assert_eq!(take_request_input_reconstructions(), (0, 0));
     transaction.execute(
-        "UPDATE message_ledger SET message_json=json_set(message_json,'$.content[0].text','changed after start') WHERE position=1", [],
+        "UPDATE entries SET record=json_set(record,'$.message',json(json_set(message_json,'$.content[0].text','changed after start'))) WHERE message_ordinal=1", [],
     ).unwrap();
     assert!(validate_event_reference(&transaction, &original).is_err());
     assert_eq!(take_request_input_reconstructions(), (1, 1));

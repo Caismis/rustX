@@ -162,7 +162,7 @@ fn member_identity(
     };
     let position: u64 = connection
         .query_row_cached(
-            "SELECT position FROM message_ledger WHERE message_id=?1",
+            "SELECT message_ordinal FROM entries WHERE message_id=?1",
             [message.as_str()],
             |row| row.get(0),
         )
@@ -339,7 +339,7 @@ pub fn seed_members(
         }
         connection
             .execute(
-                "UPDATE inherited_turn_provenance SET observation_members=?2 WHERE ordinal=?1",
+                "UPDATE document_revisions SET observation_members=?2 WHERE kind='turn_provenance' AND scope=(SELECT conversation_id FROM rustx_store WHERE id=1) AND provenance_ordinal=?1",
                 params![ordinal, encode(&counts)?],
             )
             .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
@@ -351,7 +351,7 @@ pub fn message_members(
     message_id: &rustx_types::runtime::identity::MessageId,
     through: u64,
 ) -> Result<Option<crate::observation::AttemptMemberCounts>, ConversationStoreError> {
-    let bytes:Option<Option<Vec<u8>>>=connection.query_row("SELECT p.observation_members FROM inherited_message_membership m JOIN inherited_turn_provenance p ON p.ordinal=m.turn_ordinal WHERE m.assistant_message_id=?1",[message_id.as_str()],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
+    let bytes:Option<Option<Vec<u8>>>=connection.query_row("SELECT p.observation_members FROM entries m JOIN document_revisions p ON p.scope=m.conversation_id AND p.kind='turn_provenance' AND p.key=CAST(m.turn_ordinal AS TEXT) WHERE m.message_id=?1",[message_id.as_str()],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
     if let Some(bytes) = bytes {
         let bytes = bytes.ok_or_else(|| storage("inherited member header unavailable"))?;
         return decode(&bytes).map(Some);
@@ -427,7 +427,7 @@ pub fn transcript_process(
         ));
     }
     let position: Option<u64> = connection.query_row(
-        "SELECT position FROM message_ledger INDEXED BY message_ledger_native_transcript_idx WHERE native_transcript=?1 AND native_transcript IS NOT NULL AND position<=?2",
+        "SELECT message_ordinal FROM entries INDEXED BY entries_native_transcript_idx WHERE native_transcript=?1 AND native_transcript IS NOT NULL AND message_ordinal<=?2",
         params![transcript, cut.ledger_through], |row|row.get(0),
     ).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
     let Some(mut position) = position else {
@@ -463,7 +463,7 @@ pub fn transcript_process(
         return Ok(None);
     }
     let inherited: Option<Option<u64>> = connection.query_row(
-        "SELECT turn_ordinal FROM inherited_message_membership WHERE assistant_ledger_position=?1",
+        "SELECT turn_ordinal FROM entries WHERE message_ordinal=?1 AND membership_digest IS NOT NULL",
         [position], |row|row.get(0),
     ).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
     if transcript <= cut.inherited_through.get() && inherited.is_none() {
@@ -479,7 +479,7 @@ pub fn transcript_process(
         super::observation_turn::inherited(connection, ordinal)?;
         let bytes: Option<Vec<u8>> = connection
             .query_row(
-                "SELECT observation_members FROM inherited_turn_provenance WHERE ordinal=?1",
+                "SELECT observation_members FROM document_revisions WHERE kind='turn_provenance' AND scope=(SELECT conversation_id FROM rustx_store WHERE id=1) AND provenance_ordinal=?1",
                 [ordinal],
                 |row| row.get(0),
             )
@@ -619,7 +619,7 @@ pub fn inherited_process(
     }
     let bytes: Option<Vec<u8>> = connection
         .query_row(
-            "SELECT observation_members FROM inherited_turn_provenance WHERE ordinal=?1",
+            "SELECT observation_members FROM document_revisions WHERE kind='turn_provenance' AND scope=(SELECT conversation_id FROM rustx_store WHERE id=1) AND provenance_ordinal=?1",
             [ordinal],
             |row| row.get(0),
         )

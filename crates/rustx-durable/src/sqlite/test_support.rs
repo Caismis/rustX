@@ -1525,12 +1525,8 @@ pub fn deny_selected_original_columns(
             column_name,
         } if matches!(
             (table_name, column_name),
-            ("message_ledger", "message_id" | "message_json")
-                | ("inherited_message_membership", "assistant_message_id")
-                | (
-                    "inherited_turn_provenance" | "inherited_response_provenance",
-                    "payload"
-                )
+            ("entries", "message_id" | "message_json" | "record")
+                | ("document_revisions", "provenance_payload" | "content")
         ) =>
         {
             Authorization::Deny
@@ -1553,7 +1549,7 @@ pub fn deny_trace_original_columns(
             (
                 "events",
                 "event_json" | "attempt_id" | "turn_id" | "event_id"
-            ) | ("message_ledger", "message_id" | "message_json")
+            ) | ("entries", "message_id" | "message_json")
         ) =>
         {
             Authorization::Deny

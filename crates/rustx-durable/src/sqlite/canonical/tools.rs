@@ -15,7 +15,7 @@ use crate::{ConversationStoreError, sqlite::statements::FixedStatements as _};
 
 use super::super::{seq_to_i64, sqlite_error, storage};
 
-pub const RESULT_POSITION: &str = "SELECT position FROM message_ledger
+pub const RESULT_POSITION: &str = "SELECT message_ordinal FROM entries
     WHERE CASE WHEN json_valid(message_json) THEN json_extract(message_json,'$.role') END='tool'
     AND json_extract(message_json,'$.occurrence.assistant_message_id')=?1
     AND json_extract(message_json,'$.occurrence.block_index')=?2";
@@ -91,14 +91,14 @@ pub fn scoped_call(
     connection
         .query_row_cached(
             concat!(
-                "SELECT m.message_id,m.position,b.key FROM events e
-                 CROSS JOIN message_ledger m ON m.message_id=e.event_message_id
+                "SELECT m.message_id,m.message_ordinal,b.key FROM events e
+                 CROSS JOIN entries m ON m.message_id=e.event_message_id
                  CROSS JOIN json_each(m.message_json,'$.content') b
                  WHERE e.attempt_key=",
                 crate::sqlite::event_owner_key::attempt_parameter!("?1"),
                 "
                    AND e.event_kind='assistant_message_committed' AND e.sequence<=?3
-                   AND m.position<=?4 AND (?5 IS NULL OR e.turn_id=?5)
+                   AND m.message_ordinal<=?4 AND (?5 IS NULL OR e.turn_id=?5)
                    AND json_extract(m.message_json,'$.role')='assistant'
                    AND NOT coalesce(json_extract(m.message_json,'$.aborted'),0)
                    AND json_extract(b.value,'$.type')='tool_call'
@@ -187,18 +187,18 @@ pub fn validate_message(
 
 /// Reads unresolved calls from canonical Assistants and explicit Tool ownership.
 const PENDING: &str = "
-    SELECT a.position,a.message_id,b.key,json_extract(b.value,'$.id')
-    FROM message_ledger a CROSS JOIN json_each(a.message_json,'$.content') b
-    WHERE a.position>?1 AND a.position<=?2
+    SELECT a.message_ordinal,a.message_id,b.key,json_extract(b.value,'$.id')
+    FROM entries a CROSS JOIN json_each(a.message_json,'$.content') b
+    WHERE a.message_ordinal>?1 AND a.message_ordinal<=?2
       AND json_extract(a.message_json,'$.role')='assistant'
       AND NOT coalesce(json_extract(a.message_json,'$.aborted'),0)
       AND json_extract(b.value,'$.type')='tool_call'
       AND NOT EXISTS (
-        SELECT 1 FROM message_ledger r
+        SELECT 1 FROM entries r
         WHERE CASE WHEN json_valid(r.message_json) THEN json_extract(r.message_json,'$.role') END='tool'
           AND json_extract(r.message_json,'$.occurrence.assistant_message_id')=a.message_id
           AND json_extract(r.message_json,'$.occurrence.block_index')=b.key
-      ) ORDER BY a.position,b.key LIMIT ?3";
+      ) ORDER BY a.message_ordinal,b.key LIMIT ?3";
 
 pub fn pending(
     connection: &Connection,
@@ -255,7 +255,7 @@ pub fn result_transcript(
 ) -> Result<Option<(String, u64)>, ConversationStoreError> {
     connection
         .query_row_cached(
-            "SELECT message_id,native_transcript FROM message_ledger
+            "SELECT message_id,native_transcript FROM entries
              WHERE CASE WHEN json_valid(message_json) THEN json_extract(message_json,'$.role') END='tool'
                AND json_extract(message_json,'$.occurrence.assistant_message_id')=?1
                AND json_extract(message_json,'$.occurrence.block_index')=?2
@@ -273,9 +273,9 @@ pub fn result_assistant_position(
 ) -> Result<Option<u64>, ConversationStoreError> {
     connection
         .query_row_cached(
-            "SELECT a.position FROM message_ledger r
-             JOIN message_ledger a ON a.message_id=json_extract(r.message_json,'$.occurrence.assistant_message_id')
-             WHERE r.position=?1 AND json_extract(r.message_json,'$.role')='tool'",
+            "SELECT a.message_ordinal FROM entries r
+             JOIN entries a ON a.message_id=json_extract(r.message_json,'$.occurrence.assistant_message_id')
+             WHERE r.message_ordinal=?1 AND json_extract(r.message_json,'$.role')='tool'",
             [result_position],
             |row| row.get(0),
         )

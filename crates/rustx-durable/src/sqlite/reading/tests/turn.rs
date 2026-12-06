@@ -81,11 +81,8 @@ pub fn deny_outline_original_bodies(
         } if matches!(
             (table_name, column_name),
             ("events", "event_json" | "attempt_id")
-                | ("message_ledger", "message_json")
-                | (
-                    "inherited_turn_provenance" | "inherited_response_provenance",
-                    "payload"
-                )
+                | ("entries", "message_json")
+                | ("document_revisions", "provenance_payload")
         ) =>
         {
             Authorization::Deny
@@ -263,7 +260,7 @@ fn t10_t14_t19_turn_header_fault_preserves_original_j_c_t_and_bootstrap() {
         }])
         .unwrap();
     let inherited = SqliteConversationStore::in_memory(ConversationId::generate()).unwrap();
-    inherited.lock().unwrap().execute_batch("CREATE TRIGGER inherited_outline_fault BEFORE UPDATE OF observation_turn_display ON inherited_turn_provenance BEGIN SELECT RAISE(FAIL,'optional inherited outline'); END;").unwrap();
+    inherited.lock().unwrap().execute_batch("CREATE TRIGGER inherited_outline_fault BEFORE UPDATE OF observation_turn_display ON document_revisions WHEN NEW.kind='turn_provenance' BEGIN SELECT RAISE(FAIL,'optional inherited outline'); END;").unwrap();
     inherited.initialize_lineage(&seed).unwrap();
     assert_eq!(
         inherited.load_canonical().unwrap().as_slice(),

@@ -677,7 +677,7 @@ fn prepared_tool_definition_child_rejection_keeps_own_fact_and_later_catalog_ind
     let store = store();
     store.initialize(&[]).unwrap();
     let (request, _) = inspection_request(&store, 0, "original model definition");
-    store.lock().unwrap().execute_batch("ALTER TABLE message_ledger ADD COLUMN reject_accepted_request INTEGER CHECK(observation_accepted_request IS NULL);").unwrap();
+    store.lock().unwrap().execute_batch("ALTER TABLE entries ADD COLUMN reject_accepted_request INTEGER CHECK(observation_accepted_request IS NULL);").unwrap();
     let writes = count_event_writes(&store);
     event_insert::take_work();
     let (message, event, occurrence) = inspection_assistant(&store, &request);
@@ -685,10 +685,7 @@ fn prepared_tool_definition_child_rejection_keeps_own_fact_and_later_catalog_ind
     assert_eq!(*writes.lock().unwrap(), (1, 0));
     assert!(!event.observation.native_batch().unwrap().source_unavailable);
     let cut = store.observation_read_cut().unwrap();
-    assert!(matches!(
-        store.observation_trace_tool_definition(&cut, &occurrence),
-        Err(ConversationStoreError::Storage(_))
-    ));
+    let original = store.observation_trace_tool_definition(&cut, &occurrence).unwrap().unwrap();
     let own = store
         .observation_trace_facts(
             &cut,
@@ -724,7 +721,7 @@ fn prepared_tool_definition_child_rejection_keeps_own_fact_and_later_catalog_ind
         .unwrap();
     assert_eq!(foreign_keys, 0);
     connection
-        .execute_batch("ALTER TABLE message_ledger DROP COLUMN reject_accepted_request;")
+        .execute_batch("ALTER TABLE entries DROP COLUMN reject_accepted_request;")
         .unwrap();
     drop(connection);
     inspection_result(&store, &request);
@@ -737,8 +734,5 @@ fn prepared_tool_definition_child_rejection_keeps_own_fact_and_later_catalog_ind
             .unwrap()
             .is_some()
     );
-    assert!(matches!(
-        store.observation_trace_tool_definition(&cut, &occurrence),
-        Err(ConversationStoreError::Storage(_))
-    ));
+    assert_eq!(store.observation_trace_tool_definition(&cut, &occurrence).unwrap(), Some(original));
 }

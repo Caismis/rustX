@@ -18,7 +18,7 @@ pub fn load_canonical_rows(
     connection: &Connection,
 ) -> Result<Vec<MessageBlock>, ConversationStoreError> {
     let mut statement = connection
-        .prepare("SELECT message_id,message_json FROM message_ledger ORDER BY position")
+        .prepare("SELECT message_id,message_json FROM entries WHERE message_ordinal IS NOT NULL ORDER BY message_ordinal")
         .map_err(|error| crate::sqlite::sqlite_error(&error, format!("load Ledger: {error}")))?;
     let rows = statement
         .query_map([], |row| {
@@ -219,7 +219,7 @@ pub fn load_transcript_item(
         "message" => {
             let ledger_json: Option<String> = connection
                 .query_row(
-                    "SELECT message_json FROM message_ledger WHERE message_id=?1",
+                    "SELECT message_json FROM entries WHERE message_id=?1",
                     [reference_id],
                     |row| row.get(0),
                 )

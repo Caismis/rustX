@@ -12,7 +12,7 @@ pub(in crate::sqlite) fn load(
 ) -> Result<MessageBlock, ConversationStoreError> {
     let (id, body): (String, String) = connection
         .query_row_cached(
-            "SELECT message_id,message_json FROM message_ledger WHERE position=?1",
+            "SELECT message_id,message_json FROM entries WHERE message_ordinal=?1",
             [position],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )

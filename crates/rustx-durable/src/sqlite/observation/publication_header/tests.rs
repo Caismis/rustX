@@ -20,7 +20,7 @@ fn captured(message: &MessageBlock) -> (SqliteConversationStore, PublicationHead
         let connection = store.lock().unwrap();
         connection
             .execute(
-                "INSERT INTO message_ledger(position,message_id,message_json) VALUES(1,?1,?2)",
+                "INSERT INTO entries(conversation_id,position,context,kind,at,record) SELECT conversation_id,1,1,'message',0,json_object('id',?1,'message_ordinal',1,'surface_revision',1,'message',json(?2)) FROM rustx_store WHERE id=1",
                 params![
                     message.id().as_str(),
                     serde_json::to_string(message).unwrap()

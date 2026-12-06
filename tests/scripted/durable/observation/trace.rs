@@ -713,7 +713,7 @@ fn t08_t14_t15_t19_trace_arguments_preserve_original_raw_spelling_and_missing_fr
         .lock()
         .unwrap()
         .execute(
-            "UPDATE message_ledger SET raw_tool_arguments='null' WHERE position=1",
+            "UPDATE entries SET record=json_set(record,'$.raw_tool_arguments',json('null')) WHERE message_ordinal=1",
             [],
         )
         .unwrap();
@@ -732,7 +732,7 @@ fn t10_t14_t19_trace_raw_refresh_fault_keeps_native_commit_and_never_falls_back(
     use rustx_types::observation::content::ContentRepresentation;
     let store = store();
     // Initial canonical capture succeeds; only the post-raw refresh fails.
-    store.lock().unwrap().execute_batch("CREATE TRIGGER trace_raw_refresh_fault BEFORE UPDATE OF observation_trace_summary ON message_ledger WHEN OLD.observation_trace_summary IS NOT NULL BEGIN SELECT RAISE(FAIL,'optional raw refresh'); END;").unwrap();
+    store.lock().unwrap().execute_batch("CREATE TRIGGER trace_raw_refresh_fault BEFORE UPDATE OF observation_trace_summary ON entries WHEN OLD.observation_trace_summary IS NOT NULL BEGIN SELECT RAISE(FAIL,'optional raw refresh'); END;").unwrap();
     let (seed, _) = trace_raw_seed();
     store.initialize_lineage(&seed).unwrap();
     let original = store.load_canonical().unwrap();
@@ -748,7 +748,7 @@ fn t10_t14_t19_trace_raw_refresh_fault_keeps_native_commit_and_never_falls_back(
         .lock()
         .unwrap()
         .execute(
-            "UPDATE message_ledger SET raw_tool_arguments='null' WHERE position=1",
+            "UPDATE entries SET record=json_set(record,'$.raw_tool_arguments',json('null')) WHERE message_ordinal=1",
             [],
         )
         .unwrap();
@@ -758,7 +758,7 @@ fn t10_t14_t19_trace_raw_refresh_fault_keeps_native_commit_and_never_falls_back(
     ));
     assert_eq!(store.load_canonical().unwrap(), original);
     let store = self::store();
-    store.lock().unwrap().execute_batch("CREATE TRIGGER trace_raw_refresh_fault BEFORE UPDATE OF observation_trace_summary ON message_ledger WHEN OLD.observation_trace_summary IS NOT NULL BEGIN SELECT RAISE(FAIL,'optional raw refresh'); END;").unwrap();
+    store.lock().unwrap().execute_batch("CREATE TRIGGER trace_raw_refresh_fault BEFORE UPDATE OF observation_trace_summary ON entries WHEN OLD.observation_trace_summary IS NOT NULL BEGIN SELECT RAISE(FAIL,'optional raw refresh'); END;").unwrap();
     let (message, _, committed) = trace_commit_raw_publication(&store);
     let fresh = store.observation_read_cut().unwrap();
     let fact = store
@@ -830,7 +830,7 @@ fn t08_t10_t14_t19_published_trace_raw_fields_bind_after_original_retention() {
         .lock()
         .unwrap()
         .execute(
-            "UPDATE message_ledger SET raw_tool_arguments='null' WHERE position=1",
+            "UPDATE entries SET record=json_set(record,'$.raw_tool_arguments',json('null')) WHERE message_ordinal=1",
             [],
         )
         .unwrap();
@@ -853,7 +853,7 @@ pub(super) fn deny_trace_original_columns(
             (
                 "events",
                 "event_json" | "attempt_id" | "turn_id" | "event_id"
-            ) | ("message_ledger", "message_id" | "message_json")
+            ) | ("entries", "message_id" | "message_json")
         ) =>
         {
             Authorization::Deny
@@ -1681,7 +1681,7 @@ fn trace_unchanged_bindings_do_not_rewrite_summaries_() {
     store.initialize(&[]).unwrap();
     store.lock().unwrap().execute_batch(
         "CREATE TEMP TABLE trace_writes(kind TEXT);
-         CREATE TEMP TRIGGER count_summary AFTER UPDATE OF observation_trace_summary ON message_ledger BEGIN INSERT INTO trace_writes VALUES('summary'); END;"
+         CREATE TEMP TRIGGER count_summary AFTER UPDATE OF observation_trace_summary ON entries BEGIN INSERT INTO trace_writes VALUES('summary'); END;"
     ).unwrap();
     let attempt = response_start(&store, "unchanged-trace");
     response_message(&store, &attempt, "unchanged-trace-message");
@@ -1699,11 +1699,11 @@ fn trace_unchanged_bindings_do_not_rewrite_summaries_() {
     let connection = store.lock().unwrap();
     connection.execute_batch(
         "CREATE TEMP TABLE trace_writes(kind TEXT);
-         CREATE TEMP TRIGGER count_summary AFTER UPDATE OF observation_trace_summary ON message_ledger BEGIN INSERT INTO trace_writes VALUES('summary'); END;"
+         CREATE TEMP TRIGGER count_summary AFTER UPDATE OF observation_trace_summary ON entries BEGIN INSERT INTO trace_writes VALUES('summary'); END;"
     ).unwrap();
     let before: Vec<u8> = connection
         .query_row(
-            "SELECT observation_trace_summary FROM message_ledger WHERE position=1",
+            "SELECT observation_trace_summary FROM entries WHERE message_ordinal=1",
             [],
             |row| row.get(0),
         )
@@ -1715,7 +1715,7 @@ fn trace_unchanged_bindings_do_not_rewrite_summaries_() {
     assert_eq!(writes, 0);
     let after: Vec<u8> = connection
         .query_row(
-            "SELECT observation_trace_summary FROM message_ledger WHERE position=1",
+            "SELECT observation_trace_summary FROM entries WHERE message_ordinal=1",
             [],
             |row| row.get(0),
         )
@@ -1723,21 +1723,21 @@ fn trace_unchanged_bindings_do_not_rewrite_summaries_() {
     assert_eq!(after, before);
     connection
         .execute(
-            "UPDATE message_ledger SET observation_trace_summary=?1 WHERE position=1",
+            "UPDATE entries SET observation_trace_summary=?1 WHERE message_ordinal=1",
             [b"[".as_slice()],
         )
         .unwrap();
     assert!(observation_trace::settle_fields(&connection, &committed).is_err());
     connection
         .execute(
-            "UPDATE message_ledger SET observation_trace_summary=?1 WHERE position=1",
+            "UPDATE entries SET observation_trace_summary=?1 WHERE message_ordinal=1",
             [&before],
         )
         .unwrap();
     observation_trace::settle_fields(&connection, &committed).unwrap();
     connection
         .execute(
-            "UPDATE message_ledger SET raw_tool_arguments='null' WHERE position=1",
+            "UPDATE entries SET record=json_set(record,'$.raw_tool_arguments',json('null')) WHERE message_ordinal=1",
             [],
         )
         .unwrap();
@@ -1761,7 +1761,7 @@ fn trace_unchanged_bindings_keep_typed_encoding_admission() {
     let connection = store.lock().unwrap();
     let before: Vec<u8> = connection
         .query_row(
-            "SELECT observation_trace_summary FROM message_ledger WHERE position=1",
+            "SELECT observation_trace_summary FROM entries WHERE message_ordinal=1",
             [],
             |row| row.get(0),
         )
@@ -1800,7 +1800,7 @@ fn trace_unchanged_bindings_keep_typed_encoding_admission() {
     );
     connection
         .execute(
-            "UPDATE message_ledger SET observation_trace_summary=?1 WHERE position=1",
+            "UPDATE entries SET observation_trace_summary=?1 WHERE message_ordinal=1",
             [bytes],
         )
         .unwrap();
@@ -1810,7 +1810,7 @@ fn trace_unchanged_bindings_keep_typed_encoding_admission() {
     ));
     connection
         .execute(
-            "UPDATE message_ledger SET observation_trace_summary=?1 WHERE position=1",
+            "UPDATE entries SET observation_trace_summary=?1 WHERE message_ordinal=1",
             [before],
         )
         .unwrap();

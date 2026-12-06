@@ -93,8 +93,8 @@ fn response_cache_revalidates_same_connection_sources_and_survives_rollback() {
         "UPDATE events SET observation_execution=x'7b' WHERE observation_kind='attempt_completed'",
         "UPDATE events SET observation_members=x'7b' WHERE observation_kind='attempt_completed'",
         "UPDATE transcript_entries SET header_json=CAST(json_set(header_json,'$.role','user') AS BLOB)",
-        "UPDATE message_ledger SET native_transcript=NULL",
-        "UPDATE entries SET context=0 WHERE kind='message'",
+        "UPDATE entries SET native_transcript=NULL",
+        "UPDATE entries SET record=json_set(record,'$.surface_revision',2) WHERE kind='message'",
     ] {
         let store = store();
         store.initialize(&[]).unwrap();
@@ -250,6 +250,6 @@ fn response_cache_inherited_rewrites_and_schema_changes_keep_native_failure_orde
         )
         .unwrap();
     response_cache_assert_fresh(&store, &cut, &page).unwrap();
-    store.lock().unwrap().execute_batch("PRAGMA ignore_check_constraints=ON; UPDATE inherited_message_membership SET observation_membership_witness=NULL; PRAGMA ignore_check_constraints=OFF").unwrap();
+    store.lock().unwrap().execute_batch("PRAGMA ignore_check_constraints=ON; UPDATE entries SET observation_membership_witness=NULL WHERE membership_digest IS NOT NULL; PRAGMA ignore_check_constraints=OFF").unwrap();
     assert!(response_cache_assert_fresh(&store, &cut, &page).is_none());
 }

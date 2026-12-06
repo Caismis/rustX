@@ -35,7 +35,7 @@ pub fn ensure_surface_head(transaction: &Transaction<'_>) -> Result<(), Conversa
     }
     let ledger: i64 = transaction
         .query_row_cached(
-            "SELECT coalesce(max(position),0) FROM message_ledger",
+            "SELECT coalesce(max(message_ordinal),0) FROM entries",
             [],
             |row| row.get(0),
         )
@@ -74,7 +74,7 @@ pub fn head_frontier(
 ) -> Result<(i64, Option<crate::projection::ProjectionCheckpoint>), ConversationStoreError> {
     let ledger: i64 = connection
         .query_row_cached(
-            "SELECT coalesce(max(position),0) FROM message_ledger",
+            "SELECT coalesce(max(message_ordinal),0) FROM entries",
             [],
             |row| row.get(0),
         )
@@ -114,7 +114,7 @@ pub fn load_head(
     materialize_head(connection, ledger, checkpoint)
 }
 
-pub const CANONICAL_SUFFIX_IDS: &str = "SELECT CASE WHEN octet_length(message_id)<=4096 THEN message_id END FROM message_ledger WHERE position>?1 AND position<=?2 ORDER BY position LIMIT 8193";
+pub const CANONICAL_SUFFIX_IDS: &str = "SELECT CASE WHEN octet_length(message_id)<=4096 THEN message_id END FROM entries WHERE message_ordinal>?1 AND message_ordinal<=?2 ORDER BY message_ordinal LIMIT 8193";
 
 pub fn materialize_head(
     connection: &Connection,
@@ -300,7 +300,7 @@ fn ledger_position_exists(
 ) -> Result<bool, ConversationStoreError> {
     connection
         .query_row_cached(
-            "SELECT EXISTS(SELECT 1 FROM message_ledger WHERE position=?1)",
+            "SELECT EXISTS(SELECT 1 FROM entries WHERE message_ordinal=?1)",
             [position],
             |row| row.get(0),
         )
@@ -402,7 +402,7 @@ fn seeded_surface_tool_id(
     call_id: &ToolCallId,
 ) -> Result<Option<ToolId>, ConversationStoreError> {
     let exists = transaction.query_row_cached(
-        "SELECT EXISTS(SELECT 1 FROM message_ledger m
+        "SELECT EXISTS(SELECT 1 FROM entries m
          CROSS JOIN json_each(m.message_json,'$.content') b
          WHERE json_extract(m.message_json,'$.role')='assistant'
          AND NOT coalesce(json_extract(m.message_json,'$.aborted'),0)
@@ -460,11 +460,11 @@ pub fn canonical_surface_tool_id(
 }
 
 pub const CANONICAL_SURFACE_TOOL_SQL: &str =
-    "SELECT m.message_id FROM message_ledger m CROSS JOIN json_each(m.message_json,'$.content') b
-     WHERE m.position>?2 AND m.position<=?3 AND json_extract(m.message_json,'$.role')='assistant'
+    "SELECT m.message_id FROM entries m CROSS JOIN json_each(m.message_json,'$.content') b
+     WHERE m.message_ordinal>?2 AND m.message_ordinal<=?3 AND json_extract(m.message_json,'$.role')='assistant'
      AND NOT coalesce(json_extract(m.message_json,'$.aborted'),0)
      AND json_extract(b.value,'$.type')='tool_call' AND json_extract(b.value,'$.id')=?1
-     ORDER BY m.position LIMIT 1";
+     ORDER BY m.message_ordinal LIMIT 1";
 
 fn canonical_message_tool_id(
     transaction: &Transaction<'_>,
@@ -493,8 +493,9 @@ pub fn append_message_and_surface(
 pub fn append_seeded_ledger_message(
     transaction: &Transaction<'_>,
     message: &MessageBlock,
+    revision: SurfaceRevision,
 ) -> Result<(), ConversationStoreError> {
-    append_message_ledger(transaction, message, None).map(|_| ())
+    append_message_entry(transaction, message, revision, None, None).map(|_| ())
 }
 
 pub fn append_message_with_head(
@@ -505,15 +506,15 @@ pub fn append_message_with_head(
     publication_header: Option<&mut Option<observation::PublicationHeader>>,
 ) -> Result<Option<TranscriptCursor>, ConversationStoreError> {
     let id = rustx_conversation::message_id_of(message);
-    let transcript_cursor = append_message_ledger_with_capture(
+    let revision = head_revision.next();
+    let transcript_cursor = append_message_entry(
         transaction,
         message,
+        revision,
         allowed_pending_message_id,
         publication_header,
     )?;
-    let revision = head_revision.next();
     advance_identity_frontier(transaction, head_revision, revision, &id)?;
-    append_surface_entry(transaction, revision, &id)?;
     update_surface_head(transaction, revision, generation)?;
     Ok(transcript_cursor)
 }
@@ -534,9 +535,18 @@ fn human_activity_max(
 }
 
 #[allow(clippy::too_many_lines)] // Identity, canonical append, and observation capture share one transaction.
-fn append_message_ledger_with_capture(
+#[derive(serde::Serialize)]
+struct MessageRecord<'a> {
+    id: &'a MessageId,
+    message_ordinal: i64,
+    surface_revision: u64,
+    message: &'a MessageBlock,
+}
+
+fn append_message_entry(
     transaction: &Transaction<'_>,
     message: &MessageBlock,
+    revision: SurfaceRevision,
     allowed_pending_message_id: Option<&MessageId>,
     publication_header: Option<&mut Option<observation::PublicationHeader>>,
 ) -> Result<Option<TranscriptCursor>, ConversationStoreError> {
@@ -550,7 +560,7 @@ fn append_message_ledger_with_capture(
     super::tools::validate_message(transaction, message)?;
     let position: i64 = transaction
         .query_row_cached(
-            "SELECT COALESCE(MAX(position),0)+1 FROM message_ledger",
+            "SELECT COALESCE(MAX(message_ordinal),0)+1 FROM entries",
             [],
             |row| row.get(0),
         )
@@ -576,10 +586,29 @@ fn append_message_ledger_with_capture(
     let activity_max = human_activity_at
         .map(|time| human_activity_max(transaction, position, time))
         .transpose()?;
+    let record = encode(
+        &MessageRecord {
+            id: &id,
+            message_ordinal: position,
+            surface_revision: revision.get(),
+            message,
+        },
+        "canonical entry",
+    )?;
+    let context = if matches!(message, MessageBlock::User(user) if matches!(user.kind, InboundKind::Context(_)))
+    {
+        2
+    } else {
+        1
+    };
     transaction
         .execute_cached(
-            "INSERT INTO message_ledger(position,message_id,message_json,ordinary_user,human_activity_at,human_activity_max_seconds,human_activity_max_nanos,opening_preview,native_todo,ordinary_human,title_source_text,todo_publication) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",
-            params![position, id.as_str(), encode(message, "canonical message")?,ordinary_user,human_activity_at.map(|time|time.to_rfc3339()),activity_max.map(|value|value.0),activity_max.map(|value|value.1),opening_preview,observation_state::todo_value(message).is_some(),ordinary_human,title_source_text,rustx_types::tools::todo::is_publication(message)],
+            "INSERT INTO entries(conversation_id,position,context,kind,at,record,ordinary_user,human_activity_at,human_activity_max_seconds,human_activity_max_nanos,opening_preview,native_todo,ordinary_human,title_source_text,todo_publication)
+             SELECT s.conversation_id,
+                    (SELECT coalesce(max(e.position),0)+1 FROM entries e WHERE e.conversation_id=s.conversation_id),
+                    ?1,'message',CAST(unixepoch('subsec')*1000 AS INTEGER),?2,?3,?4,?5,?6,?7,?8,?9,?10,?11
+             FROM rustx_store s WHERE s.id=1",
+            params![context,record,ordinary_user,human_activity_at.map(|time|time.to_rfc3339()),activity_max.map(|value|value.0),activity_max.map(|value|value.1),opening_preview,observation_state::todo_value(message).is_some(),ordinary_human,title_source_text,rustx_types::tools::todo::is_publication(message)],
         )
         .map_err(|error| map_insert_error(&error, &id))?;
     // The physical carrier is allocated first, but descriptor admission must
@@ -650,14 +679,6 @@ fn record_pending_change(
     Ok(())
 }
 
-pub fn append_message_ledger(
-    transaction: &Transaction<'_>,
-    message: &MessageBlock,
-    allowed_pending_message_id: Option<&MessageId>,
-) -> Result<Option<TranscriptCursor>, ConversationStoreError> {
-    append_message_ledger_with_capture(transaction, message, allowed_pending_message_id, None)
-}
-
 /// Whether one canonical message is ordinary user-facing transcript content.
 ///
 /// Context messages remain durable model history but are deliberately absent
@@ -695,7 +716,7 @@ pub fn append_transcript_reference(
         if reference_kind == "message" {
             transaction
                 .execute_cached(
-                    "UPDATE message_ledger SET native_transcript=?1 WHERE message_id=?2",
+                    "UPDATE entries SET native_transcript=?1 WHERE message_id=?2",
                     params![position, reference_id],
                 )
                 .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
@@ -731,7 +752,7 @@ pub fn append_transcript_reference(
     if reference_kind == "message" {
         transaction
             .execute_cached(
-                "UPDATE message_ledger SET native_transcript=?1 WHERE message_id=?2",
+                "UPDATE entries SET native_transcript=?1 WHERE message_id=?2",
                 params![position, reference_id],
             )
             .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
@@ -782,31 +803,6 @@ pub fn patch_message_transcript(
     Ok(())
 }
 
-pub fn append_surface_entry(
-    transaction: &Transaction<'_>,
-    revision: SurfaceRevision,
-    message_id: &MessageId,
-) -> Result<(), ConversationStoreError> {
-    let inserted = transaction
-        .execute_cached(
-            "INSERT INTO entries (conversation_id, position, context, kind, at, record)
-             SELECT s.conversation_id, m.position, 1, 'message',
-                    CAST(unixepoch('subsec') * 1000 AS INTEGER), json_quote(m.message_id)
-             FROM message_ledger m CROSS JOIN rustx_store s
-             WHERE m.position=?1 AND m.message_id=?2 AND s.id=1",
-            params![seq_to_i64(revision.get())?, message_id.as_str()],
-        )
-        .map_err(|error| {
-            crate::sqlite::sqlite_error(&error, format!("append Surface entry: {error}"))
-        })?;
-    if inserted != 1 {
-        return Err(ConversationStoreError::InvalidReference(
-            "Surface append requires its canonical Ledger position".into(),
-        ));
-    }
-    Ok(())
-}
-
 pub fn message_exists(
     connection: &Connection,
     message_id: &MessageId,
@@ -828,7 +824,7 @@ pub fn load_message(
     message_id: &MessageId,
 ) -> Result<MessageBlock, ConversationStoreError> {
     let json: String = connection
-        .prepare_cached("SELECT message_json FROM message_ledger WHERE message_id=?1")
+        .prepare_cached("SELECT message_json FROM entries WHERE message_id=?1")
         .map_err(|error| {
             crate::sqlite::sqlite_error(&error, format!("Ledger lookup prepare: {error}"))
         })?
@@ -912,11 +908,9 @@ pub fn load_surface_history(
     }
     let mut statement = connection
         .prepare_cached(
-            "SELECT e.position, json_extract(e.record,'$'), m.message_id
-             FROM entries e LEFT JOIN message_ledger m
-             ON m.position=e.position AND m.message_id=json_extract(e.record,'$')
-             WHERE e.conversation_id=(SELECT conversation_id FROM rustx_store WHERE id=1)
-             AND e.context=1 AND e.kind='message' AND e.position<=?1 ORDER BY e.position",
+            "SELECT surface_revision, message_id, CASE WHEN surface_revision=message_ordinal THEN json_extract(message_json,'$.id') END
+             FROM entries WHERE conversation_id=(SELECT conversation_id FROM rustx_store WHERE id=1)
+             AND surface_revision<=?1 ORDER BY surface_revision",
         )
         .map_err(|error| {
             crate::sqlite::sqlite_error(&error, format!("read Surface history: {error}"))
@@ -961,7 +955,7 @@ pub fn validate_canonical_frontier(
 ) -> Result<(), ConversationStoreError> {
     let head: i64 = connection
         .query_row_cached(
-            "SELECT coalesce(max(position),0) FROM message_ledger",
+            "SELECT coalesce(max(message_ordinal),0) FROM entries",
             [],
             |row| row.get(0),
         )
@@ -979,7 +973,7 @@ pub fn ledger_message_exists(
     message_id: &MessageId,
 ) -> Result<bool, ConversationStoreError> {
     connection
-        .prepare_cached("SELECT EXISTS(SELECT 1 FROM message_ledger WHERE message_id=?1)")
+        .prepare_cached("SELECT EXISTS(SELECT 1 FROM entries WHERE message_id=?1)")
         .and_then(|mut statement| statement.query_row([message_id.as_str()], |row| row.get(0)))
         .map_err(|error| {
             crate::sqlite::sqlite_error(&error, format!("event Ledger reference: {error}"))

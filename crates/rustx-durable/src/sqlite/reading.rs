@@ -16,7 +16,7 @@ use rustx_types::runtime::identity::{AttemptId, ConversationId, MessageId};
 
 mod attempt_facts;
 
-pub const CUT_SQL: &str = "SELECT next_event_sequence,next_transcript_position,reading_mutation_revision,COALESCE((SELECT MAX(position) FROM message_ledger),0),CASE WHEN (surface_revision IS NULL)!=(surface_compaction_generation IS NULL) THEN NULL ELSE COALESCE(surface_revision,0) END,retained_transcript_count,next_inbound_sequence,pending_observation_count FROM rustx_store WHERE id=1";
+pub const CUT_SQL: &str = "SELECT next_event_sequence,next_transcript_position,reading_mutation_revision,COALESCE((SELECT MAX(message_ordinal) FROM entries),0),CASE WHEN (surface_revision IS NULL)!=(surface_compaction_generation IS NULL) THEN NULL ELSE COALESCE(surface_revision,0) END,retained_transcript_count,next_inbound_sequence,pending_observation_count FROM rustx_store WHERE id=1";
 
 pub fn cut(
     connection: &Connection,
@@ -91,8 +91,8 @@ pub fn window_cut(
 // use their indexed Journal order, independent of compaction or model steps.
 const OWNERS: &str = concat!(
     "WITH owners AS (
-    SELECT 0 AS source, p.ordinal AS ordering
-    FROM inherited_turn_provenance p
+    SELECT 0 AS source, p.provenance_ordinal AS ordering
+    FROM document_revisions p WHERE p.kind='turn_provenance'
     UNION ALL
     SELECT 1,sequence
     FROM events INDEXED BY events_kind_idx
@@ -113,7 +113,7 @@ fn location(
         // Used only while the immutable seed transaction prepares its native
         // finite reading header, never by a later observation request.
         if turn.process_message_ids.is_empty() {
-            connection.query_row("SELECT t.position FROM inherited_turn_provenance p INDEXED BY inherited_turn_identity_idx JOIN transcript_entries t ON t.native_reference_kind='inherited_turn' AND t.native_reference_id=CAST(p.ordinal AS TEXT) WHERE json_extract(p.payload,'$.id.conversation_id')=?1 AND json_extract(p.payload,'$.id.attempt_id')=?2 AND t.position<=?3",params![id.conversation_id.as_str(),id.attempt_id.as_str(),cut.transcript],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?
+            connection.query_row("SELECT t.position FROM document_revisions p JOIN transcript_entries t ON t.native_reference_kind='inherited_turn' AND t.native_reference_id=CAST(p.provenance_ordinal AS TEXT) WHERE p.kind='turn_provenance' AND p.scope=(SELECT conversation_id FROM rustx_store WHERE id=1) AND json_extract(p.provenance_payload,'$.id.conversation_id')=?1 AND json_extract(p.provenance_payload,'$.id.attempt_id')=?2 AND t.position<=?3",params![id.conversation_id.as_str(),id.attempt_id.as_str(),cut.transcript],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?
         } else {
             connection.query_row("SELECT MIN(t.position) FROM json_each(?1) m JOIN transcript_entries t ON t.native_reference_kind='message' AND t.native_reference_id=m.value WHERE t.position<=?2",params![super::encode(&turn.process_message_ids,"turn members")?,cut.transcript],|row|row.get(0)).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?
         }
@@ -157,7 +157,7 @@ fn message_preview(
 ) -> Result<String, ConversationStoreError> {
     let position: u64 = connection
         .query_row_cached(
-            "SELECT position FROM message_ledger WHERE message_id=?1",
+            "SELECT message_ordinal FROM entries WHERE message_id=?1",
             [message_id.as_str()],
             |row| row.get(0),
         )
@@ -169,7 +169,7 @@ fn message_preview(
 
 /// Only human messages and delegated Agent tasks can open a Turn. Context records
 /// and runtime/external notifications remain ineligible in every lineage.
-pub const OPENING_PROMPT_FILTER: &str = "EXISTS (SELECT 1 FROM transcript_entries oh INDEXED BY transcript_entries_ledger_idx WHERE oh.ledger_position=l.position AND oh.reference_kind='message' AND oh.reference_id=l.message_id AND json_extract(oh.header_json,'$.opening_prompt')=1)";
+pub const OPENING_PROMPT_FILTER: &str = "EXISTS (SELECT 1 FROM transcript_entries oh INDEXED BY transcript_entries_ledger_idx WHERE oh.ledger_position=l.message_ordinal AND oh.reference_kind='message' AND oh.reference_id=l.message_id AND json_extract(oh.header_json,'$.opening_prompt')=1)";
 
 #[must_use]
 pub fn local_prompt_sql() -> String {
@@ -180,7 +180,7 @@ fn adoption_prompt_sql(eligible: &str) -> String {
     format!(
         concat!(
             concat!(
-                "WITH adoptions AS (
+                "WITH adoptions AS MATERIALIZED (
          SELECT sequence,event_json FROM events INDEXED BY events_attempt_kind_idx
          WHERE attempt_key = ",
                 crate::sqlite::event_owner_key::attempt_parameter!("?1"),
@@ -195,8 +195,8 @@ fn adoption_prompt_sql(eligible: &str) -> String {
             "=x'0002'",
             ")
         )
-        SELECT m.value FROM adoptions e,json_each(e.event_json,'$.event.message_ids') m
-        JOIN message_ledger l ON l.message_id=m.value
+        SELECT m.value FROM adoptions e CROSS JOIN json_each(e.event_json,'$.event.message_ids') m
+        CROSS JOIN entries l ON l.message_id=m.value
         WHERE {eligible}
         ORDER BY e.sequence,CAST(m.key AS INTEGER) LIMIT 1"
         ),
@@ -335,8 +335,8 @@ fn inherited_previews(
     // Never scan the normalized inherited response directory for a preview.
     let mut statement = connection
         .prepare_cached(&format!(
-            "SELECT l.message_id FROM json_each(?1) i JOIN message_ledger l ON l.message_id=i.value
-             WHERE {OPENING_PROMPT_FILTER} ORDER BY l.position"
+            "SELECT l.message_id FROM json_each(?1) i JOIN entries l ON l.message_id=i.value
+             WHERE {OPENING_PROMPT_FILTER} ORDER BY l.message_ordinal"
         ))
         .map_err(|error| {
             crate::sqlite::sqlite_error(&error, format!("inherited prompt owners: {error}"))
@@ -566,7 +566,7 @@ pub fn select_window(
                     "canonical locator is outside native cut".into(),
                 ));
             }
-            let cursor:Option<u64>=connection.query_row("SELECT native_transcript FROM message_ledger WHERE position=?1 AND native_transcript<=?2",params![ledger,cut.transcript],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?.flatten();
+            let cursor:Option<u64>=connection.query_row("SELECT native_transcript FROM entries WHERE message_ordinal=?1 AND native_transcript<=?2",params![ledger,cut.transcript],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?.flatten();
             let cursor = cursor.ok_or_else(|| {
                 ConversationStoreError::InvalidReference(
                     "canonical locator has no visible native position".into(),
@@ -893,7 +893,7 @@ pub fn lineage_turns(
             }
             if !matches!(turn.outcome, InheritedTurnOutcome::IncompleteAtCut) {
                 turn.ended_at = Some(event.timestamp);
-                turn.preceding_message_id = connection.query_row("SELECT t.native_reference_id FROM transcript_entries t JOIN message_ledger m ON m.message_id=t.native_reference_id WHERE t.native_reference_kind='message' AND t.position<(SELECT position FROM transcript_entries WHERE native_reference_kind='attempt_terminal' AND native_reference_id=?1) ORDER BY t.position DESC LIMIT 1", [event.event_id.as_str()], |row| row.get::<_,String>(0)).optional().map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?.map(MessageId::new);
+                turn.preceding_message_id = connection.query_row("SELECT t.native_reference_id FROM transcript_entries t JOIN entries m ON m.message_id=t.native_reference_id WHERE t.native_reference_kind='message' AND t.position<(SELECT position FROM transcript_entries WHERE native_reference_kind='attempt_terminal' AND native_reference_id=?1) ORDER BY t.position DESC LIMIT 1", [event.event_id.as_str()], |row| row.get::<_,String>(0)).optional().map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?.map(MessageId::new);
             }
         }
         if !turn.process_message_ids.is_empty()

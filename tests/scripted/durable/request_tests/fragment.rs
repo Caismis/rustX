@@ -237,7 +237,7 @@ fn frozen_inspection_enforces_native_identity_and_current_header_integrity() {
     assert_eq!(store.presentation_frontier().unwrap(), before);
     let second = fragment_snapshot(&store, 3, 0);
     store.lock().unwrap().execute_batch(
-        "CREATE TEMP TRIGGER corrupt_fragment_original AFTER INSERT ON document_revisions WHEN NEW.kind='request' BEGIN UPDATE message_ledger SET message_json=json_set(message_json,'$.content[0].text','changed original C') WHERE position=1; END;"
+        "CREATE TEMP TRIGGER corrupt_fragment_original AFTER INSERT ON document_revisions WHEN NEW.kind='request' BEGIN UPDATE entries SET record=json_set(record,'$.message',json(json_set(message_json,'$.content[0].text','changed original C'))) WHERE message_ordinal=1; END;"
     ).unwrap();
     assert!(matches!(
         store.commit_model_turn_start(&[], &second, Utc::now()),

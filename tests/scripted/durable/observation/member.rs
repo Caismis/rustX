@@ -253,7 +253,7 @@ pub(crate) fn assert_deferred_original_schema(
 #[test]
 fn t10_t14_t19_member_seed_failure_preserves_original_lineage_and_explicit_unavailability() {
     let store = store();
-    store.lock().unwrap().execute_batch("CREATE TRIGGER member_seed_fault BEFORE UPDATE OF observation_members ON inherited_turn_provenance BEGIN SELECT RAISE(FAIL,'derived member seed fault'); END;").unwrap();
+    store.lock().unwrap().execute_batch("CREATE TRIGGER member_seed_fault BEFORE UPDATE OF observation_members ON document_revisions WHEN NEW.kind='turn_provenance' BEGIN SELECT RAISE(FAIL,'derived member seed fault'); END;").unwrap();
     let seed = statistics_inherited_seed();
     store.initialize_lineage(&seed).unwrap();
     assert_eq!(store.load_canonical().unwrap().as_slice(), seed.canonical());
@@ -273,7 +273,7 @@ fn t10_t14_t19_member_seed_failure_preserves_original_lineage_and_explicit_unava
             .lock()
             .unwrap()
             .query_row(
-                "SELECT COUNT(*) FROM inherited_message_membership",
+                "SELECT COUNT(*) FROM entries WHERE membership_digest IS NOT NULL",
                 [],
                 |row| row.get::<_, u64>(0)
             )
@@ -674,21 +674,18 @@ fn t08_t12_t14_t19_inherited_deferred_members_use_paired_native_ledger_ownership
         value["completed_response"]["closing_locator"],
         value["locator"]
     );
-    let nonfinal_l = store.message_ledger_position(&nonfinal).unwrap().unwrap();
     let final_l = store
         .message_ledger_position(&MessageId::new(&original))
         .unwrap()
         .unwrap();
-    assert!(store.lock().unwrap().execute("UPDATE inherited_message_membership SET assistant_ledger_position=?1 WHERE assistant_ledger_position=?2", params![nonfinal_l,final_l]).is_err());
-    // Also reject a different existing canonical position: independent foreign
-    // keys would allow this substitution, while the paired identity FK cannot.
-    assert!(store.lock().unwrap().execute("UPDATE inherited_message_membership SET assistant_ledger_position=1 WHERE assistant_ledger_position=?1", [final_l]).is_err());
-    {
-        let connection = store.lock().unwrap();
-        connection.execute_batch("PRAGMA foreign_keys=OFF").unwrap();
-        connection.execute("UPDATE inherited_message_membership SET assistant_ledger_position=1 WHERE assistant_ledger_position=?1", [final_l]).unwrap();
-        connection.execute_batch("PRAGMA foreign_keys=ON").unwrap();
-    }
+    store
+        .lock()
+        .unwrap()
+        .execute(
+            "UPDATE entries SET record=json_remove(record,'$.inherited') WHERE message_ordinal=?1",
+            [final_l],
+        )
+        .unwrap();
     assert!(matches!(
         store.observation_transcript_process(&cut, deferred.offset),
         Err(ConversationStoreError::Storage(_))

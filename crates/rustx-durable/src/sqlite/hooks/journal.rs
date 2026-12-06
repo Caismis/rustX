@@ -73,7 +73,7 @@ impl HookJournal<'_> {
             .as_ref()
             .map(|id| {
                 tx.query_row(
-                    "SELECT position FROM message_ledger WHERE message_id=?1",
+                    "SELECT message_ordinal FROM entries WHERE message_id=?1",
                     [id.as_str()],
                     |row| row.get::<_, u64>(0),
                 )
