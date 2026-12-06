@@ -36,3 +36,4 @@ time	unit	decision_or_result	evidence
 2026-12-06T18:10	L4-06..08	aux calls, aux audit, inbound tables gone (9 tables, -5180 net); suite green; text 3/88,472 tool 6/204,248 busy 8/199,424	65c14c8c0
 2026-12-06T18:10	L4-09	deferred into Phase E: request prep reads canonical projected history, so queued input cannot be adopted inside request-start until history lives in entries	chat
 2026-12-06T18:10	review-l4-16-20	fix 1,2,3,5; accept 4	chat
+2026-12-07T00:20	review fixes + L4-10..13	findings 1,2,3,5 fixed with failing-first tests; publication live doc, proposals, audit removal, aborted assistant entry; -10,251 net; suite green; text 3/87,936 tool 6/201,568 busy 8/198,888	00bff6e47
