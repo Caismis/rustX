@@ -26,3 +26,5 @@ time	unit	decision_or_result	evidence
 2026-12-06T08:10	L4-01..04	fixes 012331182 239769bb9 + L4-04 6a07d428a; full suite green (one flaky process test passed on rerun); net +2444 lines since dc80abe41, residual old scheduler/preview code remains	6a07d428a
 2026-12-06T08:10	models	switch implementation to magpie/auto/gpt-6.2-sol (group/pro exited mid-verification repeatedly and ported instead of deleting)	chat
 2026-12-06T10:05	L4-02/03 cleanup	state_observation_sources and scheduler traits deleted; -1157 net; cumulative since dc80abe41 +1287; full suite green (gpt-6.2-sol)	01da0bc4e
+2026-12-06T10:35	L4-05	workflow snapshot tables -> documents; -910 net; suite green	a7c872243
+2026-12-06T10:35	L4-06	decision: request_owners.call_id FK to auxiliary_calls may be dropped/retargeted (constraint only; trajectory data and readers unchanged)	chat
