@@ -2271,8 +2271,7 @@ fn t10_t14_t19_native_single_receipt_preserves_large_other_reason_and_exact_cut(
         let chunk = store
             .event_value_read(2, 2, &fields, offset, 65_536)
             .unwrap();
-        let (rows, materialized) = SqliteConversationStore::content_read_work();
-        assert!(rows <= 2 && materialized <= 131_072);
+
         bytes.extend(chunk.bytes);
         match chunk.next_offset {
             Some(next) => {

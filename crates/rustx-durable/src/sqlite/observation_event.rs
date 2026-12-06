@@ -7,6 +7,11 @@ use crate::sqlite::statements::FixedStatements;
 use rustx_types::events::types::RuntimeEventEnvelope;
 pub(super) mod inline;
 mod storage;
+pub fn event_digest(json: &str) -> [u8; 32] {
+    use sha2::Digest as _;
+    sha2::Sha256::digest(json.as_bytes()).into()
+}
+
 pub fn encode_witness(value: &ObservationEventWitness) -> Result<Vec<u8>, ConversationStoreError> {
     storage::encode(value)
 }
@@ -14,11 +19,6 @@ pub type Captured = super::append_facts::Captured<ObservationEventWitness>;
 pub struct Prepared {
     pub available: bool,
     pub witness: Option<Captured>,
-}
-const KIND: &str = "oj";
-const TABLE: &str = "state_observation_fields";
-fn key(sequence: u64) -> String {
-    format!("journal/{sequence}")
 }
 fn paths(selected: Option<&[&str]>) -> Vec<Vec<String>> {
     selected
@@ -431,20 +431,13 @@ fn mandatory_witness(
 pub fn index_optional(
     connection: &Connection,
     event: &RuntimeEventEnvelope,
-    native_json: &[u8],
     execution: Option<&super::observation_execution::Captured>,
 ) -> Result<Prepared, ConversationStoreError> {
     if let Some((available, witness)) = super::optional_display_layout(connection, || {
         #[cfg(any(test, feature = "test-hooks"))]
         let _probe =
             super::start_probe::for_event(event, super::AuxiliaryStartProbe::ObservationFields);
-        index_with_paths(
-            connection,
-            event,
-            selected_paths(&event.event),
-            Some(native_json),
-            execution,
-        )
+        index_with_paths(connection, event, selected_paths(&event.event), execution)
     })? {
         return Ok(Prepared {
             available,
@@ -493,39 +486,8 @@ pub fn attach_transcript(
     Ok(())
 }
 
-#[cfg(any(test, feature = "test-hooks"))]
-pub fn index(
-    connection: &Connection,
-    event: &RuntimeEventEnvelope,
-) -> Result<bool, ConversationStoreError> {
-    let native_json = serde_json::to_vec(event).map_err(|error| storage(error.to_string()))?;
-    index_with_paths(
-        connection,
-        event,
-        selected_paths(&event.event),
-        Some(&native_json),
-        None,
-    )
-    .map(|(available, _)| available)
-}
-#[cfg(any(test, feature = "test-hooks"))]
-pub fn index_legacy(
-    connection: &Connection,
-    event: &RuntimeEventEnvelope,
-) -> Result<bool, ConversationStoreError> {
-    index_with_paths(connection, event, None, None, None).map(|(available, _)| available)
-}
-#[cfg(any(test, feature = "test-hooks"))]
-pub fn index_segmented_for_test(
-    connection: &Connection,
-    event: &RuntimeEventEnvelope,
-) -> Result<bool, ConversationStoreError> {
-    index_with_paths(connection, event, selected_paths(&event.event), None, None)
-        .map(|(available, _)| available)
-}
 pub struct SourceCapture {
     pub available: bool,
-    pub inline_source: Option<Vec<u8>>,
     pub witness: Captured,
 }
 fn pending_trace_total(
@@ -551,7 +513,6 @@ fn pending_trace_total(
 pub fn prepare_pending(
     connection: &Connection,
     event: &RuntimeEventEnvelope,
-    native_json: &[u8],
     pending: &super::append_facts::PendingEvent<'_>,
 ) -> Result<Option<SourceCapture>, ConversationStoreError> {
     let captured = super::optional_display_layout(connection, || {
@@ -562,7 +523,6 @@ pub fn prepare_pending(
             connection,
             event,
             selected_paths(&event.event),
-            Some(native_json),
             pending.execution,
             Some(pending),
         )
@@ -574,7 +534,6 @@ pub fn prepare_pending(
         let (_, witness) = mandatory_capture(connection, event, pending.execution, Some(pending))?;
         Ok(SourceCapture {
             available: false,
-            inline_source: None,
             witness,
         })
     })
@@ -584,27 +543,17 @@ fn index_with_paths(
     connection: &Connection,
     event: &RuntimeEventEnvelope,
     selected: Option<&[&str]>,
-    native_json: Option<&[u8]>,
     execution: Option<&super::observation_execution::Captured>,
 ) -> Result<(bool, Captured), ConversationStoreError> {
-    let capture = capture_with_paths(connection, event, selected, native_json, execution, None)?;
+    let capture = capture_with_paths(connection, event, selected, execution, None)?;
     #[cfg(any(test, feature = "test-hooks"))]
     let _probe = super::start_probe::for_event(event, super::AuxiliaryStartProbe::ObservationJson);
-    if let Some(inline_source) = &capture.inline_source {
-        let rows = connection.prepare_cached("UPDATE events SET observation_source=?2,observation_witness=?3 WHERE sequence=?1 AND CAST(event_json AS BLOB)=?4")
-            .and_then(|mut statement| statement.execute(params![event.sequence, inline_source, capture.witness.bytes, native_json]))
-            .map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?;
-        if rows != 1 {
-            return Err(storage("native event bytes changed before source capture"));
-        }
-    } else {
-        connection
-            .prepare_cached("UPDATE events SET observation_witness=?2 WHERE sequence=?1")
-            .and_then(|mut statement| {
-                statement.execute(params![event.sequence, capture.witness.bytes])
-            })
-            .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-    }
+    connection
+        .execute_cached(
+            "UPDATE events SET observation_witness=?2 WHERE sequence=?1",
+            params![event.sequence, capture.witness.bytes],
+        )
+        .map_err(|error| sqlite_error(&error, error.to_string()))?;
     Ok((capture.available, capture.witness))
 }
 
@@ -653,19 +602,11 @@ fn capture_with_paths(
     connection: &Connection,
     event: &RuntimeEventEnvelope,
     selected: Option<&[&str]>,
-    native_json: Option<&[u8]>,
     execution: Option<&super::observation_execution::Captured>,
     pending: Option<&super::append_facts::PendingEvent<'_>>,
 ) -> Result<SourceCapture, ConversationStoreError> {
-    let id = key(event.sequence);
-    let mut inline_source =
-        native_json.and_then(|native| inline::capture_native(&event.event, native));
     let mut fields = Vec::new();
-    let direct = inline_source
-        .as_ref()
-        .map(|_| direct_value(event, selected))
-        .transpose()?
-        .flatten();
+    let direct = direct_value(event, selected)?;
     let value = if let Some(value) = direct {
         #[cfg(any(test, feature = "test-hooks"))]
         CAPTURE_WORK.with(|work| {
@@ -680,33 +621,7 @@ fn capture_with_paths(
             work.set((sources + 1, direct));
         });
         let source = crate::read_layout::SeekableObservationSource::new(event).map_err(storage)?;
-        let inline = if let Some(native) = native_json
-            && (inline_source.is_some()
-                || source
-                    .read(&[], 0, 1)
-                    .map_err(|error| storage(error.to_string()))?
-                    .readable_end
-                    <= inline::MAX_BYTES as u64)
-        {
-            let source = inline::Source::new(source)?;
-            if inline_source.is_none() {
-                inline_source = inline::capture_overlay(native, &source.bytes()?)?;
-            }
-            if inline_source.is_some() {
-                Some(source)
-            } else {
-                super::observation_request::index_state_source(connection, KIND, &id, &source.0)?;
-                None
-            }
-        } else {
-            super::observation_request::index_state_source(connection, KIND, &id, &source)?;
-            None
-        };
-        let source = EventFields {
-            connection,
-            id: &id,
-            inline: inline.as_ref(),
-        };
+        let source = inline::Source::new(source)?;
         let mut value = serde_json::Map::new();
         if selected.is_none() {
             indexed_root_previews(&source, &mut value, &mut fields)?;
@@ -778,7 +693,6 @@ fn capture_with_paths(
     let bytes = encode_witness(&witness)?;
     Ok(SourceCapture {
         available: !missing,
-        inline_source,
         witness: Captured {
             bytes,
             value: witness,
@@ -786,28 +700,17 @@ fn capture_with_paths(
     })
 }
 
-fn readable(
+fn source_at(
     connection: &Connection,
     sequence: u64,
     through: u64,
-) -> Result<bool, ConversationStoreError> {
+) -> Result<inline::Source, ConversationStoreError> {
     if sequence == 0 || sequence > through {
         return Err(ConversationStoreError::InvalidReference(
             "event outside native read cut".into(),
         ));
     }
-    // Select the storage shape without even authorizing access to event_json.
-    // Large sources use independent bounded segments; CASE in a query naming
-    // event_json would still authorize that column while preparing the query.
-    connection
-        .query_row_cached(
-            "SELECT observation_source IS NOT NULL FROM events WHERE sequence=?1 AND observation_kind IS NOT NULL",
-            [sequence],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?
-        .ok_or_else(|| ConversationStoreError::InvalidReference("native event source unavailable".into()))
+    inline::Source::load(connection, sequence)
 }
 pub fn kind(
     connection: &Connection,
@@ -881,10 +784,7 @@ pub fn page(
     offset: u64,
     limit: usize,
 ) -> Result<RequestObservationPage, ConversationStoreError> {
-    if readable(connection, sequence, through)? {
-        return inline::Source::load(connection, sequence)?.page(path, offset, limit);
-    }
-    super::observation_request::page_from(connection, TABLE, &key(sequence), path, offset, limit)
+    source_at(connection, sequence, through)?.page(path, offset, limit)
 }
 pub fn read(
     connection: &Connection,
@@ -894,18 +794,7 @@ pub fn read(
     offset: u64,
     max_bytes: u32,
 ) -> Result<ObservationValueChunk, ConversationStoreError> {
-    if readable(connection, sequence, through)? {
-        return inline::Source::load(connection, sequence)?.read(path, offset, max_bytes);
-    }
-    super::observation_request::read_from(
-        connection,
-        KIND,
-        TABLE,
-        &key(sequence),
-        path,
-        offset,
-        max_bytes,
-    )
+    source_at(connection, sequence, through)?.read(path, offset, max_bytes)
 }
 
 #[allow(clippy::too_many_lines)] // Closed event identity mapping stays exhaustive in one place.
@@ -1054,39 +943,8 @@ fn identity_fields(
     Ok(())
 }
 
-struct EventFields<'a> {
-    connection: &'a Connection,
-    id: &'a str,
-    inline: Option<&'a inline::Source>,
-}
-impl EventFields<'_> {
-    fn field(&self, path: &[String]) -> Result<(u64, u64, u64, Vec<u8>), ConversationStoreError> {
-        match self.inline {
-            Some(source) => source.field(path),
-            None => super::observation_request::field_from(self.connection, TABLE, self.id, path),
-        }
-    }
-    fn page(
-        &self,
-        path: &[String],
-        offset: u64,
-        limit: usize,
-    ) -> Result<RequestObservationPage, ConversationStoreError> {
-        match self.inline {
-            Some(source) => source.page(path, offset, limit),
-            None => super::observation_request::page_from(
-                self.connection,
-                TABLE,
-                self.id,
-                path,
-                offset,
-                limit,
-            ),
-        }
-    }
-}
 fn indexed_root_previews(
-    source: &EventFields<'_>,
+    source: &inline::Source,
     value: &mut serde_json::Map<String, serde_json::Value>,
     fields: &mut Vec<ObservationEventField>,
 ) -> Result<(), ConversationStoreError> {
@@ -1097,9 +955,10 @@ fn indexed_root_previews(
     });
     let root = source.page(&["event".into()], 0, 32)?;
     for field in root.fields {
-        let Some(key) = field.key.as_ref().map(|key| key.preview.as_str()) else {
+        let Some(key) = field.path.last().filter(|key| !key.starts_with('@')) else {
             continue;
         };
+        let key = key.as_str();
         let (preview, trimmed) = semantic_preview(field.value);
         if field.deferred || trimmed {
             fields.push(ObservationEventField {
@@ -1119,7 +978,7 @@ fn indexed_root_previews(
 }
 
 fn indexed_field_previews(
-    source: &EventFields<'_>,
+    source: &inline::Source,
     value: &mut serde_json::Map<String, serde_json::Value>,
     fields: &mut Vec<ObservationEventField>,
     selected: Option<&[&str]>,

@@ -9,7 +9,7 @@ use rusqlite::{TransactionState, hooks::PreUpdateCase, types::ValueRef};
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{
     Arc, Mutex,
-    atomic::{AtomicBool, AtomicU64, Ordering},
+    atomic::{AtomicU64, Ordering},
 };
 
 const CAPACITY: usize = 32;
@@ -73,7 +73,6 @@ pub struct Owner {
     journal: AtomicU64,
     ledger: AtomicU64,
     transcript: AtomicU64,
-    identity_fields: AtomicBool,
     installed_schema: (u64, u64),
     columns: BTreeMap<&'static str, Vec<(i32, Domain)>>,
     state: Mutex<State>,
@@ -146,7 +145,6 @@ impl Owner {
             journal: AtomicU64::new(0),
             ledger: AtomicU64::new(0),
             transcript: AtomicU64::new(0),
-            identity_fields: AtomicBool::new(false),
             installed_schema: (versions.main, versions.temp),
             columns,
             state: Mutex::new(State::default()),
@@ -159,7 +157,6 @@ impl Owner {
             journal: AtomicU64::new(0),
             ledger: AtomicU64::new(0),
             transcript: AtomicU64::new(0),
-            identity_fields: AtomicBool::new(false),
             installed_schema: (0, 0),
             columns: BTreeMap::new(),
             state: Mutex::new(State::default()),
@@ -213,13 +210,7 @@ impl Owner {
                 PreUpdateCase::Unknown => true,
             })
         } else {
-            // Inherited proof tables are initialized once. Response identity
-            // frontiers are small optional descriptors; do not retain a cached
-            // descriptor across any content-frontier rewrite. Ordinary reads
-            // do not consult them, so this broad rule only applies when needed.
             table.starts_with("inherited_")
-                || (matches!(table, "content_frontiers" | "content_source_ids")
-                    && self.identity_fields.load(Ordering::Relaxed))
         };
         if invalidates {
             self.invalidate();
@@ -256,7 +247,6 @@ impl Owner {
             self.journal.store(0, Ordering::Relaxed);
             self.ledger.store(0, Ordering::Relaxed);
             self.transcript.store(0, Ordering::Relaxed);
-            self.identity_fields.store(false, Ordering::Relaxed);
         }
         drop(state);
         if epoch == u64::MAX || (versions.main, versions.temp) != self.installed_schema {
@@ -343,14 +333,6 @@ impl Owner {
             .fetch_max(dependencies.ledger, Ordering::Relaxed);
         self.transcript
             .fetch_max(dependencies.transcript, Ordering::Relaxed);
-        if matches!(selection.kind, ResponsePageSelectionKind::Deferred(_))
-            || item
-                .response
-                .as_ref()
-                .is_some_and(|response| !response.deferred_fields.is_empty())
-        {
-            self.identity_fields.store(true, Ordering::Relaxed);
-        }
         // Only admitted, authenticated facts acquire a shared owner. Rejected
         // items remain owned by the caller and move directly into its page.
         #[cfg(any(test, feature = "test-hooks"))]

@@ -195,9 +195,14 @@ fn assert_warm_request_and_tool_turn_sql(fixed_selection: bool) {
     }
     let first = &samples[0].1;
     assert!(
-        first.len() > 100,
-        "the audit must execute the native pipeline: {}",
-        first.len()
+        first
+            .keys()
+            .any(|sql| sql.starts_with("INSERT INTO events"))
+    );
+    assert!(
+        first
+            .keys()
+            .any(|sql| sql.starts_with("INSERT INTO message_ledger"))
     );
     for (size, statements) in &samples {
         for (sql, work) in statements {

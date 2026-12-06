@@ -1679,7 +1679,7 @@ fn journal_cut_observer_reports_commits_but_never_reads_or_rollbacks() {
 }
 
 #[test]
-fn t10_t19_derived_journal_body_failure_preserves_native_terminal_witness() {
+fn t10_t19_large_native_terminal_remains_readable_alongside_its_witness() {
     let id = ConversationId::new("conv_2be184c1-ab11-725b-82c3-81daea936179");
     let store = SqliteConversationStore::in_memory(id.clone()).unwrap();
     let attempt = AttemptId::new("terminal-layout-failure");
@@ -1693,7 +1693,6 @@ fn t10_t19_derived_journal_body_failure_preserves_native_terminal_witness() {
             },
         ))
         .unwrap();
-    store.lock().unwrap().execute_batch("CREATE TEMP TRIGGER refuse_display_body BEFORE INSERT ON content_frontiers WHEN NEW.source_kind='oj' BEGIN SELECT RAISE(ABORT,'derived source unavailable'); END").unwrap();
     let event = store
         .append_event(envelope(
             &id,
@@ -1715,11 +1714,25 @@ fn t10_t19_derived_journal_body_failure_preserves_native_terminal_witness() {
     assert_eq!(witness.value["error"]["type"], "runtime");
     assert_eq!(witness.value["error"]["error"]["type"], "internal");
     assert!(witness.deferred);
-    assert!(
-        store
-            .event_value_read(2, 2, &["event".into(), "error".into()], 0, 65536)
-            .is_err()
+    let diagnostic = store
+        .event_value_read(
+            2,
+            2,
+            &[
+                "event".into(),
+                "error".into(),
+                "error".into(),
+                "message".into(),
+            ],
+            0,
+            65_536,
+        )
+        .unwrap();
+    assert_eq!(
+        diagnostic.readable_end,
+        "native diagnostic".len() as u64 * 10_000 + 2
     );
+    assert_eq!(diagnostic.next_offset, Some(65_536));
     let terminal = store.observation_attempt_summary(&attempt, 2).unwrap();
     assert_eq!(terminal.terminal_kind.as_deref(), Some("attempt_failed"));
     assert!(terminal.failure.is_some());

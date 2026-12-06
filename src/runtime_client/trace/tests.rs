@@ -807,7 +807,7 @@ fn damaged_request_inspection_preserves_assistant_tool_and_original_argument_byt
     );
     {
         let connection = store.conn.lock().unwrap();
-        crate::durable::sqlite::content::index_raw_arguments(
+        crate::durable::sqlite::content::store_raw_arguments(
             &connection,
             &crate::durable::CanonicalRawToolArguments {
                 message_id: frozen.provisional_message_id.clone(),

@@ -278,14 +278,6 @@ pub fn persist(connection: &Connection, seed: &LineageSeed) -> Result<(), Conver
         };
         connection.execute("INSERT INTO inherited_turn_provenance(ordinal,payload,payload_digest) VALUES(?1,?2,?3)", params![ordinal,payload,payload_digest("turn",ordinal,&payload)]).map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?;
         let _ = super::optional_display_layout(connection, || {
-            super::observation_identity::capture(
-                connection,
-                crate::observation::turn::InheritedAttemptIdentityKind::Turn,
-                u64::try_from(ordinal).map_err(|_| storage("negative inherited ordinal"))?,
-                &turn.id.attempt_id,
-            )
-        })?;
-        let _ = super::optional_display_layout(connection, || {
             connection
                 .execute(
                     "UPDATE inherited_turn_provenance SET display_provenance=?2 WHERE ordinal=?1",
@@ -315,13 +307,6 @@ pub fn persist(connection: &Connection, seed: &LineageSeed) -> Result<(), Conver
             .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
         connection.execute("INSERT INTO inherited_response_provenance(ordinal,payload,payload_digest,closing_ledger_position) VALUES(?1,?2,?3,?4)",params![ordinal,payload,payload_digest("response",ordinal,&payload),closing_position]).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
         let _ = super::optional_display_layout(connection, || {
-            super::observation_identity::capture(
-                connection,
-                crate::observation::turn::InheritedAttemptIdentityKind::Response,
-                u64::try_from(ordinal).map_err(|_| storage("negative inherited ordinal"))?,
-                &response.origin.attempt_id,
-            )?;
-            response_identity_fields(connection, ordinal, response)?;
             let display = response_header(connection, ordinal, response)?;
             connection.execute("UPDATE inherited_response_provenance SET display_provenance=?2 WHERE ordinal=?1",params![ordinal,display_bytes(&display)?]).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
             Ok(())
@@ -355,30 +340,6 @@ pub fn persist(connection: &Connection, seed: &LineageSeed) -> Result<(), Conver
                 &original_digest,
             )
         })?;
-    }
-    Ok(())
-}
-
-fn response_identity_fields(
-    connection: &Connection,
-    ordinal: i64,
-    response: &CompletedResponseProvenance,
-) -> Result<(), ConversationStoreError> {
-    let key = format!("inherited:{ordinal}");
-    for (field, value) in [
-        (0, Some(&response.closing_message_id)),
-        (1, response.retry_message_id.as_ref()),
-        (2, Some(&response.origin.closing_message_id)),
-    ] {
-        if let Some(value) = value {
-            crate::sqlite::content::index_utf8_field(
-                connection,
-                "response_identity",
-                &key,
-                field,
-                value.as_str(),
-            )?;
-        }
     }
     Ok(())
 }
@@ -725,13 +686,7 @@ fn response_header(
 ) -> Result<crate::observation::InheritedResponseHeader, ConversationStoreError> {
     let mut models = Vec::new();
     for (index, model) in response.models.iter().enumerate() {
-        let encoded_bytes = crate::sqlite::content::index_structural_value(
-            connection,
-            "inherited_model",
-            &ordinal.to_string(),
-            u32::try_from(index).map_err(|_| storage("inherited model ordinal exhausted"))?,
-            model,
-        )?;
+        let encoded_bytes = super::observation_request_summary::serialized_bytes(model)?;
         if index == models.len()
             && index < crate::observation::HEADER_PAGE_MAX
             && encoded_bytes <= 1024
@@ -878,20 +833,21 @@ pub fn observation_native_oracle(
         responses: responses.into_values().collect(),
     })
 }
-fn observation_response(
+fn original_response(
     connection: &Connection,
     ordinal: u64,
-) -> Result<crate::observation::InheritedResponseHeader, ConversationStoreError> {
-    let bytes: Vec<u8> = connection
-        .query_row(
-            "SELECT display_provenance FROM inherited_response_provenance WHERE ordinal=?1",
+) -> Result<CompletedResponseProvenance, ConversationStoreError> {
+    let (json, hash): (String, String) = connection
+        .query_row_cached(
+            "SELECT payload,payload_digest FROM inherited_response_provenance WHERE ordinal=?1",
             [ordinal],
-            |row| row.get(0),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )
-        .optional()
-        .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?
-        .ok_or_else(|| storage("unknown inherited response"))?;
-    serde_json::from_slice(&bytes).map_err(|error| storage(error.to_string()))
+        .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
+    if hash != payload_digest("response", seq_to_i64(ordinal)?, &json) {
+        return Err(storage("corrupt inherited Response payload"));
+    }
+    decode(&json, "inherited response")
 }
 pub fn observation_models(
     connection: &Connection,
@@ -903,40 +859,37 @@ pub fn observation_models(
     if limit == 0 || limit > HEADER_PAGE_MAX {
         return Err(ConversationStoreError::InvalidContentRange);
     }
-    let header = observation_response(connection, ordinal)?;
-    if offset > header.models_total {
+    let response = original_response(connection, ordinal)?;
+    let total = response.models.len() as u64;
+    if offset > total {
         return Err(ConversationStoreError::InvalidContentRange);
     }
-    let rows=connection.prepare_cached("SELECT block_index,readable_end FROM content_frontiers WHERE source_kind='inherited_model' AND source_id=?1 AND representation='j' AND revision=1 AND block_index>=?2 AND block_index<?3 ORDER BY block_index LIMIT ?4").map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?.query_map(params![super::content::keys::read(connection,"inherited_model",&ordinal.to_string())?,offset,header.models_total,limit],|row|Ok((row.get::<_,u64>(0)?,row.get::<_,u64>(1)?))).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?.collect::<Result<Vec<_>,_>>().map_err(|error|storage(error.to_string()))?;
-    let mut names = Vec::with_capacity(rows.len());
-    for (index, encoded_bytes) in rows {
-        let value = if encoded_bytes <= 1024 {
-            Some(
-                serde_json::from_slice(
-                    &observation_model_read(connection, ordinal, index, 0, 1024)?.bytes,
-                )
-                .map_err(|error| storage(error.to_string()))?,
-            )
-        } else {
-            None
-        };
+    let mut names = Vec::with_capacity(limit);
+    for (index, model) in (offset..).zip(
+        response
+            .models
+            .into_iter()
+            .skip(usize::try_from(offset).map_err(|_| ConversationStoreError::InvalidContentRange)?)
+            .take(limit),
+    ) {
+        let encoded_bytes = super::observation_request_summary::serialized_bytes(&model)?;
         names.push(InheritedModelName {
             ordinal: index,
             encoded_bytes,
-            value,
+            value: (encoded_bytes <= 1024).then_some(model),
         });
     }
     let next = offset
         .checked_add(names.len() as u64)
         .ok_or(ConversationStoreError::InvalidContentRange)?;
-    if next == offset && next < header.models_total {
+    if next == offset && next < total {
         return Err(storage("inherited model page cannot advance"));
     }
     Ok(InheritedModelPage {
-        total: header.models_total,
+        total,
         offset,
         names,
-        next_offset: (next < header.models_total).then_some(next),
+        next_offset: (next < total).then_some(next),
     })
 }
 pub fn observation_model_read(
@@ -946,16 +899,10 @@ pub fn observation_model_read(
     offset: u64,
     max_bytes: u32,
 ) -> Result<crate::observation::ObservationValueChunk, ConversationStoreError> {
-    let header = observation_response(connection, ordinal)?;
-    if model >= header.models_total {
-        return Err(ConversationStoreError::InvalidContentRange);
-    }
-    crate::sqlite::content::structural_field_read(
-        connection,
-        "inherited_model",
-        &ordinal.to_string(),
-        u32::try_from(model).map_err(|_| ConversationStoreError::InvalidContentRange)?,
-        offset,
-        max_bytes,
-    )
+    let response = original_response(connection, ordinal)?;
+    let model = response
+        .models
+        .get(usize::try_from(model).map_err(|_| ConversationStoreError::InvalidContentRange)?)
+        .ok_or(ConversationStoreError::InvalidContentRange)?;
+    super::content::value_chunk(&super::content::structural_json(model)?, offset, max_bytes)
 }

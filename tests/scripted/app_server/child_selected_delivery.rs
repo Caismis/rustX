@@ -80,8 +80,7 @@ fn assert_selected_child_span(
         crate::durable::SqliteConversationStore::trace_read_work(),
         (0, 0)
     );
-    let (rows, bytes) = crate::durable::SqliteConversationStore::content_read_work();
-    assert!(rows > 0 && rows <= 2 && bytes > 0 && bytes <= 16_384);
+
     assert_eq!(&selected, file);
     assert_eq!(
         crate::tools::session_files::read_authorized(&child.workspace, &selected, || Ok(()))

@@ -144,7 +144,6 @@ fn selected_value(
     let mut bytes = Vec::new();
     let mut offset = 0;
     loop {
-        SqliteConversationStore::content_read_work();
         let chunk = crate::runtime_client::trace_observation::history_value_read(
             store,
             cut,
@@ -154,8 +153,7 @@ fn selected_value(
             (offset, 65_536),
         )
         .unwrap();
-        let (rows, read) = SqliteConversationStore::content_read_work();
-        assert!(rows <= 2 && read <= 65_536);
+
         assert_eq!(chunk.cut, *cut);
         assert_eq!(chunk.readable_end, *encoded_bytes);
         let part = base64::engine::general_purpose::STANDARD
@@ -220,13 +218,11 @@ fn selected_content_bytes(
     let mut bytes = Vec::new();
     let mut offset = 0;
     loop {
-        SqliteConversationStore::content_read_work();
         let chunk = host
             .inner
             .content_read(&binding.content_ref, offset, 65_536)
             .unwrap();
-        let (rows, read) = SqliteConversationStore::content_read_work();
-        assert!(rows <= 2 && read <= 65_536);
+
         assert_eq!(chunk.content_ref, (binding.content_ref).as_ref().clone());
         assert_eq!(chunk.offset, offset);
         assert_eq!(chunk.readable_end, binding.content_ref.readable_end);

@@ -6,122 +6,11 @@ use crate::observation::{
 };
 use crate::sqlite::statements::FixedStatements;
 use rustx_types::runtime::identity::RequestId;
-use std::io::Write;
 mod frozen_read;
 pub(super) use frozen_read::{RequestRead, RequestReadCache};
 mod input;
 pub mod provenance;
-pub mod state_preview;
-const SEGMENT: usize = 65_536;
-pub struct SourceWriter<'a> {
-    connection: &'a Connection,
-    id: &'a str,
-    kind: &'static str,
-    source_id: i64,
-    buffer: Vec<u8>,
-    first: Vec<u8>,
-    written: u64,
-    segment: u64,
-    failure: Option<ConversationStoreError>,
-}
-impl SourceWriter<'_> {
-    fn drain(&mut self) -> std::io::Result<()> {
-        if !self.buffer.is_empty() {
-            if self.segment == 0 {
-                self.first = std::mem::take(&mut self.buffer);
-            } else {
-                self.connection.execute("INSERT INTO content_segments(source_kind,source_id,block_index,representation,segment,bytes) VALUES(?1,?2,0,'j',?3,?4)",params![self.kind,self.source_id,self.segment,self.buffer]).map_err(|error| { self.failure = Some(sqlite_error(&error,error.to_string())); std::io::Error::other("native observation source write failed") })?;
-            }
-            self.written = self
-                .written
-                .checked_add(if self.segment == 0 {
-                    self.first.len()
-                } else {
-                    self.buffer.len()
-                } as u64)
-                .filter(|value| {
-                    *value <= rustx_types::observation::content::CONTENT_SAFE_INTEGER_MAX
-                })
-                .ok_or_else(|| {
-                    std::io::Error::other("native structural source exceeds safe offsets")
-                })?;
-            self.segment = self
-                .segment
-                .checked_add(1)
-                .ok_or_else(|| std::io::Error::other("native structural segment exhausted"))?;
-            self.buffer.clear();
-        }
-        Ok(())
-    }
-}
-impl Write for SourceWriter<'_> {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        for part in bytes.chunks(SEGMENT) {
-            let mut at = 0;
-            while at < part.len() {
-                if self.buffer.capacity() == 0 {
-                    // The first chunk owns the old allocation. Do not let
-                    // fragmented writes grow the overflow buffer past 64 KiB.
-                    self.buffer.reserve_exact(SEGMENT);
-                }
-                let count = (SEGMENT - self.buffer.len()).min(part.len() - at);
-                self.buffer.extend_from_slice(&part[at..at + count]);
-                at += count;
-                if self.buffer.len() == SEGMENT {
-                    self.drain()?;
-                }
-            }
-        }
-        Ok(bytes.len())
-    }
-    fn flush(&mut self) -> std::io::Result<()> {
-        self.drain()
-    }
-}
 
-fn encoded_path(path: &[String]) -> Result<String, ConversationStoreError> {
-    serde_json::to_string(path).map_err(|error| storage(error.to_string()))
-}
-pub fn index_state_source(
-    connection: &Connection,
-    kind: &'static str,
-    id: &str,
-    source: &crate::read_layout::SeekableObservationSource,
-) -> Result<(), ConversationStoreError> {
-    let mut writer = SourceWriter {
-        connection,
-        id,
-        kind,
-        source_id: super::content::keys::write(connection, kind, id)?,
-        buffer: Vec::with_capacity(SEGMENT),
-        first: Vec::new(),
-        written: 0,
-        segment: 0,
-        failure: None,
-    };
-    source
-        .copy_original_bytes_to(&mut writer)
-        .map_err(|error| {
-            writer
-                .failure
-                .take()
-                .unwrap_or_else(|| storage(error.to_string()))
-        })?;
-    writer.flush().map_err(|error| {
-        writer
-            .failure
-            .take()
-            .unwrap_or_else(|| storage(error.to_string()))
-    })?;
-    state_preview::index_fields(&writer, source)?;
-    connection
-        .execute(
-            "INSERT INTO content_frontiers VALUES(?1,?2,0,'j',1,?3,?4)",
-            params![kind, writer.source_id, writer.written, writer.first],
-        )
-        .map_err(|error| sqlite_error(&error, error.to_string()))?;
-    Ok(())
-}
 fn provenance_source(
     sequence: u64,
     item: u64,
@@ -313,6 +202,9 @@ pub(super) fn started(
         ConversationStoreError::InvalidReference("request is outside native read cut".into())
     })
 }
+fn encoded_path(path: &[String]) -> Result<String, ConversationStoreError> {
+    serde_json::to_string(path).map_err(|error| storage(error.to_string()))
+}
 pub fn field_path(path: &[String]) -> Result<String, ConversationStoreError> {
     if path.len() > 256
         || path.iter().any(|part| part.len() > 256)
@@ -323,61 +215,6 @@ pub fn field_path(path: &[String]) -> Result<String, ConversationStoreError> {
         ));
     }
     encoded_path(path)
-}
-pub fn field_coordinates(
-    connection: &Connection,
-    table: &'static str,
-    id: &str,
-    path: &[String],
-) -> Result<(u64, u64, u64), ConversationStoreError> {
-    let coordinates: (u64, u64, u64) = connection
-        .query_row(
-            &format!("SELECT start,end,children FROM {table} WHERE source_id=?1 AND path_json=?2"),
-            params![id, field_path(path)?],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-        )
-        .optional()
-        .map_err(|error| sqlite_error(&error, error.to_string()))?
-        .ok_or_else(|| {
-            ConversationStoreError::InvalidReference("request field is unavailable".into())
-        })?;
-    if coordinates.0 > coordinates.1
-        || coordinates.1 > rustx_types::observation::content::CONTENT_SAFE_INTEGER_MAX
-    {
-        return Err(storage("native field coordinates unavailable"));
-    }
-    Ok(coordinates)
-}
-use state_preview::Field as StoredField;
-fn header_columns(table: &str) -> Result<&'static str, ConversationStoreError> {
-    if table != "state_observation_fields" {
-        return Err(storage("unknown native state header table"));
-    }
-    Ok(state_preview::COLUMNS)
-}
-type FieldWithKey = (u64, u64, u64, Vec<u8>, Option<Vec<u8>>);
-fn field_with_key(
-    connection: &Connection,
-    table: &'static str,
-    id: &str,
-    path: &[String],
-) -> Result<FieldWithKey, ConversationStoreError> {
-    field_path(path)?;
-    let (field,key)=connection.prepare_cached(&format!("SELECT {},CASE WHEN typeof(key_header)='blob' AND length(key_header)<=4096 THEN key_header END FROM {table} WHERE source_id=?1 AND path_json=?2",header_columns(table)?)).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?
-        .query_row(params![id,field_path(path)?],|row|Ok((StoredField::row(row,0)?,row.get::<_,Option<Vec<u8>>>(6)?))).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?
-        .ok_or_else(||ConversationStoreError::InvalidReference("request field is unavailable".into()))?;
-    let source = state_preview::Source::load(connection, id)?;
-    let (start, end, children, bytes) = field.materialize(connection, id, path, &source)?;
-    Ok((start, end, children, bytes, key))
-}
-pub fn field_from(
-    connection: &Connection,
-    table: &'static str,
-    id: &str,
-    path: &[String],
-) -> Result<(u64, u64, u64, Vec<u8>), ConversationStoreError> {
-    let (start, end, children, bytes, _) = field_with_key(connection, table, id, path)?;
-    Ok((start, end, children, bytes))
 }
 pub fn validate_start(
     connection: &Connection,
@@ -412,82 +249,6 @@ pub fn page_at(
 }
 // The CASE branches must reject malformed cells before rusqlite allocates them.
 // NULL is legal only for an absent key; integer 0 deliberately fails BLOB decode.
-fn page_metadata_columns() -> &'static str {
-    "CASE WHEN typeof(path_json)='text' AND length(CAST(path_json AS BLOB))<=4096 THEN path_json END,CASE WHEN key_header IS NULL OR (typeof(key_header)='blob' AND length(key_header)<=4096) THEN key_header ELSE 0 END"
-}
-fn page_metadata(
-    row: &rusqlite::Row<'_>,
-    path_index: usize,
-) -> rusqlite::Result<(String, Option<Vec<u8>>)> {
-    let path: String = row.get(path_index)?;
-    let key: Option<Vec<u8>> = row.get(path_index + 1)?;
-    Ok((path, key))
-}
-pub fn page_from(
-    connection: &Connection,
-    table: &'static str,
-    id: &str,
-    path: &[String],
-    offset: u64,
-    limit: usize,
-) -> Result<RequestObservationPage, ConversationStoreError> {
-    if limit == 0 || limit > HEADER_PAGE_MAX {
-        return Err(ConversationStoreError::InvalidContentRange);
-    }
-    let (_, _, total) = field_coordinates(connection, table, id, path)?;
-    if offset > total {
-        return Err(ConversationStoreError::InvalidContentRange);
-    }
-    let rows=connection.prepare_cached(&format!("SELECT {},{} FROM {table} WHERE source_id=?1 AND parent_path=?2 AND ordinal>=?3 ORDER BY ordinal LIMIT ?4",page_metadata_columns(),header_columns(table)?))
-        .map_err(|error|sqlite_error(&error, error.to_string()))?.query_map(params![id,field_path(path)?,offset,limit],
-            |row| {let (path,key)=page_metadata(row,0)?;Ok((path,StoredField::row(row,2)?,key))})
-        .map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?.collect::<Result<Vec<_>,_>>().map_err(|error|storage(error.to_string()))?;
-    let source = state_preview::Source::load(connection, id)?;
-    let mut fields = rows
-        .into_iter()
-        .map(|(path, field, key)| {
-            let path: Vec<String> =
-                serde_json::from_str(&path).map_err(|error| storage(error.to_string()))?;
-            let (start, end, children_total, bytes) =
-                field.materialize(connection, id, &path, &source)?;
-            let value: serde_json::Value =
-                serde_json::from_slice(&bytes).map_err(|error| storage(error.to_string()))?;
-            let deferred = end - start > bytes.len() as u64;
-            Ok(RequestObservationField {
-                path,
-                value,
-                key: key
-                    .map(|key| {
-                        serde_json::from_slice(&key).map_err(|error| storage(error.to_string()))
-                    })
-                    .transpose()?,
-                content: Vec::new(),
-                collections: Vec::new(),
-                encoded_bytes: end - start,
-                children_total,
-                deferred,
-            })
-        })
-        .collect::<Result<Vec<_>, ConversationStoreError>>()?;
-    while rustx_types::observation::bounded::bounded_bytes(&fields, 524_288).is_none() {
-        if fields.len() <= 1 {
-            return Err(storage("native field descriptor cannot fit bounded page"));
-        }
-        fields.pop();
-    }
-    let next = offset
-        .checked_add(fields.len() as u64)
-        .ok_or(ConversationStoreError::InvalidContentRange)?;
-    if next == offset && next < total {
-        return Err(storage("request field page cannot advance"));
-    }
-    Ok(RequestObservationPage {
-        total,
-        offset,
-        fields,
-        next_offset: (next < total).then_some(next),
-    })
-}
 #[cfg(feature = "test-hooks")]
 pub fn read_at(
     connection: &Connection,
@@ -499,48 +260,6 @@ pub fn read_at(
 ) -> Result<ObservationValueChunk, ConversationStoreError> {
     RequestRead::load(connection, sequence, through)?.read(path, offset, max_bytes)
 }
-pub fn read_from(
-    connection: &Connection,
-    kind: &'static str,
-    table: &'static str,
-    id: &str,
-    path: &[String],
-    offset: u64,
-    max_bytes: u32,
-) -> Result<ObservationValueChunk, ConversationStoreError> {
-    let (start, end, _) = field_coordinates(connection, table, id, path)?;
-    let readable_end = end - start;
-    if max_bytes == 0 || max_bytes > 65_536 || offset > readable_end {
-        return Err(ConversationStoreError::InvalidContentRange);
-    }
-    let relative_end = offset
-        .checked_add(u64::from(max_bytes))
-        .filter(|value| *value <= rustx_types::observation::content::CONTENT_SAFE_INTEGER_MAX)
-        .ok_or(ConversationStoreError::InvalidContentRange)?
-        .min(readable_end);
-    let bytes = crate::sqlite::content::range_bytes(
-        connection,
-        (
-            kind,
-            id,
-            0,
-            rustx_types::observation::content::ContentRepresentation::CanonicalJsonV1,
-        ),
-        start
-            .checked_add(offset)
-            .ok_or(ConversationStoreError::InvalidContentRange)?,
-        start
-            .checked_add(relative_end)
-            .ok_or(ConversationStoreError::InvalidContentRange)?,
-    )?;
-    Ok(ObservationValueChunk {
-        bytes,
-        end_offset: relative_end,
-        readable_end,
-        next_offset: (relative_end < readable_end).then_some(relative_end),
-    })
-}
-
 #[cfg(feature = "test-hooks")]
 pub fn field_header_at(
     connection: &Connection,
@@ -591,51 +310,9 @@ pub fn prepare_terminal(
     if !retained {
         return Ok(None);
     }
-    let source_sequence = started(connection, request, event.sequence)?;
-    let source_key = source_sequence.to_string();
     let source = crate::observation::trace::frozen_request_outcome(&event.event)
         .expect("matched native request terminal");
-    let encode = |field, value: &_| {
-        crate::sqlite::content::index_structural_value(
-            connection,
-            "trace_terminal",
-            &source_key,
-            field,
-            value,
-        )
-    };
-    let encoded_bytes = encode(0, &source)?;
-    crate::sqlite::content::index_structural_value(
-        connection,
-        "trace_terminal",
-        &source_key,
-        1,
-        &source.failure,
-    )?;
-    crate::sqlite::content::index_structural_value(
-        connection,
-        "trace_terminal",
-        &source_key,
-        2,
-        &source
-            .failure
-            .as_ref()
-            .map(crate::observation::trace::frozen::BorrowedFailure::message),
-    )?;
-    crate::sqlite::content::index_structural_value(
-        connection,
-        "trace_terminal",
-        &source_key,
-        3,
-        &source.usage,
-    )?;
-    crate::sqlite::content::index_structural_value(
-        connection,
-        "trace_terminal",
-        &source_key,
-        4,
-        &source.generation,
-    )?;
+    let encoded_bytes = super::content::structural_json(&source)?.len() as u64;
     let failure_deferred = source
         .failure
         .as_ref()
@@ -691,36 +368,38 @@ pub fn outcome_read_at(
     offset: u64,
     max_bytes: u32,
 ) -> Result<ObservationValueChunk, ConversationStoreError> {
-    if outcome_at(connection, source_sequence, through)?.is_none() {
-        return Err(ConversationStoreError::InvalidReference(
+    let header = outcome_at(connection, source_sequence, through)?.ok_or_else(|| {
+        ConversationStoreError::InvalidReference(
             "request terminal source is outside native cut".into(),
-        ));
-    }
-    let field = match path
+        )
+    })?;
+    let event = super::journal::find_event_at_sequence(connection, header.terminal_sequence)?
+        .ok_or_else(|| storage("native request outcome unavailable"))?;
+    let source = crate::observation::trace::frozen_request_outcome(&event.event)
+        .ok_or_else(|| storage("native request outcome unavailable"))?;
+    let bytes = match path
         .iter()
         .map(String::as_str)
         .collect::<Vec<_>>()
         .as_slice()
     {
-        [] => 0,
-        ["failure"] => 1,
-        ["failure", "message", "text"] => 2,
-        ["usage"] => 3,
-        ["generation"] => 4,
+        [] => super::content::structural_json(&source)?,
+        ["failure"] => super::content::structural_json(&source.failure)?,
+        ["failure", "message", "text"] => super::content::structural_json(
+            &source
+                .failure
+                .as_ref()
+                .map(crate::observation::trace::frozen::BorrowedFailure::message),
+        )?,
+        ["usage"] => super::content::structural_json(&source.usage)?,
+        ["generation"] => super::content::structural_json(&source.generation)?,
         _ => {
             return Err(ConversationStoreError::InvalidReference(
                 "request terminal field is not allowlisted".into(),
             ));
         }
     };
-    crate::sqlite::content::structural_field_read(
-        connection,
-        "trace_terminal",
-        &source_sequence.to_string(),
-        field,
-        offset,
-        max_bytes,
-    )
+    super::content::value_chunk(&bytes, offset, max_bytes)
 }
 
 pub fn outcome(
@@ -978,78 +657,4 @@ fn native_block_kind(
                 rustx_types::tools::types::ToolResultContent::File(_) => "file",
             }),
     })
-}
-
-fn index_key(
-    writer: &SourceWriter<'_>,
-    path: &[String],
-    key: &str,
-    start: u64,
-    end: u64,
-) -> Result<(), ConversationStoreError> {
-    let mut key_path = path.to_vec();
-    key_path.push("$key".into());
-    let descriptor = crate::observation::RequestObservationKey {
-        path: key_path.clone(),
-        preview: key.chars().take(64).collect(),
-        encoded_bytes: end - start,
-    };
-    let header = serde_json::to_vec(&descriptor).map_err(|error| storage(error.to_string()))?;
-    let insert = "INSERT INTO state_observation_fields(source_id,path_json,parent_path,ordinal,start,end,children,preview_nodes,preview_kind) VALUES(?1,?2,NULL,NULL,?3,?4,0,1,3)";
-    writer
-        .connection
-        .execute(
-            insert,
-            params![writer.id, encoded_path(&key_path)?, start, end],
-        )
-        .map_err(|error| sqlite_error(&error, error.to_string()))?;
-    writer
-        .connection
-        .execute(
-            "UPDATE state_observation_fields SET key_path=?3,key_header=?4 WHERE source_id=?1 AND path_json=?2",
-            params![
-                writer.id,
-                encoded_path(path)?,
-                encoded_path(&key_path)?,
-                header
-            ],
-        )
-        .map_err(|error| sqlite_error(&error, error.to_string()))?;
-    Ok(())
-}
-
-#[cfg(test)]
-mod source_buffer_tests {
-    use super::*;
-
-    #[test]
-    fn state_source_lazily_allocates_a_bounded_second_buffer() {
-        let mut connection = Connection::open_in_memory().unwrap();
-        crate::sqlite::schema::create_schema(&mut connection).unwrap();
-        let mut writer = SourceWriter {
-            connection: &connection,
-            failure: None,
-            id: "fragmented-source",
-            source_id: crate::sqlite::content::keys::write(
-                &connection,
-                "state",
-                "fragmented-source",
-            )
-            .unwrap(),
-            kind: "state",
-            buffer: Vec::with_capacity(SEGMENT),
-            first: Vec::new(),
-            written: 0,
-            segment: 0,
-        };
-        writer.write_all(&vec![b'a'; SEGMENT]).unwrap();
-        assert_eq!(writer.buffer.capacity(), 0);
-        for _ in 0..12_000 {
-            writer.write_all(b"01234567890").unwrap();
-            assert!(writer.buffer.capacity() <= SEGMENT);
-            assert!(writer.first.capacity() <= SEGMENT);
-        }
-        writer.flush().unwrap();
-        assert_eq!(writer.written, (SEGMENT + 12_000 * 11) as u64);
-    }
 }

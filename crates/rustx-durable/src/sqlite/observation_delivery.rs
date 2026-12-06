@@ -1,45 +1,22 @@
-//! Same-C selected delivery spans within the existing native byte layout.
-use super::{Connection, ConversationStoreError, OptionalExtension, params, storage};
-use crate::sqlite::statements::FixedStatements;
+//! Read file deliveries from their successful tool result.
+use super::{Connection, ConversationStoreError, content};
 use rustx_types::message::types::MessageBlock;
 use rustx_types::observation::content::CanonicalContentLocator;
 use rustx_types::runtime::identity::ConversationId;
+use rustx_types::tools::{session_files::SessionFileReference, types::ToolExecutionStatus};
 
-pub fn index(
+fn deliveries(
     connection: &Connection,
     position: u64,
-    message: &MessageBlock,
-) -> Result<(), ConversationStoreError> {
-    let tool = match message {
-        MessageBlock::Tool(tool)
-            if tool.result.status == rustx_types::tools::types::ToolExecutionStatus::Success =>
-        {
-            Some(tool)
+) -> Result<Vec<SessionFileReference>, ConversationStoreError> {
+    match content::message_at(connection, position)? {
+        MessageBlock::Tool(tool) if tool.result.status == ToolExecutionStatus::Success => {
+            Ok(std::sync::Arc::unwrap_or_clone(tool.result).deliveries)
         }
-        _ => None,
-    };
-    let total = tool.map_or(0, |tool| tool.result.deliveries.len());
-    let total = u64::try_from(total).map_err(|_| storage("native delivery count exhausted"))?;
-    connection.execute_cached("UPDATE message_ledger SET observation_delivery_success=?2,observation_delivery_total=?3 WHERE position=?1", params![position,tool.is_some(),total]).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
-    if let Some(tool) = tool {
-        let key = format!("ledger:{position}");
-        for (index, file) in tool.result.deliveries.iter().enumerate() {
-            let ordinal =
-                u32::try_from(index).map_err(|_| storage("native delivery ordinal exhausted"))?;
-            super::content_encoding::put_json(
-                connection,
-                (
-                    "canonical_file_delivery",
-                    &key,
-                    ordinal,
-                    rustx_types::observation::content::ContentRepresentation::CanonicalJsonV1,
-                ),
-                1,
-                file,
-            )?;
-        }
+        _ => Err(ConversationStoreError::InvalidReference(
+            "canonical source is not a successful Tool delivery".into(),
+        )),
     }
-    Ok(())
 }
 
 pub fn selected(
@@ -56,39 +33,12 @@ pub fn selected(
             "delivery beyond original canonical cut".into(),
         ));
     }
-    let (success,total):(Option<bool>,Option<u64>) = connection.query_row("SELECT observation_delivery_success,observation_delivery_total FROM message_ledger WHERE position=?1",[position],|row|Ok((row.get(0)?,row.get(1)?))).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
-    let success = success.ok_or_else(|| storage("native delivery status evidence unavailable"))?;
-    let total = total.ok_or_else(|| storage("native delivery count evidence unavailable"))?;
-    if !success {
-        return Err(ConversationStoreError::InvalidReference(
-            "canonical source is not a successful Tool delivery".into(),
-        ));
-    }
-    if index >= total {
-        return Err(ConversationStoreError::InvalidContentRange);
-    }
-    let ordinal = u32::try_from(index).map_err(|_| ConversationStoreError::InvalidContentRange)?;
-    let key = format!("ledger:{position}");
-    let end:Option<u64>=connection.query_row("SELECT readable_end FROM content_frontiers WHERE source_kind='canonical_file_delivery' AND source_id=?1 AND block_index=?2 AND representation='j' AND revision=1",params![super::content::keys::read(connection,"canonical_file_delivery",&key)?,ordinal],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
-    let end = end.ok_or_else(|| storage("native selected delivery span unavailable"))?;
-    if end > 65_536 {
-        return Err(storage("native selected delivery exceeds finite capacity"));
-    }
-    let chunk = crate::sqlite::content::structural_field_read(
-        connection,
-        "canonical_file_delivery",
-        &key,
-        ordinal,
-        0,
-        65_536,
-    )
-    .map_err(|_| storage("native selected delivery span corrupt"))?;
-    if chunk.next_offset.is_some() || chunk.end_offset != end {
-        return Err(storage("native selected delivery span incomplete"));
-    }
-    let file: rustx_types::tools::session_files::SessionFileReference =
-        serde_json::from_slice(&chunk.bytes)
-            .map_err(|_| storage("native selected delivery value corrupt"))?;
+    let index_in_vec =
+        usize::try_from(index).map_err(|_| ConversationStoreError::InvalidContentRange)?;
+    let file = deliveries(connection, position)?
+        .into_iter()
+        .nth(index_in_vec)
+        .ok_or(ConversationStoreError::InvalidContentRange)?;
     validate_native_reference(&file)?;
     Ok(crate::observation::NativeFileDelivery {
         cut,
@@ -98,24 +48,6 @@ pub fn selected(
     })
 }
 
-fn total(connection: &Connection, position: u64) -> Result<u64, ConversationStoreError> {
-    let (success,total):(Option<bool>,Option<u64>)=connection.query_row("SELECT observation_delivery_success,observation_delivery_total FROM message_ledger WHERE position=?1",[position],|row|Ok((row.get(0)?,row.get(1)?))).map_err(|error|crate::sqlite::sqlite_error(&error,"native delivery evidence unavailable"))?;
-    let success = success.ok_or_else(|| storage("native delivery status evidence unavailable"))?;
-    if !success {
-        return Err(ConversationStoreError::InvalidReference(
-            "canonical source is not a successful Tool delivery".into(),
-        ));
-    }
-    total.ok_or_else(|| storage("native delivery count evidence unavailable"))
-}
-fn metadata_end(
-    connection: &Connection,
-    position: u64,
-    index: u64,
-) -> Result<u64, ConversationStoreError> {
-    let ordinal = u32::try_from(index).map_err(|_| ConversationStoreError::InvalidContentRange)?;
-    connection.query_row("SELECT readable_end FROM content_frontiers WHERE source_kind='canonical_file_delivery' AND source_id=?1 AND block_index=?2 AND representation='j' AND revision=1",params![super::content::keys::read(connection,"canonical_file_delivery",&format!("ledger:{position}"))?,ordinal],|row|row.get(0)).map_err(|error|crate::sqlite::sqlite_error(&error,"native selected delivery span unavailable"))
-}
 pub fn read(
     connection: &Connection,
     position: u64,
@@ -123,18 +55,12 @@ pub fn read(
     offset: u64,
     max_bytes: u32,
 ) -> Result<crate::observation::ObservationValueChunk, ConversationStoreError> {
-    if index >= total(connection, position)? {
-        return Err(ConversationStoreError::InvalidContentRange);
-    }
-    metadata_end(connection, position, index)?;
-    crate::sqlite::content::structural_field_read(
-        connection,
-        "canonical_file_delivery",
-        &format!("ledger:{position}"),
-        u32::try_from(index).map_err(|_| ConversationStoreError::InvalidContentRange)?,
-        offset,
-        max_bytes,
-    )
+    let index = usize::try_from(index).map_err(|_| ConversationStoreError::InvalidContentRange)?;
+    let files = deliveries(connection, position)?;
+    let file = files
+        .get(index)
+        .ok_or(ConversationStoreError::InvalidContentRange)?;
+    content::value_chunk(&content::canonical_json(file)?, offset, max_bytes)
 }
 pub fn head(
     connection: &Connection,
@@ -148,7 +74,8 @@ pub fn head(
     {
         return Err(ConversationStoreError::InvalidContentRange);
     }
-    let total = total(connection, position)?;
+    let files = deliveries(connection, position)?;
+    let total = files.len() as u64;
     if offset > total {
         return Err(ConversationStoreError::InvalidContentRange);
     }
@@ -157,17 +84,11 @@ pub fn head(
         .ok_or(ConversationStoreError::InvalidContentRange)?
         .min(total);
     let mut items = Vec::with_capacity(limit.min(8));
-    for index in offset..end {
-        let encoded_bytes = metadata_end(connection, position, index)?;
-        let file = if encoded_bytes <= 1024 {
-            let chunk = read(connection, position, index, 0, 1024)?;
-            Some(
-                serde_json::from_slice(&chunk.bytes)
-                    .map_err(|_| storage("native delivery inline metadata corrupt"))?,
-            )
-        } else {
-            None
-        };
+    let start_index =
+        usize::try_from(offset).map_err(|_| ConversationStoreError::InvalidContentRange)?;
+    for (index, file) in (offset..end).zip(&files[start_index..]) {
+        let encoded_bytes = content::canonical_json(file)?.len() as u64;
+        let file = (encoded_bytes <= 1024).then(|| file.clone());
         items.push(crate::observation::delivery::RuntimeClientDeliveryItem {
             index,
             locator: CanonicalContentLocator::ByLedgerPosition { position },

@@ -131,7 +131,7 @@ fn prepared_readonly_domains_avoid_savepoints_and_preserve_isolated_read_failure
                 take_optional_layout_work()
             };
             // Aggregate, Ledger lookup and pending Turn add no empty savepoint.
-            assert_eq!(append(&prepared), 6);
+            assert_eq!(append(&prepared), 5);
             append(&isolated);
             assert_eq!(event_rows(&prepared), event_rows(&isolated));
             take_optional_layout_work();
@@ -263,7 +263,7 @@ fn prepared_request_insert_captures_trace_core_once_and_rolls_back_failed_model_
             assert_eq!(event_insert::take_work(), (0, 1));
             let bytes: u64 = connection
                 .query_row(
-                    "SELECT count(*) FROM content_frontiers WHERE source_kind='attempt_model'",
+                    "SELECT count(*) FROM observation_models WHERE first_sequence=1",
                     [],
                     |row| row.get(0),
                 )

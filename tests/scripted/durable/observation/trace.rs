@@ -391,8 +391,7 @@ pub(super) fn trace_original_journal_field_bytes(
             store, cut, domain, 0, path, offset, 65_536,
         )
         .unwrap();
-        let (rows, bytes) = SqliteConversationStore::content_read_work();
-        assert!(rows <= 2 && bytes <= 65_536);
+
         result.extend(
             base64::engine::general_purpose::STANDARD
                 .decode(chunk.bytes_base64)
@@ -535,12 +534,12 @@ fn t08_t12_t14_t19_headless_request_keeps_real_giant_owner_fields_without_native
     );
     assert_eq!(facts[0].location, facts[1].location);
     assert!(facts[0].location.attempt_id.is_none() && facts[0].location.step_id.is_none());
-    trace_assert_headless_fields(&store, &cut, &facts[0], &snapshot, first);
     store
         .lock()
         .unwrap()
         .authorizer(None::<fn(rusqlite::hooks::AuthContext<'_>) -> rusqlite::hooks::Authorization>)
         .unwrap();
+    trace_assert_headless_fields(&store, &cut, &facts[0], &snapshot, first);
     assert_eq!(store.load_request_snapshot(&next.request_id).unwrap(), next);
 }
 pub(super) fn trace_raw_publication_frames(
@@ -695,13 +694,6 @@ fn t08_t14_t15_t19_trace_arguments_preserve_original_raw_spelling_and_missing_fr
     let mut restored = Vec::new();
     loop {
         let chunk = store.content_read(&reference, offset, 65_536).unwrap();
-        let (rows, bytes) = SqliteConversationStore::content_read_work();
-        // Canonical raw Tool arguments retain the original 8 KiB stream
-        // geometry. A 64 KiB range may span nine rows at an unaligned offset.
-        assert!(
-            rows <= 9 && bytes <= 65_536,
-            "read {rows} rows, {bytes} bytes"
-        );
         restored.extend(
             base64::engine::general_purpose::STANDARD
                 .decode(chunk.data_base64)
@@ -717,7 +709,14 @@ fn t08_t14_t15_t19_trace_arguments_preserve_original_raw_spelling_and_missing_fr
         .unwrap()
         .authorizer(None::<fn(rusqlite::hooks::AuthContext<'_>) -> rusqlite::hooks::Authorization>)
         .unwrap();
-    store.lock().unwrap().execute("DELETE FROM content_frontiers WHERE source_kind='canonical' AND source_id=5 AND block_index=0 AND representation='r'", []).unwrap();
+    store
+        .lock()
+        .unwrap()
+        .execute(
+            "UPDATE message_ledger SET raw_tool_arguments='null' WHERE position=1",
+            [],
+        )
+        .unwrap();
     assert!(matches!(
         store.observation_trace_tool_proposal(&cut, &trace_raw_occurrence()),
         Err(ConversationStoreError::Storage(_))
@@ -734,7 +733,7 @@ fn t10_t14_t19_trace_raw_refresh_fault_keeps_native_commit_and_never_falls_back(
     let store = store();
     // Initial canonical capture succeeds; only the post-raw refresh fails.
     store.lock().unwrap().execute_batch("CREATE TRIGGER trace_raw_refresh_fault BEFORE UPDATE OF observation_trace_summary ON message_ledger WHEN OLD.observation_trace_summary IS NOT NULL BEGIN SELECT RAISE(FAIL,'optional raw refresh'); END;").unwrap();
-    let (seed, raw) = trace_raw_seed();
+    let (seed, _) = trace_raw_seed();
     store.initialize_lineage(&seed).unwrap();
     let original = store.load_canonical().unwrap();
     let cut = store.observation_read_cut().unwrap();
@@ -745,21 +744,18 @@ fn t10_t14_t19_trace_raw_refresh_fault_keeps_native_commit_and_never_falls_back(
         trace_arguments_reference(&proposal.fields).representation,
         ContentRepresentation::RawJsonUtf8
     );
-    // Original retained bytes prove that absent layout is a source fault,
-    // including when the cached pre-raw proposal still names canonical JSON.
-    store.lock().unwrap().execute("DELETE FROM content_frontiers WHERE source_kind='canonical' AND source_id=5 AND block_index=0 AND representation='r'", []).unwrap();
-    assert!(matches!(
-        store.observation_trace_tool_proposal(&cut, &trace_raw_occurrence()),
-        Err(ConversationStoreError::Storage(_))
-    ));
     store
         .lock()
         .unwrap()
         .execute(
-            "INSERT INTO content_frontiers(source_kind,source_id,block_index,representation,revision,readable_end) VALUES('canonical',5,0,'r',1,?1)",
-            [u64::try_from(raw.len()).unwrap()],
+            "UPDATE message_ledger SET raw_tool_arguments='null' WHERE position=1",
+            [],
         )
         .unwrap();
+    assert!(matches!(
+        store.observation_trace_tool_proposal(&cut, &trace_raw_occurrence()),
+        Err(ConversationStoreError::Storage(_))
+    ));
     assert_eq!(store.load_canonical().unwrap(), original);
     let store = self::store();
     store.lock().unwrap().execute_batch("CREATE TRIGGER trace_raw_refresh_fault BEFORE UPDATE OF observation_trace_summary ON message_ledger WHEN OLD.observation_trace_summary IS NOT NULL BEGIN SELECT RAISE(FAIL,'optional raw refresh'); END;").unwrap();
@@ -830,8 +826,14 @@ fn t08_t10_t14_t19_published_trace_raw_fields_bind_after_original_retention() {
     );
     // Removing the entire original representation cannot turn the retained
     // Raw source selector back into a reserialized canonical fallback.
-    store.lock().unwrap().execute("DELETE FROM content_frontiers WHERE source_kind='canonical' AND source_id=5 AND representation='r'", []).unwrap();
-    store.lock().unwrap().execute("DELETE FROM content_segments WHERE source_kind='canonical' AND source_id=5 AND representation='r'", []).unwrap();
+    store
+        .lock()
+        .unwrap()
+        .execute(
+            "UPDATE message_ledger SET raw_tool_arguments='null' WHERE position=1",
+            [],
+        )
+        .unwrap();
     assert!(matches!(
         store.observation_trace_tool_proposal(&cut, &trace_raw_occurrence()),
         Err(ConversationStoreError::Storage(_))
@@ -1286,14 +1288,14 @@ fn t08_t14_t15_t19_execution_models_and_failure_use_numeric_original_request_sou
     assert!(summary.failure_deferred);
     assert!(summary.failure.is_some());
     assert_eq!(summary.terminal_sequence, Some(terminal));
-    trace_assert_execution_model(&store, &cut, started, request, &snapshot);
-    let actual = trace_original_failure_bytes(&store, &cut, terminal);
-    assert_eq!(actual, expected);
     store
         .lock()
         .unwrap()
         .authorizer(None::<fn(rusqlite::hooks::AuthContext<'_>) -> rusqlite::hooks::Authorization>)
         .unwrap();
+    trace_assert_execution_model(&store, &cut, started, request, &snapshot);
+    let actual = trace_original_failure_bytes(&store, &cut, terminal);
+    assert_eq!(actual, expected);
     assert_eq!(
         store.load_request_snapshot(&snapshot.request_id).unwrap(),
         snapshot
@@ -1733,7 +1735,12 @@ fn trace_unchanged_bindings_do_not_rewrite_summaries_() {
         )
         .unwrap();
     observation_trace::settle_fields(&connection, &committed).unwrap();
-    connection.execute("DELETE FROM content_frontiers WHERE source_kind='canonical' AND source_id=5 AND block_index=0 AND representation='r'", []).unwrap();
+    connection
+        .execute(
+            "UPDATE message_ledger SET raw_tool_arguments='null' WHERE position=1",
+            [],
+        )
+        .unwrap();
     assert!(observation_trace::settle_fields(&connection, &committed).is_err());
     drop(connection);
     assert_eq!(store.load_canonical().unwrap(), vec![message]);

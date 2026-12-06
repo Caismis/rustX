@@ -27,7 +27,6 @@ fn captured(message: &MessageBlock) -> (SqliteConversationStore, PublicationHead
                 ],
             )
             .unwrap();
-        crate::sqlite::content::index_message(&connection, message).unwrap();
         index_message_capture(&connection, message, Some(1), true, None)
             .unwrap()
             .unwrap()
@@ -245,18 +244,15 @@ fn publication_header_pretrim_draft_restores_display_after_shorter_original_raw_
     );
     let raw = serde_json::to_vec(&"x".repeat(12_000)).unwrap();
     let connection = store.lock().unwrap();
-    connection
-        .execute(
-            "INSERT INTO content_segments VALUES('canonical',5,8,'r',0,?1)",
-            [raw.as_slice()],
-        )
-        .unwrap();
-    connection
-        .execute(
-            "INSERT INTO content_frontiers(source_kind,source_id,block_index,representation,revision,readable_end) VALUES('canonical',5,8,'r',1,?1)",
-            [raw.len()],
-        )
-        .unwrap();
+    crate::sqlite::content::store_raw_arguments(
+        &connection,
+        &crate::CanonicalRawToolArguments {
+            message_id: message.id().clone(),
+            block_index: rustx_types::message::types::ContentBlockIndex::new(8),
+            bytes: raw,
+        },
+    )
+    .unwrap();
     draft.rebind(&connection, &message, 1).unwrap();
     let restored = super::super::message(&connection, message.id())
         .unwrap()

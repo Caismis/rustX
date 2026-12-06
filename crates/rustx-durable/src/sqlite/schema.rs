@@ -21,9 +21,8 @@ pub mod events;
 pub mod store_root;
 
 use super::{
-    ConnectionOwner, SqliteConversationStore, append_validation, content,
-    count_conversation_store_open, history_cache, observation_request, projection, seq_to_i64,
-    storage, writer_busy_policy,
+    ConnectionOwner, SqliteConversationStore, append_validation, count_conversation_store_open,
+    history_cache, projection, seq_to_i64, storage, writer_busy_policy,
 };
 use crate::ConversationStoreError;
 use rusqlite::{Connection, TransactionBehavior};
@@ -72,7 +71,7 @@ fn register_native_functions(connection: &Connection) -> Result<(), Conversation
             },
         )
         .map_err(|e| storage(e.to_string()))?;
-    content::register_tail_function(connection)
+    Ok(())
 }
 
 pub fn configure_connection(
@@ -463,7 +462,6 @@ pub fn create_schema(connection: &mut Connection) -> Result<(), ConversationStor
                 UNIQUE(native_reference_kind,native_reference_id)
             );
             CREATE UNIQUE INDEX IF NOT EXISTS transcript_entries_ledger_idx ON transcript_entries(ledger_position) WHERE ledger_position IS NOT NULL;
-            ", include_str!("live_content.sql"), "
             CREATE TABLE IF NOT EXISTS observation_models (
                 owner_anchor INTEGER NOT NULL REFERENCES events(sequence),
                 ordinal INTEGER NOT NULL CHECK(ordinal>=0),
@@ -479,8 +477,6 @@ pub fn create_schema(connection: &mut Connection) -> Result<(), ConversationStor
                 observation_trace_summary BLOB CHECK(observation_trace_summary IS NULL OR length(observation_trace_summary)<=16384),
                 observation_accepted_request INTEGER,
                 observation_identity_digest BLOB CHECK(observation_identity_digest IS NULL OR length(observation_identity_digest)=32),
-                observation_delivery_success INTEGER CHECK(observation_delivery_success IS NULL OR observation_delivery_success IN (0,1)),
-                observation_delivery_total INTEGER CHECK(observation_delivery_total IS NULL OR observation_delivery_total>=0),
                 native_transcript INTEGER,
                 human_activity_at TEXT,
                 human_activity_max_seconds INTEGER,
@@ -493,7 +489,8 @@ pub fn create_schema(connection: &mut Connection) -> Result<(), ConversationStor
                 todo_publication INTEGER NOT NULL DEFAULT 0 CHECK(todo_publication IN (0,1)),
                 position INTEGER PRIMARY KEY,
                 message_id TEXT NOT NULL UNIQUE,
-                message_json TEXT NOT NULL
+                message_json TEXT NOT NULL,
+                raw_tool_arguments TEXT NOT NULL DEFAULT '{}' CHECK(json_valid(raw_tool_arguments))
             );
             CREATE UNIQUE INDEX IF NOT EXISTS message_ledger_accepted_request_idx ON message_ledger(observation_accepted_request) WHERE observation_accepted_request IS NOT NULL;
             CREATE INDEX IF NOT EXISTS message_ledger_first_human_idx ON message_ledger(position) WHERE ordinary_human=1;
@@ -617,7 +614,6 @@ pub fn create_schema(connection: &mut Connection) -> Result<(), ConversationStor
             "),
         )
         .map_err(|error| crate::sqlite::sqlite_error(&error,format!("create schema: {error}")))?;
-    content::create_binary_schema(connection)?;
     connection
         .execute_batch(crate::records::sql::SCHEMA)
         .map_err(|error| {
@@ -629,7 +625,6 @@ pub fn create_schema(connection: &mut Connection) -> Result<(), ConversationStor
              CREATE INDEX IF NOT EXISTS live_document_unsettled_idx ON document_revisions(scope,key) WHERE kind='live' AND revision=1 AND json_extract(content, '$.settlement') IS NULL;",
         )
         .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-    observation_request::state_preview::create_schema(connection)?;
     auxiliary::create_schema(connection)?;
     connection
         .execute_batch(&projection::completion_index_sql())

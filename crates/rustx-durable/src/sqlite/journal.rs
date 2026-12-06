@@ -519,24 +519,17 @@ impl JournalStore for SqliteConversationStore {
                 "configuration change did not receive a transcript cursor".to_owned(),
             )
         })?;
-        for (kind, text) in [
-            (
-                rustx_types::observation::content::ContentSource::CONFIGURATION_INSTRUCTIONS,
-                instructions,
-            ),
-            (
-                rustx_types::observation::content::ContentSource::CONFIGURATION_CATALOG,
-                catalog,
-            ),
-        ] {
-            crate::sqlite::content::index_utf8_field(
-                &transaction,
-                kind,
-                &persisted.event.sequence.to_string(),
-                0,
-                text,
-            )?;
-        }
+        crate::records::documents::create_document_base(
+            &transaction,
+            self.conversation_id.as_str(),
+            "configuration_change",
+            &persisted.event.sequence.to_string(),
+            Some(persisted.event.sequence),
+            &encode(
+                &(serde_json::json!({"instructions": instructions, "catalog": catalog})),
+                "configuration change",
+            )?,
+        )?;
         transaction.commit().map_err(|error| {
             crate::sqlite::sqlite_error(&error, format!("configuration change commit: {error}"))
         })?;
@@ -904,7 +897,7 @@ fn persist_event_isolated(
 ) -> Result<PersistedEvent, ConversationStoreError> {
     let sequence = seq_to_i64(event.sequence)?;
     transaction
-        .prepare_cached("INSERT INTO events(sequence,event_id,conversation_id,attempt_id,turn_id,event_json,event_timestamp,observation_trace_required,observation_statistics_required,observation_kind,observation_members_required,observation_turn_required,observation_trace_fact_required,observation_execution_required,observation_unavailable) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,1)")
+        .prepare_cached("INSERT INTO events(sequence,event_id,conversation_id,attempt_id,turn_id,event_json,event_timestamp,observation_trace_required,observation_statistics_required,observation_kind,observation_members_required,observation_turn_required,observation_trace_fact_required,observation_execution_required,observation_unavailable,event_json_digest) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,1,?15)")
         .and_then(|mut statement| statement.execute(params![
                 sequence,
                 event.event_id.as_str(),
@@ -920,6 +913,7 @@ fn persist_event_isolated(
                 observation_turn::required(&event),
                 observation_trace::required(&event),
                 observation_execution::required(&event),
+                observation_event::event_digest(json),
             ]))
         .map_err(|error| crate::sqlite::sqlite_error(&error,format!("insert runtime event: {error}")))?;
     auxiliary::index_event_tx(transaction, &event)?;
@@ -998,12 +992,8 @@ fn persist_event_isolated(
             Ok(())
         })?
         .is_some();
-    let witness_facts = observation_event::index_optional(
-        transaction,
-        &event,
-        json.as_bytes(),
-        execution_facts.as_ref(),
-    )?;
+    let witness_facts =
+        observation_event::index_optional(transaction, &event, execution_facts.as_ref())?;
     let witness_available = witness_facts.available;
     let trace_available = optional_display_layout(transaction, || {
         observation_trace::index_event(transaction, &event, execution_facts.as_ref())?;
@@ -1639,7 +1629,7 @@ pub fn same_event_ignoring_sequence(
 }
 
 pub fn find_event_at_sequence(
-    transaction: &Transaction<'_>,
+    transaction: &rusqlite::Connection,
     sequence: u64,
 ) -> Result<Option<RuntimeEventEnvelope>, ConversationStoreError> {
     let sequence = seq_to_i64(sequence)?;

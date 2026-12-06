@@ -162,33 +162,15 @@ fn request_headers_match_legacy_headers_and_raw_provenance() {
 
 #[test]
 fn t08_t19_generic_json_message_lookalikes_never_claim_native_header_placeholders() {
-    let store = store();
-    store.initialize(&[]).unwrap();
     let opaque = serde_json::json!({"messages":[{"content":{"opaque":true},"collections":["original"],"deferred":true,"integer":u64::MAX}]});
-    let connection = store.lock().unwrap();
-    crate::durable::read_layout::take_field_preview_work();
-    observation_request::index_state_source(
-        &connection,
-        "opaque-header-test",
-        "original",
-        &crate::durable::read_layout::SeekableObservationSource::new(&opaque).unwrap(),
-    )
-    .unwrap();
-    let (computed, skipped) = crate::durable::read_layout::take_field_preview_work();
-    assert_eq!(computed, 0, "generic state previews are now lazy too");
-    assert!(skipped > 0);
-    let chunk = observation_request::read_from(
-        &connection,
-        "opaque-header-test",
-        "state_observation_fields",
-        "original",
-        &[],
-        0,
-        65_536,
-    )
-    .unwrap();
+    let source = crate::durable::read_layout::SeekableObservationSource::new(&opaque).unwrap();
+    let bytes = source
+        .byte_reader()
+        .unwrap()
+        .indexed_span(0, source.byte_length(), 65_536)
+        .unwrap();
     assert_eq!(
-        serde_json::from_slice::<serde_json::Value>(&chunk.bytes).unwrap(),
+        serde_json::from_slice::<serde_json::Value>(&bytes).unwrap(),
         opaque
     );
 }

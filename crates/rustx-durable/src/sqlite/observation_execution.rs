@@ -314,15 +314,6 @@ pub fn prepare_cached(
                 .optional()
                 .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
             state.summary.closing_identity_sequence = Some(event.sequence);
-            let _ = super::optional_display_layout(connection, || {
-                crate::sqlite::content::index_utf8_field(
-                    connection,
-                    "response_identity",
-                    &format!("journal:{}", event.sequence),
-                    0,
-                    message_id.as_str(),
-                )
-            })?;
         }
         RuntimeEvent::AttemptCompleted { finish_reason, .. } => {
             let (reason, deferred) = finite_finish_reason(finish_reason);
@@ -335,7 +326,7 @@ pub fn prepare_cached(
             close(&mut state.summary, event, "attempt_cancelled");
         }
         RuntimeEvent::AttemptFailed { error, .. } => {
-            attempt_failed(connection, event, error, &mut state.summary)?;
+            attempt_failed(event, error, &mut state.summary)?;
         }
         RuntimeEvent::AttemptTimedOut { .. } => {
             close(&mut state.summary, event, "attempt_timed_out");
@@ -386,16 +377,12 @@ fn seal_execution_cached(
     })
 }
 fn attempt_failed(
-    connection: &Connection,
     event: &RuntimeEventEnvelope,
     error: &rustx_types::events::types::AttemptFailure,
     summary: &mut AttemptExecutionSummary,
 ) -> Result<(), ConversationStoreError> {
-    let normalized = BorrowedFailure(error);
-    summary.failure_readable_end = super::optional_display_layout(connection, || {
-        crate::sqlite::content::index_attempt_failure(connection, event.sequence, &normalized)
-    })?
-    .unwrap_or(0);
+    summary.failure_readable_end =
+        super::content::structural_json(&BorrowedFailure(error))?.len() as u64;
     let (failure, deferred) = crate::observation::failure::finite_attempt_failure(error);
     summary.failure = Some(failure);
     summary.failure_deferred = deferred;
@@ -435,10 +422,7 @@ fn request_started(
         .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
     if !known {
         let ordinal = state.summary.models_total;
-        let end = super::optional_display_layout(connection, || {
-            crate::sqlite::content::index_model_name(connection, event.sequence, model)
-        })?
-        .unwrap_or(0);
+        let end = super::observation_request_summary::serialized_bytes(&model)?;
         let request_encoded_bytes =
             super::observation_request_summary::serialized_bytes(&request_id.as_str())?;
         state.summary.models_total += 1;
@@ -581,13 +565,7 @@ pub fn models(
         let value = if (2..=1024).contains(&encoded_bytes) {
             Some(
                 serde_json::from_slice(
-                    &crate::sqlite::content::model_name_range(
-                        connection,
-                        source_sequence,
-                        0,
-                        encoded_bytes,
-                    )?
-                    .bytes,
+                    &model_name_range(connection, source_sequence, 0, encoded_bytes)?.bytes,
                 )
                 .map_err(|error| storage(error.to_string()))?,
             )
@@ -645,7 +623,7 @@ pub fn model_value(
         .checked_add(u64::from(max_bytes))
         .ok_or(ConversationStoreError::InvalidContentRange)?
         .min(end);
-    crate::sqlite::content::model_name_range(connection, request, offset, next)
+    model_name_range(connection, request, offset, next)
 }
 
 pub fn models_at(
@@ -695,13 +673,7 @@ pub fn models_at(
         let value = if (2..=1024).contains(&encoded_bytes) {
             Some(
                 serde_json::from_slice(
-                    &crate::sqlite::content::model_name_range(
-                        connection,
-                        source_sequence,
-                        0,
-                        encoded_bytes,
-                    )?
-                    .bytes,
+                    &model_name_range(connection, source_sequence, 0, encoded_bytes)?.bytes,
                 )
                 .map_err(|error| storage(error.to_string()))?,
             )
@@ -759,7 +731,46 @@ pub fn model_value_at(
         .checked_add(u64::from(max_bytes))
         .ok_or(ConversationStoreError::InvalidContentRange)?
         .min(end);
-    crate::sqlite::content::model_name_range(connection, request, offset, next)
+    model_name_range(connection, request, offset, next)
+}
+
+fn model_name_range(
+    connection: &Connection,
+    sequence: u64,
+    offset: u64,
+    end: u64,
+) -> Result<ObservationValueChunk, ConversationStoreError> {
+    let Some(event) = super::journal::find_event_at_sequence(connection, sequence)? else {
+        return Err(storage("native model name unavailable"));
+    };
+    let RuntimeEvent::ModelRequestStarted { model, .. } = event.event else {
+        return Err(storage("native model name unavailable"));
+    };
+    let max = u32::try_from(end - offset)
+        .map_err(|_| ConversationStoreError::InvalidContentRange)?
+        .max(1);
+    super::content::value_chunk(&super::content::canonical_json(&model)?, offset, max)
+}
+
+fn attempt_failure_range(
+    connection: &Connection,
+    sequence: u64,
+    offset: u64,
+    end: u64,
+    max_bytes: u32,
+) -> Result<ObservationValueChunk, ConversationStoreError> {
+    let Some(event) = super::journal::find_event_at_sequence(connection, sequence)? else {
+        return Err(storage("native failure unavailable"));
+    };
+    let RuntimeEvent::AttemptFailed { error, .. } = event.event else {
+        return Err(storage("native failure unavailable"));
+    };
+    let bytes = super::content::structural_json(&BorrowedFailure(&error))?;
+    let chunk = super::content::value_chunk(&bytes, offset, max_bytes)?;
+    if chunk.end_offset != end {
+        return Err(storage("native failure length changed"));
+    }
+    Ok(chunk)
 }
 
 struct BorrowedFailure<'a>(&'a rustx_types::events::types::AttemptFailure);
@@ -826,7 +837,7 @@ pub fn failure_value(
         .checked_add(u64::from(max_bytes))
         .ok_or(ConversationStoreError::InvalidContentRange)?
         .min(summary.failure_readable_end);
-    crate::sqlite::content::attempt_failure_range(connection, event, offset, end)
+    attempt_failure_range(connection, event, offset, end, max_bytes)
 }
 
 pub fn failure_at(
@@ -855,7 +866,7 @@ pub fn failure_at(
         .checked_add(u64::from(max_bytes))
         .ok_or(ConversationStoreError::InvalidContentRange)?
         .min(summary.failure_readable_end);
-    crate::sqlite::content::attempt_failure_range(connection, event, offset, end)
+    attempt_failure_range(connection, event, offset, end, max_bytes)
 }
 
 #[must_use]

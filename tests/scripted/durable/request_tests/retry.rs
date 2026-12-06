@@ -1,5 +1,4 @@
 //! Request snapshot and model-turn start regressions: retry.
-use crate::durable::sqlite::content;
 
 use crate::durable::model::snapshot::RequestSnapshot;
 use crate::durable::sqlite::test_support::*;
@@ -208,20 +207,12 @@ fn uploaded_retry_deferred_identity_uses_the_same_original_anchor_as_its_locator
             }
         )
     );
-    let connection = store.lock().unwrap();
-    let field = content::utf8_field_read(
-        &connection,
-        "response_identity",
-        &format!("request-start:{sequence}"),
-        1,
-        0,
-        16_384,
-    )
-    .unwrap();
-    assert_eq!(field.bytes, original.id().as_str().as_bytes());
-    assert_eq!(field.readable_end, id.len() as u64);
-    assert_eq!(field.next_offset, None);
-    drop(connection);
+    let frozen_retry_id = |position| -> String {
+        store.lock().unwrap().query_row(
+            "SELECT json_extract(content,'$.retry_message_id') FROM document_revisions WHERE kind='request' AND position=?1", [position], |row| row.get(0),
+        ).unwrap()
+    };
+    assert_eq!(frozen_retry_id(sequence), original.id().as_str());
     assert_eq!(store.presentation_frontier().unwrap(), sequence);
     let mut completed = envelope(
         store.conversation_id(),
@@ -270,20 +261,7 @@ fn uploaded_retry_deferred_identity_uses_the_same_original_anchor_as_its_locator
             .observation_request_retry_locator_at(sequence, sequence)
             .unwrap()
     );
-    let connection = store.lock().unwrap();
-    for start in [sequence, second.sequence] {
-        let field = content::utf8_field_read(
-            &connection,
-            "response_identity",
-            &format!("request-start:{start}"),
-            1,
-            0,
-            16_384,
-        )
-        .unwrap();
-        assert_eq!(field.bytes, id.as_bytes());
-        assert_eq!(field.next_offset, None);
-    }
+    assert_eq!(frozen_retry_id(second.sequence), id);
 }
 
 #[test]

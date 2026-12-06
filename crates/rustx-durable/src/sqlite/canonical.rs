@@ -370,7 +370,7 @@ impl CanonicalStore for SqliteConversationStore {
                 append_terminals(Some(&rustx_conversation::message_id_of(message)))?;
             }
             for item in seed.raw_tool_arguments() {
-                content::index_raw_arguments(&transaction, item)?;
+                content::store_raw_arguments(&transaction, item)?;
                 let message = messages
                     .iter()
                     .find(|message| message.id() == &item.message_id)

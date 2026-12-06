@@ -23,7 +23,6 @@ macro_rules! table {
                 observation_unavailable INTEGER NOT NULL DEFAULT 0 CHECK(observation_unavailable IN (0,1)),
                 observation_transcript INTEGER,
                 observation_witness BLOB CHECK(observation_witness IS NULL OR length(observation_witness)<=49152),
-                observation_source BLOB CHECK(observation_source IS NULL OR (typeof(observation_source)='blob' AND length(observation_source) BETWEEN 33 AND 16385)),
                 observation_assistant_ledger INTEGER,
                 observation_tool_ledger INTEGER,observation_tool_block INTEGER,
                 observation_tool_phase INTEGER CHECK(observation_tool_phase IS NULL OR observation_tool_phase IN (1,2)),
@@ -75,7 +74,8 @@ macro_rules! table {
                 event_instance GENERATED ALWAYS AS (json_extract(event_json,'$.event.instance')) VIRTUAL,
                 event_instance_run GENERATED ALWAYS AS (json_extract(event_json,'$.event.instance.block.run')) VIRTUAL,
                 event_workflow_agent_node GENERATED ALWAYS AS (COALESCE(json_extract(event_json,'$.event.origin.node_id'), json_extract(event_json,'$.event.node_id'))) VIRTUAL,
-                event_json TEXT NOT NULL,",
+                event_json TEXT NOT NULL,
+                event_json_digest BLOB CHECK(event_json_digest IS NULL OR length(event_json_digest)=32),",
             crate::sqlite::schema::events::constraint!(),
             ")"
         )

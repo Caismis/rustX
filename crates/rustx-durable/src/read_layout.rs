@@ -491,21 +491,17 @@ impl SeekableObservationSource {
         }
         Self::from_layout(layout)
     }
-    /// Re-index one bounded committed structural JSON value without re-encoding it.
-    /// The caller retains its native identity and read-cut authority.
-    pub fn from_bounded_bytes(bytes: &[u8]) -> Result<Self, &'static str> {
+    pub fn from_json(value: &serde_json::Value) -> Result<Self, &'static str> {
         use std::io::Write as _;
-        if bytes.is_empty() || bytes.len() > MEMORY_INDEX_BYTES {
-            return Err("inline native source exceeds bound");
-        }
-        // The ordinary constructor consumes serializer output. Persisted bytes
-        // must also pass JSON syntax validation before geometry is trusted.
-        serde_json::from_slice::<serde::de::IgnoredAny>(bytes)
-            .map_err(|_| "inline native source JSON invalid")?;
         let mut layout = Layout::unindexed();
-        layout
-            .write_all(bytes)
-            .map_err(|_| "inline native source write unavailable")?;
+        {
+            let mut writer = std::io::BufWriter::with_capacity(65_536, &mut layout);
+            serde_json::to_writer(&mut writer, value)
+                .map_err(|_| "native observation source encoding unavailable")?;
+            writer
+                .flush()
+                .map_err(|_| "native observation source flush unavailable")?;
+        }
         Self::from_layout(layout)
     }
     fn from_layout(mut layout: Layout) -> Result<Self, &'static str> {

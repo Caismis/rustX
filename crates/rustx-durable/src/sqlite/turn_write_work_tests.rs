@@ -138,21 +138,22 @@ fn warmed_turn_write_work_is_fixed() {
     // Ledger bodies move into entries, the generic context index adds WAL frames.
     // The store root records the open-call count so an attach at a settled
     // boundary can skip replay of historical tool proposals.
+    // Whole-value reads remove content index writes and retain raw arguments on the message.
     let expected = [
         TurnWork {
-            calls: 440,
+            calls: 411,
             prepares: 24,
-            steps: 14_472,
+            steps: 13_570,
             commits: 7,
-            wal_frames: 219,
+            wal_frames: 203,
             event_index_entries: 58,
         },
         TurnWork {
-            calls: 1_055,
-            prepares: 49,
-            steps: 32_590,
+            calls: 976,
+            prepares: 48,
+            steps: 29_811,
             commits: 13,
-            wal_frames: 491,
+            wal_frames: 459,
             event_index_entries: 112,
         },
     ];

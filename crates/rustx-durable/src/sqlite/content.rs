@@ -1,85 +1,22 @@
-//! Transaction-owned byte indexes. A 64 KiB range touches at most nine 8 KiB
-//! stream rows or two 64 KiB immutable rows. Binary artifacts authenticate
-//! at most two complete 64 KiB file chunks.
+//! Serve original-content ranges from their owning durable values.
 use super::content_metadata::{AssistantMetadata, MessageMetadata};
 use super::{
-    AssistantContentBlock, Connection, ConversationId, ConversationStoreError, MessageBlock,
-    OptionalExtension, PublicationFrame, PublicationPayload, PublicationStreamId, Serialize,
-    params, storage,
+    Connection, ConversationId, ConversationStoreError, MessageBlock, OptionalExtension,
+    PublicationFrame, PublicationPayload, PublicationStreamId, params, storage,
 };
 use crate::sqlite::statements::FixedStatements;
 use base64::Engine;
+use rustx_types::message::types::{AssistantContentBlock, ContentBlockIndex, UserContentBlock};
 use rustx_types::observation::content::{
     CONTENT_READ_MAX_BYTES, CONTENT_SAFE_INTEGER_MAX, CanonicalContentComponent,
     CanonicalContentLocator, ContentChunk, ContentRef, ContentRepresentation as Rep,
     ContentSource as Source,
 };
-#[path = "content_keys.rs"]
-pub mod keys;
-const SEGMENT: u64 = 65_536;
-const SEGMENT_BYTES: usize = 65_536;
-const STREAM_SEGMENT_BYTES: usize = 8_192;
+use rustx_types::runtime::identity::ArtifactId;
+use rustx_types::tools::types::ToolResultContent;
+use std::collections::BTreeMap;
+use std::io::Read as _;
 
-// Copy-through settlement preserves segment ordinals for audit text and raw
-// Tool arguments. Keep their geometry aligned with the live suffixes.
-fn segment_bytes(kind: &str, representation: Rep) -> usize {
-    match (kind, representation) {
-        ("live", Rep::Utf8Text | Rep::RawJsonUtf8) | ("canonical", Rep::RawJsonUtf8) => {
-            STREAM_SEGMENT_BYTES
-        }
-        _ => SEGMENT_BYTES,
-    }
-}
-
-pub fn register_tail_function(connection: &Connection) -> Result<(), ConversationStoreError> {
-    use rusqlite::functions::FunctionFlags;
-    connection
-        .create_scalar_function(
-            "rustx_append_content",
-            2,
-            FunctionFlags::SQLITE_UTF8
-                | FunctionFlags::SQLITE_DETERMINISTIC
-                | FunctionFlags::SQLITE_INNOCUOUS,
-            |context| {
-                let prefix = context
-                    .get_raw(0)
-                    .as_blob()
-                    .map_err(|error| rusqlite::Error::UserFunctionError(error.into()))?;
-                let suffix = context
-                    .get_raw(1)
-                    .as_blob()
-                    .map_err(|error| rusqlite::Error::UserFunctionError(error.into()))?;
-                let length = prefix
-                    .len()
-                    .checked_add(suffix.len())
-                    .filter(|length| *length <= SEGMENT_BYTES)
-                    .ok_or_else(|| {
-                        rusqlite::Error::UserFunctionError(
-                            std::io::Error::other("content segment exceeds 64 KiB").into(),
-                        )
-                    })?;
-                #[cfg(any(test, feature = "test-hooks"))]
-                inline_tests::record_tail_copy(length);
-                let mut bytes = Vec::with_capacity(length);
-                bytes.extend_from_slice(prefix);
-                bytes.extend_from_slice(suffix);
-                Ok(bytes)
-            },
-        )
-        .map_err(|error| storage(error.to_string()))
-}
-#[path = "content_binary.rs"]
-mod binary;
-pub use binary::create_schema as create_binary_schema;
-#[cfg(any(test, feature = "test-hooks"))]
-#[path = "content_binary_tests.rs"]
-mod binary_tests;
-#[cfg(any(test, feature = "test-hooks"))]
-#[path = "content_inline_tests.rs"]
-mod inline_tests;
-#[cfg(test)]
-#[path = "content_source_read_tests.rs"]
-mod source_read_tests;
 #[cfg(any(test, feature = "test-hooks"))]
 thread_local! { static SOURCE_WORK: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) }; }
 #[cfg(any(test, feature = "test-hooks"))]
@@ -154,37 +91,6 @@ pub fn canonical_position(
         }
     };
     Ok(position)
-}
-fn canonical_key(connection: &Connection, id: &str) -> Result<String, ConversationStoreError> {
-    let position: u64 = connection
-        .query_row_cached(
-            "SELECT position FROM message_ledger WHERE message_id=?1",
-            [id],
-            |row| row.get(0),
-        )
-        .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-    Ok(format!("ledger:{position}"))
-}
-fn storage_key(
-    source: &Source,
-    position: Option<u64>,
-) -> (&'static str, std::borrow::Cow<'_, str>, u32) {
-    if let Source::CanonicalMessageBlock {
-        component,
-        block_index,
-        ..
-    } = source
-    {
-        return (
-            component.key(),
-            std::borrow::Cow::Owned(format!(
-                "ledger:{}",
-                position.expect("canonical source was resolved before deriving its storage key")
-            )),
-            block_index.get(),
-        );
-    }
-    source.key()
 }
 fn descriptor_source<'a>(
     connection: &Connection,
@@ -313,7 +219,6 @@ pub fn descriptor(
 
 /// The caller just read this source's ledger position in the same transaction.
 /// It must not retain this fact across a write (including a trigger or rollback).
-/// Frontiers and original-raw evidence are still independently read below.
 pub fn canonical_descriptor_at_position(
     connection: &Connection,
     conversation: &ConversationId,
@@ -338,28 +243,19 @@ fn descriptor_resolved(
     representation: Rep,
     position: Option<u64>,
 ) -> Result<Option<ContentRef>, ConversationStoreError> {
-    let (kind, id, block) = storage_key(source, position);
-    let evidence:Option<(u64,u64)>=connection.query_row_cached("SELECT revision,readable_end FROM content_frontiers WHERE source_kind=?1 AND source_id=?2 AND block_index=?3 AND representation=?4 ORDER BY revision DESC LIMIT 1",params![kind, keys::read(connection, kind, &id)?,block,representation.key()],|row|Ok((row.get(0)?,row.get(1)?))).optional().map_err(|e|storage(e.to_string()))?;
-    if evidence.is_none() && representation == Rep::RawJsonUtf8 {
-        let retained: bool = connection
-            .prepare_cached("SELECT EXISTS(SELECT 1 FROM content_segments WHERE source_kind=?1 AND source_id=?2 AND block_index=?3 AND representation=?4)")
-            .map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?
-            .query_row(params![kind, keys::read(connection, kind, &id)?, block, representation.key()], |row| row.get(0))
-            .map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?;
-        if retained {
-            return Err(storage(
-                "retained original raw arguments frontier unavailable",
-            ));
-        }
-    }
-    Ok(evidence.map(|(content_revision, readable_end)| ContentRef {
-        conversation_id: conversation.clone(),
-        source: source.clone(),
-        representation,
-        content_revision,
-        readable_end,
-    }))
+    Ok(
+        representation_value(connection, source, representation, position)?.map(|value| {
+            ContentRef {
+                conversation_id: conversation.clone(),
+                source: source.clone(),
+                representation,
+                content_revision: 1,
+                readable_end: value.len(),
+            }
+        }),
+    )
 }
+
 pub fn descriptor_at(
     connection: &Connection,
     conversation: &ConversationId,
@@ -367,20 +263,12 @@ pub fn descriptor_at(
     representation: Rep,
     revision: u64,
 ) -> Result<Option<ContentRef>, ConversationStoreError> {
-    let (source, position) = descriptor_source(connection, source)?;
-    if revision > CONTENT_SAFE_INTEGER_MAX {
-        return Err(invalid());
+    if revision != 1 {
+        return Ok(None);
     }
-    let (kind, id, block) = storage_key(&source, position);
-    let evidence:Option<u64>=connection.query_row("SELECT readable_end FROM content_frontiers WHERE source_kind=?1 AND source_id=?2 AND block_index=?3 AND representation=?4 AND revision=?5",params![kind, keys::read(connection, kind, &id)?,block,representation.key(),revision],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
-    Ok(evidence.map(|readable_end| ContentRef {
-        conversation_id: conversation.clone(),
-        source: source.into_owned(),
-        representation,
-        content_revision: revision,
-        readable_end,
-    }))
+    descriptor(connection, conversation, source, representation)
 }
+
 pub fn read(
     connection: &Connection,
     conversation: &ConversationId,
@@ -447,13 +335,10 @@ fn read_bytes_at_position(
 ) -> Result<(Vec<u8>, u64), ConversationStoreError> {
     #[cfg(any(test, feature = "test-hooks"))]
     LAST_READ_WORK.with(|work| work.set((0, 0)));
-    if reference.conversation_id != *conversation
-        || reference.readable_end > CONTENT_SAFE_INTEGER_MAX
-        || reference.content_revision > CONTENT_SAFE_INTEGER_MAX
-    {
+    if reference.conversation_id != *conversation || reference.content_revision != 1 {
         return Err(invalid());
     }
-    if offset > CONTENT_SAFE_INTEGER_MAX || max_bytes == 0 || max_bytes > CONTENT_READ_MAX_BYTES {
+    if max_bytes == 0 || max_bytes > CONTENT_READ_MAX_BYTES {
         return Err(ConversationStoreError::InvalidContentRange);
     }
     let position = if let Some(position) = known_position {
@@ -462,621 +347,323 @@ fn read_bytes_at_position(
     } else {
         validate_source(connection, &reference.source)?
     };
-    let (kind, id, block) = storage_key(&reference.source, position);
-    let frontier:Option<u64>=connection.query_row_cached("SELECT readable_end FROM content_frontiers WHERE source_kind=?1 AND source_id=?2 AND block_index=?3 AND representation=?4 AND revision=?5",params![kind, keys::read(connection, kind, &id)?,block,reference.representation.key(),reference.content_revision],|row|row.get(0)).optional().map_err(|e|storage(e.to_string()))?;
-    if frontier != Some(reference.readable_end) {
+    let value = representation_value(
+        connection,
+        &reference.source,
+        reference.representation,
+        position,
+    )?
+    .ok_or_else(invalid)?;
+    if value.len() != reference.readable_end || value.len() > CONTENT_SAFE_INTEGER_MAX {
         return Err(invalid());
     }
-    if offset > reference.readable_end {
+    if offset > value.len() {
         return Err(ConversationStoreError::InvalidContentRange);
     }
-    let end = offset
-        .checked_add(u64::from(max_bytes))
-        .ok_or_else(invalid)?
-        .min(reference.readable_end);
-    let bytes = if reference.representation == Rep::BinaryBytes {
-        if kind != "canonical" {
-            return Err(invalid());
-        }
-        binary::range(
-            connection,
-            id.as_ref(),
-            block,
-            offset,
-            end,
-            reference.readable_end,
-        )?
-    } else {
-        range_bytes_at(
-            connection,
-            (kind, id.as_ref(), block, reference.representation),
-            reference.content_revision,
-            offset,
-            end,
-        )?
-    };
-    Ok((bytes, end))
-}
-pub fn range_bytes(
-    connection: &Connection,
-    key: (&str, &str, u32, Rep),
-    offset: u64,
-    end: u64,
-) -> Result<Vec<u8>, ConversationStoreError> {
-    range_bytes_at(connection, key, 1, offset, end)
-}
-fn range_bytes_at(
-    connection: &Connection,
-    key: (&str, &str, u32, Rep),
-    revision: u64,
-    offset: u64,
-    end: u64,
-) -> Result<Vec<u8>, ConversationStoreError> {
-    range_bytes_segmented(
-        connection,
-        key,
-        revision,
-        offset,
-        end,
-        segment_bytes(key.0, key.3) as u64,
-    )
+    let end = (offset + u64::from(max_bytes)).min(value.len());
+    #[cfg(any(test, feature = "test-hooks"))]
+    LAST_READ_WORK.with(|work| work.set((1, usize::try_from(value.len()).unwrap_or(usize::MAX))));
+    Ok((value.range(offset, end)?, end))
 }
 
-fn range_bytes_segmented(
-    connection: &Connection,
-    key: (&str, &str, u32, Rep),
-    revision: u64,
-    offset: u64,
-    end: u64,
-    segment_size: u64,
+pub(crate) fn canonical_json(
+    value: &(impl serde::Serialize + ?Sized),
 ) -> Result<Vec<u8>, ConversationStoreError> {
-    #[cfg(any(test, feature = "test-hooks"))]
-    LAST_READ_WORK.with(|work| work.set((0, 0)));
-    if offset > end || end - offset > u64::from(CONTENT_READ_MAX_BYTES) {
-        return Err(ConversationStoreError::InvalidContentRange);
-    }
-    let (kind, id, block, representation) = key;
-    let source_id = keys::read(connection, kind, id)?;
-    let mut bytes = Vec::with_capacity(usize::try_from(end - offset).map_err(|_| invalid())?);
-    let mut offset = offset;
-    if super::content_encoding::inline_first(kind, representation)
-        && offset < segment_size
-        && offset < end
-    {
-        let first_end = end.min(segment_size);
-        range_bytes_query(
-            connection,
-            "SELECT 0,substr(bytes,?5+1,?6-?5) FROM content_frontiers WHERE source_kind=?1 AND source_id=?2 AND block_index=?3 AND representation=?4 AND revision=?7",
-            &[
-                &kind,
-                &source_id,
-                &block,
-                &representation.key(),
-                &offset,
-                &first_end,
-                &revision,
-            ],
-            offset,
-            first_end,
-            segment_size,
-            &mut bytes,
-        )?;
-        offset = first_end;
-    }
-    range_bytes_query(
-        connection,
-        "SELECT segment,substr(bytes,MAX(0,?7-segment*?9)+1,MIN(?9,?8-segment*?9)-MAX(0,?7-segment*?9)) FROM content_segments WHERE source_kind=?1 AND source_id=?2 AND block_index=?3 AND representation=?4 AND segment>=?5 AND segment<=?6 ORDER BY segment LIMIT (?6-?5+1)",
-        &[
-            &kind,
-            &source_id,
-            &block,
-            &representation.key(),
-            &(offset / segment_size),
-            &((end.saturating_sub(1)) / segment_size),
-            &offset,
-            &end,
-            &segment_size,
-        ],
-        offset,
-        end,
-        segment_size,
-        &mut bytes,
-    )?;
+    let mut value = serde_json::to_value(value).map_err(|error| storage(error.to_string()))?;
+    value.sort_all_objects();
+    serde_json::to_vec(&value).map_err(|error| storage(error.to_string()))
+}
+
+pub(crate) fn structural_json(
+    value: &(impl serde::Serialize + schemars::JsonSchema),
+) -> Result<Vec<u8>, ConversationStoreError> {
+    let mut bytes = Vec::new();
+    rustx_types::observation::structural_json::to_writer(&mut bytes, value)
+        .map_err(|error| storage(error.to_string()))?;
     Ok(bytes)
 }
-fn range_bytes_query(
-    connection: &Connection,
-    sql: &str,
-    bindings: &[&dyn rusqlite::ToSql],
+
+pub(crate) fn value_chunk(
+    bytes: &[u8],
     offset: u64,
-    end: u64,
-    segment_size: u64,
-    bytes: &mut Vec<u8>,
-) -> Result<(), ConversationStoreError> {
-    let before = bytes.len();
-    if end > offset {
-        // Both physical stores append selected slices into one bounded output.
-        // Borrow the current SQLite cell instead of allocating a temporary Vec.
-        let mut stmt = connection
-            .prepare_cached(sql)
-            .map_err(|e| storage(e.to_string()))?;
-        let mut rows = stmt.query(bindings).map_err(|e| storage(e.to_string()))?;
-        let mut expected_segment = offset / segment_size;
-        while let Some(row) = rows.next().map_err(|e| storage(e.to_string()))? {
-            let segment: u64 = row.get(0).map_err(|e| storage(e.to_string()))?;
-            let data = row
-                .get_ref(1)
-                .map_err(|e| storage(e.to_string()))?
-                .as_blob()
-                .map_err(|e| storage(e.to_string()))?;
-            #[cfg(any(test, feature = "test-hooks"))]
-            LAST_READ_WORK.with(|work| {
-                let (rows, bytes) = work.get();
-                work.set((rows + 1, bytes + data.len()));
-            });
-            if segment != expected_segment {
-                return Err(invalid());
+    max_bytes: u32,
+) -> Result<crate::observation::ObservationValueChunk, ConversationStoreError> {
+    let readable_end = bytes.len() as u64;
+    if offset > readable_end || max_bytes == 0 || max_bytes > CONTENT_READ_MAX_BYTES {
+        return Err(ConversationStoreError::InvalidContentRange);
+    }
+    let end_offset = (offset + u64::from(max_bytes)).min(readable_end);
+    Ok(crate::observation::ObservationValueChunk {
+        bytes: byte_range(bytes, offset, end_offset)?.to_vec(),
+        end_offset,
+        readable_end,
+        next_offset: (end_offset < readable_end).then_some(end_offset),
+    })
+}
+
+fn range_index(index: u64) -> Result<usize, ConversationStoreError> {
+    usize::try_from(index).map_err(|_| ConversationStoreError::InvalidContentRange)
+}
+
+fn byte_range(bytes: &[u8], start: u64, end: u64) -> Result<&[u8], ConversationStoreError> {
+    bytes
+        .get(range_index(start)?..range_index(end)?)
+        .ok_or(ConversationStoreError::InvalidContentRange)
+}
+
+enum Value {
+    Bytes(Vec<u8>),
+    Artifact(crate::artifacts::ArtifactReadHandle),
+}
+
+impl Value {
+    fn len(&self) -> u64 {
+        match self {
+            Self::Bytes(bytes) => bytes.len() as u64,
+            Self::Artifact(reader) => reader.len,
+        }
+    }
+
+    fn range(self, offset: u64, end: u64) -> Result<Vec<u8>, ConversationStoreError> {
+        match self {
+            Self::Bytes(bytes) => Ok(byte_range(&bytes, offset, end)?.to_vec()),
+            Self::Artifact(mut reader) => {
+                let mut result = Vec::with_capacity(range_index(end - offset)?);
+                let mut buffer = vec![0; 65_536];
+                let mut verification = reader.verification();
+                let mut start = 0;
+                while start < reader.len {
+                    let count = range_index((reader.len - start).min(buffer.len() as u64))?;
+                    let chunk = &mut buffer[..count];
+                    reader.read_exact(chunk).map_err(|_| invalid())?;
+                    reader
+                        .verify_chunk(&mut verification, start, chunk)
+                        .map_err(|_| invalid())?;
+                    let next = start + count as u64;
+                    if offset < next && end > start {
+                        result.extend_from_slice(byte_range(
+                            chunk,
+                            offset.saturating_sub(start),
+                            end.min(next) - start,
+                        )?);
+                    }
+                    start = next;
+                }
+                reader
+                    .finish_verification(verification)
+                    .map_err(|_| invalid())?;
+                Ok(result)
             }
-            expected_segment += 1;
-            let start = segment.checked_mul(segment_size).ok_or_else(invalid)?;
-            let expected =
-                end.min(start.checked_add(segment_size).ok_or_else(invalid)?) - offset.max(start);
-            if data.len() as u64 != expected {
-                return Err(invalid());
-            }
-            bytes.extend_from_slice(data);
-        }
-        if (bytes.len() - before) as u64 != end - offset {
-            return Err(invalid());
         }
     }
-    Ok(())
-}
-fn put(
-    connection: &Connection,
-    key: (&str, &str, u32, Rep),
-    revision: u64,
-    bytes: &[u8],
-    append: bool,
-) -> Result<(), ConversationStoreError> {
-    put_segmented(
-        connection,
-        key,
-        revision,
-        bytes,
-        append,
-        segment_bytes(key.0, key.3),
-    )
 }
 
-fn put_segmented(
+pub(crate) fn message_at(
     connection: &Connection,
-    key: (&str, &str, u32, Rep),
-    revision: u64,
-    bytes: &[u8],
-    append: bool,
-    segment_size: usize,
-) -> Result<(), ConversationStoreError> {
-    let (kind, id, block, representation) = key;
-    keys::write(connection, kind, id)?;
-    if revision > CONTENT_SAFE_INTEGER_MAX {
-        return Err(invalid());
-    }
-    if !append && super::content_encoding::inline_first(kind, representation) {
-        let end = u64::try_from(bytes.len())
-            .ok()
-            .filter(|end| *end <= CONTENT_SAFE_INTEGER_MAX)
-            .ok_or_else(invalid)?;
-        // These bytes already exist in the native value. Bind borrowed slices
-        // directly, keeping overflow inserts before the authoritative frontier.
-        if bytes.len() > segment_size {
-            append_segments(
-                connection,
-                key,
-                segment_size as u64,
-                &bytes[segment_size..],
-                segment_size,
-            )?;
-        }
-        connection
-            .execute_cached(
-                "INSERT INTO content_frontiers(source_kind,source_id,block_index,representation,revision,readable_end,bytes) VALUES(?1,?2,?3,?4,?5,?6,?7)",
-                params![kind, keys::read(connection, kind, id)?, block, representation.key(), revision, end, &bytes[..bytes.len().min(segment_size)]],
-            )
-            .map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?;
-        return Ok(());
-    }
-    let prior = if append {
-        append_prior(connection, key, revision, segment_size as u64)?
-    } else {
-        0
-    };
-    let end = append_segments(connection, key, prior, bytes, segment_size)?;
-    connection
-        .execute_cached(
-            "INSERT INTO content_frontiers(source_kind,source_id,block_index,representation,revision,readable_end) VALUES(?1,?2,?3,?4,?5,?6)",
-            params![kind, keys::read(connection, kind, id)?, block, representation.key(), revision, end],
-        )
-        .map_err(|e| storage(e.to_string()))?;
-    Ok(())
-}
-
-// The two ordered lookups each stop at the last row of their compound key.
-const APPEND_PRIOR_SQL: &str = "
-    SELECT frontier.revision, frontier.readable_end, tail.segment, tail.byte_count
-    FROM (SELECT 1)
-    LEFT JOIN (
-        SELECT revision, readable_end FROM content_frontiers
-        WHERE source_kind=?1 AND source_id=?2 AND block_index=?3 AND representation=?4
-        ORDER BY revision DESC LIMIT 1
-    ) AS frontier ON TRUE
-    LEFT JOIN (
-        SELECT segment, CASE WHEN typeof(bytes)='blob' THEN length(bytes) END AS byte_count
-        FROM content_segments
-        WHERE source_kind=?1 AND source_id=?2 AND block_index=?3 AND representation=?4
-        ORDER BY segment DESC LIMIT 1
-    ) AS tail ON TRUE";
-
-fn append_prior(
-    connection: &Connection,
-    (kind, id, block, representation): (&str, &str, u32, Rep),
-    revision: u64,
-    segment_size: u64,
-) -> Result<u64, ConversationStoreError> {
-    let (previous, end, segment, length) = connection
+    position: u64,
+) -> Result<MessageBlock, ConversationStoreError> {
+    let json: String = connection
         .query_row_cached(
-            APPEND_PRIOR_SQL,
-            params![
-                kind,
-                keys::read(connection, kind, id)?,
-                block,
-                representation.key()
-            ],
-            |row| {
-                Ok((
-                    row.get::<_, Option<u64>>(0)?,
-                    row.get::<_, Option<u64>>(1)?,
-                    row.get::<_, Option<u64>>(2)?,
-                    row.get::<_, Option<u64>>(3)?,
-                ))
-            },
-        )
-        .map_err(|error| storage(error.to_string()))?;
-    let prior = match (previous, end) {
-        (None, None) => 0,
-        (Some(previous), Some(end)) if previous < revision => end,
-        _ => return Err(invalid()),
-    };
-    // A missing, regressed or inflated frontier must never start a second
-    // prefix or authorize a hole, including at a segment boundary or on an
-    // empty suffix. Check current storage within the append transaction.
-    let actual = match (segment, length) {
-        (None, None) => 0,
-        (Some(segment), Some(length)) if (1..=segment_size).contains(&length) => segment
-            .checked_mul(segment_size)
-            .and_then(|offset| offset.checked_add(length))
-            .ok_or_else(invalid)?,
-        _ => return Err(invalid()),
-    };
-    if prior != actual {
-        return Err(invalid());
-    }
-    Ok(prior)
-}
-
-/// Write one contiguous suffix without allocating a second whole payload.
-fn append_segments(
-    connection: &Connection,
-    (kind, id, block, representation): (&str, &str, u32, Rep),
-    prior: u64,
-    bytes: &[u8],
-    segment_size: usize,
-) -> Result<u64, ConversationStoreError> {
-    keys::write(connection, kind, id)?;
-    let end = prior
-        .checked_add(bytes.len() as u64)
-        .filter(|v| *v <= CONTENT_SAFE_INTEGER_MAX)
-        .ok_or_else(invalid)?;
-    let mut consumed = 0usize;
-    let width = segment_size as u64;
-    if !prior.is_multiple_of(width) && !bytes.is_empty() {
-        let segment = prior / width;
-        let tail_length = prior % width;
-        consumed = bytes
-            .len()
-            .min(segment_size - usize::try_from(tail_length).map_err(|_| invalid())?);
-        // One lookup/update: borrow the SQLite cells inside the bounded BLOB
-        // function, without returning a separate old-tail Vec to the caller.
-        // SQL text concatenation cannot preserve all database encodings.
-        // The selected frontier must match the actual tail.
-        let changed = connection.execute_cached(
-            "UPDATE content_segments SET bytes=rustx_append_content(bytes,?6) WHERE source_kind=?1 AND source_id=?2 AND block_index=?3 AND representation=?4 AND segment=?5 AND typeof(bytes)='blob' AND length(bytes)=?7",
-            params![kind, keys::read(connection, kind, id)?,block,representation.key(),segment,&bytes[..consumed],tail_length],
-        ).map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?;
-        if changed != 1 {
-            return Err(invalid());
-        }
-    }
-    while consumed < bytes.len() {
-        let start = consumed;
-        consumed = consumed.saturating_add(segment_size).min(bytes.len());
-        #[cfg(any(test, feature = "test-hooks"))]
-        inline_tests::record_segment_insert();
-        connection
-            .execute_cached(
-                "INSERT INTO content_segments VALUES(?1,?2,?3,?4,?5,?6)",
-                params![
-                    kind,
-                    keys::read(connection, kind, id)?,
-                    block,
-                    representation.key(),
-                    (prior + start as u64) / width,
-                    &bytes[start..consumed]
-                ],
-            )
-            .map_err(|e| storage(e.to_string()))?;
-    }
-    Ok(end)
-}
-
-/// Canonical raw JSON has one immutable revision after this transaction. Several
-/// original suffixes may assemble that revision before it becomes visible.
-fn append_canonical_raw(
-    connection: &Connection,
-    id: &str,
-    block: u32,
-    bytes: &[u8],
-) -> Result<(), ConversationStoreError> {
-    let prior: u64 = connection.query_row_cached(
-        "SELECT COALESCE((SELECT readable_end FROM content_frontiers WHERE source_kind='canonical' AND source_id=?1 AND block_index=?2 AND representation='r' AND revision=1),0)",
-        params![keys::read(connection,"canonical",id)?, block], |row| row.get(0),
-    ).map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?;
-    let end = append_segments(
-        connection,
-        ("canonical", id, block, Rep::RawJsonUtf8),
-        prior,
-        bytes,
-        STREAM_SEGMENT_BYTES,
-    )?;
-    connection.execute_cached(
-        "INSERT INTO content_frontiers(source_kind,source_id,block_index,representation,revision,readable_end) VALUES('canonical',?1,?2,'r',1,?3) ON CONFLICT(source_kind,source_id,block_index,representation,revision) DO UPDATE SET readable_end=excluded.readable_end",
-        params![keys::read(connection,"canonical",id)?, block, end],
-    ).map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?;
-    Ok(())
-}
-
-fn index_metadata(
-    connection: &Connection,
-    id: &str,
-    index: usize,
-    metadata: &impl Serialize,
-) -> Result<(), ConversationStoreError> {
-    super::content_encoding::put_json(
-        connection,
-        (
-            "cb",
-            id,
-            u32::try_from(index).map_err(|_| invalid())?,
-            Rep::CanonicalJsonV1,
-        ),
-        1,
-        metadata,
-    )
-    .map(|_| ())
-}
-fn index_user_blocks(
-    connection: &Connection,
-    user: &rustx_types::message::types::UserMessageBlock,
-) -> Result<(), ConversationStoreError> {
-    let key = canonical_key(connection, user.id.as_str())?;
-    let id = key.as_str();
-
-    for (index, block) in user.content.iter().enumerate() {
-        let kind = match block {
-            rustx_types::message::types::UserContentBlock::Text(_) => "text",
-            rustx_types::message::types::UserContentBlock::Image(_) => "image",
-            rustx_types::message::types::UserContentBlock::File(_) => "file",
-            rustx_types::message::types::UserContentBlock::UploadedFile(_) => "uploaded_file",
-        };
-        index_metadata(connection, id, index, &serde_json::json!({"type":kind}))?;
-        match block {
-            rustx_types::message::types::UserContentBlock::Image(image) => binary::index(
-                connection,
-                id,
-                u32::try_from(index).map_err(|_| invalid())?,
-                &image.artifact_id,
-            )?,
-            rustx_types::message::types::UserContentBlock::File(file) => binary::index(
-                connection,
-                id,
-                u32::try_from(index).map_err(|_| invalid())?,
-                &file.artifact_id,
-            )?,
-            _ => {}
-        }
-        let index = u32::try_from(index).map_err(|_| invalid())?;
-        match block {
-            rustx_types::message::types::UserContentBlock::Text(text) => put(
-                connection,
-                ("canonical", id, index, Rep::Utf8Text),
-                1,
-                text.text.as_bytes(),
-                false,
-            )?,
-            other => {
-                super::content_encoding::put_json(
-                    connection,
-                    ("canonical", id, index, Rep::CanonicalJsonV1),
-                    1,
-                    other,
-                )?;
-            }
-        }
-    }
-
-    Ok(())
-}
-fn index_assistant_blocks(
-    connection: &Connection,
-    assistant: &rustx_types::message::types::AssistantMessageBlock,
-) -> Result<(), ConversationStoreError> {
-    let key = canonical_key(connection, assistant.id.as_str())?;
-    let id = key.as_str();
-
-    for (index, block) in assistant.content.iter().enumerate() {
-        index_metadata(connection, id, index, &AssistantMetadata(block))?;
-        if let AssistantContentBlock::Image(image) = block {
-            binary::index(
-                connection,
-                id,
-                u32::try_from(index).map_err(|_| invalid())?,
-                &image.artifact_id,
-            )?;
-        }
-        let index = u32::try_from(index).map_err(|_| invalid())?;
-        match block {
-            AssistantContentBlock::Text(text) => put(
-                connection,
-                ("canonical", id, index, Rep::Utf8Text),
-                1,
-                text.text.as_bytes(),
-                false,
-            )?,
-            AssistantContentBlock::Reasoning(reasoning) => put(
-                connection,
-                ("canonical", id, index, Rep::Utf8Text),
-                1,
-                reasoning.text.as_deref().unwrap_or_default().as_bytes(),
-                false,
-            )?,
-            AssistantContentBlock::Refusal(refusal) => put(
-                connection,
-                ("canonical", id, index, Rep::Utf8Text),
-                1,
-                refusal.text.as_bytes(),
-                false,
-            )?,
-            AssistantContentBlock::ToolCall(call) => {
-                super::content_encoding::put_json(
-                    connection,
-                    ("canonical", id, index, Rep::CanonicalJsonV1),
-                    1,
-                    &call.arguments,
-                )?;
-            }
-            AssistantContentBlock::Image(_) => {
-                super::content_encoding::put_json(
-                    connection,
-                    ("canonical", id, index, Rep::CanonicalJsonV1),
-                    1,
-                    block,
-                )?;
-            }
-        }
-    }
-
-    Ok(())
-}
-fn index_tool_blocks(
-    connection: &Connection,
-    tool: &rustx_types::message::types::ToolMessageBlock,
-) -> Result<(), ConversationStoreError> {
-    let key = canonical_key(connection, tool.id.as_str())?;
-    let id = key.as_str();
-
-    for (index, block) in tool.result.content.iter().enumerate() {
-        let kind = match block {
-            rustx_types::tools::types::ToolResultContent::Text(_) => "text",
-            rustx_types::tools::types::ToolResultContent::Json { .. } => "json",
-            rustx_types::tools::types::ToolResultContent::Image(_) => "image",
-            rustx_types::tools::types::ToolResultContent::File(_) => "file",
-        };
-        index_metadata(connection, id, index, &serde_json::json!({"type":kind}))?;
-        match block {
-            rustx_types::tools::types::ToolResultContent::Image(image) => binary::index(
-                connection,
-                id,
-                u32::try_from(index).map_err(|_| invalid())?,
-                &image.artifact_id,
-            )?,
-            rustx_types::tools::types::ToolResultContent::File(file) => binary::index(
-                connection,
-                id,
-                u32::try_from(index).map_err(|_| invalid())?,
-                &file.artifact_id,
-            )?,
-            _ => {}
-        }
-        let index = u32::try_from(index).map_err(|_| invalid())?;
-        match block {
-            rustx_types::tools::types::ToolResultContent::Text(text) => put(
-                connection,
-                ("canonical", id, index, Rep::Utf8Text),
-                1,
-                text.text.as_bytes(),
-                false,
-            )?,
-            rustx_types::tools::types::ToolResultContent::Json { value } => {
-                super::content_encoding::put_json(
-                    connection,
-                    ("canonical", id, index, Rep::CanonicalJsonV1),
-                    1,
-                    value,
-                )?;
-            }
-            other => {
-                super::content_encoding::put_json(
-                    connection,
-                    ("canonical", id, index, Rep::CanonicalJsonV1),
-                    1,
-                    other,
-                )?;
-            }
-        }
-    }
-
-    Ok(())
-}
-pub fn index_message(
-    connection: &Connection,
-    message: &MessageBlock,
-) -> Result<(), ConversationStoreError> {
-    let key = canonical_key(connection, message.id().as_str())?;
-    let id = key.as_str();
-    let position: u64 = connection
-        .query_row_cached(
-            "SELECT position FROM message_ledger WHERE message_id=?1",
-            [message.id().as_str()],
+            "SELECT message_json FROM message_ledger WHERE position=?1",
+            [position],
             |row| row.get(0),
         )
-        .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-    super::observation_membership::canonical(connection, position, message.id())?;
-    super::content_encoding::put_json(
-        connection,
-        ("cm", id, 0, Rep::CanonicalJsonV1),
-        1,
-        &MessageMetadata(message),
-    )?;
-    match message {
-        MessageBlock::User(user) => index_user_blocks(connection, user)?,
-        MessageBlock::Assistant(assistant) => index_assistant_blocks(connection, assistant)?,
-        MessageBlock::Tool(tool) => index_tool_blocks(connection, tool)?,
-    }
-    super::observation_delivery::index(connection, position, message)?;
-    Ok(())
+        .map_err(|error| super::sqlite_error(&error, error.to_string()))?;
+    super::decode(&json, "canonical message")
 }
+
+fn representation_value(
+    connection: &Connection,
+    source: &Source,
+    rep: Rep,
+    position: Option<u64>,
+) -> Result<Option<Value>, ConversationStoreError> {
+    use CanonicalContentComponent::{BlockMetadata, MessageMetadata as Metadata, Payload};
+    let bytes = match source {
+        Source::CanonicalMessageBlock {
+            block_index,
+            component,
+            ..
+        } => {
+            let position = position.expect("resolved canonical source");
+            let index = block_index.get() as usize;
+            if (*component, rep) == (Payload, Rep::RawJsonUtf8) {
+                return Ok(raw_at(connection, position)?
+                    .remove(&block_index.get())
+                    .map(|raw| Value::Bytes(raw.into_bytes())));
+            }
+            let message = message_at(connection, position)?;
+            match (component, rep) {
+                (Metadata, Rep::CanonicalJsonV1) => canonical_json(&MessageMetadata(&message))?,
+                (BlockMetadata, Rep::CanonicalJsonV1) => match &message {
+                    MessageBlock::Assistant(message) => {
+                        let Some(block) = message.content.get(index) else {
+                            return Ok(None);
+                        };
+                        canonical_json(&AssistantMetadata(block))?
+                    }
+                    MessageBlock::User(message) => {
+                        let Some(block) = message.content.get(index) else {
+                            return Ok(None);
+                        };
+                        let kind = match block {
+                            UserContentBlock::Text(_) => "text",
+                            UserContentBlock::Image(_) => "image",
+                            UserContentBlock::File(_) => "file",
+                            UserContentBlock::UploadedFile(_) => "uploaded_file",
+                        };
+                        canonical_json(&serde_json::json!({"type":kind}))?
+                    }
+                    MessageBlock::Tool(message) => {
+                        let Some(block) = message.result.content.get(index) else {
+                            return Ok(None);
+                        };
+                        let kind = match block {
+                            ToolResultContent::Text(_) => "text",
+                            ToolResultContent::Json { .. } => "json",
+                            ToolResultContent::Image(_) => "image",
+                            ToolResultContent::File(_) => "file",
+                        };
+                        canonical_json(&serde_json::json!({"type":kind}))?
+                    }
+                },
+                (Payload, Rep::BinaryBytes) => {
+                    let Some(id) = artifact_id(&message, index) else {
+                        return Ok(None);
+                    };
+                    let root = connection
+                        .path()
+                        .filter(|path| !path.is_empty())
+                        .and_then(|path| std::path::Path::new(path).parent());
+                    return Ok(root
+                        .and_then(|root| {
+                            crate::artifacts::ArtifactStore::open_archive_reader(root, id).ok()
+                        })
+                        .map(Value::Artifact));
+                }
+                (Payload, _) => {
+                    return payload(&message, index, rep).map(|bytes| bytes.map(Value::Bytes));
+                }
+                _ => return Ok(None),
+            }
+        }
+        Source::LivePublicationPrefix { .. } => return Ok(None),
+        Source::ConfigurationInstructions { journal_sequence }
+        | Source::ConfigurationCatalog { journal_sequence } => {
+            if rep != Rep::Utf8Text {
+                return Ok(None);
+            }
+            let field = if matches!(source, Source::ConfigurationInstructions { .. }) {
+                "$.instructions"
+            } else {
+                "$.catalog"
+            };
+            let text: Option<String> = connection.query_row_cached(
+                "SELECT json_extract(content,?2) FROM document_revisions WHERE scope=(SELECT conversation_id FROM rustx_store WHERE id=1) AND kind='configuration_change' AND key=?1 AND revision=1",
+                params![journal_sequence.to_string(), field], |row| row.get(0),
+            ).optional().map_err(|error| super::sqlite_error(&error, error.to_string()))?;
+            let Some(text) = text else { return Ok(None) };
+            text.into_bytes()
+        }
+    };
+    Ok(Some(Value::Bytes(bytes)))
+}
+
+fn payload(
+    message: &MessageBlock,
+    index: usize,
+    rep: Rep,
+) -> Result<Option<Vec<u8>>, ConversationStoreError> {
+    let bytes = match message {
+        MessageBlock::User(message) => match (message.content.get(index), rep) {
+            (Some(UserContentBlock::Text(text)), Rep::Utf8Text) => text.text.as_bytes().to_vec(),
+            (
+                Some(
+                    block @ (UserContentBlock::Image(_)
+                    | UserContentBlock::File(_)
+                    | UserContentBlock::UploadedFile(_)),
+                ),
+                Rep::CanonicalJsonV1,
+            ) => canonical_json(block)?,
+            _ => return Ok(None),
+        },
+        MessageBlock::Assistant(message) => match (message.content.get(index), rep) {
+            (Some(AssistantContentBlock::Text(text)), Rep::Utf8Text) => {
+                text.text.as_bytes().to_vec()
+            }
+            (Some(AssistantContentBlock::Reasoning(reasoning)), Rep::Utf8Text) => reasoning
+                .text
+                .as_deref()
+                .unwrap_or_default()
+                .as_bytes()
+                .to_vec(),
+            (Some(AssistantContentBlock::Refusal(refusal)), Rep::Utf8Text) => {
+                refusal.text.as_bytes().to_vec()
+            }
+            (Some(AssistantContentBlock::ToolCall(call)), Rep::CanonicalJsonV1) => {
+                canonical_json(&call.arguments)?
+            }
+            (Some(block @ AssistantContentBlock::Image(_)), Rep::CanonicalJsonV1) => {
+                canonical_json(block)?
+            }
+            _ => return Ok(None),
+        },
+        MessageBlock::Tool(message) => match (message.result.content.get(index), rep) {
+            (Some(ToolResultContent::Text(text)), Rep::Utf8Text) => text.text.as_bytes().to_vec(),
+            (Some(ToolResultContent::Json { value }), Rep::CanonicalJsonV1) => {
+                canonical_json(value)?
+            }
+            (
+                Some(block @ (ToolResultContent::Image(_) | ToolResultContent::File(_))),
+                Rep::CanonicalJsonV1,
+            ) => canonical_json(block)?,
+            _ => return Ok(None),
+        },
+    };
+    Ok(Some(bytes))
+}
+
+fn artifact_id(message: &MessageBlock, index: usize) -> Option<&ArtifactId> {
+    match message {
+        MessageBlock::User(message) => match message.content.get(index)? {
+            UserContentBlock::Image(image) => Some(&image.artifact_id),
+            UserContentBlock::File(file) => Some(&file.artifact_id),
+            _ => None,
+        },
+        MessageBlock::Assistant(message) => match message.content.get(index)? {
+            AssistantContentBlock::Image(image) => Some(&image.artifact_id),
+            _ => None,
+        },
+        MessageBlock::Tool(message) => match message.result.content.get(index)? {
+            ToolResultContent::Image(image) => Some(&image.artifact_id),
+            ToolResultContent::File(file) => Some(&file.artifact_id),
+            _ => None,
+        },
+    }
+}
+
+fn raw_at(
+    connection: &Connection,
+    position: u64,
+) -> Result<BTreeMap<u32, String>, ConversationStoreError> {
+    let json: String = connection
+        .query_row_cached(
+            "SELECT raw_tool_arguments FROM message_ledger WHERE position=?1",
+            [position],
+            |row| row.get(0),
+        )
+        .map_err(|error| super::sqlite_error(&error, error.to_string()))?;
+    super::decode(&json, "canonical raw arguments")
+}
+
 pub fn settle_canonical(
     connection: &Connection,
     stream: &PublicationStreamId,
     message: &MessageBlock,
     final_frames: &[PublicationFrame],
 ) -> Result<(), ConversationStoreError> {
-    // Retain original Tool JSON independently from the canonical structural
-    // Value representation. Never manufacture RawJsonUtf8 by reserializing.
-    let key = canonical_key(connection, message.id().as_str())?;
     let staged = super::publication::document::frames(connection, stream)?;
-    // These final suffixes were validated with the terminal marker but never
-    // exposed as a live prefix. Preserve their original bytes directly in C.
+    let mut arguments = BTreeMap::<u32, String>::new();
     for frame in staged.iter().chain(final_frames) {
         if let PublicationPayload::ProposedToolCallArgumentsSuffix {
             block_index,
@@ -1085,13 +672,22 @@ pub fn settle_canonical(
         } = &frame.payload
             && !suffix.is_empty()
         {
-            append_canonical_raw(
-                connection,
-                key.as_str(),
-                block_index.get(),
-                suffix.as_bytes(),
-            )?;
+            arguments
+                .entry(block_index.get())
+                .or_default()
+                .push_str(suffix);
         }
+    }
+    if !arguments.is_empty() {
+        connection
+            .execute_cached(
+                "UPDATE message_ledger SET raw_tool_arguments=?2 WHERE message_id=?1",
+                params![
+                    message.id().as_str(),
+                    super::encode(&arguments, "canonical raw arguments")?
+                ],
+            )
+            .map_err(|error| super::sqlite_error(&error, error.to_string()))?;
     }
     Ok(())
 }
@@ -1100,245 +696,38 @@ pub fn canonical_raw_arguments(
     connection: &Connection,
     messages: &[MessageBlock],
 ) -> Result<Vec<crate::CanonicalRawToolArguments>, ConversationStoreError> {
-    let mut result = Vec::new();
+    let mut items = Vec::new();
     for message in messages {
         let MessageBlock::Assistant(assistant) = message else {
             continue;
         };
-        let key = canonical_key(connection, assistant.id.as_str())?;
-        for (index, block) in assistant.content.iter().enumerate() {
-            if !matches!(block, AssistantContentBlock::ToolCall(_)) {
-                continue;
-            }
-            let block_index = u32::try_from(index).map_err(|_| invalid())?;
-            let end:Option<u64>=connection.query_row("SELECT readable_end FROM content_frontiers WHERE source_kind='canonical' AND source_id=?1 AND block_index=?2 AND representation='r' AND revision=1",params![keys::read(connection,"canonical",key.as_str())?,block_index],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
-            let Some(end) = end else { continue };
-            let mut bytes = Vec::new();
-            let mut offset = 0;
-            while offset < end {
-                let next = offset
-                    .checked_add(u64::from(CONTENT_READ_MAX_BYTES))
-                    .ok_or_else(invalid)?
-                    .min(end);
-                bytes.extend(range_bytes(
-                    connection,
-                    ("canonical", key.as_str(), block_index, Rep::RawJsonUtf8),
-                    offset,
-                    next,
-                )?);
-                offset = next;
-            }
-            result.push(crate::CanonicalRawToolArguments {
+        let position = canonical_position(
+            connection,
+            &CanonicalContentLocator::ByMessageId {
                 message_id: assistant.id.clone(),
-                block_index: rustx_types::message::types::ContentBlockIndex::new(block_index),
-                bytes,
+            },
+        )?;
+        for (block, text) in raw_at(connection, position)? {
+            items.push(crate::CanonicalRawToolArguments {
+                message_id: assistant.id.clone(),
+                block_index: ContentBlockIndex::new(block),
+                bytes: text.into_bytes(),
             });
         }
     }
-    Ok(result)
+    Ok(items)
 }
-pub fn index_raw_arguments(
+
+pub fn store_raw_arguments(
     connection: &Connection,
     item: &crate::CanonicalRawToolArguments,
 ) -> Result<(), ConversationStoreError> {
-    let key = canonical_key(connection, item.message_id.as_str())?;
-    put(
-        connection,
-        (
-            "canonical",
-            key.as_str(),
-            item.block_index.get(),
-            Rep::RawJsonUtf8,
-        ),
-        1,
-        &item.bytes,
-        false,
-    )
-}
-
-pub fn index_model_name(
-    connection: &Connection,
-    source_sequence: u64,
-    model: &str,
-) -> Result<u64, ConversationStoreError> {
-    super::content_encoding::put_json(
-        connection,
-        (
-            "attempt_model",
-            &source_sequence.to_string(),
-            0,
-            Rep::CanonicalJsonV1,
-        ),
-        1,
-        &model,
-    )
-}
-pub fn model_name_range(
-    connection: &Connection,
-    source_sequence: u64,
-    offset: u64,
-    end: u64,
-) -> Result<crate::observation::ObservationValueChunk, ConversationStoreError> {
-    let readable_end:u64=connection.query_row("SELECT readable_end FROM content_frontiers WHERE source_kind='attempt_model' AND source_id=?1 AND block_index=0 AND representation='j' AND revision=1",[keys::read(connection,"attempt_model",&source_sequence.to_string())?],|row|row.get(0)).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
-    if end > readable_end || offset > end || end - offset > u64::from(CONTENT_READ_MAX_BYTES) {
-        return Err(ConversationStoreError::InvalidContentRange);
-    }
-    let bytes = range_bytes(
-        connection,
-        (
-            "attempt_model",
-            &source_sequence.to_string(),
-            0,
-            Rep::CanonicalJsonV1,
-        ),
-        offset,
-        end,
-    )?;
-    Ok(crate::observation::ObservationValueChunk {
-        bytes,
-        end_offset: end,
-        readable_end,
-        next_offset: (end < readable_end).then_some(end),
-    })
-}
-
-pub fn index_attempt_failure(
-    connection: &Connection,
-    sequence: u64,
-    failure: &(impl serde::Serialize + schemars::JsonSchema),
-) -> Result<u64, ConversationStoreError> {
-    index_structural_value(
-        connection,
-        "attempt_failure",
-        &format!("journal:{sequence}"),
-        0,
-        failure,
-    )
-}
-pub fn attempt_failure_range(
-    connection: &Connection,
-    sequence: u64,
-    offset: u64,
-    end: u64,
-) -> Result<crate::observation::ObservationValueChunk, ConversationStoreError> {
-    let readable_end:u64=connection.query_row("SELECT readable_end FROM content_frontiers WHERE source_kind='attempt_failure' AND source_id=?1 AND block_index=0 AND representation='j' AND revision=1",[keys::read(connection,"attempt_failure",&format!("journal:{sequence}"))?],|row|row.get(0)).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
-    if end > readable_end || offset > end || end - offset > u64::from(CONTENT_READ_MAX_BYTES) {
-        return Err(ConversationStoreError::InvalidContentRange);
-    }
-    let bytes = range_bytes(
-        connection,
-        (
-            "attempt_failure",
-            &format!("journal:{sequence}"),
-            0,
-            Rep::CanonicalJsonV1,
-        ),
-        offset,
-        end,
-    )?;
-    Ok(crate::observation::ObservationValueChunk {
-        bytes,
-        end_offset: end,
-        readable_end,
-        next_offset: (end < readable_end).then_some(end),
-    })
-}
-
-/// Private native structural field layout, never a public `ContentRef` source.
-/// Its owner validates source/cut identity before calling this byte primitive.
-pub fn index_utf8_field(
-    connection: &Connection,
-    kind: &str,
-    id: &str,
-    field: u32,
-    text: &str,
-) -> Result<u64, ConversationStoreError> {
-    put(
-        connection,
-        (kind, id, field, Rep::Utf8Text),
-        1,
-        text.as_bytes(),
-        false,
-    )?;
-    Ok(text.len() as u64)
-}
-pub fn utf8_field_end(
-    connection: &Connection,
-    kind: &str,
-    id: &str,
-    field: u32,
-) -> Result<Option<u64>, ConversationStoreError> {
-    connection.query_row("SELECT readable_end FROM content_frontiers WHERE source_kind=?1 AND source_id=?2 AND block_index=?3 AND representation='t' AND revision=1",params![kind, keys::read(connection, kind, id)?,field],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))
-}
-pub fn utf8_field_read(
-    connection: &Connection,
-    kind: &str,
-    id: &str,
-    field: u32,
-    offset: u64,
-    max_bytes: u32,
-) -> Result<crate::observation::ObservationValueChunk, ConversationStoreError> {
-    let readable_end = utf8_field_end(connection, kind, id, field)?.ok_or_else(invalid)?;
-    if max_bytes == 0 || max_bytes > CONTENT_READ_MAX_BYTES || offset > readable_end {
-        return Err(ConversationStoreError::InvalidContentRange);
-    }
-    let end = offset
-        .checked_add(u64::from(max_bytes))
-        .filter(|end| *end <= CONTENT_SAFE_INTEGER_MAX)
-        .ok_or(ConversationStoreError::InvalidContentRange)?
-        .min(readable_end);
-    let bytes = range_bytes(connection, (kind, id, field, Rep::Utf8Text), offset, end)?;
-    Ok(crate::observation::ObservationValueChunk {
-        bytes,
-        end_offset: end,
-        readable_end,
-        next_offset: (end < readable_end).then_some(end),
-    })
-}
-/// Encodes a borrowed native structural field into finite chunks without a whole byte buffer.
-pub fn index_structural_value<T: serde::Serialize + schemars::JsonSchema>(
-    connection: &Connection,
-    kind: &str,
-    id: &str,
-    field: u32,
-    value: &T,
-) -> Result<u64, ConversationStoreError> {
-    super::content_encoding::put_native(
-        connection,
-        (kind, id, field, Rep::CanonicalJsonV1),
-        1,
-        value,
-    )
-}
-pub fn structural_field_read(
-    connection: &Connection,
-    kind: &str,
-    id: &str,
-    field: u32,
-    offset: u64,
-    max_bytes: u32,
-) -> Result<crate::observation::ObservationValueChunk, ConversationStoreError> {
-    let readable_end:u64=connection.query_row("SELECT readable_end FROM content_frontiers WHERE source_kind=?1 AND source_id=?2 AND block_index=?3 AND representation='j' AND revision=1",params![kind, keys::read(connection, kind, id)?,field],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?.ok_or_else(invalid)?;
-    if max_bytes == 0 || max_bytes > CONTENT_READ_MAX_BYTES || offset > readable_end {
-        return Err(ConversationStoreError::InvalidContentRange);
-    }
-    let end = offset
-        .checked_add(u64::from(max_bytes))
-        .filter(|end| *end <= CONTENT_SAFE_INTEGER_MAX)
-        .ok_or(ConversationStoreError::InvalidContentRange)?
-        .min(readable_end);
-    let bytes = range_bytes(
-        connection,
-        (kind, id, field, Rep::CanonicalJsonV1),
-        offset,
-        end,
-    )?;
-    Ok(crate::observation::ObservationValueChunk {
-        bytes,
-        end_offset: end,
-        readable_end,
-        next_offset: (end < readable_end).then_some(end),
-    })
+    let raw = std::str::from_utf8(&item.bytes).map_err(|_| invalid())?;
+    connection.execute_cached(
+        "UPDATE message_ledger SET raw_tool_arguments=json_set(raw_tool_arguments,?2,?3) WHERE message_id=?1",
+        params![item.message_id.as_str(), format!("$.\"{}\"", item.block_index.get()), raw],
+    ).map_err(|error| super::sqlite_error(&error, error.to_string()))?;
+    Ok(())
 }
 
 pub fn validate_source_cut(
@@ -1371,3 +760,11 @@ pub fn validate_source_cut(
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "content_binary_tests.rs"]
+mod binary_tests;
+
+#[cfg(test)]
+#[path = "content_source_read_tests.rs"]
+mod source_read_tests;

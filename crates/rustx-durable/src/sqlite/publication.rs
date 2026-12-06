@@ -287,7 +287,7 @@ impl PublicationStore for SqliteConversationStore {
             super::canonical::ledger::ensure_surface_head(&transaction)?;
             let cursor = validation.append(&transaction, &message, None)?;
             for item in &arguments {
-                super::content::index_raw_arguments(&transaction, item)?;
+                super::content::store_raw_arguments(&transaction, item)?;
             }
             if !arguments.is_empty() {
                 rebind_canonical_display(&transaction, &message, None)?;

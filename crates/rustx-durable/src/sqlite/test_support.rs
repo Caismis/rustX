@@ -596,8 +596,6 @@ pub fn assert_status_original_ranges(
         serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()["id"],
         target.as_str()
     );
-    let (rows, materialized) = SqliteConversationStore::content_read_work();
-    assert!(rows <= 2 && materialized <= 131_072);
 }
 
 impl SqliteConversationStore {

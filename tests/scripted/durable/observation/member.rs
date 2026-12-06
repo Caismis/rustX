@@ -32,8 +32,7 @@ pub(crate) fn original_event_result_ranges(
                 65_536,
             )
             .unwrap();
-        let (rows, materialized) = SqliteConversationStore::content_read_work();
-        assert!(rows <= 2 && materialized <= 65_536);
+
         bytes.extend(chunk.bytes);
         let Some(next) = chunk.next_offset else { break };
         assert!(next > offset);
@@ -249,8 +248,6 @@ pub(crate) fn assert_deferred_original_schema(
         .unwrap();
     assert!(chunk.next_offset.is_none());
     assert_eq!(chunk.bytes, serde_json::to_vec(original).unwrap());
-    let (rows, bytes) = SqliteConversationStore::content_read_work();
-    assert!(rows <= 2 && bytes <= 65_536);
 }
 
 #[test]

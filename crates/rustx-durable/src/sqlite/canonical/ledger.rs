@@ -3,7 +3,7 @@
 use crate::sqlite::inbox::pending_message_exists;
 use crate::sqlite::statements::FixedStatements;
 use crate::sqlite::{
-    content, decode, encode, map_insert_error, nonnegative, observation, observation_state,
+    decode, encode, map_insert_error, nonnegative, observation, observation_state,
     observation_trace, optional_display_layout, projection, seq_to_i64, storage,
 };
 use crate::{ConversationStoreError, DurableConversationHead, TranscriptCursor};
@@ -594,8 +594,8 @@ fn append_message_ledger_with_capture(
         .transpose()?;
     let retain_publication = publication_header.is_some();
     let captured = optional_display_layout(transaction, || {
-        content::index_message(transaction, message)?;
         let position = nonnegative(position, "header ledger position")?;
+        crate::sqlite::observation_membership::canonical(transaction, position, message.id())?;
         observation::index::index_message_capture(
             transaction,
             message,

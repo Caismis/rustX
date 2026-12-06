@@ -2465,8 +2465,7 @@ fn t09_t19_live_metadata_revisions_keep_exact_frame_evidence() {
     );
 }
 
-/// The trigger rejects only derived display bytes. Native P/U/C remain the
-/// original publication authority, including exact retained raw Tool JSON.
+/// Live publication and the settled message retain the original raw Tool JSON.
 #[test]
 fn t10_t19_live_document_avoids_derived_display_writes_and_preserves_original_raw_json() {
     use rustx::observation::content::{
@@ -2478,7 +2477,10 @@ fn t10_t19_live_document_avoids_derived_display_writes_and_preserves_original_ra
     let (request, start) = prepared_test_stream(&store, "layout-failure");
     let call = ToolCallId::new("raw-layout-failure");
     let connection = rusqlite::Connection::open(&durable.path).unwrap();
-    connection.execute_batch("CREATE TRIGGER reject_display_frontier BEFORE INSERT ON content_frontiers BEGIN SELECT RAISE(ABORT,'derived display layout unavailable'); END;").unwrap();
+    let derived_tables: u64 = connection.query_row(
+        "SELECT count(*) FROM sqlite_schema WHERE name IN ('content_source_ids','content_segments','content_frontiers')", [], |row| row.get(0),
+    ).unwrap();
+    assert_eq!(derived_tables, 0);
     let first = store
         .stage_publication_frames(&start, &[proposal_start_frame(&start, 0, &call)])
         .unwrap();
@@ -2501,9 +2503,6 @@ fn t10_t19_live_document_avoids_derived_display_writes_and_preserves_original_ra
         )
         .unwrap();
     assert!(rest.iter().all(|receipt| !receipt.unavailable));
-    connection
-        .execute_batch("DROP TRIGGER reject_display_frontier")
-        .unwrap();
     commit_provider_outcome(&store, "layout-failure", &request);
     store
         .commit_publication_terminal(

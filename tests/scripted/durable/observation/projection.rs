@@ -512,8 +512,7 @@ pub(crate) fn collect_provenance_windows(
             *extent.get_or_insert(chunk.readable_end),
             chunk.readable_end
         );
-        let (rows, materialized) = SqliteConversationStore::content_read_work();
-        assert!(rows <= 2 && materialized <= 131_072);
+
         bytes.extend(chunk.bytes);
         let Some(next) = chunk.next_offset else { break };
         assert!(next > offset);

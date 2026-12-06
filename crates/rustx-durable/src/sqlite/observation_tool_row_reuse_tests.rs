@@ -63,37 +63,34 @@ fn checkpoint_tool_and_result_rows_reuse_current_native_proofs_across_cuts() {
 }
 
 #[test]
-fn checkpoint_tool_proof_observes_exact_arguments_without_response_cache_invalidation() {
+fn checkpoint_tool_proof_revalidates_an_owning_message_change() {
     let store = store();
     complete_tool_row_fixture(&store);
     let cut = store.observation_read_cut().unwrap();
     let first = store.observation_checkpoint_head(&cut, cut.read.journal, 32, &|| false).unwrap();
-    // Change only the original bounded argument bytes, keeping their length and
-    // JSON meaning but changing map order. The response owner does not depend
-    // on this payload; the Tool proof must independently see its current bytes.
+    // Update the owning raw arguments while keeping the response metadata unchanged.
     assert_eq!(store.lock().unwrap().execute(
-        "UPDATE content_frontiers SET bytes=?1 WHERE source_kind='canonical' AND source_id=5 AND block_index=0 AND representation='j' AND revision=1",
-        [br#"{"b":2,"a":1}"#.as_slice()],
+        "UPDATE message_ledger SET raw_tool_arguments=json_set(raw_tool_arguments,'$.\"0\"',?1) WHERE position=1",
+        [r#"{"b":2,"a":1}"#],
     ).unwrap(), 1);
     super::super::observation_response::cache_work();
     super::super::observation_response::row_work();
     let changed = store.observation_checkpoint_head(&cut, cut.read.journal, 32, &|| false).unwrap();
-    assert_eq!(super::super::observation_response::cache_work().0, 3,
-        "the response proof alone is unchanged by an argument payload rewrite");
-    assert_eq!(super::super::observation_response::row_work(), (1, 2));
+    assert_eq!(super::super::observation_response::cache_work().0, 0,
+        "the response proof revalidates after a Ledger row change");
+    assert_eq!(super::super::observation_response::row_work(), (3, 0));
     assert!(!first.transcript_rows[0].same_owner(&changed.transcript_rows[0]));
     assert_ne!(serde_json::to_vec(&first.transcript.entries).unwrap(), serde_json::to_vec(&changed.transcript.entries).unwrap());
     assert_eq!(changed, checkpoint_head_oracle(&store, &cut, cut.read.journal, 32).unwrap());
     {
         let connection = store.lock().unwrap();
         connection.execute_batch("SAVEPOINT tool_payload_rollback").unwrap();
-        assert_eq!(connection.execute("UPDATE content_frontiers SET bytes=x'ff' WHERE source_kind='canonical' AND source_id=5 AND block_index=0 AND representation='j'", []).unwrap(), 1);
+        assert_eq!(connection.execute("UPDATE message_ledger SET raw_tool_arguments='null' WHERE position=1", []).unwrap(), 1);
         connection.execute_batch("ROLLBACK TO tool_payload_rollback; RELEASE tool_payload_rollback").unwrap();
     }
     let restored = store.observation_checkpoint_head(&cut, cut.read.journal, 32, &|| false).unwrap();
     assert_eq!(restored, changed);
-    assert!(restored.transcript_rows[0].same_owner(&changed.transcript_rows[0]));
-    assert_eq!(store.lock().unwrap().execute("UPDATE content_frontiers SET bytes=x'ff' WHERE source_kind='canonical' AND source_id=5 AND block_index=0 AND representation='j'", []).unwrap(), 1);
+    assert_eq!(store.lock().unwrap().execute("UPDATE message_ledger SET raw_tool_arguments='null' WHERE position=1", []).unwrap(), 1);
     let expected = checkpoint_head_oracle(&store, &cut, cut.read.journal, 32).unwrap_err();
     let actual = store.observation_checkpoint_head(&cut, cut.read.journal, 32, &|| false).unwrap_err();
     assert_eq!(actual.to_string(), expected.to_string());

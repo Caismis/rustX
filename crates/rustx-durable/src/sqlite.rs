@@ -36,7 +36,7 @@ use sha2::{Digest, Sha256};
 
 use rustx_conversation::SurfaceRevision;
 use rustx_publication::{PublicationFrame, PublicationPayload};
-use rustx_types::message::types::{AssistantContentBlock, MessageBlock};
+use rustx_types::message::types::MessageBlock;
 use rustx_types::runtime::identity::{AttemptId, ConversationId, MessageId, PublicationStreamId};
 
 use super::{ConversationStore, ConversationStoreError, LineageSeed, TranscriptCursor};
@@ -1226,10 +1226,6 @@ mod tests;
 pub mod content;
 #[cfg(not(any(test, feature = "test-hooks")))]
 mod content;
-#[cfg(any(test, feature = "test-hooks"))]
-pub mod content_encoding;
-#[cfg(not(any(test, feature = "test-hooks")))]
-mod content_encoding;
 pub mod content_metadata;
 #[cfg(any(test, feature = "test-hooks"))]
 pub mod observation;

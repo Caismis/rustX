@@ -569,15 +569,9 @@ impl ObservationStore for SqliteConversationStore {
     ) -> Result<crate::observation::ObservationValueChunk, ConversationStoreError> {
         let connection = self.lock()?;
         observation::validate(&connection, &self.conversation_id, cut)?;
-        let (key, field) = response_identity_key(&connection, cut, source, path)?;
-        content::utf8_field_read(
-            &connection,
-            "response_identity",
-            &key,
-            field,
-            offset,
-            max_bytes,
-        )
+        let text = response_identity_text(&connection, cut, source, path)?
+            .ok_or_else(|| storage("response identity unavailable"))?;
+        content::value_chunk(text.as_bytes(), offset, max_bytes)
     }
     fn observation_execution_at(
         &self,
@@ -1569,12 +1563,12 @@ impl ObservationStore for SqliteConversationStore {
     }
 }
 
-pub fn response_identity_key(
+fn response_identity_text(
     connection: &Connection,
     cut: &crate::observation::ObservationReadCut,
     source: &crate::observation::ResponseIdentitySource,
     path: &[String],
-) -> Result<(String, u32), ConversationStoreError> {
+) -> Result<Option<String>, ConversationStoreError> {
     let field = match path {
         [field] if field == "closing_message_id" => 0,
         [field] if field == "retry_message_id" => 1,
@@ -1595,25 +1589,24 @@ pub fn response_identity_key(
             let summary = observation_execution::summary_at_sequence(connection, *sequence)?
                 .ok_or_else(|| storage("native response execution header unavailable"))?;
             if field == 1 {
-                Ok((
-                    format!(
-                        "request-start:{}",
-                        summary
-                            .last_request_sequence
-                            .ok_or_else(|| storage("response request identity unavailable"))?
-                    ),
-                    1,
-                ))
+                let sequence = summary
+                    .last_request_sequence
+                    .ok_or_else(|| storage("response request identity unavailable"))?;
+                connection.query_row_cached(
+                    "SELECT json_extract(content,'$.retry_message_id') FROM document_revisions WHERE scope=(SELECT conversation_id FROM rustx_store WHERE id=1) AND kind='request' AND position=?1", [sequence], |row| row.get(0),
+                ).optional().map(Option::flatten).map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))
             } else {
-                Ok((
-                    format!(
-                        "journal:{}",
-                        summary
-                            .closing_identity_sequence
-                            .ok_or_else(|| storage("response closing identity unavailable"))?
-                    ),
-                    0,
-                ))
+                let sequence = summary
+                    .closing_identity_sequence
+                    .ok_or_else(|| storage("response closing identity unavailable"))?;
+                let event = super::super::journal::find_event_at_sequence(connection, sequence)?;
+                Ok(event.and_then(|event| match event.event {
+                    rustx_types::events::types::RuntimeEvent::AssistantMessageCommitted {
+                        message_id,
+                        ..
+                    } => Some(message_id.to_string()),
+                    _ => None,
+                }))
             }
         }
         crate::observation::ResponseIdentitySource::Inherited { ordinal } => {
@@ -1629,7 +1622,14 @@ pub fn response_identity_key(
                     "inherited response identity unavailable".into(),
                 ));
             }
-            Ok((format!("inherited:{ordinal}"), field))
+            let path = match field {
+                0 => "$.closing_message_id",
+                1 => "$.retry_message_id",
+                _ => "$.origin.closing_message_id",
+            };
+            connection.query_row_cached(
+                "SELECT json_extract(payload,?2) FROM inherited_response_provenance WHERE ordinal=?1", params![ordinal, path], |row| row.get(0),
+            ).map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))
         }
     }
 }
@@ -1645,11 +1645,11 @@ pub fn response_identity_fields(
         vec!["retry_message_id".into()],
         vec!["origin".into(), "closing_message_id".into()],
     ] {
-        if let Ok((key, field)) = response_identity_key(connection, cut, source, &path)
-            && let Some(readable_end) =
-                content::utf8_field_end(connection, "response_identity", &key, field)?
-        {
-            fields.push(crate::observation::ResponseIdentityField { path, readable_end });
+        if let Ok(Some(text)) = response_identity_text(connection, cut, source, &path) {
+            fields.push(crate::observation::ResponseIdentityField {
+                path,
+                readable_end: text.len() as u64,
+            });
         }
     }
     Ok(fields)

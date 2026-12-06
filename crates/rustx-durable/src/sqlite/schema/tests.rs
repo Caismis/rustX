@@ -111,14 +111,14 @@ fn physical_pages_preserve_blob_limits_and_overflow_payloads() {
     };
     assert!(length_limit > 64 * 1024 * 1024 + 4096);
     let header = vec![b'h'; 16 * 1024];
-    let segment = vec![b's'; 64 * 1024];
+    let body = serde_json::json!({"text":"水".repeat(64 * 1024)}).to_string();
     connection
         .execute(
             "INSERT INTO transcript_entries(position,header_json) VALUES(1,?1)",
             [&header],
         )
         .unwrap();
-    connection.execute("INSERT INTO content_segments(source_kind,source_id,block_index,representation,segment,bytes) VALUES('canonical',1,0,'j',0,?1)", [&segment]).unwrap();
+    connection.execute("INSERT INTO message_ledger(position,message_id,message_json) VALUES(1,'large-message',?1)", [&body]).unwrap();
     let restored_header: Vec<u8> = connection
         .query_row(
             "SELECT header_json FROM transcript_entries WHERE position=1",
@@ -126,15 +126,15 @@ fn physical_pages_preserve_blob_limits_and_overflow_payloads() {
             |r| r.get(0),
         )
         .unwrap();
-    let restored_segment: Vec<u8> = connection
+    let restored_body: String = connection
         .query_row(
-            "SELECT bytes FROM content_segments WHERE source_kind='canonical' AND source_id=1",
+            "SELECT message_json FROM message_ledger WHERE position=1",
             [],
             |r| r.get(0),
         )
         .unwrap();
     assert_eq!(restored_header, header);
-    assert_eq!(restored_segment, segment);
+    assert_eq!(restored_body, body);
     assert!(
         connection
             .execute(
@@ -143,8 +143,7 @@ fn physical_pages_preserve_blob_limits_and_overflow_payloads() {
             )
             .is_err()
     );
-    assert!(connection.execute("UPDATE content_segments SET bytes=?1 WHERE source_kind='canonical' AND source_id=1", [vec![0u8; 64 * 1024 + 1]]).is_err());
-    for table in ["transcript_entries", "content_segments"] {
+    for table in ["transcript_entries", "message_ledger"] {
         let overflow: i64 = connection
             .query_row(
                 "SELECT count(*) FROM dbstat WHERE name=?1 AND pagetype='overflow'",
@@ -161,11 +160,11 @@ fn physical_pages_preserve_blob_limits_and_overflow_payloads() {
     drop(connection);
     drop(store);
     let reopened = Connection::open(path).unwrap();
-    let restored: (Vec<u8>, Vec<u8>) = reopened.query_row(
-        "SELECT (SELECT header_json FROM transcript_entries WHERE position=1), (SELECT bytes FROM content_segments WHERE source_kind='canonical' AND source_id=1)",
+    let restored: (Vec<u8>, String) = reopened.query_row(
+        "SELECT (SELECT header_json FROM transcript_entries WHERE position=1), (SELECT message_json FROM message_ledger WHERE position=1)",
         [], |row| Ok((row.get(0)?, row.get(1)?)),
     ).unwrap();
-    assert_eq!(restored, (header, segment));
+    assert_eq!(restored, (header, body));
 }
 
 #[test]

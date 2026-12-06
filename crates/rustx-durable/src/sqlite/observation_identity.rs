@@ -1,47 +1,40 @@
-//! Original owner fields, indexed at their native provenance commit.
+//! Original owner fields read from inherited provenance.
 use super::{Connection, ConversationStoreError, OptionalExtension, params, storage};
 use crate::observation::turn::{AttemptIdentitySource, InheritedAttemptIdentityKind as Kind};
 
-fn label(kind: Kind) -> &'static str {
-    match kind {
-        Kind::Turn => "turn",
-        Kind::Response => "response",
-    }
-}
 fn domain(kind: Kind, ordinal: u64) -> String {
     match kind {
         Kind::Turn => format!("transcript.turns.{ordinal}.identity"),
         Kind::Response => format!("transcript.responses.{ordinal}.identity"),
     }
 }
-fn key(kind: Kind, ordinal: u64) -> String {
-    format!("{}:{ordinal}", label(kind))
-}
-
-pub fn capture(
+fn inherited_attempt(
     connection: &Connection,
     kind: Kind,
     ordinal: u64,
-    attempt: &rustx_types::runtime::identity::AttemptId,
-) -> Result<(), ConversationStoreError> {
-    crate::sqlite::content::index_structural_value(
-        connection,
-        "inherited_attempt_identity",
-        &key(kind, ordinal),
-        0,
-        &attempt.as_str(),
-    )?;
-    Ok(())
+) -> Result<String, ConversationStoreError> {
+    let sql = match kind {
+        Kind::Turn => {
+            "SELECT json_extract(payload,'$.id.attempt_id') FROM inherited_turn_provenance WHERE ordinal=?1"
+        }
+        Kind::Response => {
+            "SELECT json_extract(payload,'$.origin.attempt_id') FROM inherited_response_provenance WHERE ordinal=?1"
+        }
+    };
+    connection
+        .query_row(sql, [ordinal], |row| row.get(0))
+        .map_err(|error| {
+            crate::sqlite::sqlite_error(&error, "original inherited owner field unavailable")
+        })
 }
+
 pub fn inherited(
     connection: &Connection,
     kind: Kind,
     ordinal: u64,
 ) -> Result<AttemptIdentitySource, ConversationStoreError> {
-    let encoded_bytes: u64 = connection.query_row(
-        "SELECT readable_end FROM content_frontiers WHERE source_kind='inherited_attempt_identity' AND source_id=?1 AND block_index=0 AND representation='j' AND revision=1",
-        [super::content::keys::read(connection,"inherited_attempt_identity",&key(kind,ordinal))?], |row| row.get(0),
-    ).map_err(|error| crate::sqlite::sqlite_error(&error,"original inherited owner field unavailable"))?;
+    let attempt = inherited_attempt(connection, kind, ordinal)?;
+    let encoded_bytes = super::observation_request_summary::serialized_bytes(&attempt)?;
     Ok(AttemptIdentitySource::Inherited {
         kind,
         ordinal,
@@ -105,11 +98,9 @@ pub fn read(
             "original inherited owner outside cut".into(),
         ));
     }
-    crate::sqlite::content::structural_field_read(
-        connection,
-        "inherited_attempt_identity",
-        &key(kind, ordinal),
-        0,
+    let attempt = inherited_attempt(connection, kind, ordinal)?;
+    super::content::value_chunk(
+        &super::content::structural_json(&attempt)?,
         offset,
         max_bytes,
     )

@@ -32,9 +32,8 @@ pub use super::journal::{
     persist_event_tx_internal,
 };
 use super::{
-    SqliteConversationStore, content, journal_prefix, nonnegative, observation_receipt,
-    observation_trace, optional_display_layout, projection, reading, seq_to_i64, sequence_from_i64,
-    storage,
+    SqliteConversationStore, journal_prefix, nonnegative, observation_receipt, observation_trace,
+    optional_display_layout, projection, reading, seq_to_i64, sequence_from_i64, storage,
 };
 use crate::model::snapshot::RequestSnapshot;
 use crate::process_death;
@@ -352,21 +351,9 @@ pub fn validate_fresh_input_binding(
 fn index_request_read_layouts(
     transaction: &Transaction<'_>,
     snapshot: &RequestSnapshot,
-    retry_message_id: Option<&MessageId>,
     event: &RuntimeEventEnvelope,
     request_trace_prepared: bool,
 ) -> Result<(), ConversationStoreError> {
-    if let Some(retry) = retry_message_id {
-        let _ = optional_display_layout(transaction, || {
-            content::index_utf8_field(
-                transaction,
-                "response_identity",
-                &format!("request-start:{}", event.sequence),
-                1,
-                retry.as_str(),
-            )
-        })?;
-    }
     if !request_trace_prepared {
         let _ = optional_display_layout(transaction, || {
             observation_trace::request_core(transaction, event, snapshot)
@@ -755,7 +742,6 @@ impl SqliteConversationStore {
         index_request_read_layouts(
             transaction,
             snapshot,
-            retry_message_id.as_ref(),
             &persisted.event,
             persisted.facts.request_trace_prepared,
         )?; // Todo progress is a conversation-owned semantic coordinate, not a
