@@ -206,6 +206,16 @@ pub fn pending(
     through: u64,
     limit: usize,
 ) -> Result<Vec<(u64, ToolCallOccurrenceRef, ToolCallId)>, ConversationStoreError> {
+    let open = connection
+        .query_row_cached(
+            "SELECT unsettled_tool_calls FROM rustx_store WHERE id=1",
+            [],
+            |row| row.get::<_, u64>(0),
+        )
+        .map_err(|error| sqlite_error(&error, error.to_string()))?;
+    if open == 0 {
+        return Ok(Vec::new());
+    }
     let mut statement = connection
         .prepare_cached(PENDING)
         .map_err(|error| sqlite_error(&error, error.to_string()))?;

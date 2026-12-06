@@ -427,8 +427,8 @@ fn primary_and_unique_keys_replace_duplicate_btrees_for_bounded_seeks() {
             "native_reference_kind=? AND native_reference_id=?",
         ),
         (
-            "SELECT revision FROM surface_ops WHERE revision>7 ORDER BY revision LIMIT 32",
-            "INTEGER PRIMARY KEY",
+            "SELECT position FROM entries WHERE conversation_id='c' AND position>7 ORDER BY position LIMIT 32",
+            "conversation_id=? AND position>?",
         ),
         (
             "SELECT revision FROM document_revisions WHERE scope='c' AND kind='live' AND key='stream' AND revision>7 ORDER BY revision LIMIT 32",

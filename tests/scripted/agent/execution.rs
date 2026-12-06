@@ -412,9 +412,9 @@ async fn model_failure_before_content_fails_attempt() {
     );
 }
 
-/// A failure before the first checkpoint drops buffered output.
+/// A failure retains buffered output as an aborted reply before the first checkpoint.
 #[tokio::test]
-async fn model_failure_before_publication_checkpoint_drops_buffered_output() {
+async fn model_failure_before_publication_checkpoint_retains_buffered_output() {
     let model = fake(vec![vec![
         FakeStep::Emit(started()),
         FakeStep::Emit(text(0, "partial")),
@@ -442,7 +442,11 @@ async fn model_failure_before_publication_checkpoint_drops_buffered_output() {
             error: AttemptFailure::Model { .. }
         }
     ));
-    assert_eq!(result.messages().len(), 1, "nothing committed");
+    assert!(
+        matches!(result.messages(), [MessageBlock::User(_), MessageBlock::Assistant(reply)]
+        if reply.aborted && matches!(reply.content.as_slice(),
+            [AssistantContentBlock::Text(partial)] if partial.text == "partial"))
+    );
 }
 
 /// Every scenario ends with exactly one terminal event.
@@ -1134,8 +1138,7 @@ async fn cancellation_before_start_settles_cancelled() {
     );
 }
 
-/// Cancellation during model generation after partial text settles
-/// cancelled; the streamed deltas remain, nothing after the terminal.
+/// Cancellation retains streamed text as an aborted reply before settlement.
 #[tokio::test]
 async fn cancellation_during_generation_after_partial_text() {
     let model = fake(vec![vec![
@@ -1178,6 +1181,10 @@ async fn cancellation_during_generation_after_partial_text() {
             request_id: RequestId::new("request:9:attempt-1:1:1:0"),
             model: "fake-model".to_owned(),
         },
+        RuntimeEvent::AssistantMessageCommitted {
+            aborted: true,
+            message_id: MessageId::new("attempt-1-agent-1"),
+        },
         RuntimeEvent::AttemptCancelled {
             attempt_id: AttemptId::new("attempt-1"),
             reason: CancellationReason::UserRequested,
@@ -1191,10 +1198,10 @@ async fn cancellation_during_generation_after_partial_text() {
             reason: CancellationReason::UserRequested,
         },
     );
-    assert_eq!(
-        result.messages().len(),
-        1,
-        "no message committed on cancellation"
+    assert!(
+        matches!(result.messages(), [MessageBlock::User(_), MessageBlock::Assistant(reply)]
+        if reply.aborted && matches!(reply.content.as_slice(),
+            [AssistantContentBlock::Text(partial)] if partial.text == "partial"))
     );
 }
 

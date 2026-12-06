@@ -491,7 +491,6 @@ pub fn create_schema(connection: &mut Connection) -> Result<(), ConversationStor
                 title_source_text TEXT CHECK(title_source_text IS NULL OR length(CAST(title_source_text AS BLOB))<=4096),
                 native_todo INTEGER NOT NULL DEFAULT 0 CHECK(native_todo IN (0,1)),
                 todo_publication INTEGER NOT NULL DEFAULT 0 CHECK(todo_publication IN (0,1)),
-                first_append_revision INTEGER,
                 position INTEGER PRIMARY KEY,
                 message_id TEXT NOT NULL UNIQUE,
                 message_json TEXT NOT NULL
@@ -550,13 +549,6 @@ pub fn create_schema(connection: &mut Connection) -> Result<(), ConversationStor
                 FOREIGN KEY(assistant_ledger_position,assistant_message_id) REFERENCES message_ledger(position,message_id)
             );
             CREATE INDEX IF NOT EXISTS inherited_membership_turn_idx ON inherited_message_membership(turn_ordinal,assistant_message_id);
-            CREATE TABLE IF NOT EXISTS surface_ops (
-                revision INTEGER PRIMARY KEY,
-                compaction_generation INTEGER NOT NULL,
-                ledger_position INTEGER NOT NULL,
-                message_id TEXT NOT NULL,
-                FOREIGN KEY(ledger_position,message_id) REFERENCES message_ledger(position,message_id)
-            );
             CREATE TABLE IF NOT EXISTS projection_checkpoints (
                 checkpoint_id TEXT PRIMARY KEY,
                 candidate_fingerprint TEXT NOT NULL,
@@ -616,7 +608,6 @@ pub fn create_schema(connection: &mut Connection) -> Result<(), ConversationStor
                 lifecycle_key TEXT NOT NULL UNIQUE,
                 terminal_sequence INTEGER
             );
-            CREATE INDEX IF NOT EXISTS message_ledger_append_position_idx ON message_ledger(position,first_append_revision) WHERE first_append_revision IS NOT NULL;
             CREATE INDEX IF NOT EXISTS message_ledger_transcript_position_idx ON message_ledger(position) WHERE native_transcript IS NOT NULL;
             CREATE INDEX IF NOT EXISTS message_ledger_todo_idx ON message_ledger(position) WHERE native_todo=1;
             CREATE INDEX IF NOT EXISTS message_ledger_todo_publication_idx ON message_ledger(position) WHERE todo_publication=1;

@@ -437,8 +437,8 @@ impl AgentExecution<'_> {
             usage,
             generation,
         };
-        if error.generation.is_some() {
-            // Generation guards reject buffered output when enforcing integrity or size limits.
+        if error.generation.is_some() || error.kind == ModelErrorKind::MalformedToolProposal {
+            // Rejected generations cannot supply a retained partial from the coalescer.
             self.emit(failure);
         } else {
             self.hold_interrupted_output();

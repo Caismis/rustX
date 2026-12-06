@@ -204,9 +204,7 @@ async fn started_request_then_cancellation_settles_the_in_flight_request() {
         1,
         "no second provider request exists"
     );
-    // The terminal event is unique and last; the in-flight request it
-    // settles durably started, and the partial streamed content never
-    // became a canonical Assistant message.
+    // The partial is retained, and the cancellation terminal remains last.
     let journal = store.read_events(None, 128).expect("journal").events;
     assert!(
         matches!(
@@ -217,10 +215,11 @@ async fn started_request_then_cancellation_settles_the_in_flight_request() {
     );
     let canonical = store.load_canonical().expect("canonical");
     assert!(
-        !canonical
-            .iter()
-            .any(|message| matches!(message, MessageBlock::Assistant(_))),
-        "the cancelled in-flight request commits no assistant message"
+        matches!(canonical.split_last(), Some((MessageBlock::Assistant(reply), preceding))
+            if preceding.iter().all(|message| matches!(message, MessageBlock::User(_)))
+                && reply.aborted && matches!(reply.content.as_slice(),
+                    [crate::message::types::AssistantContentBlock::Text(partial)] if partial.text == "partial")),
+        "expected the aborted reply after input and request context, got {canonical:?}"
     );
 }
 

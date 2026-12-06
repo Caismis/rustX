@@ -463,7 +463,7 @@ fn corrupt_surface_operation_reference_fails_closed() {
     let store = store();
     store.initialize(&[user_message("a", "A")]).unwrap();
     let connection = store.conn.lock().unwrap();
-    connection.execute_batch("PRAGMA foreign_keys=OFF; UPDATE surface_ops SET ledger_position=999 WHERE revision=1; PRAGMA foreign_keys=ON").unwrap();
+    connection.execute_batch("PRAGMA foreign_keys=OFF; UPDATE entries SET record=json_quote('missing') WHERE position=1 AND kind='message'; PRAGMA foreign_keys=ON").unwrap();
     drop(connection);
     assert_eq!(store.load_head().unwrap().revision, SurfaceRevision::new(1));
     assert!(matches!(

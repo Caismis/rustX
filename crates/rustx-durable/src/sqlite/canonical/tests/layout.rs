@@ -123,7 +123,7 @@ fn transcript_carrier_header_reads_and_append_sql_are_bounded_by_delta() {
 }
 
 #[test]
-fn surface_operations_store_original_identity_and_keep_old_revisions_without_extra_index() {
+fn surface_entries_keep_original_identity_and_old_revisions() {
     let store = store();
     store.initialize(&[user_message("one", "first")]).unwrap();
     store
@@ -131,19 +131,13 @@ fn surface_operations_store_original_identity_and_keep_old_revisions_without_ext
         .unwrap();
     let connection = store.lock().unwrap();
     let bindings = connection
-        .prepare("SELECT revision,ledger_position,message_id FROM surface_ops ORDER BY revision")
+        .prepare("SELECT position, json_extract(record,'$') FROM entries WHERE context=1 AND kind='message' ORDER BY position")
         .unwrap()
-        .query_map([], |row| {
-            Ok((
-                row.get::<_, u64>(0)?,
-                row.get::<_, u64>(1)?,
-                row.get::<_, String>(2)?,
-            ))
-        })
+        .query_map([], |row| Ok((row.get::<_, u64>(0)?, row.get::<_, String>(1)?)))
         .unwrap()
         .collect::<Result<Vec<_>, _>>()
         .unwrap();
-    assert_eq!(bindings, vec![(1, 1, "one".into()), (2, 2, "two".into())]);
+    assert_eq!(bindings, vec![(1, "one".into()), (2, "two".into())]);
     let old = crate::sqlite::canonical::ledger::reconstruct_surface(
         &connection,
         rustx_conversation::SurfaceRevision::new(1),
@@ -153,46 +147,14 @@ fn surface_operations_store_original_identity_and_keep_old_revisions_without_ext
         old,
         vec![rustx_types::runtime::identity::MessageId::new("one")]
     );
-    let columns = connection
-        .prepare("SELECT name FROM pragma_table_info('surface_ops') ORDER BY cid")
-        .unwrap()
-        .query_map([], |row| row.get::<_, String>(0))
-        .unwrap()
-        .collect::<Result<Vec<_>, _>>()
-        .unwrap();
-    assert_eq!(
-        columns,
-        [
-            "revision",
-            "compaction_generation",
-            "ledger_position",
-            "message_id"
-        ]
-    );
-    let indexes: u64 = connection
+    let legacy_table: bool = connection
         .query_row(
-            "SELECT count(*) FROM pragma_index_list('surface_ops')",
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='surface_ops')",
             [],
             |row| row.get(0),
         )
         .unwrap();
-    assert_eq!(indexes, 0);
-    assert!(
-        connection
-            .execute(
-                "UPDATE surface_ops SET ledger_position=2 WHERE revision=1",
-                []
-            )
-            .is_err()
-    );
-    assert!(
-        connection
-            .execute(
-                "UPDATE message_ledger SET message_id='relabelled' WHERE position=1",
-                []
-            )
-            .is_err()
-    );
+    assert!(!legacy_table);
 }
 
 #[test]

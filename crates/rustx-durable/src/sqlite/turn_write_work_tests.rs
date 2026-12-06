@@ -134,21 +134,25 @@ fn warmed_turn_write_work_is_fixed() {
     // frames for both turns and trades a few Tool reads for fewer VM steps.
     // Tool proposals read their original Assistant body. Explicit result
     // ownership saves writes to the separate per-call index and its WAL pages.
+    // Surface entry positions replace the append-revision update. Until the
+    // Ledger bodies move into entries, the generic context index adds WAL frames.
+    // The store root records the open-call count so an attach at a settled
+    // boundary can skip replay of historical tool proposals.
     let expected = [
         TurnWork {
-            calls: 444,
+            calls: 440,
             prepares: 24,
-            steps: 14_453,
+            steps: 14_472,
             commits: 7,
-            wal_frames: 216,
+            wal_frames: 219,
             event_index_entries: 58,
         },
         TurnWork {
-            calls: 1_069,
+            calls: 1_055,
             prepares: 49,
             steps: 32_590,
             commits: 13,
-            wal_frames: 479,
+            wal_frames: 491,
             event_index_entries: 112,
         },
     ];

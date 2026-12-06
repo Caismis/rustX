@@ -1533,33 +1533,33 @@ async fn failed_attempt_publication_stays_child_local() {
     );
     await_serve(wired.serve).await;
 
-    // The failed attempt's partial text never became a canonical child
-    // assistant message: the recovered-generation publication audit stays
-    // child-local residue and is not installed as carryover after an
-    // internal retry success (Issue #137).
-    let child_texts: Vec<String> = child_canonical_messages(&child)
+    // The child retains the failed partial as aborted history. The accepted
+    // reply is the only answer published to the parent.
+    let child_texts: Vec<_> = child_canonical_messages(&child)
         .iter()
         .filter_map(|message| match message {
-            MessageBlock::Assistant(assistant) => Some(
+            MessageBlock::Assistant(assistant) => Some((
+                assistant.aborted,
                 assistant
                     .content
                     .iter()
                     .filter_map(|block| match block {
                         rustx::message::types::AssistantContentBlock::Text(text) => {
-                            Some(text.text.clone())
+                            Some(text.text.as_str())
                         }
                         _ => None,
                     })
                     .collect::<String>(),
-            ),
+            )),
             _ => None,
         })
         .collect();
-    assert!(
-        child_texts
-            .iter()
-            .all(|text| !text.contains("PARTIAL-LEAK")),
-        "the failed attempt's publication never committed: {child_texts:?}"
+    assert_eq!(
+        child_texts,
+        [
+            (true, "PARTIAL-LEAK".into()),
+            (false, "FINAL-ANSWER".into())
+        ]
     );
 
     assert_parent_terminal_publication(&plane, "FINAL-ANSWER");

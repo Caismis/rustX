@@ -308,10 +308,9 @@ impl AgentExecution<'_> {
     /// and contributor output; the historical projection and request identity
     /// advance because compaction happened.
     ///
-    /// The retry returns the complete retry invocation — provisional
-    /// identity, assembler, and terminal together — so a successful retry
-    /// replaces the failed invocation wholesale and the failed request's
-    /// provisional content and tool calls are never committed or executed.
+    /// The retry returns its own provisional identity, assembler and terminal.
+    /// The failed reply stays in history as an aborted message and its proposed
+    /// tool calls stay outside model input and execution.
     ///
     /// If the retry also overflows, no second compaction occurs: the attempt
     /// settles with the second overflow error as its final model failure.

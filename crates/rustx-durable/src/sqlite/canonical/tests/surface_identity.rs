@@ -104,7 +104,7 @@ fn historical_surface_rejects_relabelled_ledger_identity() {
 #[test]
 fn historical_surface_rejects_valid_but_wrong_ledger_position() {
     check_damage_before_and_after_reopen(
-        "UPDATE surface_ops SET ledger_position=2 WHERE revision=1",
+        "UPDATE entries SET record=json_quote('later') WHERE position=1 AND kind='message'",
     );
 }
 
@@ -138,7 +138,7 @@ fn historical_surface_boundaries_reject_valid_but_wrong_ledger_position() {
         .lock()
         .unwrap()
         .execute_batch(
-            "PRAGMA foreign_keys=OFF; UPDATE surface_ops SET ledger_position=2 WHERE revision=1",
+            "PRAGMA foreign_keys=OFF; UPDATE entries SET record=json_quote('later') WHERE position=1 AND kind='message'",
         )
         .unwrap();
     assert_invalid_reference(&store.load_user_message_boundaries_page(
@@ -172,7 +172,7 @@ fn historical_surface_lineage_copy_rejects_valid_but_wrong_ledger_position() {
         .lock()
         .unwrap()
         .execute_batch(
-            "PRAGMA foreign_keys=OFF; UPDATE surface_ops SET ledger_position=2 WHERE revision=1",
+            "PRAGMA foreign_keys=OFF; UPDATE entries SET record=json_quote('later') WHERE position=1 AND kind='message'",
         )
         .unwrap();
     assert_invalid_reference(&store.read_lineage_cut(SurfaceRevision::new(1)));

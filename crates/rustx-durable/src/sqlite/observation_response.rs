@@ -383,8 +383,9 @@ impl Reader<'_> {
         )?;
         let revision: Option<u64> = self
             .connection
-            .prepare_cached("SELECT first_append_revision FROM message_ledger WHERE position=?1")
+            .prepare_cached("SELECT e.position FROM entries e WHERE e.conversation_id=(SELECT conversation_id FROM rustx_store WHERE id=1) AND e.position=?1 AND e.context=1 AND e.kind='message'")
             .and_then(|mut statement| statement.query_row([position], |row| row.get(0)))
+            .optional()
             .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
         Ok(revision.map(SurfaceRevision::new))
     }

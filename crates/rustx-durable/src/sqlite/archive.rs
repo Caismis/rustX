@@ -88,7 +88,11 @@ impl SqliteConversationStore {
             ConversationArchiveFrontiers {
                 journal: max("events", "sequence")?,
                 messages: max("message_ledger", "position")?,
-                surface: max("surface_ops", "revision")?,
+                surface: conn.query_row(
+                    "SELECT coalesce(max(position),0) FROM entries
+                     WHERE conversation_id=?1 AND context=1 AND kind='message'",
+                    [self.conversation_id.as_str()], |row| row.get(0),
+                ).map_err(error)?,
                 requests: conn.query_row("SELECT coalesce(max(position),0) FROM document_revisions WHERE kind='request'", [], |row| row.get(0)).map_err(error)?,
                 projections: max("projection_activations", "activation")?,
                 projection_head,
@@ -108,10 +112,18 @@ impl SqliteConversationStore {
         use rusqlite::OptionalExtension;
         if matches!(authority, Authority::Surface) {
             let connection = self.lock().map_err(error)?;
-            let selected: Option<(i64, String, Option<String>)> = connection.query_row(
-                "SELECT s.revision,s.message_id,m.message_id FROM surface_ops s LEFT JOIN message_ledger m ON m.position=s.ledger_position AND m.message_id=s.message_id WHERE s.revision>?1 AND s.revision<=?2 ORDER BY s.revision LIMIT 1",
-                params![after, through], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-            ).optional().map_err(error)?;
+            let selected: Option<(i64, String, Option<String>)> = connection
+                .query_row(
+                    "SELECT e.position, json_extract(e.record,'$'), m.message_id
+                 FROM entries e LEFT JOIN message_ledger m
+                 ON m.position=e.position AND m.message_id=json_extract(e.record,'$')
+                 WHERE e.conversation_id=?1 AND e.context=1 AND e.kind='message'
+                 AND e.position>?2 AND e.position<=?3 ORDER BY e.position LIMIT 1",
+                    params![self.conversation_id.as_str(), after, through],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )
+                .optional()
+                .map_err(error)?;
             return selected
                 .map(|(revision, message_id, ledger_message_id)| {
                     let operation = super::canonical::ledger::surface_append_operation(

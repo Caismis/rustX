@@ -54,7 +54,7 @@ fn append_frontier_rejects_corrupt_identity_bytes_and_rolls_back() {
         }
         assert!(store.append_canonical(&user_message("b", "B")).is_err());
         let connection = store.conn.lock().unwrap();
-        let counts: (i64,i64,i64) = connection.query_row("SELECT (SELECT count(*) FROM message_ledger),(SELECT count(*) FROM surface_ops),(SELECT surface_revision FROM rustx_store)", [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
+        let counts: (i64,i64,i64) = connection.query_row("SELECT (SELECT count(*) FROM message_ledger),(SELECT count(*) FROM entries WHERE kind='message'),(SELECT surface_revision FROM rustx_store)", [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
         assert_eq!(counts, (1, 1, 1));
     }
 }

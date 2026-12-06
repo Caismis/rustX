@@ -114,6 +114,7 @@ impl Owner {
                     ("position", Domain::TranscriptEntry),
                 ],
             ),
+            ("entries", vec![("position", Domain::Ledger)]),
             ("document_revisions", vec![("position", Domain::Journal)]),
         ] {
             // xinfo preserves SQLite's logical column ordinals across virtual columns.

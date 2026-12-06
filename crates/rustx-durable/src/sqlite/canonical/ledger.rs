@@ -15,7 +15,7 @@ use rustx_types::message::types::{InboundKind, MessageBlock, UserSource};
 use rustx_types::runtime::identity::{
     AttemptId, ConversationId, MessageId, ToolCallId, ToolId, TurnId,
 };
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 pub fn ensure_surface_head(transaction: &Transaction<'_>) -> Result<(), ConversationStoreError> {
     let (has_revision, has_generation): (bool, bool) = transaction
@@ -513,12 +513,7 @@ pub fn append_message_with_head(
     )?;
     let revision = head_revision.next();
     advance_identity_frontier(transaction, head_revision, revision, &id)?;
-    append_surface_op(
-        transaction,
-        revision,
-        generation,
-        &SurfaceOp::Append { message_id: id },
-    )?;
+    append_surface_entry(transaction, revision, &id)?;
     update_surface_head(transaction, revision, generation)?;
     Ok(transcript_cursor)
 }
@@ -628,7 +623,31 @@ fn append_message_ledger_with_capture(
     if let Some(cursor) = transcript_cursor {
         patch_message_transcript(transaction, &id, cursor)?;
     }
+    record_pending_change(transaction, message)?;
     Ok(transcript_cursor)
+}
+
+/// Keep the zero-pending check on the existing root page. Recovery only reads
+/// canonical proposal bodies when there is at least one unresolved call.
+fn record_pending_change(
+    transaction: &Transaction<'_>,
+    message: &MessageBlock,
+) -> Result<(), ConversationStoreError> {
+    let change = match message {
+        MessageBlock::Assistant(assistant) => i64::try_from(super::tools::calls(assistant).count())
+            .map_err(|_| storage("canonical tool call count exceeds integer range"))?,
+        MessageBlock::Tool(_) => -1,
+        MessageBlock::User(_) => 0,
+    };
+    if change != 0 {
+        transaction
+            .execute_cached(
+                "UPDATE rustx_store SET unsettled_tool_calls=unsettled_tool_calls+?1 WHERE id=1",
+                [change],
+            )
+            .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
+    }
+    Ok(())
 }
 
 pub fn append_message_ledger(
@@ -763,39 +782,28 @@ pub fn patch_message_transcript(
     Ok(())
 }
 
-pub fn append_surface_op(
+pub fn append_surface_entry(
     transaction: &Transaction<'_>,
     revision: SurfaceRevision,
-    generation: u64,
-    operation: &SurfaceOp,
+    message_id: &MessageId,
 ) -> Result<(), ConversationStoreError> {
-    let SurfaceOp::Append { message_id } = operation;
-    let inserted=transaction
+    let inserted = transaction
         .execute_cached(
-            "INSERT INTO surface_ops(revision,compaction_generation,ledger_position,message_id) SELECT ?1,?2,position,?3 FROM message_ledger WHERE message_id=?3",
-            params![
-                seq_to_i64(revision.get())?,
-                seq_to_i64(generation)?,
-                message_id.as_str()
-            ],
+            "INSERT INTO entries (conversation_id, position, context, kind, at, record)
+             SELECT s.conversation_id, m.position, 1, 'message',
+                    CAST(unixepoch('subsec') * 1000 AS INTEGER), json_quote(m.message_id)
+             FROM message_ledger m CROSS JOIN rustx_store s
+             WHERE m.position=?1 AND m.message_id=?2 AND s.id=1",
+            params![seq_to_i64(revision.get())?, message_id.as_str()],
         )
         .map_err(|error| {
-            crate::sqlite::sqlite_error(
-                &error,
-                format!("append Surface operation: {error}"),
-            )
+            crate::sqlite::sqlite_error(&error, format!("append Surface entry: {error}"))
         })?;
     if inserted != 1 {
         return Err(ConversationStoreError::InvalidReference(
-            "Surface append requires a canonical Ledger position".into(),
+            "Surface append requires its canonical Ledger position".into(),
         ));
     }
-    transaction
-        .execute_cached(
-            "UPDATE message_ledger SET first_append_revision=COALESCE(first_append_revision,?1) WHERE message_id=?2",
-            params![revision.get(), message_id.as_str()],
-        )
-        .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
     Ok(())
 }
 
@@ -850,41 +858,11 @@ pub fn load_message_tx(
     load_message(transaction, message_id)
 }
 
-pub fn validate_surface_operation_references_from_ledger(
-    ledger: &BTreeMap<MessageId, MessageBlock>,
-    operation: &SurfaceOp,
-) -> Result<(), ConversationStoreError> {
-    let SurfaceOp::Append { message_id } = operation;
-    let references = [message_id];
-    for message_id in references {
-        if !ledger.contains_key(message_id) {
-            return Err(ConversationStoreError::InvalidReference(format!(
-                "Surface operation references missing Ledger message {message_id}"
-            )));
-        }
-    }
-
-    Ok(())
-}
-
 pub fn reconstruct_surface(
     connection: &Connection,
     revision: SurfaceRevision,
 ) -> Result<Vec<MessageId>, ConversationStoreError> {
     Ok(replay_surface_history(connection, revision)?.0)
-}
-
-/// Reads the retained operations through `revision`, validating the same
-/// contiguity, generation, and reference invariants a reconstruction does,
-/// and returns both the Surface they denote and the operations themselves.
-///
-/// The operations are the half a lineage copy needs: they are what a later
-/// fork or tree of the copy reads when it looks for its own branch points.
-pub fn load_surface_history(
-    connection: &Connection,
-    through: SurfaceRevision,
-) -> Result<Vec<SurfaceOp>, ConversationStoreError> {
-    Ok(replay_surface_history(connection, through)?.1)
 }
 
 pub fn surface_append_operation(
@@ -905,9 +883,22 @@ pub fn replay_surface_history(
     connection: &Connection,
     revision: SurfaceRevision,
 ) -> Result<(Vec<MessageId>, Vec<SurfaceOp>), ConversationStoreError> {
+    let history = load_surface_history(connection, revision)?;
+    let active = history
+        .iter()
+        .map(|entry| entry.introduces().clone())
+        .collect();
+    Ok((active, history))
+}
+
+/// Reconstructs the logical append history from canonical entry positions.
+pub fn load_surface_history(
+    connection: &Connection,
+    revision: SurfaceRevision,
+) -> Result<Vec<SurfaceOp>, ConversationStoreError> {
     let Some((head_revision, _)) = read_surface_head(connection)? else {
         if revision == SurfaceRevision::INITIAL {
-            return Ok((Vec::new(), Vec::new()));
+            return Ok(Vec::new());
         }
         return Err(ConversationStoreError::InvalidReference(format!(
             "Surface revision {revision} has no durable head"
@@ -919,12 +910,13 @@ pub fn replay_surface_history(
             "Surface revision {revision} is newer than head {head_revision}"
         )));
     }
-    let mut active = Vec::new();
-    let mut history = Vec::new();
     let mut statement = connection
-        .prepare(
-            "SELECT s.revision,s.compaction_generation,s.message_id,m.message_id
-             FROM surface_ops s LEFT JOIN message_ledger m ON m.position=s.ledger_position AND m.message_id=s.message_id WHERE s.revision <= ?1 ORDER BY s.revision",
+        .prepare_cached(
+            "SELECT e.position, json_extract(e.record,'$'), m.message_id
+             FROM entries e LEFT JOIN message_ledger m
+             ON m.position=e.position AND m.message_id=json_extract(e.record,'$')
+             WHERE e.conversation_id=(SELECT conversation_id FROM rustx_store WHERE id=1)
+             AND e.context=1 AND e.kind='message' AND e.position<=?1 ORDER BY e.position",
         )
         .map_err(|error| {
             crate::sqlite::sqlite_error(&error, format!("read Surface history: {error}"))
@@ -932,68 +924,35 @@ pub fn replay_surface_history(
     let rows = statement
         .query_map([seq_to_i64(revision.get())?], |row| {
             Ok((
-                row.get::<_, i64>(0)?,
-                row.get::<_, i64>(1)?,
-                row.get::<_, String>(2)?,
-                row.get::<_, Option<String>>(3)?,
+                row.get::<_, u64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, Option<String>>(2)?,
             ))
         })
         .map_err(|error| {
             crate::sqlite::sqlite_error(&error, format!("read Surface history query: {error}"))
         })?;
-    let mut expected_revision = 1_u64;
+    let mut history = Vec::new();
     for row in rows {
-        let (stored_revision, stored_generation, message_id, ledger_message_id) =
-            row.map_err(|error| storage(format!("Surface history row: {error}")))?;
-        if u64::try_from(stored_revision).ok() != Some(expected_revision) {
+        let (position, message_id, ledger_message_id) = row.map_err(|error| {
+            ConversationStoreError::InvalidReference(format!("invalid Surface entry: {error}"))
+        })?;
+        if position != history.len() as u64 + 1 {
             return Err(ConversationStoreError::InvalidReference(
-                "Surface operation revisions are not contiguous from revision 1".to_owned(),
+                "Surface entry positions are not contiguous from revision 1".to_owned(),
             ));
         }
-        let _ = nonnegative(stored_generation, "canonical append metadata")?;
-        let operation = surface_append_operation(message_id, ledger_message_id.as_deref())?;
-        apply_surface_op(&mut active, &operation)?;
-        history.push(operation);
-        expected_revision = expected_revision
-            .checked_add(1)
-            .ok_or_else(|| storage("Surface revision is exhausted"))?;
+        history.push(surface_append_operation(
+            message_id,
+            ledger_message_id.as_deref(),
+        )?);
     }
-    let count: i64 = connection
-        .query_row(
-            "SELECT COUNT(*) FROM surface_ops WHERE revision <= ?1",
-            [seq_to_i64(revision.get())?],
-            |row| row.get(0),
-        )
-        .map_err(|error| {
-            crate::sqlite::sqlite_error(&error, format!("Surface history count: {error}"))
-        })?;
-    let expected_next_revision = revision
-        .get()
-        .checked_add(1)
-        .ok_or_else(|| storage("Surface revision is exhausted"))?;
-    if expected_revision != expected_next_revision || count != seq_to_i64(revision.get())? {
+    if history.len() as u64 != revision.get() {
         return Err(ConversationStoreError::InvalidReference(format!(
-            "Surface revision {revision} has a non-contiguous operation history"
+            "Surface revision {revision} has a non-contiguous entry history"
         )));
     }
-    Ok((active, history))
-}
-
-pub fn validate_surface_operation_references(
-    connection: &Connection,
-    operation: &SurfaceOp,
-) -> Result<(), ConversationStoreError> {
-    let SurfaceOp::Append { message_id } = operation;
-    let references = [message_id];
-    for message_id in references {
-        if !ledger_message_exists(connection, message_id)? {
-            return Err(ConversationStoreError::InvalidReference(format!(
-                "Surface operation references missing Ledger message {message_id}"
-            )));
-        }
-    }
-
-    Ok(())
+    Ok(history)
 }
 
 pub fn validate_canonical_frontier(
@@ -1013,18 +972,6 @@ pub fn validate_canonical_frontier(
         ));
     }
     Ok(())
-}
-
-/// The one definition of what a Surface operation means lives in
-/// `conversation::surface`; this is the durable domain's error wrapper for
-/// it, so a reconstruction here and a seed validation there can never
-/// disagree about the Surface an operation log denotes.
-pub fn apply_surface_op(
-    active: &mut Vec<MessageId>,
-    operation: &SurfaceOp,
-) -> Result<(), ConversationStoreError> {
-    rustx_conversation::apply_surface_op(active, operation)
-        .map_err(ConversationStoreError::InvalidReference)
 }
 
 pub fn ledger_message_exists(

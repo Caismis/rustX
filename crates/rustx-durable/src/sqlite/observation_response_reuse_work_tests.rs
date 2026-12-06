@@ -155,7 +155,7 @@ fn response_reuse_never_admits_provisional_write_transaction_results() {
         let mut connection = store.lock().unwrap();
         let transaction = connection.transaction().unwrap();
         transaction
-            .execute("UPDATE message_ledger SET first_append_revision=0", [])
+            .execute("UPDATE entries SET at=at+1 WHERE kind='message'", [])
             .unwrap();
         super::super::observation_response::ownership_work();
         let provisional = super::super::observation_response::read(

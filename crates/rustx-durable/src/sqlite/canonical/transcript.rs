@@ -1,9 +1,6 @@
 //! Bounded reads of the derived transcript ordering spine and Surface boundaries.
 
-use crate::sqlite::canonical::ledger::{
-    apply_surface_op, read_surface_head, surface_append_operation,
-    validate_surface_operation_references_from_ledger,
-};
+use crate::sqlite::canonical::ledger::load_surface_history;
 use crate::sqlite::{decode, nonnegative, provenance, seq_to_i64, storage};
 use crate::{
     ConversationStoreError, SurfaceUserMessageBoundary, SurfaceUserMessageBoundaryPage,
@@ -15,7 +12,7 @@ use rustx_conversation::{SurfaceOp, SurfaceRevision};
 use rustx_types::events::types::{RuntimeEvent, RuntimeEventEnvelope};
 use rustx_types::message::types::{InboundKind, MessageBlock};
 use rustx_types::runtime::identity::MessageId;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 pub fn load_canonical_rows(
     connection: &Connection,
@@ -308,7 +305,6 @@ pub fn load_user_message_boundaries(
     Ok(load_user_message_boundaries_page_internal(connection, through, None)?.boundaries)
 }
 
-#[allow(clippy::too_many_lines)]
 pub fn load_user_message_boundaries_page_internal(
     connection: &Connection,
     through: SurfaceRevision,
@@ -321,24 +317,13 @@ pub fn load_user_message_boundaries_page_internal(
             "historical user-message boundary page limit must be positive",
         ));
     }
-    let Some((head_revision, _)) = read_surface_head(connection)? else {
-        if through == SurfaceRevision::INITIAL {
-            return Ok(SurfaceUserMessageBoundaryPage {
-                boundaries: Vec::new(),
-                next_offset: None,
-            });
-        }
-        return Err(ConversationStoreError::InvalidReference(format!(
-            "Surface revision {through} has no durable head"
-        )));
-    };
-    let head_revision = SurfaceRevision::new(nonnegative(head_revision, "Surface revision")?);
-    if through > head_revision {
-        return Err(ConversationStoreError::InvalidReference(format!(
-            "Surface revision {through} is newer than head {head_revision}"
-        )));
+    let history = load_surface_history(connection, through)?;
+    if history.is_empty() {
+        return Ok(SurfaceUserMessageBoundaryPage {
+            boundaries: Vec::new(),
+            next_offset: None,
+        });
     }
-
     let ledger: BTreeMap<MessageId, MessageBlock> = load_canonical_rows(connection)?
         .into_iter()
         .map(|message| {
@@ -346,53 +331,14 @@ pub fn load_user_message_boundaries_page_internal(
             (id, message)
         })
         .collect();
-    let mut active = Vec::new();
     let mut boundaries = Vec::new();
     let mut boundary_count = 0_usize;
-    let mut seen = BTreeSet::new();
-    let mut statement = connection
-        .prepare(
-            "SELECT s.revision,s.compaction_generation,s.message_id,m.message_id
-             FROM surface_ops s LEFT JOIN message_ledger m ON m.position=s.ledger_position AND m.message_id=s.message_id WHERE s.revision <= ?1 ORDER BY s.revision",
-        )
-        .map_err(|error| {
-            crate::sqlite::sqlite_error(&error, format!("read Surface history: {error}"))
-        })?;
-    let rows = statement
-        .query_map([seq_to_i64(through.get())?], |row| {
-            Ok((
-                row.get::<_, i64>(0)?,
-                row.get::<_, i64>(1)?,
-                row.get::<_, String>(2)?,
-                row.get::<_, Option<String>>(3)?,
-            ))
-        })
-        .map_err(|error| {
-            crate::sqlite::sqlite_error(&error, format!("read Surface history query: {error}"))
-        })?;
-    let mut expected_revision = 1_u64;
-    for row in rows {
-        let (stored_revision, stored_generation, message_id, ledger_message_id) =
-            row.map_err(|error| storage(format!("Surface history row: {error}")))?;
-        if u64::try_from(stored_revision).ok() != Some(expected_revision) {
-            return Err(ConversationStoreError::InvalidReference(
-                "Surface operation revisions are not contiguous from revision 1".to_owned(),
-            ));
-        }
-        let _ = nonnegative(stored_generation, "canonical append metadata")?;
-        let operation = surface_append_operation(message_id, ledger_message_id.as_deref())?;
-        validate_surface_operation_references_from_ledger(&ledger, &operation)?;
-        let appended_message_id = match &operation {
-            SurfaceOp::Append { message_id } => Some(message_id.clone()),
-        };
-        apply_surface_op(&mut active, &operation)?;
-        if let Some(message_id) = appended_message_id
-            && let Some(MessageBlock::User(user)) = ledger.get(&message_id)
+    for (index, SurfaceOp::Append { message_id }) in history.into_iter().enumerate() {
+        if let Some(MessageBlock::User(user)) = ledger.get(&message_id)
             && user.kind == InboundKind::Message
-            && seen.insert(message_id)
         {
             let boundary = SurfaceUserMessageBoundary {
-                surface_revision: SurfaceRevision::new(expected_revision),
+                surface_revision: SurfaceRevision::new(index as u64 + 1),
                 message: user.clone(),
             };
             let include = page.is_none_or(|(offset, limit)| {
@@ -405,18 +351,6 @@ pub fn load_user_message_boundaries_page_internal(
                 .checked_add(1)
                 .ok_or_else(|| storage("historical user-message boundary count exhausted"))?;
         }
-        expected_revision = expected_revision
-            .checked_add(1)
-            .ok_or_else(|| storage("Surface revision is exhausted"))?;
-    }
-    let expected_next_revision = through
-        .get()
-        .checked_add(1)
-        .ok_or_else(|| storage("Surface revision is exhausted"))?;
-    if expected_revision != expected_next_revision {
-        return Err(ConversationStoreError::InvalidReference(format!(
-            "Surface revision {through} has a non-contiguous operation history"
-        )));
     }
     let next_offset = page.and_then(|(offset, _)| {
         let end = offset.saturating_add(boundaries.len());

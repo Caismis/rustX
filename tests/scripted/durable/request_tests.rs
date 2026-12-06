@@ -2164,7 +2164,7 @@ fn exact_frozen_request_needs_no_surface_history_replay() {
     store
         .lock()
         .unwrap()
-        .execute("DELETE FROM surface_ops", [])
+        .execute("DELETE FROM entries WHERE kind='message'", [])
         .unwrap();
     assert!(
         store

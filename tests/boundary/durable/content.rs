@@ -275,7 +275,7 @@ fn t15_t20_message_and_transcript_headers_advance_without_source_body_reads() {
 }
 
 #[test]
-fn t08_t15_tool_result_headers_never_deserialize_historical_result_json() {
+fn t08_t15_tool_result_headers_keep_deferred_content_and_use_canonical_ownership() {
     use crate::message::types::{ToolCallOccurrenceRef, ToolMessageBlock};
     use crate::runtime::identity::{ToolCallId, ToolId};
     use crate::tools::types::{
@@ -324,17 +324,6 @@ fn t08_t15_tool_result_headers_never_deserialize_historical_result_json() {
     let store = SqliteConversationStore::open(conversation.clone(), &path).unwrap();
     store.initialize(&messages).unwrap();
     let cut = store.observation_read_cut().unwrap();
-    drop(store);
-    rusqlite::Connection::open(&path)
-        .unwrap()
-        .execute(
-            "UPDATE message_ledger SET message_json='invalid JSON' WHERE position=2",
-            [],
-        )
-        .unwrap();
-    let store = SqliteConversationStore::open(conversation, &path).unwrap();
-    let page = store.transcript_header_page(&cut, None, 32).unwrap();
-    assert_eq!(page.headers.len(), 2);
     let associations = store
         .tool_association_headers(&cut, &MessageId::new("tool-owner"), 0, 32)
         .unwrap();
@@ -359,6 +348,23 @@ fn t08_t15_tool_result_headers_never_deserialize_historical_result_json() {
     );
     assert!(serde_json::to_vec(&associations).unwrap().len() < 32_768);
 
+    drop(store);
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute(
+            "UPDATE message_ledger SET message_json='invalid JSON' WHERE position=2",
+            [],
+        )
+        .unwrap();
+    let store = SqliteConversationStore::open(conversation, &path).unwrap();
+    let associations = store
+        .tool_association_headers(&cut, &MessageId::new("tool-owner"), 0, 32)
+        .unwrap();
+    assert_eq!(associations.total, 1);
+    assert!(associations.headers[0].result.is_none());
+
+    let page = store.transcript_header_page(&cut, None, 32).unwrap();
+    assert_eq!(page.headers.len(), 2);
     let result = &page.headers[1];
     assert_eq!(result.reference_id, "tool-result");
     assert!(matches!(
@@ -1808,7 +1814,7 @@ fn t08_t15_t20_surface_boundary_pages_read_native_headers_without_surface_or_mes
         )
         .unwrap();
     connection
-        .execute_batch("PRAGMA foreign_keys=OFF; UPDATE surface_ops SET ledger_position=1; PRAGMA foreign_keys=ON")
+        .execute_batch("UPDATE entries SET record=json_quote('unavailable') WHERE kind='message'")
         .unwrap();
     drop(connection);
     let store = SqliteConversationStore::open(conversation, &path).unwrap();

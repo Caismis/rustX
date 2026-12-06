@@ -94,7 +94,7 @@ fn response_cache_revalidates_same_connection_sources_and_survives_rollback() {
         "UPDATE events SET observation_members=x'7b' WHERE observation_kind='attempt_completed'",
         "UPDATE transcript_entries SET header_json=CAST(json_set(header_json,'$.role','user') AS BLOB)",
         "UPDATE message_ledger SET native_transcript=NULL",
-        "UPDATE message_ledger SET first_append_revision=NULL",
+        "UPDATE entries SET context=0 WHERE kind='message'",
     ] {
         let store = store();
         store.initialize(&[]).unwrap();

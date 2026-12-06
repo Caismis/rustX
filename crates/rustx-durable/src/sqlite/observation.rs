@@ -88,10 +88,9 @@ fn validate_canonical_provenance(
     }
     let (journal,transcript): (Option<u64>,Option<u64>)=connection.prepare_cached("SELECT h.journal_position,l.native_transcript FROM message_ledger l LEFT JOIN transcript_entries h ON h.ledger_position=l.position WHERE l.position=?1").map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?.query_row([expected.ledger_through],|row|Ok((row.get(0)?,row.get(1)?))).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?.ok_or_else(||storage("native canonical source position missing"))?;
     let journal = journal.ok_or_else(|| storage("native canonical cut provenance unavailable"))?;
-    let append:Option<u64>=connection.prepare_cached("SELECT first_append_revision FROM message_ledger INDEXED BY message_ledger_append_position_idx WHERE first_append_revision IS NOT NULL AND position<=?1 ORDER BY position DESC LIMIT 1").map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?.query_row([expected.ledger_through],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
     if journal > expected.read.journal
         || transcript.is_some_and(|position| position > expected.read.transcript)
-        || append.is_some_and(|revision| revision > expected.surface_revision.get())
+        || expected.ledger_through > expected.surface_revision.get()
     {
         return Err(ConversationStoreError::InvalidReference(
             "inconsistent canonical source cut provenance".into(),
@@ -1338,7 +1337,7 @@ pub fn surface_boundaries(
     }
     let total: u64 = connection
         .query_row_cached(
-            "SELECT COUNT(*) FROM message_ledger WHERE ordinary_user=1 AND first_append_revision<=?1",
+            "SELECT COUNT(*) FROM message_ledger WHERE ordinary_user=1 AND position<=?1",
             [through.get()],
             |row| row.get(0),
         )
@@ -1350,10 +1349,10 @@ pub fn surface_boundaries(
     }
     let mut statement = connection
         .prepare_cached(
-            "SELECT m.first_append_revision, h.header_json FROM message_ledger m
+            "SELECT m.position, h.header_json FROM message_ledger m
              LEFT JOIN transcript_entries h ON h.ledger_position=m.position AND h.reference_kind='message'
-             WHERE m.ordinary_user=1 AND m.first_append_revision<=?1
-             ORDER BY m.first_append_revision LIMIT ?2 OFFSET ?3",
+             WHERE m.ordinary_user=1 AND m.position<=?1
+             ORDER BY m.position LIMIT ?2 OFFSET ?3",
         )
         .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
     let rows = statement

@@ -590,8 +590,11 @@ fn inherited_occupancy_corruption_missing_metadata_and_bootstrap_rollback_fail_c
         store
             .lock()
             .unwrap()
-            .query_row("SELECT count(*) FROM surface_ops", [], |row| row
-                .get::<_, i64>(0))
+            .query_row(
+                "SELECT count(*) FROM entries WHERE kind='message'",
+                [],
+                |row| row.get::<_, i64>(0)
+            )
             .unwrap(),
         0
     );
@@ -1101,7 +1104,7 @@ fn inherited_provenance_bootstrap_failures_roll_back_every_native_authority() {
         assert!(store.initialize_lineage(&seed).is_err());
         for table in [
             "message_ledger",
-            "surface_ops",
+            "entries",
             "transcript_entries",
             "bootstrap_identity",
             "inherited_turn_provenance",

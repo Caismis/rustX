@@ -18,10 +18,9 @@ pub mod transcript;
 #[cfg(any(test, feature = "test-hooks"))]
 use self::ledger::append_message_ledger;
 use self::ledger::{
-    append_seeded_ledger_message, append_surface_op, append_transcript_reference, apply_surface_op,
+    append_seeded_ledger_message, append_surface_entry, append_transcript_reference,
     ensure_surface_head, load_head, load_message, load_surface_history, load_transcript_reference,
     reconstruct_surface, replay_surface_history, update_surface_head,
-    validate_surface_operation_references,
 };
 use self::transcript::{
     inherited_transcript_through, load_canonical_rows, load_transcript_item, load_transcript_page,
@@ -393,23 +392,14 @@ impl CanonicalStore for SqliteConversationStore {
                     )
                 })?;
             }
-            // The seed's Surface history becomes this lineage's own retained
-            // operation log, replayed from revision 1. Flattening it into one
-            // append per active message would produce the same Surface and a
-            // different history, and a later fork or tree of *this* lineage
-            // reads the history: its branch points would then be this copy's
-            // artefacts rather than the source's real ones.
-            let mut active: Vec<MessageId> = Vec::new();
+            // A validated seed introduces each canonical message once, in Ledger order.
             let mut revision = SurfaceRevision::INITIAL;
-            let generation = 0_u64;
-            for operation in seed.surface_history() {
+            for SurfaceOp::Append { message_id } in seed.surface_history() {
                 revision = revision.next();
-                validate_surface_operation_references(&transaction, operation)?;
-                append_surface_op(&transaction, revision, generation, operation)?;
-                apply_surface_op(&mut active, operation)?;
+                append_surface_entry(&transaction, revision, message_id)?;
             }
             if revision != SurfaceRevision::INITIAL {
-                update_surface_head(&transaction, revision, generation)?;
+                update_surface_head(&transaction, revision, 0)?;
             }
             transaction
                 .execute(
@@ -646,10 +636,11 @@ impl CanonicalStore for SqliteConversationStore {
         let position = content::canonical_position(&connection, locator)?;
         let revision: Option<u64> = connection
             .query_row(
-                "SELECT first_append_revision FROM message_ledger WHERE position=?1",
+                "SELECT e.position FROM entries e WHERE e.conversation_id=(SELECT conversation_id FROM rustx_store WHERE id=1) AND e.position=?1 AND e.context=1 AND e.kind='message'",
                 [position],
                 |row| row.get(0),
             )
+            .optional()
             .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
         Ok(revision.map(SurfaceRevision::new))
     }
@@ -660,15 +651,14 @@ impl CanonicalStore for SqliteConversationStore {
         let revision: Option<i64> = self
             .lock()?
             .query_row(
-                "SELECT first_append_revision FROM message_ledger WHERE message_id=?1",
+                "SELECT position FROM message_ledger WHERE message_id=?1 AND EXISTS(SELECT 1 FROM entries e WHERE e.conversation_id=(SELECT conversation_id FROM rustx_store WHERE id=1) AND e.position=message_ledger.position AND e.context=1 AND e.kind='message')",
                 [message_id.as_str()],
                 |row| row.get(0),
             )
             .optional()
             .map_err(|error| {
                 crate::sqlite::sqlite_error(&error, format!("message append revision: {error}"))
-            })?
-            .flatten();
+            })?;
         revision
             .map(|value| nonnegative(value, "message append revision").map(SurfaceRevision::new))
             .transpose()
@@ -713,7 +703,7 @@ impl CanonicalStore for SqliteConversationStore {
     ) -> Result<MessageId, ConversationStoreError> {
         let connection = self.lock()?;
         let position = content::canonical_position(&connection, locator)?;
-        let id:Option<String>=connection.query_row("SELECT message_id FROM message_ledger WHERE ordinary_user=1 AND first_append_revision<=?1 AND position=?2",params![seq_to_i64(boundary_revision.get())?,position],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
+        let id:Option<String>=connection.query_row("SELECT message_id FROM message_ledger WHERE ordinary_user=1 AND position<=?1 AND position=?2",params![seq_to_i64(boundary_revision.get())?,position],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
         id.map(MessageId::new).ok_or_else(|| {
             ConversationStoreError::InvalidReference(
                 "Surface boundary locator/revision mismatch".into(),
@@ -729,12 +719,12 @@ impl CanonicalStore for SqliteConversationStore {
         let position = content::canonical_position(&connection, locator)?;
         let id: Option<String> = connection
             .query_row(
-                "SELECT message_id FROM message_ledger WHERE first_append_revision<=?1 AND position=?2",
+                "SELECT message_id FROM message_ledger WHERE position<=?1 AND position=?2",
                 params![seq_to_i64(boundary_revision.get())?, position],
                 |row| row.get(0),
             )
             .optional()
-            .map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?;
+            .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
         id.map(MessageId::new).ok_or_else(|| {
             ConversationStoreError::InvalidReference(
                 "canonical boundary locator/revision mismatch".into(),
@@ -1378,14 +1368,7 @@ pub fn append_assistant_history_fixture(
         append_message_ledger(&transaction, &message, None)?;
         head.active_message_ids.push(assistant.id.clone());
         head.revision = head.revision.next();
-        append_surface_op(
-            &transaction,
-            head.revision,
-            head.compaction_generation,
-            &SurfaceOp::Append {
-                message_id: assistant.id.clone(),
-            },
-        )?;
+        append_surface_entry(&transaction, head.revision, &assistant.id)?;
         persist_event_tx(
             &store.conn.event_guard,
             &transaction,
@@ -1545,15 +1528,15 @@ impl SqliteConversationStore {
         match locator {
             CanonicalContentLocator::ByMessageId { message_id } => select_ordinary_human_boundary(
                 &connection,
-                "SELECT message_id,position,first_append_revision FROM message_ledger
-                 WHERE message_id=?1 AND ordinary_human=1 AND first_append_revision IS NOT NULL",
+                "SELECT message_id,position,position FROM message_ledger
+                 WHERE message_id=?1 AND ordinary_human=1 AND EXISTS(SELECT 1 FROM entries e WHERE e.conversation_id=(SELECT conversation_id FROM rustx_store WHERE id=1) AND e.position=message_ledger.position AND e.context=1 AND e.kind='message')",
                 [message_id.as_str()],
             ),
             CanonicalContentLocator::ByLedgerPosition { position } => {
                 select_ordinary_human_boundary(
                     &connection,
-                    "SELECT message_id,position,first_append_revision FROM message_ledger
-                 WHERE position=?1 AND ordinary_human=1 AND first_append_revision IS NOT NULL",
+                    "SELECT message_id,position,position FROM message_ledger
+                 WHERE position=?1 AND ordinary_human=1 AND EXISTS(SELECT 1 FROM entries e WHERE e.conversation_id=(SELECT conversation_id FROM rustx_store WHERE id=1) AND e.position=message_ledger.position AND e.context=1 AND e.kind='message')",
                     [position],
                 )
             }
@@ -1568,10 +1551,10 @@ impl SqliteConversationStore {
         let connection = self.lock()?;
         select_ordinary_human_boundary(
             &connection,
-            "SELECT message_id,position,first_append_revision
+            "SELECT message_id,position,position
              FROM message_ledger INDEXED BY message_ledger_first_human_idx
              WHERE ordinary_human=1 AND position>(SELECT message_count FROM bootstrap_identity WHERE id=1)
-                 AND first_append_revision IS NOT NULL
+                 AND EXISTS(SELECT 1 FROM entries e WHERE e.conversation_id=(SELECT conversation_id FROM rustx_store WHERE id=1) AND e.position=message_ledger.position AND e.context=1 AND e.kind='message')
              ORDER BY position LIMIT 1",
         [],
         )

@@ -496,9 +496,16 @@ fn bounded_work_append_revision_uses_canonical_metadata_and_survives_reopen() {
         .map(|id| store.message_append_revision(&MessageId::new(*id)).unwrap())
         .collect();
     for (id, actual) in ids.iter().zip(&expected) {
-        let original: Option<u64> = store.lock().unwrap().query_row(
-            "SELECT revision FROM surface_ops WHERE ledger_position=(SELECT position FROM message_ledger WHERE message_id=?1) ORDER BY revision LIMIT 1", [id], |row| row.get(0),
-        ).optional().unwrap();
+        let original: Option<u64> = store
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT position FROM entries WHERE kind='message' AND record=json_quote(?1)",
+                [id],
+                |row| row.get(0),
+            )
+            .optional()
+            .unwrap();
         assert_eq!(actual.map(SurfaceRevision::get), original);
     }
     assert!(expected[2].is_some());
