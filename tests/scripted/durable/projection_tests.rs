@@ -3998,8 +3998,8 @@ fn recovery_result_ownership_uses_exact_primary_evidence_at_the_fact_cut() {
     assert_eq!(evidence.tool_repair_messages(), []);
     assert_eq!(
         crate::durable::sqlite::canonical::ledger::take_body_loads(),
-        1,
-        "the exact recovery result is authenticated by the native decoder"
+        2,
+        "the native decoder authenticates the result and its proposal"
     );
     assert_eq!(
         crate::durable::sqlite::compaction_resources::take_body_decodes(),
@@ -4009,7 +4009,7 @@ fn recovery_result_ownership_uses_exact_primary_evidence_at_the_fact_cut() {
         .lock()
         .unwrap()
         .execute(
-            "UPDATE canonical_tool_calls SET block_index=1 WHERE result_message_id=?1",
+            "UPDATE message_ledger SET message_json=json_set(message_json,'$.occurrence.block_index',1) WHERE message_id=?1",
             [result.id().as_str()],
         )
         .unwrap();
@@ -4023,7 +4023,7 @@ fn recovery_result_ownership_uses_exact_primary_evidence_at_the_fact_cut() {
         .lock()
         .unwrap()
         .execute(
-            "UPDATE canonical_tool_calls SET block_index=0 WHERE result_message_id=?1",
+            "UPDATE message_ledger SET message_json=json_set(message_json,'$.occurrence.block_index',0) WHERE message_id=?1",
             [result.id().as_str()],
         )
         .unwrap();
@@ -4086,8 +4086,8 @@ fn recovery_result_ownership_uses_exact_primary_evidence_at_the_fact_cut() {
         .lock()
         .unwrap()
         .execute(
-            "UPDATE canonical_tool_calls SET attempt_id='changed-owner' WHERE result_message_id=?1",
-            [result.id().as_str()],
+            "UPDATE events SET attempt_id='changed-owner' WHERE sequence=?1",
+            [commit.sequence],
         )
         .unwrap();
     assert!(

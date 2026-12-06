@@ -232,57 +232,6 @@ fn response_cache_new_member_alias_cannot_reuse_an_old_completed_owner() {
 }
 
 #[test]
-fn response_cache_new_tool_result_alias_rechecks_source_without_changing_process_owner() {
-    let (store, attempt, proposal, call) = original_tool_before_result();
-    commit_original_tool_result(
-        &store,
-        &attempt,
-        &proposal,
-        &call,
-        &original_success_tool_result(),
-    );
-    response_message(&store, &attempt, "cache-tool-final");
-    response_complete(&store, &attempt);
-    let other = response_start(&store, "cache-alias-target");
-    response_message(&store, &other, "cache-alias-message");
-    response_complete(&store, &other);
-    let cut = store.observation_read_cut().unwrap();
-    let mut page = response_page_at(&store, &cut);
-    page.entries.retain(|entry| {
-        matches!(&entry.item,
-        crate::observation::transcript::RuntimeClientTranscriptItem::Message {
-            message: MessageBlock::Assistant(message)
-        } if message.id.as_str() == "cache-alias-message")
-    });
-    page.deferred_entries.clear();
-    assert_eq!(page.entries.len(), 1);
-    let original = response_cache_prime(&store, &cut, &page);
-    let position = store
-        .message_ledger_position(&MessageId::new("cache-alias-message"))
-        .unwrap()
-        .unwrap();
-    store
-        .lock()
-        .unwrap()
-        .execute(
-            "UPDATE canonical_tool_calls SET result_ledger_position=?1",
-            [position],
-        )
-        .unwrap();
-    let changed = response_cache_assert_fresh(&store, &cut, &page).unwrap();
-    assert_ne!(changed, original);
-    assert_eq!(
-        changed.entries[0]
-            .turn_process
-            .as_ref()
-            .unwrap()
-            .attempt_id
-            .as_ref(),
-        Some(&other)
-    );
-}
-
-#[test]
 fn response_cache_inherited_rewrites_and_schema_changes_keep_native_failure_order() {
     let store = store();
     store

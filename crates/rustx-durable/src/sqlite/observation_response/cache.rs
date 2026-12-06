@@ -114,13 +114,6 @@ impl Owner {
                     ("position", Domain::TranscriptEntry),
                 ],
             ),
-            (
-                "canonical_tool_calls",
-                vec![
-                    ("observation_ledger", Domain::Ledger),
-                    ("result_ledger_position", Domain::Ledger),
-                ],
-            ),
             ("document_revisions", vec![("position", Domain::Journal)]),
         ] {
             // xinfo preserves SQLite's logical column ordinals across virtual columns.

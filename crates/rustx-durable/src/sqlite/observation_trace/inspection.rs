@@ -17,15 +17,17 @@ pub fn tool_definition(
             "Tool definition beyond original C cut".into(),
         ));
     }
-    let (ordinal, tool_id, committed, start): (u64, String, Option<u64>, Option<u64>) = connection.query_row_cached(
-        "SELECT c.observation_tool_ordinal,c.tool_id,c.commit_sequence,m.observation_accepted_request
-         FROM canonical_tool_calls c JOIN message_ledger m ON m.position=c.assistant_ledger_position
-         WHERE c.observation_ledger=?1 AND c.block_index=?2",
-        params![occurrence.ledger_position, occurrence.block_index.get()],
-        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-    ).optional().map_err(|error| storage(error.to_string()))?.ok_or_else(|| {
-        ConversationStoreError::InvalidReference("original Tool definition occurrence absent".into())
-    })?;
+    let owner = super::super::canonical::tools::assistant(connection, occurrence.ledger_position)?;
+    let (ordinal, call) = super::super::canonical::tools::call_at(&owner, occurrence.block_index)?;
+    let committed = super::super::canonical::tools::assistant_commit(connection, &owner.id)?
+        .map(|event| event.sequence);
+    let start: Option<u64> = connection
+        .query_row_cached(
+            "SELECT observation_accepted_request FROM message_ledger WHERE position=?1",
+            [occurrence.ledger_position],
+            |row| row.get(0),
+        )
+        .map_err(|error| storage(error.to_string()))?;
     if ordinal != occurrence.tool_ordinal {
         return Err(ConversationStoreError::InvalidReference(
             "Tool definition occurrence differs from original C".into(),
@@ -45,7 +47,7 @@ pub fn tool_definition(
         .filter(|start| *start < committed)
         .ok_or_else(|| storage("original Tool definition request relationship unavailable"))?;
     super::super::observation_request::validate_start(connection, start, cut.read.journal)?;
-    definition_at(connection, start, &tool_id)
+    definition_at(connection, start, call.tool_id.as_str())
 }
 
 pub(in crate::sqlite) fn definition_at(

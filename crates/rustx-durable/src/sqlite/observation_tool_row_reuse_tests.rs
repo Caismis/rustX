@@ -104,7 +104,7 @@ fn checkpoint_tool_proof_rechecks_external_witness_and_result_corruption() {
     for damage in [
         "UPDATE transcript_entries SET tool_result_json=x'7b' WHERE ledger_position=2",
         "UPDATE events SET observation_witness=x'7b' WHERE observation_kind='tool_execution_completed'",
-        "UPDATE canonical_tool_calls SET observation_name='changed exact native name' WHERE observation_ledger=1",
+        "UPDATE message_ledger SET message_json=json_set(message_json,'$.content[0].name','changed exact native name') WHERE position=1",
     ] {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("tool-proof.sqlite");

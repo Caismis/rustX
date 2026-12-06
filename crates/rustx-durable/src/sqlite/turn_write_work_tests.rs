@@ -132,21 +132,23 @@ fn warmed_turn_write_work_is_fixed() {
     // Removing the audit transcript path simplifies the remaining transcript reads.
     // Canonical block headers are projected on read. Their removal saves WAL
     // frames for both turns and trades a few Tool reads for fewer VM steps.
+    // Tool proposals read their original Assistant body. Explicit result
+    // ownership saves writes to the separate per-call index and its WAL pages.
     let expected = [
         TurnWork {
-            calls: 446,
+            calls: 444,
             prepares: 24,
-            steps: 14_448,
+            steps: 14_453,
             commits: 7,
             wal_frames: 216,
             event_index_entries: 58,
         },
         TurnWork {
-            calls: 1073,
-            prepares: 50,
-            steps: 32_113,
+            calls: 1_069,
+            prepares: 49,
+            steps: 32_590,
             commits: 13,
-            wal_frames: 495,
+            wal_frames: 479,
             event_index_entries: 112,
         },
     ];

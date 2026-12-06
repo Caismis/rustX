@@ -1,7 +1,7 @@
 //! Same-C summaries capture borrowed native fields; reads never hydrate bodies.
 use super::{
     Connection, ConversationStoreError, HEADER_ENCODED_MAX, TraceCanonicalSummary, TraceFieldKind,
-    TraceFieldSource, TraceToolProposalSummary, encode, params, storage,
+    TraceFieldSource, TraceToolProposalSummary, params, storage,
 };
 use crate::observation::trace::{TraceArtifact, TraceContextKind, TracePreview, TraceToolCall};
 use crate::sqlite::statements::FixedStatements;
@@ -215,7 +215,7 @@ fn context_kind(message: &MessageBlock) -> Option<TraceContextKind> {
         _ => None,
     }
 }
-fn proposal_from(
+pub(super) fn proposal_from(
     connection: &Connection,
     conversation: &rustx_types::runtime::identity::ConversationId,
     position: u64,
@@ -261,27 +261,6 @@ fn proposal_from(
         arguments: Some(TracePreview::of_json(&call.arguments)),
         fields,
     })
-}
-pub fn index_proposals(
-    connection: &Connection,
-    conversation: &rustx_types::runtime::identity::ConversationId,
-    position: u64,
-    message: &MessageBlock,
-) -> Result<(), ConversationStoreError> {
-    let MessageBlock::Assistant(assistant) = message else {
-        return Ok(());
-    };
-    let mut ordinal = 0;
-    for (index, block) in assistant.content.iter().enumerate() {
-        if let A::ToolCall(call) = block {
-            let index =
-                u32::try_from(index).map_err(|_| storage("native proposal block exhausted"))?;
-            let summary = proposal_from(connection, conversation, position, index, ordinal, call)?;
-            connection.execute("UPDATE canonical_tool_calls SET observation_trace_proposal=?3 WHERE observation_ledger=?1 AND block_index=?2",params![position,index,encode(&summary)?]).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
-            ordinal += 1;
-        }
-    }
-    Ok(())
 }
 pub fn index_canonical(
     connection: &Connection,

@@ -13,7 +13,7 @@ use rusqlite::OptionalExtension;
 use rusqlite::{Connection, params};
 use rustx_conversation::{SurfaceOp, SurfaceRevision};
 use rustx_types::events::types::{RuntimeEvent, RuntimeEventEnvelope};
-use rustx_types::message::types::{AssistantContentBlock, InboundKind, MessageBlock};
+use rustx_types::message::types::{InboundKind, MessageBlock};
 use rustx_types::runtime::identity::MessageId;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -45,64 +45,44 @@ pub fn load_canonical_rows(
     .collect()
 }
 
-/// One indexed range per Assistant, then indexed result-message seeks.
-/// No provider-id query or JSON filtering of the historical Ledger.
+/// Looks up results by the explicit occurrence recorded in their canonical bodies.
 pub fn load_transcript_tools(
     connection: &Connection,
     assistant: &rustx_types::message::types::AssistantMessageBlock,
 ) -> Result<Vec<crate::TranscriptTool>, ConversationStoreError> {
-    let mut tool_calls = Vec::new();
-    let mut statement = connection.prepare(TRANSCRIPT_TOOLS_SQL).map_err(|error| {
-        crate::sqlite::sqlite_error(&error, format!("transcript Tool associations: {error}"))
-    })?;
-    let rows = statement
-        .query_map([assistant.id.as_str()], |row| {
-            Ok((row.get::<_, u32>(0)?, row.get::<_, Option<String>>(1)?))
-        })
-        .map_err(|error| {
-            crate::sqlite::sqlite_error(&error, format!("transcript Tool rows: {error}"))
-        })?;
-    for row in rows {
-        let (block_index, result_json) =
-            row.map_err(|error| storage(format!("transcript Tool row: {error}")))?;
-        let Some(AssistantContentBlock::ToolCall(call)) =
-            assistant.content.get(block_index as usize)
-        else {
-            return Err(storage(
-                "canonical Tool occurrence references a non-Tool block",
-            ));
-        };
-        let result = result_json
-            .map(|json| decode::<MessageBlock>(&json, "transcript Tool result"))
-            .transpose()?
-            .map(|message| match message {
-                MessageBlock::Tool(tool)
-                    if tool.occurrence.assistant_message_id == assistant.id
-                        && tool.occurrence.block_index.get() == block_index
-                        && tool.tool_call_id == call.id
-                        && tool.tool_id == call.tool_id =>
-                {
-                    Ok(std::sync::Arc::unwrap_or_clone(tool.result))
+    let mut tools = Vec::new();
+    for (index, call) in super::tools::calls(assistant) {
+        let block_index = rustx_types::message::types::ContentBlockIndex::new(
+            u32::try_from(index).map_err(|_| storage("Tool block index overflow"))?,
+        );
+        let result = super::tools::result_position(connection, &assistant.id, block_index)?
+            .map(|position| {
+                let message =
+                    crate::sqlite::observation::canonical_blocks::load(connection, position)?;
+                match message {
+                    MessageBlock::Tool(tool)
+                        if tool.occurrence.assistant_message_id == assistant.id
+                            && tool.occurrence.block_index == block_index
+                            && tool.tool_call_id == call.id
+                            && tool.tool_id == call.tool_id =>
+                    {
+                        Ok(std::sync::Arc::unwrap_or_clone(tool.result))
+                    }
+                    _ => Err(storage(
+                        "canonical Tool occurrence references a foreign result",
+                    )),
                 }
-                _ => Err(storage(
-                    "canonical Tool occurrence references a foreign result",
-                )),
             })
             .transpose()?;
-        tool_calls.push(crate::TranscriptTool {
+        tools.push(crate::TranscriptTool {
             message_id: assistant.id.clone(),
-            block_index: rustx_types::message::types::ContentBlockIndex::new(block_index),
+            block_index,
             call: call.clone(),
             result,
         });
     }
-    Ok(tool_calls)
+    Ok(tools)
 }
-
-pub const TRANSCRIPT_TOOLS_SQL: &str =
-    "SELECT c.block_index,l.message_json FROM canonical_tool_calls c
-    LEFT JOIN message_ledger l ON l.message_id=c.result_message_id
-    WHERE c.assistant_message_id=?1 ORDER BY c.block_index";
 
 /// Reads the bounded transcript ordering spine newest-first, resolves each
 /// reference through its canonical durable owner, and returns the selected

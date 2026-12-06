@@ -4,14 +4,14 @@ use crate::sqlite::inbox::pending_message_exists;
 use crate::sqlite::statements::FixedStatements;
 use crate::sqlite::{
     content, decode, encode, map_insert_error, nonnegative, observation, observation_state,
-    observation_tools, observation_trace, optional_display_layout, projection, seq_to_i64, storage,
+    observation_trace, optional_display_layout, projection, seq_to_i64, storage,
 };
 use crate::{ConversationStoreError, DurableConversationHead, TranscriptCursor};
 use rusqlite::OptionalExtension;
 use rusqlite::{Connection, Transaction, params};
 use rustx_conversation::{SurfaceOp, SurfaceRevision};
 use rustx_types::events::types::RuntimeEventEnvelope;
-use rustx_types::message::types::{AssistantContentBlock, InboundKind, MessageBlock, UserSource};
+use rustx_types::message::types::{InboundKind, MessageBlock, UserSource};
 use rustx_types::runtime::identity::{
     AttemptId, ConversationId, MessageId, ToolCallId, ToolId, TurnId,
 };
@@ -356,17 +356,15 @@ pub fn canonical_generation_owner(
     attempt_id: &AttemptId,
     turn_id: &TurnId,
 ) -> Result<Option<MessageId>, ConversationStoreError> {
-    transaction
-        .query_row_cached(
-            "SELECT t.assistant_message_id FROM canonical_tool_calls t
-         JOIN events e ON e.sequence=t.commit_sequence
-         WHERE t.attempt_id=?1 AND t.call_id=?2 AND e.turn_id=?3
-         ORDER BY t.commit_sequence DESC LIMIT 1",
-            params![attempt_id.as_str(), call_id.as_str(), turn_id.as_str()],
-            |row| row.get::<_, String>(0).map(MessageId::new),
-        )
-        .optional()
-        .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))
+    super::tools::scoped_call(
+        transaction,
+        attempt_id,
+        call_id,
+        i64::MAX as u64,
+        i64::MAX as u64,
+        Some(turn_id),
+    )
+    .map(|call| call.map(|(message, _, _)| message))
 }
 
 pub fn validate_tool_dependency(
@@ -404,7 +402,12 @@ fn seeded_surface_tool_id(
     call_id: &ToolCallId,
 ) -> Result<Option<ToolId>, ConversationStoreError> {
     let exists = transaction.query_row_cached(
-        "SELECT EXISTS(SELECT 1 FROM canonical_tool_calls WHERE call_id=?1 AND commit_sequence IS NULL)",
+        "SELECT EXISTS(SELECT 1 FROM message_ledger m
+         CROSS JOIN json_each(m.message_json,'$.content') b
+         WHERE json_extract(m.message_json,'$.role')='assistant'
+         AND NOT coalesce(json_extract(m.message_json,'$.aborted'),0)
+         AND json_extract(b.value,'$.type')='tool_call' AND json_extract(b.value,'$.id')=?1
+         AND NOT EXISTS(SELECT 1 FROM events WHERE event_message_id=m.message_id AND event_kind='assistant_message_committed'))",
         [call_id.as_str()],
         |row| row.get(0),
     ).map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
@@ -437,23 +440,10 @@ pub fn canonical_surface_tool_id(
                 None
             }
         });
-    let mut selected = None;
     for message_id in originals {
-        let (exists, owns): (bool, bool) = transaction.query_row_cached(
-            "SELECT EXISTS(SELECT 1 FROM message_ledger WHERE message_id=?1),EXISTS(SELECT 1 FROM canonical_tool_calls WHERE assistant_message_id=?1 AND call_id=?2)",
-            params![message_id.as_str(),call_id.as_str()], |row|Ok((row.get(0)?,row.get(1)?)),
-        ).map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?;
-        if !exists {
-            return Err(ConversationStoreError::InvalidReference(
-                "missing checkpoint Original dependency".into(),
-            ));
+        if let Some(tool) = canonical_message_tool_id(transaction, message_id, call_id)? {
+            return Ok(Some(tool));
         }
-        if owns && selected.is_none() {
-            selected = Some(message_id);
-        }
-    }
-    if let Some(owner) = selected {
-        return canonical_message_tool_id(transaction, owner, call_id);
     }
     let owner: Option<String> = transaction
         .query_row_cached(
@@ -470,10 +460,11 @@ pub fn canonical_surface_tool_id(
 }
 
 pub const CANONICAL_SURFACE_TOOL_SQL: &str =
-    "SELECT c.assistant_message_id FROM canonical_tool_calls c INDEXED BY canonical_tool_calls_call_ledger_idx
-     JOIN message_ledger m ON m.position=c.assistant_ledger_position AND m.message_id=c.assistant_message_id
-     WHERE c.call_id=?1 AND c.assistant_ledger_position>?2 AND c.assistant_ledger_position<=?3
-     ORDER BY c.assistant_ledger_position,c.block_index LIMIT 1";
+    "SELECT m.message_id FROM message_ledger m CROSS JOIN json_each(m.message_json,'$.content') b
+     WHERE m.position>?2 AND m.position<=?3 AND json_extract(m.message_json,'$.role')='assistant'
+     AND NOT coalesce(json_extract(m.message_json,'$.aborted'),0)
+     AND json_extract(b.value,'$.type')='tool_call' AND json_extract(b.value,'$.id')=?1
+     ORDER BY m.position LIMIT 1";
 
 fn canonical_message_tool_id(
     transaction: &Transaction<'_>,
@@ -481,58 +472,12 @@ fn canonical_message_tool_id(
     call_id: &ToolCallId,
 ) -> Result<Option<ToolId>, ConversationStoreError> {
     let message = load_message_tx(transaction, message_id)?;
-    let MessageBlock::Assistant(assistant) = message else {
-        return Err(storage("canonical tool owner is not an Assistant"));
-    };
-    if let Some(tool_id) = assistant.content.iter().find_map(|block| match block {
-        AssistantContentBlock::ToolCall(call) if call.id == *call_id => Some(call.tool_id.clone()),
+    Ok(match message {
+        MessageBlock::Assistant(assistant) => super::tools::calls(&assistant)
+            .find(|(_, call)| call.id == *call_id)
+            .map(|(_, call)| call.tool_id.clone()),
         _ => None,
-    }) {
-        return Ok(Some(tool_id));
-    }
-    Err(storage("canonical tool index disagrees with its Assistant"))
-}
-
-/// Validates explicit canonical ownership; this index contains no independent
-/// relationship evidence. Both ordinary commits and lineage seeds derive it from
-/// the canonical Tool message itself, atomically with its Ledger append.
-pub fn associate_canonical_tool_result(
-    transaction: &Transaction<'_>,
-    message: &MessageBlock,
-) -> Result<(), ConversationStoreError> {
-    let MessageBlock::Tool(tool) = message else {
-        return Ok(());
-    };
-    let owner = &tool.occurrence;
-    let association: Option<(String, String, Option<String>)> = transaction
-        .query_row_cached(
-            "SELECT call_id,tool_id,result_message_id FROM canonical_tool_calls
-         WHERE assistant_message_id=?1 AND block_index=?2",
-            params![owner.assistant_message_id.as_str(), owner.block_index.get()],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-        )
-        .optional()
-        .map_err(|error| {
-            crate::sqlite::sqlite_error(&error, format!("canonical Tool occurrence: {error}"))
-        })?;
-    let Some((call_id, tool_id, previous)) = association else {
-        return Err(ConversationStoreError::InvalidReference(
-            "Tool result occurrence does not name a canonical ToolCall block".into(),
-        ));
-    };
-    if call_id != tool.tool_call_id.as_str() || tool_id != tool.tool_id.as_str() {
-        return Err(ConversationStoreError::InvalidReference(
-            "Tool result correlation differs from its canonical occurrence".into(),
-        ));
-    }
-    if previous.is_some() {
-        return Err(ConversationStoreError::InvalidReference(
-            "canonical Tool occurrence already has a result".into(),
-        ));
-    }
-    transaction.execute_cached("UPDATE canonical_tool_calls SET result_message_id=?1,result_ledger_position=(SELECT position FROM message_ledger WHERE message_id=?1) WHERE assistant_message_id=?2 AND block_index=?3", params![tool.id.as_str(), owner.assistant_message_id.as_str(), owner.block_index.get()])
-        .map_err(|error| crate::sqlite::sqlite_error(&error,format!("canonical Tool result index: {error}")))?;
-    Ok(())
+    })
 }
 
 pub fn append_message_and_surface(
@@ -607,6 +552,7 @@ fn append_message_ledger_with_capture(
     if ledger_message_exists(transaction, &id)? {
         return Err(ConversationStoreError::DuplicateMessageId(id));
     }
+    super::tools::validate_message(transaction, message)?;
     let position: i64 = transaction
         .query_row_cached(
             "SELECT COALESCE(MAX(position),0)+1 FROM message_ledger",
@@ -667,28 +613,6 @@ fn append_message_ledger_with_capture(
         // A proof escapes only after the whole original optional domain commits.
         *publication_header = captured.flatten();
     }
-    if let MessageBlock::Assistant(assistant) = message
-        && !assistant.aborted
-    {
-        let mut tool_ordinal = 0_u64;
-        for (index, block) in assistant.content.iter().enumerate() {
-            if let AssistantContentBlock::ToolCall(call) = block {
-                let block_index =
-                    u32::try_from(index).map_err(|_| storage("Tool block index overflow"))?;
-                transaction
-                    .execute_cached(
-                        "INSERT INTO canonical_tool_calls(assistant_message_id,block_index,call_id,tool_id,observation_ledger,observation_call_id,observation_tool_id,observation_tool_ordinal,observation_name,assistant_ledger_position)
-                         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?5)",
-                        params![assistant.id.as_str(), block_index, call.id.as_str(), call.tool_id.as_str(),position,(call.id.as_str().len()<=256).then_some(call.id.as_str()),(call.tool_id.as_str().len()<=256).then_some(call.tool_id.as_str()),tool_ordinal, observation_tools::name_preview(&call.name)],
-                    )
-                    .map_err(|error| crate::sqlite::sqlite_error(&error,format!("canonical Tool occurrence: {error}")))?;
-                tool_ordinal = tool_ordinal
-                    .checked_add(1)
-                    .ok_or_else(|| storage("Tool ordinal overflow"))?;
-            }
-        }
-    }
-    associate_canonical_tool_result(transaction, message)?;
     let _ = optional_display_layout(transaction, || {
         let conversation: String = transaction
             .query_row_cached(
@@ -699,7 +623,6 @@ fn append_message_ledger_with_capture(
             .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
         let conversation = ConversationId::parse(conversation).map_err(storage)?;
         let position = nonnegative(position, "native Trace C position")?;
-        observation_trace::index_proposals(transaction, &conversation, position, message)?;
         observation_trace::index_canonical(transaction, &conversation, position, message)
     })?;
     if let Some(cursor) = transcript_cursor {

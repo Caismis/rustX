@@ -14,7 +14,7 @@ mod inspection;
 mod request;
 pub(super) use request::previous_primary;
 mod storage;
-pub use canonical::{index_canonical, index_proposals};
+pub use canonical::index_canonical;
 pub use event::settle_fields;
 pub use event::{
     Prepared, index_event, prepare_event, prepare_request_core, request_core, tool_request_owner,
@@ -592,13 +592,15 @@ pub fn tool_result(
             "Trace occurrence beyond C cut".into(),
         ));
     }
-    let ordinal:u64=connection.query_row("SELECT observation_tool_ordinal FROM canonical_tool_calls INDEXED BY canonical_tool_calls_observation_idx WHERE observation_ledger=?1 AND block_index=?2",params![occurrence.ledger_position,occurrence.block_index.get()],|row|row.get(0)).map_err(|error|crate::sqlite::sqlite_error(&error,"native Trace occurrence unavailable"))?;
+    let owner = super::canonical::tools::assistant(connection, occurrence.ledger_position)?;
+    let (ordinal, _) = super::canonical::tools::call_at(&owner, occurrence.block_index)?;
     if ordinal != occurrence.tool_ordinal {
         return Err(ConversationStoreError::InvalidReference(
             "Trace occurrence differs from native C".into(),
         ));
     }
-    let position:Option<u64>=connection.query_row("SELECT result_ledger_position FROM canonical_tool_calls INDEXED BY canonical_tool_calls_observation_idx WHERE observation_ledger=?1 AND block_index=?2",params![occurrence.ledger_position,occurrence.block_index.get()],|row|row.get(0)).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
+    let position =
+        super::canonical::tools::result_position(connection, &owner.id, occurrence.block_index)?;
     position
         .filter(|position| *position <= cut.ledger_through)
         .map(|position| canonical(connection, cut, position))
@@ -614,18 +616,34 @@ pub fn proposal(
             "Trace proposal beyond C cut".into(),
         ));
     }
-    canonical_fields_ready(connection, cut, occurrence.ledger_position)?;
-    let (ordinal,bytes):(u64,Option<Vec<u8>>)=connection.query_row("SELECT observation_tool_ordinal,observation_trace_proposal FROM canonical_tool_calls INDEXED BY canonical_tool_calls_observation_idx WHERE observation_ledger=?1 AND block_index=?2",params![occurrence.ledger_position,occurrence.block_index.get()],|row|Ok((row.get(0)?,row.get(1)?))).map_err(|error|crate::sqlite::sqlite_error(&error,"native Trace proposal occurrence unavailable"))?;
+    let summary = canonical(connection, cut, occurrence.ledger_position)?;
+    let owner = super::canonical::tools::assistant(connection, occurrence.ledger_position)?;
+    let (ordinal, call) = super::canonical::tools::call_at(&owner, occurrence.block_index)?;
     if ordinal != occurrence.tool_ordinal {
         return Err(ConversationStoreError::InvalidReference(
             "Trace proposal occurrence differs from native C".into(),
         ));
     }
-    let mut proposal: TraceToolProposalSummary =
-        decode(&bytes.ok_or_else(|| storage("native Trace proposal header unavailable"))?)?;
-    for field in &mut proposal.fields {
-        event::prefer_original_raw(connection, &cut.read.conversation_id, field)?;
+    let mut proposal = canonical::proposal_from(
+        connection,
+        &cut.read.conversation_id,
+        occurrence.ledger_position,
+        occurrence.block_index.get(),
+        ordinal,
+        call,
+    )?;
+    if let Some(captured) = summary
+        .calls
+        .into_iter()
+        .find(|captured| captured.occurrence.block_index == occurrence.block_index)
+    {
+        proposal.fields = captured.fields;
+    } else {
+        for field in &mut proposal.fields {
+            event::prefer_original_raw(connection, &cut.read.conversation_id, field)?;
+        }
     }
+    encode(&proposal)?;
     Ok(proposal)
 }
 fn value_source(

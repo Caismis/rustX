@@ -981,11 +981,22 @@ pub(crate) fn assert_native_proposal_owner(
             .unwrap(),
         vec![proposal.clone()]
     );
-    let (native_attempt,native_sequence):(String,u64)=store.lock().unwrap().query_row(
-        "SELECT attempt_id,commit_sequence FROM canonical_tool_calls WHERE assistant_message_id=?1 AND call_id=?2",params![proposal.id().as_str(),call.id.as_str()],|row|Ok((row.get(0)?,row.get(1)?)),
-    ).unwrap();
-    assert_eq!(native_attempt, attempt.as_str());
-    assert_eq!(native_sequence, sequence);
+    let cut = store.observation_read_cut().unwrap();
+    assert_eq!(
+        store
+            .tool_call_occurrence_at(&call.id, attempt, &cut)
+            .unwrap()
+            .unwrap()
+            .assistant_message_id,
+        *proposal.id()
+    );
+    let committed = store
+        .read_events(Some(sequence - 1), 1)
+        .unwrap()
+        .events
+        .remove(0);
+    assert_eq!(committed.sequence, sequence);
+    assert_eq!(committed.attempt_id.as_ref(), Some(attempt));
 }
 
 pub(crate) fn assert_unfaulted_original_tool_failure(

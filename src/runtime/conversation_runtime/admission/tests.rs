@@ -831,7 +831,7 @@ async fn refused_inbound_is_rejected_before_attempt_readiness_work() {
     store
         .lock()
         .unwrap()
-        .execute_batch("DROP TABLE canonical_tool_calls")
+        .execute_batch("DROP TABLE message_ledger")
         .unwrap();
 
     let result = runtime.submit_or_queue(

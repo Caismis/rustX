@@ -453,7 +453,8 @@ pub fn transcript_process(
     ).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
     let role = role.ok_or_else(|| storage("native member message header unavailable"))?;
     if role == "tool" {
-        let owner:Option<u64>=connection.query_row("SELECT observation_ledger FROM canonical_tool_calls INDEXED BY canonical_tool_calls_result_ledger_idx WHERE result_ledger_position=?1 AND result_ledger_position IS NOT NULL",[position],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
+        let owner =
+            crate::sqlite::canonical::tools::result_assistant_position(connection, position)?;
         let Some(owner) = owner else {
             return Err(storage("native Tool member owner unavailable"));
         };

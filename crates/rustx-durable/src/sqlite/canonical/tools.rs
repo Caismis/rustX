@@ -1,0 +1,274 @@
+//! Tool occurrences belong to the assistant block and its matching result message.
+
+use rusqlite::{Connection, OptionalExtension, params};
+use rustx_types::{
+    events::types::{RuntimeEvent, RuntimeEventEnvelope},
+    message::types::{
+        AssistantContentBlock, AssistantMessageBlock, ContentBlockIndex, MessageBlock,
+        ToolCallOccurrenceRef,
+    },
+    runtime::identity::{AttemptId, MessageId, ToolCallId, TurnId},
+    tools::types::ToolCall,
+};
+
+use crate::{ConversationStoreError, sqlite::statements::FixedStatements as _};
+
+use super::super::{seq_to_i64, sqlite_error, storage};
+
+pub const RESULT_POSITION: &str = "SELECT position FROM message_ledger
+    WHERE CASE WHEN json_valid(message_json) THEN json_extract(message_json,'$.role') END='tool'
+    AND json_extract(message_json,'$.occurrence.assistant_message_id')=?1
+    AND json_extract(message_json,'$.occurrence.block_index')=?2";
+
+const RESULT_OWNER: &str = "tool result does not name a matching canonical Assistant call";
+
+pub fn calls(assistant: &AssistantMessageBlock) -> impl Iterator<Item = (usize, &ToolCall)> {
+    assistant
+        .content
+        .iter()
+        .enumerate()
+        .filter_map(|(index, block)| match block {
+            AssistantContentBlock::ToolCall(call) if !assistant.aborted => Some((index, call)),
+            _ => None,
+        })
+}
+
+pub fn assistant(
+    connection: &Connection,
+    position: u64,
+) -> Result<AssistantMessageBlock, ConversationStoreError> {
+    match super::super::observation::canonical_blocks::load(connection, position)? {
+        MessageBlock::Assistant(assistant) => Ok(assistant),
+        _ => Err(storage("canonical Tool owner is not an Assistant")),
+    }
+}
+
+pub fn call_at(
+    assistant: &AssistantMessageBlock,
+    block: ContentBlockIndex,
+) -> Result<(u64, &ToolCall), ConversationStoreError> {
+    calls(assistant)
+        .enumerate()
+        .find(|(_, (index, _))| *index == block.get() as usize)
+        .map(|(ordinal, (_, call))| (ordinal as u64, call))
+        .ok_or_else(|| storage("canonical Tool occurrence unavailable"))
+}
+
+pub fn assistant_commit(
+    connection: &Connection,
+    assistant: &MessageId,
+) -> Result<Option<RuntimeEventEnvelope>, ConversationStoreError> {
+    let row: Option<(u64, Option<String>, String)> = connection
+        .query_row_cached(
+            "SELECT sequence,attempt_id,event_json FROM events
+             WHERE event_kind='assistant_message_committed' AND event_message_id=?1
+             ORDER BY sequence DESC LIMIT 1",
+            [assistant.as_str()],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()
+        .map_err(|error| sqlite_error(&error, error.to_string()))?;
+    row.map(|(sequence, attempt, json)| {
+        let event: RuntimeEventEnvelope = crate::sqlite::decode(&json, "Assistant commit")?;
+        if event.sequence != sequence
+            || event.attempt_id.as_ref().map(AttemptId::as_str) != attempt.as_deref()
+            || !matches!(&event.event, RuntimeEvent::AssistantMessageCommitted { message_id, aborted: false } if message_id == assistant)
+        {
+            return Err(storage("native Assistant commit disagrees with Journal"));
+        }
+        Ok(event)
+    }).transpose()
+}
+
+pub fn scoped_call(
+    connection: &Connection,
+    attempt: &AttemptId,
+    call: &ToolCallId,
+    journal: u64,
+    ledger: u64,
+    turn: Option<&TurnId>,
+) -> Result<Option<(MessageId, u64, ContentBlockIndex)>, ConversationStoreError> {
+    connection
+        .query_row_cached(
+            concat!(
+                "SELECT m.message_id,m.position,b.key FROM events e
+                 CROSS JOIN message_ledger m ON m.message_id=e.event_message_id
+                 CROSS JOIN json_each(m.message_json,'$.content') b
+                 WHERE e.attempt_key=",
+                crate::sqlite::event_owner_key::attempt_parameter!("?1"),
+                "
+                   AND e.event_kind='assistant_message_committed' AND e.sequence<=?3
+                   AND m.position<=?4 AND (?5 IS NULL OR e.turn_id=?5)
+                   AND json_extract(m.message_json,'$.role')='assistant'
+                   AND NOT coalesce(json_extract(m.message_json,'$.aborted'),0)
+                   AND json_extract(b.value,'$.type')='tool_call'
+                   AND json_extract(b.value,'$.id')=?2
+                 ORDER BY e.sequence DESC LIMIT 1"
+            ),
+            params![
+                attempt.as_str(),
+                call.as_str(),
+                seq_to_i64(journal)?,
+                seq_to_i64(ledger)?,
+                turn.map(TurnId::as_str)
+            ],
+            |row| {
+                Ok((
+                    MessageId::new(row.get::<_, String>(0)?),
+                    row.get(1)?,
+                    ContentBlockIndex::new(row.get(2)?),
+                ))
+            },
+        )
+        .optional()
+        .map_err(|error| sqlite_error(&error, error.to_string()))
+}
+
+pub fn result_position(
+    connection: &Connection,
+    assistant: &MessageId,
+    block: ContentBlockIndex,
+) -> Result<Option<u64>, ConversationStoreError> {
+    connection
+        .query_row_cached(
+            RESULT_POSITION,
+            params![assistant.as_str(), block.get()],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|error| sqlite_error(&error, error.to_string()))
+}
+
+pub fn validate_message(
+    connection: &Connection,
+    message: &MessageBlock,
+) -> Result<(), ConversationStoreError> {
+    match message {
+        MessageBlock::Assistant(assistant) => {
+            let mut ids = std::collections::HashSet::new();
+            for (_, call) in calls(assistant) {
+                if !ids.insert(&call.id) {
+                    return Err(ConversationStoreError::InvalidReference(format!(
+                        "Assistant contains duplicate Tool call {}",
+                        call.id
+                    )));
+                }
+            }
+        }
+        MessageBlock::Tool(result) => {
+            let owner = &result.occurrence;
+            let assistant = super::ledger::load_message(connection, &owner.assistant_message_id)?;
+            let MessageBlock::Assistant(assistant) = assistant else {
+                return Err(ConversationStoreError::InvalidReference(
+                    RESULT_OWNER.into(),
+                ));
+            };
+            if assistant.aborted
+                || !matches!(assistant.content.get(owner.block_index.get() as usize),
+                    Some(AssistantContentBlock::ToolCall(call))
+                        if call.id == result.tool_call_id && call.tool_id == result.tool_id)
+            {
+                return Err(ConversationStoreError::InvalidReference(
+                    RESULT_OWNER.into(),
+                ));
+            }
+            if result_position(connection, &owner.assistant_message_id, owner.block_index)?
+                .is_some()
+            {
+                return Err(ConversationStoreError::InvalidReference(
+                    "canonical Tool occurrence already has a result".into(),
+                ));
+            }
+        }
+        MessageBlock::User(_) => {}
+    }
+    Ok(())
+}
+
+/// Reads unresolved calls from canonical Assistants and explicit Tool ownership.
+const PENDING: &str = "
+    SELECT a.position,a.message_id,b.key,json_extract(b.value,'$.id')
+    FROM message_ledger a CROSS JOIN json_each(a.message_json,'$.content') b
+    WHERE a.position>?1 AND a.position<=?2
+      AND json_extract(a.message_json,'$.role')='assistant'
+      AND NOT coalesce(json_extract(a.message_json,'$.aborted'),0)
+      AND json_extract(b.value,'$.type')='tool_call'
+      AND NOT EXISTS (
+        SELECT 1 FROM message_ledger r
+        WHERE CASE WHEN json_valid(r.message_json) THEN json_extract(r.message_json,'$.role') END='tool'
+          AND json_extract(r.message_json,'$.occurrence.assistant_message_id')=a.message_id
+          AND json_extract(r.message_json,'$.occurrence.block_index')=b.key
+      ) ORDER BY a.position,b.key LIMIT ?3";
+
+pub fn pending(
+    connection: &Connection,
+    after: u64,
+    through: u64,
+    limit: usize,
+) -> Result<Vec<(u64, ToolCallOccurrenceRef, ToolCallId)>, ConversationStoreError> {
+    let mut statement = connection
+        .prepare_cached(PENDING)
+        .map_err(|error| sqlite_error(&error, error.to_string()))?;
+    let rows = statement
+        .query_map(
+            params![seq_to_i64(after)?, seq_to_i64(through)?, limit],
+            |row| {
+                Ok((
+                    row.get::<_, u64>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, u32>(2)?,
+                    row.get::<_, String>(3)?,
+                ))
+            },
+        )
+        .map_err(|error| sqlite_error(&error, error.to_string()))?;
+    rows.map(|row| {
+        let (position, assistant, block, call) = row.map_err(|error| storage(error.to_string()))?;
+        if assistant.len() > 4096 || call.len() > 4096 {
+            return Err(crate::context_resources::bound(
+                "canonical Tool occurrence identity exceeds bound",
+            ));
+        }
+        Ok((
+            position,
+            ToolCallOccurrenceRef::new(MessageId::new(assistant), ContentBlockIndex::new(block)),
+            ToolCallId::new(call),
+        ))
+    })
+    .collect()
+}
+
+pub fn result_transcript(
+    connection: &Connection,
+    assistant: &MessageId,
+    block: ContentBlockIndex,
+) -> Result<Option<(String, u64)>, ConversationStoreError> {
+    connection
+        .query_row_cached(
+            "SELECT message_id,native_transcript FROM message_ledger
+             WHERE CASE WHEN json_valid(message_json) THEN json_extract(message_json,'$.role') END='tool'
+               AND json_extract(message_json,'$.occurrence.assistant_message_id')=?1
+               AND json_extract(message_json,'$.occurrence.block_index')=?2
+               AND native_transcript IS NOT NULL",
+            params![assistant.as_str(), block.get()],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .map_err(|error| sqlite_error(&error, error.to_string()))
+}
+
+pub fn result_assistant_position(
+    connection: &Connection,
+    result_position: u64,
+) -> Result<Option<u64>, ConversationStoreError> {
+    connection
+        .query_row_cached(
+            "SELECT a.position FROM message_ledger r
+             JOIN message_ledger a ON a.message_id=json_extract(r.message_json,'$.occurrence.assistant_message_id')
+             WHERE r.position=?1 AND json_extract(r.message_json,'$.role')='tool'",
+            [result_position],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|error| sqlite_error(&error, error.to_string()))
+}

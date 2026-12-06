@@ -719,13 +719,12 @@ fn bound_tool_results(
 ) -> Result<(), ConversationStoreError> {
     for entry in &mut page.entries {
         for tool in &mut entry.tool_calls {
-            let position: Option<i64> = connection.query_row(
-                "SELECT t.position FROM canonical_tool_calls c JOIN transcript_entries t ON t.native_reference_kind='message' AND t.native_reference_id=c.result_message_id WHERE c.assistant_message_id=?1 AND c.block_index=?2",
-                params![tool.message_id.as_str(),tool.block_index.get()], |row| row.get(0),
-            ).optional().map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?;
-            if position.is_some_and(|position| {
-                position > i64::try_from(cut.transcript).expect("validated cut")
-            }) {
+            let position = super::canonical::tools::result_transcript(
+                connection,
+                &tool.message_id,
+                tool.block_index,
+            )?;
+            if position.is_some_and(|(_, position)| position > cut.transcript) {
                 tool.result = None;
             }
         }

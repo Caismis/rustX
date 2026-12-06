@@ -48,7 +48,6 @@ fn native_tool_page_reuses_plans_and_bounds_vm_work_across_history() {
     };
     let expected = store.transcript_tool_headers(&cut, &locator, 0, 32).unwrap();
     let sql = [
-        super::super::observation_tools::TOOL_NAME_SQL,
         super::super::observation_tools::TOOL_WITNESS_SQL,
         super::super::observation_tools::TOOL_RESULT_SQL,
     ];
@@ -68,8 +67,7 @@ fn native_tool_page_reuses_plans_and_bounds_vm_work_across_history() {
             let count = Arc::clone(&prepares);
             connection.authorizer(Some(move |context: AuthContext<'_>| {
                 if matches!(context.action,
-                    AuthAction::Read { table_name: "canonical_tool_calls", column_name: "observation_name" }
-                    | AuthAction::Read { table_name: "events", column_name: "observation_tool_phase" }
+                    AuthAction::Read { table_name: "events", column_name: "observation_tool_phase" }
                     | AuthAction::Read { table_name: "transcript_entries", column_name: "tool_result_json" }) {
                     count.fetch_add(1, Ordering::SeqCst);
                 }
@@ -91,7 +89,7 @@ fn native_tool_page_reuses_plans_and_bounds_vm_work_across_history() {
             })
         };
         let cold = counts(true);
-        assert_eq!([cold[0].0, cold[1].0, cold[2].0], [1, 2, 1]);
+        assert_eq!([cold[0].0, cold[1].0], [2, 1]);
         assert_eq!(store.transcript_tool_headers(&cut, &locator, 0, 32).unwrap(), expected);
         assert_eq!(prepares.swap(0, Ordering::SeqCst), 0, "H={history}");
         assert_eq!(counts(true), cold, "H={history}");

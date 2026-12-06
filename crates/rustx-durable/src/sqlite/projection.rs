@@ -1198,10 +1198,9 @@ pub fn auxiliary_history(
 > {
     let mut cut = super::compaction_resources::cut(connection, scope)?;
     let base = head(connection)?.map_or(LedgerFrontier(0), |p| p.candidate.base_frontier);
-    let pending: Option<u64> = connection.query_row(
-        "SELECT MIN(m.position) FROM canonical_tool_calls c INDEXED BY canonical_tool_calls_pending JOIN message_ledger m ON m.message_id=c.assistant_message_id WHERE c.result_message_id IS NULL AND m.position>?1 AND m.position<=?2",
-        params![seq_to_i64(base.0)?, seq_to_i64(cut.ledger.0)?], |row| row.get(0),
-    ).map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?;
+    let pending = super::canonical::tools::pending(connection, base.0, cut.ledger.0, 1)?
+        .first()
+        .map(|(position, _, _)| *position);
     if let Some(pending) = pending {
         cut.ledger = LedgerFrontier(
             pending

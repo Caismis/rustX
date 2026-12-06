@@ -2,8 +2,8 @@
 use super::{
     Connection, ConversationStoreError, OptionalExtension, TraceAdoptionClass, TraceBootstrapFact,
     TraceCanonicalSummary, TraceFactData, TraceFactHeader, TraceFactKind, TraceFieldKind,
-    TraceFieldSource, TraceTerminalClass, TraceTerminalHeader, TraceToolProposalSummary, decode,
-    encode, encode_fact, header, params, storage, value_source,
+    TraceFieldSource, TraceTerminalClass, TraceTerminalHeader, decode, encode, encode_fact, header,
+    params, storage, value_source,
 };
 use crate::observation::trace::{TraceLocation, TracePreview, TraceToolOutcome};
 use crate::sqlite::statements::FixedStatements;
@@ -1253,26 +1253,6 @@ fn refresh_raw_bindings(
             .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
     } else {
         validate_unchanged_header(&summary)?;
-    }
-    let mut statement=connection.prepare_cached("SELECT block_index,observation_trace_proposal FROM canonical_tool_calls INDEXED BY canonical_tool_calls_observation_idx WHERE observation_ledger=?1 ORDER BY block_index").map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
-    let rows = statement
-        .query_map([position], |row| {
-            Ok((row.get::<_, u32>(0)?, row.get::<_, Option<Vec<u8>>>(1)?))
-        })
-        .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-    for row in rows {
-        let (block, bytes) = row.map_err(|error| storage(error.to_string()))?;
-        let mut proposal: TraceToolProposalSummary =
-            decode(&bytes.ok_or_else(|| storage("native proposal header unavailable"))?)?;
-        let mut changed = false;
-        for field in &mut proposal.fields {
-            changed |= prefer_original_raw(connection, conversation, field)?;
-        }
-        if changed {
-            connection.execute_cached("UPDATE canonical_tool_calls SET observation_trace_proposal=?3 WHERE observation_ledger=?1 AND block_index=?2",params![position,block,encode(&proposal)?]).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
-        } else {
-            validate_unchanged_header(&proposal)?;
-        }
     }
     Ok(())
 }

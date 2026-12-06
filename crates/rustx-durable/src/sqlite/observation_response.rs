@@ -320,7 +320,8 @@ impl Reader<'_> {
         self.ledger(position);
         let role: Option<String> = self.connection.prepare_cached("SELECT json_extract(header_json,'$.role') FROM transcript_entries INDEXED BY transcript_entries_ledger_idx WHERE ledger_position=?1 AND ledger_position IS NOT NULL AND position=?2 AND journal_position<=?3").and_then(|mut statement| statement.query_row(params![position,cursor,self.cut.read.journal], |row| row.get(0))).optional().map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?;
         let role = role.ok_or_else(|| storage("native member message header unavailable"))?;
-        let proposal: Option<u64> = self.connection.prepare_cached("SELECT observation_ledger FROM canonical_tool_calls INDEXED BY canonical_tool_calls_result_ledger_idx WHERE result_ledger_position=?1 AND result_ledger_position IS NOT NULL").and_then(|mut statement| statement.query_row([position], |row| row.get(0))).optional().map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?;
+        let proposal =
+            crate::sqlite::canonical::tools::result_assistant_position(self.connection, position)?;
         if role == "tool" && proposal.is_none() {
             return Err(storage("native Tool member owner unavailable"));
         }

@@ -520,7 +520,8 @@ impl ObservationStore for SqliteConversationStore {
             return Ok(sequence
                 .map(|sequence| crate::observation::ResponseIdentitySource::Attempt { sequence }));
         };
-        let proposal:Option<u64>=connection.query_row("SELECT observation_ledger FROM canonical_tool_calls INDEXED BY canonical_tool_calls_result_ledger_idx WHERE result_ledger_position=?1 AND result_ledger_position IS NOT NULL",[position],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
+        let proposal =
+            crate::sqlite::canonical::tools::result_assistant_position(&connection, position)?;
         if let Some(proposal) = proposal {
             position = proposal;
         }

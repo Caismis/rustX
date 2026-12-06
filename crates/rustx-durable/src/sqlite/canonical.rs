@@ -12,6 +12,7 @@ use sha2::Digest;
 pub mod ledger;
 #[cfg(not(any(test, feature = "test-hooks")))]
 pub mod ledger;
+pub(super) mod tools;
 pub mod transcript;
 
 #[cfg(any(test, feature = "test-hooks"))]
@@ -49,7 +50,7 @@ use rustx_conversation::{SurfaceOp, SurfaceRevision};
 use rustx_types::events::types::RuntimeEventEnvelope;
 #[cfg(any(test, feature = "test-hooks"))]
 use rustx_types::message::types::AssistantContentBlock;
-use rustx_types::message::types::{ContentBlockIndex, MessageBlock};
+use rustx_types::message::types::MessageBlock;
 use rustx_types::observation::content::CanonicalContentLocator;
 use rustx_types::runtime::identity::{ConversationId, EventId, MessageId, ToolCallId};
 use sha2::Sha256;
@@ -75,139 +76,50 @@ pub fn tool_result_owner(
     call: &rustx_types::runtime::identity::ToolCallId,
     through: u64,
 ) -> Result<Option<crate::store::canonical::CanonicalToolResultOwner>, ConversationStoreError> {
-    type Row = (
-        String,
-        Option<String>,
-        String,
-        Option<u64>,
-        u32,
-        String,
-        bool,
-    );
-    // The occurrence index is derived from the primary ToolResult.
-    // Use the existing native decoder to retain its JSON, numeric and
-    // duplicate-field rules before trusting this row's Journal owner.
-    let (assistant, owner, stored_call, sequence, block, tool, valid_position): Row = connection
-        .query_row_cached(
-            "SELECT t.assistant_message_id,t.attempt_id,t.call_id,t.commit_sequence,
-                    t.block_index,t.tool_id,coalesce(m.position=t.result_ledger_position,0)
-                 FROM canonical_tool_calls t
-                 JOIN message_ledger m ON m.message_id=t.result_message_id
-                 WHERE t.result_message_id=?1",
-            [message.as_str()],
-            |row| {
-                Ok((
-                    row.get(0)?,
-                    row.get(1)?,
-                    row.get(2)?,
-                    row.get(3)?,
-                    row.get(4)?,
-                    row.get(5)?,
-                    row.get(6)?,
-                ))
-            },
-        )
-        .optional()
-        .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?
-        .ok_or_else(|| {
-            ConversationStoreError::InvalidReference("missing native ToolResult ownership".into())
-        })?;
     let body = load_message(connection, message)?;
-    if stored_call != call.as_str()
-        || !valid_position
-        || !matches!(body, MessageBlock::Tool(result)
-            if result.occurrence.assistant_message_id.as_str() == assistant.as_str()
-                && result.occurrence.block_index.get() == block
-                && result.tool_call_id.as_str() == stored_call.as_str()
-                && result.tool_id.as_str() == tool.as_str())
-    {
-        return Err(ConversationStoreError::InvalidReference(
-            "native ToolResult correlation or owner differs".into(),
-        ));
+    let MessageBlock::Tool(result) = body else {
+        return Err(storage("missing native ToolResult ownership"));
+    };
+    if result.tool_call_id != *call {
+        return Err(storage("native ToolResult correlation differs"));
     }
-    let Some(sequence) = sequence else {
-        if owner.is_some() {
-            return Err(ConversationStoreError::InvalidReference(
-                "native ToolResult has owner without commit".into(),
-            ));
-        }
+    let assistant_message_id = &result.occurrence.assistant_message_id;
+    let owner = load_message(connection, assistant_message_id)?;
+    let MessageBlock::Assistant(owner) = owner else {
+        return Err(storage("canonical Tool owner is not an Assistant"));
+    };
+    let (_, proposal) = tools::call_at(&owner, result.occurrence.block_index)?;
+    if proposal.id != result.tool_call_id || proposal.tool_id != result.tool_id {
+        return Err(storage("native ToolResult correlation or owner differs"));
+    }
+    let Some(event) = tools::assistant_commit(connection, assistant_message_id)? else {
         return Ok(None);
     };
-    if sequence > through {
+    if event.sequence > through {
         return Err(ConversationStoreError::InvalidReference(
             "native Assistant commit is after the recovery fact".into(),
         ));
     }
-    let assistant = MessageId::new(assistant);
-    let attempt = verified_assistant_commit(connection, &assistant, sequence, owner.as_deref())?;
-    Ok(attempt.map(
+    Ok(event.attempt_id.map(
         |attempt_id| crate::store::canonical::CanonicalToolResultOwner {
-            assistant_message_id: assistant,
+            assistant_message_id: assistant_message_id.clone(),
             attempt_id,
         },
     ))
 }
 
-/// The attempt that committed a canonical Assistant with physical Tool calls,
-/// from the canonical Tool-call index verified against its exact Journal
-/// `AssistantMessageCommitted` fact.
 pub fn assistant_owner(
     connection: &Connection,
     assistant: &MessageId,
 ) -> Result<Option<rustx_types::runtime::identity::AttemptId>, ConversationStoreError> {
-    let row: Option<(Option<String>, Option<u64>)> = connection
-        .query_row_cached(
-            "SELECT attempt_id,commit_sequence FROM canonical_tool_calls
-             WHERE assistant_message_id=?1 ORDER BY block_index LIMIT 1",
-            [assistant.as_str()],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .optional()
-        .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-    match row {
-        None | Some((None, None)) => Ok(None),
-        Some((Some(_), None)) => Err(ConversationStoreError::InvalidReference(
-            "native Assistant has owner without commit".into(),
-        )),
-        Some((owner, Some(sequence))) => {
-            verified_assistant_commit(connection, assistant, sequence, owner.as_deref())
-        }
-    }
-}
-
-fn verified_assistant_commit(
-    connection: &Connection,
-    assistant: &MessageId,
-    sequence: u64,
-    owner: Option<&str>,
-) -> Result<Option<rustx_types::runtime::identity::AttemptId>, ConversationStoreError> {
-    let json: Option<String> = connection
-        .query_row_cached(
-            "SELECT event_json FROM events WHERE sequence=?1",
-            [crate::sqlite::seq_to_i64(sequence)?],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-    let Some(json) = json else {
-        return Err(ConversationStoreError::InvalidReference(
-            "missing native Assistant commit".into(),
-        ));
-    };
-    let event: RuntimeEventEnvelope = crate::sqlite::decode(&json, "Assistant commit")?;
-    if event.sequence != sequence
-        || event
-            .attempt_id
-            .as_ref()
-            .map(rustx_types::runtime::identity::AttemptId::as_str)
-            != owner
-        || !matches!(&event.event, rustx_types::events::types::RuntimeEvent::AssistantMessageCommitted { message_id, .. } if message_id == assistant)
+    let message = load_message(connection, assistant)?;
+    if matches!(message, MessageBlock::Assistant(ref owner) if tools::calls(owner).next().is_some())
     {
-        return Err(ConversationStoreError::InvalidReference(
-            "native ToolResult owner disagrees with Journal".into(),
-        ));
+        return Ok(
+            tools::assistant_commit(connection, assistant)?.and_then(|event| event.attempt_id)
+        );
     }
-    Ok(event.attempt_id)
+    Ok(None)
 }
 
 impl CanonicalStore for SqliteConversationStore {
@@ -473,12 +385,6 @@ impl CanonicalStore for SqliteConversationStore {
                     .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
                 let _ = optional_display_layout(&transaction, || {
                     observation::index::index_message(&transaction, message, Some(position))?;
-                    observation_trace::index_proposals(
-                        &transaction,
-                        &self.conversation_id,
-                        position,
-                        message,
-                    )?;
                     observation_trace::index_canonical(
                         &transaction,
                         &self.conversation_id,
@@ -641,33 +547,10 @@ impl CanonicalStore for SqliteConversationStore {
             ));
         }
         let connection = self.lock()?;
-        let mut query = connection.prepare_cached("SELECT CASE WHEN octet_length(assistant_message_id)<=4096 THEN assistant_message_id END, block_index, CASE WHEN octet_length(call_id)<=4096 THEN call_id END FROM canonical_tool_calls INDEXED BY canonical_tool_calls_pending WHERE result_message_id IS NULL ORDER BY assistant_message_id,block_index LIMIT ?1").map_err(|e| storage(e.to_string()))?;
-        let rows = query
-            .query_map([limit], |r| {
-                Ok((
-                    r.get::<_, Option<String>>(0)?,
-                    r.get::<_, u32>(1)?,
-                    r.get::<_, Option<String>>(2)?,
-                ))
-            })
-            .map_err(|e| storage(e.to_string()))?;
-        rows.map(|row| {
-            let (id, block, wire) = row.map_err(|e| storage(e.to_string()))?;
-            Ok((
-                rustx_types::message::types::ToolCallOccurrenceRef::new(
-                    MessageId::new(id.ok_or_else(|| {
-                        crate::context_resources::bound(
-                            "canonical occurrence identity exceeds bound",
-                        )
-                    })?),
-                    ContentBlockIndex::new(block),
-                ),
-                ToolCallId::new(wire.ok_or_else(|| {
-                    crate::context_resources::bound("canonical wire correlation exceeds bound")
-                })?),
-            ))
-        })
-        .collect()
+        Ok(tools::pending(&connection, 0, i64::MAX as u64, limit)?
+            .into_iter()
+            .map(|(_, occurrence, call)| (occurrence, call))
+            .collect())
     }
     fn load_head(&self) -> Result<DurableConversationHead, ConversationStoreError> {
         self.read_transaction(|transaction| {
@@ -1203,16 +1086,10 @@ impl CanonicalStore for SqliteConversationStore {
             // Associations are mutable as later Tool results commit. Keep only
             // results whose canonical message belonged to this captured cut.
             for tool in &mut tool_calls {
-                let result: Option<(String, i64)> = connection.query_row(
-                    "SELECT m.message_id,t.position FROM canonical_tool_calls c
-                     JOIN message_ledger m ON m.message_id=c.result_message_id
-                     JOIN transcript_entries t ON t.native_reference_kind='message' AND t.native_reference_id=m.message_id
-                     WHERE c.assistant_message_id=?1 AND c.block_index=?2",
-                    params![tool.message_id.as_str(), tool.block_index.get()],
-                    |row| Ok((row.get(0)?,row.get(1)?))).optional().map_err(|e| storage(e.to_string()))?;
+                let result =
+                    tools::result_transcript(&connection, &tool.message_id, tool.block_index)?;
                 if result.is_some_and(|(id, pos)| {
-                    pos > i64::try_from(cut.bootstrap_through).expect("validated transcript prefix")
-                        && !allowed.contains(id.as_str())
+                    pos > cut.bootstrap_through && !allowed.contains(id.as_str())
                 }) {
                     tool.result = None;
                 }

@@ -286,64 +286,6 @@ fn bounded_response_page_keeps_execution_hole_and_selected_source_validation() {
 }
 
 #[test]
-fn bounded_response_page_keeps_tool_and_assistant_owners_distinct_from_aliases() {
-    let (store, attempt, proposal, call) = original_tool_before_result();
-    commit_original_tool_result(
-        &store,
-        &attempt,
-        &proposal,
-        &call,
-        &original_success_tool_result(),
-    );
-    response_message(&store, &attempt, "tool-final");
-    response_complete(&store, &attempt);
-    let cut = store.observation_read_cut().unwrap();
-    assert_response_page_oracle(&store, &cut);
-    let other = response_start(&store, "other-owner");
-    response_message(&store, &other, "other-final");
-    response_complete(&store, &other);
-    let cut = store.observation_read_cut().unwrap();
-    let position = store
-        .message_ledger_position(&MessageId::new("other-final"))
-        .unwrap()
-        .unwrap();
-    let mut page = response_page_at(&store, &cut);
-    page.entries.retain(|entry| matches!(&entry.item, crate::observation::transcript::RuntimeClientTranscriptItem::Message { message: MessageBlock::Assistant(message) } if message.id.as_str() == "other-final"));
-    page.deferred_entries.clear();
-    assert_eq!(page.entries.len(), 1);
-    // Read the native page before corrupting the alias: tool header enrichment
-    // independently refuses a result alias that points at an Assistant body.
-    // Preserve the old distinction even when a result alias points at an
-    // Assistant row: response source follows it, process membership does not.
-    store
-        .lock()
-        .unwrap()
-        .execute(
-            "UPDATE canonical_tool_calls SET result_ledger_position=?1",
-            [position],
-        )
-        .unwrap();
-    let mut original = page.clone();
-    crate::response_completed::native_oracle_decorate_through(
-        &store,
-        &mut original,
-        cut.read.journal,
-    )
-    .unwrap();
-    crate::response_completed::decorate_through(&store, &mut page, cut.read.journal).unwrap();
-    assert_eq!(page, original);
-    assert_eq!(
-        page.entries[0]
-            .turn_process
-            .as_ref()
-            .unwrap()
-            .attempt_id
-            .as_ref(),
-        Some(&other)
-    );
-}
-
-#[test]
 fn bounded_response_page_does_not_read_retry_for_running_response() {
     for deferred in [false, true] {
         let store = store();

@@ -500,27 +500,10 @@ pub fn create_schema(connection: &mut Connection) -> Result<(), ConversationStor
             CREATE INDEX IF NOT EXISTS message_ledger_first_human_idx ON message_ledger(position) WHERE ordinary_human=1;
             CREATE UNIQUE INDEX IF NOT EXISTS message_ledger_identity_position_idx ON message_ledger(position,message_id);
             CREATE UNIQUE INDEX IF NOT EXISTS message_ledger_native_transcript_idx ON message_ledger(native_transcript) WHERE native_transcript IS NOT NULL;
-            CREATE TABLE IF NOT EXISTS canonical_tool_calls (
-                observation_trace_proposal BLOB CHECK(observation_trace_proposal IS NULL OR length(observation_trace_proposal)<=16384),
-                observation_ledger INTEGER NOT NULL,observation_tool_ordinal INTEGER NOT NULL,observation_call_id TEXT,observation_tool_id TEXT,observation_name TEXT NOT NULL, result_ledger_position INTEGER,
-                block_index INTEGER NOT NULL CHECK(block_index >= 0),
-                assistant_message_id TEXT NOT NULL REFERENCES message_ledger(message_id),
-                assistant_ledger_position INTEGER NOT NULL REFERENCES message_ledger(position),
-                call_id TEXT NOT NULL,
-                tool_id TEXT NOT NULL,
-                attempt_id TEXT,
-                commit_sequence INTEGER,
-                result_message_id TEXT UNIQUE REFERENCES message_ledger(message_id),
-                PRIMARY KEY(assistant_message_id,block_index),
-                UNIQUE(assistant_message_id,call_id),
-                FOREIGN KEY(assistant_ledger_position,assistant_message_id) REFERENCES message_ledger(position,message_id)
-            );
-            CREATE UNIQUE INDEX IF NOT EXISTS canonical_tool_calls_observation_idx ON canonical_tool_calls(observation_ledger,block_index);
-            CREATE UNIQUE INDEX IF NOT EXISTS canonical_tool_calls_result_ledger_idx ON canonical_tool_calls(result_ledger_position) WHERE result_ledger_position IS NOT NULL;
-            CREATE INDEX IF NOT EXISTS canonical_tool_calls_scope_idx ON canonical_tool_calls(attempt_id,call_id,commit_sequence,assistant_message_id,block_index);
-            CREATE INDEX IF NOT EXISTS canonical_tool_calls_call_ledger_idx ON canonical_tool_calls(call_id,assistant_ledger_position,block_index);
-            CREATE INDEX IF NOT EXISTS canonical_tool_calls_pending
-                ON canonical_tool_calls(assistant_message_id,block_index) WHERE result_message_id IS NULL;
+            CREATE UNIQUE INDEX IF NOT EXISTS message_ledger_tool_result_idx ON message_ledger(
+                json_extract(message_json,'$.occurrence.assistant_message_id'),
+                json_extract(message_json,'$.occurrence.block_index')
+            ) WHERE CASE WHEN json_valid(message_json) THEN json_extract(message_json,'$.role') END='tool';
             CREATE TABLE IF NOT EXISTS bootstrap_identity (
                 occupancy_observation BLOB CHECK(occupancy_observation IS NULL OR length(occupancy_observation)<=16384),
                 id INTEGER PRIMARY KEY CHECK(id=1),

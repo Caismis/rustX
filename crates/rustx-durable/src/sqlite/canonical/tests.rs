@@ -1,6 +1,5 @@
 //! Canonical ledger, surface, and transcript regressions of the SQLite store.
 
-use crate::sqlite::canonical::transcript::*;
 use crate::sqlite::test_support::*;
 use crate::sqlite::*;
 use crate::{CanonicalStore, InboxStore, JournalStore, ObservationStore, ProjectionStore};
@@ -182,19 +181,20 @@ fn transcript_tool_reads_seek_occurrences_and_result_message_indexes() {
     let store = store();
     let connection = store.conn.lock().unwrap();
     let plan = connection
-        .prepare(&format!("EXPLAIN QUERY PLAN {TRANSCRIPT_TOOLS_SQL}"))
+        .prepare(&format!(
+            "EXPLAIN QUERY PLAN {}",
+            super::tools::RESULT_POSITION
+        ))
         .unwrap()
-        .query_map(["assistant"], |row| row.get::<_, String>(3))
+        .query_map(rusqlite::params!["assistant", 0], |row| {
+            row.get::<_, String>(3)
+        })
         .unwrap()
         .collect::<Result<Vec<_>, _>>()
         .unwrap()
         .join("\n");
     assert!(
-        plan.contains("SEARCH c USING INDEX sqlite_autoindex_canonical_tool_calls_2"),
-        "{plan}"
-    );
-    assert!(
-        plan.contains("SEARCH l USING INDEX sqlite_autoindex_message_ledger_1"),
+        plan.contains("SEARCH message_ledger USING INDEX message_ledger_tool_result_idx"),
         "{plan}"
     );
     assert!(

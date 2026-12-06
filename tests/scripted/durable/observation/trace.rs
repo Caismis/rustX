@@ -676,16 +676,16 @@ fn t08_t14_t15_t19_trace_arguments_preserve_original_raw_spelling_and_missing_fr
     store.initialize_lineage(&seed).unwrap();
     let original = store.load_canonical().unwrap();
     let cut = store.observation_read_cut().unwrap();
-    store
-        .lock()
-        .unwrap()
-        .authorizer(Some(deny_trace_original_columns))
-        .unwrap();
     let proposal = store
         .observation_trace_tool_proposal(&cut, &trace_raw_occurrence())
         .unwrap();
     let reference = trace_arguments_reference(&proposal.fields);
     assert_eq!(reference.representation, ContentRepresentation::RawJsonUtf8);
+    store
+        .lock()
+        .unwrap()
+        .authorizer(Some(deny_trace_original_columns))
+        .unwrap();
     let canonical = store.observation_trace_canonical_summary(&cut, 1).unwrap();
     assert_eq!(
         trace_arguments_reference(&canonical.calls[0].fields),
@@ -803,11 +803,9 @@ fn t08_t10_t14_t19_published_trace_raw_fields_bind_after_original_retention() {
     let store = store();
     let (message, raw, committed) = trace_commit_raw_publication(&store);
     let cut = store.observation_read_cut().unwrap();
-    let bytes: Vec<u8> = store.lock().unwrap().query_row(
-        "SELECT observation_trace_proposal FROM canonical_tool_calls WHERE observation_ledger=1 AND block_index=0", [], |row| row.get(0),
-    ).unwrap();
-    let captured: crate::durable::observation::TraceToolProposalSummary =
-        serde_json::from_slice(&bytes).unwrap();
+    let captured = store
+        .observation_trace_tool_proposal(&cut, &trace_raw_occurrence())
+        .unwrap();
     let reference = trace_arguments_reference(&captured.fields);
     assert_eq!(reference.representation, ContentRepresentation::RawJsonUtf8);
     assert_eq!(reference.readable_end, u64::try_from(raw.len()).unwrap());
@@ -1675,14 +1673,13 @@ fn t08_t12_t19_native_request_summary_survives_large_original_canonical_input() 
 }
 
 #[test]
-fn trace_unchanged_bindings_do_not_rewrite_summaries_or_proposals() {
+fn trace_unchanged_bindings_do_not_rewrite_summaries_() {
     use crate::durable::sqlite::test_support::{response_message, response_start};
     let store = store();
     store.initialize(&[]).unwrap();
     store.lock().unwrap().execute_batch(
         "CREATE TEMP TABLE trace_writes(kind TEXT);
-         CREATE TEMP TRIGGER count_summary AFTER UPDATE OF observation_trace_summary ON message_ledger BEGIN INSERT INTO trace_writes VALUES('summary'); END;
-         CREATE TEMP TRIGGER count_proposal AFTER UPDATE OF observation_trace_proposal ON canonical_tool_calls BEGIN INSERT INTO trace_writes VALUES('proposal'); END;"
+         CREATE TEMP TRIGGER count_summary AFTER UPDATE OF observation_trace_summary ON message_ledger BEGIN INSERT INTO trace_writes VALUES('summary'); END;"
     ).unwrap();
     let attempt = response_start(&store, "unchanged-trace");
     response_message(&store, &attempt, "unchanged-trace-message");
@@ -1700,22 +1697,27 @@ fn trace_unchanged_bindings_do_not_rewrite_summaries_or_proposals() {
     let connection = store.lock().unwrap();
     connection.execute_batch(
         "CREATE TEMP TABLE trace_writes(kind TEXT);
-         CREATE TEMP TRIGGER count_summary AFTER UPDATE OF observation_trace_summary ON message_ledger BEGIN INSERT INTO trace_writes VALUES('summary'); END;
-         CREATE TEMP TRIGGER count_proposal AFTER UPDATE OF observation_trace_proposal ON canonical_tool_calls BEGIN INSERT INTO trace_writes VALUES('proposal'); END;"
+         CREATE TEMP TRIGGER count_summary AFTER UPDATE OF observation_trace_summary ON message_ledger BEGIN INSERT INTO trace_writes VALUES('summary'); END;"
     ).unwrap();
-    let before: (Vec<u8>,Vec<u8>) = connection.query_row(
-        "SELECT m.observation_trace_summary,c.observation_trace_proposal FROM message_ledger m JOIN canonical_tool_calls c ON c.observation_ledger=m.position WHERE m.position=1 AND c.block_index=0", [],
-        |row| Ok((row.get(0)?,row.get(1)?)),
-    ).unwrap();
+    let before: Vec<u8> = connection
+        .query_row(
+            "SELECT observation_trace_summary FROM message_ledger WHERE position=1",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
     observation_trace::settle_fields(&connection, &committed).unwrap();
     let writes: u64 = connection
         .query_row("SELECT count(*) FROM trace_writes", [], |row| row.get(0))
         .unwrap();
     assert_eq!(writes, 0);
-    let after: (Vec<u8>,Vec<u8>) = connection.query_row(
-        "SELECT m.observation_trace_summary,c.observation_trace_proposal FROM message_ledger m JOIN canonical_tool_calls c ON c.observation_ledger=m.position WHERE m.position=1 AND c.block_index=0", [],
-        |row| Ok((row.get(0)?,row.get(1)?)),
-    ).unwrap();
+    let after: Vec<u8> = connection
+        .query_row(
+            "SELECT observation_trace_summary FROM message_ledger WHERE position=1",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
     assert_eq!(after, before);
     connection
         .execute(
@@ -1727,12 +1729,9 @@ fn trace_unchanged_bindings_do_not_rewrite_summaries_or_proposals() {
     connection
         .execute(
             "UPDATE message_ledger SET observation_trace_summary=?1 WHERE position=1",
-            [&before.0],
+            [&before],
         )
         .unwrap();
-    connection.execute("UPDATE canonical_tool_calls SET observation_trace_proposal=?1 WHERE observation_ledger=1", [b"[".as_slice()]).unwrap();
-    assert!(observation_trace::settle_fields(&connection, &committed).is_err());
-    connection.execute("UPDATE canonical_tool_calls SET observation_trace_proposal=?1 WHERE observation_ledger=1", [&before.1]).unwrap();
     observation_trace::settle_fields(&connection, &committed).unwrap();
     connection.execute("DELETE FROM content_frontiers WHERE source_kind='canonical' AND source_id=5 AND block_index=0 AND representation='r'", []).unwrap();
     assert!(observation_trace::settle_fields(&connection, &committed).is_err());

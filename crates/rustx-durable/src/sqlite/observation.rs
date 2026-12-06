@@ -13,7 +13,8 @@ pub(super) mod canonical_blocks;
 pub mod index;
 mod store;
 use super::{
-    Connection, ConversationStoreError, OptionalExtension, nonnegative, params, seq_to_i64, storage,
+    Connection, ConversationStoreError, OptionalExtension, canonical, nonnegative, params,
+    seq_to_i64, storage,
 };
 use crate::observation::transcript::RuntimeClientTranscriptEntry;
 use crate::observation::{
@@ -964,36 +965,35 @@ fn tools_by_locator_at(
     }
     let assistant = tool_owner(connection, at, position, offset, known)?;
     let message = canonical_blocks::load(connection, position)?;
-    let mut statement=connection.prepare_cached("SELECT c.block_index,c.observation_call_id,c.observation_tool_id,h.header_json FROM canonical_tool_calls c INDEXED BY canonical_tool_calls_observation_idx LEFT JOIN transcript_entries h ON h.ledger_position=c.result_ledger_position AND h.position<=?5 AND h.ledger_position<=?3 AND h.journal_position<=?6 WHERE c.observation_ledger=?1 AND c.block_index>=?2 ORDER BY c.block_index LIMIT ?4").map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
-    let rows = statement
-        .query_map(
-            params![
-                position,
-                seq_to_i64(offset)?,
-                seq_to_i64(at.ledger_through)?,
-                limit + 1,
-                seq_to_i64(at.read.transcript)?,
-                seq_to_i64(at.read.journal)?
-            ],
-            |row| {
-                Ok((
-                    row.get::<_, u32>(0)?,
-                    row.get::<_, Option<String>>(1)?,
-                    row.get::<_, Option<String>>(2)?,
-                    row.get::<_, Option<Vec<u8>>>(3)?,
-                ))
-            },
-        )
-        .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
+    let MessageBlock::Assistant(owner) = &message else {
+        return Err(storage("canonical Tool owner is not an Assistant"));
+    };
     let mut headers = Vec::new();
     let mut more = false;
     let mut remaining = 786_432usize - 1024;
-    for row in rows {
-        let (index, call_id, tool_id, result) = row.map_err(|error| storage(error.to_string()))?;
+    for (index, proposal) in
+        canonical::tools::calls(owner).filter(|(index, _)| *index as u64 >= offset)
+    {
         if headers.len() == limit {
             more = true;
             break;
         }
+        let index = u32::try_from(index).map_err(|_| storage("Tool block index overflow"))?;
+        let block = rustx_types::message::types::ContentBlockIndex::new(index);
+        let call_id = (proposal.id.as_str().len() <= 256).then(|| proposal.id.clone());
+        let tool_id = (proposal.tool_id.as_str().len() <= 256).then(|| proposal.tool_id.clone());
+        let result_position = canonical::tools::result_position(connection, &owner.id, block)?;
+        let result: Option<Vec<u8>> = if let Some(position) =
+            result_position.filter(|position| *position <= at.ledger_through)
+        {
+            connection.query_row_cached(
+                "SELECT header_json FROM transcript_entries WHERE ledger_position=?1 AND position<=?2 AND journal_position<=?3",
+                params![position, seq_to_i64(at.read.transcript)?, seq_to_i64(at.read.journal)?],
+                |row| row.get(0),
+            ).optional().map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?.flatten()
+        } else {
+            None
+        };
         if result
             .as_ref()
             .is_some_and(|bytes| bytes.len() > HEADER_ENCODED_MAX)
@@ -1012,8 +1012,8 @@ fn tools_by_locator_at(
         }
         let header = crate::observation::ToolAssociationHeader {
             block_index: rustx_types::message::types::ContentBlockIndex::new(index),
-            call_id: call_id.map(rustx_types::runtime::identity::ToolCallId::new),
-            tool_id: tool_id.map(rustx_types::runtime::identity::ToolId::new),
+            call_id,
+            tool_id,
             call,
             result: result
                 .map(|bytes| {
@@ -1240,12 +1240,16 @@ pub fn tool_occurrence(
     cut: &ObservationReadCut,
 ) -> Result<Option<rustx_types::message::types::ToolCallOccurrenceRef>, ConversationStoreError> {
     validate(connection, conversation, cut)?;
-    let value: Option<(String,u32)> = connection.query_row("SELECT c.assistant_message_id,c.block_index FROM canonical_tool_calls c INDEXED BY canonical_tool_calls_scope_idx CROSS JOIN message_ledger l ON l.message_id=c.assistant_message_id WHERE c.attempt_id=?1 AND c.call_id=?2 AND c.commit_sequence<=?3 AND l.position<=?4 ORDER BY c.commit_sequence DESC LIMIT 1",params![attempt.as_str(),call.as_str(),seq_to_i64(cut.read.journal)?,seq_to_i64(cut.ledger_through)?],|row|Ok((row.get(0)?,row.get(1)?))).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
-    Ok(value.map(|(message, index)| {
-        rustx_types::message::types::ToolCallOccurrenceRef::new(
-            rustx_types::runtime::identity::MessageId::new(message),
-            rustx_types::message::types::ContentBlockIndex::new(index),
-        )
+    let value = canonical::tools::scoped_call(
+        connection,
+        attempt,
+        call,
+        cut.read.journal,
+        cut.ledger_through,
+        None,
+    )?;
+    Ok(value.map(|(message, _, index)| {
+        rustx_types::message::types::ToolCallOccurrenceRef::new(message, index)
     }))
 }
 
@@ -1262,32 +1266,52 @@ pub fn tool_occurrence_receipt(
         | RuntimeEvent::ToolExecutionCompleted { tool_call_id, .. }
         | RuntimeEvent::ToolExecutionFailed { tool_call_id, .. } => tool_call_id,
         RuntimeEvent::ToolMessageCommitted { message_id, .. } => {
-            let value:Option<(u64,u32,u64)>=connection.query_row_cached("SELECT observation_ledger,block_index,observation_tool_ordinal FROM canonical_tool_calls INDEXED BY canonical_tool_calls_result_ledger_idx WHERE result_ledger_position=(SELECT position FROM message_ledger WHERE message_id=?1)",[message_id.as_str()],|row|Ok((row.get(0)?,row.get(1)?,row.get(2)?))).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
-            return Ok(value.map(|(ledger_position, index, tool_ordinal)| {
-                rustx_types::events::types::ToolObservationOccurrence {
-                    tool_ordinal,
-                    ledger_position,
-                    block_index: rustx_types::message::types::ContentBlockIndex::new(index),
-                }
-            }));
+            let occurrence: Option<(u64,u32)> = connection.query_row_cached(
+                "SELECT a.position,json_extract(r.message_json,'$.occurrence.block_index')
+                 FROM message_ledger r JOIN message_ledger a ON a.message_id=json_extract(r.message_json,'$.occurrence.assistant_message_id')
+                 WHERE r.message_id=?1 AND json_extract(r.message_json,'$.role')='tool'", [message_id.as_str()],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            ).optional().map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
+            return occurrence
+                .map(|(position, index)| {
+                    occurrence_at(
+                        connection,
+                        position,
+                        rustx_types::message::types::ContentBlockIndex::new(index),
+                    )
+                })
+                .transpose();
         }
         _ => return Ok(None),
     };
     let Some(attempt) = &event.attempt_id else {
         return Ok(None);
     };
-    let value: Option<(u64, u32, u64)> = connection.query_row_cached(
-        "SELECT l.position,c.block_index,c.observation_tool_ordinal FROM canonical_tool_calls c INDEXED BY canonical_tool_calls_scope_idx CROSS JOIN message_ledger l ON l.message_id=c.assistant_message_id WHERE c.attempt_id=?1 AND c.call_id=?2 AND c.commit_sequence<=?3 ORDER BY c.commit_sequence DESC LIMIT 1",
-        params![attempt.as_str(), call.as_str(), seq_to_i64(event.sequence)?],
-        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-    ).optional().map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?;
-    Ok(value.map(|(ledger_position, index, tool_ordinal)| {
-        rustx_types::events::types::ToolObservationOccurrence {
-            tool_ordinal,
-            ledger_position,
-            block_index: rustx_types::message::types::ContentBlockIndex::new(index),
-        }
-    }))
+    let value = canonical::tools::scoped_call(
+        connection,
+        attempt,
+        call,
+        event.sequence,
+        i64::MAX as u64,
+        None,
+    )?;
+    value
+        .map(|(_, position, index)| occurrence_at(connection, position, index))
+        .transpose()
+}
+
+fn occurrence_at(
+    connection: &Connection,
+    ledger_position: u64,
+    block_index: rustx_types::message::types::ContentBlockIndex,
+) -> Result<rustx_types::events::types::ToolObservationOccurrence, ConversationStoreError> {
+    let owner = canonical::tools::assistant(connection, ledger_position)?;
+    let (tool_ordinal, _) = canonical::tools::call_at(&owner, block_index)?;
+    Ok(rustx_types::events::types::ToolObservationOccurrence {
+        tool_ordinal,
+        ledger_position,
+        block_index,
+    })
 }
 
 /// Ordinary user messages in first-appearance order through a Surface revision.

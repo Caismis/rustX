@@ -940,10 +940,6 @@ fn persist_event_isolated(
         .transpose()?
         .flatten();
     let statistics_available = !statistics_required || aggregate_facts.is_some();
-    if let RuntimeEvent::AssistantMessageCommitted { message_id, .. } = &event.event {
-        transaction.execute_cached("UPDATE canonical_tool_calls SET attempt_id=?1,commit_sequence=?2 WHERE assistant_message_id=?3",params![event.attempt_id.as_ref().map(rustx_types::runtime::identity::AttemptId::as_str),sequence,message_id.as_str()]).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
-    }
-
     // Publish only native canonical ownership resolved in this append transaction.
     let assistant_available = if let RuntimeEvent::AssistantMessageCommitted {
         message_id, ..

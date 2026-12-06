@@ -12,7 +12,7 @@ use crate::sqlite::request::snapshot::{
 use crate::sqlite::test_support::{assert_projection_receipt_head, observation_projection_input};
 use crate::sqlite::test_support::{
     commit_original_tool_result, derived_enrichment_proposal, member_completed_lineage,
-    original_success_tool_result, original_tool_before_result,
+    original_success_tool_result,
 };
 use rustx_types::model::finish::ModelFinishReason;
 use rustx_types::runtime::identity::ToolId;
