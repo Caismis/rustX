@@ -299,8 +299,8 @@ fn journal_payload_mutations_disagreeing_with_owner_rows_are_rejected() {
         .lock()
         .unwrap()
         .execute(
-            "UPDATE events SET event_id='forged-request-start'
-             WHERE sequence=(SELECT sequence FROM events WHERE event_request_id=?1 AND event_kind='model_request_started')",
+            "UPDATE entries SET event_id='forged-request-start'
+             WHERE wire_sequence=(SELECT wire_sequence FROM entries WHERE event_request_id=?1 AND event_kind='model_request_started')",
             [fixture.request.request_id.as_str()],
         )
         .unwrap();
@@ -312,9 +312,9 @@ fn journal_payload_mutations_disagreeing_with_owner_rows_are_rejected() {
         .lock()
         .unwrap()
         .execute(
-            "UPDATE events
+            "UPDATE entries
              SET event_json=json_set(event_json,'$.event.owner.ordinal',1)
-             WHERE sequence=(SELECT sequence FROM events WHERE event_request_id=?1 AND event_kind='model_request_completed')",
+             WHERE wire_sequence=(SELECT wire_sequence FROM entries WHERE event_request_id=?1 AND event_kind='model_request_completed')",
             [fixture.request.request_id.as_str()],
         )
         .unwrap();
@@ -327,9 +327,9 @@ fn journal_payload_mutations_disagreeing_with_owner_rows_are_rejected() {
         .lock()
         .unwrap()
         .execute(
-            "UPDATE events
+            "UPDATE entries
              SET event_json=json_set(event_json,'$.event.request_id',?1)
-             WHERE sequence=(SELECT sequence FROM events WHERE event_call_id=?2 AND event_kind='auxiliary_call_settled')",
+             WHERE wire_sequence=(SELECT wire_sequence FROM entries WHERE event_call_id=?2 AND event_kind='auxiliary_call_settled')",
             params![replacement.as_str(), fixture.call.call_id.as_str()],
         )
         .unwrap();
@@ -341,9 +341,9 @@ fn journal_payload_mutations_disagreeing_with_owner_rows_are_rejected() {
         .lock()
         .unwrap()
         .execute(
-            "UPDATE events
+            "UPDATE entries
              SET event_json=json_remove(event_json,'$.event.request_evidence')
-             WHERE sequence=(SELECT sequence FROM events WHERE event_call_id=?1 AND event_kind='auxiliary_call_settled')",
+             WHERE wire_sequence=(SELECT wire_sequence FROM entries WHERE event_call_id=?1 AND event_kind='auxiliary_call_settled')",
             [fixture.call.call_id.as_str()],
         )
         .unwrap();
@@ -355,7 +355,7 @@ fn journal_payload_mutations_disagreeing_with_owner_rows_are_rejected() {
         .lock()
         .unwrap()
         .query_row(
-            "SELECT sequence FROM events WHERE event_request_id=?1 AND event_kind='model_request_started'",
+            "SELECT wire_sequence FROM entries WHERE event_request_id=?1 AND event_kind='model_request_started'",
             [fixture.request.request_id.as_str()],
             |row| row.get(0),
         )
@@ -365,7 +365,7 @@ fn journal_payload_mutations_disagreeing_with_owner_rows_are_rejected() {
         .lock()
         .unwrap()
         .query_row(
-            "SELECT event_json FROM events WHERE sequence=?1",
+            "SELECT event_json FROM entries WHERE wire_sequence=?1",
             [request_sequence],
             |row| row.get(0),
         )
@@ -376,7 +376,7 @@ fn journal_payload_mutations_disagreeing_with_owner_rows_are_rejected() {
         .lock()
         .unwrap()
         .execute(
-            "UPDATE events SET event_json=?1 WHERE sequence=?2",
+            "UPDATE entries SET event_json=?1 WHERE wire_sequence=?2",
             params![json, request_sequence],
         )
         .unwrap();

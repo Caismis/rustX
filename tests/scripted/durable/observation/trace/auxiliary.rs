@@ -391,7 +391,7 @@ fn captured_primary_trace_survives_later_auxiliary_and_primary_terminals() {
         .lock()
         .unwrap()
         .execute(
-            "UPDATE events SET event_json_digest=zeroblob(32) WHERE sequence=?1",
+            "UPDATE entries SET event_json_digest=zeroblob(32) WHERE wire_sequence=?1",
             [terminal.sequence],
         )
         .unwrap();
@@ -422,7 +422,7 @@ fn invalid_primary_journal_evidence_is_a_trace_read_failure() {
         .lock()
         .unwrap()
         .execute(
-            "UPDATE events SET event_json_digest=zeroblob(32) WHERE sequence=?1",
+            "UPDATE entries SET event_json_digest=zeroblob(32) WHERE wire_sequence=?1",
             [terminal.sequence],
         )
         .unwrap();
@@ -464,9 +464,9 @@ fn corrupt_primary_owner_cannot_be_filtered_into_an_empty_successful_page() {
         let (_, auxiliary_started) = auxiliary_start(&store, &call);
         let cut = store.observation_read_cut().unwrap();
         let mutation = if remove_owner {
-            "UPDATE events SET event_json=json_remove(event_json,'$.event.owner.identity') WHERE sequence=?1"
+            "UPDATE entries SET event_json=json_remove(event_json,'$.event.owner.identity') WHERE wire_sequence=?1"
         } else {
-            "UPDATE events SET event_json=json_set(event_json,'$.event.owner.identity.attempt_id','wrong-attempt') WHERE sequence=?1"
+            "UPDATE entries SET event_json=json_set(event_json,'$.event.owner.identity.attempt_id','wrong-attempt') WHERE wire_sequence=?1"
         };
         let changed = store
             .lock()
@@ -589,7 +589,7 @@ fn primary_trace_query_work_stays_bounded_across_dense_auxiliary_intervals() {
                 .lock()
                 .unwrap()
                 .execute_batch(
-                    "CREATE INDEX test_unscoped_trace_kind_idx ON events(observation_kind)
+                    "CREATE INDEX test_unscoped_trace_kind_idx ON entries(observation_kind)
                      WHERE observation_kind IS NOT NULL",
                 )
                 .unwrap();
@@ -598,11 +598,11 @@ fn primary_trace_query_work_stays_bounded_across_dense_auxiliary_intervals() {
                     .lock()
                     .unwrap()
                     .query_row(
-                        "SELECT sequence FROM events INDEXED BY test_unscoped_trace_kind_idx
-                     WHERE observation_kind='model_request_started' AND sequence<=?1
+                        "SELECT wire_sequence FROM entries INDEXED BY test_unscoped_trace_kind_idx
+                     WHERE observation_kind='model_request_started' AND wire_sequence<=?1
                        AND EXISTS(SELECT 1 FROM document_revisions d WHERE d.kind='request'
-                         AND d.position=events.sequence)
-                     ORDER BY sequence DESC LIMIT 1",
+                         AND d.scope=entries.conversation_id AND d.position=entries.position)
+                     ORDER BY wire_sequence DESC LIMIT 1",
                         [cut.read.journal],
                         |row| row.get::<_, u64>(0),
                     )

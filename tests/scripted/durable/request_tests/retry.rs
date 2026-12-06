@@ -209,7 +209,7 @@ fn uploaded_retry_deferred_identity_uses_the_same_original_anchor_as_its_locator
     );
     let frozen_retry_id = |position| -> String {
         store.lock().unwrap().query_row(
-            "SELECT json_extract(content,'$.retry_message_id') FROM document_revisions WHERE kind='request' AND position=?1", [position], |row| row.get(0),
+            "SELECT json_extract(content,'$.retry_message_id') FROM request_documents WHERE wire_sequence=?1", [position], |row| row.get(0),
         ).unwrap()
     };
     assert_eq!(frozen_retry_id(sequence), original.id().as_str());

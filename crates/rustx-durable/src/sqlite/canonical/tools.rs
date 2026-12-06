@@ -5,10 +5,10 @@ use rustx_types::{
     events::types::{RuntimeEvent, RuntimeEventEnvelope},
     message::types::{
         AssistantContentBlock, AssistantMessageBlock, ContentBlockIndex, MessageBlock,
-        ToolCallOccurrenceRef,
+        ToolCallOccurrenceRef, ToolMessageBlock,
     },
     runtime::identity::{AttemptId, MessageId, ToolCallId, TurnId},
-    tools::types::ToolCall,
+    tools::types::{ToolCall, ToolExecutionResult},
 };
 
 use crate::{ConversationStoreError, sqlite::statements::FixedStatements as _};
@@ -21,6 +21,35 @@ pub const RESULT_POSITION: &str = "SELECT message_ordinal FROM entries
     AND json_extract(message_json,'$.occurrence.block_index')=?2";
 
 const RESULT_OWNER: &str = "tool result does not name a matching canonical Assistant call";
+
+#[derive(serde::Serialize)]
+pub(super) struct ExecutionResultReference {
+    position: u64,
+    digest: String,
+}
+
+pub(super) fn completed_result(
+    connection: &Connection,
+    message: &ToolMessageBlock,
+) -> Result<Option<ExecutionResultReference>, ConversationStoreError> {
+    let occurrence = &message.occurrence;
+    let recorded: Option<(u64, String, String)> = connection.query_row_cached(
+        "SELECT e.position,e.event_json->'$.event.result',rustx_content_digest(e.event_json->'$.event.result')
+         FROM entries e INDEXED BY entries_journal_observation_tool_lifecycle_idx
+         JOIN entries a ON a.message_ordinal=e.observation_tool_ledger AND a.conversation_id=e.conversation_id
+         WHERE a.message_id=?1 AND e.observation_tool_block=?2 AND e.observation_tool_phase=2
+           AND e.event_kind='tool_execution_completed' AND e.event_tool_call_id=?3
+           AND e.event_json->>'$.event.tool_id'=?4 AND json_type(e.event_json,'$.event.result')='object'
+         ORDER BY e.wire_sequence DESC LIMIT 1",
+        params![occurrence.assistant_message_id.as_str(), occurrence.block_index.get(), message.tool_call_id.as_str(), message.tool_id.as_str()],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    ).optional().map_err(|error| sqlite_error(&error, error.to_string()))?;
+    let Some((position, json, digest)) = recorded else {
+        return Ok(None);
+    };
+    let result: ToolExecutionResult = super::super::decode(&json, "completed Tool result")?;
+    Ok((result == *message.result).then_some(ExecutionResultReference { position, digest }))
+}
 
 pub fn calls(assistant: &AssistantMessageBlock) -> impl Iterator<Item = (usize, &ToolCall)> {
     assistant
@@ -60,9 +89,9 @@ pub fn assistant_commit(
 ) -> Result<Option<RuntimeEventEnvelope>, ConversationStoreError> {
     let row: Option<(u64, Option<String>, String)> = connection
         .query_row_cached(
-            "SELECT sequence,attempt_id,event_json FROM events
+            "SELECT wire_sequence,attempt_id,event_json FROM entries
              WHERE event_kind='assistant_message_committed' AND event_message_id=?1
-             ORDER BY sequence DESC LIMIT 1",
+             ORDER BY wire_sequence DESC LIMIT 1",
             [assistant.as_str()],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
@@ -91,19 +120,19 @@ pub fn scoped_call(
     connection
         .query_row_cached(
             concat!(
-                "SELECT m.message_id,m.message_ordinal,b.key FROM events e
+                "SELECT m.message_id,m.message_ordinal,b.key FROM entries e
                  CROSS JOIN entries m ON m.message_id=e.event_message_id
                  CROSS JOIN json_each(m.message_json,'$.content') b
                  WHERE e.attempt_key=",
                 crate::sqlite::event_owner_key::attempt_parameter!("?1"),
                 "
-                   AND e.event_kind='assistant_message_committed' AND e.sequence<=?3
+                   AND e.event_kind='assistant_message_committed' AND e.wire_sequence<=?3
                    AND m.message_ordinal<=?4 AND (?5 IS NULL OR e.turn_id=?5)
                    AND json_extract(m.message_json,'$.role')='assistant'
                    AND NOT coalesce(json_extract(m.message_json,'$.aborted'),0)
                    AND json_extract(b.value,'$.type')='tool_call'
                    AND json_extract(b.value,'$.id')=?2
-                 ORDER BY e.sequence DESC LIMIT 1"
+                 ORDER BY e.wire_sequence DESC LIMIT 1"
             ),
             params![
                 attempt.as_str(),

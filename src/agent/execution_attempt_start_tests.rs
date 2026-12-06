@@ -48,7 +48,7 @@ async fn first_turn_admission_failure_never_publishes_a_partial_start_or_calls_p
         store.initialize(&[]).unwrap();
         if second_member {
             rusqlite::Connection::open(&path).unwrap().execute_batch(
-                "CREATE TRIGGER reject_first_turn BEFORE INSERT ON events WHEN json_extract(NEW.event_json,'$.event.type')='turn_started' BEGIN SELECT RAISE(ABORT,'second admission member failure'); END;"
+                "CREATE TRIGGER reject_first_turn BEFORE INSERT ON entries WHEN json_extract(NEW.event_json,'$.event.type')='turn_started' BEGIN SELECT RAISE(ABORT,'second admission member failure'); END;"
             ).unwrap();
         } else {
             store.arm_fail_event_times(1);

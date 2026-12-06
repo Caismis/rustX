@@ -140,7 +140,7 @@ pub fn read(
     through: u64,
 ) -> Result<RequestReadSummary, ConversationStoreError> {
     let json: String = connection.query_row_cached(
-        "SELECT content->'$.summary' FROM document_revisions WHERE kind='request' AND key=?1 AND position<=?2
+        "SELECT content->'$.summary' FROM request_documents WHERE kind='request' AND key=?1 AND wire_sequence<=?2
          AND scope=(SELECT conversation_id FROM rustx_store WHERE id=1)",
         params![request.as_str(), through], |row| row.get(0),
     ).optional().map_err(|error| storage(error.to_string()))?
@@ -164,7 +164,7 @@ pub fn occupancy(
     if summary.context_window_tokens == 0 {
         return Ok(None);
     }
-    let sequence = super::request::document::position(connection, request)?
+    let sequence = super::request::document::wire_sequence(connection, request)?
         .ok_or_else(|| storage("native request reading position unavailable"))?;
     let system_tokens = crate::context_resources::bytes_to_tokens(summary.prompt_json_bytes);
     let tool_tokens = crate::context_resources::bytes_to_tokens(summary.tools_json_bytes);

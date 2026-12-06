@@ -16,51 +16,94 @@ use rustx_types::runtime::identity::{AttemptId, ConversationId, MessageId};
 
 pub(super) mod attempt_facts;
 
-pub const CUT_SQL: &str = "SELECT next_event_sequence,next_transcript_position,reading_mutation_revision,COALESCE((SELECT MAX(message_ordinal) FROM entries),0),CASE WHEN (surface_revision IS NULL)!=(surface_compaction_generation IS NULL) THEN NULL ELSE COALESCE(surface_revision,0) END,retained_transcript_count,next_inbound_sequence,pending_observation_count FROM rustx_store WHERE id=1";
+macro_rules! cut_sql {
+    ($additional:literal) => {
+        concat!("SELECT next_event_sequence,next_transcript_position,reading_mutation_revision,
+                 (SELECT message_ordinal FROM entries WHERE message_ordinal IS NOT NULL ORDER BY message_ordinal DESC),
+                 surface_revision,surface_compaction_generation,retained_transcript_count,
+                 next_inbound_sequence,pending_observation_count", $additional, " FROM rustx_store WHERE id=1")
+    };
+}
+
+pub const CUT_SQL: &str = cut_sql!("");
+pub(super) const CUT_WITH_INHERITED_SQL: &str =
+    cut_sql!(",(SELECT inherited_transcript_through FROM bootstrap_identity WHERE id=1)");
 
 pub fn cut(
     connection: &Connection,
     conversation: &ConversationId,
 ) -> Result<ConversationReadCut, ConversationStoreError> {
+    read_cut(connection, conversation, false).map(|(cut, _)| cut)
+}
+
+pub fn cut_with_inherited_transcript(
+    connection: &Connection,
+    conversation: &ConversationId,
+) -> Result<(ConversationReadCut, u64), ConversationStoreError> {
+    read_cut(connection, conversation, true)
+}
+
+fn read_cut(
+    connection: &Connection,
+    conversation: &ConversationId,
+    with_inherited_transcript: bool,
+) -> Result<(ConversationReadCut, u64), ConversationStoreError> {
+    let sql = if with_inherited_transcript {
+        CUT_WITH_INHERITED_SQL
+    } else {
+        CUT_SQL
+    };
     let (
         journal,
         transcript,
         mutation_revision,
         ledger_through,
         surface_revision,
+        compaction_generation,
         transcript_total,
         pending_through,
         pending_total,
-    ): (i64, i64, i64, i64, i64, i64, i64, i64) = connection
-        .prepare_cached(CUT_SQL)
-        .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?
-        .query_row([], |row| {
+        inherited_through,
+    ) = connection
+        .query_row_cached(sql, [], |row| {
             Ok((
                 row.get(0)?,
                 row.get(1)?,
                 row.get(2)?,
-                row.get(3)?,
-                row.get(4)?,
-                row.get(5)?,
+                row.get::<_, Option<i64>>(3)?,
+                row.get::<_, Option<i64>>(4)?,
+                row.get::<_, Option<i64>>(5)?,
                 row.get(6)?,
                 row.get(7)?,
+                row.get(8)?,
+                if with_inherited_transcript {
+                    row.get::<_, Option<u64>>(9)?
+                } else {
+                    None
+                },
             ))
         })
         .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-    Ok(ConversationReadCut {
-        conversation_id: conversation.clone(),
-        journal: nonnegative(journal, "read journal")?,
-        transcript: nonnegative(transcript, "read transcript")?,
-        mutation_revision: nonnegative(mutation_revision, "read mutation")?,
-        ledger_through: nonnegative(ledger_through, "read canonical ledger")?,
-        surface_revision: rustx_conversation::SurfaceRevision::new(nonnegative(
-            surface_revision,
-            "read surface revision",
-        )?),
-        transcript_total: nonnegative(transcript_total, "read transcript count")?,
-        pending_through: nonnegative(pending_through, "read pending frontier")?,
-        pending_total: nonnegative(pending_total, "read pending count")?,
-    })
+    if surface_revision.is_some() != compaction_generation.is_some() {
+        return Err(storage("read surface revision fields disagree"));
+    }
+    Ok((
+        ConversationReadCut {
+            conversation_id: conversation.clone(),
+            journal: nonnegative(journal, "read journal")?,
+            transcript: nonnegative(transcript, "read transcript")?,
+            mutation_revision: nonnegative(mutation_revision, "read mutation")?,
+            ledger_through: nonnegative(ledger_through.unwrap_or(0), "read canonical ledger")?,
+            surface_revision: rustx_conversation::SurfaceRevision::new(nonnegative(
+                surface_revision.unwrap_or(0),
+                "read surface revision",
+            )?),
+            transcript_total: nonnegative(transcript_total, "read transcript count")?,
+            pending_through: nonnegative(pending_through, "read pending frontier")?,
+            pending_total: nonnegative(pending_total, "read pending count")?,
+        },
+        inherited_through.unwrap_or(0),
+    ))
 }
 
 pub fn window_cut(
@@ -94,9 +137,9 @@ const OWNERS: &str = concat!(
     SELECT 0 AS source, p.provenance_ordinal AS ordering
     FROM document_revisions p WHERE p.kind='turn_provenance'
     UNION ALL
-    SELECT 1,sequence
-    FROM events INDEXED BY events_kind_idx
-    WHERE sequence<=?1 AND ",
+    SELECT 1,wire_sequence
+    FROM entries INDEXED BY entries_journal_kind_idx
+    WHERE wire_sequence<=?1 AND ",
     crate::sql!("event_kind"),
     "=x'0002'",
     "
@@ -127,7 +170,7 @@ fn location(
             "attempt_timed_out",
             "attempt_limit_exceeded",
         ] {
-            let fact:Option<(String,Option<String>)>=connection.query_row(concat!("SELECT event_id,event_message_id FROM events INDEXED BY events_attempt_kind_idx WHERE attempt_key = ", crate::sqlite::event_owner_key::attempt_parameter!("?1"), " AND event_kind=?2 AND sequence<=?3 ORDER BY sequence LIMIT 1"),params![id.attempt_id.as_str(),kind,cut.journal],|row|Ok((row.get(0)?,row.get(1)?))).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
+            let fact:Option<(String,Option<String>)>=connection.query_row(concat!("SELECT event_id,event_message_id FROM entries INDEXED BY entries_journal_attempt_kind_idx WHERE attempt_key = ", crate::sqlite::event_owner_key::attempt_parameter!("?1"), " AND event_kind=?2 AND wire_sequence<=?3 ORDER BY wire_sequence LIMIT 1"),params![id.attempt_id.as_str(),kind,cut.journal],|row|Ok((row.get(0)?,row.get(1)?))).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
             if let Some((event_id, message_id)) = fact {
                 let (reference_kind, reference_id) = message_id
                     .as_deref()
@@ -181,15 +224,15 @@ fn adoption_prompt_sql(eligible: &str) -> String {
         concat!(
             concat!(
                 "WITH adoptions AS MATERIALIZED (
-         SELECT sequence,event_json FROM events INDEXED BY events_attempt_kind_idx
+         SELECT wire_sequence,event_json FROM entries INDEXED BY entries_journal_attempt_kind_idx
          WHERE attempt_key = ",
                 crate::sqlite::event_owner_key::attempt_parameter!("?1"),
-                " AND event_kind='inbound_turn_adopted' AND sequence<=?3
+                " AND event_kind='inbound_turn_adopted' AND wire_sequence<=?3
          UNION ALL
-         SELECT sequence,event_json FROM events INDEXED BY events_attempt_kind_idx
-         WHERE attempt_key IS NULL AND event_kind='inbound_turn_adopted' AND sequence<?2
-           AND sequence>(SELECT COALESCE(MAX(sequence),0) FROM events INDEXED BY events_kind_idx
-             WHERE sequence<?2 AND "
+         SELECT wire_sequence,event_json FROM entries INDEXED BY entries_journal_attempt_kind_idx
+         WHERE attempt_key IS NULL AND event_kind='inbound_turn_adopted' AND wire_sequence<?2
+           AND wire_sequence>(SELECT COALESCE(MAX(wire_sequence),0) FROM entries INDEXED BY entries_journal_kind_idx
+             WHERE wire_sequence<?2 AND "
             ),
             crate::sql!("event_kind"),
             "=x'0002'",
@@ -198,7 +241,7 @@ fn adoption_prompt_sql(eligible: &str) -> String {
         SELECT m.value FROM adoptions e CROSS JOIN json_each(e.event_json,'$.event.message_ids') m
         CROSS JOIN entries l ON l.message_id=m.value
         WHERE {eligible}
-        ORDER BY e.sequence,CAST(m.key AS INTEGER) LIMIT 1"
+        ORDER BY e.wire_sequence,CAST(m.key AS INTEGER) LIMIT 1"
         ),
         eligible = eligible
     )
@@ -209,7 +252,7 @@ pub fn attempt_prompt(
     attempt: &AttemptId,
     through: u64,
 ) -> Result<Option<MessageId>, ConversationStoreError> {
-    let started:Option<i64>=connection.query_row_cached(concat!("SELECT sequence FROM events INDEXED BY events_attempt_kind_idx WHERE attempt_key = ", crate::sqlite::event_owner_key::attempt_parameter!("?1"), " AND sequence<=?2 AND event_kind='attempt_started' ORDER BY sequence LIMIT 1"),params![attempt.as_str(),seq_to_i64(through)?],|row|row.get(0)).optional().map_err(|e|storage(e.to_string()))?;
+    let started:Option<i64>=connection.query_row_cached(concat!("SELECT wire_sequence FROM entries INDEXED BY entries_journal_attempt_kind_idx WHERE attempt_key = ", crate::sqlite::event_owner_key::attempt_parameter!("?1"), " AND wire_sequence<=?2 AND event_kind='attempt_started' ORDER BY wire_sequence LIMIT 1"),params![attempt.as_str(),seq_to_i64(through)?],|row|row.get(0)).optional().map_err(|e|storage(e.to_string()))?;
     let Some(sequence) = started else {
         return Ok(None);
     };
@@ -278,7 +321,7 @@ fn local_previews(
         .map_or_default(|(_, preview)| preview);
     let settled: bool = connection
         .query_row(
-            concat!("SELECT EXISTS(SELECT 1 FROM events INDEXED BY events_attempt_kind_idx WHERE attempt_key = ", crate::sqlite::event_owner_key::attempt_parameter!("?1"), " AND sequence<=?2
+            concat!("SELECT EXISTS(SELECT 1 FROM entries INDEXED BY entries_journal_attempt_kind_idx WHERE attempt_key = ", crate::sqlite::event_owner_key::attempt_parameter!("?1"), " AND wire_sequence<=?2
              AND event_kind IN ('attempt_completed','attempt_cancelled','attempt_failed','attempt_timed_out','attempt_limit_exceeded'))"),
             params![attempt.as_str(), seq_to_i64(cut.journal)?],
             |row| row.get(0),
@@ -289,10 +332,10 @@ fn local_previews(
     }
     let mut statement = connection
         .prepare_cached(
-            concat!("SELECT event_message_id FROM events INDEXED BY events_attempt_kind_idx
-             WHERE attempt_key = ", crate::sqlite::event_owner_key::attempt_parameter!("?1"), " AND sequence<=?2 AND event_kind='assistant_message_committed'
+            concat!("SELECT event_message_id FROM entries INDEXED BY entries_journal_attempt_kind_idx
+             WHERE attempt_key = ", crate::sqlite::event_owner_key::attempt_parameter!("?1"), " AND wire_sequence<=?2 AND event_kind='assistant_message_committed'
              AND EXISTS(SELECT 1 FROM transcript_entries h WHERE h.reference_kind='message' AND h.reference_id=event_message_id AND json_extract(h.header_json,'$.has_text_preview')=1)
-             ORDER BY sequence DESC LIMIT 1"),
+             ORDER BY wire_sequence DESC LIMIT 1"),
         )
         .map_err(|error| crate::sqlite::sqlite_error(&error,format!("turn response: {error}")))?;
     let members = statement
@@ -461,7 +504,7 @@ pub fn turns(
         } else {
             connection
                 .query_row(
-                    "SELECT conversation_id,attempt_id FROM events WHERE sequence=?1",
+                    "SELECT conversation_id,attempt_id FROM entries WHERE wire_sequence=?1",
                     [start],
                     |row| {
                         Ok(ConversationTurnId {
@@ -833,7 +876,7 @@ pub fn lineage_turns(
 ) -> Result<Vec<crate::reading::TurnReadingProvenance>, ConversationStoreError> {
     use rustx_types::events::types::{RuntimeEvent, RuntimeEventEnvelope};
     let mut turns = inherited_turns(connection)?;
-    let mut statement = connection.prepare("SELECT event_json,sequence FROM events WHERE sequence<=?1 AND event_kind='attempt_started' ORDER BY sequence").map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?;
+    let mut statement = connection.prepare("SELECT event_json,wire_sequence FROM entries WHERE wire_sequence<=?1 AND event_kind='attempt_started' ORDER BY wire_sequence").map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?;
     let starts = statement
         .query_map([seq_to_i64(through)?], |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))

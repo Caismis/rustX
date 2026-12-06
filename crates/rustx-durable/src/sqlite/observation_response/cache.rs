@@ -87,16 +87,11 @@ impl Owner {
         let mut columns = BTreeMap::new();
         for (table, wanted) in [
             (
-                "events",
-                vec![
-                    ("sequence", Domain::Journal),
-                    ("observation_assistant_ledger", Domain::Ledger),
-                    ("observation_transcript", Domain::Transcript),
-                ],
-            ),
-            (
                 "entries",
                 vec![
+                    ("wire_sequence", Domain::Journal),
+                    ("observation_assistant_ledger", Domain::Ledger),
+                    ("observation_transcript", Domain::Transcript),
                     ("message_ordinal", Domain::Ledger),
                     ("native_transcript", Domain::Transcript),
                 ],

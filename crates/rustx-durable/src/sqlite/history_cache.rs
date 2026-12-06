@@ -14,8 +14,9 @@ pub struct Owner {
     pub history: Mutex<Option<(u64, crate::projection::HistoricalModelInput)>>,
 }
 struct MutationColumns {
-    canonical: Vec<i32>,
-    journal: Vec<i32>,
+    entry: i32,
+    wire: i32,
+    record: Vec<i32>,
     activation: Vec<i32>,
     bootstrap: Vec<i32>,
 }
@@ -24,7 +25,7 @@ impl MutationColumns {
         // Preupdate accessors accept logical schema ordinals, including virtual
         // generated columns. table_info omits and renumbers those columns;
         // table_xinfo preserves the ordinals SQLite converts to stored fields.
-        let columns = |table: &str| {
+        let columns = |table: &str, keep: fn(&str) -> bool| {
             connection
                 .prepare(&format!("PRAGMA table_xinfo({table})"))
                 .expect("native dependency schema")
@@ -34,24 +35,22 @@ impl MutationColumns {
                 .expect("native dependency columns")
                 .filter_map(|row| {
                     let (index, name) = row.expect("native dependency column");
-                    let native = match table {
-                        "entries" => {
-                            matches!(name.as_str(), "message_ordinal" | "record")
-                        }
-                        "events" => matches!(name.as_str(), "sequence" | "event_id" | "event_json"),
-                        _ => !name.starts_with("observation_"),
-                    };
-                    native.then_some(index)
+                    keep(&name).then_some(index)
                 })
                 .collect::<Vec<_>>()
         };
-        let canonical = columns("entries");
-        assert_eq!(canonical.len(), 2);
+        let ordinary = |name: &str| !name.starts_with("observation_");
         Self {
-            canonical,
-            journal: columns("events"),
-            activation: columns("projection_activations"),
-            bootstrap: columns("bootstrap_identity"),
+            entry: columns("entries", |name| name == "message_ordinal")[0],
+            wire: columns("entries", |name| name == "wire_sequence")[0],
+            record: columns("entries", |name| {
+                matches!(
+                    name,
+                    "message_ordinal" | "wire_sequence" | "event_id" | "record"
+                )
+            }),
+            activation: columns("projection_activations", ordinary),
+            bootstrap: columns("bootstrap_identity", ordinary),
         }
     }
 }
@@ -68,39 +67,26 @@ impl MutationColumns {
         change: &rusqlite::hooks::PreUpdateCase,
     ) -> bool {
         use rusqlite::hooks::PreUpdateCase;
+        use rusqlite::types::ValueRef;
+        let relevant = |value: rusqlite::Result<ValueRef<'_>>, frontier| match value {
+            Ok(ValueRef::Integer(ordinal)) => at_or_before(ordinal, frontier),
+            Ok(ValueRef::Null) => false,
+            _ => true,
+        };
         match (table, change) {
-            ("events", PreUpdateCase::Insert(new)) => {
-                at_or_before(new.get_new_row_id(), &watched.journal_frontier)
-            }
-            (
-                "events",
-                PreUpdateCase::Update {
-                    old_value_accessor: old,
-                    new_value_accessor: new,
-                },
-            ) => self.journal.iter().any(|i| {
-                match (old.get_old_column_value(*i), new.get_new_column_value(*i)) {
-                    (Ok(a), Ok(b)) => a != b,
-                    _ => true,
-                }
-            }),
             ("entries", PreUpdateCase::Insert(new)) => {
-                match new.get_new_column_value(self.canonical[1]) {
-                    Ok(rusqlite::types::ValueRef::Integer(ordinal)) => {
-                        at_or_before(ordinal, &watched.frontier)
-                    }
-                    Ok(rusqlite::types::ValueRef::Null) => false,
-                    _ => true,
-                }
+                relevant(new.get_new_column_value(self.entry), &watched.frontier)
+                    || relevant(
+                        new.get_new_column_value(self.wire),
+                        &watched.journal_frontier,
+                    )
             }
             ("entries", PreUpdateCase::Delete(old)) => {
-                match old.get_old_column_value(self.canonical[1]) {
-                    Ok(rusqlite::types::ValueRef::Integer(ordinal)) => {
-                        at_or_before(ordinal, &watched.frontier)
-                    }
-                    Ok(rusqlite::types::ValueRef::Null) => false,
-                    _ => true,
-                }
+                relevant(old.get_old_column_value(self.entry), &watched.frontier)
+                    || relevant(
+                        old.get_old_column_value(self.wire),
+                        &watched.journal_frontier,
+                    )
             }
             (
                 "entries",
@@ -108,12 +94,24 @@ impl MutationColumns {
                     old_value_accessor: old,
                     new_value_accessor: new,
                 },
-            ) => self.canonical.iter().any(|i| {
-                match (old.get_old_column_value(*i), new.get_new_column_value(*i)) {
-                    (Ok(a), Ok(b)) => a != b,
-                    _ => true,
-                }
-            }),
+            ) => {
+                (relevant(old.get_old_column_value(self.entry), &watched.frontier)
+                    || relevant(new.get_new_column_value(self.entry), &watched.frontier)
+                    || relevant(
+                        old.get_old_column_value(self.wire),
+                        &watched.journal_frontier,
+                    )
+                    || relevant(
+                        new.get_new_column_value(self.wire),
+                        &watched.journal_frontier,
+                    ))
+                    && self.record.iter().any(|i| {
+                        match (old.get_old_column_value(*i), new.get_new_column_value(*i)) {
+                            (Ok(a), Ok(b)) => a != b,
+                            _ => true,
+                        }
+                    })
+            }
             (
                 "projection_activations" | "bootstrap_identity",
                 PreUpdateCase::Update {
@@ -136,10 +134,7 @@ impl MutationColumns {
             ("projection_head" | "projection_checkpoints", PreUpdateCase::Insert(_)) => {
                 table == "projection_head"
             }
-            (
-                "events" | "projection_activations" | "bootstrap_identity",
-                PreUpdateCase::Delete(_),
-            )
+            ("projection_activations" | "bootstrap_identity", PreUpdateCase::Delete(_))
             | ("projection_head" | "projection_checkpoints", _)
             | (_, PreUpdateCase::Unknown) => true,
             _ => false,

@@ -343,7 +343,7 @@ fn request_settled(
         state.summary.reports += 1;
         crate::response::add_usage(&mut state.summary.usage, usage);
     }
-    let start:Option<u64>=connection.prepare_cached("SELECT sequence FROM events INDEXED BY events_request_id_kind_idx WHERE event_request_id=?1 AND event_kind='model_request_started' AND sequence<?2 ORDER BY sequence DESC LIMIT 1").and_then(|mut statement| statement.query_row(params![request_id.as_str(),event.sequence],|row|row.get(0))).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
+    let start:Option<u64>=connection.prepare_cached("SELECT wire_sequence FROM entries INDEXED BY entries_journal_request_id_kind_idx WHERE event_request_id=?1 AND event_kind='model_request_started' AND wire_sequence<?2 ORDER BY wire_sequence DESC LIMIT 1").and_then(|mut statement| statement.query_row(params![request_id.as_str(),event.sequence],|row|row.get(0))).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
     if state.first_request_sequence.is_some() && state.first_request_sequence == start {
         state.first_ttft = generation.and_then(
             rustx_types::model::generation_evidence::GenerationEvidence::time_to_first_output_ms,
@@ -394,14 +394,14 @@ fn close(summary: &mut AttemptExecutionSummary, event: &RuntimeEventEnvelope, ki
     summary.terminal_kind = Some(kind.into());
 }
 const MODEL_SOURCES: &str = concat!(
-    "SELECT first.sequence,first.event_request_id,first.event_json->>'$.event.model' FROM (
-         SELECT min(sequence) AS sequence FROM events INDEXED BY events_attempt_kind_idx
+    "SELECT first.wire_sequence,first.event_request_id,first.event_json->>'$.event.model' FROM (
+         SELECT min(wire_sequence) AS wire_sequence FROM entries INDEXED BY entries_journal_attempt_kind_idx
            WHERE attempt_key=",
     super::event_owner_key::attempt_parameter!("?1"),
-    " AND event_kind='model_request_started' AND event_owner_kind='agent' AND sequence<=?2
+    " AND event_kind='model_request_started' AND event_owner_kind='agent' AND wire_sequence<=?2
            GROUP BY event_json->>'$.event.model'
-           ORDER BY min(sequence) LIMIT ?3 OFFSET ?4
-     ) AS models JOIN events first ON first.sequence=models.sequence ORDER BY first.sequence",
+           ORDER BY min(wire_sequence) LIMIT ?3 OFFSET ?4
+     ) AS models JOIN entries first ON first.wire_sequence=models.wire_sequence ORDER BY first.wire_sequence",
 );
 
 fn model_sources(

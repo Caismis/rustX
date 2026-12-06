@@ -67,7 +67,7 @@ fn native_tool_page_reuses_plans_and_bounds_vm_work_across_history() {
             let count = Arc::clone(&prepares);
             connection.authorizer(Some(move |context: AuthContext<'_>| {
                 if matches!(context.action,
-                    AuthAction::Read { table_name: "events", column_name: "observation_tool_phase" }
+                    AuthAction::Read { table_name: "entries", column_name: "observation_tool_phase" }
                     | AuthAction::Read { table_name: "transcript_entries", column_name: "tool_result_json" }) {
                     count.fetch_add(1, Ordering::SeqCst);
                 }

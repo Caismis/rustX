@@ -335,7 +335,7 @@ fn t10_t14_t19_compaction_witness_write_fault_preserves_original_native_transact
         .initialize(&[user_message("witness-fault-input", "original")])
         .unwrap();
     let before = store.load_head().unwrap().revision;
-    store.lock().unwrap().execute_batch("CREATE TEMP TRIGGER refuse_compaction_witness BEFORE UPDATE OF observation_witness ON events BEGIN SELECT RAISE(ABORT,'derived witness unavailable'); END;").unwrap();
+    store.lock().unwrap().execute_batch("CREATE TEMP TRIGGER refuse_compaction_witness BEFORE UPDATE OF observation_witness ON entries BEGIN SELECT RAISE(ABORT,'derived witness unavailable'); END;").unwrap();
     let event = occupancy_origin_compact(
         &store,
         "witness-fault-input",
@@ -360,7 +360,7 @@ fn t10_t14_t19_compaction_witness_write_fault_preserves_original_native_transact
         .lock()
         .unwrap()
         .query_row(
-            "SELECT observation_unavailable FROM events WHERE sequence=?1",
+            "SELECT observation_unavailable FROM entries WHERE wire_sequence=?1",
             [event.sequence],
             |row| row.get(0),
         )

@@ -233,15 +233,15 @@ fn compact_observation_writers_keep_original_json_admission_at_exact_boundaries(
 #[test]
 fn compact_witness_transcript_patch_preserves_native_terminal_when_derived_update_fails() {
     let connection = rusqlite::Connection::open_in_memory().unwrap();
-    connection.execute_batch("CREATE TABLE events(sequence INTEGER PRIMARY KEY,event_json TEXT NOT NULL,observation_witness BLOB); INSERT INTO events VALUES(1,'native-terminal',NULL);").unwrap();
+    connection.execute_batch("CREATE TABLE entries(wire_sequence INTEGER PRIMARY KEY,event_json TEXT NOT NULL,observation_witness BLOB); INSERT INTO entries VALUES(1,'native-terminal',NULL);").unwrap();
     let bytes = observation_event::encode_witness(&witness()).unwrap();
     connection
-        .execute("UPDATE events SET observation_witness=?1", [&bytes])
+        .execute("UPDATE entries SET observation_witness=?1", [&bytes])
         .unwrap();
     let cursor = crate::TranscriptCursor::new(u64::MAX);
     observation_event::attach_transcript(&connection, 1, cursor).unwrap();
     let patched: Vec<u8> = connection
-        .query_row("SELECT observation_witness FROM events", [], |row| {
+        .query_row("SELECT observation_witness FROM entries", [], |row| {
             row.get(0)
         })
         .unwrap();
@@ -252,26 +252,26 @@ fn compact_witness_transcript_patch_preserves_native_terminal_when_derived_updat
             .unwrap(),
         serde_json::to_vec(&expected).unwrap()
     );
-    connection.execute_batch("CREATE TEMP TRIGGER refuse_witness BEFORE UPDATE OF observation_witness ON events BEGIN SELECT RAISE(FAIL,'derived only'); END;").unwrap();
+    connection.execute_batch("CREATE TEMP TRIGGER refuse_witness BEFORE UPDATE OF observation_witness ON entries BEGIN SELECT RAISE(FAIL,'derived only'); END;").unwrap();
     assert!(
         observation_event::attach_transcript(&connection, 1, crate::TranscriptCursor::new(2))
             .is_err()
     );
     let row: (String, Vec<u8>) = connection
         .query_row(
-            "SELECT event_json,observation_witness FROM events",
+            "SELECT event_json,observation_witness FROM entries",
             [],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .unwrap();
     assert_eq!(row, ("native-terminal".into(), patched));
     connection
-        .execute_batch("DROP TRIGGER refuse_witness; UPDATE events SET observation_witness=x'7b';")
+        .execute_batch("DROP TRIGGER refuse_witness; UPDATE entries SET observation_witness=x'7b';")
         .unwrap();
     assert!(observation_event::attach_transcript(&connection, 1, cursor).is_err());
     assert_eq!(
         connection
-            .query_row("SELECT event_json FROM events", [], |row| row
+            .query_row("SELECT event_json FROM entries", [], |row| row
                 .get::<_, String>(0))
             .unwrap(),
         "native-terminal"

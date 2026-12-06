@@ -14,7 +14,7 @@ fn candidates(store: &SqliteConversationStore) -> [RuntimeEventEnvelope; 2] {
 
 fn admission_state(store: &SqliteConversationStore) -> (u64, u64, u64) {
     store.lock().unwrap().query_row(
-        "SELECT (SELECT count(*) FROM events),(SELECT count(*) FROM lifecycle_state),next_event_sequence FROM rustx_store WHERE id=1",
+        "SELECT (SELECT count(*) FROM entries WHERE wire_sequence IS NOT NULL),(SELECT count(*) FROM lifecycle_state),next_event_sequence FROM rustx_store WHERE id=1",
         [], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?)),
     ).unwrap()
 }
@@ -77,7 +77,7 @@ fn attempt_first_turn_second_member_failure_rolls_back_all_admission_evidence() 
     store.initialize(&[]).unwrap();
     let before = admission_state(&store);
     store.lock().unwrap().execute_batch(
-        "CREATE TRIGGER reject_first_turn BEFORE INSERT ON events WHEN NEW.turn_id='1' BEGIN SELECT RAISE(ABORT,'reject second admission member'); END;"
+        "CREATE TRIGGER reject_first_turn BEFORE INSERT ON entries WHEN NEW.turn_id='1' BEGIN SELECT RAISE(ABORT,'reject second admission member'); END;"
     ).unwrap();
     let [attempt, turn] = candidates(&store);
     assert!(matches!(store.commit_attempt_first_turn(attempt, turn), Err(ConversationStoreError::Storage(_))));
@@ -94,7 +94,7 @@ fn attempt_first_turn_corrupt_member_fences_both_receipts_without_losing_native_
         let store = store();
         store.initialize(&[]).unwrap();
         store.lock().unwrap().execute_batch(&format!(
-            "CREATE TRIGGER damage_admission_witness AFTER UPDATE OF observation_witness ON events WHEN NEW.sequence=2 BEGIN UPDATE events SET observation_witness=X'5b' WHERE sequence={target}; END;"
+            "CREATE TRIGGER damage_admission_witness AFTER UPDATE OF observation_witness ON entries WHEN NEW.wire_sequence=2 BEGIN UPDATE entries SET observation_witness=X'5b' WHERE wire_sequence={target}; END;"
         )).unwrap();
         let [attempt, turn] = candidates(&store);
         let events = store.commit_attempt_first_turn(attempt, turn).unwrap();

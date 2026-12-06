@@ -29,7 +29,7 @@ struct RequestDocument<'a> {
 pub(crate) fn freeze(
     transaction: &Transaction<'_>,
     conversation: &ConversationId,
-    start: u64,
+    start_position: u64,
     snapshot: &RequestSnapshot,
     json: &str,
     input: &str,
@@ -37,8 +37,8 @@ pub(crate) fn freeze(
 ) -> Result<String, ConversationStoreError> {
     let predecessor = transaction
         .query_row(
-            "SELECT key FROM document_revisions WHERE kind='request' ORDER BY position DESC LIMIT 1",
-            [],
+            "SELECT key FROM document_revisions WHERE scope=?1 AND kind='request' ORDER BY position DESC LIMIT 1",
+            [conversation.as_str()],
             |row| row.get(0),
         )
         .optional()
@@ -59,7 +59,7 @@ pub(crate) fn freeze(
         conversation.as_str(),
         REQUEST,
         snapshot.request_id.as_str(),
-        Some(start),
+        Some(start_position),
         &content,
     )?;
     Ok(content)
@@ -131,6 +131,22 @@ pub(crate) fn position(
             |row| row.get(0),
         )
         .optional()
+        .map_err(|error| storage(error.to_string()))
+}
+
+pub(crate) fn wire_sequence(
+    connection: &Connection,
+    request: &RequestId,
+) -> Result<Option<u64>, ConversationStoreError> {
+    connection
+        .query_row_cached(
+            "SELECT wire_sequence FROM request_documents WHERE key=?1
+             AND scope=(SELECT conversation_id FROM rustx_store WHERE id=1)",
+            [request.as_str()],
+            |row| row.get(0),
+        )
+        .optional()
+        .map(Option::flatten)
         .map_err(|error| storage(error.to_string()))
 }
 

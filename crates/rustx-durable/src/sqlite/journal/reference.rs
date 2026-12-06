@@ -4,8 +4,7 @@ use super::{AUTHORITY_KIND, find_event_at_sequence, find_event_by_id, load_user_
 use crate::model::snapshot::ModelRequestOwner;
 use crate::sqlite::auxiliary;
 use crate::sqlite::canonical::ledger::{
-    canonical_generation_owner, ledger_message_exists, load_head, load_message_tx,
-    validate_tool_dependency,
+    canonical_generation_owner, load_head, load_message_tx, validate_tool_dependency,
 };
 use crate::sqlite::request::configuration;
 use crate::sqlite::request::contribution::{
@@ -462,6 +461,7 @@ pub fn validate_agent_admission_reference(
 pub fn validate_event_reference_with_requests(
     requests: &mut configuration::Validation<'_, '_>,
     envelope: &RuntimeEventEnvelope,
+    pending: Option<&MessageBlock>,
 ) -> Result<(), ConversationStoreError> {
     let transaction = requests.transaction();
     match &envelope.event {
@@ -876,48 +876,20 @@ pub fn validate_event_reference_with_requests(
                 ))
             })?;
         }
-        RuntimeEvent::AssistantMessageCommitted {
-            message_id,
-            aborted,
-        } => {
-            if !ledger_message_exists(transaction, message_id)? {
-                return Err(ConversationStoreError::InvalidReference(format!(
-                    "committed-message event references missing message {message_id}"
-                )));
-            }
-            if !matches!(
-                load_message_tx(transaction, message_id)?,
-                MessageBlock::Assistant(ref assistant) if assistant.aborted == *aborted
-            ) {
-                return Err(ConversationStoreError::InvalidReference(format!(
-                    "Assistant committed-message event does not match message {message_id}"
-                )));
-            }
-        }
-        RuntimeEvent::ToolMessageCommitted {
-            message_id,
-            tool_call_id,
-        } => {
-            if !ledger_message_exists(transaction, message_id)? {
-                return Err(ConversationStoreError::InvalidReference(format!(
-                    "committed-message event references missing message {message_id}"
-                )));
-            }
-            let message = load_message_tx(transaction, message_id)?;
-            let MessageBlock::Tool(tool) = message else {
-                return Err(ConversationStoreError::InvalidReference(format!(
-                    "Tool committed-message event references non-Tool message {message_id}"
-                )));
+        RuntimeEvent::AssistantMessageCommitted { message_id, .. }
+        | RuntimeEvent::ToolMessageCommitted { message_id, .. } => {
+            let loaded;
+            let message = if let Some(pending) = pending {
+                pending
+            } else {
+                loaded = load_message_tx(transaction, message_id)?;
+                &loaded
             };
-            if tool.tool_call_id != *tool_call_id {
-                return Err(ConversationStoreError::InvalidReference(format!(
-                    "Tool committed-message event for {message_id} references tool call {}, body answers {}",
-                    tool_call_id, tool.tool_call_id
-                )));
-            }
-            if let (Some(attempt), Some(turn)) = (&envelope.attempt_id, &envelope.turn_id)
+            super::validate_canonical_event_for_message(message, &envelope.event)?;
+            if let (MessageBlock::Tool(tool), Some(attempt), Some(turn)) =
+                (message, &envelope.attempt_id, &envelope.turn_id)
                 && let Some(owner) =
-                    canonical_generation_owner(transaction, tool_call_id, attempt, turn)?
+                    canonical_generation_owner(transaction, &tool.tool_call_id, attempt, turn)?
                 && owner != tool.occurrence.assistant_message_id
             {
                 return Err(ConversationStoreError::InvalidReference(
@@ -1193,5 +1165,6 @@ pub fn validate_event_reference(
     validate_event_reference_with_requests(
         &mut configuration::Validation::new(transaction),
         envelope,
+        None,
     )
 }

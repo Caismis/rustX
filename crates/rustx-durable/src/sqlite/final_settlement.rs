@@ -175,45 +175,33 @@ impl SqliteConversationStore {
         }
         ensure_surface_head(transaction)?;
 
-        let mut publication_header = None;
-        let transcript_cursor = if self.conn.event_guard.can_prepare(transaction)? {
-            validation.append_publication(transaction, message, &mut publication_header)?
-        } else {
-            validation.append(transaction, message, None)?
-        }
-        .ok_or_else(|| {
+        let arguments = content::publication_arguments(transaction, stream_id, final_frames)?;
+        let (transcript_cursor, persisted) =
+            validation.append_with(transaction, message, None, true, |entry| {
+                #[cfg(any(test, feature = "test-hooks"))]
+                if Self::consume(&self.fail_event_remaining) {
+                    return Err(storage("fault injected: canonical publication commit"));
+                }
+                persist_event_tx_with_requests(
+                    &self.conn.event_guard,
+                    requests,
+                    &self.conversation_id,
+                    event,
+                    false,
+                    None,
+                    Some(super::journal::CanonicalCommit {
+                        message: entry,
+                        raw_arguments: Some(&arguments),
+                    }),
+                    None,
+                )
+            })?;
+        let transcript_cursor = transcript_cursor.ok_or_else(|| {
             ConversationStoreError::InvalidReference(
-                "canonical publication must receive a transcript cursor".to_owned(),
+                "canonical publication must receive a transcript cursor".into(),
             )
         })?;
-        #[cfg(any(test, feature = "test-hooks"))]
-        if Self::consume(&self.fail_event_remaining) {
-            return Err(storage("fault injected: canonical publication commit"));
-        }
-        let publication = super::event_insert::CanonicalPublication {
-            stream: stream_id,
-            message,
-            final_frames,
-        };
-        let persisted = persist_event_tx_with_requests(
-            &self.conn.event_guard,
-            requests,
-            &self.conversation_id,
-            event,
-            false,
-            None,
-            Some(&publication),
-            None,
-        )?;
-        if !persisted.facts.canonical_publication_prepared {
-            content::settle_canonical(transaction, stream_id, message, final_frames)?;
-        }
-        // Final raw bytes and T are now fixed. Reuse only this transaction's
-        // successful pre-trim capture, retaining full repair after any failure.
-        super::publication::rebind_canonical_display(transaction, message, publication_header)?;
-        if !persisted.facts.canonical_publication_prepared {
-            document::settle(transaction, stream_id, PublicationSettlement::Canonical)?;
-        }
+        document::settle(transaction, stream_id, PublicationSettlement::Canonical)?;
         let mut receipt = canonical_observation_receipt(
             transaction,
             &self.conversation_id,

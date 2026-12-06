@@ -33,9 +33,9 @@ fn digest(bytes: &str) -> String {
 // One seek per closed lifecycle kind, including the no-match case. A backwards
 // Journal scan is unbounded after a long non-lifecycle tail (or an empty owner).
 pub const OWNER_KIND_SQL: &str = concat!(
-    "SELECT sequence FROM events INDEXED BY events_kind_idx WHERE ",
+    "SELECT wire_sequence FROM entries INDEXED BY entries_journal_kind_idx WHERE ",
     crate::sql!("event_kind"),
-    "=?1 ORDER BY sequence DESC LIMIT 1"
+    "=?1 AND wire_sequence IS NOT NULL ORDER BY wire_sequence DESC LIMIT 1"
 );
 
 pub fn owner(
@@ -66,7 +66,7 @@ pub fn owner(
             // Read only the winner's body; old terminal diagnostics may be large.
             let json: String = connection
                 .query_row_cached(
-                    "SELECT event_json FROM events WHERE sequence=?1",
+                    "SELECT event_json FROM entries WHERE wire_sequence=?1",
                     [sequence],
                     |row| row.get(0),
                 )
@@ -287,14 +287,14 @@ const COMPLETION_FIELDS: &str = "CASE WHEN typeof(json_extract(event_json,'$.con
 #[must_use]
 pub fn completion_index_sql() -> String {
     format!(
-        "CREATE INDEX IF NOT EXISTS events_projection_completion_idx ON events(sequence,{COMPLETION_FIELDS}) WHERE event_kind='compaction_completed'"
+        "CREATE INDEX IF NOT EXISTS entries_journal_projection_completion_idx ON entries(wire_sequence,{COMPLETION_FIELDS}) WHERE event_kind='compaction_completed'"
     )
 }
 #[must_use]
 pub fn completion_query() -> &'static str {
     static QUERY: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
         format!(
-            "SELECT sequence,{COMPLETION_FIELDS} FROM events INDEXED BY events_projection_completion_idx WHERE event_kind='compaction_completed' AND sequence<=?1 ORDER BY sequence DESC LIMIT 1"
+            "SELECT wire_sequence,{COMPLETION_FIELDS} FROM entries INDEXED BY entries_journal_projection_completion_idx WHERE event_kind='compaction_completed' AND wire_sequence<=?1 ORDER BY wire_sequence DESC LIMIT 1"
         )
     });
     &QUERY
@@ -839,7 +839,7 @@ pub(super) fn restart_evidence(
     operation: &CompactionOperationId,
 ) -> Result<crate::projection::CompactionRestartEvidence, ConversationStoreError> {
     let accepted: Option<Option<u64>> = connection.query_row(
-        "SELECT CASE WHEN typeof(json_extract(event_json,'$.event.accepted_fragments'))='integer' THEN json_extract(event_json,'$.event.accepted_fragments') END FROM events INDEXED BY events_compaction_operation_kind_idx WHERE event_operation_id=?1 AND event_kind='compaction_chunk_accepted' ORDER BY sequence DESC LIMIT 1",
+        "SELECT CASE WHEN typeof(json_extract(event_json,'$.event.accepted_fragments'))='integer' THEN json_extract(event_json,'$.event.accepted_fragments') END FROM entries INDEXED BY entries_journal_compaction_operation_kind_idx WHERE event_operation_id=?1 AND event_kind='compaction_chunk_accepted' ORDER BY wire_sequence DESC LIMIT 1",
         [operation.as_str()], |row| row.get(0),
     ).optional().map_err(|error| storage(error.to_string()))?;
     let accepted_fragments = match accepted {
@@ -850,7 +850,7 @@ pub(super) fn restart_evidence(
         _ => return Err(invalid("invalid durable compaction fragment count")),
     };
     let completed: bool = connection.query_row(
-        "SELECT EXISTS(SELECT 1 FROM events INDEXED BY events_compaction_operation_kind_idx WHERE event_operation_id=?1 AND event_kind='compaction_completed')",
+        "SELECT EXISTS(SELECT 1 FROM entries INDEXED BY entries_journal_compaction_operation_kind_idx WHERE event_operation_id=?1 AND event_kind='compaction_completed')",
         [operation.as_str()], |row| row.get(0),
     ).map_err(|error| storage(error.to_string()))?;
     let stored: Option<Option<String>> = connection.query_row(
@@ -866,7 +866,7 @@ pub(super) fn restart_evidence(
                 .ok_or_else(|| invalid("compaction receipt disappeared during recovery"))?;
             let checkpoint = checkpoint(connection, &receipt.checkpoint.candidate.checkpoint_id)?;
             let event_json: Option<Option<String>> = connection.query_row(
-                "SELECT CASE WHEN octet_length(event_json)<=1048576 THEN event_json END FROM events WHERE sequence=?1 AND event_id=?2",
+                "SELECT CASE WHEN octet_length(event_json)<=1048576 THEN event_json END FROM entries WHERE wire_sequence=?1 AND event_id=?2",
                 params![seq_to_i64(receipt.completed.sequence)?, receipt.completed.event_id.as_str()],
                 |row| row.get(0),
             ).optional().map_err(|error| storage(error.to_string()))?;
@@ -1044,7 +1044,7 @@ fn activation_coordinates(
         .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
     let ledger = transaction
         .query_row_cached(
-            "SELECT coalesce(max(message_ordinal),0) FROM entries",
+            "SELECT coalesce(max(message_ordinal),0) FROM entries WHERE message_ordinal IS NOT NULL",
             [],
             |row| row.get(0),
         )

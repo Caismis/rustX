@@ -23,10 +23,14 @@ pub(super) fn read(connection: &Connection) -> Result<RecoveryFrontier, Conversa
             |row| row.get(0),
         )
         .map_err(|error| sqlite_error(&error, format!("read recovery frontier: {error}")))?;
+    decode(bytes.as_deref())
+}
+
+fn decode(bytes: Option<&[u8]>) -> Result<RecoveryFrontier, ConversationStoreError> {
     bytes.map_or_else(
         || Ok(RecoveryFrontier::default()),
         |bytes| {
-            RecoveryFrontier::decode(bytes.as_slice()).map_err(|error| {
+            RecoveryFrontier::decode(bytes).map_err(|error| {
                 ConversationStoreError::InvalidReference(format!(
                     "recovery frontier is malformed: {error}"
                 ))
@@ -35,14 +39,33 @@ pub(super) fn read(connection: &Connection) -> Result<RecoveryFrontier, Conversa
     )
 }
 
+#[derive(Clone, Copy)]
+pub enum Advance<'a> {
+    Prepared(Option<&'a [u8]>),
+    Isolated,
+}
+
 /// Folds one just-inserted native Journal fact into the frontier.
 pub fn advance(
     connection: &Connection,
     conversation: &ConversationId,
     event: &RuntimeEventEnvelope,
+    mode: Advance<'_>,
 ) -> Result<(), ConversationStoreError> {
-    let mut frontier = read(connection)?;
+    let mut frontier = match mode {
+        Advance::Prepared(bytes) => decode(bytes)?,
+        Advance::Isolated => read(connection)?,
+    };
+    let advance_sequence = matches!(mode, Advance::Prepared(_));
     if frontier.through().checked_add(1) != Some(event.sequence) {
+        if advance_sequence {
+            connection
+                .execute_cached(
+                    "UPDATE rustx_store SET next_event_sequence=?1 WHERE id=1",
+                    [event.sequence],
+                )
+                .map_err(|error| sqlite_error(&error, format!("update event sequence: {error}")))?;
+        }
         return Ok(());
     }
     let owner = match RecoveryFrontier::owner_query(event) {
@@ -63,7 +86,19 @@ pub fn advance(
         }
         frontier.reduce_adoption_task(event.sequence, &adopted);
     }
-    write(connection, &frontier)
+    if !advance_sequence {
+        return write(connection, &frontier);
+    }
+    let bytes = frontier
+        .encode()
+        .map_err(|error| storage(format!("encode recovery frontier: {error}")))?;
+    connection
+        .execute_cached(
+            "UPDATE rustx_store SET next_event_sequence=?1,recovery_frontier=?2 WHERE id=1",
+            rusqlite::params![event.sequence, bytes.as_slice()],
+        )
+        .map_err(|error| sqlite_error(&error, format!("advance Journal frontier: {error}")))?;
+    Ok(())
 }
 
 pub(super) fn write(
@@ -106,7 +141,7 @@ pub fn authenticated(connection: &Connection) -> Result<RecoveryFrontier, Conver
         (through, Some(expected)) => {
             let stored: Option<String> = connection
                 .query_row_cached(
-                    "SELECT event_id FROM events WHERE sequence=?1",
+                    "SELECT event_id FROM entries WHERE wire_sequence=?1",
                     [seq_to_i64(through)?],
                     |row| row.get(0),
                 )

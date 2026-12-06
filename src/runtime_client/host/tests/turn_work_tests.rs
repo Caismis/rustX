@@ -292,7 +292,7 @@ async fn fixed_turn_observation_work() {
             .sql
             .values()
             .flat_map(|scope| &scope.by_sql)
-            .filter(|(sql, _)| sql.starts_with("INSERT INTO events("))
+            .filter(|(sql, _)| sql.starts_with("INSERT INTO entries("))
             .map(|(_, work)| work.0)
             .sum();
         let drains = work

@@ -79,7 +79,11 @@ fn batch_with_summary(
                     encoded_bytes: field.encoded_bytes,
                 })
         });
-    let source_unavailable = range.is_some_and(|(first,last)| connection.query_row_cached("SELECT EXISTS(SELECT 1 FROM events INDEXED BY events_observation_unavailable_idx WHERE sequence>=?1 AND sequence<=?2 AND observation_unavailable=1)",super::params![first,last],|row|row.get(0)).unwrap_or(true));
+    let source_unavailable = match (range, &transition) {
+        (Some((first, last)), NativeObservationTransition::Single(witness))
+            if first == last && first == witness.sequence => witness.source_unavailable,
+        _ => range.is_some_and(|(first,last)| connection.query_row_cached("SELECT EXISTS(SELECT 1 FROM entries INDEXED BY entries_journal_observation_unavailable_idx WHERE wire_sequence>=?1 AND wire_sequence<=?2 AND observation_unavailable=1)",super::params![first,last],|row|row.get(0)).unwrap_or(true)),
+    };
     let read_cut = super::observation::cut(connection, conversation).ok()?;
     Some(Arc::new(NativeObservationBatch {
         trace_total: trace_total.or_else(|| {
@@ -130,6 +134,46 @@ pub fn single_prepared(
     trace_total: Option<u64>,
 ) -> Option<Arc<NativeObservationBatch>> {
     let witness = stored_events(connection, &[(event, witness)])?.pop()?;
+    single_witness(
+        connection,
+        conversation,
+        event.sequence,
+        witness,
+        execution,
+        trace_total,
+    )
+}
+
+/// The prepared append proved that no trigger could change the inserted bytes.
+pub fn single_inserted(
+    connection: &Connection,
+    conversation: &ConversationId,
+    capture: &super::observation_event::Captured,
+    unavailable: bool,
+    execution: Option<&super::observation_execution::Captured>,
+    trace_total: u64,
+) -> Option<Arc<NativeObservationBatch>> {
+    let witness =
+        super::observation_event::decode_witness(&capture.bytes, unavailable, Some(capture))
+            .ok()?;
+    single_witness(
+        connection,
+        conversation,
+        witness.sequence,
+        witness,
+        execution,
+        Some(trace_total),
+    )
+}
+
+fn single_witness(
+    connection: &Connection,
+    conversation: &ConversationId,
+    sequence: u64,
+    witness: ObservationEventWitness,
+    execution: Option<&super::observation_execution::Captured>,
+    trace_total: Option<u64>,
+) -> Option<Arc<NativeObservationBatch>> {
     let transition = NativeObservationTransition::Single(witness);
     let summary = terminal_witness(&transition).and_then(|witness| {
         super::observation_execution::summary_at_sequence_prepared(
@@ -143,7 +187,7 @@ pub fn single_prepared(
     batch_with_summary(
         connection,
         conversation,
-        Some((event.sequence, event.sequence)),
+        Some((sequence, sequence)),
         None,
         transition,
         summary,
@@ -172,7 +216,7 @@ fn stored_events(
     }
     let sequence: [Option<u64>; 4] =
         std::array::from_fn(|index| inputs.get(index).map(|(event, _)| event.sequence));
-    let mut statement = connection.prepare_cached("SELECT e.sequence,e.observation_witness,e.observation_unavailable FROM events e WHERE e.sequence IN(?1,?2,?3,?4)").ok()?;
+    let mut statement = connection.prepare_cached("SELECT e.wire_sequence,e.observation_witness,e.observation_unavailable FROM entries e WHERE e.wire_sequence IN(?1,?2,?3,?4)").ok()?;
     let mut rows = statement
         .query(super::params![
             sequence[0],

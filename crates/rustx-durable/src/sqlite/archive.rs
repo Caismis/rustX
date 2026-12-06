@@ -74,7 +74,7 @@ impl SqliteConversationStore {
         let conn = self.lock().map_err(error)?;
         let max = |table: &str, key: &str| {
             conn.query_row(
-                &format!("SELECT COALESCE(MAX({key}),0) FROM {table}"),
+                &format!("SELECT COALESCE(MAX({key}),0) FROM {table} WHERE {key} IS NOT NULL"),
                 [],
                 |r| r.get(0),
             )
@@ -86,13 +86,18 @@ impl SqliteConversationStore {
             super::compaction_resources::cut(&conn, &self.conversation_id).map_err(error)?;
         Ok((
             ConversationArchiveFrontiers {
-                journal: max("events", "sequence")?,
+                journal: max("entries", "wire_sequence")?,
                 messages: max("entries", "message_ordinal")?,
                 surface: conn.query_row(
                     "SELECT coalesce(max(surface_revision),0) FROM entries WHERE conversation_id=?1",
                     [self.conversation_id.as_str()], |row| row.get(0),
                 ).map_err(error)?,
-                requests: conn.query_row("SELECT coalesce(max(position),0) FROM document_revisions WHERE kind='request'", [], |row| row.get(0)).map_err(error)?,
+                // Request starts reserve both cursors together, so their position and wire order agree.
+                requests: conn.query_row(
+                    "SELECT coalesce((SELECT wire_sequence FROM request_documents
+                     WHERE scope=?1 AND wire_sequence IS NOT NULL ORDER BY position DESC LIMIT 1),0)",
+                    [self.conversation_id.as_str()], |row| row.get(0),
+                ).map_err(error)?,
                 projections: max("projection_activations", "activation")?,
                 projection_head,
             },
@@ -143,8 +148,8 @@ impl SqliteConversationStore {
         if matches!(authority, Authority::Requests) {
             let connection = self.lock().map_err(error)?;
             let selected: Option<(i64, Option<String>)> = connection.query_row(
-                "SELECT position,CASE WHEN octet_length(key)<=67108864 THEN key END FROM document_revisions
-                 WHERE kind='request' AND position>?1 AND position<=?2 ORDER BY position LIMIT 1",
+                "SELECT wire_sequence,CASE WHEN octet_length(key)<=67108864 THEN key END FROM request_documents
+                 WHERE kind='request' AND wire_sequence>?1 AND wire_sequence<=?2 ORDER BY wire_sequence LIMIT 1",
                 params![after, through], |row| Ok((row.get(0)?, row.get(1)?)),
             ).optional().map_err(error)?;
             return selected
@@ -206,7 +211,11 @@ pub enum Authority {
 impl Authority {
     fn columns(self) -> (&'static str, &'static str, &'static str) {
         match self {
-            Self::Messages => ("entries", "message_ordinal", "message_json"),
+            Self::Messages => (
+                "canonical_messages",
+                "message_ordinal",
+                "resolved_message_json",
+            ),
             Self::Surface | Self::Requests | Self::Projections => {
                 unreachable!("this authority requires its native logical record reader")
             }

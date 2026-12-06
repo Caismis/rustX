@@ -17,7 +17,6 @@ use crate::sqlite::auxiliary;
 use rustx_types::events::types::RuntimeEvent;
 use rustx_types::events::types::RuntimeEventEnvelope;
 use rustx_types::runtime::identity::RequestId;
-pub mod events;
 pub mod store_root;
 
 use super::{
@@ -186,7 +185,7 @@ pub fn validate_primary_request_owner_fact(
 ) -> Result<(), ConversationStoreError> {
     use super::request::{document, snapshot};
 
-    let valid = if let Some(start) = document::position(connection, request_id)? {
+    let valid = if let Some(start) = document::wire_sequence(connection, request_id)? {
         let owner = ModelRequestOwner::Agent {
             identity: identity.clone(),
         };
@@ -316,19 +315,19 @@ pub fn presentation_statements(
         }
     };
     let index = match query.scope {
-        FactScope::All => "events_kind_idx",
-        FactScope::AgentRequest => "events_primary_request_kind_idx",
-        FactScope::ContextReading => "events_context_reading_idx",
-        FactScope::Message(..) => "events_message_id_kind_idx",
-        FactScope::Attempt(..) => "events_attempt_kind_idx",
-        FactScope::Step(..) => "events_step_kind_idx",
-        FactScope::Request(..) => "events_request_id_kind_idx",
-        FactScope::Compaction(..) => "events_compaction_operation_kind_idx",
-        FactScope::ToolCall { .. } => "events_tool_call_scope_kind_idx",
-        FactScope::Execution(..) => "events_execution_id_kind_idx",
-        FactScope::Subagent(..) => "events_subagent_id_kind_idx",
-        FactScope::Workflow(..) => "events_run_id_kind_idx",
-        FactScope::Interaction(..) => "events_interaction_id_kind_idx",
+        FactScope::All => "entries_journal_kind_idx",
+        FactScope::AgentRequest => "entries_journal_primary_request_kind_idx",
+        FactScope::ContextReading => "entries_journal_context_reading_idx",
+        FactScope::Message(..) => "entries_journal_message_id_kind_idx",
+        FactScope::Attempt(..) => "entries_journal_attempt_kind_idx",
+        FactScope::Step(..) => "entries_journal_step_kind_idx",
+        FactScope::Request(..) => "entries_journal_request_id_kind_idx",
+        FactScope::Compaction(..) => "entries_journal_compaction_operation_kind_idx",
+        FactScope::ToolCall { .. } => "entries_journal_tool_call_scope_kind_idx",
+        FactScope::Execution(..) => "entries_journal_execution_id_kind_idx",
+        FactScope::Subagent(..) => "entries_journal_subagent_id_kind_idx",
+        FactScope::Workflow(..) => "entries_journal_run_id_kind_idx",
+        FactScope::Interaction(..) => "entries_journal_interaction_id_kind_idx",
     };
     // Index selection is part of the bounded read contract, independent of
     // SQLite statistics and unrelated kind cardinalities.
@@ -353,13 +352,13 @@ pub fn presentation_statements(
             "event_kind"
         };
         let columns = if matches!(query.scope, FactScope::All) {
-            "sequence,event_id,conversation_id,attempt_id,turn_id,event_json"
+            "wire_sequence,event_id,conversation_id,attempt_id,turn_id,event_json"
         } else {
             "event_json"
         };
-        let sql = format!("SELECT {columns} FROM events INDEXED BY {index} WHERE sequence <= ?1 AND sequence < ?2{scope}
-                AND {kind_column} = ?{kind_param} AND sequence > ?{after_param}
-                ORDER BY sequence {direction} LIMIT ?{}", params.len());
+        let sql = format!("SELECT {columns} FROM entries INDEXED BY {index} WHERE wire_sequence <= ?1 AND wire_sequence < ?2{scope}
+                AND {kind_column} = ?{kind_param} AND wire_sequence > ?{after_param}
+                ORDER BY wire_sequence {direction} LIMIT ?{}", params.len());
         statements.push((sql, params));
     }
     Ok(statements)
@@ -368,73 +367,82 @@ pub fn presentation_statements(
 // Full index suffixes, including predicates that every matching reader implies.
 pub const PRESENTATION_INDEXES: &[(&str, &str)] = &[
     (
-        "events_primary_request_kind_idx",
+        "entries_journal_primary_request_kind_idx",
         "(event_kind) WHERE event_owner_kind = 'agent'",
     ),
     (
-        "events_context_reading_idx",
+        "entries_journal_context_reading_idx",
         "(event_kind) WHERE (event_kind = 'compaction_completed' OR (COALESCE(json_type(event_json, '$.event.usage.input_tokens'), 'null') != 'null' AND event_owner_kind = 'agent')) = 1",
     ),
     (
-        "events_message_id_kind_idx",
+        "entries_journal_message_id_kind_idx",
         "(event_message_id, event_kind) WHERE event_message_id IS NOT NULL",
     ),
-    ("events_kind_idx", super::event_kind_key::NATIVE),
-    ("events_attempt_kind_idx", "(attempt_key, event_kind)"),
     (
-        "events_step_kind_idx",
+        "entries_journal_kind_idx",
+        concat!(
+            crate::sql!("event_kind"),
+            " WHERE wire_sequence IS NOT NULL"
+        ),
+    ),
+    (
+        "entries_journal_attempt_kind_idx",
+        "(attempt_key, event_kind) WHERE wire_sequence IS NOT NULL",
+    ),
+    (
+        "entries_journal_step_kind_idx",
         "(attempt_key, turn_key, event_kind) WHERE attempt_key IS NOT NULL AND turn_key IS NOT NULL",
     ),
     (
-        "events_compaction_operation_kind_idx",
+        "entries_journal_compaction_operation_kind_idx",
         "(event_operation_id, event_kind) WHERE event_operation_id IS NOT NULL",
     ),
     (
-        "events_compaction_generation_idx",
+        "entries_journal_compaction_generation_idx",
         "(json_extract(event_json,'$.event.status.admission_generation')) WHERE event_kind='compaction_operation_updated'",
     ),
     (
-        "events_auxiliary_compaction_kind_idx",
+        "entries_journal_auxiliary_compaction_kind_idx",
         "(json_extract(event_json, '$.event.business_source.operation_id'), event_kind) WHERE json_extract(event_json, '$.event.business_source.operation_id') IS NOT NULL",
     ),
     (
-        "events_request_id_kind_idx",
+        "entries_journal_request_id_kind_idx",
         "(event_request_id, event_kind) WHERE event_request_id IS NOT NULL",
     ),
     (
-        "events_tool_call_scope_kind_idx",
+        "entries_journal_tool_call_scope_kind_idx",
         "(event_tool_call_id, attempt_key, turn_key, event_kind) WHERE event_tool_call_id IS NOT NULL",
     ),
     (
-        "events_execution_id_kind_idx",
+        "entries_journal_execution_id_kind_idx",
         "(event_execution_id, event_kind) WHERE event_execution_id IS NOT NULL",
     ),
     (
-        "events_subagent_id_kind_idx",
+        "entries_journal_subagent_id_kind_idx",
         "(event_subagent_id, event_kind) WHERE event_subagent_id IS NOT NULL",
     ),
     (
-        "events_run_id_kind_idx",
+        "entries_journal_run_id_kind_idx",
         "(event_run_id, event_kind) WHERE event_run_id IS NOT NULL",
     ),
     (
-        "events_workflow_coordinates_idx",
+        "entries_journal_workflow_coordinates_idx",
         "(json_extract(event_json,'$.event.run_id.conversation_id'),json_extract(event_json,'$.event.run_id.origin.type'),coalesce(json_extract(event_json,'$.event.run_id.origin.attempt_id'),json_extract(event_json,'$.event.run_id.origin.start_id')),json_extract(event_json,'$.event.run_id.invocation')) WHERE event_kind='workflow_started'",
     ),
     (
-        "events_workflow_node_run_kind_idx",
+        "entries_journal_workflow_node_run_kind_idx",
         "(event_instance_run, event_kind) WHERE event_instance_run IS NOT NULL",
     ),
     (
-        "events_workflow_node_instance_kind_idx",
+        "entries_journal_workflow_node_instance_kind_idx",
         "(event_instance, event_kind) WHERE event_instance IS NOT NULL",
     ),
     (
-        "events_workflow_agent_node_idx",
+        "entries_journal_workflow_agent_node_idx",
         "(event_workflow_agent_node, event_kind) WHERE event_workflow_agent_node IS NOT NULL",
     ),
     (
-        "events_interaction_id_kind_idx",
+        "entries_journal_interaction_id_kind_idx",
         "(event_interaction_id, event_kind) WHERE event_interaction_id IS NOT NULL",
     ),
 ];
@@ -510,19 +518,6 @@ pub fn create_schema(connection: &mut Connection) -> Result<(), ConversationStor
             );
 
             CREATE UNIQUE INDEX IF NOT EXISTS rustx_store_conversation_idx ON rustx_store(conversation_id COLLATE BINARY);
-            ", crate::sqlite::schema::events::table!(), ";
-            CREATE UNIQUE INDEX IF NOT EXISTS events_alias_idx ON events(event_id) WHERE event_id != conversation_id || '-event-' || sequence;
-            CREATE INDEX IF NOT EXISTS events_owner_holes_idx ON events(observation_owner_holes) WHERE observation_owner_holes>0;
-            CREATE INDEX IF NOT EXISTS events_observation_assistant_ledger_idx ON events(observation_assistant_ledger) WHERE observation_assistant_ledger IS NOT NULL;
-            CREATE INDEX IF NOT EXISTS events_observation_tool_lifecycle_idx ON events(observation_tool_ledger,observation_tool_block,observation_tool_phase) WHERE observation_tool_phase IS NOT NULL;
-            CREATE INDEX IF NOT EXISTS events_observation_tool_idx ON events(event_tool_call_id,attempt_key,event_kind) WHERE event_tool_call_id IS NOT NULL;
-            CREATE INDEX IF NOT EXISTS events_trace_anchors_idx ON events(sequence) WHERE trace_anchor_total IS NOT NULL;
-            CREATE INDEX IF NOT EXISTS events_observation_unavailable_idx ON events(sequence) WHERE observation_unavailable=1;
-            CREATE UNIQUE INDEX IF NOT EXISTS events_observation_transcript_idx ON events(observation_transcript) WHERE observation_transcript IS NOT NULL;
-            CREATE UNIQUE INDEX IF NOT EXISTS events_observation_turn_ordinal_idx ON events(observation_turn_ordinal) WHERE observation_turn_ordinal IS NOT NULL;
-            CREATE INDEX IF NOT EXISTS events_observation_turn_anchor_idx ON events(observation_turn_anchor) WHERE observation_turn_header IS NOT NULL;
-            CREATE INDEX IF NOT EXISTS events_observation_turn_prompt_idx ON events(attempt_key) WHERE observation_turn_prompt_positive=1;
-            CREATE INDEX IF NOT EXISTS events_observation_turn_prompt_holes_idx ON events(attempt_key) WHERE observation_kind='inbound_turn_adopted' AND observation_turn_prompt IS NULL;
             CREATE TABLE IF NOT EXISTS lifecycle_state (
                 id INTEGER PRIMARY KEY,
                 lifecycle_key TEXT NOT NULL UNIQUE,
@@ -544,14 +539,27 @@ pub fn create_schema(connection: &mut Connection) -> Result<(), ConversationStor
              CREATE INDEX IF NOT EXISTS live_document_unsettled_idx ON document_revisions(scope,key) WHERE kind='live' AND revision=1 AND json_extract(content, '$.settlement') IS NULL;",
         )
         .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
+    connection
+        .execute_batch(crate::records::sql::journal::INDEXES)
+        .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
     auxiliary::create_schema(connection)?;
     connection
         .execute_batch(&projection::completion_index_sql())
         .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
     for (name, definition) in PRESENTATION_INDEXES {
+        let (keys, predicate) = definition.split_once(" WHERE ").unwrap_or((definition, ""));
+        let keys = keys
+            .strip_prefix('(')
+            .and_then(|keys| keys.strip_suffix(')'))
+            .expect("index key list");
+        let predicate = if predicate.is_empty() {
+            String::new()
+        } else {
+            format!(" WHERE {predicate}")
+        };
         connection
             .execute_batch(&format!(
-                "CREATE INDEX IF NOT EXISTS {name} ON events{definition};"
+                "CREATE INDEX IF NOT EXISTS {name} ON entries({keys}, wire_sequence){predicate};"
             ))
             .map_err(|error| {
                 crate::sqlite::sqlite_error(&error, format!("create presentation index: {error}"))

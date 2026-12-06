@@ -39,7 +39,7 @@ pub(super) fn header_capture_fixture() -> (SqliteConversationStore, RequestSnaps
 pub(super) fn captured_header_rows(connection: &Connection, sequence: u64) -> Vec<Vec<u8>> {
     let count: u64 = connection
         .query_row(
-            "SELECT json_array_length(content,'$.input') FROM document_revisions WHERE kind='request' AND position=?1",
+            "SELECT json_array_length(content,'$.input') FROM request_documents WHERE wire_sequence=?1",
             [sequence],
             |row| row.get(0),
         )

@@ -10,7 +10,7 @@ use crate::observation::{
 use crate::sqlite::statements::FixedStatements;
 mod canonical;
 mod event;
-pub(super) use event::bind_producing_request;
+pub(super) use event::producing_request;
 mod inspection;
 mod request;
 pub(super) use event::owner_at;
@@ -38,7 +38,7 @@ pub(super) fn compaction_call_ids(
     }
     if let Some(after) = after {
         let sql = format!(
-            "SELECT EXISTS(SELECT 1 FROM events INDEXED BY events_auxiliary_compaction_kind_idx WHERE {PREDICATE} AND sequence=?2 AND sequence<=?3)"
+            "SELECT EXISTS(SELECT 1 FROM entries INDEXED BY entries_journal_auxiliary_compaction_kind_idx WHERE {PREDICATE} AND wire_sequence=?2 AND wire_sequence<=?3)"
         );
         let valid: bool = connection
             .query_row(
@@ -54,7 +54,7 @@ pub(super) fn compaction_call_ids(
         }
     }
     let sql = format!(
-        "SELECT count(*) FROM (SELECT sequence FROM events INDEXED BY events_auxiliary_compaction_kind_idx WHERE {PREDICATE} AND sequence<=?2 LIMIT 1025)"
+        "SELECT count(*) FROM (SELECT wire_sequence FROM entries INDEXED BY entries_journal_auxiliary_compaction_kind_idx WHERE {PREDICATE} AND wire_sequence<=?2 LIMIT 1025)"
     );
     let total: u64 = connection
         .query_row(&sql, params![operation.as_str(), cut.read.journal], |row| {
@@ -65,7 +65,7 @@ pub(super) fn compaction_call_ids(
         return Err(ConversationStoreError::ObservationCapacityExceeded);
     }
     let sql = format!(
-        "SELECT sequence, json_extract(event_json,'$.event.call_id') FROM events INDEXED BY events_auxiliary_compaction_kind_idx WHERE {PREDICATE} AND sequence>?2 AND sequence<=?3 ORDER BY sequence LIMIT ?4"
+        "SELECT wire_sequence, json_extract(event_json,'$.event.call_id') FROM entries INDEXED BY entries_journal_auxiliary_compaction_kind_idx WHERE {PREDICATE} AND wire_sequence>?2 AND wire_sequence<=?3 ORDER BY wire_sequence LIMIT ?4"
     );
     let mut statement = connection
         .prepare_cached(&sql)
@@ -266,7 +266,7 @@ pub fn header(
     HEADER_QUERIES.with(|count| count.set(count.get() + 1));
     let source: Option<(String, Vec<u8>)> = connection
         .query_row_cached(
-            "SELECT event_json,event_json_digest FROM events WHERE sequence=?1",
+            "SELECT event_json,event_json_digest FROM entries WHERE wire_sequence=?1",
             [sequence],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
@@ -348,13 +348,13 @@ pub fn facts(
         let execution_start = owner.is_none() && *kind == TraceFactKind::ToolExecutionStarted;
         let check_owner = owner.is_some() || standalone_hook || execution_start;
         let sql = format!(
-            "SELECT sequence FROM events INDEXED BY {index} WHERE {column}=?1
-             AND sequence<?2 AND sequence>?3 AND sequence<=?4 {filter}
-             ORDER BY sequence {order} LIMIT ?5",
+            "SELECT wire_sequence FROM entries INDEXED BY {index} WHERE {column}=?1
+             AND wire_sequence<?2 AND wire_sequence>?3 AND wire_sequence<=?4 {filter}
+             ORDER BY wire_sequence {order} LIMIT ?5",
             index = if request {
-                "events_primary_request_kind_idx"
+                "entries_journal_primary_request_kind_idx"
             } else {
-                "events_kind_idx"
+                "entries_journal_kind_idx"
             },
             column = if request {
                 "event_kind"
@@ -431,7 +431,7 @@ pub fn summary(
 ) -> Result<Option<RequestReadSummary>, ConversationStoreError> {
     super::observation_request::validate_start(connection, start, through)?;
     let json: Option<Option<String>> = connection.query_row_cached(
-        "SELECT content->'$.summary' FROM document_revisions WHERE kind='request' AND position=?1",
+        "SELECT content->'$.summary' FROM request_documents WHERE kind='request' AND wire_sequence=?1",
         [start], |row| row.get(0),
     ).optional().map_err(|error| storage(error.to_string()))?;
     json.map(|json| {
@@ -451,7 +451,7 @@ pub fn canonical(
         ));
     }
     let (id, json): (String, String) = connection.query_row_cached(
-        "SELECT message_id,message_json FROM entries WHERE conversation_id=?1 AND message_ordinal=?2",
+        "SELECT message_id,resolved_message_json FROM canonical_messages WHERE conversation_id=?1 AND message_ordinal=?2",
         params![cut.read.conversation_id.as_str(), position],
         |row| Ok((row.get(0)?, row.get(1)?)),
     ).map_err(|error| super::sqlite_error(&error, error.to_string()))?;

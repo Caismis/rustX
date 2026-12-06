@@ -464,7 +464,7 @@ pub(crate) fn message_at(
 ) -> Result<MessageBlock, ConversationStoreError> {
     let json: String = connection
         .query_row_cached(
-            "SELECT message_json FROM entries WHERE message_ordinal=?1",
+            "SELECT resolved_message_json FROM canonical_messages WHERE message_ordinal=?1",
             [position],
             |row| row.get(0),
         )
@@ -656,12 +656,11 @@ fn raw_at(
     super::decode(&json, "canonical raw arguments")
 }
 
-pub fn settle_canonical(
+pub fn publication_arguments(
     connection: &Connection,
     stream: &PublicationStreamId,
-    message: &MessageBlock,
     final_frames: &[PublicationFrame],
-) -> Result<(), ConversationStoreError> {
+) -> Result<BTreeMap<u32, String>, ConversationStoreError> {
     let staged = super::publication::document::frames(connection, stream)?;
     let mut arguments = BTreeMap::<u32, String>::new();
     for frame in staged.iter().chain(final_frames) {
@@ -678,18 +677,21 @@ pub fn settle_canonical(
                 .push_str(suffix);
         }
     }
-    if !arguments.is_empty() {
-        connection
-            .execute_cached(
-                "UPDATE entries SET record=json_set(record,'$.raw_tool_arguments',json(?2)) WHERE message_id=?1",
-                params![
-                    message.id().as_str(),
-                    super::encode(&arguments, "canonical raw arguments")?
-                ],
-            )
-            .map_err(|error| super::sqlite_error(&error, error.to_string()))?;
-    }
-    Ok(())
+    Ok(arguments)
+}
+
+pub fn pending_message_metadata(
+    conversation: &ConversationId,
+    source: Source,
+    message: &MessageBlock,
+) -> Result<ContentRef, ConversationStoreError> {
+    Ok(ContentRef {
+        conversation_id: conversation.clone(),
+        source,
+        representation: Rep::CanonicalJsonV1,
+        content_revision: 1,
+        readable_end: canonical_json(&MessageMetadata(message))?.len() as u64,
+    })
 }
 
 pub fn canonical_raw_arguments(

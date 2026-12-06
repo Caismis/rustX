@@ -63,7 +63,7 @@ impl Contribution {
             && let Some(start) = state.local.active_start
         {
             let matches: bool = connection
-                .prepare_cached("SELECT attempt_id=?2 FROM events WHERE sequence=?1")
+                .prepare_cached("SELECT attempt_id=?2 FROM entries WHERE wire_sequence=?1")
                 .and_then(|mut statement| {
                     statement.query_row(params![start, attempt.as_str()], |row| row.get(0))
                 })
@@ -230,7 +230,7 @@ fn clock_matches(
         .as_ref()
         .ok_or_else(|| storage("native turn clock identity evidence unavailable"))?;
     connection
-        .prepare_cached("SELECT attempt_id=?2 FROM events WHERE sequence=?1")
+        .prepare_cached("SELECT attempt_id=?2 FROM entries WHERE wire_sequence=?1")
         .and_then(|mut statement| {
             statement.query_row(params![source.sequence, attempt.as_str()], |row| row.get(0))
         })

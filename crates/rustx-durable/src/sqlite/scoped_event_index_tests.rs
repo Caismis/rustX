@@ -10,7 +10,7 @@ fn numeric_owner_keys_keep_bounded_scopes_and_reduce_index_bytes() {
 
     let store = SqliteConversationStore::in_memory(ConversationId::generate()).unwrap();
     let mut connection = store.lock().unwrap();
-    connection.execute_batch("CREATE INDEX text_owner_reference ON events(attempt_id,turn_id,event_kind) WHERE attempt_id IS NOT NULL AND turn_id IS NOT NULL").unwrap();
+    connection.execute_batch("CREATE INDEX text_owner_reference ON entries(attempt_id,turn_id,event_kind) WHERE attempt_id IS NOT NULL AND turn_id IS NOT NULL").unwrap();
     let transaction = connection.transaction().unwrap();
     let mut previous = 0;
     for history in [8, 64, 512, 4096] {
@@ -19,7 +19,7 @@ fn numeric_owner_keys_keep_bounded_scopes_and_reduce_index_bytes() {
             for turn in 0..2 {
                 let sequence = ordinal * 2 + turn + 1;
                 let json = serde_json::json!({"sequence":sequence,"event":{"type":"turn_started"}});
-                transaction.execute("INSERT INTO events(sequence,event_id,conversation_id,event_timestamp,attempt_id,turn_id,event_json) VALUES(?1,?2,?3,'time',?4,?5,?6)",params![sequence,format!("{}-event-{sequence}", store.conversation_id()),store.conversation_id.as_str(),attempt.as_str(),turn.to_string(),json.to_string()]).unwrap();
+                transaction.execute("INSERT INTO entries(wire_sequence,event_id,conversation_id,event_timestamp,attempt_id,turn_id,event_json,position,context,kind,at) VALUES(?1,?2,?3,'time',?4,?5,?6,(SELECT coalesce(max(position),0) FROM entries)+?1,0,'test_journal',0)",params![sequence,format!("{}-event-{sequence}", store.conversation_id()),store.conversation_id.as_str(),attempt.as_str(),turn.to_string(),json.to_string()]).unwrap();
             }
         }
         for ascending in [false, true] {
@@ -53,7 +53,7 @@ fn numeric_owner_keys_keep_bounded_scopes_and_reduce_index_bytes() {
         }
         let types: (String, String) = transaction
             .query_row(
-                "SELECT typeof(attempt_key),typeof(turn_key) FROM events WHERE sequence=?1",
+                "SELECT typeof(attempt_key),typeof(turn_key) FROM entries WHERE wire_sequence=?1",
                 [history * 2],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
@@ -68,11 +68,11 @@ fn numeric_owner_keys_keep_bounded_scopes_and_reduce_index_bytes() {
                 )
                 .unwrap()
         };
-        assert!(payload("events_step_kind_idx") * 2 < payload("text_owner_reference"));
+        assert!(payload("entries_journal_step_kind_idx") * 2 < payload("text_owner_reference"));
         println!(
             "H={history}: step key payload {} -> {} bytes",
             payload("text_owner_reference"),
-            payload("events_step_kind_idx")
+            payload("entries_journal_step_kind_idx")
         );
         previous = history;
     }
@@ -104,7 +104,7 @@ fn numeric_owner_keys_preserve_alias_types_and_follow_scalar_mutations() {
     for (index, (attempt, turn)) in owners.iter().zip(turns).enumerate() {
         let sequence = index + 1;
         let json = serde_json::json!({"sequence":sequence,"event":{"type":"turn_started"}});
-        connection.execute("INSERT INTO events(sequence,event_id,conversation_id,event_timestamp,attempt_id,turn_id,event_json) VALUES(?1,?2,?3,'time',?4,?5,?6)", params![sequence,format!("alias-{sequence}"),store.conversation_id.as_str(),attempt,turn,json.to_string()]).unwrap();
+        connection.execute("INSERT INTO entries(wire_sequence,event_id,conversation_id,event_timestamp,attempt_id,turn_id,event_json,position,context,kind,at) VALUES(?1,?2,?3,'time',?4,?5,?6,(SELECT coalesce(max(position),0) FROM entries)+?1,0,'test_journal',0)", params![sequence,format!("alias-{sequence}"),store.conversation_id.as_str(),attempt,turn,json.to_string()]).unwrap();
         let query = FactQuery {
             scope: FactScope::Step(AttemptId::new(attempt.as_str()), TurnId::new(turn)),
             kinds: vec!["turn_started"],
@@ -128,7 +128,7 @@ fn numeric_owner_keys_preserve_alias_types_and_follow_scalar_mutations() {
     }
     let distinct: (usize, usize) = connection
         .query_row(
-            "SELECT count(DISTINCT attempt_key),count(DISTINCT turn_key) FROM events",
+            "SELECT count(DISTINCT attempt_key),count(DISTINCT turn_key) FROM entries",
             [],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
@@ -156,10 +156,10 @@ fn numeric_owner_keys_preserve_alias_types_and_follow_scalar_mutations() {
             .unwrap();
         assert_eq!(rows.len(), 1);
     }
-    connection.execute_batch("SAVEPOINT owner_mutation; UPDATE events SET attempt_id='external',turn_id='02' WHERE sequence=1;").unwrap();
+    connection.execute_batch("SAVEPOINT owner_mutation; UPDATE entries SET attempt_id='external',turn_id='02' WHERE wire_sequence=1;").unwrap();
     let keys: (String, String) = connection
         .query_row(
-            "SELECT attempt_key,turn_key FROM events WHERE sequence=1",
+            "SELECT attempt_key,turn_key FROM entries WHERE wire_sequence=1",
             [],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
@@ -170,7 +170,7 @@ fn numeric_owner_keys_preserve_alias_types_and_follow_scalar_mutations() {
         .unwrap();
     let keys: (u64, u64) = connection
         .query_row(
-            "SELECT attempt_key,turn_key FROM events WHERE sequence=1",
+            "SELECT attempt_key,turn_key FROM entries WHERE wire_sequence=1",
             [],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
@@ -191,7 +191,7 @@ fn partial_tool_scope_keeps_null_owners_order_and_historical_cut() {
         (6, Some("call"), None, None),
     ] {
         let value = serde_json::json!({"sequence":sequence,"event":{"type":"tool_execution_started","tool_call_id":call}});
-        connection.execute("INSERT INTO events(sequence,event_id,conversation_id,event_timestamp,attempt_id,turn_id,event_json) VALUES(?1,?2,?3,'time',?4,?5,?6)",params![sequence,format!("event-{sequence}"),store.conversation_id.as_str(),attempt,turn,value.to_string()]).unwrap();
+        connection.execute("INSERT INTO entries(wire_sequence,event_id,conversation_id,event_timestamp,attempt_id,turn_id,event_json,position,context,kind,at) VALUES(?1,?2,?3,'time',?4,?5,?6,(SELECT coalesce(max(position),0) FROM entries)+?1,0,'test_journal',0)",params![sequence,format!("event-{sequence}"),store.conversation_id.as_str(),attempt,turn,value.to_string()]).unwrap();
     }
     for ascending in [false, true] {
         let query = FactQuery {
@@ -236,16 +236,15 @@ fn agent_request_scope_keeps_bounded_seeks_and_excludes_unrelated_index_rows() {
     let connection = store.lock().unwrap();
     connection
         .execute_batch(
-            "CREATE INDEX full_reference ON events(
-            event_kind, event_owner_kind
+            "CREATE INDEX full_reference ON entries(
+            event_kind, event_owner_kind, wire_sequence
         );",
         )
         .unwrap();
     {
         let mut insert = connection
             .prepare(
-                "INSERT INTO events(sequence,event_id,conversation_id,event_timestamp,event_json)
-             VALUES(?1,?2,?3,'time',?4)",
+                "INSERT INTO entries(wire_sequence,event_id,conversation_id,event_timestamp,event_json,position,context,kind,at) VALUES(?1,?2,?3,'time',?4,(SELECT coalesce(max(position),0) FROM entries)+?1,0,'test_journal',0)",
             )
             .unwrap();
         for sequence in 1..=4096 {
@@ -299,7 +298,7 @@ fn agent_request_scope_keeps_bounded_seeks_and_excludes_unrelated_index_rows() {
                 assert_eq!(statement.get_status(rusqlite::StatementStatus::Sort), 0);
                 results
             };
-            let old = sql.replace("events_primary_request_kind_idx", "full_reference");
+            let old = sql.replace("entries_journal_primary_request_kind_idx", "full_reference");
             let mut expected = (1952..2064)
                 .filter(|sequence| {
                     sequence % 16 == 0 && (sequence % 32 == 0) == (kind == "model_request_started")
@@ -312,7 +311,7 @@ fn agent_request_scope_keeps_bounded_seeks_and_excludes_unrelated_index_rows() {
             assert_eq!(read(&sql), expected);
             assert_eq!(read(&old), expected);
             for (name, sql) in [
-                ("events_primary_request_kind_idx", sql),
+                ("entries_journal_primary_request_kind_idx", sql),
                 ("full_reference", old),
             ] {
                 let plan = connection
@@ -323,10 +322,13 @@ fn agent_request_scope_keeps_bounded_seeks_and_excludes_unrelated_index_rows() {
                     )
                     .unwrap();
                 assert!(
-                    plan.contains("SEARCH events") && plan.contains(name),
+                    plan.contains("SEARCH entries") && plan.contains(name),
                     "{plan}"
                 );
-                assert!(plan.contains("rowid>? AND rowid<?"), "{plan}");
+                assert!(
+                    plan.contains("wire_sequence>? AND wire_sequence<?"),
+                    "{plan}"
+                );
                 measurements.push(plan);
             }
         }
@@ -341,7 +343,7 @@ fn agent_request_scope_keeps_bounded_seeks_and_excludes_unrelated_index_rows() {
             .unwrap()
     };
     let (old_pages, old_cells) = index("full_reference");
-    let (new_pages, new_cells) = index("events_primary_request_kind_idx");
+    let (new_pages, new_cells) = index("entries_journal_primary_request_kind_idx");
     assert_eq!((old_cells, new_cells), (4096, 256));
     assert!(new_pages < old_pages);
     println!("Agent index pages {old_pages} -> {new_pages}, cells {old_cells} -> {new_cells}");
@@ -361,20 +363,16 @@ fn scoped_indexes_require_partial_predicates() {
         for (name, _) in PRESENTATION_INDEXES {
             let partial: bool = connection
                 .query_row(
-                    "SELECT partial FROM pragma_index_list('events') WHERE name=?1",
+                    "SELECT partial FROM pragma_index_list('entries') WHERE name=?1",
                     [name],
                     |row| row.get(0),
                 )
                 .unwrap();
-            assert_eq!(
-                partial,
-                !matches!(*name, "events_kind_idx" | "events_attempt_kind_idx"),
-                "{name}"
-            );
+            assert!(partial, "{name}");
         }
         let duplicate: bool = connection
             .query_row(
-                "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='events_sequence_idx')",
+                "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='entries_journal_sequence_idx')",
                 [],
                 |row| row.get(0),
             )
@@ -395,12 +393,12 @@ fn primary_and_unique_keys_replace_duplicate_btrees_for_bounded_seeks() {
         "surface_ops_revision_idx",
         "publication_frames_stream_idx",
         "transcript_entries_transcript_idx",
-        "events_trace_holes_idx",
-        "events_observation_trace_holes_idx",
-        "events_observation_statistics_holes_idx",
-        "events_execution_holes_idx",
-        "events_observation_turn_holes_idx",
-        "events_observation_member_holes_sequence_idx",
+        "entries_journal_trace_holes_idx",
+        "entries_journal_observation_trace_holes_idx",
+        "entries_journal_observation_statistics_holes_idx",
+        "entries_journal_execution_holes_idx",
+        "entries_journal_observation_turn_holes_idx",
+        "entries_journal_observation_member_holes_sequence_idx",
     ] {
         assert!(
             !connection
@@ -428,7 +426,15 @@ fn primary_and_unique_keys_replace_duplicate_btrees_for_bounded_seeks() {
         ),
         (
             "SELECT position FROM entries WHERE conversation_id='c' AND position>7 ORDER BY position LIMIT 32",
-            "conversation_id=? AND position>?",
+            "rowid>?",
+        ),
+        (
+            "SELECT position FROM entries WHERE conversation_id='c' AND wire_sequence=7",
+            "entries_wire (wire_sequence=?)",
+        ),
+        (
+            "SELECT event_json FROM entries WHERE wire_sequence>7 ORDER BY wire_sequence LIMIT 32",
+            "entries_wire (wire_sequence>?)",
         ),
         (
             "SELECT revision FROM document_revisions WHERE scope='c' AND kind='live' AND key='stream' AND revision>7 ORDER BY revision LIMIT 32",

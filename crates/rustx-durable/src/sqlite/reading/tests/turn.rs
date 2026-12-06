@@ -80,8 +80,7 @@ pub fn deny_outline_original_bodies(
             column_name,
         } if matches!(
             (table_name, column_name),
-            ("events", "event_json" | "attempt_id")
-                | ("entries", "message_json")
+            ("entries", "event_json" | "attempt_id" | "message_json")
                 | ("document_revisions", "provenance_payload")
         ) =>
         {
@@ -203,7 +202,7 @@ fn t10_t14_t19_turn_header_fault_preserves_original_j_c_t_and_bootstrap() {
     start(&store, "outline-fault");
     commit_text(&store, "outline-fault", "outline-fault-c", "Original body");
     let before = store.observation_turns(Some(0), 64).unwrap();
-    store.lock().unwrap().execute_batch("CREATE TRIGGER turn_header_fault BEFORE UPDATE OF observation_turn_header ON events BEGIN SELECT RAISE(FAIL,'optional turn header'); END;").unwrap();
+    store.lock().unwrap().execute_batch("CREATE TRIGGER turn_header_fault BEFORE UPDATE OF observation_turn_header ON entries BEGIN SELECT RAISE(FAIL,'optional turn header'); END;").unwrap();
     let terminal = store
         .append_event(event(
             &store,
@@ -279,7 +278,7 @@ fn turn_start_materializes_ordinal_header_once_and_reads_empty_prompt_once() {
     store.initialize(&[]).unwrap();
     store.lock().unwrap().execute_batch(
         "CREATE TEMP TABLE turn_writes(ordinal INTEGER,anchor INTEGER,header BLOB);
-         CREATE TEMP TRIGGER count_turn_write AFTER UPDATE OF observation_turn_ordinal,observation_turn_anchor,observation_turn_header ON events
+         CREATE TEMP TRIGGER count_turn_write AFTER UPDATE OF observation_turn_ordinal,observation_turn_anchor,observation_turn_header ON entries
          BEGIN INSERT INTO turn_writes VALUES(NEW.observation_turn_ordinal,NEW.observation_turn_anchor,NEW.observation_turn_header); END;"
     ).unwrap();
     crate::sqlite::observation_turn::take_prompt_reads();
@@ -347,12 +346,12 @@ fn turn_start_ordinal_and_header_failure_keeps_native_and_other_layouts() {
         let store = SqliteConversationStore::in_memory(ConversationId::generate()).unwrap();
         store.initialize(&[]).unwrap();
         store.lock().unwrap().execute_batch(&format!(
-            "CREATE TRIGGER fail_turn BEFORE UPDATE OF {column} ON events BEGIN SELECT RAISE(FAIL,'optional turn'); END;"
+            "CREATE TRIGGER fail_turn BEFORE UPDATE OF {column} ON entries BEGIN SELECT RAISE(FAIL,'optional turn'); END;"
         )).unwrap();
         start(&store, "atomic-turn-fault");
         let connection = store.lock().unwrap();
         let state: (bool,bool,bool,bool) = connection.query_row(
-            "SELECT observation_turn_ordinal IS NULL,observation_turn_header IS NULL,observation_turn_anchor IS NULL,observation_witness IS NOT NULL FROM events WHERE sequence=1", [],
+            "SELECT observation_turn_ordinal IS NULL,observation_turn_header IS NULL,observation_turn_anchor IS NULL,observation_witness IS NOT NULL FROM entries WHERE wire_sequence=1", [],
             |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?)),
         ).unwrap();
         assert_eq!(state, (true, true, true, true));

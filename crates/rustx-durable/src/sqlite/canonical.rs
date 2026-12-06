@@ -22,7 +22,8 @@ use self::transcript::{
     load_transcript_tools, load_user_message_boundaries, load_user_message_boundaries_page,
 };
 use super::journal::{
-    persist_event_tx, persist_event_tx_deferred, validate_canonical_event_for_message,
+    CanonicalCommit, persist_canonical_event_tx, persist_event_tx,
+    validate_canonical_event_for_message,
 };
 use super::{
     SqliteConversationStore, append_validation, content, decode, encode, journal_prefix,
@@ -149,7 +150,7 @@ impl CanonicalStore for SqliteConversationStore {
         let connection = self.lock()?;
         let row: Option<(String, String)> = connection
             .query_row_cached(
-                "SELECT message_id,message_json FROM entries INDEXED BY entries_todo_publication_idx WHERE todo_publication=1 ORDER BY message_ordinal DESC LIMIT 1",
+                "SELECT message_id,resolved_message_json FROM canonical_messages WHERE todo_publication=1 ORDER BY message_ordinal DESC LIMIT 1",
                 [],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
@@ -487,7 +488,7 @@ impl CanonicalStore for SqliteConversationStore {
         };
         let mut statement = connection
             .prepare(
-                "SELECT message_json FROM entries WHERE message_ordinal IS NOT NULL
+                "SELECT resolved_message_json FROM canonical_messages WHERE message_ordinal IS NOT NULL
                  ORDER BY message_ordinal LIMIT ?1",
             )
             .map_err(|error| {
@@ -758,18 +759,24 @@ impl CanonicalStore for SqliteConversationStore {
             })?;
         ensure_surface_head(&transaction)?;
 
-        let transcript_cursor = validation.append(&transaction, message, None)?;
-        #[cfg(any(test, feature = "test-hooks"))]
-        if Self::consume(&self.fail_event_remaining) {
-            return Err(storage("fault injected: canonical event journal commit"));
-        }
-        process_death::reach_event("before:canonical", &event.event);
-        let mut persisted = persist_event_tx(
-            &self.conn.event_guard,
-            &transaction,
-            &self.conversation_id,
-            event,
-        )?;
+        let (transcript_cursor, mut persisted) =
+            validation.append_with(&transaction, message, None, false, |entry| {
+                #[cfg(any(test, feature = "test-hooks"))]
+                if Self::consume(&self.fail_event_remaining) {
+                    return Err(storage("fault injected: canonical event journal commit"));
+                }
+                process_death::reach_event("before:canonical", &event.event);
+                persist_canonical_event_tx(
+                    &self.conn.event_guard,
+                    &transaction,
+                    &self.conversation_id,
+                    event,
+                    CanonicalCommit {
+                        message: entry,
+                        raw_arguments: None,
+                    },
+                )
+            })?;
         let mut receipt = canonical_observation_receipt(
             &transaction,
             &self.conversation_id,
@@ -866,26 +873,29 @@ impl CanonicalStore for SqliteConversationStore {
             None => Vec::new(),
         };
         let mut receipts = Vec::with_capacity(messages.len());
-        for message in messages {
-            receipts.push(validation.append(&transaction, message, None)?);
-        }
         let mut persisted = Vec::with_capacity(events.len());
-        for event in events {
-            #[cfg(any(test, feature = "test-hooks"))]
-            if Self::consume(&self.fail_event_remaining) {
-                return Err(storage(
-                    "fault injected: canonical batch event journal commit",
-                ));
-            }
-            persisted.push(
-                persist_event_tx_deferred(
-                    &self.conn.event_guard,
-                    &transaction,
-                    &self.conversation_id,
-                    event.clone(),
-                )?
-                .event,
-            );
+        for (message, event) in messages.iter().zip(events) {
+            let (cursor, fact) =
+                validation.append_with(&transaction, message, None, false, |entry| {
+                    #[cfg(any(test, feature = "test-hooks"))]
+                    if Self::consume(&self.fail_event_remaining) {
+                        return Err(storage(
+                            "fault injected: canonical batch event journal commit",
+                        ));
+                    }
+                    persist_canonical_event_tx(
+                        &self.conn.event_guard,
+                        &transaction,
+                        &self.conversation_id,
+                        event.clone(),
+                        CanonicalCommit {
+                            message: entry,
+                            raw_arguments: None,
+                        },
+                    )
+                })?;
+            receipts.push(cursor);
+            persisted.push(fact.event);
         }
         let range = persisted
             .first()
@@ -951,7 +961,7 @@ impl CanonicalStore for SqliteConversationStore {
         let after = after_position.unwrap_or(0);
         let limit = i64::try_from(limit).map_err(|_| storage("page limit is too large"))?;
         let mut statement = connection
-            .prepare("SELECT message_ordinal,message_json,message_id FROM entries WHERE message_ordinal > ?1 ORDER BY message_ordinal LIMIT ?2")
+            .prepare("SELECT message_ordinal,resolved_message_json,message_id FROM canonical_messages WHERE message_ordinal > ?1 ORDER BY message_ordinal LIMIT ?2")
             .map_err(|error| crate::sqlite::sqlite_error(&error,format!("canonical page: {error}")))?;
         let mut rows = statement.query(params![after, limit]).map_err(|error| {
             crate::sqlite::sqlite_error(&error, format!("canonical page query: {error}"))
@@ -1022,8 +1032,8 @@ impl CanonicalStore for SqliteConversationStore {
                AND (t.position<=?1 OR t.native_reference_id IN (SELECT value FROM json_each(?2))))
              OR (t.native_reference_kind='inherited_turn' AND t.position<=?1)
              OR (t.native_reference_kind IN ('interaction_event','configuration_event','attempt_terminal') AND EXISTS
-               (SELECT 1 FROM events e WHERE e.sequence=(SELECT CAST(substr(t.native_reference_id,length(conversation_id)+8) AS INTEGER) FROM rustx_store WHERE id=1) AND e.event_id=t.native_reference_id AND e.sequence<=?3
-                UNION ALL SELECT 1 FROM events e INDEXED BY events_alias_idx WHERE e.event_id=t.native_reference_id AND e.event_id != e.conversation_id || '-event-' || e.sequence AND e.sequence<=?3))
+               (SELECT 1 FROM entries e WHERE e.wire_sequence=(SELECT CAST(substr(t.native_reference_id,length(conversation_id)+8) AS INTEGER) FROM rustx_store WHERE id=1) AND e.event_id=t.native_reference_id AND e.wire_sequence<=?3
+                UNION ALL SELECT 1 FROM entries e INDEXED BY entries_journal_alias_idx WHERE e.event_id=t.native_reference_id AND e.event_id != e.conversation_id || '-event-' || e.wire_sequence AND e.wire_sequence<=?3))
              ORDER BY t.position DESC LIMIT ?4",
             )
             .map_err(|e| storage(e.to_string()))?;
@@ -1753,17 +1763,18 @@ const MESSAGE_FRONTIER_SQL: &str = "SELECT l.message_id,t.journal_position FROM 
 
 /// Direct message facts carry the exact Attempt identity in an indexed
 /// generated column.
-const MESSAGE_ATTEMPT_SQL: &str = "SELECT sequence,attempt_id FROM events INDEXED BY events_message_id_kind_idx WHERE event_message_id=?1 AND conversation_id=?2 AND attempt_id IS NOT NULL ORDER BY sequence ASC LIMIT 1";
+const MESSAGE_ATTEMPT_SQL: &str = "SELECT wire_sequence,attempt_id FROM entries INDEXED BY entries_journal_message_id_kind_idx WHERE event_message_id=?1 AND conversation_id=?2 AND attempt_id IS NOT NULL ORDER BY wire_sequence ASC LIMIT 1";
 
 const ATTEMPT_FIRST_SQL: &str = concat!(
-    "SELECT MIN(sequence) FROM events INDEXED BY events_attempt_kind_idx WHERE attempt_key = ",
-    crate::sqlite::event_owner_key::attempt_parameter!("?1")
+    "SELECT MIN(wire_sequence) FROM entries INDEXED BY entries_journal_attempt_kind_idx WHERE attempt_key = ",
+    crate::sqlite::event_owner_key::attempt_parameter!("?1"),
+    " AND wire_sequence IS NOT NULL"
 );
 
 const ATTEMPT_END_SQL: &str = concat!(
-    "SELECT MAX(sequence) FROM events INDEXED BY events_attempt_kind_idx WHERE attempt_key = ",
+    "SELECT MAX(wire_sequence) FROM entries INDEXED BY entries_journal_attempt_kind_idx WHERE attempt_key = ",
     crate::sqlite::event_owner_key::attempt_parameter!("?1"),
-    " AND event_kind IN ('attempt_completed','attempt_cancelled','attempt_timed_out',",
+    " AND wire_sequence IS NOT NULL AND event_kind IN ('attempt_completed','attempt_cancelled','attempt_timed_out',",
     "'attempt_limit_exceeded','attempt_failed')"
 );
 
@@ -1797,7 +1808,7 @@ fn message_lineage(
     let adopted_attempt = if frontier > 0 {
         connection
             .query_row_cached(
-                "SELECT event_kind,attempt_id FROM events WHERE sequence=?1",
+                "SELECT event_kind,attempt_id FROM entries WHERE wire_sequence=?1",
                 [seq_to_i64(frontier)?],
                 |row| {
                     let kind: String = row.get(0)?;

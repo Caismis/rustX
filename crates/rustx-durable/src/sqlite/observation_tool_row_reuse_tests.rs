@@ -100,7 +100,7 @@ fn checkpoint_tool_proof_revalidates_an_owning_message_change() {
 fn checkpoint_tool_proof_rechecks_external_witness_and_result_corruption() {
     for damage in [
         "UPDATE transcript_entries SET tool_result_json=x'7b' WHERE ledger_position=2",
-        "UPDATE events SET observation_witness=x'7b' WHERE observation_kind='tool_execution_completed'",
+        "UPDATE entries SET observation_witness=x'7b' WHERE observation_kind='tool_execution_completed'",
         "UPDATE entries SET record=json_set(record,'$.message',json(json_set(message_json,'$.content[0].name','changed exact native name'))) WHERE message_ordinal=1",
     ] {
         let directory = tempfile::tempdir().unwrap();

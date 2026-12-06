@@ -40,7 +40,7 @@ fn statistics_verify_selected_journal_bytes_without_opening_future_facts() {
     response_message(&store, &attempt, "statistics-message");
     let expected = store.observation_statistics(1).unwrap();
     store.lock().unwrap().execute(
-        "UPDATE events SET event_json_digest=zeroblob(32) WHERE sequence=2", [],
+        "UPDATE entries SET event_json_digest=zeroblob(32) WHERE wire_sequence=2", [],
     ).unwrap();
     assert_eq!(store.observation_statistics(1).unwrap(), expected);
     assert!(store.observation_statistics(2).is_err());

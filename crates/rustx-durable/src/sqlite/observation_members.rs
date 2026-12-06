@@ -26,7 +26,7 @@ pub fn members(
                 "member ownership differs from native Journal coordinates",
             ));
         }
-        counts = apply(connection, &event, counts)?;
+        counts = apply(connection, &event, counts, None)?;
     }
     Ok(counts)
 }
@@ -58,7 +58,7 @@ fn process_event(
         previous
     } else {
         let started: Option<(u64, String)> = connection.query_row_cached(
-            concat!("SELECT sequence,event_timestamp FROM events INDEXED BY events_attempt_kind_idx WHERE attempt_key = ", crate::sqlite::event_owner_key::attempt_parameter!("?1"), " AND event_kind='attempt_started' AND sequence<=?2 ORDER BY sequence DESC LIMIT 1"),
+            concat!("SELECT wire_sequence,event_timestamp FROM entries INDEXED BY entries_journal_attempt_kind_idx WHERE attempt_key = ", crate::sqlite::event_owner_key::attempt_parameter!("?1"), " AND event_kind='attempt_started' AND wire_sequence<=?2 ORDER BY wire_sequence DESC LIMIT 1"),
             params![attempt.as_str(), event.sequence], |row| Ok((row.get(0)?, row.get(1)?)),
         ).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
         crate::observation::MemberProcessHeader {
@@ -113,19 +113,24 @@ fn member_identity(
     conversation: &rustx_types::runtime::identity::ConversationId,
     counts: &mut crate::observation::AttemptMemberCounts,
     message: &rustx_types::runtime::identity::MessageId,
+    pending: Option<&super::canonical::ledger::PendingMessage<'_>>,
 ) -> Result<(), ConversationStoreError> {
     use rustx_types::observation::content::{
         CanonicalContentComponent, CanonicalContentLocator, ContentRepresentation, ContentSource,
     };
-    let position: u64 = connection
-        .query_row_cached(
-            "SELECT message_ordinal FROM entries WHERE message_id=?1",
-            [message.as_str()],
-            |row| row.get(0),
-        )
-        .map_err(|error| {
-            crate::sqlite::sqlite_error(&error, "native member canonical identity unavailable")
-        })?;
+    let position: u64 = if let Some(pending) = pending {
+        pending.ordinal
+    } else {
+        connection
+            .query_row_cached(
+                "SELECT message_ordinal FROM entries WHERE message_id=?1",
+                [message.as_str()],
+                |row| row.get(0),
+            )
+            .map_err(|error| {
+                crate::sqlite::sqlite_error(&error, "native member canonical identity unavailable")
+            })?
+    };
     let locator = CanonicalContentLocator::ByLedgerPosition { position };
     let inline = message.as_str().len() <= 256;
     counts.final_message_id = inline.then(|| message.clone());
@@ -138,15 +143,17 @@ fn member_identity(
             locator: locator.clone(),
             block_index: rustx_types::message::types::ContentBlockIndex::new(0),
         };
-        Some(
+        Some(if let Some(pending) = pending {
+            super::content::pending_message_metadata(conversation, source, pending.message)?
+        } else {
             crate::sqlite::content::descriptor(
                 connection,
                 conversation,
                 &source,
                 ContentRepresentation::CanonicalJsonV1,
             )?
-            .ok_or_else(|| storage("native member identity source unavailable"))?,
-        )
+            .ok_or_else(|| storage("native member identity source unavailable"))?
+        })
     };
     counts.final_message_locator = Some(locator);
     Ok(())
@@ -155,6 +162,7 @@ pub fn prepare_event(
     connection: &Connection,
     event: &RuntimeEventEnvelope,
     previous: Option<&Captured>,
+    pending: Option<&super::canonical::ledger::PendingMessage<'_>>,
 ) -> Result<Option<Captured>, ConversationStoreError> {
     if !requires_members(event) {
         return Ok(None);
@@ -166,13 +174,14 @@ pub fn prepare_event(
         Some(counts) => counts.clone(),
         None => members(connection, attempt, event.sequence.saturating_sub(1))?,
     };
-    apply(connection, event, counts).map(Some)
+    apply(connection, event, counts, pending).map(Some)
 }
 
 fn apply(
     connection: &Connection,
     event: &RuntimeEventEnvelope,
     mut counts: Captured,
+    pending: Option<&super::canonical::ledger::PendingMessage<'_>>,
 ) -> Result<Captured, ConversationStoreError> {
     counts.process = Some(process_event(connection, event, counts.process.take())?);
     if let RuntimeEvent::AttemptCompleted { finish_reason, .. } = &event.event {
@@ -192,9 +201,14 @@ fn apply(
         return Ok(counts);
     };
     counts.completed_response = false;
-    let super::MessageBlock::Assistant(message) =
-        super::canonical::ledger::load_message(connection, message_id)?
-    else {
+    let loaded;
+    let message = if let Some(pending) = pending {
+        pending.message
+    } else {
+        loaded = super::canonical::ledger::load_message(connection, message_id)?;
+        &loaded
+    };
+    let super::MessageBlock::Assistant(message) = message else {
         return Err(storage(
             "committed native process message is not an assistant",
         ));
@@ -217,7 +231,11 @@ fn apply(
         .tool_call_count
         .checked_add(tool_calls)
         .ok_or_else(|| storage("native process Tool count exhausted"))?;
-    let cursor:Option<u64>=connection.query_row_cached("SELECT position FROM transcript_entries WHERE native_reference_kind='message' AND native_reference_id=?1",[message_id.as_str()],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
+    let cursor: Option<u64> = if let Some(pending) = pending {
+        pending.transcript.map(crate::TranscriptCursor::get)
+    } else {
+        connection.query_row_cached("SELECT position FROM transcript_entries WHERE native_reference_kind='message' AND native_reference_id=?1",[message_id.as_str()],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?
+    };
     if let Some(cursor) = cursor {
         counts.first_cursor = Some(
             counts
@@ -228,7 +246,13 @@ fn apply(
         );
     }
     if !aborted {
-        member_identity(connection, &event.conversation_id, &mut counts, message_id)?;
+        member_identity(
+            connection,
+            &event.conversation_id,
+            &mut counts,
+            message_id,
+            pending,
+        )?;
     }
     Ok(counts)
 }
@@ -294,6 +318,7 @@ pub fn inherited_members(
             &rustx_types::runtime::identity::ConversationId::new(conversation),
             &mut counts,
             &rustx_types::runtime::identity::MessageId::new(closing),
+            None,
         )?;
         counts.completed_response = true;
     }
@@ -306,7 +331,7 @@ fn attempt_for_message(
     through: u64,
 ) -> Result<Option<String>, ConversationStoreError> {
     connection.query_row_cached(
-        "SELECT attempt_id FROM events INDEXED BY events_message_id_kind_idx WHERE event_message_id=?1 AND event_kind='assistant_message_committed' AND sequence<=?2 ORDER BY sequence DESC LIMIT 1",
+        "SELECT attempt_id FROM entries INDEXED BY entries_journal_message_id_kind_idx WHERE event_message_id=?1 AND event_kind='assistant_message_committed' AND wire_sequence<=?2 ORDER BY wire_sequence DESC LIMIT 1",
         params![message, through], |row| row.get(0),
     ).optional().map(Option::flatten).map_err(|error| super::sqlite_error(&error, error.to_string()))
 }
@@ -327,7 +352,7 @@ pub fn latest_for_ledger(
         return Ok(None);
     };
     connection.query_row_cached(
-        concat!("SELECT max(sequence) FROM events INDEXED BY events_attempt_kind_idx WHERE attempt_key=", crate::sqlite::event_owner_key::attempt_parameter!("?1"), " AND event_kind IN ('assistant_message_committed','attempt_completed','attempt_cancelled','attempt_failed','attempt_timed_out','attempt_limit_exceeded') AND sequence<=?2"),
+        concat!("SELECT max(wire_sequence) FROM entries INDEXED BY entries_journal_attempt_kind_idx WHERE attempt_key=", crate::sqlite::event_owner_key::attempt_parameter!("?1"), " AND event_kind IN ('assistant_message_committed','attempt_completed','attempt_cancelled','attempt_failed','attempt_timed_out','attempt_limit_exceeded') AND wire_sequence<=?2"),
         params![attempt, through], |row| row.get(0),
     ).map_err(|error| super::sqlite_error(&error, error.to_string()))
 }
@@ -419,7 +444,7 @@ pub fn transcript_process(
         if let Some(process) = inherited_terminal_at(connection, cut, transcript)? {
             return Ok(Some(process));
         }
-        let sequence:Option<u64>=connection.query_row("SELECT sequence FROM events INDEXED BY events_observation_transcript_idx WHERE observation_transcript=?1 AND observation_transcript IS NOT NULL AND sequence<=?2 AND observation_kind IN ('attempt_failed','attempt_cancelled','attempt_timed_out','attempt_limit_exceeded')",params![transcript,cut.read.journal],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
+        let sequence:Option<u64>=connection.query_row("SELECT wire_sequence FROM entries INDEXED BY entries_journal_observation_transcript_idx WHERE observation_transcript=?1 AND observation_transcript IS NOT NULL AND wire_sequence<=?2 AND observation_kind IN ('attempt_failed','attempt_cancelled','attempt_timed_out','attempt_limit_exceeded')",params![transcript,cut.read.journal],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
         return sequence
             .map(|sequence| {
                 process_view(

@@ -155,12 +155,12 @@ pub fn read(
     ] {
         let sequence: Option<u64> = connection
             .query_row_cached(
-                "SELECT sequence FROM events INDEXED BY events_context_reading_idx
-             WHERE event_kind=?1 AND sequence<=?2
+                "SELECT wire_sequence FROM entries INDEXED BY entries_journal_context_reading_idx
+             WHERE event_kind=?1 AND wire_sequence<=?2
                AND (event_kind='compaction_completed'
                     OR (COALESCE(json_type(event_json,'$.event.usage.input_tokens'),'null')!='null'
                         AND event_owner_kind='agent'))=1
-             ORDER BY sequence DESC LIMIT 1",
+             ORDER BY wire_sequence DESC LIMIT 1",
                 params![kind, through],
                 |row| row.get(0),
             )
@@ -173,10 +173,10 @@ pub fn read(
             .ok_or_else(|| storage("native occupancy fact unavailable"))?;
         if !matches!(event.event, RuntimeEvent::CompactionCompleted { .. }) {
             let valid: bool = connection.query_row_cached(
-                "SELECT EXISTS(SELECT 1 FROM events e
+                "SELECT EXISTS(SELECT 1 FROM entries e
                     JOIN document_revisions d ON d.scope=e.conversation_id AND d.kind='request' AND d.key=e.event_request_id
-                    JOIN events started ON started.sequence=d.position
-                    WHERE e.sequence=?1 AND started.sequence<e.sequence
+                    JOIN entries started ON started.conversation_id=d.scope AND started.position=d.position
+                    WHERE e.wire_sequence=?1 AND started.wire_sequence<e.wire_sequence
                       AND started.event_kind='model_request_started' AND started.event_owner_kind='agent'
                       AND started.event_request_id=d.key AND started.attempt_id=e.attempt_id AND started.turn_id=e.turn_id
                       AND started.event_json->'$.event.owner.identity'=e.event_json->'$.event.owner.identity')",

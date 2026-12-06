@@ -61,7 +61,7 @@ pub(super) fn execution_cost(connection: &Connection, query: &FactQuery) -> (usi
             .collect::<Result<Vec<_>, _>>()
             .unwrap()
             .join("\n");
-        assert!(plan.contains("SEARCH events USING INDEX"), "{plan}");
+        assert!(plan.contains("SEARCH entries USING INDEX"), "{plan}");
         assert!(
             !plan.contains("SCAN ") && !plan.contains("TEMP B-TREE"),
             "{plan}"
@@ -272,7 +272,7 @@ mod scale {
                 " = x'0006' AND event_message_id = 'target'"
             ),
         ] {
-            let mut statement = connection.prepare(&format!("SELECT event_json FROM events INDEXED BY events_kind_idx WHERE {predicate} ORDER BY sequence DESC LIMIT 1")).unwrap();
+            let mut statement = connection.prepare(&format!("SELECT event_json FROM entries INDEXED BY entries_journal_kind_idx WHERE wire_sequence IS NOT NULL AND {predicate} ORDER BY wire_sequence DESC LIMIT 1")).unwrap();
             let rows = statement
                 .query_map([], |row| row.get::<_, String>(0))
                 .unwrap()
@@ -311,12 +311,12 @@ fn indexed_occupancy_propagates_missing_and_corrupt_evidence() {
     assert!(crate::context::occupancy::read(&store, event.sequence).is_err());
     // Keep this a selected input reading; malformed measurement data must
     // still fail rather than being mistaken for a valid output-only report.
-    store.lock().unwrap().execute("UPDATE events SET event_json=json_set(event_json, '$.event.usage.input_tokens', 'corrupt') WHERE sequence=?1", [event.sequence]).unwrap();
+    store.lock().unwrap().execute("UPDATE entries SET event_json=json_set(event_json, '$.event.usage.input_tokens', 'corrupt') WHERE wire_sequence=?1", [event.sequence]).unwrap();
     assert!(crate::context::occupancy::read(&store, event.sequence).is_err());
     store
         .lock()
         .unwrap()
-        .execute_batch("DROP INDEX events_context_reading_idx")
+        .execute_batch("DROP INDEX entries_journal_context_reading_idx")
         .unwrap();
     assert!(crate::context::occupancy::read(&store, event.sequence).is_err());
 }
@@ -329,7 +329,7 @@ pub(super) fn attempt_lookup_cost(connection: &Connection, id: &str, through: u6
             |row| row.get(3),
         )
         .unwrap();
-    assert!(plan.contains("SEARCH events USING INDEX events_message_id_kind_idx (event_message_id=? AND event_kind=? AND rowid<?)"), "{plan}");
+    assert!(plan.contains("SEARCH entries USING INDEX entries_journal_message_id_kind_idx (event_message_id=? AND event_kind=? AND wire_sequence<?)"), "{plan}");
     println!("{plan}");
     let mut statement = connection.prepare(TRANSCRIPT_ATTEMPTS_SQL).unwrap();
     let results = statement
@@ -422,7 +422,10 @@ fn transcript_attempts_seek_only_selected_identities_at_the_finite_cut() {
     drop(store);
     let connection = Connection::open(&path).unwrap();
     connection
-        .execute("UPDATE events SET attempt_id=NULL WHERE sequence=1", [])
+        .execute(
+            "UPDATE entries SET attempt_id=NULL WHERE wire_sequence=1",
+            [],
+        )
         .unwrap();
     drop(connection);
     let store = SqliteConversationStore::open_existing(id, &path).unwrap();
@@ -1015,7 +1018,7 @@ fn inherited_provenance_identity_queries_and_real_window_cost_are_constant() {
                 .join("\n");
             println!("{plan}");
             assert!(
-                plan.contains("SEARCH l USING INDEX sqlite_autoindex_entries_2"),
+                plan.contains("SEARCH l USING INDEX entries_message_id"),
                 "{plan}"
             );
             assert!(plan.contains("SEARCH p USING PRIMARY KEY"), "{plan}");
@@ -2354,7 +2357,7 @@ fn native_metadata_cached_statements_keep_historical_cuts_and_read_errors() {
                 if matches!(
                     context.action,
                     AuthAction::Read {
-                        table_name: "events",
+                        table_name: "entries",
                         column_name: "trace_anchor_total"
                     }
                 ) {
@@ -2396,7 +2399,7 @@ fn native_metadata_cached_statements_keep_historical_cuts_and_read_errors() {
                 if matches!(
                     context.action,
                     AuthAction::Read {
-                        table_name: "events",
+                        table_name: "entries",
                         column_name: "trace_anchor_total",
                     }
                 ) {

@@ -257,7 +257,7 @@ fn bounded_response_page_validates_selected_canonical_events() {
     let cut = store.observation_read_cut().unwrap();
     let page = response_page_at(&store, &cut);
     store.lock().unwrap().execute(
-        "UPDATE events SET event_json=json_set(event_json,'$.sequence',999999) WHERE observation_assistant_ledger IS NOT NULL",
+        "UPDATE entries SET event_json=json_set(event_json,'$.sequence',999999) WHERE observation_assistant_ledger IS NOT NULL",
         [],
     ).unwrap();
     let mut old = page.clone();

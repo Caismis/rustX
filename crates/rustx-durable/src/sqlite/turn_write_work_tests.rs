@@ -82,7 +82,7 @@ fn measure(tool: bool) -> (TurnWork, BTreeMap<(&'static str, String), PhaseWork>
 }
 
 fn event_index_cells(store: &super::SqliteConversationStore) -> BTreeMap<String, u64> {
-    store.lock().unwrap().prepare("SELECT name,sum(ncell) FROM dbstat WHERE name IN(SELECT name FROM sqlite_schema WHERE type='index' AND tbl_name='events') GROUP BY name").unwrap()
+    store.lock().unwrap().prepare("SELECT name,sum(ncell) FROM dbstat WHERE name IN(SELECT name FROM sqlite_schema WHERE type='index' AND name GLOB 'entries_journal_*_idx') GROUP BY name").unwrap()
         .query_map([],|row|Ok((row.get(0)?,row.get(1)?))).unwrap().collect::<Result<_,_>>().unwrap()
 }
 
@@ -144,21 +144,23 @@ fn warmed_turn_write_work_is_fixed() {
     // The inherited membership index adds a fixed check without writing index rows
     // for ordinary turns, so validating a seed on attach can skip local messages.
     // Deriving observation from Journal facts removes per-event index writes.
+    // Journal facts share entries. Fusing the row and observation writes and
+    // reserving both cursors together cuts SQL calls and WAL frames.
     let expected = [
         TurnWork {
-            calls: 346,
+            calls: 273,
             prepares: 24,
-            steps: 11_737,
+            steps: 11_733,
             commits: 7,
-            wal_frames: 163,
+            wal_frames: 154,
             event_index_entries: 32,
         },
         TurnWork {
-            calls: 841,
+            calls: 677,
             prepares: 48,
-            steps: 27_260,
+            steps: 26_944,
             commits: 13,
-            wal_frames: 383,
+            wal_frames: 360,
             event_index_entries: 65,
         },
     ];

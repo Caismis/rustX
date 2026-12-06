@@ -381,7 +381,7 @@ fn t08_t14_t19_giant_final_member_identity_is_deferred_until_original_terminal()
         terminal.sequence
     );
     store.lock().unwrap().execute(
-        "UPDATE events SET event_json=json_remove(event_json,'$.event.finish_reason') WHERE sequence=?1",
+        "UPDATE entries SET event_json=json_remove(event_json,'$.event.finish_reason') WHERE wire_sequence=?1",
         [terminal.sequence],
     ).unwrap();
     assert!(matches!(
@@ -713,7 +713,7 @@ fn t10_t14_t19_terminal_witness_enrichment_failure_preserves_original_failed_can
             .unwrap();
         // The first derived witness write succeeds. Only the later T
         // enrichment faults, exercising the exact post-allocation seam.
-        store.lock().unwrap().execute_batch("CREATE TRIGGER terminal_witness_enrichment_fault BEFORE UPDATE OF observation_witness ON events WHEN NEW.observation_transcript IS NOT NULL BEGIN SELECT RAISE(FAIL,'derived transcript witness failure'); END;").unwrap();
+        store.lock().unwrap().execute_batch("CREATE TRIGGER terminal_witness_enrichment_fault BEFORE UPDATE OF observation_witness ON entries WHEN NEW.observation_transcript IS NOT NULL BEGIN SELECT RAISE(FAIL,'derived transcript witness failure'); END;").unwrap();
         let outcome = if failed {
             RuntimeEvent::AttemptFailed {
                 attempt_id: attempt.clone(),
@@ -745,7 +745,7 @@ fn t10_t14_t19_terminal_witness_enrichment_failure_preserves_original_failed_can
             .unwrap()
             .unwrap();
         let (native_t, unavailable): (u64, bool) = store.lock().unwrap().query_row(
-            "SELECT observation_transcript,observation_unavailable FROM events WHERE sequence=?1", [terminal.sequence], |row| Ok((row.get(0)?, row.get(1)?))).unwrap();
+            "SELECT observation_transcript,observation_unavailable FROM entries WHERE wire_sequence=?1", [terminal.sequence], |row| Ok((row.get(0)?, row.get(1)?))).unwrap();
         assert_eq!(native_t, cursor.get());
         assert!(unavailable);
         let witness = store
@@ -803,7 +803,7 @@ pub(crate) fn assert_faulted_terminal_originals(
         .unwrap()
         .unwrap();
     let (unavailable, terminal_sequence): (bool,u64) = store.lock().unwrap().query_row(
-        "SELECT e.observation_unavailable,l.terminal_sequence FROM events e JOIN lifecycle_state l ON l.lifecycle_key=?2 WHERE e.sequence=?1",
+        "SELECT e.observation_unavailable,l.terminal_sequence FROM entries e JOIN lifecycle_state l ON l.lifecycle_key=?2 WHERE e.wire_sequence=?1",
         params![terminal.sequence,format!("attempt:{}",terminal.attempt_id.as_ref().unwrap())], |row| Ok((row.get(0)?,row.get(1)?)),
     ).unwrap();
     assert!(unavailable);
@@ -870,7 +870,7 @@ pub(crate) fn assert_unfaulted_event_fallback(store: &SqliteConversationStore, a
     );
     assert!(!next.observation.native_batch().unwrap().source_unavailable);
     let present:bool=store.lock().unwrap().query_row(
-        "SELECT observation_witness IS NOT NULL AND length(observation_witness)<=16384 AND observation_unavailable=0 FROM events WHERE sequence=?1",[next.sequence],|row|row.get(0),
+        "SELECT observation_witness IS NOT NULL AND length(observation_witness)<=16384 AND observation_unavailable=0 FROM entries WHERE wire_sequence=?1",[next.sequence],|row|row.get(0),
     ).unwrap();
     assert!(present);
 }
@@ -899,7 +899,7 @@ fn t10_t14_t19_event_witness_failure_keeps_original_terminal_and_lifecycle() {
                 ))
                 .unwrap();
             store.lock().unwrap().execute_batch(&format!(
-                "CREATE TRIGGER bounded_event_derived_fault BEFORE UPDATE OF {column} ON events WHEN NEW.sequence=2 AND {condition} BEGIN SELECT RAISE(FAIL,'optional event enrichment failure'); END;",
+                "CREATE TRIGGER bounded_event_derived_fault BEFORE UPDATE OF {column} ON entries WHEN NEW.wire_sequence=2 AND {condition} BEGIN SELECT RAISE(FAIL,'optional event enrichment failure'); END;",
             )).unwrap();
             let outcome = if failed {
                 RuntimeEvent::AttemptFailed {
@@ -953,7 +953,7 @@ pub(crate) fn assert_derived_source_unavailable(
         .lock()
         .unwrap()
         .query_row(
-            "SELECT observation_unavailable FROM events WHERE sequence=?1",
+            "SELECT observation_unavailable FROM entries WHERE wire_sequence=?1",
             [event.sequence],
             |row| row.get(0),
         )
@@ -1053,7 +1053,7 @@ fn t10_t14_t19_assistant_tool_enrichment_failure_keeps_native_c_and_tool_owner()
             ("observation_tool_phase", 3)
         };
         store.lock().unwrap().execute_batch(&format!(
-            "CREATE TRIGGER bounded_event_derived_fault BEFORE UPDATE OF {column} ON events WHEN NEW.sequence={sequence} BEGIN SELECT RAISE(FAIL,'optional tool coordinate failure'); END;",
+            "CREATE TRIGGER bounded_event_derived_fault BEFORE UPDATE OF {column} ON entries WHEN NEW.wire_sequence={sequence} BEGIN SELECT RAISE(FAIL,'optional tool coordinate failure'); END;",
         )).unwrap();
         let (proposal, call) = derived_enrichment_proposal();
         let (committed, receipt) = store

@@ -1002,7 +1002,7 @@ fn historical_opening_prompt_lookup_ignores_unrelated_future_turns() {
         }
         timeout(&store, "selected");
         let selected_start: i64 = store.lock().unwrap().query_row(
-            "SELECT sequence FROM events INDEXED BY events_attempt_kind_idx WHERE attempt_key='selected' AND event_kind='attempt_started'", [], |r| r.get(0)).unwrap();
+            "SELECT wire_sequence FROM entries INDEXED BY entries_journal_attempt_kind_idx WHERE attempt_key='selected' AND event_kind='attempt_started' AND wire_sequence IS NOT NULL", [], |r| r.get(0)).unwrap();
         let expected = if matches!(mode, "human" | "agent" | "idle") {
             "Opening"
         } else {
@@ -1032,20 +1032,20 @@ fn historical_opening_prompt_lookup_ignores_unrelated_future_turns() {
                 bounded.push(query.get_status(StatementStatus::VmStep));
                 let old = format!(
                     concat!(
-                        "SELECT m.value FROM events e INDEXED BY events_kind_idx,json_each(e.event_json,'$.event.message_ids') m
+                        "SELECT m.value FROM entries e INDEXED BY entries_journal_kind_idx,json_each(e.event_json,'$.event.message_ids') m
                     JOIN entries l ON l.message_id=m.value
                     WHERE ",
                         crate::sql!(
                             "e.event_kind"
                         ),
                         "=x'0001'",
-                        " AND e.sequence<=?3
-                    AND e.sequence>(SELECT COALESCE(MAX(sequence),0) FROM events INDEXED BY events_kind_idx WHERE sequence<?2 AND ",
+                        " AND e.wire_sequence<=?3
+                    AND e.wire_sequence>(SELECT COALESCE(MAX(wire_sequence),0) FROM entries INDEXED BY entries_journal_kind_idx WHERE wire_sequence<?2 AND ",
                         crate::sql!(
                             "event_kind"
                         ),
                         "=x'0002'",
-                        ")\n                    AND (e.attempt_id=?1 OR (e.attempt_id IS NULL AND e.sequence<?2)) AND {} ORDER BY e.sequence,CAST(m.key AS INTEGER)"
+                        ")\n                    AND (e.attempt_id=?1 OR (e.attempt_id IS NULL AND e.wire_sequence<?2)) AND {} ORDER BY e.wire_sequence,CAST(m.key AS INTEGER)"
                     ),
                     crate::sqlite::reading::OPENING_PROMPT_FILTER
                 );
@@ -1074,9 +1074,8 @@ fn historical_opening_prompt_lookup_ignores_unrelated_future_turns() {
                     .collect::<Result<_, _>>()
                     .unwrap();
                 assert!(
-                    plan.iter().any(
-                        |row| row.contains("SEARCH events USING INDEX events_attempt_kind_idx")
-                    ),
+                    plan.iter().any(|row| row
+                        .contains("SEARCH entries USING INDEX entries_journal_attempt_kind_idx")),
                     "{plan:?}"
                 );
             }

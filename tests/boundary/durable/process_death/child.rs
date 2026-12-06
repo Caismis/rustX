@@ -2328,7 +2328,7 @@ async fn real_subagent_scenario(root: &Path, scenario: &str) {
         // no receipt or terminal fact is supplied by this fixture.
         let database = root.join("private/sessions/ses_0199c989-03a0-7000-8000-000000000001/conversations/conv_0199c989-03a0-7000-8000-000000000001/conversation.sqlite");
         let database = rusqlite::Connection::open(database).unwrap();
-        database.execute_batch("CREATE TRIGGER reject_subagent_terminal BEFORE INSERT ON events WHEN json_extract(NEW.event_json, '$.event.type') = 'subagent_terminal_published' BEGIN SELECT RAISE(FAIL, 'test terminal publication unavailable'); END;").unwrap();
+        database.execute_batch("CREATE TRIGGER reject_subagent_terminal BEFORE INSERT ON entries WHEN json_extract(NEW.event_json, '$.event.type') = 'subagent_terminal_published' BEGIN SELECT RAISE(FAIL, 'test terminal publication unavailable'); END;").unwrap();
         answer_gate.release();
         assert!(matches!(
             registry.wait_agent(&agent_id).await,

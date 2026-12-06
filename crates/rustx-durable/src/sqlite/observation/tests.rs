@@ -29,7 +29,7 @@ fn trace_count_is_pinned_by_journal_cut_and_survives_a_rejected_append() {
         .lock()
         .unwrap()
         .execute_batch(
-            "ALTER TABLE events ADD COLUMN reject_test_event INTEGER CHECK(event_id!='rejected');",
+            "ALTER TABLE entries ADD COLUMN reject_test_event INTEGER CHECK(event_id!='rejected');",
         )
         .unwrap();
     assert!(store.append_event(make("rejected")).is_err());
@@ -88,7 +88,7 @@ fn t12_t19_native_failure_receipt_and_range_preserve_public_normalization() {
             if matches!(
                 context.action,
                 rusqlite::hooks::AuthAction::Read {
-                    table_name: "events",
+                    table_name: "entries",
                     column_name: "event_id" | "event_json"
                 }
             ) {

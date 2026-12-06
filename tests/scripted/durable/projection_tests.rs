@@ -404,7 +404,7 @@ fn candidate(
         .lock()
         .unwrap()
         .query_row(
-            "SELECT message_json FROM entries ORDER BY message_ordinal LIMIT 1",
+            "SELECT resolved_message_json FROM canonical_messages ORDER BY message_ordinal LIMIT 1",
             [],
             |row| row.get(0),
         )
@@ -1360,22 +1360,7 @@ fn checkpoint_predecessor_must_match_the_head_visible_at_its_read_cut() {
         }
         let before = store.compaction_resource_cut().unwrap();
         let head = store.projection_head().unwrap();
-        let counts = || {
-            let connection = store.lock().unwrap();
-            [
-                "projection_checkpoints",
-                "projection_activations",
-                "compaction_operations",
-                "events",
-            ]
-            .map(|table| {
-                connection
-                    .query_row(&format!("SELECT count(*) FROM {table}"), [], |r| {
-                        r.get::<_, u64>(0)
-                    })
-                    .unwrap()
-            })
-        };
+        let counts = || projection_authority_counts(&store);
         let before_counts = counts();
         assert!(
             store
@@ -1487,22 +1472,7 @@ fn source_free_historical_derived_is_rejected_without_any_durable_mutation() {
                 },
             };
         }
-        let counts = || {
-            let connection = store.lock().unwrap();
-            [
-                "projection_checkpoints",
-                "projection_activations",
-                "compaction_operations",
-                "events",
-            ]
-            .map(|table| {
-                connection
-                    .query_row(&format!("SELECT count(*) FROM {table}"), [], |r| {
-                        r.get::<_, u64>(0)
-                    })
-                    .unwrap()
-            })
-        };
+        let counts = || projection_authority_counts(&store);
         let before_counts = counts();
         let before = store.compaction_resource_cut().unwrap();
         let mut value = candidate(&store, "invalid", vec![item]);
@@ -1660,20 +1630,18 @@ fn invalid_immutable_derived_provenance_rolls_back_every_durable_authority() {
 }
 
 fn projection_authority_counts(store: &SqliteConversationStore) -> [u64; 4] {
-    let connection = store.lock().unwrap();
-    [
-        "projection_checkpoints",
-        "projection_activations",
-        "compaction_operations",
-        "events",
-    ]
-    .map(|table| {
-        connection
-            .query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {
-                row.get::<_, u64>(0)
-            })
-            .unwrap()
-    })
+    store
+        .lock()
+        .unwrap()
+        .query_row(
+            "SELECT (SELECT count(*) FROM projection_checkpoints),
+                    (SELECT count(*) FROM projection_activations),
+                    (SELECT count(*) FROM compaction_operations),
+                    (SELECT count(*) FROM entries WHERE wire_sequence IS NOT NULL)",
+            [],
+            |row| Ok([row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?]),
+        )
+        .unwrap()
 }
 
 #[test]
@@ -2000,9 +1968,9 @@ fn n1_header_work_is_bounded_by_the_historical_page_not_future_timeline() {
         "one page has only constant frontier/header work"
     );
     let plan:String = store.lock().unwrap().query_row(
-        concat!("EXPLAIN QUERY PLAN SELECT event_json FROM events INDEXED BY events_kind_idx WHERE ",rustx_durable::sql!("event_kind"),"='compaction_completed'"," AND sequence<=2 ORDER BY sequence DESC LIMIT 1"),[],|r|r.get(3),
+        concat!("EXPLAIN QUERY PLAN SELECT event_json FROM entries INDEXED BY entries_journal_kind_idx WHERE ",rustx_durable::sql!("event_kind"),"='compaction_completed'"," AND wire_sequence<=2 ORDER BY wire_sequence DESC LIMIT 1"),[],|r|r.get(3),
     ).unwrap();
-    assert!(plan.contains("SEARCH") && plan.contains("events_kind_idx"));
+    assert!(plan.contains("SEARCH") && plan.contains("entries_journal_kind_idx"));
 }
 
 #[test]
@@ -2039,9 +2007,9 @@ fn n1_eligible_payload_and_selector_corruption_fail_without_hiding_predecessors(
                 "UPDATE projection_activations SET checkpoint_id='P4' WHERE activation=1"
             }
             "missing_predecessor" => "DELETE FROM projection_activations WHERE activation=1",
-            "missing_completion" => "DELETE FROM events WHERE sequence=2",
+            "missing_completion" => "DELETE FROM entries WHERE wire_sequence=2",
             "completion_scope" => {
-                "UPDATE events SET event_json=json_set(event_json,'$.conversation_id','foreign') WHERE sequence=2"
+                "UPDATE entries SET event_json=json_set(event_json,'$.conversation_id','foreign') WHERE wire_sequence=2"
             }
             _ => unreachable!(),
         };
@@ -3988,7 +3956,7 @@ fn recovery_result_ownership_uses_exact_primary_evidence_at_the_fact_cut() {
         .lock()
         .unwrap()
         .execute(
-            "UPDATE events SET event_json_digest=zeroblob(32) WHERE sequence=?1",
+            "UPDATE entries SET event_json_digest=zeroblob(32) WHERE wire_sequence=?1",
             [commit.sequence],
         )
         .unwrap();
@@ -4103,7 +4071,7 @@ fn recovery_result_ownership_uses_exact_primary_evidence_at_the_fact_cut() {
         .lock()
         .unwrap()
         .execute(
-            "UPDATE events SET attempt_id='changed-owner' WHERE sequence=?1",
+            "UPDATE entries SET attempt_id='changed-owner' WHERE wire_sequence=?1",
             [commit.sequence],
         )
         .unwrap();

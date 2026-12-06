@@ -45,6 +45,25 @@ use std::sync::Arc;
 #[cfg(any(test, feature = "test-hooks"))]
 use std::sync::atomic::Ordering;
 
+pub(super) struct JournalTail {
+    pub through: i64,
+    pub next_position: u64,
+    recovery: Option<Vec<u8>>,
+}
+
+pub(super) fn read_tail(
+    transaction: &Transaction<'_>,
+    conversation_id: &ConversationId,
+) -> Result<JournalTail, ConversationStoreError> {
+    transaction
+        .query_row_cached(
+            "SELECT next_event_sequence, COALESCE((SELECT position FROM entries ORDER BY position DESC),0)+1, recovery_frontier FROM rustx_store WHERE id=1 AND conversation_id=?1",
+            [conversation_id.as_str()],
+            |row| Ok(JournalTail { through: row.get(0)?, next_position: row.get(1)?, recovery: row.get(2)? }),
+        )
+        .map_err(|error| crate::sqlite::sqlite_error(&error, format!("reserve Journal entry: {error}")))
+}
+
 fn decode_journal_row(
     row: &rusqlite::Row<'_>,
     conversation_id: &ConversationId,
@@ -546,9 +565,11 @@ impl JournalStore for SqliteConversationStore {
     fn presentation_frontier(&self) -> Result<u64, ConversationStoreError> {
         let value: i64 = self
             .lock()?
-            .query_row("SELECT COALESCE(MAX(sequence), 0) FROM events", [], |row| {
-                row.get(0)
-            })
+            .query_row(
+                "SELECT COALESCE(MAX(wire_sequence), 0) FROM entries WHERE wire_sequence IS NOT NULL",
+                [],
+                |row| row.get(0),
+            )
             .map_err(|error| crate::sqlite::sqlite_error(&error, "presentation frontier failed"))?;
         sequence_from_i64(value)
     }
@@ -610,8 +631,8 @@ impl JournalStore for SqliteConversationStore {
         let limit = i64::try_from(limit).map_err(|_| storage("event page limit is too large"))?;
         let mut statement = connection
             .prepare_cached(
-                "SELECT sequence,event_id,conversation_id,attempt_id,turn_id,event_json
-                 FROM events WHERE sequence > ?1 ORDER BY sequence LIMIT ?2",
+                "SELECT wire_sequence,event_id,conversation_id,attempt_id,turn_id,event_json
+                 FROM entries WHERE wire_sequence > ?1 ORDER BY wire_sequence LIMIT ?2",
             )
             .map_err(|error| crate::sqlite::sqlite_error(&error, format!("event page: {error}")))?;
         let mut rows = statement.query(params![after, limit]).map_err(|error| {
@@ -707,6 +728,31 @@ pub fn persist_event_tx_deferred(
 // Fresh-start-only proof, borrowed from the exact transaction that has just
 // validated its stored Snapshot and reconstructed every immutable dependency.
 // Generic Journal insertions always perform their own reference validation.
+#[derive(Clone, Copy)]
+pub struct CanonicalCommit<'a> {
+    pub message: &'a super::canonical::ledger::PendingMessage<'a>,
+    pub raw_arguments: Option<&'a std::collections::BTreeMap<u32, String>>,
+}
+
+pub fn persist_canonical_event_tx(
+    guard: &event_insert::Guard,
+    transaction: &Transaction<'_>,
+    conversation: &ConversationId,
+    event: RuntimeEventEnvelope,
+    commit: CanonicalCommit<'_>,
+) -> Result<PersistedEvent, ConversationStoreError> {
+    persist_event_tx_with_requests(
+        guard,
+        &mut configuration::Validation::new(transaction),
+        conversation,
+        event,
+        false,
+        None,
+        Some(commit),
+        None,
+    )
+}
+
 pub struct ValidatedRequestStart<'a, 'connection> {
     pub transaction: &'a Transaction<'connection>,
     pub snapshot: &'a RequestSnapshot,
@@ -720,7 +766,7 @@ pub fn persist_event_tx_with_requests(
     mut event: RuntimeEventEnvelope,
     prepare_observation: bool,
     validated_start: Option<&ValidatedRequestStart<'_, '_>>,
-    publication: Option<&event_insert::CanonicalPublication<'_>>,
+    canonical: Option<CanonicalCommit<'_>>,
     previous_members: Option<&observation_members::Captured>,
 ) -> Result<PersistedEvent, ConversationStoreError> {
     let transaction = requests.transaction();
@@ -743,7 +789,11 @@ pub fn persist_event_tx_with_requests(
         }
         validate_request_start_metadata(proof.snapshot, &event)?;
     } else {
-        validate_event_reference_with_requests(requests, &event)?;
+        validate_event_reference_with_requests(
+            requests,
+            &event,
+            canonical.as_ref().map(|entry| entry.message.message),
+        )?;
     }
     // Fresh Snapshot admission already owns the exact first-start proof.
     // Other callers must still reject duplicate starts in either owner domain.
@@ -763,16 +813,16 @@ pub fn persist_event_tx_with_requests(
         transaction,
         &event.event,
     )?;
-    let current: i64 = transaction
-        .prepare_cached("SELECT next_event_sequence FROM rustx_store WHERE id=1")
-        .and_then(|mut statement| statement.query_row([], |row| row.get(0)))
-        .map_err(|error| {
-            crate::sqlite::sqlite_error(&error, format!("read event sequence: {error}"))
-        })?;
+    let JournalTail {
+        through: current,
+        next_position: position,
+        recovery,
+    } = read_tail(transaction, conversation_id)?;
     let sequence = current
         .checked_add(1)
         .ok_or_else(|| storage("event sequence exhausted"))?;
-    if event.event_id.as_str().is_empty() {
+    let generated_id = event.event_id.as_str().is_empty();
+    if generated_id {
         event.event_id = EventId::new(format!("{conversation_id}-event-{sequence}"));
     }
     event.sequence = u64::try_from(sequence).map_err(|_| storage("event sequence exhausted"))?;
@@ -840,23 +890,41 @@ pub fn persist_event_tx_with_requests(
             }
         }
     }
-    if find_event_sequence(transaction, event.event_id.as_str())?.is_some() {
+    // The wire key and the reserved ID namespace already protect generated IDs.
+    if !generated_id && find_event_sequence(transaction, event.event_id.as_str())?.is_some() {
         return Err(storage(
             "insert runtime event: UNIQUE constraint failed: events.event_id",
         ));
     }
-    super::observation_trace::bind_producing_request(transaction, &event)?;
     let json = encode(&event, "runtime event")?;
-    let persisted = if let Some(inserted) = event_insert::prepared(
+    let record = if let Some(commit) = &canonical {
+        let request = super::observation_trace::producing_request(transaction, &event)?;
+        Some(
+            commit
+                .message
+                .record(request.as_deref(), commit.raw_arguments)?,
+        )
+    } else {
+        None
+    };
+    let entry = event_insert::Entry {
+        position,
+        message: canonical.as_ref().map(|commit| commit.message),
+        record,
+        recovery,
+    };
+    let prepared = event_insert::prepared(
         guard,
         transaction,
         conversation_id,
         &mut event,
         &json,
         prepare_observation,
-        publication,
+        &entry,
         previous_members,
-    )? {
+    )?;
+    let isolated = prepared.is_none();
+    let persisted = if let Some(inserted) = prepared {
         PersistedEvent {
             event,
             transcript_cursor: inserted.transcript_cursor,
@@ -868,6 +936,7 @@ pub fn persist_event_tx_with_requests(
             conversation_id,
             event,
             &json,
+            &entry,
             prepare_observation,
         )?
     };
@@ -877,8 +946,15 @@ pub fn persist_event_tx_with_requests(
     {
         transaction.execute_cached("INSERT INTO lifecycle_state(lifecycle_key,terminal_sequence) VALUES(?1,?2) ON CONFLICT(lifecycle_key) DO UPDATE SET terminal_sequence=COALESCE(lifecycle_state.terminal_sequence,excluded.terminal_sequence)", params![format!("compaction:{}",status.operation_id),persisted.event.sequence]).map_err(|e| storage(e.to_string()))?;
     }
-    // The recovery frontier covers this fact in the same transaction.
-    super::recovery_frontier::advance(transaction, conversation_id, &persisted.event)?;
+    if isolated {
+        // Triggered inserts retain the native-first order for deriving recovery.
+        super::recovery_frontier::advance(
+            transaction,
+            conversation_id,
+            &persisted.event,
+            super::recovery_frontier::Advance::Isolated,
+        )?;
+    }
     Ok(persisted)
 }
 
@@ -890,39 +966,31 @@ fn persist_event_isolated(
     conversation_id: &ConversationId,
     mut event: RuntimeEventEnvelope,
     json: &str,
+    entry: &event_insert::Entry<'_>,
     prepare_observation: bool,
 ) -> Result<PersistedEvent, ConversationStoreError> {
     let sequence = seq_to_i64(event.sequence)?;
-    transaction
-        .prepare_cached("INSERT INTO events(sequence,event_id,conversation_id,attempt_id,turn_id,event_json,event_timestamp,observation_kind,observation_turn_required,observation_unavailable,event_json_digest) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,1,?10)")
-        .and_then(|mut statement| statement.execute(params![
-                sequence,
-                event.event_id.as_str(),
-                event.conversation_id.as_str(),
-                event.attempt_id.as_ref().map(ToString::to_string),
-                event.turn_id.as_ref().map(ToString::to_string),
-                json,
-                event.timestamp.to_rfc3339(),
-                Some(observation_event::native_kind(&event.event)),
-                observation_turn::required(&event),
-                observation_event::event_digest(json),
-            ]))
-        .map_err(|error| crate::sqlite::sqlite_error(&error,format!("insert runtime event: {error}")))?;
+    event_insert::insert_native(transaction, &event, json, entry)?;
     auxiliary::index_event_tx(transaction, &event)?;
     // Missing auxiliary evidence is the fail-closed initial state. Independent
     // savepoints preserve own lifecycle facts if a different layout fails.
     // Aggregate ownership and Trace capture use this exact canonical occurrence.
     // Resolve it before either domain prepares its request/execution facts.
     event.tool_occurrence = observation::tool_occurrence_receipt(transaction, &event)?;
-    // Publish only native canonical ownership resolved in this append transaction.
-    let assistant_available = if let RuntimeEvent::AssistantMessageCommitted {
-        message_id, ..
-    } = &event.event
+    let assistant_available = if let Some(message) = entry
+        .message
+        .filter(|entry| matches!(entry.message, MessageBlock::Assistant(_)))
     {
         optional_display_layout(transaction, || {
-            transaction.execute_cached("UPDATE events SET observation_assistant_ledger=(SELECT message_ordinal FROM entries WHERE message_id=?2) WHERE sequence=?1",params![sequence,message_id.as_str()]).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
+            transaction
+                .execute_cached(
+                    "UPDATE entries SET observation_assistant_ledger=?2 WHERE wire_sequence=?1",
+                    params![sequence, message.ordinal],
+                )
+                .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
             Ok(())
-        })?.is_some()
+        })?
+        .is_some()
     } else {
         true
     };
@@ -935,7 +1003,7 @@ fn persist_event_isolated(
             | RuntimeEvent::ToolExecutionFailed { .. } => Some(2),
             _ => None,
         };
-        transaction.execute("UPDATE events SET observation_tool_ledger=?1,observation_tool_block=?2,observation_tool_phase=?4 WHERE sequence=?3",params![occurrence.ledger_position,occurrence.block_index.get(),sequence,phase]).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
+        transaction.execute("UPDATE entries SET observation_tool_ledger=?1,observation_tool_block=?2,observation_tool_phase=?4 WHERE wire_sequence=?3",params![occurrence.ledger_position,occurrence.block_index.get(),sequence,phase]).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
         Ok(())
         })?.is_some()
     } else {
@@ -946,7 +1014,7 @@ fn persist_event_isolated(
     if let Some(total) = trace_anchor_total {
         transaction
             .execute_cached(
-                "UPDATE events SET trace_anchor_total=?2 WHERE sequence=?1",
+                "UPDATE entries SET trace_anchor_total=?2 WHERE wire_sequence=?1",
                 params![sequence, total],
             )
             .map_err(|error| sqlite_error(&error, error.to_string()))?;
@@ -1013,7 +1081,9 @@ fn persist_event_isolated(
         // native J/C/T committed and this row explicitly unavailable.
         let _ = optional_display_layout(transaction, || {
             transaction
-                .prepare_cached("UPDATE events SET observation_unavailable=0 WHERE sequence=?1")
+                .prepare_cached(
+                    "UPDATE entries SET observation_unavailable=0 WHERE wire_sequence=?1",
+                )
                 .and_then(|mut statement| statement.execute([sequence]))
                 .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
             Ok(())
@@ -1036,7 +1106,6 @@ fn persist_event_isolated(
         event,
         transcript_cursor,
         facts: append_facts::Facts {
-            canonical_publication_prepared: false,
             witness: witness_facts.witness,
             execution: execution_facts,
             members: None,
@@ -1078,7 +1147,7 @@ pub fn enrich_event_transcript(
     let coordinates = optional_display_layout(transaction, || {
         transaction
             .execute(
-                "UPDATE events SET observation_transcript=?1 WHERE sequence=?2",
+                "UPDATE entries SET observation_transcript=?1 WHERE wire_sequence=?2",
                 params![cursor.get(), event.sequence],
             )
             .map_err(|error| sqlite_error(&error, error.to_string()))?;
@@ -1176,7 +1245,7 @@ fn validate_compaction_status(
             "compaction status identity exceeds its bound".into(),
         ));
     }
-    let started: bool = transaction.query_row("SELECT EXISTS(SELECT 1 FROM events INDEXED BY events_compaction_operation_kind_idx WHERE event_operation_id=?1 AND event_kind='compaction_started' AND json_extract(event_json,'$.event.mode')='proactive')", [status.operation_id.as_str()], |row| row.get(0)).map_err(|e| storage(e.to_string()))?;
+    let started: bool = transaction.query_row("SELECT EXISTS(SELECT 1 FROM entries INDEXED BY entries_journal_compaction_operation_kind_idx WHERE event_operation_id=?1 AND event_kind='compaction_started' AND json_extract(event_json,'$.event.mode')='proactive')", [status.operation_id.as_str()], |row| row.get(0)).map_err(|e| storage(e.to_string()))?;
     if !started {
         return Err(ConversationStoreError::InvalidReference(
             "compaction status requires a proactive start".into(),
@@ -1193,7 +1262,7 @@ fn validate_compaction_status(
             "compaction lifecycle is already terminal".into(),
         ));
     }
-    let accepted: Option<u32> = transaction.query_row("SELECT json_extract(event_json,'$.event.accepted_fragments') FROM events INDEXED BY events_compaction_operation_kind_idx WHERE event_operation_id=?1 AND event_kind='compaction_chunk_accepted' ORDER BY sequence DESC LIMIT 1", [status.operation_id.as_str()], |row| row.get(0)).optional().map_err(|e| storage(e.to_string()))?;
+    let accepted: Option<u32> = transaction.query_row("SELECT json_extract(event_json,'$.event.accepted_fragments') FROM entries INDEXED BY entries_journal_compaction_operation_kind_idx WHERE event_operation_id=?1 AND event_kind='compaction_chunk_accepted' ORDER BY wire_sequence DESC LIMIT 1", [status.operation_id.as_str()], |row| row.get(0)).optional().map_err(|e| storage(e.to_string()))?;
     if status.accepted_fragments > accepted.unwrap_or(0) {
         return Err(ConversationStoreError::InvalidReference(
             "compaction status exceeds accepted fragment facts".into(),
@@ -1204,7 +1273,7 @@ fn validate_compaction_status(
         u64::try_from(i64::MAX).expect("positive"),
     )?;
     if status.phase == rustx_types::context::operation::CompactionOperationPhase::Committed {
-        let completed: bool = transaction.query_row("SELECT EXISTS(SELECT 1 FROM events INDEXED BY events_compaction_operation_kind_idx WHERE event_operation_id=?1 AND event_kind='compaction_completed')", [status.operation_id.as_str()], |row| row.get(0)).map_err(|e| storage(e.to_string()))?;
+        let completed: bool = transaction.query_row("SELECT EXISTS(SELECT 1 FROM entries INDEXED BY entries_journal_compaction_operation_kind_idx WHERE event_operation_id=?1 AND event_kind='compaction_completed')", [status.operation_id.as_str()], |row| row.get(0)).map_err(|e| storage(e.to_string()))?;
         if !completed {
             return Err(ConversationStoreError::InvalidReference(
                 "committed status requires a completed compaction".into(),
@@ -1279,7 +1348,7 @@ fn validate_compaction_progress(
         ));
     }
     let previous: Option<Option<String>> = transaction.query_row(
-        "SELECT CASE WHEN octet_length(event_json)<=?2 THEN event_json END FROM events INDEXED BY events_compaction_operation_kind_idx WHERE event_operation_id=?1 AND event_kind='compaction_chunk_accepted' ORDER BY sequence DESC LIMIT 1",
+        "SELECT CASE WHEN octet_length(event_json)<=?2 THEN event_json END FROM entries INDEXED BY entries_journal_compaction_operation_kind_idx WHERE event_operation_id=?1 AND event_kind='compaction_chunk_accepted' ORDER BY wire_sequence DESC LIMIT 1",
         params![operation_id.as_str(), 16 * 1024], |row| row.get(0),
     ).optional().map_err(|error| storage(error.to_string()))?;
     let previous = match previous {
@@ -1347,7 +1416,7 @@ fn validate_compaction_progress(
         ));
     }
     let used: bool = transaction.query_row(
-        "SELECT EXISTS(SELECT 1 FROM events INDEXED BY events_compaction_operation_kind_idx WHERE event_operation_id=?1 AND event_kind='compaction_chunk_accepted' AND json_extract(event_json,'$.event.generation.call_id')=?2)",
+        "SELECT EXISTS(SELECT 1 FROM entries INDEXED BY entries_journal_compaction_operation_kind_idx WHERE event_operation_id=?1 AND event_kind='compaction_chunk_accepted' AND json_extract(event_json,'$.event.generation.call_id')=?2)",
         params![operation_id.as_str(), reference.call_id.as_str()], |row| row.get(0),
     ).map_err(|error| storage(error.to_string()))?;
     if used {
@@ -1481,10 +1550,10 @@ pub fn runtime_event_dependency_name(event: &RuntimeEvent) -> &'static str {
 }
 
 // The first seek is only a candidate: exact scalar identity is always checked.
-const EVENT_SEQUENCE_SQL: &str = "SELECT min(sequence),count(*) FROM (
-    SELECT sequence FROM events WHERE sequence=?2 AND event_id=?1
-    UNION ALL SELECT sequence FROM events INDEXED BY events_alias_idx
-    WHERE event_id=?1 AND event_id != conversation_id || '-event-' || sequence AND sequence!=?2)";
+const EVENT_SEQUENCE_SQL: &str = "SELECT min(wire_sequence),count(*) FROM (
+    SELECT wire_sequence FROM entries WHERE wire_sequence=?2 AND event_id=?1
+    UNION ALL SELECT wire_sequence FROM entries INDEXED BY entries_journal_alias_idx
+    WHERE event_id=?1 AND event_id != conversation_id || '-event-' || wire_sequence AND wire_sequence!=?2)";
 
 pub fn find_event_sequence(
     connection: &rusqlite::Connection,
@@ -1530,7 +1599,7 @@ pub fn find_event_json_by_id(
     };
     connection
         .query_row_cached(
-            "SELECT event_json FROM events WHERE sequence=?1",
+            "SELECT event_json FROM entries WHERE wire_sequence=?1",
             [sequence],
             |row| row.get::<_, String>(0),
         )
@@ -1561,7 +1630,7 @@ pub fn find_event_at_sequence(
     let sequence = seq_to_i64(sequence)?;
     let Some(json) = transaction
         .query_row_cached(
-            "SELECT event_json FROM events WHERE sequence=?1",
+            "SELECT event_json FROM entries WHERE wire_sequence=?1",
             [sequence],
             |row| row.get::<_, String>(0),
         )
@@ -1851,9 +1920,11 @@ impl SqliteConversationStore {
     /// Bound a management traversal while unrelated execution may append events.
     pub fn event_high_watermark(&self) -> Result<u64, ConversationStoreError> {
         self.lock()?
-            .query_row("SELECT coalesce(max(sequence),0) FROM events", [], |row| {
-                row.get(0)
-            })
+            .query_row(
+                "SELECT coalesce(max(wire_sequence),0) FROM entries WHERE wire_sequence IS NOT NULL",
+                [],
+                |row| row.get(0),
+            )
             .map_err(|e| storage(format!("event high watermark: {e}")))
     }
     pub fn ownership_transition(

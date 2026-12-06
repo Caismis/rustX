@@ -228,8 +228,11 @@ fn t14_t19_validated_fresh_start_cannot_cross_transaction_or_request_identity() 
     );
     assert_eq!(
         foreign_transaction
-            .query_row("SELECT count(*) FROM events", [], |row| row
-                .get::<_, u64>(0))
+            .query_row(
+                "SELECT count(*) FROM entries WHERE wire_sequence IS NOT NULL",
+                [],
+                |row| row.get::<_, u64>(0)
+            )
             .unwrap(),
         0
     );

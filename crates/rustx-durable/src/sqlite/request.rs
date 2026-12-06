@@ -32,8 +32,8 @@ pub use super::journal::{
     persist_event_tx_internal,
 };
 use super::{
-    SqliteConversationStore, journal_prefix, nonnegative, observation_receipt, projection, reading,
-    seq_to_i64, sequence_from_i64, storage,
+    SqliteConversationStore, nonnegative, observation_receipt, projection, reading, seq_to_i64,
+    sequence_from_i64, storage,
 };
 use crate::model::snapshot::RequestSnapshot;
 use crate::process_death;
@@ -52,7 +52,7 @@ use rustx_types::runtime::identity::{AttemptId, ConversationId, EventId, Message
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-pub const SNAPSHOT_HEADERS_SQL: &str = "SELECT key,position FROM document_revisions WHERE kind='request' AND position>?1 ORDER BY position LIMIT ?2";
+pub const SNAPSHOT_HEADERS_SQL: &str = "SELECT event_request_id,wire_sequence FROM entries INDEXED BY entries_journal_primary_request_kind_idx WHERE event_owner_kind='agent' AND event_kind='model_request_started' AND wire_sequence>?1 ORDER BY wire_sequence LIMIT ?2";
 
 impl RequestStore for SqliteConversationStore {
     fn load_request_owner(
@@ -597,7 +597,8 @@ impl SqliteConversationStore {
         // selected model context, media transformations or later steering.
         // next_event_sequence is the inclusive committed J frontier in this
         // same transaction, before the new RequestStarted row is appended.
-        let through = journal_prefix(transaction)?;
+        let tail = super::journal::read_tail(transaction, &self.conversation_id)?;
+        let through = sequence_from_i64(tail.through)?;
         let retry_message_id =
             reading::attempt_prompt(transaction, &snapshot.identity.attempt_id, through)?;
         let input_json = document::encode_input(snapshot)?;
@@ -605,14 +606,14 @@ impl SqliteConversationStore {
             configuration::persist(transaction, snapshot, input_json.len())?;
         // The document and the matching start position commit together.
         let start_sequence = sequence_from_i64(
-            seq_to_i64(through)?
+            tail.through
                 .checked_add(1)
                 .ok_or_else(|| storage("event sequence exhausted"))?,
         )?;
         let document = document::freeze(
             transaction,
             &self.conversation_id,
-            start_sequence,
+            tail.next_position,
             snapshot,
             &json,
             &input_json,
@@ -718,7 +719,9 @@ impl SqliteConversationStore {
         if self.consume_request_start_fault(RequestStartFaultOperation::AfterCompletionInsert) {
             return Err(storage("fault injected: after request-start event insert"));
         }
-        if persisted.event.sequence != start_sequence {
+        if persisted.event.sequence != start_sequence
+            || document::wire_sequence(transaction, &snapshot.request_id)? != Some(start_sequence)
+        {
             return Err(ConversationStoreError::InvalidReference(
                 "request start sequence changed during admission".into(),
             ));

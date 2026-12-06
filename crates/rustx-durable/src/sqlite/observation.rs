@@ -29,13 +29,14 @@ pub fn cut(
     connection: &Connection,
     conversation: &ConversationId,
 ) -> Result<ObservationReadCut, ConversationStoreError> {
-    let read = super::reading::cut(connection, conversation)?;
+    let (read, inherited_through) =
+        super::reading::cut_with_inherited_transcript(connection, conversation)?;
     Ok(ObservationReadCut {
         ledger_through: read.ledger_through,
         transcript_total: read.transcript_total,
         surface_revision: read.surface_revision,
         read,
-        inherited_through: super::canonical::transcript::inherited_transcript_through(connection)?,
+        inherited_through: crate::TranscriptCursor::new(inherited_through),
     })
 }
 
@@ -787,9 +788,9 @@ fn latest_event(
     let (sql, parameters) = if let Some(attempt) = attempt {
         (
             concat!(
-                "SELECT sequence FROM events INDEXED BY events_attempt_kind_idx WHERE attempt_key = ",
+                "SELECT wire_sequence FROM entries INDEXED BY entries_journal_attempt_kind_idx WHERE attempt_key = ",
                 crate::sqlite::event_owner_key::attempt_parameter!("?1"),
-                " AND event_kind=?2 AND sequence<=?3 AND sequence<?4 ORDER BY sequence DESC LIMIT 1"
+                " AND event_kind=?2 AND wire_sequence<=?3 AND wire_sequence<?4 ORDER BY wire_sequence DESC LIMIT 1"
             ),
             vec![
                 rusqlite::types::Value::Text(attempt.to_string()),
@@ -801,10 +802,10 @@ fn latest_event(
     } else {
         (
             concat!(
-                "SELECT sequence FROM events INDEXED BY events_kind_idx WHERE ",
+                "SELECT wire_sequence FROM entries INDEXED BY entries_journal_kind_idx WHERE ",
                 crate::sql!("event_kind"),
                 "=?1",
-                " AND sequence<=?2 AND sequence<?3 ORDER BY sequence DESC LIMIT 1"
+                " AND wire_sequence<=?2 AND wire_sequence<?3 ORDER BY wire_sequence DESC LIMIT 1"
             ),
             vec![
                 super::event_kind_key::parameter(kind),
@@ -1296,6 +1297,23 @@ pub fn tool_occurrence_receipt(
     )?;
     value
         .map(|(_, position, index)| occurrence_at(connection, position, index))
+        .transpose()
+}
+
+pub fn committed_tool_occurrence(
+    connection: &Connection,
+    occurrence: &rustx_types::message::types::ToolCallOccurrenceRef,
+) -> Result<Option<rustx_types::events::types::ToolObservationOccurrence>, ConversationStoreError> {
+    let position = connection
+        .query_row_cached(
+            "SELECT message_ordinal FROM entries WHERE message_id=?1",
+            [occurrence.assistant_message_id.as_str()],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
+    position
+        .map(|position| occurrence_at(connection, position, occurrence.block_index))
         .transpose()
 }
 

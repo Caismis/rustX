@@ -412,7 +412,7 @@ fn deletion_process_writer_gate() {
         let connection =
             rusqlite::Connection::open(catalog.database_path(&session, &node.conversation_id))
                 .unwrap();
-        connection.execute_batch("PRAGMA journal_mode=DELETE; PRAGMA cache_size=1; BEGIN IMMEDIATE; UPDATE events SET event_json=json_set(event_json, '$.hot_journal_test', hex(zeroblob(1000000)));").unwrap();
+        connection.execute_batch("PRAGMA journal_mode=DELETE; PRAGMA cache_size=1; BEGIN IMMEDIATE; UPDATE entries SET event_json=json_set(event_json, '$.hot_journal_test', hex(zeroblob(1000000)));").unwrap();
         Some(connection)
     } else {
         None
@@ -510,7 +510,7 @@ fn deletion_duplicate_and_cyclic_child_identity_fail_closed() {
     drop(child_store);
     let connection = rusqlite::Connection::open(&path).unwrap();
     let json: String = connection
-        .query_row("SELECT event_json FROM events LIMIT 1", [], |row| {
+        .query_row("SELECT event_json FROM entries LIMIT 1", [], |row| {
             row.get(0)
         })
         .unwrap();
@@ -520,7 +520,7 @@ fn deletion_duplicate_and_cyclic_child_identity_fail_closed() {
     value["event"]["child_conversation_id"] = serde_json::json!("../../outside");
     connection
         .execute(
-            "UPDATE events SET event_json=?1",
+            "UPDATE entries SET event_json=?1 WHERE wire_sequence IS NOT NULL",
             [serde_json::to_string(&value).unwrap()],
         )
         .unwrap();

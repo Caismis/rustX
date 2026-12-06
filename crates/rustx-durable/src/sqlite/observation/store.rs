@@ -120,10 +120,10 @@ impl ObservationStore for SqliteConversationStore {
             observation_request::validate_start(transaction, source_sequence, cut.read.journal)?;
             let position: Option<u64> = transaction
                 .query_row(
-                    "SELECT m.message_ordinal FROM document_revisions r
+                    "SELECT m.message_ordinal FROM request_documents r
                        JOIN entries m ON m.conversation_id=r.scope AND m.producing_request_id=r.key
-                       JOIN events e ON e.event_kind='assistant_message_committed' AND e.event_message_id=m.message_id
-                     WHERE r.kind='request' AND r.position=?1 AND e.sequence>?1 AND e.sequence<=?2",
+                       JOIN entries e ON e.event_kind='assistant_message_committed' AND e.event_message_id=m.message_id
+                     WHERE r.kind='request' AND r.wire_sequence=?1 AND e.wire_sequence>?1 AND e.wire_sequence<=?2",
                     params![source_sequence, cut.read.journal],
                     |row| row.get(0),
                 )
@@ -309,7 +309,7 @@ impl ObservationStore for SqliteConversationStore {
     ) -> Result<Option<RequestId>, ConversationStoreError> {
         let connection = self.lock()?;
         let predecessor: Option<String> = connection.query_row_cached(
-            "SELECT content->>'$.predecessor' FROM document_revisions WHERE kind='request' AND key=?1 AND position<=?2
+            "SELECT content->>'$.predecessor' FROM request_documents WHERE kind='request' AND key=?1 AND wire_sequence<=?2
              AND scope=(SELECT conversation_id FROM rustx_store WHERE id=1)",
             params![request.as_str(), through], |row| row.get(0),
         ).optional().map_err(|error| storage(error.to_string()))?
@@ -353,7 +353,7 @@ impl ObservationStore for SqliteConversationStore {
     ) -> Result<Option<RequestId>, ConversationStoreError> {
         let connection = self.lock()?;
         let request: Option<String> = connection.query_row_cached(
-            "SELECT key FROM document_revisions WHERE kind='request' AND position=?1 AND position<=?2",
+            "SELECT key FROM request_documents WHERE kind='request' AND wire_sequence=?1 AND wire_sequence<=?2",
             params![sequence,through], |row| row.get(0),
         ).optional().map_err(|error| storage(error.to_string()))?;
         Ok(request.map(RequestId::new))
@@ -517,7 +517,7 @@ impl ObservationStore for SqliteConversationStore {
         }
         let position:Option<u64>=connection.query_row("SELECT message_ordinal FROM entries INDEXED BY entries_native_transcript_idx WHERE native_transcript=?1 AND native_transcript IS NOT NULL AND message_ordinal<=?2",params![transcript_cursor,cut.ledger_through],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
         let Some(mut position) = position else {
-            let sequence:Option<u64>=connection.query_row("SELECT sequence FROM events INDEXED BY events_observation_transcript_idx WHERE observation_transcript=?1 AND observation_transcript IS NOT NULL AND sequence<=?2 AND event_kind IN ('attempt_failed','attempt_cancelled','attempt_timed_out','attempt_limit_exceeded')",params![transcript_cursor,cut.read.journal],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
+            let sequence:Option<u64>=connection.query_row("SELECT wire_sequence FROM entries INDEXED BY entries_journal_observation_transcript_idx WHERE observation_transcript=?1 AND observation_transcript IS NOT NULL AND wire_sequence<=?2 AND event_kind IN ('attempt_failed','attempt_cancelled','attempt_timed_out','attempt_limit_exceeded')",params![transcript_cursor,cut.read.journal],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
             return Ok(sequence
                 .map(|sequence| crate::observation::ResponseIdentitySource::Attempt { sequence }));
         };
@@ -770,7 +770,7 @@ impl ObservationStore for SqliteConversationStore {
         observation_request::validate_start(&connection, source_sequence, through)?;
         let position: Option<u64> = connection
             .query_row(
-                "SELECT (SELECT message_ordinal FROM entries WHERE message_id=d.content->>'$.retry_message_id') FROM document_revisions d WHERE d.kind='request' AND d.position=?1",
+                "SELECT (SELECT message_ordinal FROM entries WHERE message_id=d.content->>'$.retry_message_id') FROM request_documents d WHERE d.kind='request' AND d.wire_sequence=?1",
                 [source_sequence],
                 |row| row.get(0),
             )
@@ -790,7 +790,7 @@ impl ObservationStore for SqliteConversationStore {
         observation_request::validate_start(&connection, source_sequence, through)?;
         let position: Option<u64> = connection
             .query_row(
-                "SELECT (SELECT message_ordinal FROM entries WHERE message_id=d.content->>'$.retry_message_id') FROM document_revisions d WHERE d.kind='request' AND d.position=?1",
+                "SELECT (SELECT message_ordinal FROM entries WHERE message_id=d.content->>'$.retry_message_id') FROM request_documents d WHERE d.kind='request' AND d.wire_sequence=?1",
                 [source_sequence],
                 |row| row.get(0),
             )
@@ -970,7 +970,7 @@ impl ObservationStore for SqliteConversationStore {
         let connection = self.lock()?;
         let cursor: Option<u64> = connection
             .query_row(
-                "SELECT observation_transcript FROM events WHERE sequence=?1",
+                "SELECT observation_transcript FROM entries WHERE wire_sequence=?1",
                 [sequence],
                 |row| row.get(0),
             )
@@ -1257,7 +1257,7 @@ impl ObservationStore for SqliteConversationStore {
         }
         // A call's opening phases share this finite occurrence index. The
         // request is the stable Trace identity even after execution starts.
-        connection.query_row("SELECT sequence FROM events INDEXED BY events_observation_tool_lifecycle_idx WHERE observation_tool_ledger=?1 AND observation_tool_block=?2 AND observation_tool_phase=1 AND sequence<=?3 ORDER BY CASE observation_kind WHEN 'tool_call_requested' THEN 0 ELSE 1 END,sequence DESC LIMIT 1",params![ledger_position,block_index.get(),seq_to_i64(cut.read.journal)?],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))
+        connection.query_row("SELECT wire_sequence FROM entries INDEXED BY entries_journal_observation_tool_lifecycle_idx WHERE observation_tool_ledger=?1 AND observation_tool_block=?2 AND observation_tool_phase=1 AND wire_sequence<=?3 ORDER BY CASE observation_kind WHEN 'tool_call_requested' THEN 0 ELSE 1 END,wire_sequence DESC LIMIT 1",params![ledger_position,block_index.get(),seq_to_i64(cut.read.journal)?],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))
     }
     fn observation_workflow_trace_sequence(
         &self,
@@ -1594,7 +1594,7 @@ fn response_identity_text(
                     .last_request_sequence
                     .ok_or_else(|| storage("response request identity unavailable"))?;
                 connection.query_row_cached(
-                    "SELECT json_extract(content,'$.retry_message_id') FROM document_revisions WHERE scope=(SELECT conversation_id FROM rustx_store WHERE id=1) AND kind='request' AND position=?1", [sequence], |row| row.get(0),
+                    "SELECT json_extract(content,'$.retry_message_id') FROM request_documents WHERE scope=(SELECT conversation_id FROM rustx_store WHERE id=1) AND kind='request' AND wire_sequence=?1", [sequence], |row| row.get(0),
                 ).optional().map(Option::flatten).map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))
             } else {
                 let sequence = summary

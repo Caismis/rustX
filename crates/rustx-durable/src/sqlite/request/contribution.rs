@@ -363,11 +363,11 @@ pub fn read_contribution_head(
 ) -> Result<Option<ContributionEmissionRecord>, ConversationStoreError> {
     let json: Option<String> = connection
         .query_row_cached(
-            "SELECT event_json FROM events
+            "SELECT event_json FROM entries
              WHERE event_kind='context_contribution_emitted'
                AND json_extract(event_json,'$.event.producer')=?1
                AND json_extract(event_json,'$.event.emission.key')=?2
-             ORDER BY sequence DESC LIMIT 1",
+             ORDER BY wire_sequence DESC LIMIT 1",
             params![producer.durable_key(), key],
             |row| row.get(0),
         )

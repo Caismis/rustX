@@ -154,7 +154,7 @@ fn a_missing_anchor_row_fails_closed() {
         let connection = store.lock().unwrap();
         connection.execute_batch("PRAGMA foreign_keys=OFF").unwrap();
         connection
-            .execute("DELETE FROM events WHERE sequence=?1", [through])
+            .execute("DELETE FROM entries WHERE wire_sequence=?1", [through])
             .unwrap();
     }
     rejected(&store, "anchor row is missing");
@@ -204,13 +204,13 @@ fn a_journal_row_missing_behind_the_frontier_is_caught_by_the_debug_oracle() {
         connection.execute_batch("PRAGMA foreign_keys=OFF").unwrap();
         let terminal: u64 = connection
             .query_row(
-                "SELECT min(sequence) FROM events WHERE event_kind='attempt_completed'",
+                "SELECT min(wire_sequence) FROM entries WHERE event_kind='attempt_completed'",
                 [],
                 |row| row.get(0),
             )
             .unwrap();
         connection
-            .execute("DELETE FROM events WHERE sequence=?1", [terminal])
+            .execute("DELETE FROM entries WHERE wire_sequence=?1", [terminal])
             .unwrap();
     }
     let _ = RecoveryEvidence::reconstruct(&store);
@@ -295,7 +295,7 @@ fn reopened_store_keeps_settled_request_and_exact_adoption_task() {
         .lock()
         .unwrap()
         .query_row(
-            "SELECT json_extract(event_json,'$.event.request_id') FROM events WHERE event_kind='model_request_started' ORDER BY sequence DESC LIMIT 1",
+            "SELECT json_extract(event_json,'$.event.request_id') FROM entries WHERE event_kind='model_request_started' ORDER BY wire_sequence DESC LIMIT 1",
             [],
             |row| row.get(0),
         )
@@ -304,7 +304,7 @@ fn reopened_store_keeps_settled_request_and_exact_adoption_task() {
         .lock()
         .unwrap()
         .query_row(
-            "SELECT max(sequence) FROM events WHERE event_kind='model_request_started'",
+            "SELECT max(wire_sequence) FROM entries WHERE event_kind='model_request_started'",
             [],
             |row| row.get(0),
         )

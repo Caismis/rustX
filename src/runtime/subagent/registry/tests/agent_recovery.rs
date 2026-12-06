@@ -1220,7 +1220,7 @@ async fn indexed_restoration_checks_selected_metadata_and_preserves_journal_orde
         .unwrap()
         .sequence;
     for (column, replacement) in [
-        ("sequence", "sequence + 1000000"),
+        ("wire_sequence", "wire_sequence + 1000000"),
         ("event_id", "'tampered-event'"),
         ("conversation_id", "'tampered-conversation'"),
         ("attempt_id", "'tampered-attempt'"),
@@ -1228,13 +1228,13 @@ async fn indexed_restoration_checks_selected_metadata_and_preserves_journal_orde
     ] {
         let original: rusqlite::types::Value = db
             .query_row(
-                &format!("SELECT {column} FROM events WHERE sequence = ?1"),
+                &format!("SELECT {column} FROM entries WHERE wire_sequence = ?1"),
                 [sequence],
                 |row| row.get(0),
             )
             .unwrap();
         db.execute(
-            &format!("UPDATE events SET {column} = {replacement} WHERE sequence = ?1"),
+            &format!("UPDATE entries SET {column} = {replacement} WHERE wire_sequence = ?1"),
             [sequence],
         )
         .unwrap();
@@ -1249,13 +1249,13 @@ async fn indexed_restoration_checks_selected_metadata_and_preserves_journal_orde
             matches!(new_error, ConversationStoreError::InvalidReference(_)),
             "{column}: {new_error:?}"
         );
-        let changed_sequence = if column == "sequence" {
+        let changed_sequence = if column == "wire_sequence" {
             sequence + 1_000_000
         } else {
             sequence
         };
         db.execute(
-            &format!("UPDATE events SET {column} = ?1 WHERE sequence = ?2"),
+            &format!("UPDATE entries SET {column} = ?1 WHERE wire_sequence = ?2"),
             rusqlite::params![original, changed_sequence],
         )
         .unwrap();

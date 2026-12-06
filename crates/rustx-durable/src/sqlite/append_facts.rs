@@ -12,8 +12,6 @@ impl<T: Clone> Captured<T> {
 }
 
 pub struct Facts {
-    /// Original raw output and stream settlement preceded this row's Trace capture.
-    pub canonical_publication_prepared: bool,
     pub witness: Option<super::observation_event::Captured>,
     pub execution: Option<super::observation_execution::Captured>,
     /// A following member event may reuse this value after checking its stored head.
@@ -26,7 +24,7 @@ pub struct Facts {
 pub struct PendingEvent<'a> {
     pub execution: Option<&'a super::observation_execution::Captured>,
     pub transcript_cursor: Option<crate::TranscriptCursor>,
-    pub assistant_ledger: Option<u64>,
+    pub message: Option<&'a super::canonical::ledger::PendingMessage<'a>>,
     pub trace_total: u64,
 }
 

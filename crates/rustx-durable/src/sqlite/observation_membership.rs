@@ -1,6 +1,5 @@
 //! Fixed read witnesses over native paired identity and membership, never authority.
 use super::{Connection, ConversationStoreError, MessageId, params, storage};
-use crate::sqlite::statements::FixedStatements;
 use sha2::{Digest, Sha256};
 #[cfg(any(test, feature = "test-hooks"))]
 thread_local! {
@@ -11,7 +10,7 @@ pub fn read_work() -> (usize, usize) {
     READ_WORK.with(|work| work.replace((0, 0)))
 }
 pub const SELECTED_EVIDENCE: &str = "SELECT CASE WHEN typeof(l.observation_identity_digest)='blob' AND length(l.observation_identity_digest)=32 THEN l.observation_identity_digest END,CASE WHEN typeof(l.observation_membership_digest)='blob' AND length(l.observation_membership_digest)=32 THEN l.observation_membership_digest END,CASE WHEN typeof(l.observation_membership_witness)='blob' AND length(l.observation_membership_witness)=32 THEN l.observation_membership_witness END,l.turn_ordinal,l.response_ordinal,CASE WHEN typeof(l.membership_digest)='text' AND length(CAST(l.membership_digest AS BLOB))=64 THEN l.membership_digest END FROM entries l WHERE l.message_ordinal=?1";
-fn identity(id: &MessageId) -> [u8; 32] {
+pub fn identity(id: &MessageId) -> [u8; 32] {
     let mut hash = Sha256::new();
     hash.update(b"rustx-canonical-identity-read-v1\0");
     hash.update((id.as_str().len() as u64).to_le_bytes());
@@ -36,19 +35,6 @@ fn witness(
     hash.update((original.len() as u64).to_le_bytes());
     hash.update(original.as_bytes());
     hash.finalize().into()
-}
-pub fn canonical(
-    connection: &Connection,
-    position: u64,
-    id: &MessageId,
-) -> Result<(), ConversationStoreError> {
-    connection
-        .execute_cached(
-            "UPDATE entries SET observation_identity_digest=?2 WHERE message_ordinal=?1",
-            params![position, identity(id).as_slice()],
-        )
-        .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-    Ok(())
 }
 pub fn member(
     connection: &Connection,

@@ -154,7 +154,7 @@ fn retries_commit_atomically_preserve_each_request_evidence_and_confirm_exact_re
             .is_none()
     );
     let before = store.auxiliary_audit_cut().unwrap();
-    store.lock().unwrap().execute_batch("CREATE TEMP TRIGGER reject_retry_index BEFORE INSERT ON events WHEN NEW.event_kind='auxiliary_retry_scheduled' BEGIN SELECT RAISE(ABORT,'injected second-fact failure'); END;").unwrap();
+    store.lock().unwrap().execute_batch("CREATE TEMP TRIGGER reject_retry_index BEFORE INSERT ON entries WHEN NEW.event_kind='auxiliary_retry_scheduled' BEGIN SELECT RAISE(ABORT,'injected second-fact failure'); END;").unwrap();
     assert!(matches!(
         store.commit_auxiliary_retry_settlement(failed.clone(), scheduled.clone()),
         Err(crate::AuxiliaryWriteFailure::KnownNotCommitted { .. })

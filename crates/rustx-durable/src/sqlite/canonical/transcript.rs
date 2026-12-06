@@ -18,7 +18,7 @@ pub fn load_canonical_rows(
     connection: &Connection,
 ) -> Result<Vec<MessageBlock>, ConversationStoreError> {
     let mut statement = connection
-        .prepare("SELECT message_id,message_json FROM entries WHERE message_ordinal IS NOT NULL ORDER BY message_ordinal")
+        .prepare("SELECT message_id,resolved_message_json FROM canonical_messages WHERE message_ordinal IS NOT NULL ORDER BY message_ordinal")
         .map_err(|error| crate::sqlite::sqlite_error(&error, format!("load Ledger: {error}")))?;
     let rows = statement
         .query_map([], |row| {
@@ -219,7 +219,7 @@ pub fn load_transcript_item(
         "message" => {
             let ledger_json: Option<String> = connection
                 .query_row(
-                    "SELECT message_json FROM entries WHERE message_id=?1",
+                    "SELECT resolved_message_json FROM canonical_messages WHERE message_id=?1",
                     [reference_id],
                     |row| row.get(0),
                 )
@@ -371,4 +371,4 @@ pub fn load_user_message_boundaries_page(
     load_user_message_boundaries_page_internal(connection, through, Some((offset, limit)))
 }
 
-pub const TRANSCRIPT_ATTEMPTS_SQL: &str = "SELECT attempt_id FROM events INDEXED BY events_message_id_kind_idx WHERE event_message_id=?1 AND event_kind='assistant_message_committed' AND sequence<=?2";
+pub const TRANSCRIPT_ATTEMPTS_SQL: &str = "SELECT attempt_id FROM entries INDEXED BY entries_journal_message_id_kind_idx WHERE event_message_id=?1 AND event_kind='assistant_message_committed' AND wire_sequence<=?2";

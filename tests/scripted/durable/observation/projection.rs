@@ -186,14 +186,14 @@ pub(crate) fn deny_projection_body(
 pub(crate) fn assert_completion_covering_work(connection: &Connection) {
     let root: i64 = connection
         .query_row(
-            "SELECT rootpage FROM sqlite_schema WHERE name='events'",
+            "SELECT rootpage FROM sqlite_schema WHERE name='entries'",
             [],
             |row| row.get(0),
         )
         .unwrap();
     let json_column: i64 = connection
         .query_row(
-            "SELECT cid FROM pragma_table_info('events') WHERE name='event_json'",
+            "SELECT cid FROM pragma_table_info('entries') WHERE name='event_json'",
             [],
             |row| row.get(0),
         )

@@ -33,11 +33,11 @@ fn layout(
 ) -> Result<StatisticsLayout, ConversationStoreError> {
     let mut state = inherited(connection)?;
     let mut statement = connection.prepare_cached(
-        "SELECT sequence,event_json,event_json_digest FROM events WHERE sequence<=?1 AND attempt_id IS NOT NULL AND event_kind IN (
+        "SELECT wire_sequence,event_json,event_json_digest FROM entries WHERE wire_sequence<=?1 AND attempt_id IS NOT NULL AND event_kind IN (
             'attempt_started','turn_started','assistant_message_committed','attempt_completed',
             'attempt_cancelled','attempt_failed','attempt_timed_out','attempt_limit_exceeded',
             'tool_execution_completed','tool_execution_failed','compaction_started','compaction_completed',
-            'tool_execution_started','model_request_started','model_request_completed','model_request_failed') ORDER BY sequence",
+            'tool_execution_started','model_request_started','model_request_completed','model_request_failed') ORDER BY wire_sequence",
     ).map_err(|error| super::sqlite_error(&error, error.to_string()))?;
     let row_error = |error: rusqlite::Error| super::sqlite_error(&error, error.to_string());
     let mut rows = statement.query([through]).map_err(row_error)?;
@@ -188,7 +188,7 @@ impl NativeFacts {
                 ..
             } => {
                 facts.completed_response = connection
-                    .prepare_cached(concat!("SELECT EXISTS(SELECT 1 FROM events INDEXED BY events_attempt_kind_idx WHERE attempt_key = ", crate::sqlite::event_owner_key::attempt_parameter!("?1"), " AND event_kind='assistant_message_committed' AND sequence<?2)"))
+                    .prepare_cached(concat!("SELECT EXISTS(SELECT 1 FROM entries INDEXED BY entries_journal_attempt_kind_idx WHERE attempt_key = ", crate::sqlite::event_owner_key::attempt_parameter!("?1"), " AND event_kind='assistant_message_committed' AND wire_sequence<?2)"))
                     .and_then(|mut statement| statement.query_row(params![attempt.as_str(),event.sequence],|row|row.get(0)))
                     .map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
             }
@@ -226,7 +226,7 @@ fn tool_settlement(
         "tool_execution_completed",
         "tool_execution_failed",
     ] {
-        let fact:Option<(u64,String)>=connection.prepare_cached(concat!("SELECT sequence,event_timestamp FROM events INDEXED BY events_observation_tool_idx WHERE event_tool_call_id=?1 AND attempt_key = ", crate::sqlite::event_owner_key::attempt_parameter!("?2"), " AND event_kind=?3 AND sequence<?4 ORDER BY sequence DESC LIMIT 1")).and_then(|mut statement| statement.query_row(params![tool_call_id.as_str(),attempt.as_str(),kind,event.sequence],|row|Ok((row.get(0)?,row.get(1)?)))).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
+        let fact:Option<(u64,String)>=connection.prepare_cached(concat!("SELECT wire_sequence,event_timestamp FROM entries INDEXED BY entries_journal_observation_tool_idx WHERE event_tool_call_id=?1 AND attempt_key = ", crate::sqlite::event_owner_key::attempt_parameter!("?2"), " AND event_kind=?3 AND wire_sequence<?4 ORDER BY wire_sequence DESC LIMIT 1")).and_then(|mut statement| statement.query_row(params![tool_call_id.as_str(),attempt.as_str(),kind,event.sequence],|row|Ok((row.get(0)?,row.get(1)?)))).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
         if let Some((sequence, timestamp)) = fact
             && predecessor
                 .as_ref()
@@ -255,8 +255,8 @@ fn tool_settlement(
 pub fn trace_total(connection: &Connection, through: u64) -> Result<u64, ConversationStoreError> {
     connection
         .query_row_cached(
-            "SELECT trace_anchor_total FROM events WHERE trace_anchor_total IS NOT NULL
-             AND sequence<=?1 ORDER BY sequence DESC LIMIT 1",
+            "SELECT trace_anchor_total FROM entries WHERE trace_anchor_total IS NOT NULL
+             AND wire_sequence<=?1 ORDER BY wire_sequence DESC LIMIT 1",
             [through],
             |row| row.get(0),
         )

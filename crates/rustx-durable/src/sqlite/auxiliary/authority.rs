@@ -15,7 +15,7 @@ use super::{
 pub fn ledger_frontier(connection: &Connection) -> Result<u64, ConversationStoreError> {
     let value: i64 = connection
         .query_row(
-            "SELECT coalesce(max(message_ordinal),0) FROM entries",
+            "SELECT coalesce(max(message_ordinal),0) FROM entries WHERE message_ordinal IS NOT NULL",
             [],
             |row| row.get(0),
         )
@@ -78,11 +78,11 @@ pub fn require_compaction_operation_through(
     let exists: bool = connection
         .query_row(
             "SELECT EXISTS(
-               SELECT 1 FROM events INDEXED BY events_compaction_operation_kind_idx
+               SELECT 1 FROM entries INDEXED BY entries_journal_compaction_operation_kind_idx
                WHERE event_operation_id=?1
                  AND event_kind IN
                      ('compaction_started','compaction_completed','compaction_failed')
-                 AND sequence<=?2
+                 AND wire_sequence<=?2
              )",
             params![operation_id.as_str(), seq_to_i64(through_journal)?],
             |row| row.get(0),
@@ -110,7 +110,7 @@ fn validate_preceding_call(
 ) -> Result<(), ConversationStoreError> {
     use rusqlite::OptionalExtension;
     let latest: Option<String> = connection.query_row(
-        "SELECT json_extract(event_json,'$.event.call_id') FROM events INDEXED BY events_auxiliary_compaction_kind_idx WHERE json_extract(event_json,'$.event.business_source.operation_id')=?1 AND event_kind='auxiliary_call_started' AND sequence<=?2 ORDER BY sequence DESC LIMIT 1",
+        "SELECT json_extract(event_json,'$.event.call_id') FROM entries INDEXED BY entries_journal_auxiliary_compaction_kind_idx WHERE json_extract(event_json,'$.event.business_source.operation_id')=?1 AND event_kind='auxiliary_call_started' AND wire_sequence<=?2 ORDER BY wire_sequence DESC LIMIT 1",
         params![operation.as_str(), seq_to_i64(through_journal)?], |row| row.get(0),
     ).optional().map_err(|error| sqlite_error(&error, error.to_string()))?;
     match (latest, preceding) {
@@ -392,7 +392,7 @@ pub fn validate_request_start_event_tx(
     }
     if *ordinal > 0 {
         let scheduled: bool = transaction.query_row(
-            "SELECT EXISTS(SELECT 1 FROM events WHERE event_call_id=?1 AND event_kind='auxiliary_retry_scheduled' AND json_extract(event_json,'$.event.next_ordinal')=?2)",
+            "SELECT EXISTS(SELECT 1 FROM entries WHERE event_call_id=?1 AND event_kind='auxiliary_retry_scheduled' AND json_extract(event_json,'$.event.next_ordinal')=?2)",
             params![call_id.as_str(), ordinal], |row| row.get(0),
         ).map_err(|error| sqlite_error(&error, error.to_string()))?;
         if !scheduled {

@@ -7236,7 +7236,7 @@ async fn server_sigkill_keeps_prior_client_binding_unavailable_after_restart() {
         .unwrap();
         let attempts = database
             .query_row(
-                "SELECT count(*) FROM events WHERE event_kind = 'attempt_started'",
+                "SELECT count(*) FROM entries WHERE event_kind = 'attempt_started'",
                 [],
                 |row| row.get::<_, u32>(0),
             )

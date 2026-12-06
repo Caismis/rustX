@@ -441,7 +441,7 @@ fn final_model_tool_raw_suffixes_reopen_with_or_without_a_checkpoint() {
         }
         forbid_final_staging(&fixture);
         let frontier = fixture.store.presentation_frontier().unwrap();
-        fixture.store.lock().unwrap().execute_batch("CREATE TRIGGER fail_final_raw BEFORE UPDATE OF record ON entries WHEN NEW.raw_tool_arguments!='{}' BEGIN SELECT RAISE(FAIL,'mandatory raw retention'); END;").unwrap();
+        fixture.store.lock().unwrap().execute_batch("CREATE TRIGGER fail_final_raw BEFORE INSERT ON entries WHEN NEW.raw_tool_arguments!='{}' BEGIN SELECT RAISE(FAIL,'mandatory raw retention'); END;").unwrap();
         let mut candidate = fixture.candidate(None);
         candidate.boundary = None;
         assert!(fixture.store.settle_model_turn(candidate).is_err());
@@ -901,7 +901,7 @@ fn final_model_missing_or_corrupt_family_witness_never_restores_partial_receipts
             let before = fixture.store.presentation_frontier().unwrap();
             let sequence = before + member;
             fixture.store.lock().unwrap().execute_batch(&format!(
-                "CREATE TRIGGER damage_final_witness AFTER UPDATE OF observation_witness ON events WHEN NEW.sequence={sequence} AND NEW.observation_witness IS NOT NULL BEGIN UPDATE events SET observation_witness={bytes} WHERE sequence=NEW.sequence; END;"
+                "CREATE TRIGGER damage_final_witness AFTER UPDATE OF observation_witness ON entries WHEN NEW.wire_sequence={sequence} AND NEW.observation_witness IS NOT NULL BEGIN UPDATE entries SET observation_witness={bytes} WHERE wire_sequence=NEW.wire_sequence; END;"
             )).unwrap();
             let result = fixture.settle(None).unwrap();
             let last = result
@@ -938,7 +938,7 @@ fn final_model_missing_pending_receipt_marks_the_entire_adoption_family_unavaila
     let selected = fixture.store.select_pending_batch().unwrap().unwrap();
     fixture.store.accept_inbound(draft("retained pending")).unwrap();
     fixture.store.lock().unwrap().execute_batch(
-        "CREATE TRIGGER damage_final_pending AFTER UPDATE OF observation_witness ON events WHEN json_extract(NEW.event_json,'$.event.type')='inbound_turn_adopted' BEGIN UPDATE submissions SET record=json_object('id','damaged') WHERE channel='inbound' AND status='queued'; END;"
+        "CREATE TRIGGER damage_final_pending AFTER UPDATE OF observation_witness ON entries WHEN json_extract(NEW.event_json,'$.event.type')='inbound_turn_adopted' BEGIN UPDATE submissions SET record=json_object('id','damaged') WHERE channel='inbound' AND status='queued'; END;"
     ).unwrap();
     let result = fixture.settle(Some(selected.watermark)).unwrap();
     let shared = result.provider.observation.native_arc().unwrap();
@@ -1047,7 +1047,7 @@ fn final_model_settlement_configuration_trigger_rejects_even_coherent_corruption
             let changed_manifest = stored_snapshot_digest(&changed, &input_digest);
             connection.execute_batch(
                 "CREATE TABLE invalid_configuration_trigger(digest TEXT,payload TEXT,metadata TEXT,manifest TEXT);
-                 CREATE TRIGGER invalidate_final_configuration AFTER INSERT ON events WHEN json_extract(NEW.event_json,'$.event.type')='model_request_completed' BEGIN
+                 CREATE TRIGGER invalidate_final_configuration AFTER INSERT ON entries WHEN json_extract(NEW.event_json,'$.event.type')='model_request_completed' BEGIN
                    UPDATE document_revisions SET key=(SELECT digest FROM invalid_configuration_trigger),content=(SELECT payload FROM invalid_configuration_trigger) WHERE kind='system-prompt';
                    UPDATE document_revisions SET content=json_set(content,'$.snapshot',json((SELECT metadata FROM invalid_configuration_trigger))) WHERE kind='request';
                    UPDATE document_revisions SET content=json_set(content,'$.manifest_digest',(SELECT manifest FROM invalid_configuration_trigger)) WHERE kind='request';
@@ -1088,14 +1088,14 @@ fn final_model_settlement_configuration_trigger_rejects_even_coherent_corruption
             assert_eq!(
                 connection
                     .query_row(
-                        "SELECT min(sequence) FROM events WHERE event_request_id=?1 AND event_kind='model_request_completed' AND event_owner_kind='agent'",
+                        "SELECT min(wire_sequence) FROM entries WHERE event_request_id=?1 AND event_kind='model_request_completed' AND event_owner_kind='agent'",
                         [fixture.start.request_id.as_str()],
                         |row| row.get::<_, Option<u64>>(0)
                     )
                     .unwrap(),
                 None
             );
-            assert_eq!(connection.query_row("SELECT COUNT(*) FROM events WHERE event_kind='model_request_completed'", [], |row| row.get::<_,u64>(0)).unwrap(), 0);
+            assert_eq!(connection.query_row("SELECT COUNT(*) FROM entries WHERE event_kind='model_request_completed'", [], |row| row.get::<_,u64>(0)).unwrap(), 0);
             connection
                 .execute_batch("DROP TRIGGER invalidate_final_configuration")
                 .unwrap();
@@ -1170,7 +1170,7 @@ fn prepared_final_raw_constraint_failure_preserves_native_error_priority_and_rol
     assert!(fixture.store.settle_model_turn(candidate).is_err());
     assert_eq!(fixture.store.presentation_frontier().unwrap(), before);
     let connection = fixture.store.lock().unwrap();
-    let leaked: (u64,u64,u64) = connection.query_row("SELECT (SELECT count(*) FROM documents WHERE kind='live'),(SELECT COUNT(message_ordinal) FROM entries WHERE raw_tool_arguments!='{}'),(SELECT count(*) FROM events WHERE sequence>3)", [], |row|Ok((row.get(0)?,row.get(1)?,row.get(2)?))).unwrap();
+    let leaked: (u64,u64,u64) = connection.query_row("SELECT (SELECT count(*) FROM documents WHERE kind='live'),(SELECT COUNT(message_ordinal) FROM entries WHERE raw_tool_arguments!='{}'),(SELECT count(*) FROM entries WHERE wire_sequence>3)", [], |row|Ok((row.get(0)?,row.get(1)?,row.get(2)?))).unwrap();
     assert_eq!(leaked, (0, 0, 0));
     connection
         .execute_batch("ALTER TABLE entries DROP COLUMN reject_raw;")
@@ -1185,7 +1185,7 @@ fn prepared_final_raw_constraint_failure_preserves_native_error_priority_and_rol
 fn prepared_final_derived_constraint_retry_retains_original_raw_exactly_once() {
     let mut fixture = FinalFixture::new();
     fixture.frames = final_tool_frames(&mut fixture);
-    fixture.store.lock().unwrap().execute_batch("ALTER TABLE events ADD COLUMN reject_assistant_coordinate INTEGER CHECK(observation_assistant_ledger IS NULL);").unwrap();
+    fixture.store.lock().unwrap().execute_batch("ALTER TABLE entries ADD COLUMN reject_assistant_coordinate INTEGER CHECK(observation_assistant_ledger IS NULL);").unwrap();
     event_insert::take_work();
     let mut candidate = fixture.candidate(None);
     candidate.boundary = None;
@@ -1275,10 +1275,9 @@ fn publication_header_reuses_one_body_capture() {
                 .source_unavailable,
             "{kind}"
         );
-        let retained = kind != "unretained_tool";
         assert_eq!(
             observation::take_publication_capture_work(),
-            if retained { (1, 1) } else { (2, 0) },
+            (1, 0),
             "{kind}"
         );
         let actual = publication_display_rows(&fixture.store);
@@ -1353,14 +1352,7 @@ fn publication_header_keeps_shared_failure_repair_and_custom_trigger_order() {
             prepared.store.load_canonical().unwrap(),
             original.store.load_canonical().unwrap()
         );
-        if fault == "header_after_t" {
-            // A real final CHECK rejection is one optional attempt; reuse does
-            // not add a second complete capture or change the failure domain.
-            assert_eq!(work, (1, 0), "{fault}");
-        } else {
-            assert_eq!(work.1, 0, "{fault}");
-            assert_eq!(work.0, 2, "{fault}");
-        }
+        assert_eq!(work, (1, 0), "{fault}");
         if fault == "header_before_t" {
             let connection = prepared.store.lock().unwrap();
             assert!(
@@ -1398,7 +1390,7 @@ fn bounded_work_staged_publication_and_final_settlement_sql() {
             samples.push((size, query_work::finish(&fixture.store.lock().unwrap())));
         }
         let baseline = &samples[0].1;
-        assert!(baseline.keys().any(|sql| sql.starts_with("INSERT INTO events")));
+        assert!(baseline.keys().any(|sql| sql.starts_with("INSERT INTO entries")));
         assert!(baseline.keys().any(|sql| sql.starts_with("INSERT INTO entries")));
         for (history, statements) in &samples {
             assert_eq!(statements.len(), baseline.len(), "tools {tools}, history {history}");
@@ -1419,6 +1411,6 @@ fn model_completion_never_updates_the_immutable_request_payload() {
     let fixture=FinalFixture::new();
     fixture.store.lock().unwrap().execute_batch("CREATE TEMP TRIGGER forbid_completed_payload_update BEFORE UPDATE ON document_revisions WHEN OLD.kind='request' BEGIN SELECT RAISE(ABORT,'immutable request payload updated'); END;").unwrap();
     fixture.settle(None).unwrap();
-    let completed:Option<u64>=fixture.store.lock().unwrap().query_row("SELECT min(sequence) FROM events WHERE event_request_id=?1 AND event_kind='model_request_completed' AND event_owner_kind='agent'",[fixture.start.request_id.as_str()],|row|row.get(0)).unwrap();
+    let completed:Option<u64>=fixture.store.lock().unwrap().query_row("SELECT min(wire_sequence) FROM entries WHERE event_request_id=?1 AND event_kind='model_request_completed' AND event_owner_kind='agent'",[fixture.start.request_id.as_str()],|row|row.get(0)).unwrap();
     assert!(completed.is_some());
 }

@@ -19,14 +19,17 @@ fn exhausted_request_start_preserves_the_journal_error_and_rolls_back() {
         matches!(result, Err(ConversationStoreError::Storage(message)) if message == "event sequence exhausted")
     );
     let connection = store.lock().unwrap();
-    for table in ["events", "documents", "document_revisions"] {
+    for query in [
+        "SELECT count(*) FROM entries WHERE wire_sequence IS NOT NULL",
+        "SELECT count(*) FROM documents",
+        "SELECT count(*) FROM document_revisions",
+    ] {
         assert_eq!(
             connection
-                .query_row(&format!("SELECT count(*) FROM {table}"), [], |row| row
-                    .get::<_, u64>(0))
+                .query_row(query, [], |row| row.get::<_, u64>(0))
                 .unwrap(),
             0,
-            "{table}"
+            "{query}"
         );
     }
     assert_eq!(
@@ -51,16 +54,17 @@ fn a_trigger_cannot_reassign_the_staged_request_start_sequence() {
         );
         assert_eq!(store.event_high_watermark().unwrap(), 0);
         let connection = store.lock().unwrap();
-        for authority in ["events", "documents", "document_revisions"] {
+        for query in [
+            "SELECT count(*) FROM entries WHERE wire_sequence IS NOT NULL",
+            "SELECT count(*) FROM documents",
+            "SELECT count(*) FROM document_revisions",
+        ] {
             assert_eq!(
                 connection
-                    .query_row(&format!("SELECT count(*) FROM {authority}"), [], |row| row
-                        .get::<_, u64>(
-                        0
-                    ))
+                    .query_row(query, [], |row| row.get::<_, u64>(0))
                     .unwrap(),
                 0,
-                "{table}: {authority}"
+                "{table}: {query}"
             );
         }
     }

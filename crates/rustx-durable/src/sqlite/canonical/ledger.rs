@@ -33,7 +33,7 @@ pub fn ensure_surface_head(transaction: &Transaction<'_>) -> Result<(), Conversa
     }
     let ledger: i64 = transaction
         .query_row_cached(
-            "SELECT coalesce(max(message_ordinal),0) FROM entries",
+            "SELECT coalesce(max(message_ordinal),0) FROM entries WHERE message_ordinal IS NOT NULL",
             [],
             |row| row.get(0),
         )
@@ -72,7 +72,7 @@ pub fn head_frontier(
 ) -> Result<(i64, Option<crate::projection::ProjectionCheckpoint>), ConversationStoreError> {
     let ledger: i64 = connection
         .query_row_cached(
-            "SELECT coalesce(max(message_ordinal),0) FROM entries",
+            "SELECT coalesce(max(message_ordinal),0) FROM entries WHERE message_ordinal IS NOT NULL",
             [],
             |row| row.get(0),
         )
@@ -405,7 +405,7 @@ fn seeded_surface_tool_id(
          WHERE json_extract(m.message_json,'$.role')='assistant'
          AND NOT coalesce(json_extract(m.message_json,'$.aborted'),0)
          AND json_extract(b.value,'$.type')='tool_call' AND json_extract(b.value,'$.id')=?1
-         AND NOT EXISTS(SELECT 1 FROM events WHERE event_message_id=m.message_id AND event_kind='assistant_message_committed'))",
+         AND NOT EXISTS(SELECT 1 FROM entries WHERE event_message_id=m.message_id AND event_kind='assistant_message_committed'))",
         [call_id.as_str()],
         |row| row.get(0),
     ).map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
@@ -482,7 +482,15 @@ pub fn append_message_and_surface(
     transaction: &Transaction<'_>,
     message: &MessageBlock,
 ) -> Result<Option<TranscriptCursor>, ConversationStoreError> {
-    append_message_with_head(transaction, message, None, append_head(transaction)?, None)
+    append_message_with_head(
+        transaction,
+        message,
+        None,
+        append_head(transaction)?,
+        false,
+        |entry| entry.insert(transaction),
+    )
+    .map(|(cursor, ())| cursor)
 }
 
 /// Appends a destination-owned immutable canonical fact during lineage bootstrap.
@@ -493,28 +501,33 @@ pub fn append_seeded_ledger_message(
     message: &MessageBlock,
     revision: SurfaceRevision,
 ) -> Result<(), ConversationStoreError> {
-    append_message_entry(transaction, message, revision, None, None).map(|_| ())
+    append_message_entry(transaction, message, revision, None, false, |entry| {
+        entry.insert(transaction)
+    })
+    .map(|_| ())
 }
 
-pub fn append_message_with_head(
+pub fn append_message_with_head<T>(
     transaction: &Transaction<'_>,
     message: &MessageBlock,
     allowed_pending_message_id: Option<&MessageId>,
     (head_revision, generation): (SurfaceRevision, u64),
-    publication_header: Option<&mut Option<observation::PublicationHeader>>,
-) -> Result<Option<TranscriptCursor>, ConversationStoreError> {
+    final_publication: bool,
+    insert: impl FnOnce(&PendingMessage<'_>) -> Result<T, ConversationStoreError>,
+) -> Result<(Option<TranscriptCursor>, T), ConversationStoreError> {
     let id = rustx_conversation::message_id_of(message);
     let revision = head_revision.next();
-    let transcript_cursor = append_message_entry(
+    let appended = append_message_entry(
         transaction,
         message,
         revision,
         allowed_pending_message_id,
-        publication_header,
+        final_publication,
+        insert,
     )?;
     advance_identity_frontier(transaction, head_revision, revision, &id)?;
     update_surface_head(transaction, revision, generation)?;
-    Ok(transcript_cursor)
+    Ok(appended)
 }
 
 fn human_activity_max(
@@ -532,22 +545,81 @@ fn human_activity_max(
     Ok(previous.unwrap_or(current).max(current))
 }
 
-#[allow(clippy::too_many_lines)] // Identity, canonical append, and observation capture share one transaction.
 #[derive(serde::Serialize)]
 struct MessageRecord<'a> {
     id: &'a MessageId,
     message_ordinal: i64,
     surface_revision: u64,
     message: &'a MessageBlock,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tool_result: Option<&'a super::tools::ExecutionResultReference>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    producing_request_id: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    raw_tool_arguments: Option<&'a std::collections::BTreeMap<u32, String>>,
 }
 
-fn append_message_entry(
+pub struct PendingMessage<'a> {
+    pub message: &'a MessageBlock,
+    pub ordinal: u64,
+    revision: SurfaceRevision,
+    pub context: u8,
+    pub transcript: Option<TranscriptCursor>,
+    tool_result: Option<super::tools::ExecutionResultReference>,
+    ordinary_user: bool,
+    human_activity_at: Option<chrono::DateTime<chrono::Utc>>,
+    activity_max: Option<(i64, u32)>,
+    opening_preview: Option<String>,
+    ordinary_human: bool,
+    title_source_text: Option<String>,
+}
+
+impl PendingMessage<'_> {
+    pub fn references_tool_result(&self) -> bool {
+        self.tool_result.is_some()
+    }
+    pub fn record(
+        &self,
+        producing_request_id: Option<&str>,
+        raw_tool_arguments: Option<&std::collections::BTreeMap<u32, String>>,
+    ) -> Result<String, ConversationStoreError> {
+        encode(
+            &MessageRecord {
+                id: self.message.id(),
+                message_ordinal: seq_to_i64(self.ordinal)?,
+                surface_revision: self.revision.get(),
+                message: self.message,
+                tool_result: self.tool_result.as_ref(),
+                producing_request_id,
+                raw_tool_arguments: raw_tool_arguments.filter(|arguments| !arguments.is_empty()),
+            },
+            "canonical entry",
+        )
+    }
+
+    pub fn insert(&self, transaction: &Transaction<'_>) -> Result<(), ConversationStoreError> {
+        transaction.execute_cached("INSERT INTO entries(conversation_id,position,context,kind,at,record,ordinary_user,human_activity_at,human_activity_max_seconds,human_activity_max_nanos,opening_preview,native_todo,ordinary_human,title_source_text,todo_publication,native_transcript,observation_identity_digest)
+             SELECT s.conversation_id,
+                    (SELECT coalesce(max(position),0)+1 FROM entries),
+                    ?1,'message',CAST(unixepoch('subsec')*1000 AS INTEGER),
+                    CASE WHEN ?12 THEN json_remove(?2,'$.message.result') ELSE ?2 END,
+                    ?3,?4,?5,?6,?7,?8,?9,?10,?11,?13,?14
+             FROM rustx_store s WHERE s.id=1",
+            params![self.context,self.record(None, None)?,self.ordinary_user,self.human_activity_at.map(|time|time.to_rfc3339()),self.activity_max.map(|value|value.0),self.activity_max.map(|value|value.1),self.opening_preview,observation_state::todo_value(self.message).is_some(),self.ordinary_human,self.title_source_text,rustx_types::tools::todo::is_publication(self.message),self.tool_result.is_some(),self.transcript.map(TranscriptCursor::get),crate::sqlite::observation_membership::identity(self.message.id()).as_slice()],
+        ).map_err(|error| map_insert_error(&error, self.message.id()))?;
+        Ok(())
+    }
+}
+
+#[allow(clippy::too_many_lines)]
+fn append_message_entry<T>(
     transaction: &Transaction<'_>,
     message: &MessageBlock,
     revision: SurfaceRevision,
     allowed_pending_message_id: Option<&MessageId>,
-    publication_header: Option<&mut Option<observation::PublicationHeader>>,
-) -> Result<Option<TranscriptCursor>, ConversationStoreError> {
+    final_publication: bool,
+    insert: impl FnOnce(&PendingMessage<'_>) -> Result<T, ConversationStoreError>,
+) -> Result<(Option<TranscriptCursor>, T), ConversationStoreError> {
     let id = rustx_conversation::message_id_of(message);
     if pending_message_exists(transaction, &id)? && allowed_pending_message_id != Some(&id) {
         return Err(ConversationStoreError::DuplicateMessageId(id));
@@ -558,7 +630,7 @@ fn append_message_entry(
     super::tools::validate_message(transaction, message)?;
     let position: i64 = transaction
         .query_row_cached(
-            "SELECT COALESCE(MAX(message_ordinal),0)+1 FROM entries",
+            "SELECT COALESCE(MAX(message_ordinal),0)+1 FROM entries WHERE message_ordinal IS NOT NULL",
             [],
             |row| row.get(0),
         )
@@ -584,62 +656,61 @@ fn append_message_entry(
     let activity_max = human_activity_at
         .map(|time| human_activity_max(transaction, position, time))
         .transpose()?;
-    let record = encode(
-        &MessageRecord {
-            id: &id,
-            message_ordinal: position,
-            surface_revision: revision.get(),
-            message,
-        },
-        "canonical entry",
-    )?;
+    let tool_result = match message {
+        MessageBlock::Tool(tool) => super::tools::completed_result(transaction, tool)?,
+        _ => None,
+    };
     let context = if matches!(message, MessageBlock::User(user) if matches!(user.kind, InboundKind::Context(_)))
     {
         2
     } else {
         1
     };
-    transaction
-        .execute_cached(
-            "INSERT INTO entries(conversation_id,position,context,kind,at,record,ordinary_user,human_activity_at,human_activity_max_seconds,human_activity_max_nanos,opening_preview,native_todo,ordinary_human,title_source_text,todo_publication)
-             SELECT s.conversation_id,
-                    (SELECT coalesce(max(e.position),0)+1 FROM entries e WHERE e.conversation_id=s.conversation_id),
-                    ?1,'message',CAST(unixepoch('subsec')*1000 AS INTEGER),?2,?3,?4,?5,?6,?7,?8,?9,?10,?11
-             FROM rustx_store s WHERE s.id=1",
-            params![context,record,ordinary_user,human_activity_at.map(|time|time.to_rfc3339()),activity_max.map(|value|value.0),activity_max.map(|value|value.1),opening_preview,observation_state::todo_value(message).is_some(),ordinary_human,title_source_text,rustx_types::tools::todo::is_publication(message)],
-        )
-        .map_err(|error| map_insert_error(&error, &id))?;
-    // The physical carrier is allocated first, but descriptor admission must
-    // still see the cursor that existed before this append, as it did before
-    // co-location. Admitting the new cursor early can discard an inline body.
-    let prior_cursor = match load_transcript_reference(transaction, "message", id.as_str()) {
-        Err(error @ ConversationStoreError::OperationCancelled) => return Err(error),
-        result => result,
+    let prior_cursor = if final_publication {
+        Ok(None)
+    } else {
+        match load_transcript_reference(transaction, "message", id.as_str()) {
+            Err(error @ ConversationStoreError::OperationCancelled) => return Err(error),
+            result => result,
+        }
     };
+    let ordinal = nonnegative(position, "header ledger position")?;
     let transcript_cursor = transcript_visible_message(message)
-        .then(|| append_transcript_reference(transaction, "message", id.as_str()))
+        .then(|| insert_transcript_reference(transaction, "message", id.as_str()))
         .transpose()?;
-    let retain_publication = publication_header.is_some();
-    let captured = optional_display_layout(transaction, || {
-        let position = nonnegative(position, "header ledger position")?;
-        crate::sqlite::observation_membership::canonical(transaction, position, message.id())?;
+    let inserted = insert(&PendingMessage {
+        message,
+        ordinal,
+        revision,
+        context,
+        transcript: transcript_cursor,
+        tool_result,
+        ordinary_user,
+        human_activity_at,
+        activity_max,
+        opening_preview,
+        ordinary_human,
+        title_source_text,
+    })?;
+    let _ = optional_display_layout(transaction, || {
+        let cursor = if final_publication {
+            transcript_cursor
+        } else {
+            prior_cursor?
+        };
         observation::index::index_message_capture(
             transaction,
             message,
-            Some(position),
-            retain_publication,
-            prior_cursor?,
+            Some(ordinal),
+            false,
+            cursor,
         )
     })?;
-    if let Some(publication_header) = publication_header {
-        // A proof escapes only after the whole original optional domain commits.
-        *publication_header = captured.flatten();
-    }
-    if let Some(cursor) = transcript_cursor {
+    if !final_publication && let Some(cursor) = transcript_cursor {
         patch_message_transcript(transaction, &id, cursor)?;
     }
     record_pending_change(transaction, message)?;
-    Ok(transcript_cursor)
+    Ok((transcript_cursor, inserted))
 }
 
 /// Keep the zero-pending check on the existing root page. Recovery only reads
@@ -683,7 +754,24 @@ pub fn transcript_visible_message(message: &MessageBlock) -> bool {
 /// reference when an accepted Pending Inbound message is adopted into the
 /// Ledger. No message, audit, or event body is stored here.
 pub fn append_transcript_reference(
-    transaction: &Transaction<'_>,
+    transaction: &Connection,
+    reference_kind: &str,
+    reference_id: &str,
+) -> Result<TranscriptCursor, ConversationStoreError> {
+    let cursor = insert_transcript_reference(transaction, reference_kind, reference_id)?;
+    if reference_kind == "message" {
+        transaction
+            .execute_cached(
+                "UPDATE entries SET native_transcript=?1 WHERE message_id=?2",
+                params![cursor.get(), reference_id],
+            )
+            .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
+    }
+    Ok(cursor)
+}
+
+fn insert_transcript_reference(
+    transaction: &Connection,
     reference_kind: &str,
     reference_id: &str,
 ) -> Result<TranscriptCursor, ConversationStoreError> {
@@ -699,14 +787,6 @@ pub fn append_transcript_reference(
             crate::sqlite::sqlite_error(&error, format!("transcript reference probe: {error}"))
         })?;
     if let Some(position) = existing {
-        if reference_kind == "message" {
-            transaction
-                .execute_cached(
-                    "UPDATE entries SET native_transcript=?1 WHERE message_id=?2",
-                    params![position, reference_id],
-                )
-                .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-        }
         return Ok(TranscriptCursor::new(
             u64::try_from(position).map_err(|_| storage("negative transcript position"))?,
         ));
@@ -735,14 +815,6 @@ pub fn append_transcript_reference(
             )
         })?;
     transaction . execute_cached ( "UPDATE rustx_store SET next_transcript_position=?1,retained_transcript_count=retained_transcript_count+1 WHERE id=1" , [ position ] , ) . map_err ( | error | crate::sqlite::sqlite_error(&error, format ! ( "update transcript position: {error}" ) ) ) ? ;
-    if reference_kind == "message" {
-        transaction
-            .execute_cached(
-                "UPDATE entries SET native_transcript=?1 WHERE message_id=?2",
-                params![position, reference_id],
-            )
-            .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-    }
     Ok(TranscriptCursor::new(
         u64::try_from(position).map_err(|_| storage("negative transcript position"))?,
     ))
@@ -810,7 +882,7 @@ pub fn load_message(
     message_id: &MessageId,
 ) -> Result<MessageBlock, ConversationStoreError> {
     let json: String = connection
-        .prepare_cached("SELECT message_json FROM entries WHERE message_id=?1")
+        .prepare_cached("SELECT resolved_message_json FROM canonical_messages WHERE message_id=?1")
         .map_err(|error| {
             crate::sqlite::sqlite_error(&error, format!("Ledger lookup prepare: {error}"))
         })?
@@ -941,7 +1013,7 @@ pub fn validate_canonical_frontier(
 ) -> Result<(), ConversationStoreError> {
     let head: i64 = connection
         .query_row_cached(
-            "SELECT coalesce(max(message_ordinal),0) FROM entries",
+            "SELECT coalesce(max(message_ordinal),0) FROM entries WHERE message_ordinal IS NOT NULL",
             [],
             |row| row.get(0),
         )

@@ -297,7 +297,7 @@ impl Reader<'_> {
             // their own validation; they are not ordinary assistant members.
             let process =
                 super::observation_members::transcript_process(self.connection, self.cut, cursor)?;
-            let sequence: Option<u64> = self.connection.prepare_cached("SELECT sequence FROM events INDEXED BY events_observation_transcript_idx WHERE observation_transcript=?1 AND observation_transcript IS NOT NULL AND sequence<=?2 AND event_kind IN ('attempt_failed','attempt_cancelled','attempt_timed_out','attempt_limit_exceeded')").and_then(|mut statement| statement.query_row(params![cursor,self.cut.read.journal], |row| row.get(0))).optional().map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?;
+            let sequence: Option<u64> = self.connection.prepare_cached("SELECT wire_sequence FROM entries INDEXED BY entries_journal_observation_transcript_idx WHERE observation_transcript=?1 AND observation_transcript IS NOT NULL AND wire_sequence<=?2 AND event_kind IN ('attempt_failed','attempt_cancelled','attempt_timed_out','attempt_limit_exceeded')").and_then(|mut statement| statement.query_row(params![cursor,self.cut.read.journal], |row| row.get(0))).optional().map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?;
             if let Some(sequence) = sequence {
                 self.journal(sequence);
             }
@@ -395,7 +395,7 @@ impl Reader<'_> {
         let position: Option<u64> = self
             .connection
             .prepare_cached(
-                "SELECT (SELECT message_ordinal FROM entries WHERE message_id=d.content->>'$.retry_message_id') FROM document_revisions d WHERE d.kind='request' AND d.position=?1",
+                "SELECT (SELECT message_ordinal FROM entries WHERE message_id=d.content->>'$.retry_message_id') FROM request_documents d WHERE d.kind='request' AND d.wire_sequence=?1",
             )
             .and_then(|mut statement| statement.query_row([request], |row| row.get(0)))
             .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;

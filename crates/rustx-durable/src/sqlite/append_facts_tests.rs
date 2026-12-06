@@ -32,7 +32,7 @@ fn append_receipt_decodes_the_current_witness_after_replacement() {
     changed_witness.event_kind = "changed-stored-value".into();
     transaction
         .execute(
-            "UPDATE events SET observation_witness=?2 WHERE sequence=?1",
+            "UPDATE entries SET observation_witness=?2 WHERE wire_sequence=?1",
             params![
                 sequence,
                 observation_event::encode_witness(&changed_witness).unwrap()
@@ -47,7 +47,7 @@ fn append_receipt_decodes_the_current_witness_after_replacement() {
     );
     transaction
         .execute(
-            "UPDATE events SET observation_witness=?2 WHERE sequence=?1",
+            "UPDATE entries SET observation_witness=?2 WHERE wire_sequence=?1",
             params![sequence, b"[".as_slice()],
         )
         .unwrap();

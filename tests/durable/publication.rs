@@ -2550,7 +2550,7 @@ fn t10_t19_statistics_source_failure_does_not_refuse_native_request() {
     assert!(store.observation_statistics(1).is_ok());
     connection
         .execute(
-            "UPDATE events SET event_json_digest=zeroblob(32) WHERE sequence=1",
+            "UPDATE entries SET event_json_digest=zeroblob(32) WHERE wire_sequence=1",
             [],
         )
         .unwrap();

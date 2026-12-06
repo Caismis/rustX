@@ -19,7 +19,7 @@ pub fn cut(
     let reading = super::reading::cut(connection, conversation)?;
     let ledger: i64 = connection
         .query_row_cached(
-            "SELECT coalesce(max(message_ordinal),0) FROM entries",
+            "SELECT coalesce(max(message_ordinal),0) FROM entries WHERE message_ordinal IS NOT NULL",
             [],
             |row| row.get(0),
         )
@@ -122,7 +122,7 @@ pub fn messages(
         {
             return Err(bound("oversized or duplicate compaction keyed read"));
         }
-        let mut query = connection.prepare_cached("SELECT message_ordinal,CASE WHEN octet_length(message_json)<=?3 THEN message_json END,octet_length(message_json) FROM entries WHERE message_id=?1 AND message_ordinal<=?2")
+        let mut query = connection.prepare_cached("SELECT message_ordinal,CASE WHEN octet_length(resolved_message_json)<=?3 THEN resolved_message_json END,octet_length(resolved_message_json) FROM canonical_messages WHERE message_id=?1 AND message_ordinal<=?2")
             .map_err(|e| storage(e.to_string()))?;
         for id in ids {
             let row = query
@@ -149,7 +149,7 @@ pub fn messages(
                 .push((nonnegative(row.0, "Ledger position")?, message));
         }
     } else {
-        let mut query = connection.prepare_cached("SELECT message_ordinal,CASE WHEN octet_length(message_json)<=?3 THEN message_json END,octet_length(message_json),message_id FROM entries WHERE message_ordinal>?1 AND message_ordinal<=?2 ORDER BY message_ordinal LIMIT ?4")
+        let mut query = connection.prepare_cached("SELECT message_ordinal,CASE WHEN octet_length(resolved_message_json)<=?3 THEN resolved_message_json END,octet_length(resolved_message_json),message_id FROM canonical_messages WHERE message_ordinal>?1 AND message_ordinal<=?2 ORDER BY message_ordinal LIMIT ?4")
             .map_err(|e| storage(e.to_string()))?;
         let mut rows = query
             .query(params![
@@ -194,7 +194,7 @@ pub fn events(
     limits: ResourceLimits,
 ) -> Result<ResourcePage<RuntimeEventEnvelope>, ConversationStoreError> {
     validate(connection, conversation, cut, limits)?;
-    let mut query = connection.prepare_cached("SELECT sequence,CASE WHEN octet_length(event_json)<=?3 THEN event_json END,octet_length(event_json),event_id,conversation_id,attempt_id,turn_id FROM events WHERE sequence>?1 AND sequence<=?2 ORDER BY sequence LIMIT ?4")
+    let mut query = connection.prepare_cached("SELECT wire_sequence,CASE WHEN octet_length(event_json)<=?3 THEN event_json END,octet_length(event_json),event_id,conversation_id,attempt_id,turn_id FROM entries WHERE wire_sequence>?1 AND wire_sequence<=?2 ORDER BY wire_sequence LIMIT ?4")
         .map_err(|e| storage(e.to_string()))?;
     let mut rows = query
         .query(params![
@@ -260,7 +260,7 @@ pub fn trajectory(
     let mut result = Vec::new();
     for (position, message) in source.rows {
         let transcript: Option<u64> = connection.query_row("SELECT position FROM transcript_entries WHERE native_reference_kind='message' AND native_reference_id=?1 AND position<=?2", params![message.id().as_str(), cut.transcript.get()], |r|r.get(0)).optional().map_err(|e|storage(e.to_string()))?;
-        let mut query = connection.prepare_cached("SELECT sequence,CASE WHEN octet_length(event_json)<=?4 THEN event_json END,octet_length(event_json) FROM events WHERE event_message_id=?1 AND event_kind=?2 AND sequence<=?3 ORDER BY sequence DESC LIMIT 1").map_err(|e|storage(e.to_string()))?;
+        let mut query = connection.prepare_cached("SELECT wire_sequence,CASE WHEN octet_length(event_json)<=?4 THEN event_json END,octet_length(event_json) FROM entries WHERE event_message_id=?1 AND event_kind=?2 AND wire_sequence<=?3 ORDER BY wire_sequence DESC LIMIT 1").map_err(|e|storage(e.to_string()))?;
         let kind = match &message {
             MessageBlock::Assistant(_) => "assistant_message_committed",
             MessageBlock::Tool(_) => "tool_message_committed",
@@ -298,7 +298,7 @@ pub fn trajectory(
                 if let Some(commit) = &committed
                     && let (Some(attempt), Some(turn)) = (&commit.attempt_id, &commit.turn_id)
                 {
-                    let mut query = connection.prepare_cached("SELECT sequence,CASE WHEN octet_length(event_json)<=?5 THEN event_json END,octet_length(event_json) FROM events WHERE event_tool_call_id=?1 AND attempt_id=?2 AND turn_id=?3 AND sequence<=?4 AND event_kind IN ('tool_execution_started','tool_execution_completed','tool_execution_failed') ORDER BY sequence LIMIT 3").map_err(|e|storage(e.to_string()))?;
+                    let mut query = connection.prepare_cached("SELECT wire_sequence,CASE WHEN octet_length(event_json)<=?5 THEN event_json END,octet_length(event_json) FROM entries WHERE event_tool_call_id=?1 AND attempt_id=?2 AND turn_id=?3 AND wire_sequence<=?4 AND event_kind IN ('tool_execution_started','tool_execution_completed','tool_execution_failed') ORDER BY wire_sequence LIMIT 3").map_err(|e|storage(e.to_string()))?;
                     let mut rows = query
                         .query(params![
                             call.id.as_str(),
@@ -401,7 +401,7 @@ pub fn dependency(
             body: Some(body),
         });
     }
-    let row:Option<(u64,Option<String>)> = connection.query_row("SELECT message_ordinal,CASE WHEN octet_length(message_json)<=?3 THEN rustx_content_digest(message_json) END FROM entries WHERE message_id=?1 AND message_ordinal<=?2",params![source.message_id.as_str(),cut.ledger.0,limits.record_bytes],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(|e|storage(e.to_string()))?;
+    let row:Option<(u64,Option<String>)> = connection.query_row("SELECT message_ordinal,CASE WHEN octet_length(resolved_message_json)<=?3 THEN rustx_content_digest(resolved_message_json) END FROM canonical_messages WHERE message_id=?1 AND message_ordinal<=?2",params![source.message_id.as_str(),cut.ledger.0,limits.record_bytes],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(|e|storage(e.to_string()))?;
     let (position, digest) = row.ok_or_else(|| {
         ConversationStoreError::InvalidReference("missing immutable provenance fact".into())
     })?;

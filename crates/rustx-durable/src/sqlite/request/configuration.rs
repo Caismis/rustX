@@ -307,7 +307,7 @@ pub fn catalog_at(
     start: u64,
 ) -> Result<Vec<ModelToolDefinition>, ConversationStoreError> {
     let key = connection.query_row(
-        "SELECT content->>'$.snapshot.catalog_digest' FROM document_revisions WHERE kind='request' AND position=?1 AND scope=(SELECT conversation_id FROM rustx_store WHERE id=1)",
+        "SELECT content->>'$.snapshot.catalog_digest' FROM request_documents WHERE kind='request' AND wire_sequence=?1 AND scope=(SELECT conversation_id FROM rustx_store WHERE id=1)",
         [start], |row| row.get(0),
     ).map_err(|error| storage(error.to_string()))?;
     let catalog = FrozenDocument::read(connection, CATALOG, key, MAX_BYTES)?;

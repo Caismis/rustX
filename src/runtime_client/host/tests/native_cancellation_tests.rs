@@ -14,7 +14,7 @@ impl EventWitnessFault {
             rusqlite::Connection::open(fixture.directory.path().join("conversation.sqlite"))
                 .unwrap();
         connection.execute_batch(
-            "CREATE TRIGGER cancellation_witness_fault BEFORE UPDATE OF observation_witness ON events BEGIN SELECT RAISE(FAIL,'optional cancellation witness'); END;",
+            "CREATE TRIGGER cancellation_witness_fault BEFORE UPDATE OF observation_witness ON entries BEGIN SELECT RAISE(FAIL,'optional cancellation witness'); END;",
         ).unwrap();
         Self(connection)
     }

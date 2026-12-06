@@ -61,7 +61,7 @@ fn todo_message(
 ) -> Result<MessageBlock, ConversationStoreError> {
     let json: String = connection
         .query_row_cached(
-            "SELECT message_json FROM entries WHERE message_ordinal=?1 AND native_todo=1",
+            "SELECT resolved_message_json FROM canonical_messages WHERE message_ordinal=?1 AND native_todo=1",
             [position],
             |row| row.get(0),
         )
@@ -94,12 +94,12 @@ fn latest_compaction(
 ) -> Result<Option<u64>, ConversationStoreError> {
     let through = super::seq_to_i64(through)?;
     let mut statement = connection.prepare_cached(concat!(
-        "SELECT sequence FROM events AS event INDEXED BY events_kind_idx WHERE ",
-        crate::sql!("event_kind"), "=?1 AND sequence<=?2 AND (?3=0 OR NOT EXISTS (
-            SELECT 1 FROM events AS start INDEXED BY events_compaction_operation_kind_idx
+        "SELECT wire_sequence FROM entries AS event INDEXED BY entries_journal_kind_idx WHERE ",
+        crate::sql!("event_kind"), "=?1 AND wire_sequence<=?2 AND (?3=0 OR NOT EXISTS (
+            SELECT 1 FROM entries AS start INDEXED BY entries_journal_compaction_operation_kind_idx
             WHERE start.event_operation_id=event.event_operation_id AND start.event_kind='compaction_started'
-              AND start.sequence<=event.sequence AND json_extract(start.event_json,'$.event.mode')='proactive'
-        )) ORDER BY sequence DESC LIMIT 1",
+              AND start.wire_sequence<=event.wire_sequence AND json_extract(start.event_json,'$.event.mode')='proactive'
+        )) ORDER BY wire_sequence DESC LIMIT 1",
     )).map_err(|error| storage(error.to_string()))?;
     let mut latest = None;
     for kind in FOREGROUND_KINDS
@@ -128,7 +128,7 @@ pub(super) fn compaction_event(
 ) -> Result<RuntimeEventEnvelope, ConversationStoreError> {
     let json: String = connection
         .query_row_cached(
-            "SELECT event_json FROM events WHERE sequence=?1",
+            "SELECT event_json FROM entries WHERE wire_sequence=?1",
             [sequence],
             |row| row.get(0),
         )
@@ -144,7 +144,7 @@ pub(super) fn has_compaction_status(
 ) -> Result<bool, ConversationStoreError> {
     connection
         .query_row_cached(
-            "SELECT EXISTS(SELECT 1 FROM events INDEXED BY events_compaction_operation_kind_idx
+            "SELECT EXISTS(SELECT 1 FROM entries INDEXED BY entries_journal_compaction_operation_kind_idx
          WHERE event_operation_id=?1 AND event_kind='compaction_operation_updated')",
             [operation.as_str()],
             |row| row.get(0),
@@ -158,9 +158,9 @@ pub(super) fn latest_compaction_operations(
 ) -> Result<Vec<CompactionOperationStatus>, ConversationStoreError> {
     let mut statement = connection
         .prepare_cached(
-            "SELECT json_extract(event_json,'$.event.status') FROM events WHERE sequence IN (
-         SELECT MAX(sequence) FROM events INDEXED BY events_compaction_generation_idx
-         WHERE event_kind='compaction_operation_updated' AND sequence<=?1
+            "SELECT json_extract(event_json,'$.event.status') FROM entries WHERE wire_sequence IN (
+         SELECT MAX(wire_sequence) FROM entries INDEXED BY entries_journal_compaction_generation_idx
+         WHERE event_kind='compaction_operation_updated' AND wire_sequence<=?1
          GROUP BY json_extract(event_json,'$.event.status.admission_generation')
          ORDER BY json_extract(event_json,'$.event.status.admission_generation') DESC LIMIT 2)
          ORDER BY json_extract(event_json,'$.event.status.admission_generation')",
@@ -450,7 +450,7 @@ pub(super) fn compaction_start_mode(
 ) -> Result<rustx_types::context::operation::CompactionMode, ConversationStoreError> {
     let value: Option<Option<String>> = connection
         .query_row(
-            "SELECT CASE WHEN length(CAST(json_extract(event_json,'$.event.mode') AS BLOB))<=16 THEN json_extract(event_json,'$.event.mode') END FROM events INDEXED BY events_compaction_operation_kind_idx WHERE event_operation_id=?1 AND event_kind='compaction_started' AND sequence<?2 ORDER BY sequence ASC LIMIT 1",
+            "SELECT CASE WHEN length(CAST(json_extract(event_json,'$.event.mode') AS BLOB))<=16 THEN json_extract(event_json,'$.event.mode') END FROM entries INDEXED BY entries_journal_compaction_operation_kind_idx WHERE event_operation_id=?1 AND event_kind='compaction_started' AND wire_sequence<?2 ORDER BY wire_sequence ASC LIMIT 1",
             params![operation_id.as_str(), before],
             |row| row.get(0),
         )

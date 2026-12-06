@@ -5,7 +5,9 @@
 //! else. `STRICT` tables reject a value of the wrong type; `WITHOUT ROWID`
 //! keeps the primary key as the table's only B-tree.
 
-pub const SCHEMA: &str = "
+pub(crate) mod journal;
+
+pub const SCHEMA: &str = concat!("
 CREATE TABLE IF NOT EXISTS conversations (
     id             TEXT PRIMARY KEY,
     parent_id      TEXT REFERENCES conversations(id),
@@ -22,18 +24,22 @@ CREATE TABLE IF NOT EXISTS conversations (
 CREATE INDEX IF NOT EXISTS conversations_by_parent ON conversations(parent_id) WHERE parent_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS conversations_by_owner ON conversations(owner_id) WHERE owner_id IS NOT NULL;
 
+-- A store file is bound to one Conversation, so its position is the rowid.
 CREATE TABLE IF NOT EXISTS entries (
-    conversation_id TEXT    NOT NULL REFERENCES conversations(id),
-    position        INTEGER NOT NULL CHECK(position > 0),
-    context         INTEGER NOT NULL CHECK(context IN (0, 1, 2, 3)),
+    conversation_id TEXT    NOT NULL REFERENCES rustx_store(conversation_id),
+    position        INTEGER PRIMARY KEY CHECK(position > 0),
+    context         INTEGER NOT NULL CHECK(context BETWEEN 0 AND 3),
     kind            TEXT    NOT NULL,
     head            INTEGER,
     at              INTEGER NOT NULL,
-    record          TEXT    NOT NULL CHECK(json_valid(record)),
+    record          TEXT    CHECK(json_valid(record)),
+    wire_sequence   INTEGER CHECK(wire_sequence > 0),
+    ", journal::columns!(), "
     message_ordinal INTEGER GENERATED ALWAYS AS (record->>'$.message_ordinal') STORED,
     surface_revision INTEGER GENERATED ALWAYS AS (record->>'$.surface_revision') VIRTUAL,
     message_id      TEXT GENERATED ALWAYS AS (record->>'$.id') STORED,
     message_json    TEXT GENERATED ALWAYS AS (record->>'$.message') VIRTUAL,
+    tool_result_position INTEGER GENERATED ALWAYS AS (record->>'$.tool_result.position') STORED,
     raw_tool_arguments TEXT GENERATED ALWAYS AS (coalesce(record->'$.raw_tool_arguments','{}')) VIRTUAL,
     producing_request_id TEXT GENERATED ALWAYS AS (record->>'$.producing_request_id') VIRTUAL,
     turn_ordinal     INTEGER GENERATED ALWAYS AS (record->>'$.inherited.turn') VIRTUAL,
@@ -47,18 +53,22 @@ CREATE TABLE IF NOT EXISTS entries (
     human_activity_max_seconds INTEGER,
     human_activity_max_nanos INTEGER,
     opening_preview TEXT,
-    ordinary_user INTEGER NOT NULL DEFAULT 0 CHECK(ordinary_user IN (0,1)),
-    ordinary_human INTEGER NOT NULL DEFAULT 0 CHECK(ordinary_human IN (0,1)),
+    ordinary_user INTEGER NOT NULL DEFAULT 0 CHECK(ordinary_user BETWEEN 0 AND 1),
+    ordinary_human INTEGER NOT NULL DEFAULT 0 CHECK(ordinary_human BETWEEN 0 AND 1),
     title_source_text TEXT CHECK(title_source_text IS NULL OR length(CAST(title_source_text AS BLOB))<=4096),
-    native_todo INTEGER NOT NULL DEFAULT 0 CHECK(native_todo IN (0,1)),
-    todo_publication INTEGER NOT NULL DEFAULT 0 CHECK(todo_publication IN (0,1)),
-    UNIQUE(message_ordinal),
-    UNIQUE(message_id),
-    PRIMARY KEY(conversation_id, position),
-    CHECK((context = 3) = (head IS NOT NULL))
-) STRICT, WITHOUT ROWID;
-CREATE INDEX IF NOT EXISTS entries_context ON entries(conversation_id, position) WHERE context <> 0;
-CREATE INDEX IF NOT EXISTS entries_heads ON entries(conversation_id, position) WHERE context = 3;
+    native_todo INTEGER NOT NULL DEFAULT 0 CHECK(native_todo BETWEEN 0 AND 1),
+    todo_publication INTEGER NOT NULL DEFAULT 0 CHECK(todo_publication BETWEEN 0 AND 1),
+    CHECK((context = 3) = (head IS NOT NULL)),
+    CHECK((wire_sequence IS NULL) = (event_json IS NULL)),
+    CHECK(record IS NOT NULL OR event_json IS NOT NULL),
+    ", journal::constraint!(), "
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS entries_wire ON entries(wire_sequence)
+    WHERE wire_sequence IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS entries_message_ordinal ON entries(message_ordinal)
+    WHERE message_ordinal IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS entries_message_id ON entries(message_id)
+    WHERE message_id IS NOT NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS entries_by_surface_revision ON entries(conversation_id,surface_revision)
     WHERE surface_revision IS NOT NULL;
 CREATE INDEX IF NOT EXISTS entries_by_inherited_turn ON entries(turn_ordinal,message_id)
@@ -77,6 +87,17 @@ CREATE INDEX IF NOT EXISTS entries_todo_idx ON entries(message_ordinal) WHERE na
 CREATE INDEX IF NOT EXISTS entries_todo_publication_idx ON entries(message_ordinal) WHERE todo_publication=1;
 CREATE INDEX IF NOT EXISTS entries_opening_idx ON entries(message_ordinal) WHERE ordinary_user=1;
 CREATE INDEX IF NOT EXISTS entries_human_activity_idx ON entries(message_ordinal) WHERE human_activity_at IS NOT NULL;
+CREATE VIEW IF NOT EXISTS canonical_messages AS
+    SELECT m.*,
+        CASE WHEN m.tool_result_position IS NULL THEN m.message_json ELSE (
+            SELECT json_set(m.message_json,'$.result',e.event_json->'$.event.result')
+            FROM entries e
+            WHERE e.conversation_id=m.conversation_id AND e.position=m.tool_result_position
+              AND e.event_kind='tool_execution_completed'
+              AND json_type(e.event_json,'$.event.result')='object'
+              AND rustx_content_digest(e.event_json->'$.event.result')=m.record->>'$.tool_result.digest'
+        ) END AS resolved_message_json
+    FROM entries m WHERE m.message_ordinal IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS submissions (
     conversation_id TEXT    NOT NULL REFERENCES conversations(id),
@@ -140,7 +161,11 @@ CREATE TABLE IF NOT EXISTS document_revisions (
     PRIMARY KEY(scope, kind, key, revision)
 ) STRICT, WITHOUT ROWID;
 CREATE UNIQUE INDEX IF NOT EXISTS documents_request_position
-    ON document_revisions(position) WHERE kind='request';
+    ON document_revisions(scope, position) WHERE kind='request';
+CREATE VIEW IF NOT EXISTS request_documents AS
+    SELECT d.*, e.wire_sequence FROM document_revisions d
+    JOIN entries e ON e.conversation_id=d.scope AND e.position=d.position
+    WHERE d.kind='request';
 CREATE INDEX IF NOT EXISTS documents_schedule_due
     ON document_revisions(scope, json_extract(content, '$.state'), due_at, key)
     WHERE kind='schedule' AND due_at IS NOT NULL;
@@ -154,4 +179,4 @@ CREATE UNIQUE INDEX IF NOT EXISTS documents_inherited_response_closing
 CREATE INDEX IF NOT EXISTS documents_inherited_response_owner
     ON document_revisions(scope,json_extract(provenance_payload,'$.origin.conversation_id'),json_extract(provenance_payload,'$.origin.attempt_id'),provenance_ordinal)
     WHERE kind='response_provenance';
-";
+");

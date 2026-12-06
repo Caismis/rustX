@@ -219,8 +219,8 @@ impl ProjectionStore for SqliteConversationStore {
                     "foreign frozen request Resource Read Cut".into(),
                 ));
             }
-            if crate::sqlite::request::document::position(transaction, request)?
-                .is_none_or(|position| position > cut.journal.0)
+            if crate::sqlite::request::document::wire_sequence(transaction, request)?
+                .is_none_or(|sequence| sequence > cut.journal.0)
             {
                 return Err(ConversationStoreError::InvalidReference(
                     "request is absent at the Resource Read Cut".into(),

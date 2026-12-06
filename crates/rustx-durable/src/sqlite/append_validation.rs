@@ -117,6 +117,16 @@ impl Owner {
     }
     pub fn observe(&self, table: &str, change: &PreUpdateCase) {
         let invalidates = match (table, change) {
+            ("entries", PreUpdateCase::Insert(new)) => {
+                self.identity_columns.is_none_or(|columns| {
+                    columns.iter().any(|column| {
+                        !matches!(
+                            new.get_new_column_value(*column),
+                            Ok(rusqlite::types::ValueRef::Null)
+                        )
+                    })
+                })
+            }
             (
                 "entries",
                 PreUpdateCase::Update {
@@ -270,30 +280,29 @@ impl<'a> Batch<'a> {
         message: &MessageBlock,
         allowed_pending: Option<&MessageId>,
     ) -> Result<Option<TranscriptCursor>, ConversationStoreError> {
-        self.append_with_capture(transaction, message, allowed_pending, None)
+        self.append_with(transaction, message, allowed_pending, false, |entry| {
+            entry.insert(transaction)
+        })
+        .map(|(cursor, ())| cursor)
     }
-    pub fn append_publication(
-        &mut self,
-        transaction: &Transaction<'_>,
-        message: &MessageBlock,
-        header: &mut Option<super::observation::PublicationHeader>,
-    ) -> Result<Option<TranscriptCursor>, ConversationStoreError> {
-        self.append_with_capture(transaction, message, None, Some(header))
-    }
-    fn append_with_capture(
+    pub fn append_with<T>(
         &mut self,
         transaction: &Transaction<'_>,
         message: &MessageBlock,
         allowed_pending: Option<&MessageId>,
-        publication_header: Option<&mut Option<super::observation::PublicationHeader>>,
-    ) -> Result<Option<TranscriptCursor>, ConversationStoreError> {
+        final_publication: bool,
+        insert: impl FnOnce(
+            &super::canonical::ledger::PendingMessage<'_>,
+        ) -> Result<T, ConversationStoreError>,
+    ) -> Result<(Option<TranscriptCursor>, T), ConversationStoreError> {
         let head = self.head(transaction)?;
-        let cursor = super::canonical::ledger::append_message_with_head(
+        let appended = super::canonical::ledger::append_message_with_head(
             transaction,
             message,
             allowed_pending,
             head,
-            publication_header,
+            final_publication,
+            insert,
         )?;
         let epoch = self.owner.epoch.load(Ordering::Acquire);
         // The shared native writer inserts exactly one Ledger identity and
@@ -313,7 +322,7 @@ impl<'a> Batch<'a> {
             proof.count += 1;
             Some(proof)
         });
-        Ok(cursor)
+        Ok(appended)
     }
     pub fn committed(self, connection: &Connection) {
         // Call only after Transaction::commit succeeded. No fallible SQL after

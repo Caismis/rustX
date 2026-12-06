@@ -123,19 +123,19 @@ pub fn load_request_snapshot(
 fn load_snapshot_start(
     connection: &Connection,
     request_id: &RequestId,
-    started_sequence: Option<i64>,
+    started_position: Option<i64>,
 ) -> Result<(u64, String), ConversationStoreError> {
-    let started_sequence = started_sequence.ok_or_else(|| {
+    let started_position = started_position.ok_or_else(|| {
         ConversationStoreError::InvalidReference(format!(
             "request snapshot {request_id} has no durable start sequence"
         ))
     })?;
-    let sequence = sequence_from_i64(started_sequence)?;
-    let event_json: String = connection
+    let (sequence, event_json): (i64, String) = connection
         .query_row_cached(
-            "SELECT event_json FROM events WHERE sequence=?1",
-            [started_sequence],
-            |row| row.get(0),
+            "SELECT wire_sequence,event_json FROM entries WHERE position=?1 AND wire_sequence IS NOT NULL
+             AND conversation_id=(SELECT conversation_id FROM rustx_store WHERE id=1)",
+            [started_position],
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .optional()
         .map_err(|error| {
@@ -146,7 +146,7 @@ fn load_snapshot_start(
                 "request snapshot {request_id} start event is unavailable"
             ))
         })?;
-    Ok((sequence, event_json))
+    Ok((sequence_from_i64(sequence)?, event_json))
 }
 
 #[allow(clippy::too_many_lines)] // One bounded native request read verifies its complete stored identity.
@@ -268,23 +268,23 @@ pub fn load_request_snapshot_bounded(
 // than optional observation headers. Two starts retain duplicate detection;
 // one winner per terminal kind retains earliest native sequence ordering.
 pub const REQUEST_START_PROBE_SQL: &str =
-    "SELECT sequence,event_id,conversation_id,attempt_id,turn_id,event_json
-    FROM events INDEXED BY events_request_id_kind_idx
+    "SELECT wire_sequence,event_id,conversation_id,attempt_id,turn_id,event_json
+    FROM entries INDEXED BY entries_journal_request_id_kind_idx
     WHERE event_request_id=?1
       AND event_kind='model_request_started'
-    ORDER BY sequence LIMIT 2";
+    ORDER BY wire_sequence LIMIT 2";
 
 pub const REQUEST_OUTCOME_PROBE_SQL: &str =
-    "SELECT event_json FROM events WHERE sequence=(SELECT min(sequence) FROM (
-    SELECT (SELECT sequence FROM events INDEXED BY events_request_id_kind_idx
+    "SELECT event_json FROM entries WHERE wire_sequence=(SELECT min(wire_sequence) FROM (
+    SELECT (SELECT wire_sequence FROM entries INDEXED BY entries_journal_request_id_kind_idx
         WHERE event_request_id=?1
           AND event_kind='model_request_completed'
-        ORDER BY sequence LIMIT 1) AS sequence
+        ORDER BY wire_sequence LIMIT 1) AS wire_sequence
     UNION ALL
-    SELECT (SELECT sequence FROM events INDEXED BY events_request_id_kind_idx
+    SELECT (SELECT wire_sequence FROM entries INDEXED BY entries_journal_request_id_kind_idx
         WHERE event_request_id=?1
           AND event_kind='model_request_failed'
-        ORDER BY sequence LIMIT 1)))";
+        ORDER BY wire_sequence LIMIT 1)))";
 
 #[cfg(any(test, feature = "test-hooks"))]
 thread_local! {
@@ -311,7 +311,7 @@ pub fn has_request_journal_fact_tx(
 
     transaction
         .query_row_cached(
-            "SELECT EXISTS(SELECT 1 FROM events INDEXED BY events_request_id_kind_idx
+            "SELECT EXISTS(SELECT 1 FROM entries INDEXED BY entries_journal_request_id_kind_idx
              WHERE event_request_id=?1 LIMIT 1)",
             [request_id.as_str()],
             |row| row.get(0),
@@ -438,12 +438,12 @@ pub fn read_request_snapshot_with_validation(
     });
     let row: Option<StoredSnapshotRow> = transaction
         .query_row_cached(
-            "SELECT CASE WHEN octet_length(content->'$.snapshot')<=67125850 THEN content->'$.snapshot' END, position,
-                    (SELECT sequence FROM events WHERE event_request_id=?1 AND event_kind='model_request_completed' ORDER BY sequence LIMIT 1),
+            "SELECT CASE WHEN octet_length(content->'$.snapshot')<=67125850 THEN content->'$.snapshot' END, started.wire_sequence,
+                    (SELECT wire_sequence FROM entries WHERE event_request_id=?1 AND event_kind='model_request_completed' ORDER BY wire_sequence LIMIT 1),
                     CASE WHEN octet_length(content->>'$.manifest_digest')=64 THEN content->>'$.manifest_digest' ELSE '' END,
                     CASE WHEN octet_length(content->>'$.input_digest')=64 THEN content->>'$.input_digest' ELSE '' END
-             FROM document_revisions WHERE kind='request' AND key=?1
-               AND scope=(SELECT conversation_id FROM rustx_store WHERE id=1)",
+             FROM document_revisions d LEFT JOIN entries started ON started.position=d.position AND started.conversation_id=d.scope
+             WHERE d.kind='request' AND key=?1 AND scope=(SELECT conversation_id FROM rustx_store WHERE id=1)",
             [request_id.as_str()],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, read_manifest_digest(row, 3)?, row.get(4)?)),
         )

@@ -22,9 +22,9 @@ fn t08_t15_native_schema_initializes_all_bounded_read_indexes_before_reopen() {
     drop(store);
     let connection = rusqlite::Connection::open(&path).unwrap();
     for name in [
-        "events_trace_anchors_idx",
-        "events_observation_tool_idx",
-        "events_attempt_kind_idx",
+        "entries_journal_trace_anchors_idx",
+        "entries_journal_observation_tool_idx",
+        "entries_journal_attempt_kind_idx",
     ] {
         let table: String = connection
             .query_row(
@@ -33,7 +33,7 @@ fn t08_t15_native_schema_initializes_all_bounded_read_indexes_before_reopen() {
                 |row| row.get(0),
             )
             .unwrap();
-        assert_eq!(table, "events");
+        assert_eq!(table, "entries");
     }
     drop(connection);
     let reopened = SqliteConversationStore::open(conversation, &path).unwrap();
@@ -248,7 +248,7 @@ fn t15_t20_message_and_transcript_headers_advance_without_source_body_reads() {
     );
     let plan: String = connection.query_row("EXPLAIN QUERY PLAN SELECT h.header_json FROM entries m CROSS JOIN transcript_entries h WHERE m.message_ordinal>41 AND m.message_ordinal<=73 AND h.reference_kind='message' AND h.reference_id=m.message_id ORDER BY m.message_ordinal LIMIT 32", [], |row| row.get(3)).unwrap();
     assert!(
-        plan.contains("SEARCH m USING INDEX sqlite_autoindex_entries_1"),
+        plan.contains("SEARCH m USING INDEX entries_message_ordinal"),
         "{plan}"
     );
     assert!(!plan.contains("SCAN"));
@@ -600,7 +600,7 @@ fn t15_t20_journal_witness_and_statistics_use_bounded_native_evidence() {
     let connection = rusqlite::Connection::open(&path).unwrap();
     assert!(
         connection
-            .execute("UPDATE events SET observation_witness=zeroblob(49153)", [])
+            .execute("UPDATE entries SET observation_witness=zeroblob(49153)", [])
             .is_err()
     );
 }
@@ -2107,13 +2107,13 @@ fn corrupt_tool_result_and_terminal_payload(path: &std::path::Path) {
         .unwrap();
     connection
         .execute(
-            "UPDATE events SET event_json=json_set(event_json,'$.event.result',json('{}'))",
+            "UPDATE entries SET event_json=json_set(event_json,'$.event.result',json('{}'))",
             [],
         )
         .unwrap();
-    let plan: String = connection.query_row("EXPLAIN QUERY PLAN SELECT sequence FROM events INDEXED BY events_observation_tool_lifecycle_idx WHERE observation_tool_phase IS NOT NULL AND observation_tool_ledger=1 AND observation_tool_block=0 AND observation_tool_phase=2 AND sequence<=99 ORDER BY sequence DESC LIMIT 1", [], |row| row.get(3)).unwrap();
+    let plan: String = connection.query_row("EXPLAIN QUERY PLAN SELECT wire_sequence FROM entries INDEXED BY entries_journal_observation_tool_lifecycle_idx WHERE observation_tool_phase IS NOT NULL AND observation_tool_ledger=1 AND observation_tool_block=0 AND observation_tool_phase=2 AND wire_sequence<=99 ORDER BY wire_sequence DESC LIMIT 1", [], |row| row.get(3)).unwrap();
     assert!(
-        plan.contains("events_observation_tool_lifecycle_idx"),
+        plan.contains("entries_journal_observation_tool_lifecycle_idx"),
         "{plan}"
     );
     drop(connection);

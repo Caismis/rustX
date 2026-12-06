@@ -176,7 +176,11 @@ fn semantic_preview(value: serde_json::Value) -> (serde_json::Value, bool) {
 fn result_position(
     connection: &Connection,
     event: &RuntimeEventEnvelope,
+    pending: Option<&super::append_facts::PendingEvent<'_>>,
 ) -> Result<Option<u64>, ConversationStoreError> {
+    if let Some(message) = pending.and_then(|pending| pending.message) {
+        return Ok(Some(message.ordinal));
+    }
     let (rustx_types::events::types::RuntimeEvent::ToolMessageCommitted { message_id, .. }
     | rustx_types::events::types::RuntimeEvent::AssistantMessageCommitted {
         message_id, ..
@@ -390,7 +394,7 @@ fn mandatory_capture(
         timestamp: event.timestamp,
         event_kind: event_kind.to_owned(),
         tool_occurrence: event.tool_occurrence.clone(),
-        result_ledger_position: result_position(connection, event)?,
+        result_ledger_position: result_position(connection, event, pending)?,
         value,
         fields: Vec::new(),
         deferred: true,
@@ -412,7 +416,7 @@ fn mandatory_witness(
 ) -> Result<(bool, Captured), ConversationStoreError> {
     let (available, witness) = mandatory_capture(connection, event, execution, None)?;
     connection
-        .prepare_cached("UPDATE events SET observation_witness=?2 WHERE sequence=?1")
+        .prepare_cached("UPDATE entries SET observation_witness=?2 WHERE wire_sequence=?1")
         .and_then(|mut statement| statement.execute(params![event.sequence, witness.bytes]))
         .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
     Ok((available, witness))
@@ -456,7 +460,7 @@ pub fn attach_transcript(
 ) -> Result<(), ConversationStoreError> {
     let bytes: Option<Vec<u8>> = connection
         .query_row_cached(
-            "SELECT observation_witness FROM events WHERE sequence=?1 AND length(observation_witness)<=49152",
+            "SELECT observation_witness FROM entries WHERE wire_sequence=?1 AND length(observation_witness)<=49152",
             [sequence],
             |row| row.get(0),
         )
@@ -468,7 +472,7 @@ pub fn attach_transcript(
     let updated = storage::attach(&mut witness, cursor)?;
     let rows = connection
         .execute_cached(
-            "UPDATE events SET observation_witness=?1 WHERE sequence=?2 AND observation_witness=?3",
+            "UPDATE entries SET observation_witness=?1 WHERE wire_sequence=?2 AND observation_witness=?3",
             params![updated, sequence, bytes],
         )
         .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
@@ -501,28 +505,28 @@ pub fn prepare_pending(
     event: &RuntimeEventEnvelope,
     pending: &super::append_facts::PendingEvent<'_>,
 ) -> Result<Option<SourceCapture>, ConversationStoreError> {
-    let captured = super::optional_display_layout(connection, || {
-        #[cfg(any(test, feature = "test-hooks"))]
-        let _probe =
-            super::start_probe::for_event(event, super::AuxiliaryStartProbe::ObservationFields);
-        capture_with_paths(
-            connection,
-            event,
-            selected_paths(&event.event),
-            pending.execution,
-            Some(pending),
-        )
-    })?;
+    #[cfg(any(test, feature = "test-hooks"))]
+    let probe = super::start_probe::for_event(event, super::AuxiliaryStartProbe::ObservationFields);
+    let captured = super::optional_display_value(capture_with_paths(
+        connection,
+        event,
+        selected_paths(&event.event),
+        pending.execution,
+        Some(pending),
+    ))?;
+    #[cfg(any(test, feature = "test-hooks"))]
+    drop(probe);
     if captured.is_some() {
         return Ok(captured);
     }
-    super::optional_display_layout(connection, || {
-        let (_, witness) = mandatory_capture(connection, event, pending.execution, Some(pending))?;
-        Ok(SourceCapture {
-            available: false,
-            witness,
-        })
-    })
+    super::optional_display_value(
+        mandatory_capture(connection, event, pending.execution, Some(pending)).map(
+            |(_, witness)| SourceCapture {
+                available: false,
+                witness,
+            },
+        ),
+    )
 }
 
 fn index_with_paths(
@@ -536,7 +540,7 @@ fn index_with_paths(
     let _probe = super::start_probe::for_event(event, super::AuxiliaryStartProbe::ObservationJson);
     connection
         .execute_cached(
-            "UPDATE events SET observation_witness=?2 WHERE sequence=?1",
+            "UPDATE entries SET observation_witness=?2 WHERE wire_sequence=?1",
             params![event.sequence, capture.witness.bytes],
         )
         .map_err(|error| sqlite_error(&error, error.to_string()))?;
@@ -664,7 +668,7 @@ fn capture_with_paths(
         timestamp: event.timestamp,
         event_kind,
         tool_occurrence: event.tool_occurrence.clone(),
-        result_ledger_position: result_position(connection, event)?,
+        result_ledger_position: result_position(connection, event, pending)?,
         value: serde_json::Value::Object(value),
         deferred: !fields.is_empty(),
         fields,
@@ -703,7 +707,7 @@ pub fn kind(
     }
     let kind: Option<Option<String>> = connection
         .query_row_cached(
-            "SELECT observation_kind FROM events WHERE sequence=?1",
+            "SELECT observation_kind FROM entries WHERE wire_sequence=?1",
             [sequence],
             |row| row.get(0),
         )
@@ -734,7 +738,7 @@ pub fn witness_prepared(
         ));
     }
     let row: Option<(Option<Vec<u8>>, bool)> = connection
-        .prepare_cached("SELECT e.observation_witness,e.observation_unavailable FROM events e WHERE e.sequence=?1")
+        .prepare_cached("SELECT e.observation_witness,e.observation_unavailable FROM entries e WHERE e.wire_sequence=?1")
         .and_then(|mut statement| statement.query_row([sequence], |row| Ok((row.get(0)?, row.get(1)?))))
         .optional().map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?;
     let Some((Some(bytes), missing)) = row else {

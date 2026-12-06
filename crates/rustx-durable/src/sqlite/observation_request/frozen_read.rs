@@ -81,7 +81,7 @@ impl RequestRead {
     fn build(connection: &Connection, sequence: u64) -> Result<Self, ConversationStoreError> {
         let (request, scope): (String, String) = connection
             .query_row_cached(
-                "SELECT key,scope FROM document_revisions WHERE kind='request' AND position=?1
+                "SELECT key,scope FROM request_documents WHERE kind='request' AND wire_sequence=?1
                  AND scope=(SELECT conversation_id FROM rustx_store WHERE id=1)",
                 params![sequence],
                 |row| Ok((row.get(0)?, row.get(1)?)),

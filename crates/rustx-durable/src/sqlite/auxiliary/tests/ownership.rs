@@ -475,12 +475,16 @@ fn auxiliary_bounds_are_checked_before_any_durable_allocation() {
     let event_rows: i64 = store
         .lock()
         .unwrap()
-        .query_row("SELECT count(*) FROM events", [], |row| row.get(0))
+        .query_row(
+            "SELECT count(*) FROM entries WHERE wire_sequence IS NOT NULL",
+            [],
+            |row| row.get(0),
+        )
         .unwrap();
     let request_rows: i64 = store
         .lock()
         .unwrap()
-        .query_row("SELECT count(*) FROM events WHERE event_kind='model_request_started' AND event_owner_kind='auxiliary'", [], |row| {
+        .query_row("SELECT count(*) FROM entries WHERE event_kind='model_request_started' AND event_owner_kind='auxiliary'", [], |row| {
             row.get(0)
         })
         .unwrap();
@@ -516,8 +520,11 @@ fn auxiliary_bounds_are_checked_before_any_durable_allocation() {
         store
             .lock()
             .unwrap()
-            .query_row("SELECT count(*) FROM events", [], |row| row
-                .get::<_, i64>(0))
+            .query_row(
+                "SELECT count(*) FROM entries WHERE wire_sequence IS NOT NULL",
+                [],
+                |row| row.get::<_, i64>(0)
+            )
             .unwrap(),
         event_rows
     );
@@ -525,7 +532,7 @@ fn auxiliary_bounds_are_checked_before_any_durable_allocation() {
         store
             .lock()
             .unwrap()
-            .query_row("SELECT count(*) FROM events WHERE event_kind='model_request_started' AND event_owner_kind='auxiliary'", [], |row| {
+            .query_row("SELECT count(*) FROM entries WHERE event_kind='model_request_started' AND event_owner_kind='auxiliary'", [], |row| {
                 row.get::<_, i64>(0)
             })
             .unwrap(),
@@ -678,18 +685,22 @@ fn locally_completed_request_requires_observed_completion_without_partial_write(
         let connection = store.lock().unwrap();
         (
             connection
-                .query_row("SELECT count(*) FROM events", [], |row| row.get(0))
-                .unwrap(),
-            connection
                 .query_row(
-                    "SELECT count(*) FROM events WHERE event_call_id IS NOT NULL",
+                    "SELECT count(*) FROM entries WHERE wire_sequence IS NOT NULL",
                     [],
                     |row| row.get(0),
                 )
                 .unwrap(),
             connection
                 .query_row(
-                    "SELECT count(*) FROM events WHERE event_kind='model_request_started'",
+                    "SELECT count(*) FROM entries WHERE event_call_id IS NOT NULL",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap(),
+            connection
+                .query_row(
+                    "SELECT count(*) FROM entries WHERE event_kind='model_request_started'",
                     [],
                     |row| row.get(0),
                 )
@@ -722,18 +733,22 @@ fn locally_completed_request_requires_observed_completion_without_partial_write(
         let connection = store.lock().unwrap();
         (
             connection
-                .query_row("SELECT count(*) FROM events", [], |row| row.get(0))
-                .unwrap(),
-            connection
                 .query_row(
-                    "SELECT count(*) FROM events WHERE event_call_id IS NOT NULL",
+                    "SELECT count(*) FROM entries WHERE wire_sequence IS NOT NULL",
                     [],
                     |row| row.get(0),
                 )
                 .unwrap(),
             connection
                 .query_row(
-                    "SELECT count(*) FROM events WHERE event_kind='model_request_started'",
+                    "SELECT count(*) FROM entries WHERE event_call_id IS NOT NULL",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap(),
+            connection
+                .query_row(
+                    "SELECT count(*) FROM entries WHERE event_kind='model_request_started'",
                     [],
                     |row| row.get(0),
                 )
@@ -1044,7 +1059,7 @@ fn final_request_settlement_rolls_back_atomically_and_reports_known_noncommit() 
         .unwrap()
         .execute_batch(
             "CREATE TEMP TRIGGER fail_call_settlement_audit
-             BEFORE INSERT ON events
+             BEFORE INSERT ON entries
              WHEN NEW.event_kind='auxiliary_call_settled'
              BEGIN SELECT RAISE(ABORT,'injected settlement failure'); END;",
         )
@@ -1111,7 +1126,7 @@ fn failed_commit_stays_unknown_and_never_becomes_negative_confirmation() {
                      DEFERRABLE INITIALLY DEFERRED
              );
              CREATE TEMP TRIGGER inject_commit_failure
-             AFTER INSERT ON events
+             AFTER INSERT ON entries
              BEGIN
                  INSERT INTO commit_fault_child(id,parent_id) VALUES(1,999);
              END;
@@ -1548,7 +1563,7 @@ fn optional_observation_capture_failure_preserves_authoritative_audit() {
         .unwrap()
         .execute_batch(
             "CREATE TEMP TRIGGER fail_optional_observation
-             BEFORE UPDATE OF observation_witness ON main.events
+             BEFORE UPDATE OF observation_witness ON main.entries
              BEGIN SELECT RAISE(ABORT,'optional observation failure'); END;",
         )
         .unwrap();
@@ -1586,7 +1601,7 @@ fn optional_observation_capture_failure_preserves_authoritative_audit() {
         .lock()
         .unwrap()
         .query_row(
-            "SELECT observation_unavailable FROM events WHERE sequence=?1",
+            "SELECT observation_unavailable FROM entries WHERE wire_sequence=?1",
             [i64::try_from(call.event.sequence).unwrap()],
             |row| row.get(0),
         )
@@ -1614,7 +1629,7 @@ fn auxiliary_completion_never_establishes_primary_p_marker() {
             .lock()
             .unwrap()
             .query_row(
-                "SELECT min(sequence) FROM events WHERE event_request_id=?1 AND event_kind='model_request_completed' AND event_owner_kind='agent'",
+                "SELECT min(wire_sequence) FROM entries WHERE event_request_id=?1 AND event_kind='model_request_completed' AND event_owner_kind='agent'",
                 [snapshot.request_id.as_str()],
                 |row| row.get(0),
             )
@@ -2112,7 +2127,7 @@ mod call_request_lookup {
     #[test]
     fn missing_or_reassigned_request_evidence_cannot_become_an_empty_successful_page() {
         for mutation in [
-            "UPDATE events SET event_json=json_set(event_json,'$.event.owner.ordinal',1) WHERE sequence=?1",
+            "UPDATE entries SET event_json=json_set(event_json,'$.event.owner.ordinal',1) WHERE wire_sequence=?1",
         ] {
             let (_directory, store) = initialized_store();
             let call_id = AuxiliaryCallId::generate();
@@ -2225,9 +2240,9 @@ mod call_request_lookup {
         };
         let bounded = selected_steps(crate::sqlite::auxiliary::read::AUXILIARY_CALL_REQUESTS_SQL);
         let unbounded = selected_steps(
-            "SELECT sequence FROM events NOT INDEXED
-             WHERE event_call_id=?1 AND sequence>?2 AND sequence<=?3 AND event_kind='model_request_started'
-             ORDER BY sequence LIMIT ?4",
+            "SELECT wire_sequence FROM entries INDEXED BY entries_wire
+             WHERE event_call_id=?1 AND wire_sequence>?2 AND wire_sequence<=?3 AND event_kind='model_request_started'
+             ORDER BY wire_sequence LIMIT ?4",
         );
         assert!(
             bounded < 100,

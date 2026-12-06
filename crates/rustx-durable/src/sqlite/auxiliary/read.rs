@@ -25,11 +25,11 @@ pub fn has_call_journal_fact_through_tx(
     transaction
         .query_row(
             "SELECT EXISTS(
-               SELECT 1 FROM events INDEXED BY events_auxiliary_call_id_kind_idx
+               SELECT 1 FROM entries INDEXED BY entries_journal_auxiliary_call_id_kind_idx
                WHERE event_call_id=?1
                  AND event_kind IN
                      ('auxiliary_call_started','auxiliary_call_settled','auxiliary_retry_scheduled')
-                 AND sequence<=?2
+                 AND wire_sequence<=?2
              )",
             params![call_id.as_str(), seq_to_i64(through)?],
             |row| row.get(0),
@@ -52,9 +52,9 @@ pub fn has_request_journal_fact_through_tx(
     transaction
         .query_row(
             "SELECT EXISTS(
-               SELECT 1 FROM events INDEXED BY events_request_id_kind_idx
+               SELECT 1 FROM entries INDEXED BY entries_journal_request_id_kind_idx
                WHERE event_request_id=?1
-                 AND sequence<=?2
+                 AND wire_sequence<=?2
              )",
             params![request_id.as_str(), seq_to_i64(through)?],
             |row| row.get(0),
@@ -69,7 +69,7 @@ pub fn has_request_terminal_journal_tx(
     transaction
         .query_row(
             "SELECT EXISTS(
-               SELECT 1 FROM events INDEXED BY events_request_id_kind_idx
+               SELECT 1 FROM entries INDEXED BY entries_journal_request_id_kind_idx
                WHERE event_request_id=?1
                  AND event_kind IN
                      ('model_request_completed','model_request_failed')
@@ -87,7 +87,7 @@ pub fn has_call_settlement_journal_tx(
     transaction
         .query_row(
             "SELECT EXISTS(
-               SELECT 1 FROM events INDEXED BY events_auxiliary_call_id_kind_idx
+               SELECT 1 FROM entries INDEXED BY entries_journal_auxiliary_call_id_kind_idx
                WHERE event_call_id=?1
                  AND event_kind='auxiliary_call_settled'
              )",
@@ -177,10 +177,10 @@ pub fn call_audit_at_tx(
         .filter(|sequence| *sequence <= cut.journal);
     let settlement_facts = connection
         .prepare_cached(
-            "SELECT sequence FROM events INDEXED BY events_auxiliary_call_id_kind_idx
+            "SELECT wire_sequence FROM entries INDEXED BY entries_journal_auxiliary_call_id_kind_idx
          WHERE event_call_id=?1
            AND event_kind='auxiliary_call_settled'
-           AND sequence<=?2 ORDER BY sequence LIMIT 2",
+           AND wire_sequence<=?2 ORDER BY wire_sequence LIMIT 2",
         )
         .map_err(|error| sqlite_error(&error, error.to_string()))?
         .query_map(params![call_id.as_str(), seq_to_i64(cut.journal)?], |row| {
@@ -627,11 +627,11 @@ macro_rules! audit_events {
 }
 
 pub const AUXILIARY_CALL_REQUESTS_SQL: &str =
-    "SELECT sequence,event_request_id,event_json->>'$.event.owner.ordinal' FROM events
-     INDEXED BY events_auxiliary_call_id_kind_idx
-     WHERE event_call_id=?1 AND sequence>?2 AND sequence<=?3
+    "SELECT wire_sequence,event_request_id,event_json->>'$.event.owner.ordinal' FROM entries
+     INDEXED BY entries_journal_auxiliary_call_id_kind_idx
+     WHERE event_call_id=?1 AND wire_sequence>?2 AND wire_sequence<=?3
        AND event_kind='model_request_started' AND event_owner_kind='auxiliary'
-     ORDER BY sequence LIMIT ?4";
+     ORDER BY wire_sequence LIMIT ?4";
 
 pub fn audit_total_at_connection(
     connection: &Connection,
@@ -645,8 +645,8 @@ pub fn audit_total_at_connection(
     connection
         .query_row(
             concat!(
-                "SELECT count(*) FROM events INDEXED BY events_auxiliary_audit_idx
-                 WHERE sequence<=?1 AND ",
+                "SELECT count(*) FROM entries INDEXED BY entries_journal_auxiliary_audit_idx
+                 WHERE wire_sequence<=?1 AND ",
                 audit_events!()
             ),
             [seq_to_i64(cut.journal)?],
@@ -717,10 +717,10 @@ impl SqliteConversationStore {
         }
         let mut statement = transaction
             .prepare_cached(concat!(
-                "SELECT sequence FROM events INDEXED BY events_auxiliary_audit_idx
-             WHERE sequence<=?1 AND ",
+                "SELECT wire_sequence FROM entries INDEXED BY entries_journal_auxiliary_audit_idx
+             WHERE wire_sequence<=?1 AND ",
                 audit_events!(),
-                " ORDER BY sequence LIMIT ?2 OFFSET ?3",
+                " ORDER BY wire_sequence LIMIT ?2 OFFSET ?3",
             ))
             .map_err(|error| storage(format!("auxiliary audit page query: {error}")))?;
         let sequences = statement
@@ -831,7 +831,7 @@ impl SqliteConversationStore {
             .transaction()
             .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
         let call: Option<String> = transaction.query_row(
-            "SELECT event_call_id FROM events INDEXED BY events_auxiliary_submission_idx WHERE event_kind='auxiliary_call_started' AND json_extract(event_json,'$.event.business_source.kind')='submission' AND json_extract(event_json,'$.event.business_source.identity.correlation')=?1",
+            "SELECT event_call_id FROM entries INDEXED BY entries_journal_auxiliary_submission_idx WHERE event_kind='auxiliary_call_started' AND json_extract(event_json,'$.event.business_source.kind')='submission' AND json_extract(event_json,'$.event.business_source.identity.correlation')=?1",
             [correlation], |row| row.get(0),
         ).optional().map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?;
         let Some(call) = call else {
@@ -1023,7 +1023,7 @@ impl SqliteConversationStore {
         {
             let indexed_start: Option<i64> = transaction
                 .query_row(
-                    "SELECT sequence FROM events WHERE event_call_id=?1 AND event_kind='model_request_started'
+                    "SELECT wire_sequence FROM entries WHERE event_call_id=?1 AND event_kind='model_request_started'
                        AND event_owner_kind='auxiliary' AND event_json->>'$.event.owner.ordinal'=?2
                      ORDER BY 1 LIMIT 1",
                     params![call_id.as_str(), ordinal],

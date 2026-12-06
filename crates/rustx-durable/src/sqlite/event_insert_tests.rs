@@ -4,6 +4,10 @@ use crate::sqlite::test_support::{response_complete, response_message, response_
 pub fn count_event_writes(store: &SqliteConversationStore) -> Arc<Mutex<(usize, usize)>> {
     let counts = Arc::new(Mutex::new((0, 0)));
     let observed = Arc::clone(&counts);
+    let wire_column = store.lock().unwrap().query_row(
+        "SELECT cid FROM pragma_table_xinfo('entries') WHERE name='wire_sequence'",
+        [], |row| row.get::<_, i32>(0),
+    ).unwrap();
     // This fresh fixture has no retained read caches. Observe physical row
     // operations directly, without a SQL trigger that changes append ordering.
     store
@@ -14,11 +18,14 @@ pub fn count_event_writes(store: &SqliteConversationStore) -> Arc<Mutex<(usize, 
                   db: &str,
                   table: &str,
                   change: &rusqlite::hooks::PreUpdateCase| {
-                if db == "main" && table == "events" {
+                use rusqlite::{hooks::PreUpdateCase, types::ValueRef};
+                if db == "main" && table == "entries" {
                     let mut counts = observed.lock().unwrap();
                     match change {
-                        rusqlite::hooks::PreUpdateCase::Insert(_) => counts.0 += 1,
-                        rusqlite::hooks::PreUpdateCase::Update { .. } => counts.1 += 1,
+                        PreUpdateCase::Insert(new)
+                            if matches!(new.get_new_column_value(wire_column), Ok(ValueRef::Integer(_))) => counts.0 += 1,
+                        PreUpdateCase::Update { new_value_accessor: new, .. }
+                            if matches!(new.get_new_column_value(wire_column), Ok(ValueRef::Integer(_))) => counts.1 += 1,
                         _ => {}
                     }
                 }
@@ -30,11 +37,12 @@ pub fn count_event_writes(store: &SqliteConversationStore) -> Arc<Mutex<(usize, 
 fn event_rows(store: &SqliteConversationStore) -> Vec<Vec<rusqlite::types::Value>> {
     let connection = store.lock().unwrap();
     let mut statement = connection
-        .prepare("SELECT * FROM events ORDER BY sequence")
+        .prepare("SELECT * FROM entries WHERE wire_sequence IS NOT NULL ORDER BY wire_sequence")
         .unwrap();
-    let width = statement.column_count();
+    let columns = statement.column_names().iter().enumerate()
+        .filter_map(|(index, name)| (*name != "at").then_some(index)).collect::<Vec<_>>();
     statement
-        .query_map([], |row| (0..width).map(|column| row.get(column)).collect())
+        .query_map([], |row| columns.iter().map(|column| row.get(*column)).collect())
         .unwrap()
         .collect::<Result<_, _>>()
         .unwrap()
@@ -54,7 +62,7 @@ fn prepared_event_insert_materializes_complete_rows_without_transient_updates() 
     assert_eq!(event_insert::take_work(), (3, 0));
     assert_eq!(event_rows(&store)[0], old[0]);
     let connection = store.lock().unwrap();
-    let holes: u64 = connection.query_row("SELECT count(*) FROM events WHERE observation_owner_holes>0 OR observation_unavailable=1", [], |row|row.get(0)).unwrap();
+    let holes: u64 = connection.query_row("SELECT count(*) FROM entries WHERE observation_owner_holes>0 OR observation_unavailable=1", [], |row|row.get(0)).unwrap();
     assert_eq!(holes, 0);
     drop(connection);
     assert_eq!(
@@ -70,7 +78,7 @@ fn prepared_readonly_domains_avoid_extra_savepoints() {
     store.initialize(&[]).unwrap();
     take_optional_layout_work();
     let attempt = response_start(&store, "readonly-prepare");
-    assert_eq!(take_optional_layout_work(), 1);
+    assert_eq!(take_optional_layout_work(), 0);
     assert_eq!(store.observation_statistics(1).unwrap().turns, 1);
     response_message(&store, &attempt, "readonly-message");
     response_complete(&store, &attempt);
@@ -86,7 +94,7 @@ fn prepared_event_rows_match_native_first_isolation_at_historical_cuts() {
         store.initialize(&[]).unwrap();
     }
     // A real user SQL program deliberately selects native-first ordering.
-    isolated.lock().unwrap().execute_batch("CREATE TEMP TRIGGER native_first_probe AFTER INSERT ON events BEGIN SELECT NEW.sequence; END;").unwrap();
+    isolated.lock().unwrap().execute_batch("CREATE TEMP TRIGGER native_first_probe AFTER INSERT ON entries BEGIN SELECT NEW.wire_sequence; END;").unwrap();
     for store in [&prepared, &isolated] {
         let attempt = response_start(store, "differential-row");
         let mut turn = envelope(
@@ -145,7 +153,7 @@ fn prepared_insert_witness_failure_preserves_original_facts() {
     store.initialize(&[]).unwrap();
     let attempt = response_start(&store, "constraint-witness");
     let old = event_rows(&store);
-    store.lock().unwrap().execute_batch("ALTER TABLE events ADD COLUMN reject_witness INTEGER CHECK(sequence!=2 OR observation_witness IS NULL);").unwrap();
+    store.lock().unwrap().execute_batch("ALTER TABLE entries ADD COLUMN reject_witness INTEGER CHECK(wire_sequence!=2 OR observation_witness IS NULL);").unwrap();
     event_insert::take_work();
     response_message(&store, &attempt, "constraint-witness-message");
     assert_eq!(event_insert::take_work(), (0, 1));
@@ -179,7 +187,7 @@ fn prepared_request_projects_model_and_trace_from_one_original_event() {
 fn prepared_native_insert_failure_rolls_back_lifecycle_and_reuses_sequence() {
     let store = store();
     store.initialize(&[]).unwrap();
-    store.lock().unwrap().execute_batch("ALTER TABLE events ADD COLUMN reject_native INTEGER CHECK(event_id!='rejected-native');").unwrap();
+    store.lock().unwrap().execute_batch("ALTER TABLE entries ADD COLUMN reject_native INTEGER CHECK(event_id!='rejected-native');").unwrap();
     let attempt = AttemptId::new("rejected-native-owner");
     let event = envelope(
         store.conversation_id(),
@@ -194,7 +202,7 @@ fn prepared_native_insert_failure_rolls_back_lifecycle_and_reuses_sequence() {
         Err(ConversationStoreError::Storage(_))
     ));
     let connection = store.lock().unwrap();
-    let state:(u64,u64,u64)=connection.query_row("SELECT (SELECT count(*) FROM events),(SELECT count(*) FROM lifecycle_state),next_event_sequence FROM rustx_store WHERE id=1",[],|row|Ok((row.get(0)?,row.get(1)?,row.get(2)?))).unwrap();
+    let state:(u64,u64,u64)=connection.query_row("SELECT (SELECT count(*) FROM entries WHERE wire_sequence IS NOT NULL),(SELECT count(*) FROM lifecycle_state),next_event_sequence FROM rustx_store WHERE id=1",[],|row|Ok((row.get(0)?,row.get(1)?,row.get(2)?))).unwrap();
     assert_eq!(state, (0, 0, 0));
     drop(connection);
     let event = envelope(
@@ -213,7 +221,7 @@ fn prepared_insert_rechecks_temp_trigger_changes_and_preserves_native_first_visi
     let store = store();
     store.initialize(&[]).unwrap();
     response_start(&store, "before-trigger");
-    store.lock().unwrap().execute_batch("CREATE TEMP TABLE observed_native(missing INTEGER); CREATE TEMP TRIGGER native_observer AFTER INSERT ON main.events BEGIN INSERT INTO observed_native VALUES(NEW.observation_witness IS NULL); END;").unwrap();
+    store.lock().unwrap().execute_batch("CREATE TEMP TABLE observed_native(missing INTEGER); CREATE TEMP TRIGGER native_observer AFTER INSERT ON main.entries WHEN NEW.wire_sequence IS NOT NULL BEGIN INSERT INTO observed_native VALUES(NEW.observation_witness IS NULL); END;").unwrap();
     event_insert::take_work();
     response_start(&store, "during-trigger");
     assert_eq!(event_insert::take_work(), (0, 0));
@@ -250,7 +258,7 @@ fn pending_compaction_capture_keeps_actual_activation_and_successor_validation()
     // activation/header authority remains in the same transaction.
     transaction
         .execute(
-            "DELETE FROM events WHERE sequence=?1",
+            "DELETE FROM entries WHERE wire_sequence=?1",
             [receipt.completed.sequence],
         )
         .unwrap();
@@ -330,7 +338,7 @@ fn prepared_terminal_and_interaction_headers_match_stored_path_without_event_upd
     for store in [&prepared, &isolated] {
         store.initialize(&[]).unwrap();
     }
-    isolated.lock().unwrap().execute_batch("CREATE TEMP TRIGGER native_header_order AFTER INSERT ON events BEGIN SELECT NEW.sequence; END;").unwrap();
+    isolated.lock().unwrap().execute_batch("CREATE TEMP TRIGGER native_header_order AFTER INSERT ON entries BEGIN SELECT NEW.wire_sequence; END;").unwrap();
     let writes = count_event_writes(&prepared);
     for store in [&prepared, &isolated] {
         let mut old_pages = Vec::new();
@@ -389,7 +397,7 @@ fn prepared_terminal_and_interaction_headers_match_stored_path_without_event_upd
             .lock()
             .unwrap()
             .query_row(
-                "SELECT count(*) FROM events WHERE observation_unavailable!=0",
+                "SELECT count(*) FROM entries WHERE observation_unavailable!=0",
                 [],
                 |row| row.get(0),
             )

@@ -90,8 +90,8 @@ fn response_cache_assert_fresh(
 #[test]
 fn response_cache_revalidates_same_connection_sources_and_survives_rollback() {
     for mutation in [
-        "UPDATE events SET event_json=json_remove(event_json,'$.event.finish_reason') WHERE observation_kind='attempt_completed'",
-        "UPDATE events SET event_json=json_set(event_json,'$.sequence',999999) WHERE observation_kind='assistant_message_committed'",
+        "UPDATE entries SET event_json=json_remove(event_json,'$.event.finish_reason') WHERE observation_kind='attempt_completed'",
+        "UPDATE entries SET event_json=json_set(event_json,'$.sequence',999999) WHERE observation_kind='assistant_message_committed'",
         "UPDATE transcript_entries SET header_json=CAST(json_set(header_json,'$.role','user') AS BLOB)",
         "UPDATE entries SET native_transcript=NULL",
         "UPDATE entries SET record=json_set(record,'$.surface_revision',2) WHERE kind='message'",
@@ -145,14 +145,14 @@ fn response_cache_external_write_invalidates_and_reopen_has_no_stale_owner() {
     let page = response_page_at(&reader, &cut);
     response_cache_prime(&reader, &cut, &page);
     let (sequence, json): (u64, String) = writer.lock().unwrap().query_row(
-        "SELECT sequence,event_json FROM events WHERE observation_kind='attempt_completed'",
+        "SELECT wire_sequence,event_json FROM entries WHERE observation_kind='attempt_completed'",
         [], |row| Ok((row.get(0)?, row.get(1)?)),
     ).unwrap();
     writer
         .lock()
         .unwrap()
         .execute(
-            "UPDATE events SET event_json=json_remove(event_json,'$.event.finish_reason') WHERE sequence=?1",
+            "UPDATE entries SET event_json=json_remove(event_json,'$.event.finish_reason') WHERE wire_sequence=?1",
             [sequence],
         )
         .unwrap();
@@ -161,7 +161,7 @@ fn response_cache_external_write_invalidates_and_reopen_has_no_stale_owner() {
         .lock()
         .unwrap()
         .execute(
-            "UPDATE events SET event_json=?2 WHERE sequence=?1",
+            "UPDATE entries SET event_json=?2 WHERE wire_sequence=?1",
             params![sequence, json],
         )
         .unwrap();
@@ -191,7 +191,7 @@ fn response_cache_validates_statistics_against_the_requested_journal_cut() {
     let page = response_page_at(&store, &after);
     response_cache_assert_fresh(&store, &after, &page).unwrap();
     store.lock().unwrap().execute(
-        "UPDATE events SET event_json=json_remove(event_json,'$.event.finish_reason') WHERE sequence=?1",
+        "UPDATE entries SET event_json=json_remove(event_json,'$.event.finish_reason') WHERE wire_sequence=?1",
         [after.read.journal],
     ).unwrap();
     assert!(response_cache_assert_fresh(&store, &after, &page).is_none());
@@ -214,7 +214,7 @@ fn response_cache_keeps_separate_native_owners() {
     let page = response_page_at(&store, &after);
     response_cache_assert_fresh(&store, &after, &page).unwrap();
     store.lock().unwrap().execute(
-        "UPDATE events SET event_json=json_remove(event_json,'$.event.finish_reason') WHERE sequence=?1",
+        "UPDATE entries SET event_json=json_remove(event_json,'$.event.finish_reason') WHERE wire_sequence=?1",
         [before.read.journal],
     ).unwrap();
     assert!(response_cache_assert_fresh(&store, &after, &page).is_none());

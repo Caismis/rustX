@@ -7,10 +7,10 @@ use crate::sqlite::test_support::store;
 fn identity_review_conflict_modes_preserve_constraints() {
     for policy in ["ABORT", "FAIL", "ROLLBACK", "IGNORE", "REPLACE"] {
         for action in [
-            "INSERT OR {policy} INTO events(sequence,event_id,conversation_id,event_timestamp,event_json) SELECT 3,event_id,conversation_id,'time','{}' FROM events WHERE sequence=1",
-            "UPDATE OR {policy} events SET event_id=(SELECT event_id FROM events WHERE sequence=1) WHERE sequence=2",
-            "UPDATE OR {policy} events SET sequence=3 WHERE sequence=1",
-            "UPDATE OR {policy} events SET conversation_id='foreign' WHERE sequence=1",
+            "INSERT OR {policy} INTO entries(wire_sequence,event_id,conversation_id,event_timestamp,position,context,kind,at,event_json) SELECT 3,event_id,conversation_id,'time',3,0,'test',0,'{}' FROM entries WHERE wire_sequence=1",
+            "UPDATE OR {policy} entries SET event_id=(SELECT event_id FROM entries WHERE wire_sequence=1) WHERE wire_sequence=2",
+            "UPDATE OR {policy} entries SET wire_sequence=3 WHERE wire_sequence=1",
+            "UPDATE OR {policy} entries SET conversation_id='foreign' WHERE wire_sequence=1",
         ] {
             let store = store();
             let first = append(&store, "").unwrap();
@@ -42,11 +42,11 @@ fn identity_review_trigger_conflict_paths_keep_rollback_and_high_watermark() {
         for timing in ["BEFORE", "AFTER"] {
             for policy in ["REPLACE", "IGNORE"] {
                 for action in [
-                    "UPDATE OR {policy} events SET event_id=NEW.event_id WHERE sequence=1;",
-                    "UPDATE OR {policy} events SET sequence=3 WHERE sequence=NEW.sequence;",
-                    "INSERT OR {policy} INTO events(sequence,event_id,conversation_id,event_timestamp,event_json) VALUES(3,NEW.event_id,NEW.conversation_id,'time','{}');",
+                    "UPDATE OR {policy} entries SET event_id=NEW.event_id WHERE wire_sequence=1;",
+                    "UPDATE OR {policy} entries SET wire_sequence=3 WHERE wire_sequence=NEW.wire_sequence;",
+                    "INSERT OR {policy} INTO entries(wire_sequence,event_id,conversation_id,event_timestamp,position,context,kind,at,event_json) VALUES(3,NEW.event_id,NEW.conversation_id,'time',3,0,'test',0,'{}');",
                 ] {
-                    if timing == "BEFORE" && action.contains("SET sequence=3") {
+                    if timing == "BEFORE" && action.contains("SET wire_sequence=3") {
                         continue;
                     }
                     let store = store();
@@ -57,8 +57,8 @@ fn identity_review_trigger_conflict_paths_keep_rollback_and_high_watermark() {
                         .unwrap()
                         .execute_batch(&format!(
                             "CREATE TABLE identity_effects(value INTEGER);
-                         CREATE {schema}TRIGGER conflict_identity {timing} INSERT ON events
-                         WHEN NEW.sequence=2 BEGIN
+                         CREATE {schema}TRIGGER conflict_identity {timing} INSERT ON entries
+                         WHEN NEW.wire_sequence=2 BEGIN
                            INSERT INTO identity_effects VALUES(1);
                            {rewrite}
                          END;"
@@ -143,8 +143,8 @@ fn identity_review_observation_triggers_cannot_move_new_rows() {
     for schema in ["", "TEMP "] {
         for timing in ["BEFORE", "AFTER"] {
             for rewrite in [
-                "event_id=(SELECT event_id FROM events WHERE sequence=1)",
-                "sequence=3",
+                "event_id=(SELECT event_id FROM entries WHERE wire_sequence=1)",
+                "wire_sequence=3",
                 "conversation_id='foreign'",
             ] {
                 let store = store();
@@ -164,10 +164,10 @@ fn identity_review_observation_triggers_cannot_move_new_rows() {
                     )
                     .unwrap();
                 connection.execute_batch(&format!(
-                    "CREATE {schema}TRIGGER move_observation {timing} UPDATE OF observation_witness ON events
-                     WHEN NEW.sequence=2 BEGIN
+                    "CREATE {schema}TRIGGER move_observation {timing} UPDATE OF observation_witness ON entries
+                     WHEN NEW.wire_sequence=2 BEGIN
                        SELECT observe_move();
-                       UPDATE events SET {rewrite} WHERE sequence=NEW.sequence;
+                       UPDATE entries SET {rewrite} WHERE wire_sequence=NEW.wire_sequence;
                      END;"
                 )).unwrap();
                 drop(connection);
@@ -182,7 +182,7 @@ fn identity_review_observation_triggers_cannot_move_new_rows() {
                     .lock()
                     .unwrap()
                     .query_row(
-                        "SELECT observation_witness IS NULL FROM events WHERE sequence=2",
+                        "SELECT observation_witness IS NULL FROM entries WHERE wire_sequence=2",
                         [],
                         |row| row.get(0),
                     )

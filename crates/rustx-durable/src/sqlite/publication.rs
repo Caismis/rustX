@@ -13,8 +13,8 @@ pub(super) use held::{HeldPublication, retire_committed_prefix};
 use super::journal::validate_canonical_event_for_message;
 use super::request::snapshot::require_started_request_tx;
 use super::{
-    SqliteConversationStore, append_validation, decode, encode, nonnegative, observation,
-    observation_receipt, optional_display_layout, seq_to_i64, storage,
+    SqliteConversationStore, append_validation, decode, encode, observation_receipt, seq_to_i64,
+    storage,
 };
 use crate::model::snapshot::RequestSnapshot;
 use crate::process_death;
@@ -285,13 +285,14 @@ impl PublicationStore for SqliteConversationStore {
         let aborted = if let Some((message, arguments)) = abort_stream(&transaction, start)? {
             let message = MessageBlock::Assistant(message);
             super::canonical::ledger::ensure_surface_head(&transaction)?;
-            let cursor = validation.append(&transaction, &message, None)?;
-            for item in &arguments {
-                super::content::store_raw_arguments(&transaction, item)?;
-            }
-            if !arguments.is_empty() {
-                rebind_canonical_display(&transaction, &message, None)?;
-            }
+            let arguments = arguments
+                .into_iter()
+                .map(|argument| {
+                    String::from_utf8(argument.bytes)
+                        .map(|bytes| (argument.block_index.get(), bytes))
+                        .map_err(|error| storage(error.to_string()))
+                })
+                .collect::<Result<std::collections::BTreeMap<_, _>, _>>()?;
             let envelope = RuntimeEventEnvelope {
                 event_id: EventId::new(String::new()),
                 sequence: 0,
@@ -306,13 +307,20 @@ impl PublicationStore for SqliteConversationStore {
                     aborted: true,
                 },
             };
-            let mut event = super::journal::persist_event_tx_deferred(
-                &self.conn.event_guard,
-                &transaction,
-                &self.conversation_id,
-                envelope,
-            )?
-            .event;
+            let (cursor, persisted) =
+                validation.append_with(&transaction, &message, None, true, |entry| {
+                    super::journal::persist_canonical_event_tx(
+                        &self.conn.event_guard,
+                        &transaction,
+                        &self.conversation_id,
+                        envelope,
+                        super::journal::CanonicalCommit {
+                            message: entry,
+                            raw_arguments: Some(&arguments),
+                        },
+                    )
+                })?;
+            let mut event = persisted.event;
             let mut receipt = super::canonical::canonical_observation_receipt(
                 &transaction,
                 &self.conversation_id,
@@ -411,32 +419,6 @@ pub fn require_publication_stream(
     })
 }
 
-pub fn rebind_canonical_display(
-    transaction: &Transaction<'_>,
-    message: &MessageBlock,
-    prepared: Option<observation::PublicationHeader>,
-) -> Result<(), ConversationStoreError> {
-    // Rebind deferred Tool arguments to their retained original raw encoding at C.
-    let position: i64 = transaction
-        .query_row_cached(
-            "SELECT message_ordinal FROM entries WHERE message_id=?1",
-            [message.id().as_str()],
-            |row| row.get(0),
-        )
-        .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-    let position = nonnegative(position, "header ledger position")?;
-    let _ = optional_display_layout(transaction, || {
-        if let Some(prepared) = prepared {
-            prepared.rebind(transaction, message, position)
-        } else {
-            // Initial capture failure, an unretained draft, or custom SQL
-            // still gets the original independent complete repair attempt.
-            observation::index::index_message(transaction, message, Some(position))
-        }
-    })?;
-    Ok(())
-}
-
 pub fn prepare_publication_frames_tx(
     transaction: &Transaction<'_>,
     frames: &[PublicationFrame],
@@ -514,7 +496,7 @@ pub fn request_outcome_is_durable(
     };
     let event_json: String = transaction
         .query_row_cached(
-            "SELECT event_json FROM events WHERE sequence=?1",
+            "SELECT event_json FROM entries WHERE wire_sequence=?1",
             [seq_to_i64(completed_sequence)?],
             |row| row.get(0),
         )

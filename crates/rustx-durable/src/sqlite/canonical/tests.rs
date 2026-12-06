@@ -664,7 +664,7 @@ fn lineage_prefix_cut_retains_the_last_turn_settlement_and_never_moves() {
         .lock()
         .unwrap()
         .query_row(
-            "SELECT MAX(sequence) FROM events WHERE attempt_id='response-frontier-1'",
+            "SELECT MAX(wire_sequence) FROM entries WHERE attempt_id='response-frontier-1'",
             [],
             |row| row.get(0),
         )
@@ -723,7 +723,7 @@ fn lineage_prefix_cut_resolves_every_adopted_batch_member_to_its_attempt() {
         .lock()
         .unwrap()
         .query_row(
-            "SELECT MAX(sequence) FROM events WHERE attempt_id=?1",
+            "SELECT MAX(wire_sequence) FROM entries WHERE attempt_id=?1",
             [attempt.as_str()],
             |row| row.get(0),
         )
@@ -764,7 +764,7 @@ fn lineage_prefix_cut_unsettled_prefix_excludes_later_turn_pre_adoption_events()
         .lock()
         .unwrap()
         .query_row(
-            "SELECT sequence FROM events WHERE attempt_id=?1 AND event_kind='attempt_started'",
+            "SELECT wire_sequence FROM entries WHERE attempt_id=?1 AND event_kind='attempt_started'",
             [later_attempt.as_str()],
             |row| row.get(0),
         )
@@ -807,7 +807,7 @@ fn lineage_prefix_cut_through_a_prompt_keeps_its_own_turn_facts() {
         .lock()
         .unwrap()
         .query_row(
-            "SELECT sequence FROM events WHERE attempt_id=?1 AND event_kind='attempt_started'",
+            "SELECT wire_sequence FROM entries WHERE attempt_id=?1 AND event_kind='attempt_started'",
             [attempt.as_str()],
             |row| row.get(0),
         )
@@ -872,9 +872,12 @@ fn lineage_prefix_queries_use_indexed_seeks() {
     let connection = store.lock().unwrap();
     for (sql, index) in [
         (super::MESSAGE_FRONTIER_SQL, "transcript_entries_ledger_idx"),
-        (super::MESSAGE_ATTEMPT_SQL, "events_message_id_kind_idx"),
-        (super::ATTEMPT_FIRST_SQL, "events_attempt_kind_idx"),
-        (super::ATTEMPT_END_SQL, "events_attempt_kind_idx"),
+        (
+            super::MESSAGE_ATTEMPT_SQL,
+            "entries_journal_message_id_kind_idx",
+        ),
+        (super::ATTEMPT_FIRST_SQL, "entries_journal_attempt_kind_idx"),
+        (super::ATTEMPT_END_SQL, "entries_journal_attempt_kind_idx"),
     ] {
         let mut statement = connection
             .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
@@ -889,7 +892,7 @@ fn lineage_prefix_queries_use_indexed_seeks() {
             .collect::<Result<_, _>>()
             .unwrap();
         assert!(
-            plan.iter().all(|detail| !detail.contains("SCAN events")),
+            plan.iter().all(|detail| !detail.contains("SCAN entries")),
             "{sql}: {plan:?}"
         );
         assert!(

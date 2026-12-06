@@ -888,7 +888,7 @@ fn arm_optional_layout_failure(
     connection
         .execute_batch(
             "CREATE TEMP TRIGGER auxiliary_optional_layout_failure
-             BEFORE UPDATE OF observation_witness ON events
+             BEFORE UPDATE OF observation_witness ON entries
              WHEN auxiliary_optional_layout_probe()=1
              BEGIN
                  SELECT RAISE(FAIL, 'auxiliary optional layout failure');
@@ -910,7 +910,7 @@ fn observation_unavailable(store: &SqliteConversationStore, sequence: u64) -> Re
         .lock()
         .map_err(|error| error.to_string())?
         .query_row(
-            "SELECT observation_unavailable=1 FROM events WHERE sequence=?1",
+            "SELECT observation_unavailable=1 FROM entries WHERE wire_sequence=?1",
             [seq_to_i64(sequence).map_err(|error| error.to_string())?],
             |row| row.get(0),
         )
@@ -1025,7 +1025,7 @@ fn event_count(store: &SqliteConversationStore, event_id: &str) -> i64 {
         .lock()
         .unwrap()
         .query_row(
-            "SELECT count(*) FROM events WHERE event_id=?1",
+            "SELECT count(*) FROM entries WHERE event_id=?1",
             [event_id],
             |row| row.get(0),
         )

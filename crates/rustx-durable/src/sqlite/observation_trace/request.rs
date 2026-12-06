@@ -21,7 +21,7 @@ pub(in crate::sqlite) fn previous_primary(
     upper: u64,
     through: u64,
 ) -> Result<Option<TraceRequestPredecessorHeader>, ConversationStoreError> {
-    let previous: Option<u64> = connection.query_row_cached("SELECT sequence FROM events INDEXED BY events_primary_request_kind_idx WHERE event_kind='model_request_started' AND event_owner_kind='agent' AND sequence<=?1 ORDER BY sequence DESC LIMIT 1",[upper.min(through)],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
+    let previous: Option<u64> = connection.query_row_cached("SELECT wire_sequence FROM entries INDEXED BY entries_journal_primary_request_kind_idx WHERE event_kind='model_request_started' AND event_owner_kind='agent' AND wire_sequence<=?1 ORDER BY wire_sequence DESC LIMIT 1",[upper.min(through)],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
     previous
         .map(|previous| {
             let own = header(connection, previous, through)?;
@@ -54,7 +54,7 @@ pub fn retry_failure(
     super::super::observation_request::validate_start(connection, start, through)?;
     let identity: String = connection
         .query_row_cached(
-            "SELECT event_json->'$.event.owner.identity' FROM events WHERE sequence=?1",
+            "SELECT event_json->'$.event.owner.identity' FROM entries WHERE wire_sequence=?1",
             [start],
             |row| row.get(0),
         )
@@ -66,15 +66,15 @@ pub fn retry_failure(
     };
     identity.retry_number = retry;
     let Some(previous) =
-        crate::sqlite::request::document::position(connection, &identity.request_id())?
+        crate::sqlite::request::document::wire_sequence(connection, &identity.request_id())?
             .filter(|previous| *previous < start)
     else {
         return Ok(None);
     };
     let terminal: Option<u64> = connection.query_row_cached(
-        "SELECT sequence FROM events INDEXED BY events_request_id_kind_idx
-         WHERE event_request_id=?1 AND event_kind='model_request_failed' AND sequence>?2 AND sequence<?3 AND sequence<=?4
-         ORDER BY sequence DESC LIMIT 1",
+        "SELECT wire_sequence FROM entries INDEXED BY entries_journal_request_id_kind_idx
+         WHERE event_request_id=?1 AND event_kind='model_request_failed' AND wire_sequence>?2 AND wire_sequence<?3 AND wire_sequence<=?4
+         ORDER BY wire_sequence DESC LIMIT 1",
         params![identity.request_id().as_str(), previous, start, through], |row| row.get(0),
     ).optional().map_err(|error| super::super::sqlite_error(&error, error.to_string()))?;
     terminal.map_or(Ok(None), |sequence| {
@@ -99,7 +99,7 @@ pub fn context(
     }
     let total: Option<u64> = connection
         .query_row(
-            "SELECT json_array_length(content,'$.snapshot.request_context_ids') FROM document_revisions WHERE kind='request' AND position=?1",
+            "SELECT json_array_length(content,'$.snapshot.request_context_ids') FROM request_documents WHERE kind='request' AND wire_sequence=?1",
             [start],
             |row| row.get(0),
         )
@@ -115,13 +115,13 @@ pub fn context(
     }
     let mut statement = connection.prepare_cached(
         "SELECT ids.key, c.message_ordinal, metadata.value->'$.producer',
-                EXISTS(SELECT 1 FROM events WHERE event_message_id=ids.value AND event_kind='context_contribution_emitted' AND event_request_id=r.key AND sequence<=?4)
-         FROM document_revisions r
+                EXISTS(SELECT 1 FROM entries WHERE event_message_id=ids.value AND event_kind='context_contribution_emitted' AND event_request_id=r.key AND wire_sequence<=?4)
+         FROM request_documents r
          JOIN json_each(r.content, '$.snapshot.request_context_ids') ids
          LEFT JOIN entries c ON c.message_id = ids.value
          LEFT JOIN json_each(r.content, '$.snapshot.contributions') metadata
            ON metadata.value->>'$.message_id' = ids.value
-         WHERE r.kind = 'request' AND r.position = ?1 AND ids.key >= ?2 AND ids.key < ?3
+         WHERE r.kind = 'request' AND r.wire_sequence = ?1 AND ids.key >= ?2 AND ids.key < ?3
          ORDER BY ids.key",
     ).map_err(|error| storage(error.to_string()))?;
     let end = offset.saturating_add(limit as u64).min(total);

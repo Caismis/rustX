@@ -1,7 +1,7 @@
 //! `entries`: the position-ordered record spine of one Conversation.
 //!
-//! Entry positions are allocated under the conversation writer. The Journal
-//! retains its independent sequence until Journal facts move onto entries.
+//! Entry positions order messages and durable facts. Journal facts also carry
+//! a wire sequence, so silent entries leave no gaps in replay.
 
 use super::{encode, sql_error};
 use crate::ConversationStoreError;
@@ -35,6 +35,7 @@ impl EntryContext {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Entry {
     pub position: u64,
+    pub wire_sequence: Option<u64>,
     pub context: EntryContext,
     pub kind: String,
     /// The compaction head position, present only for [`EntryContext::Head`].
@@ -87,7 +88,7 @@ pub fn read_entries(
 ) -> Result<Vec<Entry>, ConversationStoreError> {
     let mut statement = connection
         .prepare_cached(
-            "SELECT position, context, kind, head, at, record FROM entries
+            "SELECT position, context, kind, head, at, coalesce(record, event_json), wire_sequence FROM entries
              WHERE conversation_id = ?1 AND position BETWEEN ?2 AND ?3 ORDER BY position",
         )
         .map_err(|error| sql_error("prepare entry read", &error))?;
@@ -106,16 +107,18 @@ pub fn read_entries(
                     row.get::<_, Option<i64>>(3)?,
                     row.get::<_, i64>(4)?,
                     row.get::<_, String>(5)?,
+                    row.get::<_, Option<i64>>(6)?,
                 ))
             },
         )
         .map_err(|error| sql_error("read entries", &error))?;
     let mut entries = Vec::new();
     for row in rows {
-        let (position, context, kind, head, at, record) =
+        let (position, context, kind, head, at, record, wire_sequence) =
             row.map_err(|error| sql_error("read entry row", &error))?;
         entries.push(Entry {
             position: position_to_u64(position)?,
+            wire_sequence: wire_sequence.map(position_to_u64).transpose()?,
             context: match context {
                 0 => EntryContext::None,
                 1 => EntryContext::Messages,
@@ -142,7 +145,7 @@ fn allocate_position(
 ) -> Result<i64, ConversationStoreError> {
     let current: i64 = connection
         .query_row(
-            "SELECT coalesce(max(position),0) FROM entries WHERE conversation_id=?1",
+            "SELECT coalesce((SELECT max(position) FROM entries),0) FROM rustx_store WHERE id=1 AND conversation_id=?1",
             [conversation.as_str()],
             |row| row.get(0),
         )
@@ -233,7 +236,14 @@ mod tests {
         let connection = guard.transaction().expect("transaction");
         let entries = read_entries(&connection, &conversation, 1, i64::MAX as u64).expect("read");
         let positions: Vec<u64> = entries.iter().map(|entry| entry.position).collect();
-        assert_eq!(positions, [1, 2, 3]);
+        assert_eq!(positions, [1, 2, 3, 4]);
+        assert_eq!(
+            entries
+                .iter()
+                .map(|entry| entry.wire_sequence)
+                .collect::<Vec<_>>(),
+            [None, None, None, Some(1)]
+        );
         assert_eq!(entries[0].context, EntryContext::Messages);
         assert_eq!(entries[0].kind, "user");
         assert_eq!(entries[0].head, None);

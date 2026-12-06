@@ -138,7 +138,7 @@ fn trace_fact_batch_keeps_selected_corruption_order_and_unselected_rows_unread()
     let first = observation_trace::header(&connection, sequences[0], cut.read.journal).unwrap();
     connection
         .execute(
-            "UPDATE events SET event_json_digest=zeroblob(32) WHERE sequence=?1",
+            "UPDATE entries SET event_json_digest=zeroblob(32) WHERE wire_sequence=?1",
             [sequences[7]],
         )
         .unwrap();
@@ -151,13 +151,13 @@ fn trace_fact_batch_keeps_selected_corruption_order_and_unselected_rows_unread()
 
     connection
         .execute(
-            "UPDATE events SET event_json_digest=zeroblob(32) WHERE sequence=?1",
+            "UPDATE entries SET event_json_digest=zeroblob(32) WHERE wire_sequence=?1",
             [sequences[0]],
         )
         .unwrap();
     connection
         .execute(
-            "UPDATE events SET event_json_digest=NULL WHERE sequence=?1",
+            "UPDATE entries SET event_json_digest=NULL WHERE wire_sequence=?1",
             [sequences[1]],
         )
         .unwrap();
@@ -174,7 +174,7 @@ fn trace_fact_batch_keeps_selected_corruption_order_and_unselected_rows_unread()
     assert_ne!(failures[0], failures[1]);
     connection
         .execute(
-            "UPDATE events SET event_json_digest=zeroblob(32) WHERE sequence=?1",
+            "UPDATE entries SET event_json_digest=zeroblob(32) WHERE wire_sequence=?1",
             [sequences[2]],
         )
         .unwrap();
@@ -224,7 +224,7 @@ fn trace_fact_batch_preserves_owner_anchor_validation_before_holes() {
     assert_eq!(observation_trace::take_header_queries(), expected.len() + 1);
     connection
         .execute(
-            "UPDATE events SET event_json_digest=zeroblob(32) WHERE sequence=?1",
+            "UPDATE entries SET event_json_digest=zeroblob(32) WHERE wire_sequence=?1",
             [terminal],
         )
         .unwrap();
@@ -237,7 +237,7 @@ fn trace_fact_batch_preserves_owner_anchor_validation_before_holes() {
     );
     connection
         .execute(
-            "UPDATE events SET event_json_digest=zeroblob(32) WHERE sequence=?1",
+            "UPDATE entries SET event_json_digest=zeroblob(32) WHERE wire_sequence=?1",
             [start],
         )
         .unwrap();
@@ -310,7 +310,7 @@ fn trace_kind_candidates_validate_selected_native_json() {
     {
         let connection = store.lock().unwrap();
         connection.execute(
-            "UPDATE events SET event_json=json_set(event_json,'$.sequence',999999) WHERE sequence=?1",
+            "UPDATE entries SET event_json=json_set(event_json,'$.sequence',999999) WHERE wire_sequence=?1",
             [original.sequence],
         ).unwrap();
     }
@@ -890,8 +890,8 @@ fn t10_t14_t19_trace_optional_request_relationship_faults_preserve_original_star
         };
         assert_eq!(outcome.usage.unwrap().total_tokens, Some(10));
         store.lock().unwrap().execute(
-            &format!("UPDATE document_revisions SET content=json_remove(content,'$.{column}') WHERE kind='request' AND position=?1"),
-            [start],
+            &format!("UPDATE document_revisions SET content=json_remove(content,'$.{column}') WHERE kind='request' AND key=?1"),
+            [snapshot.request_id.as_str()],
         ).unwrap();
         let error = if column == "summary" {
             store
@@ -1009,14 +1009,14 @@ fn execution_model_routing_rejects_a_foreign_journal_owner() {
     let connection = store.lock().unwrap();
     let original: String = connection
         .query_row(
-            "SELECT event_json FROM events WHERE sequence=?1",
+            "SELECT event_json FROM entries WHERE wire_sequence=?1",
             [request],
             |row| row.get(0),
         )
         .unwrap();
     connection
         .execute(
-            "UPDATE events SET event_json=json_set(event_json,'$.attempt_id',?2) WHERE sequence=?1",
+            "UPDATE entries SET event_json=json_set(event_json,'$.attempt_id',?2) WHERE wire_sequence=?1",
             params![request, requests[1].0.as_str()],
         )
         .unwrap();
@@ -1034,7 +1034,7 @@ fn execution_model_routing_rejects_a_foreign_journal_owner() {
         .lock()
         .unwrap()
         .execute(
-            "UPDATE events SET event_json=?2 WHERE sequence=?1",
+            "UPDATE entries SET event_json=?2 WHERE wire_sequence=?1",
             params![request, original],
         )
         .unwrap();
@@ -1187,7 +1187,7 @@ fn t10_t14_t19_execution_detects_terminal_owner_corruption_at_the_selected_cut()
         original
     );
     store.lock().unwrap().execute(
-        "UPDATE events SET event_json=json_set(event_json,'$.attempt_id','foreign-attempt') WHERE sequence=?1",
+        "UPDATE entries SET event_json=json_set(event_json,'$.attempt_id','foreign-attempt') WHERE wire_sequence=?1",
         [receipt.sequence],
     ).unwrap();
     let error = store.observation_execution_at(&after, start).unwrap_err();

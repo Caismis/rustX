@@ -173,7 +173,7 @@ fn t10_t14_t19_statistics_detects_invalid_terminal_evidence_at_the_selected_cut(
         .lock()
         .unwrap()
         .execute(
-            "UPDATE events SET event_json_digest=zeroblob(32) WHERE sequence=?1",
+            "UPDATE entries SET event_json_digest=zeroblob(32) WHERE wire_sequence=?1",
             [terminal.sequence],
         )
         .unwrap();
@@ -319,7 +319,7 @@ fn t08_t14_t19_giant_attempt_clock_keeps_counts_times_and_original_journal_ident
         .lock()
         .unwrap()
         .execute(
-            "UPDATE events SET observation_witness=NULL WHERE sequence=?1",
+            "UPDATE entries SET observation_witness=NULL WHERE wire_sequence=?1",
             [started.sequence],
         )
         .unwrap();

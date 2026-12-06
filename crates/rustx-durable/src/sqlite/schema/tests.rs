@@ -231,45 +231,60 @@ fn trace_schema_indexes_are_required_and_queries_use_them() {
     let store = SqliteConversationStore::in_memory(id).unwrap();
     let connection = store.conn.lock().unwrap();
     let scopes = [
-        (FactScope::All, "events_kind_idx"),
-        (FactScope::AgentRequest, "events_primary_request_kind_idx"),
+        (FactScope::All, "entries_journal_kind_idx"),
+        (
+            FactScope::AgentRequest,
+            "entries_journal_primary_request_kind_idx",
+        ),
         (
             FactScope::Attempt(AttemptId::new("a")),
-            "events_attempt_kind_idx",
+            "entries_journal_attempt_kind_idx",
         ),
         (
             FactScope::Step(AttemptId::new("a"), TurnId::new("1")),
-            "events_step_kind_idx",
+            "entries_journal_step_kind_idx",
         ),
-        (FactScope::Request("r".into()), "events_request_id_kind_idx"),
+        (
+            FactScope::Request("r".into()),
+            "entries_journal_request_id_kind_idx",
+        ),
         (
             FactScope::Compaction(rustx_types::runtime::identity::CompactionOperationId::new(
                 "o",
             )),
-            "events_compaction_operation_kind_idx",
+            "entries_journal_compaction_operation_kind_idx",
         ),
-        (FactScope::Message("m".into()), "events_message_id_kind_idx"),
-        (FactScope::ContextReading, "events_context_reading_idx"),
+        (
+            FactScope::Message("m".into()),
+            "entries_journal_message_id_kind_idx",
+        ),
+        (
+            FactScope::ContextReading,
+            "entries_journal_context_reading_idx",
+        ),
         (
             FactScope::ToolCall {
                 call_id: "c".into(),
                 attempt: Some(AttemptId::new("a")),
                 turn: Some(TurnId::new("1")),
             },
-            "events_tool_call_scope_kind_idx",
+            "entries_journal_tool_call_scope_kind_idx",
         ),
         (
             FactScope::Execution("e".into()),
-            "events_execution_id_kind_idx",
+            "entries_journal_execution_id_kind_idx",
         ),
         (
             FactScope::Subagent("s".into()),
-            "events_subagent_id_kind_idx",
+            "entries_journal_subagent_id_kind_idx",
         ),
-        (FactScope::Workflow("w".into()), "events_run_id_kind_idx"),
+        (
+            FactScope::Workflow("w".into()),
+            "entries_journal_run_id_kind_idx",
+        ),
         (
             FactScope::Interaction("i".into()),
-            "events_interaction_id_kind_idx",
+            "entries_journal_interaction_id_kind_idx",
         ),
     ];
     for (scope, index) in scopes {
@@ -295,7 +310,7 @@ fn trace_schema_indexes_are_required_and_queries_use_them() {
                     .unwrap()
                     .join("\n");
                 assert!(
-                    plan.contains(&format!("SEARCH events USING INDEX {index}")),
+                    plan.contains(&format!("SEARCH entries USING INDEX {index}")),
                     "{plan}"
                 );
                 assert!(

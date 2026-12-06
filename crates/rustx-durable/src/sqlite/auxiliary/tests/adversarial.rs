@@ -248,11 +248,11 @@ fn consumed_late_write_faults_roll_back_every_durable_surface_and_allow_exact_re
     let cases = [
         (
             SemanticWrite::CallStart,
-            "AFTER INSERT ON events WHEN NEW.event_kind='auxiliary_call_started'",
+            "AFTER INSERT ON entries WHEN NEW.event_kind='auxiliary_call_started'",
         ),
         (
             SemanticWrite::RequestStart,
-            "AFTER INSERT ON events WHEN NEW.event_kind='model_request_started'",
+            "AFTER INSERT ON entries WHEN NEW.event_kind='model_request_started'",
         ),
         (
             SemanticWrite::RequestStart,
@@ -260,15 +260,15 @@ fn consumed_late_write_faults_roll_back_every_durable_surface_and_allow_exact_re
         ),
         (
             SemanticWrite::RequestStart,
-            "AFTER INSERT ON events WHEN NEW.event_kind='model_request_started'",
+            "AFTER INSERT ON entries WHEN NEW.event_kind='model_request_started'",
         ),
         (
             SemanticWrite::FinalRequest,
-            "AFTER INSERT ON events WHEN NEW.event_kind='model_request_completed'",
+            "AFTER INSERT ON entries WHEN NEW.event_kind='model_request_completed'",
         ),
         (
             SemanticWrite::FinalRequest,
-            "AFTER INSERT ON events WHEN NEW.event_kind IN ('model_request_completed','model_request_failed')",
+            "AFTER INSERT ON entries WHEN NEW.event_kind IN ('model_request_completed','model_request_failed')",
         ),
         (
             SemanticWrite::FinalRequest,
@@ -276,11 +276,11 @@ fn consumed_late_write_faults_roll_back_every_durable_surface_and_allow_exact_re
         ),
         (
             SemanticWrite::FinalRequest,
-            "AFTER INSERT ON events WHEN NEW.event_kind='auxiliary_call_settled'",
+            "AFTER INSERT ON entries WHEN NEW.event_kind='auxiliary_call_settled'",
         ),
         (
             SemanticWrite::ZeroRequestFinal,
-            "AFTER INSERT ON events WHEN NEW.event_kind='auxiliary_call_settled'",
+            "AFTER INSERT ON entries WHEN NEW.event_kind='auxiliary_call_settled'",
         ),
     ];
     for (write, trigger_clause) in cases {

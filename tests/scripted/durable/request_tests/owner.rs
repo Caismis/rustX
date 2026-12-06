@@ -145,14 +145,14 @@ fn request_owner_lookup_uses_exact_request_index_without_hydrating_unrelated_fac
         .unwrap()
         .join("\n");
     assert!(
-        plans.contains("SEARCH events USING INDEX events_request_id_kind_idx"),
+        plans.contains("SEARCH entries USING INDEX entries_journal_request_id_kind_idx"),
         "{plans}"
     );
-    assert!(!plans.contains("SCAN events"), "{plans}");
+    assert!(!plans.contains("SCAN entries"), "{plans}");
     assert!(!plans.contains("TEMP B-TREE"), "{plans}");
     // An unrelated, undecodable envelope would fail a full-Journal scan.
     connection.execute(
-        "INSERT INTO events(sequence,event_id,conversation_id,event_json,event_timestamp) VALUES(2,'unrelated',?1,'{}','2026-10-18T00:00:00Z')",
+        "INSERT INTO entries(wire_sequence,event_id,conversation_id,event_json,event_timestamp,position,context,kind,at) VALUES(2,'unrelated',?1,'{}','2026-10-18T00:00:00Z',(SELECT coalesce(max(position),0) FROM entries)+2,0,'test_journal',0)",
         [store.conversation_id().as_str()],
     ).unwrap();
     drop(connection);
@@ -173,13 +173,13 @@ fn request_owner_lookup_uses_exact_request_index_without_hydrating_unrelated_fac
 #[test]
 fn request_owner_missing_conflicting_or_mismatched_facts_fail_closed() {
     for corruption in [
-        "UPDATE events SET event_json=json_remove(event_json,'$.event.owner')",
-        "UPDATE events SET event_json=json_set(event_json,'$.event.owner.identity.retry_number',7)",
-        "UPDATE events SET event_json=json_set(event_json,'$.event.owner.identity.attempt_id','foreign')",
-        "UPDATE events SET event_json=json_set(event_json,'$.event.owner.identity.turn','foreign')",
-        "UPDATE events SET attempt_id='foreign'",
-        "UPDATE events SET event_json=json_set(event_json,'$.conversation_id','conv_36524fd8-f674-7fc2-8125-06d01fee0e18')",
-        "DELETE FROM events",
+        "UPDATE entries SET event_json=json_remove(event_json,'$.event.owner')",
+        "UPDATE entries SET event_json=json_set(event_json,'$.event.owner.identity.retry_number',7)",
+        "UPDATE entries SET event_json=json_set(event_json,'$.event.owner.identity.attempt_id','foreign')",
+        "UPDATE entries SET event_json=json_set(event_json,'$.event.owner.identity.turn','foreign')",
+        "UPDATE entries SET attempt_id='foreign'",
+        "UPDATE entries SET event_json=json_set(event_json,'$.conversation_id','conv_36524fd8-f674-7fc2-8125-06d01fee0e18')",
+        "DELETE FROM entries",
         "DELETE FROM document_revisions WHERE kind='request'",
     ] {
         let (_directory, store, snapshot) = owner_fixture();
@@ -278,7 +278,7 @@ fn request_owner_orphaned_success_or_failure_is_an_integrity_error() {
             .append_event(outcome_envelope(&store, &snapshot, outcome))
             .unwrap();
         store.conn.lock().unwrap().execute_batch(
-            "PRAGMA foreign_keys=OFF; DELETE FROM events WHERE event_kind='model_request_started'; DELETE FROM document_revisions WHERE kind='request'; PRAGMA foreign_keys=ON;",
+            "PRAGMA foreign_keys=OFF; DELETE FROM entries WHERE event_kind='model_request_started'; DELETE FROM document_revisions WHERE kind='request'; PRAGMA foreign_keys=ON;",
         ).unwrap();
         assert!(
             matches!(store.load_request_owner(&snapshot.request_id), Err(ConversationStoreError::InvalidReference(detail)) if detail.contains("without its request-start owner"))
@@ -316,7 +316,7 @@ fn request_owner_rejects_duplicate_start_in_transaction_and_corrupt_duplicate_fa
     duplicate.sequence = 2;
     duplicate.event_id = EventId::new("duplicate");
     store.conn.lock().unwrap().execute(
-        "INSERT INTO events(sequence,event_id,conversation_id,attempt_id,turn_id,event_json,event_timestamp) VALUES(2,'duplicate',?1,?2,?3,?4,?5)",
+        "INSERT INTO entries(wire_sequence,event_id,conversation_id,attempt_id,turn_id,event_json,event_timestamp,position,context,kind,at) VALUES(2,'duplicate',?1,?2,?3,?4,?5,(SELECT coalesce(max(position),0) FROM entries)+2,0,'test_journal',0)",
         params![store.conversation_id().as_str(), snapshot.identity.attempt_id.as_str(), snapshot.identity.turn.as_str(), serde_json::to_string(&duplicate).unwrap(), duplicate.timestamp.to_rfc3339()],
     ).unwrap();
     assert!(

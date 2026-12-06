@@ -330,7 +330,7 @@ fn agent_authority_documents_reopen_from_private_capture_without_journal_secrets
     let journal: String = store
         .lock()
         .unwrap()
-        .query_row("SELECT event_json FROM events", [], |row| row.get(0))
+        .query_row("SELECT event_json FROM entries", [], |row| row.get(0))
         .unwrap();
     for secret in ["private-literal", "captured-provider", "captured-source"] {
         assert!(
@@ -1397,7 +1397,7 @@ fn subagent_terminal_provenance_revalidates_the_embedded_subagent_identity() {
             .expect("transaction");
         transaction
             .execute(
-                "INSERT INTO events(sequence,event_id,conversation_id,attempt_id,turn_id,event_json,event_timestamp) VALUES(?1,?2,?3,NULL,NULL,?4,json_extract(?4,'$.timestamp'))",
+                "INSERT INTO entries(wire_sequence,event_id,conversation_id,attempt_id,turn_id,event_json,event_timestamp,position,context,kind,at) VALUES(?1,?2,?3,NULL,NULL,?4,json_extract(?4,'$.timestamp'),(SELECT coalesce(max(position),0) FROM entries)+?1,0,'test_journal',0)",
                 params![
                     1i64,
                     malformed.event_id.as_str(),

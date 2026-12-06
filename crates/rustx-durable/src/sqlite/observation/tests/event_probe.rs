@@ -41,7 +41,7 @@ fn common_event_headers_defer_all_full_source_construction_and_match_the_oracle(
     for event in &events {
         let digest: Vec<u8> = connection
             .query_row(
-                "SELECT event_json_digest FROM events WHERE sequence=?1",
+                "SELECT event_json_digest FROM entries WHERE wire_sequence=?1",
                 [event.sequence],
                 |row| row.get(0),
             )
@@ -561,7 +561,7 @@ fn inline_journal_source_corruption_fails_closed_and_original_journal_survives()
             .unwrap();
         transaction
             .execute(
-                "UPDATE events SET event_json_digest=?2 WHERE sequence=?1",
+                "UPDATE entries SET event_json_digest=?2 WHERE wire_sequence=?1",
                 params![committed.sequence, bytes],
             )
             .unwrap();
@@ -599,7 +599,7 @@ fn inline_journal_source_corruption_fails_closed_and_original_journal_survives()
         for bytes in [b"{}".as_slice(), oversized.as_slice()] {
             transaction
                 .execute(
-                    "UPDATE events SET event_json_digest=?2 WHERE sequence=?1",
+                    "UPDATE entries SET event_json_digest=?2 WHERE wire_sequence=?1",
                     params![committed.sequence, bytes],
                 )
                 .unwrap();
@@ -638,7 +638,7 @@ fn inline_journal_source_corruption_fails_closed_and_original_journal_survives()
 fn inline_journal_source_failure_preserves_the_authoritative_event() {
     let store = store();
     store.initialize(&[]).unwrap();
-    store.lock().unwrap().execute_batch("CREATE TRIGGER inline_source_fault BEFORE UPDATE OF observation_witness ON events BEGIN SELECT RAISE(FAIL,'derived inline source'); END;").unwrap();
+    store.lock().unwrap().execute_batch("CREATE TRIGGER inline_source_fault BEFORE UPDATE OF observation_witness ON entries BEGIN SELECT RAISE(FAIL,'derived inline source'); END;").unwrap();
     let attempt = AttemptId::new("inline-source-failure");
     let committed = store
         .append_event(envelope(
@@ -669,7 +669,7 @@ fn inline_journal_source_failure_preserves_the_authoritative_event() {
         .lock()
         .unwrap()
         .query_row(
-            "SELECT observation_unavailable FROM events WHERE sequence=?1",
+            "SELECT observation_unavailable FROM entries WHERE wire_sequence=?1",
             [committed.sequence],
             |row| row.get(0),
         )
@@ -736,7 +736,7 @@ fn inline_journal_sources_preserve_opaque_numbers_aliases_and_paginated_previews
     let connection = store.lock().unwrap();
     let inline: bool = connection
         .query_row(
-            "SELECT event_json_digest IS NOT NULL FROM events WHERE sequence=?1",
+            "SELECT event_json_digest IS NOT NULL FROM entries WHERE wire_sequence=?1",
             [committed.sequence],
             |row| row.get(0),
         )
@@ -767,7 +767,7 @@ fn deferred_native_source_fences_changed_bytes_and_coherently_malformed_events()
     let connection = store.lock().unwrap();
     let (native, overlay): (String, Vec<u8>) = connection
         .query_row(
-            "SELECT event_json,event_json_digest FROM events WHERE sequence=?1",
+            "SELECT event_json,event_json_digest FROM entries WHERE wire_sequence=?1",
             [committed.sequence],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
@@ -819,7 +819,7 @@ fn deferred_native_source_fences_changed_bytes_and_coherently_malformed_events()
         let transaction = connection.unchecked_transaction().unwrap();
         transaction
             .execute(
-                "UPDATE events SET event_json=?2 WHERE sequence=?1",
+                "UPDATE entries SET event_json=?2 WHERE wire_sequence=?1",
                 params![committed.sequence, modified],
             )
             .unwrap();
@@ -835,7 +835,7 @@ fn deferred_native_source_fences_changed_bytes_and_coherently_malformed_events()
     let record = observation_event::event_digest(std::str::from_utf8(&malformed).unwrap());
     transaction
         .execute(
-            "UPDATE events SET event_json=?2,event_json_digest=?3 WHERE sequence=?1",
+            "UPDATE entries SET event_json=?2,event_json_digest=?3 WHERE wire_sequence=?1",
             params![
                 committed.sequence,
                 String::from_utf8(malformed).unwrap(),
@@ -864,7 +864,7 @@ fn quote_overlay_trigger_changed_native_bytes_fail_only_the_derived_source() {
     let store = store();
     store.initialize(&[]).unwrap();
     store.lock().unwrap().execute_batch(
-        "CREATE TRIGGER change_original_event AFTER INSERT ON events BEGIN UPDATE events SET event_json=event_json||' ' WHERE sequence=NEW.sequence; END;"
+        "CREATE TRIGGER change_original_event AFTER INSERT ON entries BEGIN UPDATE entries SET event_json=event_json||' ' WHERE wire_sequence=NEW.wire_sequence; END;"
     ).unwrap();
     let attempt = AttemptId::new("overlay-trigger-owner");
     let committed = store
@@ -922,7 +922,7 @@ fn event_value_reads_share_a_snapshot_with_their_owning_record() {
         assert_eq!(
             writer
                 .execute(
-                    "UPDATE events SET event_json=event_json||' ' WHERE sequence=?1",
+                    "UPDATE entries SET event_json=event_json||' ' WHERE wire_sequence=?1",
                     [sequence]
                 )
                 .unwrap(),

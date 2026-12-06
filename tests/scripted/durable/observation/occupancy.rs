@@ -598,9 +598,9 @@ fn occupancy_compaction_lookup_work_is_bounded_across_history_growth() {
                     .lock()
                     .unwrap()
                     .prepare(
-                        "SELECT sequence FROM events INDEXED BY events_context_reading_idx
+                        "SELECT wire_sequence FROM entries INDEXED BY entries_journal_context_reading_idx
                  WHERE event_kind='compaction_completed'
-                   AND sequence<=?1 ORDER BY sequence DESC LIMIT 1"
+                   AND wire_sequence<=?1 ORDER BY wire_sequence DESC LIMIT 1"
                     )
                     .is_err()
             );
