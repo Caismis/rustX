@@ -562,9 +562,7 @@ pub fn create_schema(connection: &mut Connection) -> Result<(), ConversationStor
                 provenance_digest TEXT NOT NULL,
                 inherited_transcript_through INTEGER NOT NULL CHECK(inherited_transcript_through >= 0),
                 projection_count INTEGER NOT NULL DEFAULT 0 CHECK(projection_count>=0),
-                projection_digest TEXT NOT NULL DEFAULT '',
-                auxiliary_audit_count INTEGER NOT NULL DEFAULT 0 CHECK(auxiliary_audit_count>=0),
-                auxiliary_audit_digest TEXT NOT NULL DEFAULT ''
+                projection_digest TEXT NOT NULL DEFAULT ''
             );
             CREATE TABLE IF NOT EXISTS inherited_turn_provenance (
                 observation_turn_display_witness BLOB CHECK(observation_turn_display_witness IS NULL OR length(observation_turn_display_witness)=32),
@@ -708,7 +706,6 @@ pub fn create_schema(connection: &mut Connection) -> Result<(), ConversationStor
         })?;
     observation_request::state_preview::create_schema(connection)?;
     auxiliary::create_schema(connection)?;
-    projection::create_auxiliary_lineage_schema(connection)?;
     connection
         .execute_batch(&projection::completion_index_sql())
         .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;

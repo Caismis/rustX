@@ -681,9 +681,11 @@ fn locally_completed_request_requires_observed_completion_without_partial_write(
                 .query_row("SELECT count(*) FROM events", [], |row| row.get(0))
                 .unwrap(),
             connection
-                .query_row("SELECT count(*) FROM auxiliary_audit_facts", [], |row| {
-                    row.get(0)
-                })
+                .query_row(
+                    "SELECT count(*) FROM events WHERE event_call_id IS NOT NULL",
+                    [],
+                    |row| row.get(0),
+                )
                 .unwrap(),
             connection
                 .query_row(
@@ -723,9 +725,11 @@ fn locally_completed_request_requires_observed_completion_without_partial_write(
                 .query_row("SELECT count(*) FROM events", [], |row| row.get(0))
                 .unwrap(),
             connection
-                .query_row("SELECT count(*) FROM auxiliary_audit_facts", [], |row| {
-                    row.get(0)
-                })
+                .query_row(
+                    "SELECT count(*) FROM events WHERE event_call_id IS NOT NULL",
+                    [],
+                    |row| row.get(0),
+                )
                 .unwrap(),
             connection
                 .query_row(
@@ -1040,8 +1044,8 @@ fn final_request_settlement_rolls_back_atomically_and_reports_known_noncommit() 
         .unwrap()
         .execute_batch(
             "CREATE TEMP TRIGGER fail_call_settlement_audit
-             BEFORE INSERT ON auxiliary_audit_facts
-             WHEN NEW.kind='call_settled'
+             BEFORE INSERT ON events
+             WHEN NEW.event_kind='auxiliary_call_settled'
              BEGIN SELECT RAISE(ABORT,'injected settlement failure'); END;",
         )
         .unwrap();
@@ -1107,7 +1111,7 @@ fn failed_commit_stays_unknown_and_never_becomes_negative_confirmation() {
                      DEFERRABLE INITIALLY DEFERRED
              );
              CREATE TEMP TRIGGER inject_commit_failure
-             AFTER INSERT ON auxiliary_audit_facts
+             AFTER INSERT ON events
              BEGIN
                  INSERT INTO commit_fault_child(id,parent_id) VALUES(1,999);
              END;
@@ -2114,10 +2118,6 @@ mod call_request_lookup {
     #[test]
     fn missing_or_reassigned_request_evidence_cannot_become_an_empty_successful_page() {
         for mutation in [
-            "DELETE FROM auxiliary_audit_facts WHERE sequence=?1",
-            "UPDATE auxiliary_audit_facts SET call_id=?3 WHERE sequence=?1",
-            "UPDATE auxiliary_audit_facts SET request_id='foreign-request' WHERE sequence=?1",
-            "UPDATE auxiliary_audit_facts SET ordinal=1 WHERE sequence=?1",
             "UPDATE events SET event_json=json_set(event_json,'$.event.owner.ordinal',1) WHERE sequence=?1",
         ] {
             let (_directory, store) = initialized_store();
@@ -2229,10 +2229,10 @@ mod call_request_lookup {
             assert_eq!(statement.get_status(rusqlite::StatementStatus::Sort), 0);
             statement.get_status(rusqlite::StatementStatus::VmStep)
         };
-        let bounded = selected_steps(crate::sqlite::auxiliary::audit::AUXILIARY_CALL_REQUESTS_SQL);
+        let bounded = selected_steps(crate::sqlite::auxiliary::read::AUXILIARY_CALL_REQUESTS_SQL);
         let unbounded = selected_steps(
-            "SELECT sequence FROM auxiliary_audit_facts NOT INDEXED
-             WHERE call_id=?1 AND sequence>?2 AND sequence<=?3 AND kind='request_started'
+            "SELECT sequence FROM events NOT INDEXED
+             WHERE event_call_id=?1 AND sequence>?2 AND sequence<=?3 AND event_kind='model_request_started'
              ORDER BY sequence LIMIT ?4",
         );
         assert!(

@@ -160,7 +160,6 @@ pub struct CanonicalRawToolArguments {
 /// raw Tool argument bytes; compaction never manufactures canonical messages.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LineageSeed {
-    auxiliary_audits: Vec<crate::reading::AuxiliaryAuditSnapshot>,
     raw_tool_arguments: Vec<CanonicalRawToolArguments>,
     projections: Vec<crate::projection::ProjectionCheckpoint>,
     canonical: Vec<MessageBlock>,
@@ -231,7 +230,6 @@ impl LineageSeed {
             })
             .collect();
         Self {
-            auxiliary_audits: Vec::new(),
             projections: Vec::new(),
             canonical,
             surface_history,
@@ -325,7 +323,6 @@ impl LineageSeed {
             )));
         }
         Ok(Self {
-            auxiliary_audits: Vec::new(),
             projections: Vec::new(),
             canonical,
             surface_history,
@@ -362,168 +359,6 @@ impl LineageSeed {
     #[must_use]
     pub fn projections(&self) -> &[crate::projection::ProjectionCheckpoint] {
         &self.projections
-    }
-
-    /// Attach exactly the bounded source audits named by retained checkpoints.
-    /// Audits are stored in canonical `(source_conversation_id, call_id,
-    /// through_journal)` order, matching durable reload order.
-    ///
-    /// # Errors
-    /// Rejects missing, extra, duplicate or oversized source evidence.
-    #[allow(
-        clippy::too_many_lines,
-        reason = "Validate the inherited audit closure together"
-    )]
-    pub fn with_auxiliary_audits(
-        mut self,
-        mut audits: Vec<crate::reading::AuxiliaryAuditSnapshot>,
-    ) -> Result<Self, ConversationStoreError> {
-        let limits = crate::context_resources::ResourceLimits::default();
-        if audits.len() > limits.total_items {
-            return Err(ConversationStoreError::ResourceBoundExceeded(
-                "inherited auxiliary audit count exceeds lineage budget".into(),
-            ));
-        }
-        crate::context_resources::bounded_encoded_len(&audits, limits.total_bytes)?;
-        let mut by_key = std::collections::BTreeMap::new();
-        for audit in &audits {
-            let key = (
-                audit.source_conversation_id.clone(),
-                audit.call_id.clone(),
-                audit.through_journal,
-            );
-            if audit.through_journal == 0
-                || audit.records.is_empty()
-                || audit
-                    .records
-                    .iter()
-                    .any(|record| record.journal_sequence > audit.through_journal)
-                || by_key.insert(key, audit).is_some()
-            {
-                return Err(ConversationStoreError::InvalidReference(
-                    "invalid or duplicate inherited Summary generation audit".into(),
-                ));
-            }
-            let Some(rustx_types::model::auxiliary::AuxiliaryAuditFact::CallStarted(call)) =
-                audit.records.first().map(|record| &record.fact)
-            else {
-                return Err(ConversationStoreError::InvalidReference(
-                    "inherited Summary generation audit lacks CallStarted".into(),
-                ));
-            };
-            if call.call_id != audit.call_id || call.purpose.as_str() != "summary" {
-                return Err(ConversationStoreError::InvalidReference(
-                    "inherited generation audit is not the named Summary Call".into(),
-                ));
-            }
-        }
-        let mut pending: Vec<_> = self
-            .projections
-            .iter()
-            .filter_map(|checkpoint| checkpoint.candidate.summary_generation.clone())
-            .collect();
-        let mut expected = std::collections::BTreeSet::new();
-        while let Some(reference) = pending.pop() {
-            let key = (
-                reference.conversation_id,
-                reference.call_id,
-                reference.through_journal,
-            );
-            if !expected.insert(key.clone()) {
-                continue;
-            }
-            let audit = by_key.get(&key).ok_or_else(|| {
-                ConversationStoreError::InvalidReference(
-                    "missing Summary generation dependency".into(),
-                )
-            })?;
-            let rustx_types::model::auxiliary::AuxiliaryAuditFact::CallStarted(call) =
-                &audit.records[0].fact
-            else {
-                unreachable!()
-            };
-            let preceding = match &call.business_source {
-                rustx_types::model::auxiliary::AuxiliaryBusinessSource::Compaction {
-                    preceding_call: Some(reference),
-                    ..
-                } => Some(rustx_types::context::checkpoint::SummaryGenerationRef {
-                    conversation_id: reference.conversation_id.clone(),
-                    call_id: reference.call_id.clone(),
-                    through_journal: reference.through_journal,
-                }),
-                _ => None,
-            };
-            let previous = match &call.input {
-                rustx_types::model::auxiliary::AuxiliaryInputEvidence::Compaction {
-                    previous_summary,
-                    ..
-                } => previous_summary.clone(),
-                _ => None,
-            };
-            for (reference, requires_success) in preceding
-                .into_iter()
-                .map(|value| (value, false))
-                .chain(previous.into_iter().map(|value| (value, true)))
-            {
-                let parent_key = (
-                    reference.conversation_id.clone(),
-                    reference.call_id.clone(),
-                    reference.through_journal,
-                );
-                let parent = by_key.get(&parent_key).ok_or_else(|| {
-                    ConversationStoreError::InvalidReference(
-                        "missing preceding Summary audit".into(),
-                    )
-                })?;
-                let rustx_types::model::auxiliary::AuxiliaryAuditFact::CallStarted(parent_call) =
-                    &parent.records[0].fact
-                else {
-                    unreachable!()
-                };
-                if reference.conversation_id != audit.source_conversation_id
-                    || reference.call_id == call.call_id
-                    || reference.through_journal >= call.started_sequence
-                    || parent.completeness
-                        != crate::reading::AuxiliaryAuditCompleteness::CompleteAtCut
-                    || parent_call.outcome.is_none()
-                    || (requires_success
-                        && parent_call.outcome
-                            != Some(rustx_types::model::auxiliary::AuxiliaryCallOutcome::Completed))
-                    || !matches!((&call.business_source, &parent_call.business_source),
-                        (rustx_types::model::auxiliary::AuxiliaryBusinessSource::Compaction { operation_id: a, .. }, rustx_types::model::auxiliary::AuxiliaryBusinessSource::Compaction { operation_id: b, .. }) if a == b)
-                {
-                    return Err(ConversationStoreError::InvalidReference(
-                        "invalid preceding Summary authority".into(),
-                    ));
-                }
-                pending.push(reference);
-            }
-        }
-        if expected.len() != by_key.len() {
-            return Err(ConversationStoreError::InvalidReference(
-                "retained checkpoints and inherited Summary generation audits differ".into(),
-            ));
-        }
-        audits.sort_by(|left, right| {
-            let left_key = (
-                left.source_conversation_id.as_str(),
-                left.call_id.as_str(),
-                left.through_journal,
-            );
-            let right_key = (
-                right.source_conversation_id.as_str(),
-                right.call_id.as_str(),
-                right.through_journal,
-            );
-            left_key.cmp(&right_key)
-        });
-        self.auxiliary_audits = audits;
-        Ok(self)
-    }
-
-    #[must_use]
-    pub fn auxiliary_audits(&self) -> &[crate::reading::AuxiliaryAuditSnapshot] {
-        &self.auxiliary_audits
     }
 
     /// Attach immutable response provenance to this seed's exact canonical identities.

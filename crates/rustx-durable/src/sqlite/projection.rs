@@ -1650,7 +1650,6 @@ pub fn install_lineage(
     scope: &ConversationId,
     checkpoints: &[ProjectionCheckpoint],
 ) -> Result<(), ConversationStoreError> {
-    crate::sqlite::auxiliary_lineage::validate_installed_closure(transaction, checkpoints)?;
     let history: Option<String> = transaction
         .query_row(
             "SELECT CASE WHEN octet_length(history_digest)=64 THEN history_digest END FROM bootstrap_identity WHERE id=1",
@@ -1780,60 +1779,6 @@ pub fn validate_current_dependencies(
         }
     }
     Ok(())
-}
-
-pub fn create_auxiliary_lineage_schema(
-    connection: &Connection,
-) -> Result<(), ConversationStoreError> {
-    crate::sqlite::auxiliary_lineage::create_schema(connection)
-}
-
-pub fn auxiliary_lineage_bootstrap(
-    connection: &Connection,
-) -> Result<(u64, String), ConversationStoreError> {
-    crate::sqlite::auxiliary_lineage::bootstrap_coordinates(connection)
-}
-
-pub fn verify_auxiliary_lineage_bootstrap(
-    connection: &Connection,
-    count: u64,
-    digest: &str,
-) -> Result<(), ConversationStoreError> {
-    crate::sqlite::auxiliary_lineage::verify_bootstrap(connection, count, digest)
-}
-
-pub fn read_auxiliary_lineage_dependencies(
-    connection: &Connection,
-    conversation_id: &ConversationId,
-    checkpoints: &[ProjectionCheckpoint],
-    authority_through: u64,
-) -> Result<Vec<crate::reading::AuxiliaryAuditSnapshot>, ConversationStoreError> {
-    crate::sqlite::auxiliary_lineage::read_required_snapshots(
-        connection,
-        conversation_id,
-        checkpoints,
-        authority_through,
-    )
-}
-
-pub fn install_inherited_auxiliary_audits(
-    transaction: &Transaction<'_>,
-    snapshots: &[crate::reading::AuxiliaryAuditSnapshot],
-) -> Result<(), ConversationStoreError> {
-    crate::sqlite::auxiliary_lineage::install(transaction, snapshots)
-}
-
-pub fn load_inherited_auxiliary_audits(
-    connection: &Connection,
-) -> Result<Vec<crate::reading::AuxiliaryAuditSnapshot>, ConversationStoreError> {
-    crate::sqlite::auxiliary_lineage::load_all(connection)
-}
-
-pub fn verify_inherited_auxiliary_audits(
-    connection: &Connection,
-    expected: &[crate::reading::AuxiliaryAuditSnapshot],
-) -> Result<(), ConversationStoreError> {
-    crate::sqlite::auxiliary_lineage::verify_installed_snapshots(connection, expected)
 }
 
 pub fn at_journal_cut(

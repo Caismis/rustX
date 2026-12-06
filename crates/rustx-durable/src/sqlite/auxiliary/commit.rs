@@ -9,11 +9,10 @@ use super::{
     ConversationStoreError, DateTime, ModelRequestOwner, RequestId, RuntimeEvent,
     RuntimeEventEnvelope, SqliteConversationStore, Transaction, TransactionBehavior, Utc,
     audit_fact_bytes, call_audit_at_tx, call_row_tx, call_start_matches, call_started_event_id,
-    event_at_connection, has_call_journal_fact_tx, insert_audit_fact_tx, journal_prefix,
-    owner_row_tx, persist_event_tx, request_audit_at_tx, request_row_tx, request_start_matches,
-    request_started_event_id, require_audit_fact, same_terminal_envelope, storage,
-    validate_call_start_input, validate_request_start_input, validate_settlement_pair,
-    validate_terminal_envelope_shape,
+    event_at_connection, has_call_journal_fact_tx, journal_prefix, owner_row_tx, persist_event_tx,
+    request_audit_at_tx, request_row_tx, request_start_matches, request_started_event_id,
+    require_audit_fact, same_terminal_envelope, storage, validate_call_start_input,
+    validate_request_start_input, validate_settlement_pair, validate_terminal_envelope_shape,
 };
 
 pub fn run_auxiliary_write<T>(
@@ -314,14 +313,6 @@ impl SqliteConversationStore {
                 &start.call_id,
                 &task,
                 crate::records::tasks::RUNNING,
-            )?;
-            insert_audit_fact_tx(
-                transaction,
-                persisted.event.sequence,
-                "request_started",
-                &start.call_id,
-                Some(&start.request_id),
-                Some(start.ordinal),
             )?;
             let cut = AuxiliaryAuditCut {
                 journal: persisted.event.sequence,

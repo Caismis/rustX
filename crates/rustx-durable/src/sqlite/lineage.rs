@@ -86,12 +86,6 @@ pub fn read_at(
         read_cut.journal,
         activation,
     )?;
-    let auxiliary_audits = crate::sqlite::projection::read_auxiliary_lineage_dependencies(
-        connection,
-        conversation,
-        &projections,
-        read_cut.journal,
-    )?;
     let source_journal_through = if ledger.0 == read_cut.ledger_through {
         read_cut.journal
     } else {
@@ -99,7 +93,6 @@ pub fn read_at(
     };
     Ok(LineageReadCut {
         source_journal_through,
-        auxiliary_audits,
         projections,
         raw_tool_arguments,
         read_cut,

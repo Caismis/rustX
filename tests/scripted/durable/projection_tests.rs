@@ -3,8 +3,7 @@ use crate::durable::context_resources::ResourceLimits;
 use crate::durable::observation::EnvelopeNativeObservation;
 use crate::durable::projection::ProjectionCommitInput;
 use crate::durable::projection::ProjectionCommitReceipt;
-use crate::durable::reading::AuxiliaryAuditSnapshot;
-use crate::durable::{AuxiliaryStore, CanonicalStore, JournalStore, ProjectionStore};
+use crate::durable::{CanonicalStore, JournalStore, ProjectionStore};
 use crate::durable::{ConversationStore, SqliteConversationStore};
 use rusqlite::params;
 use rustx_identity::{AttemptId, CheckpointId, CompactionOperationId, ConversationId, EventId};
@@ -17,10 +16,9 @@ use rustx_types::message::types::{
     InboundKind, MessageBlock, UserContentBlock, UserMessageBlock, UserSource,
 };
 use rustx_types::model::auxiliary::{
-    AuxiliaryAttribution, AuxiliaryAuditFact, AuxiliaryBusinessSource, AuxiliaryCallOutcome,
-    AuxiliaryCallStart, AuxiliaryFingerprint, AuxiliaryInputEvidence,
-    AuxiliaryObservedProviderTerminal, AuxiliaryRequestAudit, AuxiliaryRequestEvidence,
-    AuxiliaryRequestStart, AuxiliaryUsageCompleteness,
+    AuxiliaryAttribution, AuxiliaryBusinessSource, AuxiliaryCallOutcome, AuxiliaryCallStart,
+    AuxiliaryFingerprint, AuxiliaryInputEvidence, AuxiliaryObservedProviderTerminal,
+    AuxiliaryRequestEvidence, AuxiliaryRequestStart, AuxiliaryUsageCompleteness,
 };
 use rustx_types::model::error::ModelErrorKind;
 use rustx_types::model::projected::{
@@ -304,68 +302,6 @@ fn summary_reference(
         conversation_id: store.conversation_id().clone(),
         call_id,
         through_journal: through,
-    }
-}
-
-fn complete_summary_snapshot() -> AuxiliaryAuditSnapshot {
-    let store = store();
-    store.initialize(&[message(1)]).unwrap();
-    let operation = "operation:summary-audit-bounds";
-    let source = AuxiliaryBusinessSource::Compaction {
-        operation_id: CompactionOperationId::new(operation),
-        preceding_call: None,
-    };
-    let (call_id, request_id) = start_summary_call(&store, source, true);
-    settle_summary_call(&store, call_id.clone(), request_id.unwrap());
-    let mut checkpoint = candidate(
-        &store,
-        "summary-audit-bounds",
-        vec![summary("bounded audit")],
-    );
-    checkpoint.summary_generation = Some(summary_reference(
-        &store,
-        call_id,
-        store.auxiliary_audit_cut().unwrap().journal,
-    ));
-    store
-        .commit_projection(commit_input(
-            &store,
-            operation,
-            checkpoint,
-            &CancellationSignal::new(),
-        ))
-        .unwrap();
-    let mut audits = store
-        .read_lineage_cut(store.load_head().unwrap().revision)
-        .unwrap()
-        .auxiliary_audits;
-    assert_eq!(audits.len(), 1);
-    audits.pop().unwrap()
-}
-
-fn update_summary_requests(
-    snapshot: &mut AuxiliaryAuditSnapshot,
-    mut update: impl FnMut(&mut AuxiliaryRequestAudit),
-) {
-    for record in &mut snapshot.records {
-        if let AuxiliaryAuditFact::RequestStarted(request)
-        | AuxiliaryAuditFact::RequestSettled(request) = &mut record.fact
-        {
-            update(request);
-        }
-    }
-}
-
-fn update_summary_calls(
-    snapshot: &mut AuxiliaryAuditSnapshot,
-    mut update: impl FnMut(&mut rustx_types::model::auxiliary::AuxiliaryCallAudit),
-) {
-    for record in &mut snapshot.records {
-        if let AuxiliaryAuditFact::CallStarted(call) | AuxiliaryAuditFact::CallSettled(call) =
-            &mut record.fact
-        {
-            update(call);
-        }
     }
 }
 
@@ -2769,15 +2705,6 @@ fn summary_generation_dependency_accepts_success_after_resource_capture_and_pres
             .terminal_sequence,
         None
     );
-    let lineage = store
-        .read_lineage_cut(store.load_head().unwrap().revision)
-        .unwrap();
-    assert_eq!(lineage.auxiliary_audits.len(), 1);
-    assert_eq!(lineage.auxiliary_audits[0].records.len(), 4);
-    assert_eq!(
-        lineage.auxiliary_audits[0].completeness,
-        crate::durable::reading::AuxiliaryAuditCompleteness::CompleteAtCut
-    );
 }
 
 #[test]
@@ -3069,7 +2996,6 @@ fn rolling_compaction_lineage_survives_fork_and_rejects_invalid_prior_authority(
     let lineage = source
         .read_lineage_cut(source.load_head().unwrap().revision)
         .unwrap();
-    assert_eq!(lineage.auxiliary_audits.len(), 2);
     let destination_id = ConversationId::generate();
     let mut projections = lineage.projections;
     for projection in &mut projections {
@@ -3090,8 +3016,6 @@ fn rolling_compaction_lineage_survives_fork_and_rejects_invalid_prior_authority(
     }
     let seed = crate::durable::LineageSeed::history(canonical)
         .with_projections(projections)
-        .unwrap()
-        .with_auxiliary_audits(lineage.auxiliary_audits)
         .unwrap();
     let destination =
         SqliteConversationStore::open(destination_id, &root.path().join("fork.sqlite")).unwrap();
@@ -3101,7 +3025,7 @@ fn rolling_compaction_lineage_survives_fork_and_rejects_invalid_prior_authority(
     let inherited = destination
         .read_lineage_cut(destination.load_head().unwrap().revision)
         .unwrap();
-    assert_eq!(inherited.auxiliary_audits.len(), 2);
+    assert_eq!(inherited.projections.as_slice(), seed.projections());
 }
 
 #[test]
@@ -3316,8 +3240,6 @@ fn failed_native_summary_and_successful_prompt_summary_survive_fork() {
     let lineage = source
         .read_lineage_cut(source.load_head().unwrap().revision)
         .unwrap();
-    assert_eq!(lineage.auxiliary_audits.len(), 6);
-    assert!(lineage.auxiliary_audits.iter().any(|audit| audit.records.iter().any(|record| matches!(&record.fact, AuxiliaryAuditFact::CallSettled(call) if call.outcome == Some(AuxiliaryCallOutcome::Failed)))));
     let destination_id = ConversationId::generate();
     let mut projections = lineage.projections;
     for projection in &mut projections {
@@ -3338,8 +3260,6 @@ fn failed_native_summary_and_successful_prompt_summary_survive_fork() {
     }
     let seed = crate::durable::LineageSeed::history(canonical)
         .with_projections(projections)
-        .unwrap()
-        .with_auxiliary_audits(lineage.auxiliary_audits)
         .unwrap();
     let destination =
         SqliteConversationStore::open(destination_id, &root.path().join("fallback-fork.sqlite"))
@@ -3350,8 +3270,7 @@ fn failed_native_summary_and_successful_prompt_summary_survive_fork() {
     let retained = destination
         .read_lineage_cut(destination.load_head().unwrap().revision)
         .unwrap();
-    assert_eq!(retained.auxiliary_audits.len(), 6);
-    assert!(retained.auxiliary_audits.iter().any(|audit| audit.records.iter().any(|record| matches!(&record.fact, AuxiliaryAuditFact::CallSettled(call) if call.outcome == Some(AuxiliaryCallOutcome::Failed)))));
+    assert_eq!(retained.projections.as_slice(), seed.projections());
 }
 
 #[test]
@@ -3444,218 +3363,6 @@ fn local_checkpoint_rejects_unconfirmed_or_unsuccessful_summary_without_partial_
             "{status}: rejected Summary dependency changed durable authority"
         );
     }
-}
-
-#[test]
-fn inherited_summary_audit_enforces_native_record_and_metadata_bounds() {
-    for model_bytes in [513, 20_000] {
-        let mut snapshot = complete_summary_snapshot();
-        update_summary_requests(&mut snapshot, |request| {
-            request.model = "x".repeat(model_bytes);
-        });
-        assert!(
-            crate::durable::sqlite::auxiliary_lineage::validate_snapshot_facts(&snapshot).is_err()
-        );
-    }
-    let mut snapshot = complete_summary_snapshot();
-    update_summary_calls(&mut snapshot, |call| {
-        call.selected_message_ids = vec![MessageId::new("x".repeat(9_000))];
-    });
-    assert!(matches!(
-        crate::durable::sqlite::auxiliary_lineage::validate_snapshot_facts(&snapshot),
-        Err(ConversationStoreError::ResourceBoundExceeded(_))
-    ));
-}
-
-#[test]
-#[allow(clippy::too_many_lines)] // One retained lineage cut proves both physical requests and their distinct evidence.
-fn inherited_summary_after_retry_retains_each_physical_request_evidence() {
-    let store = store();
-    store.initialize(&[message(1)]).unwrap();
-    let operation = "operation:summary-retry-lineage";
-    let (call_id, first) = start_summary_call(
-        &store,
-        AuxiliaryBusinessSource::Compaction {
-            operation_id: CompactionOperationId::new(operation),
-            preceding_call: None,
-        },
-        true,
-    );
-    let first = first.unwrap();
-    let envelope = |event| {
-        crate::durable::auxiliary::auxiliary_settlement_envelope(
-            store.conversation_id().clone(),
-            chrono::Utc::now(),
-            event,
-        )
-        .unwrap()
-    };
-    let error = rustx_types::model::error::ModelError::timeout(
-        rustx_types::model::deadline::ModelTimeoutPhase::ResponseStart,
-    );
-    let terminal = envelope(RuntimeEvent::ModelRequestFailed {
-        owner: ModelRequestOwner::Auxiliary {
-            call_id: call_id.clone(),
-            ordinal: 0,
-        },
-        request_id: first.clone(),
-        error: error.clone(),
-        usage: None,
-        generation: None,
-    });
-    let retry = envelope(RuntimeEvent::AuxiliaryRetryScheduled {
-        call_id: call_id.clone(),
-        request_id: first.clone(),
-        next_ordinal: 1,
-        delay_ms: 2000,
-        request_evidence: AuxiliaryRequestEvidence {
-            request_id: first.clone(),
-            observed_provider_terminal: Some(AuxiliaryObservedProviderTerminal::Failed {
-                kind: error.kind,
-            }),
-            usage: None,
-            usage_completeness: AuxiliaryUsageCompleteness::Unreported,
-            remote_execution_uncertainty: true,
-        },
-    });
-    store
-        .commit_auxiliary_retry_settlement(terminal, retry)
-        .unwrap();
-    let second = RequestId::new("auxiliary:summary-retry-final");
-    store
-        .commit_auxiliary_request_start(
-            &AuxiliaryRequestStart {
-                invocation: crate::model::auxiliary::fixture_invocation_identity(),
-                call_id: call_id.clone(),
-                ordinal: 1,
-                request_id: second.clone(),
-                model: "fixture/summary".into(),
-            },
-            chrono::Utc::now(),
-        )
-        .unwrap();
-    settle_summary_call(&store, call_id.clone(), second.clone());
-    let mut checkpoint = candidate(
-        &store,
-        "summary-retry-lineage",
-        vec![summary("retried summary")],
-    );
-    checkpoint.summary_generation = Some(summary_reference(
-        &store,
-        call_id,
-        store.auxiliary_audit_cut().unwrap().journal,
-    ));
-    store
-        .commit_projection(commit_input(
-            &store,
-            operation,
-            checkpoint,
-            &CancellationSignal::new(),
-        ))
-        .unwrap();
-    let lineage = store
-        .read_lineage_cut(store.load_head().unwrap().revision)
-        .unwrap();
-    let audits = &lineage.auxiliary_audits;
-    assert_eq!(audits.len(), 1);
-    assert!(crate::durable::sqlite::auxiliary_lineage::validate_snapshot_facts(&audits[0]).is_ok());
-    assert_eq!(
-        audits[0]
-            .records
-            .iter()
-            .filter(|record| matches!(record.fact, AuxiliaryAuditFact::RetryScheduled(_)))
-            .count(),
-        1
-    );
-    let terminals = audits[0]
-        .records
-        .iter()
-        .filter_map(|record| match &record.fact {
-            AuxiliaryAuditFact::RequestSettled(request) => Some(request),
-            _ => None,
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(terminals.len(), 2);
-    assert_eq!(terminals[0].request_id, first);
-    assert!(
-        terminals[0]
-            .request_evidence
-            .as_ref()
-            .unwrap()
-            .remote_execution_uncertainty
-    );
-    assert_eq!(terminals[1].request_id, second);
-    assert!(
-        !terminals[1]
-            .request_evidence
-            .as_ref()
-            .unwrap()
-            .remote_execution_uncertainty
-    );
-}
-
-#[test]
-fn inherited_summary_audit_requires_final_evidence_and_compatible_outcome() {
-    let snapshot = complete_summary_snapshot();
-    assert!(crate::durable::sqlite::auxiliary_lineage::validate_snapshot_facts(&snapshot).is_ok());
-
-    let mut missing = snapshot.clone();
-    update_summary_requests(&mut missing, |request| {
-        request.request_evidence = None;
-    });
-    assert!(
-        crate::durable::sqlite::auxiliary_lineage::validate_snapshot_facts(&missing)
-            .unwrap_err()
-            .to_string()
-            .contains("request evidence")
-    );
-
-    for observed in [
-        None,
-        Some(AuxiliaryObservedProviderTerminal::Failed {
-            kind: ModelErrorKind::Authentication,
-        }),
-    ] {
-        let mut invalid = snapshot.clone();
-        update_summary_requests(&mut invalid, |request| {
-            request
-                .request_evidence
-                .as_mut()
-                .expect("completed fixture evidence")
-                .observed_provider_terminal = observed.clone();
-        });
-        assert!(
-            crate::durable::sqlite::auxiliary_lineage::validate_snapshot_facts(&invalid)
-                .unwrap_err()
-                .to_string()
-                .contains("observed completion")
-        );
-    }
-
-    let mut failed_call = snapshot.clone();
-    let AuxiliaryAuditFact::CallSettled(call) = &mut failed_call.records.last_mut().unwrap().fact
-    else {
-        panic!("completed fixture Call settlement")
-    };
-    call.outcome = Some(AuxiliaryCallOutcome::Failed);
-    assert!(
-        crate::durable::sqlite::auxiliary_lineage::validate_snapshot_facts(&failed_call)
-            .unwrap_err()
-            .to_string()
-            .contains("outcome disagrees")
-    );
-
-    let mut changed_model = snapshot;
-    let AuxiliaryAuditFact::RequestSettled(request) = &mut changed_model.records[2].fact else {
-        panic!("completed fixture request terminal")
-    };
-    request.model.push_str("-changed");
-    assert!(
-        crate::durable::sqlite::auxiliary_lineage::validate_snapshot_facts(&changed_model)
-            .unwrap_err()
-            .to_string()
-            .contains("start and terminal disagree")
-    );
 }
 
 #[test]

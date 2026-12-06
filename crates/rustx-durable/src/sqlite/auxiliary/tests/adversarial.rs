@@ -248,7 +248,7 @@ fn consumed_late_write_faults_roll_back_every_durable_surface_and_allow_exact_re
     let cases = [
         (
             SemanticWrite::CallStart,
-            "AFTER INSERT ON auxiliary_audit_facts WHEN NEW.kind='call_started'",
+            "AFTER INSERT ON events WHEN NEW.event_kind='auxiliary_call_started'",
         ),
         (
             SemanticWrite::RequestStart,
@@ -260,7 +260,7 @@ fn consumed_late_write_faults_roll_back_every_durable_surface_and_allow_exact_re
         ),
         (
             SemanticWrite::RequestStart,
-            "AFTER INSERT ON auxiliary_audit_facts WHEN NEW.kind='request_started'",
+            "AFTER INSERT ON events WHEN NEW.event_kind='model_request_started'",
         ),
         (
             SemanticWrite::FinalRequest,
@@ -268,7 +268,7 @@ fn consumed_late_write_faults_roll_back_every_durable_surface_and_allow_exact_re
         ),
         (
             SemanticWrite::FinalRequest,
-            "AFTER INSERT ON auxiliary_audit_facts WHEN NEW.kind='request_settled'",
+            "AFTER INSERT ON events WHEN NEW.event_kind IN ('model_request_completed','model_request_failed')",
         ),
         (
             SemanticWrite::FinalRequest,
@@ -276,11 +276,11 @@ fn consumed_late_write_faults_roll_back_every_durable_surface_and_allow_exact_re
         ),
         (
             SemanticWrite::FinalRequest,
-            "AFTER INSERT ON auxiliary_audit_facts WHEN NEW.kind='call_settled'",
+            "AFTER INSERT ON events WHEN NEW.event_kind='auxiliary_call_settled'",
         ),
         (
             SemanticWrite::ZeroRequestFinal,
-            "AFTER INSERT ON auxiliary_audit_facts WHEN NEW.kind='call_settled'",
+            "AFTER INSERT ON events WHEN NEW.event_kind='auxiliary_call_settled'",
         ),
     ];
     for (write, trigger_clause) in cases {
@@ -1140,29 +1140,6 @@ fn measured_sql_steps<T>(store: &SqliteConversationStore, read: impl FnOnce() ->
     (result, steps.load(Ordering::Relaxed))
 }
 
-fn unbounded_historical_page(
-    store: &SqliteConversationStore,
-    cut: AuxiliaryAuditCut,
-    after_offset: u64,
-) -> Vec<(u64, u64)> {
-    store
-        .lock()
-        .unwrap()
-        .prepare(
-            "SELECT sequence,audit_offset FROM auxiliary_audit_facts
-             INDEXED BY auxiliary_audit_offset_idx
-             WHERE audit_offset>?1 AND sequence<=?2
-             ORDER BY audit_offset LIMIT 3",
-        )
-        .unwrap()
-        .query_map(rusqlite::params![after_offset, cut.journal], |row| {
-            Ok((row.get(0)?, row.get(1)?))
-        })
-        .unwrap()
-        .collect::<Result<Vec<_>, _>>()
-        .unwrap()
-}
-
 #[test]
 fn old_final_and_empty_audit_pages_bound_sql_work_across_later_call_growth() {
     let store = store();
@@ -1191,7 +1168,6 @@ fn old_final_and_empty_audit_pages_bound_sql_work_across_later_call_growth() {
     );
     assert!(expected.iter().all(|page| page.next_offset.is_none()));
     let mut baseline = Vec::new();
-    let mut unbounded_baseline = Vec::new();
     let mut appended = 0;
     for population in [0, 32, 256, 1024] {
         for _ in appended..population {
@@ -1216,27 +1192,6 @@ fn old_final_and_empty_audit_pages_bound_sql_work_across_later_call_growth() {
                     steps <= baseline[index] + 128,
                     "{name}: {population} later Calls grew SQL work from {} to {steps}",
                     baseline[index]
-                );
-            }
-
-            // The same answers with only the Journal filter have to scan the
-            // later dense-offset suffix to prove EOF. That query is the
-            // negative control for a finite output hiding unbounded work.
-            let (unbounded, unbounded_steps) = measured_sql_steps(&store, || {
-                unbounded_historical_page(&store, *cut, after.unwrap_or(0))
-            });
-            let coordinates: Vec<_> = expected[index]
-                .records
-                .iter()
-                .map(|record| (record.journal_sequence, record.audit_offset))
-                .collect();
-            assert_eq!(unbounded, coordinates);
-            if population == 0 {
-                unbounded_baseline.push(unbounded_steps);
-            } else if population == 1024 {
-                assert!(
-                    unbounded_steps >= unbounded_baseline[index] + 1024,
-                    "{name}: the unbounded negative control did not inspect the later suffix"
                 );
             }
         }

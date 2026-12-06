@@ -7,7 +7,7 @@ use super::{
     AuxiliaryRequestTerminal, Connection, ConversationId, ConversationStoreError,
     ModelRequestOwner, OptionalExtension, RequestId, RuntimeEvent, RuntimeEventEnvelope,
     Transaction, call_settled_event_id, call_started_event_id, decode, request_started_event_id,
-    request_terminal_event_id, seq_to_i64, sequence_from_i64, storage, terminal_kind,
+    request_terminal_event_id, seq_to_i64, storage, terminal_kind,
     validate_terminal_envelope_shape,
 };
 
@@ -355,11 +355,9 @@ pub fn event_at_connection(
     Ok(Some(event))
 }
 
-#[derive(Debug)]
 pub struct AuditFactRow {
     pub sequence: u64,
-    pub audit_offset: u64,
-    pub kind: String,
+    pub kind: &'static str,
     pub call_id: AuxiliaryCallId,
     pub request_id: Option<RequestId>,
     pub ordinal: Option<u32>,
@@ -369,54 +367,58 @@ pub fn audit_fact_row(
     connection: &Connection,
     sequence: u64,
 ) -> Result<Option<AuditFactRow>, ConversationStoreError> {
-    type AuditFactTupleRow = (i64, i64, String, String, Option<String>, Option<i64>);
-    let row: Option<AuditFactTupleRow> = connection
-        .query_row(
-            "SELECT sequence,audit_offset,kind,call_id,request_id,ordinal
-             FROM auxiliary_audit_facts WHERE sequence=?1",
-            [seq_to_i64(sequence)?],
-            |row| {
-                Ok((
-                    row.get(0)?,
-                    row.get(1)?,
-                    row.get(2)?,
-                    row.get(3)?,
-                    row.get(4)?,
-                    row.get(5)?,
-                ))
-            },
-        )
-        .optional()
-        .map_err(|error| sqlite_error(&error, format!("auxiliary audit fact lookup: {error}")))?;
-    row.map(
-        |(sequence, audit_offset, kind, call_id, request_id, ordinal)| {
-            Ok(AuditFactRow {
-                sequence: sequence_from_i64(sequence)?,
-                audit_offset: u64::try_from(audit_offset).map_err(|_| {
+    let Some(event) = event_at_connection(connection, sequence)? else {
+        return Ok(None);
+    };
+    let (kind, call_id, request) = match &event.event {
+        RuntimeEvent::AuxiliaryCallStarted { call_id, .. } => ("call_started", call_id, None),
+        RuntimeEvent::AuxiliaryCallSettled { call_id, .. } => ("call_settled", call_id, None),
+        RuntimeEvent::ModelRequestStarted {
+            owner: ModelRequestOwner::Auxiliary { call_id, ordinal },
+            request_id,
+            ..
+        } => ("request_started", call_id, Some((request_id, *ordinal))),
+        RuntimeEvent::ModelRequestCompleted {
+            owner: ModelRequestOwner::Auxiliary { call_id, ordinal },
+            request_id,
+            ..
+        }
+        | RuntimeEvent::ModelRequestFailed {
+            owner: ModelRequestOwner::Auxiliary { call_id, ordinal },
+            request_id,
+            ..
+        } => ("request_settled", call_id, Some((request_id, *ordinal))),
+        RuntimeEvent::AuxiliaryRetryScheduled {
+            call_id,
+            request_id,
+            next_ordinal,
+            ..
+        } => (
+            "retry_scheduled",
+            call_id,
+            Some((
+                request_id,
+                next_ordinal.checked_sub(1).ok_or_else(|| {
                     ConversationStoreError::InvalidReference(
-                        "auxiliary audit offset is negative".into(),
+                        "invalid auxiliary retry ordinal".into(),
                     )
                 })?,
-                kind,
-                call_id: AuxiliaryCallId::parse(call_id)
-                    .map_err(ConversationStoreError::InvalidReference)?,
-                request_id: request_id.map(RequestId::new),
-                ordinal: ordinal
-                    .map(|value| {
-                        u32::try_from(value).map_err(|_| {
-                            ConversationStoreError::InvalidReference(
-                                "auxiliary audit ordinal is out of range".into(),
-                            )
-                        })
-                    })
-                    .transpose()?,
-            })
-        },
-    )
-    .transpose()
+            )),
+        ),
+        _ => return Ok(None),
+    };
+    let row = AuditFactRow {
+        sequence,
+        kind,
+        call_id: call_id.clone(),
+        request_id: request.map(|(id, _)| id.clone()),
+        ordinal: request.map(|(_, ordinal)| ordinal),
+    };
+    validate_audit_fact_event(&event, &row)?;
+    Ok(Some(row))
 }
 
-pub fn validate_audit_fact_event(
+fn validate_audit_fact_event(
     event: &RuntimeEventEnvelope,
     row: &AuditFactRow,
 ) -> Result<(), ConversationStoreError> {
@@ -425,7 +427,7 @@ pub fn validate_audit_fact_event(
             "auxiliary audit sequence disagrees with its Journal fact".into(),
         ));
     }
-    match (&event.event, row.kind.as_str()) {
+    match (&event.event, row.kind) {
         (
             RuntimeEvent::AuxiliaryRetryScheduled {
                 call_id,
@@ -514,11 +516,6 @@ pub fn validate_audit_fact_event(
             ));
         }
     }
-    if row.audit_offset == 0 {
-        return Err(ConversationStoreError::InvalidReference(
-            "auxiliary audit offset must be positive".into(),
-        ));
-    }
     Ok(())
 }
 
@@ -529,10 +526,10 @@ pub fn require_audit_fact(
     call_id: &AuxiliaryCallId,
     request_id: Option<&RequestId>,
     ordinal: Option<u32>,
-) -> Result<u64, ConversationStoreError> {
+) -> Result<(), ConversationStoreError> {
     let row = audit_fact_row(connection, sequence)?.ok_or_else(|| {
         ConversationStoreError::InvalidReference(format!(
-            "auxiliary {kind} evidence is missing from its transactional audit index"
+            "auxiliary {kind} evidence is missing from the Journal"
         ))
     })?;
     if row.kind != kind
@@ -544,13 +541,7 @@ pub fn require_audit_fact(
             "auxiliary {kind} audit payload disagrees with its mandatory identity"
         )));
     }
-    let event = event_at_connection(connection, sequence)?.ok_or_else(|| {
-        ConversationStoreError::InvalidReference(format!(
-            "auxiliary {kind} audit row has no Journal fact"
-        ))
-    })?;
-    validate_audit_fact_event(&event, &row)?;
-    Ok(row.audit_offset)
+    Ok(())
 }
 
 pub fn request_id_from_event(event: &RuntimeEvent) -> Option<&RequestId> {

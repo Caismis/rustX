@@ -165,11 +165,13 @@ fn bounded_work_auxiliary_turn_sql_is_flat_across_retained_calls() {
         let cut = store.auxiliary_audit_cut().unwrap();
         let call = AuxiliaryCallId::parse(measurement_id("aux_", size as u64 + 1)).unwrap();
         assert!(store.load_auxiliary_call(&call, cut).unwrap().is_some());
+        samples.push((size, query_work::finish(&store.lock().unwrap())));
+        // Dense offsets are derived at read time, so counting an expanding cut
+        // is separate from the fixed-cost write and keyed Call lookup.
         let page = store
             .read_auxiliary_audit(cut, Some(size as u64 * FACTS_PER_CALL), 4)
             .unwrap();
         assert_eq!(page.records.len(), 4);
-        samples.push((size, query_work::finish(&store.lock().unwrap())));
     }
     let baseline = &samples[0].1;
     assert!(

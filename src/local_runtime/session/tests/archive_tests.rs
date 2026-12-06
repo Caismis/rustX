@@ -1240,7 +1240,6 @@ async fn inherited_turn_archive(member: bool) {
             "journal",
             "generations",
             "auxiliary_audit",
-            "inherited_auxiliary_audit",
             "inherited_responses",
             "inherited_turns",
         ] {
