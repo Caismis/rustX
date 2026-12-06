@@ -67,8 +67,7 @@ pub(crate) fn normalize_usage(
         .or_else(|| message_start_usage.and_then(|u| u.input_tokens));
     let cache_creation = latest_delta_usage
         .and_then(|u| u.cache_creation_input_tokens)
-        .or_else(|| message_start_usage.and_then(|u| u.cache_creation_input_tokens))
-        .unwrap_or(0);
+        .or_else(|| message_start_usage.and_then(|u| u.cache_creation_input_tokens));
     let cache_read = latest_delta_usage
         .and_then(|u| u.cache_read_input_tokens)
         .or_else(|| message_start_usage.and_then(|u| u.cache_read_input_tokens));
@@ -87,13 +86,15 @@ pub(crate) fn normalize_usage(
                 .and_then(|d| d.thinking_tokens)
         });
     let input_tokens = input_base.and_then(|base| {
-        base.checked_add(cache_creation)?
+        base.checked_add(cache_creation.unwrap_or(0))?
             .checked_add(cache_read.unwrap_or(0))
     });
-    let details = (reasoning_tokens.is_some() || cache_read.is_some()).then_some(UsageDetails {
-        reasoning_tokens,
-        cached_input_tokens: cache_read,
-    });
+    let details = (reasoning_tokens.is_some() || cache_read.is_some() || cache_creation.is_some())
+        .then_some(UsageDetails {
+            reasoning_tokens,
+            cached_input_tokens: cache_read,
+            cache_write_input_tokens: cache_creation,
+        });
     ModelUsage {
         input_tokens,
         output_tokens,

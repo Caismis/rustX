@@ -202,6 +202,7 @@ async fn plain_text_stream_normalizes() {
                 details: Some(UsageDetails {
                     reasoning_tokens: Some(1),
                     cached_input_tokens: Some(5),
+                    cache_write_input_tokens: None,
                 }),
             },
         },
@@ -214,6 +215,7 @@ async fn plain_text_stream_normalizes() {
                 details: Some(UsageDetails {
                     reasoning_tokens: Some(1),
                     cached_input_tokens: Some(5),
+                    cache_write_input_tokens: None,
                 }),
             }),
         },

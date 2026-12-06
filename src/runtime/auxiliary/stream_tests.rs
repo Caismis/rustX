@@ -832,6 +832,7 @@ fn usage_snapshots_replace_details_and_distinguish_zero_from_unreported() {
             previous.details = Some(crate::model::UsageDetails {
                 reasoning_tokens: Some(888),
                 cached_input_tokens: Some(4),
+                cache_write_input_tokens: None,
             });
             fold.accept(&event(ModelEvent::UsageUpdate { usage: previous }), 101)
                 .unwrap();

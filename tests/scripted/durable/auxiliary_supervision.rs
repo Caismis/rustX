@@ -828,6 +828,7 @@ fn earlier_usage() -> ModelUsage {
         details: Some(rustx_types::model::types::UsageDetails {
             reasoning_tokens: Some(1),
             cached_input_tokens: Some(0),
+            cache_write_input_tokens: None,
         }),
     }
 }

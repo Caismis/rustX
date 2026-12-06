@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from 'react';
-import type { ConfigRepairReceipt, SourceTarget } from '../../../protocol/app-server/v86';
+import type { ConfigRepairReceipt, SourceTarget } from '../../../protocol/app-server/v87';
 import type { AppServerClient } from '../client/app-server';
 import { useClientSelector } from '../client/selectors';
 import { useTranslation } from '../locale/react';

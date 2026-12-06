@@ -1,5 +1,5 @@
 import { useRef, useState, type ReactNode } from 'react';
-import type { PluginComponent, PluginDiagnostic, PluginInventoryEntry, PluginInventoryPage, PluginSourceId, McpProbeResult, ResourcePermissionSet } from '../../../../../protocol/app-server/v86';
+import type { PluginComponent, PluginDiagnostic, PluginInventoryEntry, PluginInventoryPage, PluginSourceId, McpProbeResult, ResourcePermissionSet } from '../../../../../protocol/app-server/v87';
 import { useTranslation } from '../../../locale/react';
 import { catalogCss } from '../../../presentation/catalog/catalogCss';
 import { Button } from '../../../presentation/primitives/Button';

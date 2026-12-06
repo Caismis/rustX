@@ -148,6 +148,7 @@ async fn text_stream_normalizes() {
                 details: Some(rustx::model::UsageDetails {
                     reasoning_tokens: None,
                     cached_input_tokens: Some(5),
+                    cache_write_input_tokens: Some(0),
                 }),
             }),
         },

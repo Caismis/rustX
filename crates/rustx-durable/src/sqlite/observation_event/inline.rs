@@ -380,6 +380,7 @@ mod native_budget_tests {
                     details: Some(rustx_types::model::types::UsageDetails {
                         reasoning_tokens: Some(u64::MAX),
                         cached_input_tokens: Some(u64::MAX),
+                        cache_write_input_tokens: Some(u64::MAX),
                     }),
                 }),
                 generation: Some(

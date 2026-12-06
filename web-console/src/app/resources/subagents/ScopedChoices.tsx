@@ -1,5 +1,5 @@
 import { useId, useState, type ReactNode } from 'react';
-import type { SourceScope } from '../../../../../protocol/app-server/v86';
+import type { SourceScope } from '../../../../../protocol/app-server/v87';
 import { useTranslation } from '../../../locale/react';
 import { IconChevronDownOutline14, IconSearchOutline16 } from '../../../presentation/primitives/icons';
 import { subagentsCss } from './subagentsCss';

@@ -183,10 +183,11 @@ impl AgentExecution<'_> {
     /// Replays the currently frozen logical-step semantics for another actual
     /// request. No Context Assembly, status generation, `FreshInbound`
     /// admission, contributor evaluation, or live-state sampling occurs here.
-    /// The only changing input is the shared actual-request ordinal.
+    /// Only the actual-request identity and scheduled delay change.
     pub(super) async fn retry_frozen_model_turn(
         &mut self,
         request_ordinal: u32,
+        retry_delay_ms: u64,
         next_request_ordinal: &mut u32,
     ) -> Result<ModelInvocation, Terminal> {
         let input = *self
@@ -202,6 +203,7 @@ impl AgentExecution<'_> {
             .clone();
         let mut snapshot = input.snapshot;
         snapshot.identity.retry_number = request_ordinal;
+        snapshot.retry_delay_ms = Some(retry_delay_ms);
         snapshot.request_id = snapshot.identity.request_id();
         snapshot.provisional_message_id = snapshot.identity.provisional_message_id();
         snapshot

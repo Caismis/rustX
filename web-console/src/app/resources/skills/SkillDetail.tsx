@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, type ChangeEvent } from 'react';
-import type { PluginProvenance, SkillDisplay, SkillDisplayWrite, SkillIconMediaType, SkillIconUpload, SourceScope, SourceTarget } from '../../../../../protocol/app-server/v86';
+import type { PluginProvenance, SkillDisplay, SkillDisplayWrite, SkillIconMediaType, SkillIconUpload, SourceScope, SourceTarget } from '../../../../../protocol/app-server/v87';
 import type { AppServerClient } from '../../../client/app-server';
 import { useTranslation } from '../../../locale/react';
 import { Button } from '../../../presentation/primitives/Button';

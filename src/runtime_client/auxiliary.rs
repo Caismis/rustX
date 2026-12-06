@@ -510,6 +510,7 @@ mod tests {
             details: Some(UsageDetails {
                 reasoning_tokens: Some(u64::MAX),
                 cached_input_tokens: Some(u64::MAX),
+                cache_write_input_tokens: None,
             }),
         };
         let observed_provider_terminal = AuxiliaryObservedProviderTerminal::Completed {
@@ -615,6 +616,7 @@ mod tests {
             details: Some(UsageDetails {
                 reasoning_tokens: Some(u64::MAX),
                 cached_input_tokens: Some(u64::MAX),
+                cache_write_input_tokens: None,
             }),
         };
         let terminal = envelope(

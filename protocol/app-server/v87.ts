@@ -4235,6 +4235,16 @@ export type TraceKind =
   | 'context'
   | 'configuration';
 /**
+ * The identity of one catalog provider.
+ *
+ * A provider identity is an opaque local name. It never implies an
+ * endpoint, a protocol, a credential store, or a vendor.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "ProviderId".
+ */
+export type ProviderId = string;
+/**
  * How one actual request's frozen System Prompt relates to its predecessor.
  *
  * The relationship is request-relative and resolved from native durable
@@ -12847,6 +12857,10 @@ export interface UsageDetails {
    * Input tokens served from cache.
    */
   cached_input_tokens?: string | null;
+  /**
+   * Input tokens written to the provider cache.
+   */
+  cache_write_input_tokens?: string | null;
 }
 /**
  * Derived generation metrics for one actual request.
@@ -13071,6 +13085,9 @@ export interface TraceRequestSummary {
    * It is read from the frozen snapshot, never inferred from timestamps.
    */
   retry_number: number;
+  provider_id?: ProviderId | null;
+  max_retries?: number | null;
+  retry_delay_ms?: string | null;
   assistant_message_id?: MessageId | null;
   assistant_message_id_source?: TraceFieldSource | null;
   /**
@@ -22923,6 +22940,9 @@ export interface TraceRequestDetail {
    */
   tool_associations: ActualRequestToolAssociation[];
   tool_associations_truncated: boolean;
+  provider_id?: ProviderId | null;
+  max_retries?: number | null;
+  retry_delay_ms?: string | null;
   /**
    * Typed historical context, never the current domain projection.
    */

@@ -4132,6 +4132,7 @@ fn t08_t19_native_usage_u64_frontier_and_opaque_canonical_bytes_remain_exact() {
                     details: Some(UsageDetails {
                         reasoning_tokens: Some(u64::MAX),
                         cached_input_tokens: Some(u64::MAX),
+                        cache_write_input_tokens: None,
                     }),
                 }),
                 generation: None,

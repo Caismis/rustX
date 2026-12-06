@@ -3,7 +3,7 @@ import type {
   CheckpointReadCut,
   WorkflowFileDocument,
   WorkflowRunId,
-} from '../../../../../protocol/app-server/v86';
+} from '../../../../../protocol/app-server/v87';
 import { workflowKey } from '../../../bindings/workflow-children';
 import { RequestNotDispatched, RpcFailure } from '../../../client/errors';
 import { organizeDocument } from '../ui/editor/layout';

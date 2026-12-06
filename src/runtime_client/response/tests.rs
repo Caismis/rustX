@@ -283,6 +283,7 @@ fn usage(cached: Option<u64>) -> ModelUsage {
         details: Some(UsageDetails {
             reasoning_tokens: None,
             cached_input_tokens: cached,
+            cache_write_input_tokens: None,
         }),
     }
 }

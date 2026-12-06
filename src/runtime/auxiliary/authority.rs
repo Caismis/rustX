@@ -715,6 +715,7 @@ mod tests {
                     details: Some(UsageDetails {
                         reasoning_tokens: reasoning,
                         cached_input_tokens: None,
+                        cache_write_input_tokens: None,
                     }),
                 }),
                 usage_completeness: complete,

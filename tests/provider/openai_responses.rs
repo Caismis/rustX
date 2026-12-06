@@ -104,6 +104,7 @@ async fn plain_text_normalizes() {
                 details: Some(UsageDetails {
                     reasoning_tokens: Some(1),
                     cached_input_tokens: Some(4),
+                    cache_write_input_tokens: None,
                 }),
             }),
         }

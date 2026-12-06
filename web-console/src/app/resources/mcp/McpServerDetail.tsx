@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { Tab, TabList, TabPanel, Tabs } from 'react-aria-components';
-import type { SourceScope, SourceSettings, WorkflowToolSource } from '../../../../../protocol/app-server/v86';
+import type { SourceScope, SourceSettings, WorkflowToolSource } from '../../../../../protocol/app-server/v87';
 import { useTranslation } from '../../../locale/react';
 import { CatalogSearch } from '../../../presentation/catalog/CatalogControls';
 import { catalogCss } from '../../../presentation/catalog/catalogCss';

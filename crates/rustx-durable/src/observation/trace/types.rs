@@ -370,6 +370,12 @@ pub struct TraceRequestSummary {
     /// initial request; retry and recovery requests continue the sequence.
     /// It is read from the frozen snapshot, never inferred from timestamps.
     pub retry_number: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider_id: Option<rustx_types::model::catalog::ProviderId>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_retries: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retry_delay_ms: Option<u64>,
     pub assistant_message_id: Option<MessageId>,
     pub assistant_message_id_source: Option<TraceFieldSource>,
     /// Historical model, from the request's own immutable snapshot.
@@ -575,6 +581,9 @@ pub struct TraceRequestDetail {
     /// Frozen physical/request coordinates and provider correlation labels.
     pub tool_associations: Vec<crate::model::occurrence::ActualRequestToolAssociation>,
     pub tool_associations_truncated: bool,
+    pub provider_id: Option<rustx_types::model::catalog::ProviderId>,
+    pub max_retries: Option<u32>,
+    pub retry_delay_ms: Option<u64>,
     /// Typed historical context, never the current domain projection.
     pub contributions: Vec<TraceContributionMetadata>,
     pub request_id: RequestId,

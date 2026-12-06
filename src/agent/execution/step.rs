@@ -615,7 +615,11 @@ impl<'a> AgentExecution<'a> {
                             return Some(terminal);
                         }
                         match self
-                            .retry_frozen_model_turn(retry_number, &mut next_request_ordinal)
+                            .retry_frozen_model_turn(
+                                retry_number,
+                                retry_delay_ms,
+                                &mut next_request_ordinal,
+                            )
                             .await
                         {
                             Ok(retry_invocation) => {

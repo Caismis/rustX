@@ -65,7 +65,7 @@ its existing inspection head. It searches the selected operation's completion
 through the frozen journal cut, verifies the operation/checkpoint/activation
 relation, and reads the finite immutable activation header. Ready and future
 completion cannot provide this relation. The integrated contract uses App Server
-v86, Runtime Client v92 and Child IPC v40; the store carries no format version.
+v87, Runtime Client v92 and Child IPC v40; the store carries no format version.
 
 ## Immutable references
 

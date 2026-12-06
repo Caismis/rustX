@@ -28,7 +28,7 @@ import { recordedToolDetails } from '../../bindings/recorded-tool-details';
  */
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { structuredPatch } from 'diff';
-import type { TraceArtifact, TraceContentBlock, TraceDetail, TraceJson, TraceRecord, TraceToolDefinition, WorkflowNodeInstance } from '../../../../protocol/app-server/v86';
+import type { TraceArtifact, TraceContentBlock, TraceDetail, TraceJson, TraceRecord, TraceToolDefinition, WorkflowNodeInstance } from '../../../../protocol/app-server/v87';
 import { writeClipboard } from '../../presentation/primitives/clipboard';
 import { jsonLabels } from './json-labels';
 import { JsonTree } from '../../presentation/primitives/JsonTree';
@@ -204,18 +204,21 @@ function NavLink({ label, onClick }: { label: string; onClick: () => void }) {
 }
 
 /** Disjoint token buckets, as Harness reports a request. */
-interface Usage { totalInput?: bigint; input?: bigint; cacheRead?: bigint; output?: bigint; reasoning?: bigint }
+interface Usage { totalInput?: bigint; input?: bigint; cacheRead?: bigint; cacheWrite?: bigint; output?: bigint; reasoning?: bigint }
 
 /** Native input tokens include the cached share; Harness shows both and the rest. */
 function usageOf(record: TraceRecord | undefined): Usage | undefined {
   const usage = record?.request?.usage;
   if (!usage) return undefined;
   const cached = usage.details?.cached_input_tokens == null ? undefined : BigInt(usage.details.cached_input_tokens);
+  const cacheWrite = usage.details?.cache_write_input_tokens == null ? undefined : BigInt(usage.details.cache_write_input_tokens);
+  const classifiedInput = (cached ?? 0n) + (cacheWrite ?? 0n);
   const reasoning = usage.details?.reasoning_tokens == null ? undefined : BigInt(usage.details.reasoning_tokens);
   return {
     totalInput: usage.input_tokens == null ? undefined : BigInt(usage.input_tokens),
-    input: usage.input_tokens == null || cached === undefined || cached > BigInt(usage.input_tokens) ? undefined : BigInt(usage.input_tokens) - cached,
-    ...(cached === undefined ? {} : { cacheRead: cached }),
+    input: usage.input_tokens == null || (cached === undefined && cacheWrite === undefined) || classifiedInput > BigInt(usage.input_tokens) ? undefined : BigInt(usage.input_tokens) - classifiedInput,
+    cacheRead: cached,
+    cacheWrite,
     output: usage.output_tokens == null ? undefined : BigInt(usage.output_tokens),
     ...(reasoning === undefined ? {} : { reasoning }),
   };
@@ -229,6 +232,7 @@ function UsageRows({ usage }: { usage: Usage | undefined }) {
   return <dl className={trajectoryCss.overview}>
     {totalInput !== undefined && <div><dt>{tx('trajectory:usage.input')}</dt><dd>{tokens(totalInput)}</dd></div>}
     {usage.cacheRead !== undefined && <div className={trajectoryCss.requestTokenDetail}><dt>{tx('trajectory:usage.cached')}</dt><dd>{tokens(usage.cacheRead)}</dd></div>}
+    {usage.cacheWrite !== undefined && <div className={trajectoryCss.requestTokenDetail}><dt>{tx('trajectory:usage.cache-write')}</dt><dd>{tokens(usage.cacheWrite)}</dd></div>}
     {usage.input !== undefined && <div className={trajectoryCss.requestTokenDetail}><dt>{tx('trajectory:usage.other')}</dt><dd>{tokens(usage.input)}</dd></div>}
     {usage.output !== undefined && <div><dt>{tx('trajectory:usage.output')}</dt><dd>{tokens(usage.output)}</dd></div>}
     {usage.reasoning !== undefined && <div className={trajectoryCss.requestTokenDetail}><dt>{tx('trajectory:usage.reasoning')}</dt><dd>{tokens(usage.reasoning)}</dd></div>}
@@ -584,7 +588,7 @@ export interface TrajectoryInspectorProps {
   facet: TrajectoryFacet;
   onFacet: (facet: TrajectoryFacet) => void;
   detail?: TraceDetail | undefined;
-  detailPage?:import('../../../../protocol/app-server/v86').CheckpointPage;
+  detailPage?:import('../../../../protocol/app-server/v87').CheckpointPage;
   detailReader?:import('../../client/trace').TraceFieldReader;
   messageHistory?: TrajectoryRowActions['messageHistory'];
   loading?: boolean | undefined;
@@ -692,7 +696,7 @@ export function TrajectoryInspector({ detailPage,detailReader,item, facet, onFac
       if (!next) return {};
       if (!sum) return next;
       const add = (key: keyof Usage) => sum[key] === undefined || next[key] === undefined ? undefined : sum[key] + next[key];
-      return { totalInput: add('totalInput'), input: add('input'), cacheRead: add('cacheRead'), output: add('output'), reasoning: add('reasoning') };
+      return { totalInput: add('totalInput'), input: add('input'), cacheRead: add('cacheRead'), cacheWrite: add('cacheWrite'), output: add('output'), reasoning: add('reasoning') };
     }, undefined);
   })();
   const requestDetail = detail?.request ?? undefined;
@@ -702,6 +706,9 @@ export function TrajectoryInspector({ detailPage,detailReader,item, facet, onFac
     ...(requestDetail.profile ? { profile: requestDetail.profile } : {}),
     maxTokens: requestDetail.max_output_tokens,
     contextWindowTokens: requestDetail.context_window_tokens,
+    ...(requestDetail.provider_id == null ? {} : { provider: requestDetail.provider_id }),
+    ...(requestDetail.max_retries == null ? {} : { maxRetries: requestDetail.max_retries }),
+    ...(requestDetail.retry_delay_ms == null ? {} : { retryDelayMs: requestDetail.retry_delay_ms }),
     ...Object.fromEntries(requestDetail.options.map(option => [option.name, option.value.value])),
   } : undefined);
   const pending = record.has_detail && !detail && !resolved;
@@ -757,7 +764,10 @@ export function TrajectoryInspector({ detailPage,detailReader,item, facet, onFac
       return <>
         <dl className={`${trajectoryCss.overview} ${trajectoryCss.summaryScrollRegion}`} data-summary-scroll-region="">
           <div><dt>{tx('trajectory:details.status')}</dt><StatusValue state={state} /></div>
+          {record.request?.provider_id != null && <div><dt>{tx('trajectory:details.provider')}</dt><dd>{record.request.provider_id}</dd></div>}
           {record.request && <div><dt>{tx('trajectory:details.model')}</dt><dd>{record.request.model??tx('common:activity.loading')}</dd></div>}
+          {record.request?.max_retries != null && <div><dt>{tx('trajectory:details.transient-retry-limit')}</dt><dd>{record.request.max_retries}</dd></div>}
+          {record.request?.retry_delay_ms != null && <div><dt>{tx('trajectory:details.retry-delay')}</dt><dd>{formatDurationMillis(tx, wireCount(record.request.retry_delay_ms))}</dd></div>}
           <div><dt>{tx('trajectory:details.tool-calls')}</dt><dd>{records.filter(candidate => candidate.kind === 'tool' && sameTraceStep(candidate.location,record.location)).length}</dd></div>
           {failure && <div><dt>{tx('trajectory:details.error')}</dt><dd className={trajectoryCss.error}>{failure}</dd></div>}
           {requestAssistant && <div><dt>{tx('trajectory:details.result')}</dt><dd className={trajectoryCss.overviewParentLinks}><NavLink label={tx('trajectory:details.assistant-message')} onClick={() => onOpen(requestAssistant.id)} /></dd></div>}

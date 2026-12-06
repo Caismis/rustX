@@ -136,7 +136,8 @@ fn warmed_turn_write_work_is_fixed() {
             prepares: 48,
             steps: 40_109,
             commits: 13,
-            wal_frames: 544,
+            // The frozen parity fields add two pages in this fixture.
+            wal_frames: 546,
             event_index_entries: 112,
         },
     ];

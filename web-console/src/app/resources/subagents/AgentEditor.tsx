@@ -2,7 +2,7 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { Tab, TabList, TabPanel, Tabs } from 'react-aria-components';
 import clsx from 'clsx';
-import type { NamedAgentProfileDocument, SourceSettings } from '../../../../../protocol/app-server/v86';
+import type { NamedAgentProfileDocument, SourceSettings } from '../../../../../protocol/app-server/v87';
 import type { AppServerClient } from '../../../client/app-server';
 import { useTranslation } from '../../../locale/react';
 import { catalogCss } from '../../../presentation/catalog/catalogCss';

@@ -1,6 +1,6 @@
 /* Copyright (c) 2026 DeepSeek. MIT. Adapted resource controls; see PROVENANCE.md. */
 import { useContext, useEffect, useState } from 'react';
-import type { SourceSettings, SourceScope, SourceToolSelection, WorkflowToolChoice } from '../../../../../protocol/app-server/v86';
+import type { SourceSettings, SourceScope, SourceToolSelection, WorkflowToolChoice } from '../../../../../protocol/app-server/v87';
 import { useTranslation } from '../../../locale/react';
 import { settingsContentCss } from '../../../presentation/settings/settingsContentCss';
 import { toolSourceId } from '../../settings/capability';

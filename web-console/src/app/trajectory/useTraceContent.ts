@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import type { CheckpointPage, TraceArtifact, TraceContentBlock, TraceInspectionHead, TraceInspectionMessage, TraceToolDefinition, TraceToolResult, TraceToolSource, TraceText, UserSource } from '../../../../protocol/app-server/v86';
+import type { CheckpointPage, TraceArtifact, TraceContentBlock, TraceInspectionHead, TraceInspectionMessage, TraceToolDefinition, TraceToolResult, TraceToolSource, TraceText, UserSource } from '../../../../protocol/app-server/v87';
 import { traceFields } from '../../../../protocol/app-server/trace-identity';
 import { readRequestField, readTraceBlocks, readTraceMessages, readTraceSource, traceProgram } from '../../client/trace-content';
 import { traceReaderScope, type TraceFieldReader } from '../../client/trace';
@@ -76,7 +76,11 @@ export function useTraceContent(page: CheckpointPage | undefined, reader: TraceF
       if (facet === 'overview' || facet === 'options') {
         const values: Record<string, unknown> = {};
         for (const field of optionFields) values[field] = await readRequestField(reader, cut, `${domain}.${field}`, current);
+        const metadata = item.record.request;
         request.options = { model: values.model, protocol: values.protocol, ...(values.profile ? { profile: values.profile } : {}), maxTokens: values.max_output_tokens, contextWindowTokens: values.context_window_tokens,
+          ...(metadata?.provider_id == null ? {} : { provider: metadata.provider_id }),
+          ...(metadata?.max_retries == null ? {} : { maxRetries: metadata.max_retries }),
+          ...(metadata?.retry_delay_ms == null ? {} : { retryDelayMs: metadata.retry_delay_ms }),
           ...Object.fromEntries((values.options as { name: string; value: { value: unknown } }[]).map(option => [option.name, option.value.value])) };
       }
       const previousRequestDomain = previousDomain?.replace(/\.effective_system_prompt$/, '');

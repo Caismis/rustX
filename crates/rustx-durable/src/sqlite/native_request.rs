@@ -68,6 +68,9 @@ impl Serialize for MetadataRef<'_> {
             system_sections: _,
             runtime_resource_revision: _,
             invocation: _,
+            provider_id: _,
+            max_retries: _,
+            retry_delay_ms: _,
             context_window_tokens: _,
             profile: _,
             tool_definitions: _,
@@ -83,7 +86,7 @@ impl Serialize for MetadataRef<'_> {
             permission_mode: _,
             permission_task_message: _,
         } = s;
-        let fields = 26
+        let fields = 29
             + usize::from(s.continuation.is_some())
             + usize::from(s.unresolved_output_carryover_source.is_some())
             + usize::from(s.unresolved_output_carryover.is_some())
@@ -109,6 +112,9 @@ impl Serialize for MetadataRef<'_> {
         state.serialize_field("system_sections", &[] as &[u8])?;
         field!(runtime_resource_revision);
         field!(invocation);
+        field!(provider_id);
+        field!(max_retries);
+        field!(retry_delay_ms);
         field!(context_window_tokens);
         field!(profile);
         field!(response_schema);

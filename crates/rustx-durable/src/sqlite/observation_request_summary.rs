@@ -110,6 +110,9 @@ pub fn summarize(snapshot: &RequestSnapshot) -> Result<RequestReadSummary, Conve
         assistant_message_id: fits(snapshot.provisional_message_id.as_str())
             .then(|| snapshot.provisional_message_id.clone()),
         retry_number: snapshot.identity.retry_number,
+        provider_id: snapshot.provider_id.clone().filter(|id| fits(id.as_str())),
+        max_retries: snapshot.max_retries,
+        retry_delay_ms: snapshot.retry_delay_ms,
         model: fits(&snapshot.invocation.model).then(|| snapshot.invocation.model.clone()),
         model_preview: crate::observation::trace::TracePreview::of(&snapshot.invocation.model),
         context_window_tokens: snapshot.context_window_tokens,

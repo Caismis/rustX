@@ -665,6 +665,7 @@ pub(crate) fn normalize_usage(
         (reasoning_tokens.is_some() || cached_input_tokens.is_some()).then_some(UsageDetails {
             reasoning_tokens,
             cached_input_tokens,
+            cache_write_input_tokens: None,
         });
     (input_tokens.is_some()
         || output_tokens.is_some()

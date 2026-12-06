@@ -135,5 +135,6 @@ pub fn add_usage(total: &mut Option<ModelUsage>, usage: &ModelUsage) {
         .map(|(a, b)| UsageDetails {
             reasoning_tokens: sum(a.reasoning_tokens, b.reasoning_tokens),
             cached_input_tokens: sum(a.cached_input_tokens, b.cached_input_tokens),
+            cache_write_input_tokens: sum(a.cache_write_input_tokens, b.cache_write_input_tokens),
         });
 }

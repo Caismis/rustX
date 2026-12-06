@@ -70,6 +70,7 @@ fn observed_usage() -> ModelUsage {
         details: Some(UsageDetails {
             reasoning_tokens: Some(3),
             cached_input_tokens: Some(5),
+            cache_write_input_tokens: None,
         }),
     }
 }

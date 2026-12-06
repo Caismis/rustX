@@ -937,6 +937,8 @@ impl AgentExecution<'_> {
         })?;
         debug_assert_eq!(snapshot.request_id, staged.request_id);
         debug_assert_eq!(snapshot.permission_mode, self.permission_reminder.mode);
+        snapshot.provider_id = Some(primary.provider().clone());
+        snapshot.max_retries = Some(super::MAX_TRANSIENT_MODEL_RETRIES_PER_LOGICAL_STEP);
         snapshot.permission_task_message = self
             .permission_task
             .as_deref()
