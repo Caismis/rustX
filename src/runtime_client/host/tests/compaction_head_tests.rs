@@ -438,7 +438,7 @@ impl ProjectionHeaderFault {
         let connection =
             rusqlite::Connection::open(fixture.directory.path().join("conversation.sqlite"))
                 .unwrap();
-        connection.execute_batch("CREATE TRIGGER refuse_receipt_projection_header BEFORE UPDATE OF observation_header ON projection_activations BEGIN SELECT RAISE(FAIL,'optional receipt projection header'); END;").unwrap();
+        connection.execute_batch("CREATE TRIGGER refuse_receipt_projection_header BEFORE UPDATE OF record ON entries WHEN NEW.context=3 AND NEW.record->'$.observation_header' IS NOT OLD.record->'$.observation_header' BEGIN SELECT RAISE(FAIL,'optional receipt projection header'); END;").unwrap();
         Self(connection)
     }
 }

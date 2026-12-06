@@ -558,6 +558,66 @@ fn operation_receipts_are_idempotent_conflicting_and_never_rewind_a_newer_head()
 }
 
 #[test]
+fn checkpoint_reactivation_appends_a_head_and_replays_the_same_operation() {
+    let store = store();
+    store.initialize(&[message(1)]).unwrap();
+    let signal = CancellationSignal::new();
+    let first = store
+        .commit_projection(commit_input(
+            &store,
+            "O1",
+            candidate(&store, "P1", vec![summary("first")]),
+            &signal,
+        ))
+        .unwrap();
+    store.append_canonical(&message(2)).unwrap();
+    let second = store
+        .commit_projection(commit_input(
+            &store,
+            "O2",
+            candidate(&store, "P2", vec![summary("second")]),
+            &signal,
+        ))
+        .unwrap();
+    let mut reactivation = first.checkpoint.candidate.clone();
+    reactivation.expected_head = Some(second.checkpoint.candidate.checkpoint_id.clone());
+    let input = commit_input(&store, "O3", reactivation, &signal);
+    let third = store.commit_projection(input.clone()).unwrap();
+    assert_fresh_receipt_replays_original(&third, store.commit_projection(input).unwrap());
+    assert_eq!(third.checkpoint.candidate, first.checkpoint.candidate);
+    assert_eq!(third.checkpoint.fingerprint, first.checkpoint.fingerprint);
+    assert_eq!(
+        third.checkpoint.activation.activation,
+        ProjectionActivationId(3)
+    );
+    assert_eq!(
+        store
+            .projection_at_journal_cut(second.completed.sequence)
+            .unwrap(),
+        Some(second.checkpoint.clone()),
+    );
+    assert_eq!(
+        store
+            .projection_timeline(ProjectionActivationId(0), 64)
+            .unwrap(),
+        [first.checkpoint, second.checkpoint, third.checkpoint],
+    );
+    let history = store.projected_history().unwrap();
+    assert_eq!(history.messages.len(), 2);
+    assert_eq!(history.messages[1].canonical_id(), Some(message(2).id()));
+    let documents: u64 = store
+        .lock()
+        .unwrap()
+        .query_row(
+            "SELECT count(*) FROM documents WHERE kind='checkpoint'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(documents, 2);
+}
+
+#[test]
 fn unrelated_journal_appends_and_post_base_canonical_growth_do_not_stale_a_candidate() {
     let store = store();
     store.initialize(&[message(1)]).unwrap();
@@ -708,12 +768,12 @@ fn missing_head_content_or_original_dependencies_never_fall_back_to_identity() {
         match missing {
             "head" => {
                 connection
-                    .execute("DELETE FROM projection_head", [])
+                    .execute("UPDATE entries SET context=0,head=NULL WHERE context=3 AND record->>'$.activation.activation'=1", [])
                     .unwrap();
             }
             "content" => {
                 connection
-                    .execute("UPDATE projection_checkpoints SET candidate_json='{}'", [])
+                    .execute("UPDATE document_revisions SET content=json_set(content,'$.candidate',json('{}')) WHERE kind='checkpoint'", [])
                     .unwrap();
             }
             _ => {
@@ -944,17 +1004,8 @@ fn dependency_free_checkpoint_rejects_every_future_resource_cut_atomically() {
         );
         assert_eq!(store.compaction_resource_cut().unwrap(), before);
         assert!(store.projection_head().unwrap().is_none());
-        let connection = store.lock().unwrap();
-        for table in [
-            "projection_checkpoints",
-            "projection_activations",
-            "compaction_operations",
-        ] {
-            let count: u64 = connection
-                .query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
-                .unwrap();
-            assert_eq!(count, 0, "partial {table}");
-        }
+        let counts = projection_authority_counts(&store);
+        assert_eq!(&counts[..3], &[0, 0, 0]);
     }
 }
 
@@ -1208,7 +1259,7 @@ fn corrupted_eligibility_header_cannot_hide_a_required_historical_projection() {
         .lock()
         .unwrap()
         .execute(
-            "UPDATE projection_activations SET ledger_frontier=100 WHERE activation=1",
+            "UPDATE entries SET record=json_set(record,'$.activation.ledger',100) WHERE context=3 AND record->>'$.activation.activation'=1",
             [],
         )
         .unwrap();
@@ -1312,7 +1363,7 @@ fn historical_selection_rejects_missing_eligible_checkpoint_closure() {
     store
         .lock()
         .unwrap()
-        .execute("DELETE FROM projection_activations WHERE activation=1", [])
+        .execute("UPDATE entries SET context=0,head=NULL WHERE context=3 AND record->>'$.activation.activation'=1", [])
         .unwrap();
     assert!(
         store
@@ -1634,9 +1685,9 @@ fn projection_authority_counts(store: &SqliteConversationStore) -> [u64; 4] {
         .lock()
         .unwrap()
         .query_row(
-            "SELECT (SELECT count(*) FROM projection_checkpoints),
-                    (SELECT count(*) FROM projection_activations),
-                    (SELECT count(*) FROM compaction_operations),
+            "SELECT (SELECT count(*) FROM document_revisions WHERE kind='checkpoint'),
+                    (SELECT count(*) FROM entries WHERE context=3),
+                    (SELECT count(*) FROM entries WHERE event_kind='compaction_completed'),
                     (SELECT count(*) FROM entries WHERE wire_sequence IS NOT NULL)",
             [],
             |row| Ok([row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?]),
@@ -1714,11 +1765,11 @@ fn published_history_cut_excludes_future_bodies_before_hydration() {
         .lock()
         .unwrap()
         .execute(
-            "UPDATE projection_checkpoints SET candidate_json='not-json' WHERE checkpoint_id='P3'",
+            "UPDATE document_revisions SET content=json_set(content,'$.candidate','not-json') WHERE kind='checkpoint' AND key='P3'",
             [],
         )
         .unwrap();
-    store.lock().unwrap().execute("UPDATE projection_checkpoints SET candidate_json=zeroblob(9000000) WHERE checkpoint_id='P4'", []).unwrap();
+    store.lock().unwrap().execute("UPDATE document_revisions SET content=json_set(content,'$.candidate',hex(zeroblob(4500000))) WHERE kind='checkpoint' AND key='P4'", []).unwrap();
     take_candidate_decodes();
     let page =
         crate::runtime_client::projection_history::page(&store, cut, ProjectionActivationId(0), 64)
@@ -1756,7 +1807,7 @@ fn published_history_cut_excludes_future_bodies_before_hydration() {
         0,
         "ineligible records are never decoded"
     );
-    store.lock().unwrap().execute("UPDATE projection_checkpoints SET candidate_json=zeroblob(9000000) WHERE checkpoint_id='P3'", []).unwrap();
+    store.lock().unwrap().execute("UPDATE document_revisions SET content=json_set(content,'$.candidate',hex(zeroblob(4500000))) WHERE kind='checkpoint' AND key='P3'", []).unwrap();
     assert_eq!(
         crate::runtime_client::projection_history::page(&store, cut, ProjectionActivationId(0), 64)
             .unwrap()
@@ -1774,7 +1825,7 @@ fn published_history_cut_excludes_future_bodies_before_hydration() {
         .lock()
         .unwrap()
         .execute(
-            "UPDATE projection_checkpoints SET candidate_json='not-json' WHERE checkpoint_id='P1'",
+            "UPDATE document_revisions SET content=json_set(content,'$.candidate','not-json') WHERE kind='checkpoint' AND key='P1'",
             [],
         )
         .unwrap();
@@ -1825,14 +1876,14 @@ fn n1_future_activation_payloads_cannot_poison_a_published_history_cut() {
         .lock()
         .unwrap()
         .execute(
-            "UPDATE projection_activations SET activation_json='not-json' WHERE activation=3",
+            "UPDATE entries SET record=json_set(record,'$.activation.origin.conversation_id','foreign') WHERE context=3 AND record->>'$.activation.activation'=3",
             [],
         )
         .unwrap();
     store.lock().unwrap().execute(
-        "UPDATE projection_activations SET activation_json=zeroblob(2097152) WHERE activation=4", [],
+        "UPDATE entries SET record=json_set(record,'$.activation.oversized',hex(zeroblob(1048576))) WHERE context=3 AND record->>'$.activation.activation'=4", [],
     ).unwrap();
-    store.lock().unwrap().execute("UPDATE projection_activations SET activation_digest='corrupt-payload-digest' WHERE activation=3",[]).unwrap();
+    store.lock().unwrap().execute("UPDATE entries SET record=json_set(record,'$.activation_digest','corrupt-payload-digest') WHERE context=3 AND record->>'$.activation.activation'=3",[]).unwrap();
     take_header_work();
     take_candidate_decodes();
     let first = store
@@ -1954,7 +2005,7 @@ fn n1_header_work_is_bounded_by_the_historical_page_not_future_timeline() {
         .lock()
         .unwrap()
         .execute(
-            "UPDATE projection_activations SET activation_json='not-json' WHERE activation>2",
+            "UPDATE entries SET record=json_set(record,'$.activation.origin.conversation_id','foreign') WHERE context=3 AND record->>'$.activation.activation'>2",
             [],
         )
         .unwrap();
@@ -1989,37 +2040,33 @@ fn n1_eligible_payload_and_selector_corruption_fail_without_hiding_predecessors(
         let (_root, store, cut) = n1_file_history(4);
         let sql = match defect {
             "payload" => {
-                "UPDATE projection_activations SET activation_json='not-json' WHERE activation=1"
+                "UPDATE entries SET record=json_set(record,'$.activation.origin.conversation_id','foreign') WHERE context=3 AND record->>'$.activation.activation'=1"
             }
             "payload_digest" => {
-                "UPDATE projection_activations SET activation_digest=printf('%064d',0) WHERE activation=1"
+                "UPDATE entries SET record=json_set(record,'$.activation_digest',printf('%064d',0)) WHERE context=3 AND record->>'$.activation.activation'=1"
             }
             "ledger_exclusion" => {
-                "UPDATE projection_activations SET ledger_frontier=100 WHERE activation=1"
+                "UPDATE entries SET record=json_set(record,'$.activation.ledger',100) WHERE context=3 AND record->>'$.activation.activation'=1"
             }
             "journal_exclusion" => {
-                "UPDATE projection_activations SET visible_journal=100 WHERE activation=2"
+                "UPDATE entries SET record=json_set(record,'$.activation.origin.completed_journal',100) WHERE context=3 AND record->>'$.activation.activation'=2"
             }
             "journal_inclusion" => {
-                "UPDATE projection_activations SET visible_journal=1 WHERE activation=3"
+                "UPDATE entries SET record=json_set(record,'$.activation.origin.completed_journal',1) WHERE context=3 AND record->>'$.activation.activation'=3"
             }
             "checkpoint" => {
-                "UPDATE projection_activations SET checkpoint_id='P4' WHERE activation=1"
+                "UPDATE entries SET record=json_set(record,'$.activation.checkpoint_id','P4') WHERE context=3 AND record->>'$.activation.activation'=1"
             }
-            "missing_predecessor" => "DELETE FROM projection_activations WHERE activation=1",
+            "missing_predecessor" => {
+                "UPDATE entries SET context=0,head=NULL WHERE context=3 AND record->>'$.activation.activation'=1"
+            }
             "missing_completion" => "DELETE FROM entries WHERE wire_sequence=2",
             "completion_scope" => {
                 "UPDATE entries SET event_json=json_set(event_json,'$.conversation_id','foreign') WHERE wire_sequence=2"
             }
             _ => unreachable!(),
         };
-        // Duplicate checkpoint identities are rejected at the normalized schema boundary.
-        let changed = store.lock().unwrap().execute(sql, []);
-        if defect == "checkpoint" {
-            assert!(changed.is_err());
-            continue;
-        }
-        changed.unwrap();
+        store.lock().unwrap().execute(sql, []).unwrap();
         assert!(
             store
                 .projection_timeline_at_journal_cut(cut, ProjectionActivationId(0), 2)
@@ -2046,7 +2093,7 @@ fn n1_eligible_payload_and_selector_corruption_fail_without_hiding_predecessors(
     let connection = store.lock().unwrap();
     let mut header = eligibility_header(&connection, 2).unwrap();
     header.journal = 100;
-    connection.execute("UPDATE projection_activations SET visible_journal=100,header_digest=?1 WHERE activation=2",[header_digest(&header).unwrap()]).unwrap();
+    connection.execute("UPDATE entries SET record=json_set(record,'$.activation.origin.completed_journal',100,'$.header_digest',?1) WHERE context=3 AND record->>'$.activation.activation'=2",[header_digest(&header).unwrap()]).unwrap();
     drop(connection);
     assert!(
         store
@@ -2169,7 +2216,7 @@ fn n1_inherited_j0_boundary_cannot_be_hidden_by_rewritten_selector_metadata() {
     let mut header = eligibility_header(&connection, 2).unwrap();
     header.journal = 100;
     header.installation = None;
-    connection.execute("UPDATE projection_activations SET visible_journal=100,installation_id=NULL,header_digest=?1 WHERE activation=2",[header_digest(&header).unwrap()]).unwrap();
+    connection.execute("UPDATE entries SET record=json_set(record,'$.activation.origin.completed_journal',100,'$.activation.destination_installation',NULL,'$.header_digest',?1) WHERE context=3 AND record->>'$.activation.activation'=2",[header_digest(&header).unwrap()]).unwrap();
     drop(connection);
     assert!(
         destination
@@ -2182,9 +2229,8 @@ fn n1_inherited_j0_boundary_cannot_be_hidden_by_rewritten_selector_metadata() {
 #[test]
 fn current_head_rejects_stale_missing_and_nonexistent_pointers_without_changing_history() {
     for mutation in [
-        "UPDATE projection_head SET activation=1",
-        "UPDATE projection_head SET activation=99",
-        "DELETE FROM projection_head",
+        "UPDATE entries SET context=0,head=NULL WHERE context=3 AND record->>'$.activation.activation'=2",
+        "UPDATE entries SET record=json_set(record,'$.activation.activation',99) WHERE context=3 AND record->>'$.activation.activation'=2",
     ] {
         let (_root, store, cut) = n1_file_history(2);
         assert_eq!(
@@ -2204,12 +2250,12 @@ fn current_head_rejects_stale_missing_and_nonexistent_pointers_without_changing_
                 "PRAGMA foreign_keys=OFF; {mutation}; PRAGMA foreign_keys=ON;"
             ))
             .unwrap();
-        let historical = store
-            .projection_timeline_at_journal_cut(cut, ProjectionActivationId(0), 2)
-            .unwrap();
-        assert_eq!(historical.records.len(), 2);
-        assert_eq!(historical.records[0].activation.activation.0, 1);
-        assert_eq!(historical.records[1].activation.activation.0, 2);
+        assert!(
+            store
+                .projection_timeline_at_journal_cut(cut, ProjectionActivationId(0), 2)
+                .is_err(),
+            "{mutation}"
+        );
         assert!(store.projection_head().is_err(), "{mutation}");
         assert!(store.projected_history().is_err(), "{mutation}");
     }
@@ -2228,7 +2274,7 @@ fn timeline_complete_record_budget_returns_a_partial_page_before_decoding_the_ne
     let second_bytes = serde_json::to_vec(&second).unwrap().len();
     let connection = store.lock().unwrap();
     let raw_second: usize = connection.query_row(
-        "SELECT octet_length(candidate_json)+octet_length(activation_json)+octet_length(occupancy_json) FROM projection_checkpoints p JOIN projection_activations a USING(checkpoint_id) WHERE a.activation=2", [], |r| r.get(0)).unwrap();
+        "SELECT octet_length(candidate_json)+octet_length(activation_json)+octet_length(occupancy_json) FROM checkpoint_documents p JOIN checkpoint_heads a ON p.checkpoint_id=a.checkpoint_id AND p.scope=a.conversation_id WHERE a.activation=2", [], |r| r.get(0)).unwrap();
     assert!(raw_second < second_bytes);
     take_candidate_decodes();
     let page = timeline_page(
@@ -2299,7 +2345,7 @@ fn checkpoint_fingerprints_are_admitted_before_owned_materialization_and_body_de
         "0".repeat(64),
     ] {
         let (_root, store, _) = n1_file_history(2);
-        store.lock().unwrap().execute("UPDATE projection_checkpoints SET candidate_fingerprint=?1 WHERE checkpoint_id='P2'", [&corrupt]).unwrap();
+        store.lock().unwrap().execute("UPDATE document_revisions SET content=json_set(content,'$.fingerprint',?1) WHERE kind='checkpoint' AND key='P2'", [&corrupt]).unwrap();
         FINGERPRINT_MATERIALIZATIONS.with(|n| n.set(0));
         take_candidate_decodes();
         assert!(store.projection_head().is_err());
@@ -2397,7 +2443,7 @@ fn inherited_publication_then_local_commit_has_one_authoritative_current_head() 
     store
         .lock()
         .unwrap()
-        .execute("UPDATE projection_head SET activation=2", [])
+        .execute("UPDATE entries SET context=0,head=NULL WHERE context=3 AND record->>'$.activation.activation'=3", [])
         .unwrap();
     assert!(store.projection_head().is_err());
     assert_eq!(
@@ -2523,12 +2569,12 @@ fn receipt_and_parent_provenance_fingerprints_share_preallocation_admission() {
         });
     validate_current_dependencies(&store.lock().unwrap(), store.conversation_id(), &child).unwrap();
     for value in ["f".repeat(2 * 1024 * 1024), "a".repeat(63), "z".repeat(64)] {
-        store.lock().unwrap().execute("UPDATE projection_checkpoints SET candidate_fingerprint=?1 WHERE checkpoint_id='P1'", [&value]).unwrap();
+        store.lock().unwrap().execute("UPDATE document_revisions SET content=json_set(content,'$.fingerprint',?1) WHERE kind='checkpoint' AND key='P1'", [&value]).unwrap();
         store
             .lock()
             .unwrap()
             .execute(
-                "UPDATE compaction_operations SET candidate_fingerprint=?1 WHERE operation_id='O2'",
+                "UPDATE document_revisions SET content=json_set(content,'$.fingerprint',?1) WHERE kind='checkpoint' AND key='P2'",
                 [&value],
             )
             .unwrap();
@@ -2544,7 +2590,7 @@ fn receipt_and_parent_provenance_fingerprints_share_preallocation_admission() {
         );
         assert_eq!(FINGERPRINT_MATERIALIZATIONS.with(|n| n.replace(0)), 0);
     }
-    store.lock().unwrap().execute("UPDATE compaction_operations SET candidate_fingerprint=?1,receipt_digest=zeroblob(2097152) WHERE operation_id='O2'", [&second.fingerprint]).unwrap();
+    store.lock().unwrap().execute("UPDATE entries SET record=json_set(record,'$.activation_digest',hex(zeroblob(1048576))) WHERE context=3 AND event_operation_id='O2'", []).unwrap();
     assert!(
         store
             .projection_receipt(&CompactionOperationId::new("O2"), &second.fingerprint)
@@ -2559,7 +2605,7 @@ fn current_head_validation_is_bounded_by_publication_not_timeline_length() {
         .lock()
         .unwrap()
         .execute(
-            "UPDATE projection_activations SET activation_json='not-json' WHERE activation=1",
+            "UPDATE entries SET record=json_set(record,'$.activation.origin.conversation_id','foreign') WHERE context=3 AND record->>'$.activation.activation'=1",
             [],
         )
         .unwrap();
@@ -2582,7 +2628,7 @@ fn current_head_validation_is_bounded_by_publication_not_timeline_length() {
     store
         .lock()
         .unwrap()
-        .execute("UPDATE projection_head SET activation=1", [])
+        .execute("UPDATE entries SET context=0,head=NULL WHERE context=3 AND record->>'$.activation.activation'=66", [])
         .unwrap();
     assert!(store.projection_head().is_err());
     assert_eq!(take_candidate_decodes(), 0);

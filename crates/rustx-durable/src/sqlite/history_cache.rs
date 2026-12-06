@@ -17,7 +17,8 @@ struct MutationColumns {
     entry: i32,
     wire: i32,
     record: Vec<i32>,
-    activation: Vec<i32>,
+    document_kind: i32,
+    context: i32,
     bootstrap: Vec<i32>,
 }
 impl MutationColumns {
@@ -46,10 +47,16 @@ impl MutationColumns {
             record: columns("entries", |name| {
                 matches!(
                     name,
-                    "message_ordinal" | "wire_sequence" | "event_id" | "record"
+                    "message_ordinal"
+                        | "wire_sequence"
+                        | "event_id"
+                        | "record"
+                        | "context"
+                        | "head"
                 )
             }),
-            activation: columns("projection_activations", ordinary),
+            document_kind: columns("document_revisions", |name| name == "kind")[0],
+            context: columns("entries", |name| name == "context")[0],
             bootstrap: columns("bootstrap_identity", ordinary),
         }
     }
@@ -73,16 +80,20 @@ impl MutationColumns {
             Ok(ValueRef::Null) => false,
             _ => true,
         };
+        let head = |value| matches!(value, Ok(ValueRef::Integer(3)));
+        let checkpoint = |value| matches!(value, Ok(ValueRef::Text(b"checkpoint")));
         match (table, change) {
             ("entries", PreUpdateCase::Insert(new)) => {
-                relevant(new.get_new_column_value(self.entry), &watched.frontier)
+                head(new.get_new_column_value(self.context))
+                    || relevant(new.get_new_column_value(self.entry), &watched.frontier)
                     || relevant(
                         new.get_new_column_value(self.wire),
                         &watched.journal_frontier,
                     )
             }
             ("entries", PreUpdateCase::Delete(old)) => {
-                relevant(old.get_old_column_value(self.entry), &watched.frontier)
+                head(old.get_old_column_value(self.context))
+                    || relevant(old.get_old_column_value(self.entry), &watched.frontier)
                     || relevant(
                         old.get_old_column_value(self.wire),
                         &watched.journal_frontier,
@@ -95,7 +106,9 @@ impl MutationColumns {
                     new_value_accessor: new,
                 },
             ) => {
-                (relevant(old.get_old_column_value(self.entry), &watched.frontier)
+                (head(old.get_old_column_value(self.context))
+                    || head(new.get_new_column_value(self.context))
+                    || relevant(old.get_old_column_value(self.entry), &watched.frontier)
                     || relevant(new.get_new_column_value(self.entry), &watched.frontier)
                     || relevant(
                         old.get_old_column_value(self.wire),
@@ -113,30 +126,31 @@ impl MutationColumns {
                     })
             }
             (
-                "projection_activations" | "bootstrap_identity",
+                "bootstrap_identity",
+                PreUpdateCase::Update {
+                    old_value_accessor: old,
+                    new_value_accessor: new,
+                },
+            ) => self.bootstrap.iter().any(|i| {
+                match (old.get_old_column_value(*i), new.get_new_column_value(*i)) {
+                    (Ok(a), Ok(b)) => a != b,
+                    _ => true,
+                }
+            }),
+            ("document_revisions", PreUpdateCase::Delete(old)) => {
+                checkpoint(old.get_old_column_value(self.document_kind))
+            }
+            (
+                "document_revisions",
                 PreUpdateCase::Update {
                     old_value_accessor: old,
                     new_value_accessor: new,
                 },
             ) => {
-                let columns = if table == "projection_activations" {
-                    &self.activation
-                } else {
-                    &self.bootstrap
-                };
-                columns.iter().any(|i| {
-                    match (old.get_old_column_value(*i), new.get_new_column_value(*i)) {
-                        (Ok(a), Ok(b)) => a != b,
-                        _ => true,
-                    }
-                })
+                checkpoint(old.get_old_column_value(self.document_kind))
+                    || checkpoint(new.get_new_column_value(self.document_kind))
             }
-            ("projection_head" | "projection_checkpoints", PreUpdateCase::Insert(_)) => {
-                table == "projection_head"
-            }
-            ("projection_activations" | "bootstrap_identity", PreUpdateCase::Delete(_))
-            | ("projection_head" | "projection_checkpoints", _)
-            | (_, PreUpdateCase::Unknown) => true,
+            ("bootstrap_identity", PreUpdateCase::Delete(_)) | (_, PreUpdateCase::Unknown) => true,
             _ => false,
         }
     }

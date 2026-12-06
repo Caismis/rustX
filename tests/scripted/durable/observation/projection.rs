@@ -277,7 +277,7 @@ fn t10_t12_t19_projection_display_holes_and_tamper_do_not_change_native_checkpoi
     store
         .initialize(&[user_message("header-fault-original", "original")])
         .unwrap();
-    store.lock().unwrap().execute_batch("CREATE TEMP TRIGGER refuse_projection_header BEFORE UPDATE OF observation_header ON projection_activations BEGIN SELECT RAISE(FAIL,'optional projection header'); END;").unwrap();
+    store.lock().unwrap().execute_batch("CREATE TEMP TRIGGER refuse_projection_header BEFORE UPDATE OF record ON entries WHEN NEW.context=3 AND NEW.record->'$.observation_header' IS NOT OLD.record->'$.observation_header' BEGIN SELECT RAISE(FAIL,'optional projection header'); END;").unwrap();
     let receipt = store
         .commit_projection(observation_projection_input(&store, "header-fault"))
         .unwrap();
@@ -304,23 +304,23 @@ fn t10_t12_t19_projection_display_holes_and_tamper_do_not_change_native_checkpoi
         .observation_projection_head(next.completed.sequence)
         .unwrap()
         .unwrap();
-    let bytes: Vec<u8> = store
+    let bytes: String = store
         .lock()
         .unwrap()
         .query_row(
-            "SELECT observation_header FROM projection_activations WHERE activation=2",
+            "SELECT observation_header FROM checkpoint_heads WHERE activation=2",
             [],
             |row| row.get(0),
         )
         .unwrap();
-    let mut changed: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    let mut changed: serde_json::Value = serde_json::from_str(&bytes).unwrap();
     changed["original_items"] = serde_json::json!(999);
     store
         .lock()
         .unwrap()
         .execute(
-            "UPDATE projection_activations SET observation_header=?1 WHERE activation=2",
-            [serde_json::to_vec(&changed).unwrap()],
+            "UPDATE entries SET record=json_set(record,'$.observation_header',json(?1)) WHERE context=3 AND record->>'$.activation.activation'=2",
+            [serde_json::to_string(&changed).unwrap()],
         )
         .unwrap();
     assert!(
@@ -328,7 +328,7 @@ fn t10_t12_t19_projection_display_holes_and_tamper_do_not_change_native_checkpoi
             .observation_projection_head(next.completed.sequence)
             .is_err()
     );
-    store.lock().unwrap().execute_batch("PRAGMA ignore_check_constraints=ON; UPDATE projection_activations SET observation_header=zeroblob(4000000) WHERE activation=2; PRAGMA ignore_check_constraints=OFF;").unwrap();
+    store.lock().unwrap().execute_batch("UPDATE entries SET record=json_set(record,'$.observation_header',hex(zeroblob(2000000))) WHERE context=3 AND record->>'$.activation.activation'=2;").unwrap();
     observation_projection::take_read_work();
     assert!(
         store
@@ -343,7 +343,7 @@ fn t10_t12_t19_projection_display_holes_and_tamper_do_not_change_native_checkpoi
         .lock()
         .unwrap()
         .execute(
-            "UPDATE projection_activations SET observation_header=?1 WHERE activation=2",
+            "UPDATE entries SET record=json_set(record,'$.observation_header',json(?1)) WHERE context=3 AND record->>'$.activation.activation'=2",
             [bytes],
         )
         .unwrap();
@@ -408,7 +408,7 @@ fn t10_t12_t19_uncertain_projection_receipt_retains_the_original_publication_cut
         .lock()
         .unwrap()
         .execute(
-            "UPDATE compaction_operations SET observation_receipt=NULL WHERE operation_id=?1",
+            "UPDATE entries SET record=json_remove(record,'$.publication') WHERE context=3 AND event_operation_id=?1",
             [operation.as_str()],
         )
         .unwrap();
@@ -426,7 +426,7 @@ fn t10_t19_projection_publication_evidence_fault_preserves_confirmed_native_rece
     store
         .initialize(&[user_message("publication-fault", "original")])
         .unwrap();
-    store.lock().unwrap().execute_batch("CREATE TEMP TRIGGER refuse_original_publication BEFORE UPDATE OF observation_receipt ON compaction_operations BEGIN SELECT RAISE(FAIL,'optional original publication'); END;").unwrap();
+    store.lock().unwrap().execute_batch("CREATE TEMP TRIGGER refuse_original_publication BEFORE UPDATE OF record ON entries WHEN NEW.context=3 AND NEW.record->'$.publication' IS NOT OLD.record->'$.publication' BEGIN SELECT RAISE(FAIL,'optional original publication'); END;").unwrap();
     let input = observation_projection_input(&store, "publication-evidence-fault");
     let operation = input.operation_id.clone();
     let fingerprint = input.candidate.fingerprint();

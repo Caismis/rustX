@@ -557,22 +557,20 @@ fn inherit_projections(
         .zip(mapped)
         .map(|(a, b)| (a.id().clone(), b))
         .collect();
-    let ids: BTreeMap<_, _> = projections
-        .iter()
-        .filter(|p| {
-            p.candidate.base_frontier.0 <= mapped.len() as u64
-                && p.activation.ledger.0 <= mapped.len() as u64
-        })
-        .map(|p| {
-            (
-                p.candidate.checkpoint_id.clone(),
+    let eligible = |p: &&crate::durable::projection::ProjectionCheckpoint| {
+        p.candidate.base_frontier.0 <= mapped.len() as u64
+            && p.activation.ledger.0 <= mapped.len() as u64
+    };
+    let mut ids = BTreeMap::new();
+    for projection in projections.iter().filter(eligible) {
+        ids.entry(projection.candidate.checkpoint_id.clone())
+            .or_insert_with(|| {
                 crate::runtime::identity::CheckpointId::new(format!(
                     "{destination}-checkpoint-{}",
-                    p.activation.activation.0
-                )),
-            )
-        })
-        .collect();
+                    projection.activation.activation.0
+                ))
+            });
+    }
     let installation =
         crate::runtime::identity::LineageInstallationId::new(format!("installation:{destination}"));
     let mut fingerprints = BTreeMap::new();
@@ -591,10 +589,7 @@ fn inherit_projections(
         *reference = CanonicalMessageRef::of(destination, message);
         Ok(())
     };
-    for source in projections
-        .iter()
-        .filter(|p| ids.contains_key(&p.candidate.checkpoint_id))
-    {
+    for source in projections.iter().filter(eligible) {
         let mut checkpoint = source.clone();
         // Coverage coordinates are authenticated in the source Conversation's
         // projection domain. A copied checkpoint is a new opaque root until

@@ -161,15 +161,7 @@ impl Owner {
                     }
                 })
             }),
-            (_, PreUpdateCase::Unknown)
-            | (
-                "entries"
-                | "rustx_store"
-                | "projection_head"
-                | "projection_checkpoints"
-                | "projection_activations",
-                _,
-            ) => true,
+            (_, PreUpdateCase::Unknown) | ("entries" | "rustx_store", _) => true,
             _ => false,
         };
         if invalidates

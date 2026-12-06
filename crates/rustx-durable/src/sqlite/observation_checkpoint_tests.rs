@@ -159,7 +159,7 @@ fn checkpoint_head_keeps_projection_and_occupancy_at_the_same_historical_cut() {
         .lock()
         .unwrap()
         .execute(
-            "UPDATE projection_activations SET observation_header=x'7b'",
+            "UPDATE entries SET record=json_set(record,'$.observation_header','{') WHERE context=3",
             [],
         )
         .unwrap();

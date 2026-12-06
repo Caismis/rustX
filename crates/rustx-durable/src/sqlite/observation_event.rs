@@ -362,8 +362,7 @@ fn mandatory_capture(
     let event_kind = native_kind(&event.event);
     let mut value = serde_json::json!({"type":event_kind});
     terminal_fields(connection, event, &mut value, execution, pending.is_some())?;
-    let occupancy =
-        super::observation_occupancy::witness_with_pending(connection, event, pending.is_some())?;
+    let occupancy = super::observation_occupancy::witness(connection, event)?;
     let missing = matches!(
         event.event,
         rustx_types::events::types::RuntimeEvent::CompactionCompleted { .. }
@@ -637,8 +636,7 @@ fn capture_with_paths(
         .as_object()
         .cloned()
         .ok_or_else(|| storage("native witness semantic header unavailable"))?;
-    let occupancy =
-        super::observation_occupancy::witness_with_pending(connection, event, pending.is_some())?;
+    let occupancy = super::observation_occupancy::witness(connection, event)?;
     let missing = matches!(
         event.event,
         rustx_types::events::types::RuntimeEvent::CompactionCompleted { .. }

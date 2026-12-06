@@ -190,8 +190,8 @@ impl ProjectionStore for SqliteConversationStore {
         self.read_transaction(|transaction| {
             compaction_resources::validate(transaction, &self.conversation_id, cut, limits)?;
             let bytes:Option<u64>=transaction.query_row(
-                "SELECT octet_length(c.candidate_json)+octet_length(a.activation_json)+coalesce(octet_length(c.occupancy_json),0) FROM projection_checkpoints c JOIN projection_activations a ON a.checkpoint_id=c.checkpoint_id WHERE c.checkpoint_id=?1 AND a.activation<=?2",
-                params![id.as_str(),seq_to_i64(cut.projection_activation.0)?],|row|row.get(0),
+                "SELECT octet_length(c.candidate_json)+octet_length(a.activation_json)+coalesce(octet_length(c.occupancy_json),0) FROM checkpoint_documents c JOIN checkpoint_heads a ON a.position=c.position AND a.checkpoint_id=c.checkpoint_id AND a.conversation_id=c.scope WHERE c.checkpoint_id=?1 AND a.activation<=?2 AND c.scope=?3",
+                params![id.as_str(),seq_to_i64(cut.projection_activation.0)?,self.conversation_id.as_str()],|row|row.get(0),
             ).optional().map_err(|e|storage(e.to_string()))?;
             let bytes = bytes.ok_or_else(|| {
                 ConversationStoreError::InvalidReference(

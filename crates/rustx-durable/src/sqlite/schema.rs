@@ -483,39 +483,6 @@ pub fn create_schema(connection: &mut Connection) -> Result<(), ConversationStor
                 projection_count INTEGER NOT NULL DEFAULT 0 CHECK(projection_count>=0),
                 projection_digest TEXT NOT NULL DEFAULT ''
             );
-            CREATE TABLE IF NOT EXISTS projection_checkpoints (
-                checkpoint_id TEXT PRIMARY KEY,
-                candidate_fingerprint TEXT NOT NULL,
-                candidate_json TEXT NOT NULL,
-                occupancy_json TEXT NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS projection_activations (
-                activation INTEGER PRIMARY KEY CHECK(activation>0),
-                checkpoint_id TEXT NOT NULL REFERENCES projection_checkpoints(checkpoint_id),
-                ledger_frontier INTEGER NOT NULL CHECK(ledger_frontier>=0),
-                visible_journal INTEGER NOT NULL CHECK(visible_journal>=0),
-                installation_id TEXT,
-                header_digest TEXT NOT NULL,
-                activation_digest TEXT NOT NULL,
-                observation_header_witness BLOB CHECK(observation_header_witness IS NULL OR length(observation_header_witness)=32),
-                observation_header BLOB CHECK(observation_header IS NULL OR length(observation_header)<=16384),
-                activation_json TEXT NOT NULL,
-                CHECK((installation_id IS NULL AND visible_journal>0) OR (installation_id IS NOT NULL AND visible_journal=0))
-            );
-            CREATE INDEX IF NOT EXISTS projection_ledger_idx ON projection_activations(ledger_frontier,activation);
-            CREATE UNIQUE INDEX IF NOT EXISTS projection_checkpoint_idx ON projection_activations(checkpoint_id);
-            CREATE TABLE IF NOT EXISTS projection_head (
-                id INTEGER PRIMARY KEY CHECK(id=1),
-                activation INTEGER NOT NULL REFERENCES projection_activations(activation)
-            );
-            CREATE TABLE IF NOT EXISTS compaction_operations (
-                observation_receipt_witness BLOB CHECK(observation_receipt_witness IS NULL OR length(observation_receipt_witness)=32),
-                observation_receipt BLOB CHECK(observation_receipt IS NULL OR length(observation_receipt)<=65536),
-                operation_id TEXT PRIMARY KEY,
-                candidate_fingerprint TEXT NOT NULL,
-                receipt_digest TEXT NOT NULL,
-                receipt_json TEXT NOT NULL
-            );
 
             CREATE UNIQUE INDEX IF NOT EXISTS rustx_store_conversation_idx ON rustx_store(conversation_id COLLATE BINARY);
             CREATE TABLE IF NOT EXISTS lifecycle_state (

@@ -1246,14 +1246,20 @@ fn stale_projection_head_rejects_request_start_without_snapshot_or_context_admis
     store
         .lock()
         .unwrap()
-        .execute("UPDATE projection_head SET activation=1", [])
+        .execute(
+            "UPDATE entries SET context=0,head=NULL WHERE record->>'$.activation.activation'=2",
+            [],
+        )
         .unwrap();
     let before = store.load_canonical().unwrap();
     let events = store.read_events(None, 64).unwrap().events;
     let error = store
         .commit_model_turn_start(std::slice::from_ref(&context), &snapshot, Utc::now())
         .unwrap_err();
-    assert!(error.to_string().contains("Projection Head"), "{error}");
+    assert!(
+        matches!(error, ConversationStoreError::InvalidReference(_)),
+        "{error}"
+    );
     assert_eq!(store.load_canonical().unwrap(), before);
     let after = store.read_events(None, 64).unwrap().events;
     assert_eq!(after, events);
@@ -1280,7 +1286,7 @@ fn stale_projection_head_rejects_request_start_without_snapshot_or_context_admis
     store
         .lock()
         .unwrap()
-        .execute("UPDATE projection_head SET activation=2", [])
+        .execute("UPDATE entries SET context=3,head=(SELECT position FROM entries WHERE message_ordinal=1) WHERE record->>'$.activation.activation'=2", [])
         .unwrap();
     store
         .commit_model_turn_start(std::slice::from_ref(&context), &snapshot, Utc::now())

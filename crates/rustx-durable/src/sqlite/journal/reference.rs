@@ -20,7 +20,7 @@ use crate::sqlite::request::{
     reconstruct_request_start_reference, validate_request_start_metadata,
 };
 use crate::sqlite::statements::FixedStatements;
-use crate::sqlite::{decode, projection, storage};
+use crate::sqlite::{decode, storage};
 use crate::{ConversationStoreError, InboundDraft};
 use rusqlite::{Transaction, params};
 use rustx_types::events::interaction::{
@@ -897,18 +897,10 @@ pub fn validate_event_reference_with_requests(
                 ));
             }
         }
-        RuntimeEvent::CompactionCompleted {
-            checkpoint_id,
-            activation_id,
-            generation,
-            ..
-        } => {
-            let activation = projection::completion_activation(transaction, checkpoint_id)?;
-            if activation.activation != *activation_id || *generation != activation_id.0 {
-                return Err(ConversationStoreError::InvalidReference(
-                    "compaction completion differs from atomic projection activation".into(),
-                ));
-            }
+        RuntimeEvent::CompactionCompleted { .. } => {
+            return Err(ConversationStoreError::InvalidReference(
+                "compaction completion requires its atomic projection activation".into(),
+            ));
         }
         RuntimeEvent::ModelRequestStarted { owner, .. } => match owner {
             ModelRequestOwner::Agent { .. } => {

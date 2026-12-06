@@ -130,7 +130,7 @@ fn candidate(
     ConversationStoreError,
 > {
     let row: Option<(Option<String>, Option<String>, Option<String>)> = connection.query_row(
-        "SELECT CASE WHEN octet_length(candidate_fingerprint)=64 THEN CASE WHEN typeof(candidate_fingerprint)='text' AND length(candidate_fingerprint)=64 AND candidate_fingerprint NOT GLOB '*[^0-9a-f]*' THEN candidate_fingerprint END END,CASE WHEN octet_length(candidate_json)<=8388608 THEN candidate_json END,CASE WHEN octet_length(occupancy_json)<=1048576 THEN occupancy_json END FROM projection_checkpoints WHERE checkpoint_id=?1", [id.as_str()], |row| {
+        "SELECT CASE WHEN octet_length(candidate_fingerprint)=64 THEN CASE WHEN typeof(candidate_fingerprint)='text' AND length(candidate_fingerprint)=64 AND candidate_fingerprint NOT GLOB '*[^0-9a-f]*' THEN candidate_fingerprint END END,CASE WHEN octet_length(candidate_json)<=8388608 THEN candidate_json END,CASE WHEN octet_length(occupancy_json)<=1048576 THEN occupancy_json END FROM checkpoint_documents WHERE checkpoint_id=?1 AND scope=(SELECT conversation_id FROM rustx_store WHERE id=1)", [id.as_str()], |row| {
             let fingerprint = admitted_fingerprint(row, 0)?;
             Ok((fingerprint, row.get(1)?, row.get(2)?))
         })
@@ -203,7 +203,7 @@ pub fn eligibility_header(
     #[cfg(any(test, feature = "test-hooks"))]
     HEADER_READS.with(|n| n.set(n.get() + 1));
     let row: Option<Row> = connection.query_row(
-        "SELECT CASE WHEN octet_length(checkpoint_id)<=1024 THEN checkpoint_id END,ledger_frontier,visible_journal,CASE WHEN octet_length(installation_id)<=1024 THEN installation_id END,installation_id IS NOT NULL,CASE WHEN octet_length(header_digest)=64 THEN header_digest END FROM projection_activations WHERE activation=?1",
+        "SELECT CASE WHEN octet_length(checkpoint_id)<=1024 THEN checkpoint_id END,ledger_frontier,visible_journal,CASE WHEN octet_length(installation_id)<=1024 THEN installation_id END,installation_id IS NOT NULL,CASE WHEN octet_length(header_digest)=64 THEN header_digest END FROM checkpoint_heads WHERE activation=?1",
         [seq_to_i64(id)?], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?)),
     ).optional().map_err(|e| sqlite_error(&e, e.to_string()))?;
     let (checkpoint, ledger, journal, installation, installed, integrity) =
@@ -227,10 +227,27 @@ pub fn eligibility_header(
     }
     Ok(header)
 }
-fn persist_activation(
-    connection: &Connection,
+#[derive(serde::Serialize)]
+struct HeadRecord<'a> {
+    activation: &'a ProjectionActivation,
+    activation_digest: String,
+    header_digest: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    operation_fingerprint: Option<&'a str>,
+}
+
+pub(super) fn encode_head(
     activation: &ProjectionActivation,
-) -> Result<(), ConversationStoreError> {
+    operation_fingerprint: &str,
+) -> Result<String, ConversationStoreError> {
+    let mut record = head_record(activation)?;
+    record.operation_fingerprint = Some(operation_fingerprint);
+    encode(&record, "checkpoint head")
+}
+
+fn head_record(
+    activation: &ProjectionActivation,
+) -> Result<HeadRecord<'_>, ConversationStoreError> {
     if activation.checkpoint_id.as_str().len() > 1024
         || activation
             .destination_installation
@@ -239,7 +256,6 @@ fn persist_activation(
     {
         return Err(invalid("projection header identity exceeds bound"));
     }
-    let json = encode(activation, "projection activation")?;
     let header = EligibilityHeader {
         id: activation.activation.0,
         checkpoint: activation.checkpoint_id.to_string(),
@@ -254,10 +270,67 @@ fn persist_activation(
             .as_ref()
             .map(ToString::to_string),
     };
-    connection.execute(
-        "INSERT INTO projection_activations(activation,checkpoint_id,ledger_frontier,visible_journal,installation_id,activation_json,activation_digest,header_digest) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
-        params![seq_to_i64(header.id)?,header.checkpoint,seq_to_i64(header.ledger)?,seq_to_i64(header.journal)?,header.installation,json,digest(&json),header_digest(&header)?],
-    ).map_err(|e|storage(e.to_string()))?;
+    let json = encode(activation, "projection activation")?;
+    Ok(HeadRecord {
+        activation,
+        activation_digest: digest(&json),
+        header_digest: header_digest(&header)?,
+        operation_fingerprint: None,
+    })
+}
+
+fn covered_position(
+    connection: &Connection,
+    base: LedgerFrontier,
+) -> Result<u64, ConversationStoreError> {
+    if base.0 == 0 {
+        return Ok(0);
+    }
+    connection
+        .query_row_cached(
+            "SELECT position FROM entries WHERE message_ordinal=?1",
+            [base.0],
+            |row| row.get(0),
+        )
+        .map_err(|error| sqlite_error(&error, error.to_string()))
+}
+
+fn store_checkpoint(
+    transaction: &Transaction<'_>,
+    scope: &ConversationId,
+    candidate: &CheckpointCandidate,
+    fingerprint: &str,
+    occupancy: Option<&rustx_types::context::occupancy::ContextOccupancy>,
+) -> Result<(), ConversationStoreError> {
+    #[derive(serde::Serialize)]
+    struct Content<'a> {
+        candidate: &'a CheckpointCandidate,
+        fingerprint: &'a str,
+        occupancy: Option<&'a rustx_types::context::occupancy::ContextOccupancy>,
+    }
+    let document = encode(
+        &Content {
+            candidate,
+            fingerprint,
+            occupancy,
+        },
+        "checkpoint",
+    )?;
+    let position = transaction
+        .query_row_cached(
+            "SELECT coalesce(max(position),0)+1 FROM entries",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|error| sqlite_error(&error, error.to_string()))?;
+    crate::records::documents::create_document_base(
+        transaction,
+        scope.as_str(),
+        "checkpoint",
+        candidate.checkpoint_id.as_str(),
+        Some(position),
+        &document,
+    )?;
     Ok(())
 }
 fn inherited_count_digest(history: &str, count: u64) -> String {
@@ -367,52 +440,6 @@ fn journal_frontier(connection: &Connection, through: u64) -> Result<u64, Conver
     journal_frontier_from_completion(connection, through, completion_at(connection, through)?)
 }
 
-/// The current append has not inserted its native row yet. Its typed completion
-/// replaces only that self-row extraction; all persisted activation, inherited
-/// installation and successor authority checks remain identical.
-pub fn pending_completion_head_id(
-    connection: &Connection,
-    event: &RuntimeEventEnvelope,
-) -> Result<u64, ConversationStoreError> {
-    let RuntimeEvent::CompactionCompleted {
-        activation_id,
-        checkpoint_id,
-        generation,
-        ..
-    } = &event.event
-    else {
-        return Err(invalid("not a projection completion fact"));
-    };
-    let local: bool = connection
-        .query_row_cached(
-            "SELECT conversation_id=?1 FROM rustx_store WHERE id=1",
-            [event.conversation_id.as_str()],
-            |row| row.get(0),
-        )
-        .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-    if !local
-        || event.conversation_id.as_str().len() > 128
-        || checkpoint_id.as_str().len() > 1024
-        || activation_id.0 != *generation
-        || activation_id.0 == 0
-    {
-        return Err(invalid(
-            "foreign or incompatible projection completion fact",
-        ));
-    }
-    journal_frontier_from_completion(
-        connection,
-        event.sequence,
-        Some(CompletionEvidence {
-            sequence: event.sequence,
-            conversation_id: event.conversation_id.clone(),
-            activation_id: *activation_id,
-            checkpoint_id: checkpoint_id.clone(),
-            generation: *generation,
-        }),
-    )
-}
-
 fn journal_frontier_from_completion(
     connection: &Connection,
     through: u64,
@@ -448,7 +475,7 @@ fn journal_frontier_from_completion(
     }
     let last: u64 = connection
         .query_row_cached(
-            "SELECT coalesce(max(activation),0) FROM projection_activations",
+            "SELECT coalesce(max(activation),0) FROM checkpoint_heads",
             [],
             |r| r.get(0),
         )
@@ -484,7 +511,7 @@ pub fn selected_frontier(
         return Ok(through);
     }
     let id: Option<u64> = connection.query_row(
-        "SELECT activation FROM projection_activations INDEXED BY projection_ledger_idx WHERE ledger_frontier<=?1 ORDER BY ledger_frontier DESC,activation DESC LIMIT 1",
+        "SELECT activation FROM checkpoint_heads WHERE ledger_frontier<=?1 ORDER BY ledger_frontier DESC,activation DESC LIMIT 1",
         [seq_to_i64(ledger.0)?],|r|r.get(0),
     ).optional().map_err(|e| sqlite_error(&e, e.to_string()))?;
     let id = id.unwrap_or(0);
@@ -519,7 +546,7 @@ fn activation_content(
 ) -> Result<ProjectionActivation, ConversationStoreError> {
     let header = eligibility_header(connection, id.0)?;
     let (json,payload_digest): (Option<String>,Option<String>) = connection.query_row(
-        "SELECT CASE WHEN octet_length(activation_json)<=1048576 THEN activation_json END,CASE WHEN octet_length(activation_digest)=64 THEN activation_digest END FROM projection_activations WHERE activation=?1",[seq_to_i64(id.0)?],|r|Ok((r.get(0)?,r.get(1)?)),
+        "SELECT CASE WHEN octet_length(activation_json)<=1048576 THEN activation_json END,CASE WHEN octet_length(activation_digest)=64 THEN activation_digest END FROM checkpoint_heads WHERE activation=?1",[seq_to_i64(id.0)?],|r|Ok((r.get(0)?,r.get(1)?)),
     ).map_err(|e|storage(e.to_string()))?;
     let json = json.ok_or_else(|| invalid("oversized expected projection activation"))?;
     #[cfg(any(test, feature = "test-hooks"))]
@@ -565,42 +592,30 @@ pub fn activation_at(
     }
     Ok(activation)
 }
-/// Write-side reference validation precedes insertion of this very completion
-/// fact. It checks the same payload plus the transaction's allocated Journal slot;
-/// read-side validation instead requires the already committed fact.
-pub fn completion_activation(
-    connection: &Connection,
-    id: &CheckpointId,
-) -> Result<ProjectionActivation, ConversationStoreError> {
-    let activation = activation_content(
-        connection,
-        ProjectionActivationId(activation_number(connection, id.as_str())?),
-    )?;
-    candidate(connection, id)?;
-    let (next, scope): (u64, String) = connection
-        .query_row(
-            "SELECT next_event_sequence+1,conversation_id FROM rustx_store WHERE id=1",
-            [],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .map_err(|e| storage(e.to_string()))?;
-    if activation.destination_installation.is_some()
-        || activation.origin.completed_journal.0 != next
-        || activation.origin.conversation_id.as_str() != scope
-    {
-        return Err(invalid(
-            "activation does not own the pending completion slot",
-        ));
-    }
-    Ok(activation)
-}
-
 fn activated(
     connection: &Connection,
     activation: u64,
 ) -> Result<ProjectionCheckpoint, ConversationStoreError> {
     let activation = activation_at(connection, ProjectionActivationId(activation))?;
     let (candidate, fingerprint, occupancy) = candidate(connection, &activation.checkpoint_id)?;
+    let (position, covered, document): (u64, u64, u64) = connection
+        .query_row_cached(
+            "SELECT a.position,a.head,d.position FROM checkpoint_heads a JOIN checkpoint_documents d ON d.scope=a.conversation_id AND d.checkpoint_id=a.checkpoint_id WHERE a.activation=?1",
+            [activation.activation.0],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .map_err(|error| sqlite_error(&error, error.to_string()))?;
+    // The resource API still pages by message ordinal in this slice. Message
+    // ordinals preserve entry order, so translating the covered position gives
+    // the same exclusive lower bound without walking intervening Journal facts.
+    if document > position
+        || covered >= position
+        || covered != covered_position(connection, candidate.base_frontier)?
+    {
+        return Err(invalid(
+            "checkpoint head disagrees with its covered position",
+        ));
+    }
     Ok(ProjectionCheckpoint {
         candidate,
         fingerprint,
@@ -608,71 +623,52 @@ fn activated(
         occupancy,
     })
 }
-fn activation_number(connection: &Connection, id: &str) -> Result<u64, ConversationStoreError> {
-    let n: i64 = connection
-        .query_row(
-            "SELECT activation FROM projection_activations WHERE checkpoint_id=?1",
-            [id],
-            |r| r.get(0),
+fn first_activation(
+    connection: &Connection,
+    id: &CheckpointId,
+) -> Result<Option<u64>, ConversationStoreError> {
+    connection
+        .query_row_cached(
+            "SELECT a.activation FROM checkpoint_documents d JOIN checkpoint_heads a ON a.position=d.position AND a.conversation_id=d.scope WHERE d.checkpoint_id=?1 AND d.scope=(SELECT conversation_id FROM rustx_store WHERE id=1) AND a.checkpoint_id=d.checkpoint_id",
+            [id.as_str()],
+            |row| row.get(0),
         )
-        .map_err(|e| storage(e.to_string()))?;
-    nonnegative(n, "projection activation")
+        .optional()
+        .map_err(|error| sqlite_error(&error, error.to_string()))
+}
+
+pub fn latest_activation(connection: &Connection) -> Result<u64, ConversationStoreError> {
+    connection
+        .query_row_cached(
+            "SELECT coalesce(max(activation),0) FROM checkpoint_heads",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|error| sqlite_error(&error, error.to_string()))
 }
 
 pub fn head(
     connection: &Connection,
 ) -> Result<Option<ProjectionCheckpoint>, ConversationStoreError> {
-    let n: Option<i64> = connection
-        .query_row_cached(
-            "SELECT activation FROM projection_head WHERE id=1",
-            [],
-            |r| r.get(0),
-        )
-        .optional()
-        .map_err(|e| storage(e.to_string()))?;
-    // Publication authority is the committed Journal plus the immutable
-    // inherited installation prefix. A valid historical activation alone cannot
-    // authorize the current pointer (including a rollback to an older head).
-    let published = journal_frontier(connection, i64::MAX as u64)?;
-    let selected = n.map(|n| nonnegative(n, "projection head")).transpose()?;
-    if selected != (published > 0).then_some(published) {
-        return Err(invalid(
-            "Projection Head disagrees with latest durable publication",
-        ));
-    }
-    selected.map(|n| activated(connection, n)).transpose()
+    at_journal_cut(connection, i64::MAX as u64)
 }
-/// Finite selector used when the request needs only current head identity.
-/// Payload integrity is still checked by cold selection, or by the existing
-/// owner/epoch certificate before warm selection can avoid that materialization.
+
 pub fn current_checkpoint_id(
     connection: &Connection,
 ) -> Result<Option<CheckpointId>, ConversationStoreError> {
-    let selected: Option<u64> = connection
-        .query_row_cached(
-            "SELECT activation FROM projection_head WHERE id=1",
-            [],
-            |r| r.get(0),
-        )
-        .optional()
-        .map_err(|e| storage(e.to_string()))?;
-    let published = journal_frontier(connection, i64::MAX as u64)?;
-    if selected != (published > 0).then_some(published) {
-        return Err(invalid(
-            "Projection Head disagrees with latest durable publication",
-        ));
+    let id = journal_frontier(connection, i64::MAX as u64)?;
+    if id == 0 {
+        return Ok(None);
     }
-    selected
-        .map(|id| {
-            eligibility_header(connection, id).map(|header| CheckpointId::new(header.checkpoint))
-        })
-        .transpose()
+    eligibility_header(connection, id).map(|header| Some(CheckpointId::new(header.checkpoint)))
 }
 pub fn checkpoint(
     connection: &Connection,
     id: &CheckpointId,
 ) -> Result<ProjectionCheckpoint, ConversationStoreError> {
-    activated(connection, activation_number(connection, id.as_str())?)
+    let activation = first_activation(connection, id)?
+        .ok_or_else(|| invalid(format!("missing checkpoint {id}")))?;
+    activated(connection, activation)
 }
 pub fn timeline(
     connection: &Connection,
@@ -760,7 +756,7 @@ pub fn timeline_prefix(
         // Count the complete persisted record encoding, including field names,
         // punctuation and the quoted fingerprint. The writer stores compact
         // serde JSON; no body or second encoded copy is needed for admission.
-        let columns: usize = connection.query_row("SELECT octet_length(candidate_json)+octet_length(candidate_fingerprint)+octet_length(activation_json)+octet_length(occupancy_json) FROM projection_activations a JOIN projection_checkpoints p ON a.checkpoint_id=p.checkpoint_id WHERE activation=?1",[seq_to_i64(id)?],|r|r.get(0)).map_err(|e|storage(e.to_string()))?;
+        let (columns, first): (usize, bool) = connection.query_row("SELECT octet_length(candidate_json)+octet_length(candidate_fingerprint)+octet_length(activation_json)+octet_length(occupancy_json), a.position=p.position FROM checkpoint_heads a JOIN checkpoint_documents p ON a.checkpoint_id=p.checkpoint_id AND p.scope=a.conversation_id WHERE activation=?1",[seq_to_i64(id)?],|r|Ok((r.get(0)?,r.get(1)?))).map_err(|e|storage(e.to_string()))?;
         let bytes = columns
             .checked_add(ENVELOPE_BYTES)
             .ok_or_else(|| invalid("projection record byte overflow"))?;
@@ -773,12 +769,13 @@ pub fn timeline_prefix(
             ));
         }
         let value = activated(connection, id)?;
-        if value
-            .candidate
-            .expected_head
-            .as_ref()
-            .map(CheckpointId::as_str)
-            != predecessor.as_ref().map(|p| p.checkpoint.as_str())
+        if first
+            && value
+                .candidate
+                .expected_head
+                .as_ref()
+                .map(CheckpointId::as_str)
+                != predecessor.as_ref().map(|p| p.checkpoint.as_str())
         {
             return Err(invalid("missing historical projection predecessor"));
         }
@@ -793,46 +790,73 @@ pub fn timeline_prefix(
     Ok(page)
 }
 
+fn completed_operation(
+    connection: &Connection,
+    id: &CompactionOperationId,
+) -> Result<Option<(RuntimeEventEnvelope, ProjectionActivationId, String)>, ConversationStoreError>
+{
+    let row: Option<(Option<String>, Option<String>)> = connection.query_row_cached(
+        "SELECT CASE WHEN octet_length(event_json)<=1048576 THEN event_json END,
+                CASE WHEN octet_length(record->>'$.operation_fingerprint')=64 THEN record->>'$.operation_fingerprint' END
+         FROM entries INDEXED BY entries_journal_compaction_operation_kind_idx
+         WHERE event_operation_id=?1 AND event_kind='compaction_completed' ORDER BY wire_sequence DESC LIMIT 1",
+        [id.as_str()], |row| Ok((row.get(0)?,row.get(1)?)),
+    ).optional().map_err(|error| sqlite_error(&error, error.to_string()))?;
+    row.map(|(json, fingerprint)| {
+        let event: RuntimeEventEnvelope = decode(
+            &json.ok_or_else(|| invalid("oversized compaction completion"))?,
+            "compaction completion",
+        )?;
+        let RuntimeEvent::CompactionCompleted {
+            operation_id,
+            activation_id,
+            generation,
+            ..
+        } = &event.event
+        else {
+            return Err(invalid("invalid compaction completion"));
+        };
+        if operation_id != id || activation_id.0 != *generation {
+            return Err(invalid("compaction completion identity mismatch"));
+        }
+        let activation_id = *activation_id;
+        let fingerprint =
+            fingerprint.ok_or_else(|| invalid("missing compaction operation fingerprint"))?;
+        Ok((event, activation_id, fingerprint))
+    })
+    .transpose()
+}
+
 pub fn receipt(
     connection: &Connection,
     id: &CompactionOperationId,
     fingerprint: &str,
 ) -> Result<Option<ProjectionCommitReceipt>, ConversationStoreError> {
-    let row: Option<(Option<String>,Option<String>,Option<String>)> = connection.query_row("SELECT CASE WHEN octet_length(candidate_fingerprint)=64 THEN CASE WHEN typeof(candidate_fingerprint)='text' AND length(candidate_fingerprint)=64 AND candidate_fingerprint NOT GLOB '*[^0-9a-f]*' THEN candidate_fingerprint END END,CASE WHEN octet_length(receipt_json)<=16777216 THEN receipt_json END,CASE WHEN octet_length(receipt_digest)=64 THEN receipt_digest END FROM compaction_operations WHERE operation_id=?1",[id.as_str()],|r|Ok((admitted_fingerprint(r,0)?,r.get(1)?,r.get(2)?))).optional().map_err(|e|storage(e.to_string()))?;
-    let Some((stored, json, integrity)) = row else {
+    let Some((mut completed, activation_id, operation_fingerprint)) =
+        completed_operation(connection, id)?
+    else {
         return Ok(None);
     };
-    let stored =
-        stored.ok_or_else(|| invalid("invalid compaction receipt fingerprint encoding"))?;
-    if stored != fingerprint {
+    if operation_fingerprint != fingerprint {
         return Err(invalid(
             "CompactionOperationId reused with different candidate",
         ));
     }
-    let json = json.ok_or_else(|| invalid("oversized compaction receipt"))?;
-    if Some(digest(&json)) != integrity {
-        return Err(invalid("corrupted compaction receipt"));
-    }
-    let mut receipt: ProjectionCommitReceipt = decode(&json, "compaction receipt")?;
-    if receipt.operation_id != *id
-        || receipt.candidate_fingerprint != fingerprint
-        || receipt.checkpoint.candidate.fingerprint() != fingerprint
-    {
-        return Err(invalid("compaction receipt identity mismatch"));
-    }
-    // Original native receipt validation remains mandatory. Optional display
-    // evidence may be unavailable, without changing this confirmed outcome.
-    receipt.completed.observation =
-        super::projection_publication::read(connection, id, &digest(&json), &receipt.completed)
+    let checkpoint = activated(connection, activation_id.0)?;
+    completed.observation =
+        super::projection_publication::read(connection, fingerprint, &completed)
             .ok()
             .flatten()
             .map(EphemeralObservation::new);
-    Ok(Some(receipt))
+    Ok(Some(ProjectionCommitReceipt {
+        newly_committed: false,
+        operation_id: id.clone(),
+        candidate_fingerprint: fingerprint.to_owned(),
+        checkpoint,
+        completed,
+    }))
 }
 
-/// Resolve one operation's actual progress and atomic commit evidence without
-/// scanning unrelated Journal records. A damaged or missing half of a commit
-/// is an authority failure, never evidence that generation had no effect.
 pub(super) fn restart_evidence(
     connection: &Connection,
     scope: &ConversationId,
@@ -849,52 +873,20 @@ pub(super) fn restart_evidence(
         }
         _ => return Err(invalid("invalid durable compaction fragment count")),
     };
-    let completed: bool = connection.query_row(
-        "SELECT EXISTS(SELECT 1 FROM entries INDEXED BY entries_journal_compaction_operation_kind_idx WHERE event_operation_id=?1 AND event_kind='compaction_completed')",
-        [operation.as_str()], |row| row.get(0),
-    ).map_err(|error| storage(error.to_string()))?;
-    let stored: Option<Option<String>> = connection.query_row(
-        "SELECT CASE WHEN octet_length(candidate_fingerprint)=64 THEN CASE WHEN typeof(candidate_fingerprint)='text' AND length(candidate_fingerprint)=64 AND candidate_fingerprint NOT GLOB '*[^0-9a-f]*' THEN candidate_fingerprint END END FROM compaction_operations WHERE operation_id=?1",
-        [operation.as_str()], |row| admitted_fingerprint(row, 0),
-    ).optional().map_err(|error| storage(error.to_string()))?;
-    let committed = match stored {
-        None if !completed => false,
-        None => return Err(invalid("compaction completion has no atomic receipt")),
-        Some(None) => return Err(invalid("invalid compaction receipt fingerprint encoding")),
-        Some(Some(fingerprint)) => {
-            let receipt = receipt(connection, operation, &fingerprint)?
-                .ok_or_else(|| invalid("compaction receipt disappeared during recovery"))?;
-            let checkpoint = checkpoint(connection, &receipt.checkpoint.candidate.checkpoint_id)?;
-            let event_json: Option<Option<String>> = connection.query_row(
-                "SELECT CASE WHEN octet_length(event_json)<=1048576 THEN event_json END FROM entries WHERE wire_sequence=?1 AND event_id=?2",
-                params![seq_to_i64(receipt.completed.sequence)?, receipt.completed.event_id.as_str()],
-                |row| row.get(0),
-            ).optional().map_err(|error| storage(error.to_string()))?;
-            let event: RuntimeEventEnvelope = decode(
-                &event_json
-                    .flatten()
-                    .ok_or_else(|| invalid("compaction receipt has no bounded completion event"))?,
-                "compaction completion",
-            )?;
-            if !completed
-                || checkpoint != receipt.checkpoint
-                || event != receipt.completed
-                || event.conversation_id != *scope
-                || checkpoint.activation.origin.conversation_id != *scope
-                || checkpoint.activation.origin.completed_journal.0 != event.sequence
-                || !matches!(&event.event, RuntimeEvent::CompactionCompleted { operation_id, checkpoint_id, activation_id, generation, .. }
-                    if operation_id == operation
-                        && checkpoint_id == &checkpoint.candidate.checkpoint_id
-                        && *activation_id == checkpoint.activation.activation
-                        && *generation == checkpoint.activation.activation.0)
+    let committed =
+        if let Some((completed, activation, _)) = completed_operation(connection, operation)? {
+            let checkpoint = activated(connection, activation.0)?;
+            if completed.conversation_id != *scope
+                || checkpoint.activation.origin.completed_journal.0 != completed.sequence
             {
                 return Err(invalid(
-                    "compaction receipt disagrees with its checkpoint or completion event",
+                    "compaction completion disagrees with its checkpoint",
                 ));
             }
             true
-        }
-    };
+        } else {
+            false
+        };
     Ok(crate::projection::CompactionRestartEvidence {
         committed,
         accepted_fragments,
@@ -967,7 +959,7 @@ fn validate_summary_metadata(
                 if !parent_ids.insert(source.checkpoint_id.clone()) {
                     continue;
                 }
-                let bytes: usize = connection.query_row("SELECT octet_length(candidate_json) FROM projection_checkpoints WHERE checkpoint_id=?1", [source.checkpoint_id.as_str()], |r| r.get(0)).map_err(|e| storage(e.to_string()))?;
+                let bytes: usize = connection.query_row("SELECT octet_length(candidate_json) FROM checkpoint_documents WHERE checkpoint_id=?1 AND scope=(SELECT conversation_id FROM rustx_store WHERE id=1)", [source.checkpoint_id.as_str()], |r| r.get(0)).map_err(|e| storage(e.to_string()))?;
                 remaining_bytes = remaining_bytes
                     .checked_sub(bytes)
                     .ok_or_else(|| invalid("trusted metadata cumulative byte budget exceeded"))?;
@@ -976,7 +968,7 @@ fn validate_summary_metadata(
                     .ok_or_else(|| invalid("trusted metadata cumulative item budget exceeded"))?;
                 // The immutable content digest was checked above. Read only
                 // its trusted metadata, not retired Derived bodies or occupancy.
-                let json: Option<String> = connection.query_row("SELECT json_extract(candidate_json,'$.summary_metadata') FROM projection_checkpoints WHERE checkpoint_id=?1", [source.checkpoint_id.as_str()], |r| r.get(0)).map_err(|e| storage(e.to_string()))?;
+                let json: Option<String> = connection.query_row("SELECT json_extract(candidate_json,'$.summary_metadata') FROM checkpoint_documents WHERE checkpoint_id=?1 AND scope=(SELECT conversation_id FROM rustx_store WHERE id=1)", [source.checkpoint_id.as_str()], |r| r.get(0)).map_err(|e| storage(e.to_string()))?;
                 if let Some(json) = json {
                     #[cfg(any(test, feature = "test-hooks"))]
                     METADATA_DECODES.with(|n| n.set(n.get() + 1));
@@ -1057,7 +1049,7 @@ pub fn commit(
     guard: &super::event_insert::Guard,
     transaction: &Transaction<'_>,
     scope: &ConversationId,
-    input: ProjectionCommitInput,
+    mut input: ProjectionCommitInput,
     mut stage: impl FnMut(super::CompactionFaultOperation) -> Result<(), ConversationStoreError>,
 ) -> Result<ProjectionCommitReceipt, ConversationStoreError> {
     if input.grant.operation_id() != &input.operation_id {
@@ -1076,26 +1068,51 @@ pub fn commit(
     if owner(transaction, input.owner.attempt_id.as_ref())? != input.owner {
         return Err(invalid("lost execution fencing"));
     }
-    crate::sqlite::auxiliary_lineage::validate_local_reference(
-        transaction,
-        scope,
-        &input.candidate,
-        &input.operation_id,
-    )?;
-    coverage::validate_commit(transaction, scope, &input, actual.as_ref())?;
-    validate_dependencies(transaction, scope, &input.candidate)?;
+    let reactivated = first_activation(transaction, &input.candidate.checkpoint_id)?
+        .map(|id| activated(transaction, id))
+        .transpose()?;
+    if let Some(existing) = &reactivated {
+        let expected = std::mem::replace(
+            &mut input.candidate.expected_head,
+            existing.candidate.expected_head.clone(),
+        );
+        let same_content = input.candidate == existing.candidate;
+        input.candidate.expected_head = expected;
+        if !same_content || input.occupancy != existing.occupancy || input.prefix_proof.is_some() {
+            return Err(invalid("reactivation changes immutable checkpoint content"));
+        }
+        let cut = super::compaction_resources::cut(transaction, scope)?;
+        compile_history(transaction, scope, &cut, Some(existing))?;
+    } else {
+        crate::sqlite::auxiliary_lineage::validate_local_reference(
+            transaction,
+            scope,
+            &input.candidate,
+            &input.operation_id,
+        )?;
+        coverage::validate_commit(transaction, scope, &input, actual.as_ref())?;
+        validate_dependencies(transaction, scope, &input.candidate)?;
+    }
     stage(super::CompactionFaultOperation::BeforeContentInsert)?;
-    let candidate_json = encode(&input.candidate, "checkpoint")?;
-    transaction.execute("INSERT INTO projection_checkpoints(checkpoint_id,candidate_fingerprint,candidate_json,occupancy_json) VALUES(?1,?2,?3,?4)",params![input.candidate.checkpoint_id.as_str(),fingerprint,candidate_json,encode(&input.occupancy,"checkpoint occupancy")?]).map_err(|e|storage(e.to_string()))?;
+    if reactivated.is_none() {
+        store_checkpoint(
+            transaction,
+            scope,
+            &input.candidate,
+            &fingerprint,
+            input.occupancy.as_ref(),
+        )?;
+    }
     stage(super::CompactionFaultOperation::AfterContentInsert)?;
-    let next: i64 = transaction
-        .query_row(
-            "SELECT coalesce(max(activation),0)+1 FROM projection_activations",
-            [],
-            |r| r.get(0),
-        )
-        .map_err(|e| storage(e.to_string()))?;
-    let activation_id = ProjectionActivationId(nonnegative(next, "projection activation")?);
+    let (candidate, candidate_fingerprint) = reactivated.map_or_else(
+        || (input.candidate, fingerprint.clone()),
+        |checkpoint| (checkpoint.candidate, checkpoint.fingerprint),
+    );
+    let activation_id = ProjectionActivationId(
+        latest_activation(transaction)?
+            .checked_add(1)
+            .ok_or(ConversationStoreError::SequenceExhausted)?,
+    );
     let event = RuntimeEventEnvelope {
         tool_occurrence: None,
         observation: None,
@@ -1107,7 +1124,7 @@ pub fn commit(
         timestamp: input.timestamp,
         event: RuntimeEvent::CompactionCompleted {
             operation_id: input.operation_id.clone(),
-            checkpoint_id: input.candidate.checkpoint_id.clone(),
+            checkpoint_id: candidate.checkpoint_id.clone(),
             activation_id,
             generation: activation_id.0,
             tokens_before: input.tokens_before,
@@ -1119,7 +1136,7 @@ pub fn commit(
     let activation = ProjectionActivation {
         activation: activation_id,
         ledger: LedgerFrontier(activated_ledger),
-        checkpoint_id: input.candidate.checkpoint_id.clone(),
+        checkpoint_id: candidate.checkpoint_id.clone(),
         origin: OriginActivation {
             conversation_id: scope.clone(),
             activation: activation_id,
@@ -1127,18 +1144,24 @@ pub fn commit(
         },
         destination_installation: None,
     };
-    persist_activation(transaction, &activation)?;
-    stage(super::CompactionFaultOperation::AfterActivationInsert)?;
-    transaction.execute("INSERT INTO projection_head(id,activation) VALUES(1,?1) ON CONFLICT(id) DO UPDATE SET activation=excluded.activation",[next]).map_err(|e|storage(e.to_string()))?;
-    stage(super::CompactionFaultOperation::AfterHeadTransition)?;
+    let covered = covered_position(transaction, candidate.base_frontier)?;
     stage(super::CompactionFaultOperation::BeforeCompletionInsert)?;
-    super::observation_projection::index_activation(
+    let completed = super::journal::persist_checkpoint_event(
+        guard,
         transaction,
-        &input.candidate,
-        &fingerprint,
-        &activation,
-    )?;
-    let completed = super::journal::persist_event_tx(guard, transaction, scope, event)?.event;
+        scope,
+        event,
+        &super::journal::CheckpointCommit {
+            activation: &activation,
+            candidate: &candidate,
+            fingerprint: &candidate_fingerprint,
+            operation_fingerprint: &fingerprint,
+            covered,
+        },
+    )?
+    .event;
+    stage(super::CompactionFaultOperation::AfterActivationInsert)?;
+    stage(super::CompactionFaultOperation::AfterHeadTransition)?;
     if completed.sequence != activation.origin.completed_journal.0 {
         return Err(invalid("completion Journal coordinate mismatch"));
     }
@@ -1146,28 +1169,26 @@ pub fn commit(
     let result = ProjectionCommitReceipt {
         newly_committed: true,
         operation_id: input.operation_id,
-        candidate_fingerprint: fingerprint.clone(),
+        candidate_fingerprint: fingerprint,
         checkpoint: ProjectionCheckpoint {
-            candidate: input.candidate,
-            fingerprint,
+            candidate,
+            fingerprint: candidate_fingerprint,
             activation,
             occupancy: input.occupancy,
         },
         completed,
     };
-    let json = encode(&result, "compaction receipt")?;
-    transaction.execute("INSERT INTO compaction_operations(operation_id,candidate_fingerprint,receipt_json,receipt_digest) VALUES(?1,?2,?3,?4)",params![result.operation_id.as_str(),result.candidate_fingerprint,json,digest(&json)]).map_err(|e|storage(e.to_string()))?;
-    stage(super::CompactionFaultOperation::AfterReceiptInsert)?;
     super::projection_publication::index(
         transaction,
-        &result.operation_id,
-        &digest(&json),
+        result.completed.sequence,
+        &result.candidate_fingerprint,
         result
             .completed
             .observation
             .as_ref()
             .and_then(|ephemeral| ephemeral.get::<NativeObservationBatch>()),
     )?;
+    stage(super::CompactionFaultOperation::AfterReceiptInsert)?;
     Ok(result)
 }
 
@@ -1220,19 +1241,6 @@ fn selected_history_cut(
 ) -> Result<crate::projection::HistoricalModelInput, ConversationStoreError> {
     let epoch = owner.capture(connection)?;
     let published = journal_frontier(connection, i64::MAX as u64)?;
-    let selected: Option<u64> = connection
-        .query_row_cached(
-            "SELECT activation FROM projection_head WHERE id=1",
-            [],
-            |r| r.get(0),
-        )
-        .optional()
-        .map_err(|e| storage(e.to_string()))?;
-    if selected != (published > 0).then_some(published) {
-        return Err(invalid(
-            "Projection Head disagrees with latest durable publication",
-        ));
-    }
     let mut slot = owner
         .history
         .lock()
@@ -1686,6 +1694,7 @@ pub fn install_lineage(
             ));
         }
         let actual_cut = super::compaction_resources::cut(transaction, scope)?;
+        let first = first_activation(transaction, &candidate.checkpoint_id)?;
         if checkpoint.activation.checkpoint_id != candidate.checkpoint_id
             || checkpoint.activation.activation.0
                 != last.map_or(1, |a: ProjectionActivationId| a.0 + 1)
@@ -1694,17 +1703,37 @@ pub fn install_lineage(
             || checkpoint.activation.ledger > actual_cut.ledger
             || candidate.read_cut.ledger > actual_cut.ledger
             || candidate.read_cut.projection_activation > last.unwrap_or_default()
-            || candidate.expected_head.as_ref() != previous_checkpoint.as_ref()
+            || (first.is_none() && candidate.expected_head.as_ref() != previous_checkpoint.as_ref())
         {
             return Err(invalid(
                 "inconsistent inherited projection activation boundary",
             ));
         }
-        validate_dependencies(transaction, scope, candidate)?;
-        let json = encode(candidate, "inherited checkpoint")?;
-        transaction.execute("INSERT INTO projection_checkpoints(checkpoint_id,candidate_fingerprint,candidate_json,occupancy_json) VALUES(?1,?2,?3,?4)", params![candidate.checkpoint_id.as_str(),checkpoint.fingerprint,json,encode(&checkpoint.occupancy,"inherited occupancy")?]).map_err(|e|storage(e.to_string()))?;
+        if let Some(first) = first {
+            let stored = activated(transaction, first)?;
+            if stored.candidate != *candidate || stored.occupancy != checkpoint.occupancy {
+                return Err(invalid("inherited reactivation changes checkpoint content"));
+            }
+        } else {
+            validate_dependencies(transaction, scope, candidate)?;
+            store_checkpoint(
+                transaction,
+                scope,
+                candidate,
+                &checkpoint.fingerprint,
+                checkpoint.occupancy.as_ref(),
+            )?;
+        }
         let activation = &checkpoint.activation;
-        persist_activation(transaction, activation)?;
+        crate::records::entries::append_entry(
+            transaction,
+            scope,
+            crate::records::entries::EntryContext::Head,
+            "checkpoint_installed",
+            Some(covered_position(transaction, candidate.base_frontier)?),
+            0,
+            &head_record(activation)?,
+        )?;
         transaction
             .execute(
                 "UPDATE bootstrap_identity SET projection_count=?1,projection_digest=?2 WHERE id=1",
@@ -1719,14 +1748,6 @@ pub fn install_lineage(
         previous_checkpoint = Some(candidate.checkpoint_id.clone());
         previous_ledger = activation.ledger;
     }
-    if let Some(last) = last {
-        transaction
-            .execute(
-                "INSERT INTO projection_head(id,activation) VALUES(1,?1)",
-                [seq_to_i64(last.0)?],
-            )
-            .map_err(|e| storage(e.to_string()))?;
-    }
     // Intentionally no local CompactionCompleted, request, usage or execution fact.
     Ok(())
 }
@@ -1736,7 +1757,7 @@ pub fn verify_lineage(
     checkpoints: &[ProjectionCheckpoint],
 ) -> Result<(), ConversationStoreError> {
     for expected in checkpoints {
-        if checkpoint(connection, &expected.candidate.checkpoint_id)? != *expected {
+        if activated(connection, expected.activation.activation.0)? != *expected {
             return Err(invalid("immutable inherited projection bootstrap changed"));
         }
     }
@@ -1766,7 +1787,7 @@ pub fn validate_current_dependencies(
                 if source.conversation_id != *scope {
                     return Err(invalid("foreign checkpoint provenance"));
                 }
-                let row:Option<ProvenanceHeader> = connection.query_row("SELECT CASE WHEN octet_length(candidate_fingerprint)=64 THEN CASE WHEN typeof(candidate_fingerprint)='text' AND length(candidate_fingerprint)=64 AND candidate_fingerprint NOT GLOB '*[^0-9a-f]*' THEN candidate_fingerprint END END,CASE WHEN octet_length(candidate_json)<=8388608 THEN rustx_content_digest(candidate_json) END,CASE WHEN octet_length(json_extract(CASE WHEN octet_length(candidate_json)<=8388608 THEN candidate_json END,'$.read_cut.conversation_id'))<=1024 THEN json_extract(CASE WHEN octet_length(candidate_json)<=8388608 THEN candidate_json END,'$.read_cut.conversation_id') END,json_extract(CASE WHEN octet_length(candidate_json)<=8388608 THEN candidate_json END,'$.base_frontier'),a.activation FROM projection_checkpoints p JOIN projection_activations a ON a.checkpoint_id=p.checkpoint_id WHERE p.checkpoint_id=?1",[source.checkpoint_id.as_str()],|r|Ok((admitted_fingerprint(r,0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))).optional().map_err(|e|storage(e.to_string()))?;
+                let row:Option<ProvenanceHeader> = connection.query_row("SELECT CASE WHEN octet_length(candidate_fingerprint)=64 THEN CASE WHEN typeof(candidate_fingerprint)='text' AND length(candidate_fingerprint)=64 AND candidate_fingerprint NOT GLOB '*[^0-9a-f]*' THEN candidate_fingerprint END END,CASE WHEN octet_length(candidate_json)<=8388608 THEN rustx_content_digest(candidate_json) END,CASE WHEN octet_length(json_extract(CASE WHEN octet_length(candidate_json)<=8388608 THEN candidate_json END,'$.read_cut.conversation_id'))<=1024 THEN json_extract(CASE WHEN octet_length(candidate_json)<=8388608 THEN candidate_json END,'$.read_cut.conversation_id') END,json_extract(CASE WHEN octet_length(candidate_json)<=8388608 THEN candidate_json END,'$.base_frontier'),a.activation FROM checkpoint_documents p JOIN checkpoint_heads a ON a.position=p.position AND a.checkpoint_id=p.checkpoint_id AND p.scope=a.conversation_id WHERE p.checkpoint_id=?1 AND p.scope=(SELECT conversation_id FROM rustx_store WHERE id=1)",[source.checkpoint_id.as_str()],|r|Ok((admitted_fingerprint(r,0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))).optional().map_err(|e|storage(e.to_string()))?;
                 let Some((fingerprint, digest, parent_scope, base, activation)) = row else {
                     return Err(invalid("missing immutable checkpoint provenance"));
                 };
@@ -1790,9 +1811,8 @@ pub fn at_journal_cut(
     connection: &Connection,
     through: u64,
 ) -> Result<Option<ProjectionCheckpoint>, ConversationStoreError> {
-    activation_at_journal_cut(connection, through)?
-        .map(|activation| activated(connection, activation.activation.0))
-        .transpose()
+    let id = journal_frontier(connection, through)?;
+    (id != 0).then(|| activated(connection, id)).transpose()
 }
 
 fn activation_at_journal_cut(
@@ -1800,11 +1820,9 @@ fn activation_at_journal_cut(
     through: u64,
 ) -> Result<Option<ProjectionActivation>, ConversationStoreError> {
     let id = journal_frontier(connection, through)?;
-    if id == 0 {
-        Ok(None)
-    } else {
-        activation_at(connection, ProjectionActivationId(id)).map(Some)
-    }
+    (id != 0)
+        .then(|| activation_at(connection, ProjectionActivationId(id)))
+        .transpose()
 }
 
 /// Certifies an unchanged native history plus explicit newly committed Context delta.

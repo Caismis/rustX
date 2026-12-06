@@ -1042,7 +1042,7 @@ pub fn header_from_event(
         owner_anchor: terminal_owner(connection, &event)?,
         location: location(connection, &event, false)?,
         fact: data(connection, &event, &mut fields, None, false)?,
-        bootstrap: bootstrap(connection, &event, false)?,
+        bootstrap: bootstrap(connection, &event)?,
         canonical_fields_ready: matches!(event.event, E::AssistantMessageCommitted { .. })
             .then_some(true),
         fields,
@@ -1057,7 +1057,6 @@ pub fn tool_status(status: &Status) -> (TraceToolOutcome, Option<TracePreview>) 
 fn bootstrap(
     connection: &Connection,
     event: &RuntimeEventEnvelope,
-    pending: bool,
 ) -> Result<Option<TraceBootstrapFact>, ConversationStoreError> {
     Ok(match &event.event {
         E::AttemptCancelled { reason, .. } => {
@@ -1070,10 +1069,11 @@ fn bootstrap(
             detail: TracePreview::of(error),
         }),
         E::CompactionCompleted { .. } => {
-            super::super::observation_occupancy::witness_with_pending(connection, event, pending)?
-                .map(|reading| TraceBootstrapFact::CompactionCompleted {
+            super::super::observation_occupancy::witness(connection, event)?.map(|reading| {
+                TraceBootstrapFact::CompactionCompleted {
                     reading: Box::new(reading),
-                })
+                }
+            })
         }
         E::TurnStarted => {
             let attempt = event

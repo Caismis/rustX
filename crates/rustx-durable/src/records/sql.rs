@@ -63,6 +63,23 @@ CREATE TABLE IF NOT EXISTS entries (
     CHECK(record IS NOT NULL OR event_json IS NOT NULL),
     ", journal::constraint!(), "
 ) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS entries_checkpoint_activation
+    ON entries(CAST(record->>'$.activation.activation' AS INTEGER)) WHERE context=3;
+CREATE INDEX IF NOT EXISTS entries_checkpoint_ledger
+    ON entries(CAST(record->>'$.activation.ledger' AS INTEGER), CAST(record->>'$.activation.activation' AS INTEGER)) WHERE context=3;
+CREATE VIEW IF NOT EXISTS checkpoint_heads AS
+    SELECT conversation_id, position, head, wire_sequence,
+           CAST(record->>'$.activation.activation' AS INTEGER) AS activation,
+           record->>'$.activation.checkpoint_id' AS checkpoint_id,
+           CAST(record->>'$.activation.ledger' AS INTEGER) AS ledger_frontier,
+           CASE WHEN wire_sequence IS NULL THEN 0 ELSE record->>'$.activation.origin.completed_journal' END AS visible_journal,
+           record->>'$.activation.destination_installation' AS installation_id,
+           record->'$.activation' AS activation_json,
+           record->>'$.activation_digest' AS activation_digest,
+           record->>'$.header_digest' AS header_digest,
+           record->'$.observation_header' AS observation_header,
+           record->>'$.observation_header_witness' AS observation_header_witness
+    FROM entries WHERE context=3;
 CREATE UNIQUE INDEX IF NOT EXISTS entries_wire ON entries(wire_sequence)
     WHERE wire_sequence IS NOT NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS entries_message_ordinal ON entries(message_ordinal)
@@ -162,6 +179,10 @@ CREATE TABLE IF NOT EXISTS document_revisions (
 ) STRICT, WITHOUT ROWID;
 CREATE UNIQUE INDEX IF NOT EXISTS documents_request_position
     ON document_revisions(scope, position) WHERE kind='request';
+CREATE VIEW IF NOT EXISTS checkpoint_documents AS
+    SELECT scope, position, key AS checkpoint_id, content->'$.candidate' AS candidate_json,
+           content->>'$.fingerprint' AS candidate_fingerprint, content->'$.occupancy' AS occupancy_json
+    FROM document_revisions WHERE kind='checkpoint' AND revision=1;
 CREATE VIEW IF NOT EXISTS request_documents AS
     SELECT d.*, e.wire_sequence FROM document_revisions d
     JOIN entries e ON e.conversation_id=d.scope AND e.position=d.position

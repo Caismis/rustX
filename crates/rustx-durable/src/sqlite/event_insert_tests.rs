@@ -239,7 +239,7 @@ fn prepared_insert_rechecks_temp_trigger_changes_and_preserves_native_first_visi
 }
 
 #[test]
-fn pending_compaction_capture_keeps_actual_activation_and_successor_validation() {
+fn compaction_capture_requires_the_completion_entry_to_own_its_head() {
     let store = store();
     store
         .initialize(&[user_message("prepared-projection-original", "original")])
@@ -254,21 +254,12 @@ fn pending_compaction_capture_keeps_actual_activation_and_successor_validation()
         .unwrap();
     let mut connection = store.lock().unwrap();
     let transaction = connection.transaction().unwrap();
-    // Only the just-prepared native completion is absent. All immutable
-    // activation/header authority remains in the same transaction.
-    transaction
-        .execute(
-            "DELETE FROM entries WHERE wire_sequence=?1",
-            [receipt.completed.sequence],
-        )
-        .unwrap();
+    // Keep the Journal completion visible but remove its head coordinates.
+    transaction.execute(
+        "UPDATE entries SET context=0,head=NULL WHERE wire_sequence=?1",
+        [receipt.completed.sequence],
+    ).unwrap();
     assert!(observation_projection::read(&transaction, receipt.completed.sequence).is_err());
-    assert_eq!(
-        observation_projection::pending_completion(&transaction, &receipt.completed).unwrap(),
-        expected
-    );
-    transaction.execute("UPDATE projection_activations SET visible_journal=visible_journal+1 WHERE activation=?1", [receipt.checkpoint.activation.activation.0]).unwrap();
-    assert!(observation_projection::pending_completion(&transaction, &receipt.completed).is_err());
     transaction.rollback().unwrap();
     drop(connection);
     assert_eq!(

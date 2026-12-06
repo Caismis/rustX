@@ -205,7 +205,7 @@ fn corrupted_checkpoint_content_manifest_fails_closed() {
     store
         .lock()
         .unwrap()
-        .execute("UPDATE projection_checkpoints SET candidate_json='{}'", [])
+        .execute("UPDATE document_revisions SET content=json_set(content,'$.candidate',json('{}')) WHERE kind='checkpoint'", [])
         .unwrap();
     assert!(store.projection_head().is_err());
     assert!(store.projected_history().is_err());

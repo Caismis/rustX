@@ -125,7 +125,6 @@ fn selected_projections(
         )?;
     }
     let mut projections = Vec::new();
-    let mut previous_checkpoint = None;
     let mut after = rustx_types::context::checkpoint::ProjectionActivationId(0);
     let mut remaining_projection_bytes =
         crate::context_resources::ResourceLimits::default().total_bytes;
@@ -146,12 +145,6 @@ fn selected_projections(
         }
         after = page.last().unwrap().activation.activation;
         for checkpoint in &page {
-            // A retained activation owns its immutable predecessor closure.
-            if checkpoint.candidate.expected_head.as_ref() != previous_checkpoint.as_ref() {
-                return Err(ConversationStoreError::InvalidReference(
-                    "missing historical projection predecessor".into(),
-                ));
-            }
             crate::sqlite::projection::validate_current_dependencies(
                 connection,
                 conversation,
@@ -162,7 +155,6 @@ fn selected_projections(
                     "checkpoint base exceeds activation boundary".into(),
                 ));
             }
-            previous_checkpoint = Some(checkpoint.candidate.checkpoint_id.clone());
             remaining_projection_bytes -= crate::context_resources::bounded_encoded_len(
                 checkpoint,
                 remaining_projection_bytes,

@@ -194,6 +194,7 @@ impl SqliteConversationStore {
                         raw_arguments: Some(&arguments),
                     }),
                     None,
+                    None,
                 )
             })?;
         let transcript_cursor = transcript_cursor.ok_or_else(|| {
@@ -429,6 +430,7 @@ impl SqliteConversationStore {
             None,
             None,
             None,
+            None,
         )?;
         super::process_death::reach("during:model_settlement_provider");
         // Final frames become canonical in this same transaction. They need no
@@ -556,6 +558,7 @@ impl SqliteConversationStore {
                         None,
                         None,
                         previous_members.as_ref(),
+                        None,
                     )?;
                     terminal_facts = Some(terminal.facts);
                     (None, Some(terminal.event))

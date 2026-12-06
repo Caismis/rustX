@@ -98,7 +98,7 @@ impl SqliteConversationStore {
                      WHERE scope=?1 AND wire_sequence IS NOT NULL ORDER BY position DESC LIMIT 1),0)",
                     [self.conversation_id.as_str()], |row| row.get(0),
                 ).map_err(error)?,
-                projections: max("projection_activations", "activation")?,
+                projections: max("checkpoint_heads", "activation")?,
                 projection_head,
             },
             read_cut,

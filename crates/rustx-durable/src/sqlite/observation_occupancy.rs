@@ -22,10 +22,9 @@ pub fn compaction_capture_fault() -> CompactionCaptureFault {
     CompactionCaptureFault
 }
 
-pub fn witness_with_pending(
+pub fn witness(
     connection: &Connection,
     event: &RuntimeEventEnvelope,
-    pending: bool,
 ) -> Result<Option<crate::observation::OccupancyObservation>, ConversationStoreError> {
     Ok(match &event.event {
         RuntimeEvent::CompactionCompleted { occupancy, .. } => {
@@ -34,17 +33,10 @@ pub fn witness_with_pending(
                 // missing derived capture cannot refuse this original fact.
                 return Ok(None);
             };
-            let projection_head = if pending {
-                super::optional_display_value(super::observation_projection::pending_completion(
-                    connection, event,
-                ))?
-            } else {
-                super::optional_display_value(super::observation_projection::read(
-                    connection,
-                    event.sequence,
-                ))?
-                .flatten()
-            };
+            let projection_head = super::optional_display_value(
+                super::observation_projection::read(connection, event.sequence),
+            )?
+            .flatten();
             let Some(projection_head) = projection_head else {
                 return Ok(None);
             };

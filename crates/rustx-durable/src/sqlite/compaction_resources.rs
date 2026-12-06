@@ -1,13 +1,12 @@
 //! Short, bounded source reads for the Context Engine. No persistent derived cache.
 use super::{
     Connection, ConversationStoreError, OptionalExtension, decode, nonnegative, params, seq_to_i64,
-    sqlite_error, storage,
+    storage,
 };
 use crate::TranscriptCursor;
 use crate::context_resources::{
     JournalFrontier, LedgerFrontier, ResourceLimits, ResourcePage, ResourceReadCut, bound,
 };
-use crate::sqlite::statements::FixedStatements;
 use rustx_types::events::types::RuntimeEventEnvelope;
 use rustx_types::message::types::MessageBlock;
 use rustx_types::runtime::identity::{ConversationId, MessageId};
@@ -17,24 +16,11 @@ pub fn cut(
     conversation: &ConversationId,
 ) -> Result<ResourceReadCut, ConversationStoreError> {
     let reading = super::reading::cut(connection, conversation)?;
-    let ledger: i64 = connection
-        .query_row_cached(
-            "SELECT coalesce(max(message_ordinal),0) FROM entries WHERE message_ordinal IS NOT NULL",
-            [],
-            |row| row.get(0),
-        )
-        .map_err(|e| sqlite_error(&e, e.to_string()))?;
-    let activation: u64 = connection
-        .query_row_cached(
-            "SELECT coalesce(max(activation),0) FROM projection_activations",
-            [],
-            |row| row.get(0),
-        )
-        .map_err(|e| sqlite_error(&e, e.to_string()))?;
+    let activation = super::projection::latest_activation(connection)?;
     Ok(ResourceReadCut {
         projection_activation: rustx_types::context::checkpoint::ProjectionActivationId(activation),
         conversation_id: conversation.clone(),
-        ledger: LedgerFrontier(nonnegative(ledger, "compaction Ledger cut")?),
+        ledger: LedgerFrontier(reading.ledger_through),
         journal: JournalFrontier(reading.journal),
         transcript: TranscriptCursor::new(reading.transcript),
     })

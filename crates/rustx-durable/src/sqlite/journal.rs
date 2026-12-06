@@ -750,6 +750,35 @@ pub fn persist_canonical_event_tx(
         None,
         Some(commit),
         None,
+        None,
+    )
+}
+
+pub(super) struct CheckpointCommit<'a> {
+    pub activation: &'a rustx_types::context::checkpoint::ProjectionActivation,
+    pub candidate: &'a rustx_types::context::checkpoint::CheckpointCandidate,
+    pub fingerprint: &'a str,
+    pub operation_fingerprint: &'a str,
+    pub covered: u64,
+}
+
+pub(super) fn persist_checkpoint_event(
+    guard: &event_insert::Guard,
+    transaction: &Transaction<'_>,
+    conversation: &ConversationId,
+    event: RuntimeEventEnvelope,
+    checkpoint: &CheckpointCommit<'_>,
+) -> Result<PersistedEvent, ConversationStoreError> {
+    persist_event_tx_with_requests(
+        guard,
+        &mut configuration::Validation::new(transaction),
+        conversation,
+        event,
+        true,
+        None,
+        None,
+        None,
+        Some(checkpoint),
     )
 }
 
@@ -759,7 +788,7 @@ pub struct ValidatedRequestStart<'a, 'connection> {
 }
 
 #[allow(clippy::too_many_lines, clippy::too_many_arguments)] // One atomic event with fixed request/publication and preceding-member evidence.
-pub fn persist_event_tx_with_requests(
+pub(super) fn persist_event_tx_with_requests(
     guard: &event_insert::Guard,
     requests: &mut configuration::Validation<'_, '_>,
     conversation_id: &ConversationId,
@@ -768,6 +797,7 @@ pub fn persist_event_tx_with_requests(
     validated_start: Option<&ValidatedRequestStart<'_, '_>>,
     canonical: Option<CanonicalCommit<'_>>,
     previous_members: Option<&observation_members::Captured>,
+    checkpoint: Option<&CheckpointCommit<'_>>,
 ) -> Result<PersistedEvent, ConversationStoreError> {
     let transaction = requests.transaction();
     if event.conversation_id != *conversation_id {
@@ -788,6 +818,17 @@ pub fn persist_event_tx_with_requests(
             ));
         }
         validate_request_start_metadata(proof.snapshot, &event)?;
+    } else if let Some(checkpoint) = checkpoint {
+        let activation = checkpoint.activation;
+        if !matches!(&event.event, RuntimeEvent::CompactionCompleted { checkpoint_id, activation_id, generation, .. }
+            if checkpoint_id == &activation.checkpoint_id && activation_id == &activation.activation && *generation == activation_id.0)
+            || activation.destination_installation.is_some()
+            || activation.origin.conversation_id != *conversation_id
+        {
+            return Err(storage(
+                "completion differs from its atomic projection activation",
+            ));
+        }
     } else {
         validate_event_reference_with_requests(
             requests,
@@ -904,6 +945,16 @@ pub fn persist_event_tx_with_requests(
                 .message
                 .record(request.as_deref(), commit.raw_arguments)?,
         )
+    } else if let Some(checkpoint) = checkpoint {
+        if checkpoint.covered >= position
+            || checkpoint.activation.origin.completed_journal.0 != event.sequence
+        {
+            return Err(storage("invalid completion head coordinates"));
+        }
+        Some(super::projection::encode_head(
+            checkpoint.activation,
+            checkpoint.operation_fingerprint,
+        )?)
     } else {
         None
     };
@@ -911,18 +962,23 @@ pub fn persist_event_tx_with_requests(
         position,
         message: canonical.as_ref().map(|commit| commit.message),
         record,
+        head: checkpoint.map(|checkpoint| checkpoint.covered),
         recovery,
     };
-    let prepared = event_insert::prepared(
-        guard,
-        transaction,
-        conversation_id,
-        &mut event,
-        &json,
-        prepare_observation,
-        &entry,
-        previous_members,
-    )?;
+    let prepared = if checkpoint.is_some() {
+        None
+    } else {
+        event_insert::prepared(
+            guard,
+            transaction,
+            conversation_id,
+            &mut event,
+            &json,
+            prepare_observation,
+            &entry,
+            previous_members,
+        )?
+    };
     let isolated = prepared.is_none();
     let persisted = if let Some(inserted) = prepared {
         PersistedEvent {
@@ -938,6 +994,7 @@ pub fn persist_event_tx_with_requests(
             &json,
             &entry,
             prepare_observation,
+            checkpoint,
         )?
     };
     if let RuntimeEvent::CompactionOperationUpdated { status } = &persisted.event.event
@@ -968,9 +1025,18 @@ fn persist_event_isolated(
     json: &str,
     entry: &event_insert::Entry<'_>,
     prepare_observation: bool,
+    checkpoint: Option<&CheckpointCommit<'_>>,
 ) -> Result<PersistedEvent, ConversationStoreError> {
     let sequence = seq_to_i64(event.sequence)?;
     event_insert::insert_native(transaction, &event, json, entry)?;
+    if let Some(checkpoint) = checkpoint {
+        super::observation_projection::index_activation(
+            transaction,
+            checkpoint.candidate,
+            checkpoint.fingerprint,
+            checkpoint.activation,
+        )?;
+    }
     auxiliary::index_event_tx(transaction, &event)?;
     // Missing auxiliary evidence is the fail-closed initial state. Independent
     // savepoints preserve own lifecycle facts if a different layout fails.
@@ -1129,6 +1195,7 @@ pub fn persist_event_tx_internal(
         event,
         prepare_observation,
         validated_start,
+        None,
         None,
         None,
     )
