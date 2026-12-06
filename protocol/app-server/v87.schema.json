@@ -17906,8 +17906,12 @@
           "description": "Durable message identity.",
           "$ref": "#/$defs/MessageId"
         },
+        "aborted": {
+          "description": "Whether this entry contains an interrupted generation’s committed prefix.",
+          "type": "boolean"
+        },
         "content": {
-          "description": "The completed generation content.",
+          "description": "The retained generation content.",
           "type": "array",
           "items": {
             "$ref": "#/$defs/AssistantContentBlock"

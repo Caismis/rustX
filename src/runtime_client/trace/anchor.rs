@@ -82,6 +82,9 @@ impl AnchorFacts {
         &mut self,
         summary: crate::durable::observation::TraceCanonicalSummary,
     ) {
+        if summary.aborted {
+            self.state = TraceState::Interrupted;
+        }
         self.preview = summary.preview;
         self.message_id = summary.identity;
         self.calls = summary.calls;

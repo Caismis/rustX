@@ -186,6 +186,7 @@ fn raw_message(name_length: usize) -> MessageBlock {
         arguments: serde_json::json!("x".repeat(12_000)),
     }));
     MessageBlock::Assistant(AssistantMessageBlock {
+        aborted: false,
         id: MessageId::new("budget-raw"),
         content,
     })

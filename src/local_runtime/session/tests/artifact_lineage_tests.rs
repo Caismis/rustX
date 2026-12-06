@@ -87,12 +87,16 @@ fn complete_turn(store: &SqliteConversationStore, conversation: &ConversationId,
     store
         .append_canonical_with_event(
             &MessageBlock::Assistant(AssistantMessageBlock {
+                aborted: false,
                 id: id.clone(),
                 content: vec![AssistantContentBlock::Text(TextBlock {
                     text: format!("Response {index}"),
                 })],
             }),
-            event(RuntimeEvent::AssistantMessageCommitted { message_id: id }),
+            event(RuntimeEvent::AssistantMessageCommitted {
+                aborted: false,
+                message_id: id,
+            }),
         )
         .unwrap();
     store

@@ -105,6 +105,7 @@ fn model_turn_family_matches_ordered_native_members_and_keeps_assistant_before_l
             });
         }
         let message = MessageBlock::Assistant(AssistantMessageBlock {
+            aborted: false,
             id: start.message_id.clone(),
             content: vec![AssistantContentBlock::Text(
                 crate::message::content::TextBlock {
@@ -152,6 +153,7 @@ fn model_turn_family_matches_ordered_native_members_and_keeps_assistant_before_l
                 canonical: source_tool_event(
                     &store,
                     RuntimeEvent::AssistantMessageCommitted {
+                        aborted: false,
                         message_id: start.message_id.clone(),
                     },
                     "model-family-canonical",

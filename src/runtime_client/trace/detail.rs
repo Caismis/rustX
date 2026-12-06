@@ -64,7 +64,7 @@ impl TraceProjection<'_> {
                     }
                 }
             }
-            E::AssistantMessageCommitted { message_id } => {
+            E::AssistantMessageCommitted { message_id, .. } => {
                 detail.kind = TraceKind::Assistant;
                 if let Some(message) = self
                     .store
@@ -234,7 +234,7 @@ impl TraceProjection<'_> {
         let ids: Vec<MessageId> = commits
             .iter()
             .filter_map(|event| match &event.event {
-                E::AssistantMessageCommitted { message_id } => Some(message_id.clone()),
+                E::AssistantMessageCommitted { message_id, .. } => Some(message_id.clone()),
                 _ => None,
             })
             .collect();

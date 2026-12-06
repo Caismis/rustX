@@ -651,6 +651,7 @@ fn deletion_revision_ignores_unrelated_metadata_and_irrelevant_execution_history
     );
     other_store
         .append_canonical(&MessageBlock::Assistant(AssistantMessageBlock {
+            aborted: false,
             id: MessageId::new("unrelated-assistant"),
             content: vec![AssistantContentBlock::ToolCall(ToolCall {
                 id: ToolCallId::new("unrelated-call"),

@@ -979,6 +979,7 @@ async fn retirement_expands_past_short_old_user_to_make_historical_progress() {
     let history = vec![
         user_message("old-user", "first"),
         MessageBlock::Assistant(AssistantMessageBlock {
+            aborted: false,
             id: MessageId::new("old-assistant"),
             content: vec![AssistantContentBlock::Text(TextBlock {
                 text: "earlier assistant work ".repeat(250),

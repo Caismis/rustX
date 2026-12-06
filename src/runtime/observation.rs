@@ -2215,6 +2215,7 @@ mod tests {
         store
             .append_canonical_with_event(
                 &MessageBlock::Assistant(AssistantMessageBlock {
+                    aborted: false,
                     id: message.clone(),
                     content: vec![AssistantContentBlock::ToolCall(
                         crate::tools::types::ToolCall {
@@ -2226,6 +2227,7 @@ mod tests {
                     )],
                 }),
                 envelope(RuntimeEvent::AssistantMessageCommitted {
+                    aborted: false,
                     message_id: message,
                 }),
             )

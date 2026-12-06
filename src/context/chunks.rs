@@ -771,6 +771,7 @@ mod tests {
     #[test]
     fn tool_call_and_result_stay_together_when_the_group_fits() {
         let assistant = MessageBlock::Assistant(AssistantMessageBlock {
+            aborted: false,
             id: MessageId::new("assistant"),
             content: vec![AssistantContentBlock::ToolCall(ToolCall {
                 id: ToolCallId::new("call"),
@@ -822,6 +823,7 @@ mod tests {
     #[test]
     fn acceptance_rejects_altered_or_stale_fragments_and_covers_empty_occurrences() {
         let empty = MessageBlock::Assistant(AssistantMessageBlock {
+            aborted: false,
             id: MessageId::new("empty"),
             content: Vec::new(),
         });

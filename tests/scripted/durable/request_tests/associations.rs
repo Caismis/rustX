@@ -270,6 +270,7 @@ fn large_assistant_preserves_associations_across_reload_retry_continuation_and_a
         results.push(pair[1].clone());
     }
     let mut messages = vec![MessageBlock::Assistant(AssistantMessageBlock {
+        aborted: false,
         id: MessageId::new("private-origins-call"),
         content,
     })];
@@ -305,6 +306,7 @@ fn large_assistant_preserves_associations_across_reload_retry_continuation_and_a
     assert_eq!(store.presentation_frontier().unwrap(), before);
 
     let output = MessageBlock::Assistant(AssistantMessageBlock {
+        aborted: false,
         id: snapshot.provisional_message_id.clone(),
         content: vec![AssistantContentBlock::Reasoning(ReasoningBlock {
             origin: snapshot.invocation.replay_origin(),

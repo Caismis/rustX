@@ -349,34 +349,24 @@ pub fn update_surface_head(
     Ok(())
 }
 
-/// Resolves an approved call from the canonical Assistant commit that owns it.
+/// Resolves the latest canonical occurrence of a provider call alias in its turn.
 pub fn canonical_generation_owner(
     transaction: &Transaction<'_>,
     call_id: &ToolCallId,
     attempt_id: &AttemptId,
     turn_id: &TurnId,
 ) -> Result<Option<MessageId>, ConversationStoreError> {
-    let mut statement = transaction
-        .prepare_cached(
+    transaction
+        .query_row_cached(
             "SELECT t.assistant_message_id FROM canonical_tool_calls t
          JOIN events e ON e.sequence=t.commit_sequence
-         WHERE t.attempt_id=?1 AND t.call_id=?2 AND e.turn_id=?3 LIMIT 2",
-        )
-        .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-    let owners = statement
-        .query_map(
+         WHERE t.attempt_id=?1 AND t.call_id=?2 AND e.turn_id=?3
+         ORDER BY t.commit_sequence DESC LIMIT 1",
             params![attempt_id.as_str(), call_id.as_str(), turn_id.as_str()],
-            |row| row.get::<_, String>(0),
+            |row| row.get::<_, String>(0).map(MessageId::new),
         )
-        .and_then(|rows| rows.collect::<Result<Vec<_>, _>>())
-        .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-    match owners.as_slice() {
-        [] => Ok(None),
-        [owner] => Ok(Some(MessageId::new(owner.clone()))),
-        _ => Err(ConversationStoreError::PublicationViolation(format!(
-            "tool call {call_id} has ambiguous canonical ownership in attempt {attempt_id} turn {turn_id}"
-        ))),
-    }
+        .optional()
+        .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))
 }
 
 pub fn validate_tool_dependency(
@@ -677,7 +667,9 @@ fn append_message_ledger_with_capture(
         // A proof escapes only after the whole original optional domain commits.
         *publication_header = captured.flatten();
     }
-    if let MessageBlock::Assistant(assistant) = message {
+    if let MessageBlock::Assistant(assistant) = message
+        && !assistant.aborted
+    {
         let mut tool_ordinal = 0_u64;
         for (index, block) in assistant.content.iter().enumerate() {
             if let AssistantContentBlock::ToolCall(call) = block {

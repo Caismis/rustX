@@ -285,11 +285,11 @@ fn prepare(
         .transpose()?
         .flatten();
     let mut available = !aggregate_required || aggregates.is_some();
-    if let RuntimeEvent::AssistantMessageCommitted { message_id } = &event.event {
+    if let RuntimeEvent::AssistantMessageCommitted { message_id, .. } = &event.event {
         transaction.execute_cached("UPDATE canonical_tool_calls SET attempt_id=?1,commit_sequence=?2 WHERE assistant_message_id=?3",params![event.attempt_id.as_ref().map(rustx_types::runtime::identity::AttemptId::as_str),event.sequence,message_id.as_str()]).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
     }
     let assistant_ledger =
-        if let RuntimeEvent::AssistantMessageCommitted { message_id } = &event.event {
+        if let RuntimeEvent::AssistantMessageCommitted { message_id, .. } = &event.event {
             let captured = super::optional_display_value(
                 transaction
                     .query_row_cached(

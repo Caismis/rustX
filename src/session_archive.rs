@@ -639,6 +639,7 @@ mod tests {
     fn archive_typed_safety_preserves_authored_text_and_removes_private_continuation() {
         use crate::message::types::{AssistantMessageBlock, ReasoningBlock};
         let message = MessageBlock::Assistant(AssistantMessageBlock {
+            aborted: false,
             id: crate::runtime::identity::MessageId::new("safe"),
             content: vec![AssistantContentBlock::Reasoning(ReasoningBlock {
                 origin: None,

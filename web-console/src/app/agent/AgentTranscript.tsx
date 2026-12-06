@@ -424,7 +424,7 @@ export function AgentTranscript({ snapshot, history, accepted = [], retrying = f
   });
   // A canonical correction of a message without a published process keeps
   // the same seats, block keys and disclosure state as its streaming form.
-  const messageSegments = (value: MessageBlock, blocks: (InFlightBlock | AssistantContentBlock)[], tools: ForegroundToolExecution[], { streaming = false, stopped = false, actions }: { streaming?: boolean; stopped?: boolean; actions?: ReactNode; } = {}) => {
+  const messageSegments = (value: MessageBlock, blocks: (InFlightBlock | AssistantContentBlock)[], tools: ForegroundToolExecution[], { streaming = false, actions }: { streaming?: boolean; actions?: ReactNode; } = {}) => {
     const segments: {process:boolean; indices:number[]}[]=[];
     blocks.forEach((block,index)=>{
       const process=block.type==='reasoning'||block.type==='tool_call', previous=segments.at(-1);
@@ -437,7 +437,7 @@ export function AgentTranscript({ snapshot, history, accepted = [], retrying = f
       // Harness seats interruption chrome with the response portion; only a
       // reasoning-only partial keeps it inside its process portion.
       const last = index === (responseTail < 0 ? segments.length - 1 : responseTail);
-      const message=<Message message={value} blocks={blocks} include={segment.indices} streaming={streaming} stopped={stopped && last} actions={last ? actions : undefined} tools={tools}/>;
+      const message=<Message message={value} blocks={blocks} include={segment.indices} streaming={streaming} stopped={value.role === 'assistant' && value.aborted === true && last} actions={last ? actions : undefined} tools={tools}/>;
       return <div className={chatCss.flowItem} data-chat-group-part={segment.process ? undefined : 'response'} key={key}>
         {segment.process ? <StepGroup id={key} counts={[]} open={stepsOpen.has(key)} direct={!groupedLive}
           {...(streaming ? liveGroup(tools, blocks.filter((block,index)=>segment.indices.includes('block_index' in block ? block.block_index : index)&&block.type==='reasoning').map(block=>'text' in block ? block.text ?? '' : '').at(-1)) : {})}
@@ -715,6 +715,9 @@ export function AgentTranscript({ snapshot, history, accepted = [], retrying = f
 
 function DescriptorContent({ descriptor, editor, actions }: { descriptor: RuntimeClientMessageDescriptor; editor?: ReactNode; actions?: ReactNode }) {
   const { source, read, presentation } = useContentSource(), tx = useTranslation();
+  const stopped = descriptor.kind === 'aborted_assistant';
+  const assistantLabel = tx(stopped ? 'agent:message.incomplete-response' : 'agent:message.assistant-response');
+  const stoppedLabel = stopped ? tx('agent:turn-process.stopped') : undefined;
   const hasBlocks = descriptor.collections.some(frontier => frontier.domain.endsWith('.blocks'));
   const request = { locator: descriptor.locator, offset: 0, total: descriptor.block_count };
   const native = useMessageBlocks(hasBlocks ? [request] : []), blocks = hasBlocks ? native.blocks(request) : undefined;
@@ -724,9 +727,9 @@ function DescriptorContent({ descriptor, editor, actions }: { descriptor: Runtim
   if (blocks) {
     const attachments = blocks.flatMap((block,index) => ['uploaded_file','image','file'].includes(block.type) ? [index] : []);
     return descriptor.role === 'user' ? <UserMessage label={tx('agent:message.your-message')} actions={actions} attachments={attachments.length ? <Content blocks={blocks} include={attachments} messageAttachments/> : undefined}>{editor ?? <Content blocks={blocks} include={blocks.map((_,index)=>index).filter(index=>!attachments.includes(index))}/>}</UserMessage>
-      : <AssistantMessage label={tx('agent:message.assistant-response')}><Content messageId={descriptor.identity ?? undefined} blocks={blocks} include={blocks.flatMap((block,index)=>block.type==='tool_call'?[]:[index])} markdown/></AssistantMessage>;
+      : <AssistantMessage label={assistantLabel} stopped={stoppedLabel}><Content messageId={descriptor.identity ?? undefined} blocks={blocks} include={blocks.flatMap((block,index)=>block.type==='tool_call'?[]:[index])} markdown/></AssistantMessage>;
   }
   const content = <SourceContent explicit bindings={bindings} owned={source?.owned ?? (() => false)} read={source ? read : undefined} presentationOwner={presentation?.owner}>{text => descriptor.role === 'assistant' ? <AssistantMarkdown text={text}/> : <MarkdownText text={text}/>}</SourceContent>;
   return descriptor.role === 'user' ? <UserMessage label={tx('agent:message.your-message')} actions={actions}>{editor ?? content}</UserMessage>
-    : <AssistantMessage label={tx('agent:message.assistant-response')}>{content}</AssistantMessage>;
+    : <AssistantMessage label={assistantLabel} stopped={stoppedLabel}>{content}</AssistantMessage>;
 }

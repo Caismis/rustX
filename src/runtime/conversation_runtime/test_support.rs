@@ -1851,6 +1851,7 @@ pub(super) fn fixed_time() -> chrono::DateTime<chrono::Utc> {
 
 pub(super) fn assistant_tool_block(id: &str, call: &str) -> MessageBlock {
     MessageBlock::Assistant(crate::message::types::AssistantMessageBlock {
+        aborted: false,
         id: crate::runtime::identity::MessageId::new(id),
         content: vec![crate::message::types::AssistantContentBlock::ToolCall(
             crate::tools::types::ToolCall {

@@ -266,6 +266,7 @@ fn trace_raw_seed() -> (LineageSeed, Vec<u8>) {
     )
     .into_bytes();
     let message = MessageBlock::Assistant(AssistantMessageBlock {
+        aborted: false,
         id: MessageId::new("trace-original-raw-proposal"),
         content: vec![AssistantContentBlock::ToolCall(ToolCall {
             id: ToolCallId::new("trace-original-raw-call"),
@@ -651,6 +652,7 @@ pub(super) fn trace_commit_raw_publication(
         "trace-publication-canonical",
         Some(start.attempt_id),
         RuntimeEvent::AssistantMessageCommitted {
+            aborted: false,
             message_id: start.message_id,
         },
     );
@@ -1415,6 +1417,7 @@ fn t08_t14_t15_t19_request_acceptance_uses_frozen_provisional_identity() {
         "accepted-native-c",
         Some(attempt),
         RuntimeEvent::AssistantMessageCommitted {
+            aborted: false,
             message_id: snapshot.provisional_message_id.clone(),
         },
     );

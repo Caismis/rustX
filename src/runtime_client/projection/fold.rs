@@ -179,6 +179,9 @@ impl RuntimeClientProjection {
                     self.live_frontiers.clear();
                     if let Some(attempt) = self.snapshot.attempt.as_mut() {
                         attempt.in_flight = super::shared_snapshot::CowDomain::default();
+                        attempt
+                            .foreground
+                            .retain(|slot| slot.message_id.as_ref() != Some(&start.message_id));
                     }
                     vec![RuntimeClientEvent::AssistantMessageDiscarded {
                         attempt_id: start.attempt_id,

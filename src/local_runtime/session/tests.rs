@@ -263,6 +263,7 @@ fn source_history() -> Vec<MessageBlock> {
     vec![
         user("source-user-a", "A"),
         MessageBlock::Assistant(AssistantMessageBlock {
+            aborted: false,
             id: MessageId::new("source-assistant"),
             content: vec![
                 AssistantContentBlock::Text(TextBlock {

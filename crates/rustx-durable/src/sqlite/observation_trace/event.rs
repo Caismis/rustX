@@ -508,7 +508,7 @@ fn core_data(
                 assistant_message_id: None,
             })
         }
-        E::AssistantMessageCommitted { message_id } => {
+        E::AssistantMessageCommitted { message_id, .. } => {
             alias(
                 fields,
                 event,
@@ -996,7 +996,7 @@ impl Prepared {
         connection: &Connection,
         event: &RuntimeEventEnvelope,
     ) -> Result<(), ConversationStoreError> {
-        if let E::AssistantMessageCommitted { message_id } = &event.event {
+        if let E::AssistantMessageCommitted { message_id, .. } = &event.event {
             capture_assistant_relations(connection, event, message_id);
         }
         Ok(())
@@ -1055,7 +1055,7 @@ pub fn prepare_event(
         } // The native caller captures core after actual J binding.
     }
     let mut canonical_fields_ready = None;
-    if let E::AssistantMessageCommitted { message_id } = &event.event {
+    if let E::AssistantMessageCommitted { message_id, .. } = &event.event {
         // Presentation refresh is separate from this J row's own identity,
         // location and lifecycle proof. Reads still prefer retained raw spans.
         let staged: bool = connection.query_row_cached(
@@ -1289,7 +1289,7 @@ pub fn settle_fields(
     connection: &Connection,
     event: &RuntimeEventEnvelope,
 ) -> Result<(), ConversationStoreError> {
-    let E::AssistantMessageCommitted { message_id } = &event.event else {
+    let E::AssistantMessageCommitted { message_id, .. } = &event.event else {
         return Ok(());
     };
     refresh_raw_bindings(

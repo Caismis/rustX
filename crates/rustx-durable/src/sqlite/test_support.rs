@@ -108,6 +108,7 @@ pub fn agent_status_message(
 #[must_use]
 pub fn assistant_message(id: &str, text: &str) -> MessageBlock {
     MessageBlock::Assistant(AssistantMessageBlock {
+        aborted: false,
         id: MessageId::new(id),
         content: vec![AssistantContentBlock::Text(TextBlock {
             text: text.to_owned(),
@@ -717,6 +718,7 @@ pub fn response_message(store: &SqliteConversationStore, attempt: &AttemptId, id
                 &format!("event-{id}"),
                 Some(attempt.clone()),
                 RuntimeEvent::AssistantMessageCommitted {
+                    aborted: false,
                     message_id: MessageId::new(id),
                 },
             ),
@@ -837,6 +839,7 @@ pub fn append_completed_turns(
             };
             phase("canonical:tool_call");
             let proposal = MessageBlock::Assistant(AssistantMessageBlock {
+                aborted: false,
                 id: first_request.provisional_message_id.clone(),
                 content: vec![AssistantContentBlock::ToolCall(call.clone())],
             });
@@ -848,6 +851,7 @@ pub fn append_completed_turns(
                         "",
                         Some(attempt.clone()),
                         RuntimeEvent::AssistantMessageCommitted {
+                            aborted: false,
                             message_id: proposal.id().clone(),
                         },
                     ),
@@ -1157,6 +1161,7 @@ pub fn derived_enrichment_proposal() -> (MessageBlock, ToolCall) {
     };
     (
         MessageBlock::Assistant(AssistantMessageBlock {
+            aborted: false,
             id: MessageId::new("derived-native-proposal"),
             content: vec![AssistantContentBlock::ToolCall(call.clone())],
         }),
@@ -1202,6 +1207,7 @@ pub fn original_tool_before_result() -> (SqliteConversationStore, AttemptId, Mes
                 "original-proposal",
                 Some(attempt.clone()),
                 RuntimeEvent::AssistantMessageCommitted {
+                    aborted: false,
                     message_id: proposal.id().clone(),
                 },
             ),

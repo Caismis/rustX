@@ -721,11 +721,10 @@ async fn assembler_finish_failure_after_published_frames_commits_no_assistant() 
     );
 }
 
-/// **Regression 12.** A complete model-proposed tool call whose preflight
-/// contract fails settles as an **Unaccepted** proposal audit: no canonical
-/// Assistant message, no `ToolExecutionStarted`, and no `ToolResult`.
+/// A complete proposal rejected at preflight is retained as stopped output
+/// without creating a `ToolExecutionStarted` or `ToolResult`.
 #[tokio::test]
-async fn preflight_failure_after_a_complete_proposal_commits_no_assistant() {
+async fn preflight_failure_after_a_complete_proposal_retains_aborted_output() {
     // The tool registry is empty, so preflight rejects the proposed call as an
     // unregistered tool after the model output is structurally complete.
     let model = fake_model(vec![vec![
@@ -750,11 +749,10 @@ async fn preflight_failure_after_a_complete_proposal_commits_no_assistant() {
             .any(|event| matches!(event, RuntimeEvent::ModelRequestCompleted { .. })),
         "the provider outcome (P) committed before the preflight boundary"
     );
-    assert_eq!(
-        run.audit.messages().len(),
-        1,
-        "no Assistant message became canonical"
-    );
+    assert!(matches!(
+        run.audit.messages(),
+        [MessageBlock::User(_), MessageBlock::Assistant(assistant)] if assistant.aborted
+    ));
     assert!(
         !run.audit.event_history.iter().any(|event| matches!(
             event,

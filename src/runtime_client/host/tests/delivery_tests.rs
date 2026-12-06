@@ -18,6 +18,7 @@ fn commit_delivery_result(
     store
         .append_canonical(&MessageBlock::Assistant(
             crate::message::types::AssistantMessageBlock {
+                aborted: false,
                 id: proposal_id.clone(),
                 content: vec![AssistantContentBlock::ToolCall(crate::tools::ToolCall {
                     id: call_id.clone(),

@@ -23,6 +23,7 @@ use std::sync::Barrier;
 
 fn assistant(id: &str, value: &str) -> MessageBlock {
     MessageBlock::Assistant(AssistantMessageBlock {
+        aborted: false,
         id: MessageId::new(id),
         content: vec![AssistantContentBlock::Text(TextBlock {
             text: value.to_owned(),

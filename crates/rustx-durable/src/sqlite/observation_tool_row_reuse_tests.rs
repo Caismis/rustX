@@ -9,7 +9,7 @@ fn complete_tool_row_fixture(store: &SqliteConversationStore) {
     assistant.content = vec![AssistantContentBlock::ToolCall(call.clone())];
     store.append_canonical_with_event(&proposal, envelope(
         store.conversation_id(), "tool-row-proposal", Some(attempt.clone()),
-        RuntimeEvent::AssistantMessageCommitted { message_id: proposal.id().clone() },
+        RuntimeEvent::AssistantMessageCommitted { aborted: false, message_id: proposal.id().clone() },
     )).unwrap();
     store.append_event(envelope(
         store.conversation_id(), "tool-row-started", Some(attempt.clone()),
@@ -142,7 +142,7 @@ fn checkpoint_tool_proof_retention_obeys_one_page_byte_budget_and_row_limit() {
         call.id = ToolCallId::new(format!("bounded-call-{index}"));
         store.append_canonical_with_event(&proposal, envelope(
             store.conversation_id(), &format!("bounded-proposal-commit-{index}"), Some(attempt.clone()),
-            RuntimeEvent::AssistantMessageCommitted { message_id: proposal.id().clone() },
+            RuntimeEvent::AssistantMessageCommitted { aborted: false, message_id: proposal.id().clone() },
         )).unwrap();
     }
     response_complete(&store, &attempt);
@@ -167,7 +167,7 @@ fn checkpoint_running_tool_body_reuses_only_body_and_reads_current_process_and_s
     store.initialize(&[]).unwrap();
     let attempt = response_start(&store, "running-tool-body");
     let (proposal, call) = derived_enrichment_proposal();
-    store.append_canonical_with_event(&proposal, envelope(store.conversation_id(), "running-tool-proposal", Some(attempt.clone()), RuntimeEvent::AssistantMessageCommitted { message_id: proposal.id().clone() })).unwrap();
+    store.append_canonical_with_event(&proposal, envelope(store.conversation_id(), "running-tool-proposal", Some(attempt.clone()), RuntimeEvent::AssistantMessageCommitted { aborted: false, message_id: proposal.id().clone() })).unwrap();
     let first_cut = store.observation_read_cut().unwrap();
     let first = store.observation_checkpoint_head(&first_cut, first_cut.read.journal, 32, &|| false).unwrap();
     assert_eq!(store.conn.response.len(), 0, "running facts do not authorize source-read caching");

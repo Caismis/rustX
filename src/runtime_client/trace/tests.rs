@@ -304,6 +304,7 @@ fn request_with_private_continuation(store: &dyn ConversationStore) -> RequestSn
         },
     );
     let output = MessageBlock::Assistant(AssistantMessageBlock {
+        aborted: false,
         id: prior.provisional_message_id.clone(),
         content: vec![AssistantContentBlock::Reasoning(
             crate::message::types::ReasoningBlock {
@@ -319,6 +320,7 @@ fn request_with_private_continuation(store: &dyn ConversationStore) -> RequestSn
             event(
                 store,
                 E::AssistantMessageCommitted {
+                    aborted: false,
                     message_id: output.id().clone(),
                 },
                 3,
@@ -443,12 +445,14 @@ fn propose_tool_call(
     store
         .append_canonical_with_event(
             &MessageBlock::Assistant(AssistantMessageBlock {
+                aborted: false,
                 id: MessageId::new(message_id),
                 content: vec![AssistantContentBlock::ToolCall(call.clone())],
             }),
             event(
                 store,
                 E::AssistantMessageCommitted {
+                    aborted: false,
                     message_id: MessageId::new(message_id),
                 },
                 seconds,
@@ -1429,6 +1433,7 @@ fn compaction_uses_the_next_boundary_even_far_back_in_history() {
 
 fn commit_parallel_tool_owner(store: &dyn ConversationStore) {
     let owner = AssistantMessageBlock {
+        aborted: false,
         id: MessageId::new("canonical-tool-owner"),
         content: ["call-a", "call-b", "call-c"]
             .into_iter()
@@ -1448,6 +1453,7 @@ fn commit_parallel_tool_owner(store: &dyn ConversationStore) {
             event(
                 store,
                 E::AssistantMessageCommitted {
+                    aborted: false,
                     message_id: MessageId::new("canonical-tool-owner"),
                 },
                 1,
@@ -2864,6 +2870,7 @@ fn identity_bounds_make_canonical_trace_details_explicitly_partial() {
         store
             .append_canonical_with_event(
                 &MessageBlock::Assistant(AssistantMessageBlock {
+                    aborted: false,
                     id: assistant_id.clone(),
                     content: vec![
                         AssistantContentBlock::ToolCall(bounded_call),
@@ -2873,6 +2880,7 @@ fn identity_bounds_make_canonical_trace_details_explicitly_partial() {
                 event(
                     &store,
                     E::AssistantMessageCommitted {
+                        aborted: false,
                         message_id: assistant_id.clone(),
                     },
                     6,
@@ -4911,6 +4919,7 @@ fn tool_summary_one_exact_proposal_and_no_lifecycle_resolution() {
         let mut proposal = event(
             &store,
             E::AssistantMessageCommitted {
+                aborted: false,
                 message_id: id.clone(),
             },
             6,
@@ -4919,6 +4928,7 @@ fn tool_summary_one_exact_proposal_and_no_lifecycle_resolution() {
         store
             .append_canonical_with_event(
                 &MessageBlock::Assistant(AssistantMessageBlock {
+                    aborted: false,
                     id,
                     content: vec![AssistantContentBlock::ToolCall(call.clone())],
                 }),
@@ -5155,6 +5165,7 @@ fn reused_tool_history() -> (
         let mut committed = event(
             &store,
             E::AssistantMessageCommitted {
+                aborted: false,
                 message_id: message_id.clone(),
             },
             index + 4,
@@ -5163,6 +5174,7 @@ fn reused_tool_history() -> (
         store
             .append_canonical_with_event(
                 &MessageBlock::Assistant(AssistantMessageBlock {
+                    aborted: false,
                     id: message_id,
                     content: vec![
                         AssistantContentBlock::Text(TextBlock {

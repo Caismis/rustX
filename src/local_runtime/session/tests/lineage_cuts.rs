@@ -318,6 +318,7 @@ fn post_response_fork_and_branch_include_the_response_and_retry_excludes_input()
     let (_directory, catalog, _config) = open_catalog();
     let assistant = |id: &str| {
         MessageBlock::Assistant(AssistantMessageBlock {
+            aborted: false,
             id: MessageId::new(id),
             content: vec![AssistantContentBlock::Text(TextBlock { text: id.into() })],
         })
@@ -462,12 +463,14 @@ fn copied_turn_keeps_its_prompt_under_destination_identity() {
     store
         .append_canonical_with_event(
             &MessageBlock::Assistant(AssistantMessageBlock {
+                aborted: false,
                 id: MessageId::new("rail-answer"),
                 content: vec![AssistantContentBlock::Text(TextBlock {
                     text: "It marks every turn".into(),
                 })],
             }),
             event(RuntimeEvent::AssistantMessageCommitted {
+                aborted: false,
                 message_id: MessageId::new("rail-answer"),
             }),
         )
@@ -553,12 +556,14 @@ fn same_revision_different_temporal_cuts(member: bool) {
         store
             .append_canonical_with_event(
                 &MessageBlock::Assistant(AssistantMessageBlock {
+                    aborted: false,
                     id: MessageId::new("retained"),
                     content: vec![AssistantContentBlock::Text(TextBlock {
                         text: "retained output at R".into(),
                     })],
                 }),
                 event(RuntimeEvent::AssistantMessageCommitted {
+                    aborted: false,
                     message_id: MessageId::new("retained"),
                 }),
             )
@@ -758,12 +763,14 @@ fn lineage_copy_race(member: bool, terminal_wins: bool) {
         store
             .append_canonical_with_event(
                 &MessageBlock::Assistant(AssistantMessageBlock {
+                    aborted: false,
                     id: MessageId::new("retained"),
                     content: vec![AssistantContentBlock::Text(TextBlock {
                         text: "retained running output".into(),
                     })],
                 }),
                 append(RuntimeEvent::AssistantMessageCommitted {
+                    aborted: false,
                     message_id: MessageId::new("retained"),
                 }),
             )
@@ -973,6 +980,7 @@ fn clone_fork_and_branch_share_native_unsuccessful_turn_provenance() {
     store
         .append_canonical_with_event(
             &MessageBlock::Assistant(AssistantMessageBlock {
+                aborted: false,
                 id: MessageId::new("partial"),
                 content: vec![AssistantContentBlock::Text(TextBlock {
                     text: "partial".into(),
@@ -981,6 +989,7 @@ fn clone_fork_and_branch_share_native_unsuccessful_turn_provenance() {
             event(
                 "interrupted",
                 RuntimeEvent::AssistantMessageCommitted {
+                    aborted: false,
                     message_id: MessageId::new("partial"),
                 },
             ),

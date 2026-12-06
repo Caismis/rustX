@@ -858,6 +858,7 @@ fn bounded_work_canonical_tool_fallback_seeks_one_native_owner() {
     for size in HISTORY_SIZES {
         let store = history(size);
         let assistant = MessageBlock::Assistant(AssistantMessageBlock {
+            aborted: false,
             id: MessageId::new("selected-tool-owner"),
             content: vec![AssistantContentBlock::ToolCall(ToolCall {
                 id: ToolCallId::new("same-call"),

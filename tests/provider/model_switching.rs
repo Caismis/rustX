@@ -38,6 +38,7 @@ pub(crate) fn tool_history(
     ));
     [
         MessageBlock::Assistant(AssistantMessageBlock {
+            aborted: false,
             id: MessageId::new(id),
             content,
         }),
@@ -144,6 +145,7 @@ async fn active_continuation_cannot_borrow_another_binding_or_model() {
                 }),
             };
             let output = MessageBlock::Assistant(AssistantMessageBlock {
+                aborted: false,
                 id: MessageId::new("accepted"),
                 content: vec![AssistantContentBlock::Reasoning(ReasoningBlock {
                     origin: Some(origin),
@@ -294,6 +296,7 @@ async fn every_protocol_pair_scopes_reasoning_and_preserves_tool_pairs() {
                 request.messages.insert(
                     0,
                     MessageBlock::Assistant(AssistantMessageBlock {
+                        aborted: false,
                         id: MessageId::new("old-assistant"),
                         content: vec![
                             AssistantContentBlock::Reasoning(ReasoningBlock {
@@ -399,12 +402,14 @@ async fn foreign_redacted_thinking_leaves_no_empty_assistant_and_refusal_is_read
         let server = crate::common::FixtureServer::start(move |_, _| reply(target)).await;
         let mut request = simple_request(target, "model", "follow up");
         request.messages.insert(0, MessageBlock::Assistant(AssistantMessageBlock {
+            aborted: false,
             id: MessageId::new("opaque-history"),
             content: vec![AssistantContentBlock::Reasoning(ReasoningBlock { origin: None, text: None, provider_state: Some(ProviderContinuationState::Anthropic(AnthropicContinuation { opaque:serde_json::json!({"type":"redacted_thinking", "data":"must-not-leak"}).into() })) })],
         }).into());
         request.messages.insert(
             1,
             MessageBlock::Assistant(AssistantMessageBlock {
+                aborted: false,
                 id: MessageId::new("prior-refusal"),
                 content: vec![AssistantContentBlock::Refusal(
                     rustx::message::types::RefusalBlock {

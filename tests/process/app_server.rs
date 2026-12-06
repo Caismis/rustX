@@ -5208,6 +5208,7 @@ pub(super) fn seed_sealed_archive_image(
     let store = SqliteConversationStore::open(conversation, &access.database_path).unwrap();
     store
         .append_canonical(&MessageBlock::Assistant(AssistantMessageBlock {
+            aborted: false,
             id: MessageId::new("cold-archive-artifact"),
             content: vec![AssistantContentBlock::Image(ImageReference {
                 artifact_id: artifact.clone(),
@@ -5724,7 +5725,7 @@ async fn await_original_stdio_completion(
                 continue;
             }
             match envelope.event {
-                RuntimeEvent::AssistantMessageCommitted { message_id } => {
+                RuntimeEvent::AssistantMessageCommitted { message_id, .. } => {
                     assert!(canonical.replace((message_id, envelope.sequence)).is_none());
                 }
                 RuntimeEvent::AttemptCompleted { attempt_id, .. } => {

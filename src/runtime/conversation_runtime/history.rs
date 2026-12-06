@@ -107,7 +107,8 @@ impl ConversationRuntime {
                 limit: 1,
             })
             .ok()?;
-        let RuntimeEvent::AssistantMessageCommitted { message_id } = &facts.first()?.event else {
+        let RuntimeEvent::AssistantMessageCommitted { message_id, .. } = &facts.first()?.event
+        else {
             return None;
         };
         let mut messages = self

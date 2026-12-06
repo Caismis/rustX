@@ -141,6 +141,7 @@ pub fn start(store: &SqliteConversationStore, attempt: &str) {
 }
 pub fn message(id: &str, text: &str) -> MessageBlock {
     MessageBlock::Assistant(AssistantMessageBlock {
+        aborted: false,
         id: MessageId::new(id),
         content: vec![AssistantContentBlock::Text(TextBlock { text: text.into() })],
     })
@@ -153,6 +154,7 @@ pub fn commit(store: &SqliteConversationStore, attempt: &str, id: &str) {
                 store,
                 attempt,
                 RuntimeEvent::AssistantMessageCommitted {
+                    aborted: false,
                     message_id: MessageId::new(id),
                 },
             ),
@@ -194,6 +196,7 @@ pub fn commit_text(store: &SqliteConversationStore, attempt: &str, id: &str, tex
                 store,
                 attempt,
                 RuntimeEvent::AssistantMessageCommitted {
+                    aborted: false,
                     message_id: MessageId::new(id),
                 },
             ),

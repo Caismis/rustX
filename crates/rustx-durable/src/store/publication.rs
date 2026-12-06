@@ -109,7 +109,7 @@ pub trait PublicationStore: Send + Sync + 'static {
     /// fact, advances the Surface, records `AssistantMessageCommitted`, and
     /// clears the stream's publication staging — all in one transaction. The
     /// store rejects C without U, and rejects C for a stream that already
-    /// settled as an audit.
+    /// ended as an aborted Assistant.
     /// Workflow-owned preparation retains its separate owner boundary.
     fn commit_canonical_publication(
         &self,
@@ -117,14 +117,21 @@ pub trait PublicationStore: Send + Sync + 'static {
         message: &MessageBlock,
         event: RuntimeEventEnvelope,
     ) -> Result<(RuntimeEventEnvelope, TranscriptCommitReceipt), ConversationStoreError>;
-    /// Closes a live generation and removes its append revisions.
-    fn discard_publication(
+    /// Settles a generation with its committed prefix as an aborted Assistant.
+    fn abort_publication(
         &self,
         start: &PublicationStreamStart,
-    ) -> Result<(), ConversationStoreError>;
+        timestamp: chrono::DateTime<chrono::Utc>,
+    ) -> Result<Option<AbortedPublication>, ConversationStoreError>;
 
     /// Loads stream generations still open after the last committed transition.
     fn load_unsettled_publication_streams(
         &self,
     ) -> Result<Vec<PublicationStreamRecord>, ConversationStoreError>;
+}
+
+pub struct AbortedPublication {
+    pub message: MessageBlock,
+    pub event: RuntimeEventEnvelope,
+    pub receipt: TranscriptCommitReceipt,
 }

@@ -707,6 +707,7 @@ mod tests {
                 crate::scripted_suites::common::simple_request(protocol, "test", &hostile);
             input.messages.push(
                 MessageBlock::Assistant(AssistantMessageBlock {
+                    aborted: false,
                     id: MessageId::new("assistant"),
                     content: vec![AssistantContentBlock::ToolCall(
                         crate::tools::types::ToolCall {
@@ -774,6 +775,7 @@ mod tests {
             };
             input.messages.push(
                 MessageBlock::Assistant(AssistantMessageBlock {
+                    aborted: false,
                     id: MessageId::new("assistant"),
                     content: vec![
                         AssistantContentBlock::ToolCall(call.clone()),
@@ -892,6 +894,7 @@ mod tests {
             let mut input =
                 crate::scripted_suites::common::simple_request(protocol, "test", "covered input");
             let output = MessageBlock::Assistant(AssistantMessageBlock {
+                aborted: false,
                 id: MessageId::new("actual-output"),
                 content: vec![AssistantContentBlock::Reasoning(ReasoningBlock {
                     origin: input.invocation.replay_origin(),

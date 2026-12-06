@@ -1805,6 +1805,7 @@ async fn ext259_disabling_todo_preserves_history_and_re_enabling_reconstructs_it
         .initialize(&[
             rustx::message::types::MessageBlock::Assistant(
                 rustx::message::types::AssistantMessageBlock {
+                    aborted: false,
                     id: rustx::runtime::identity::MessageId::new("assistant"),
                     content: vec![rustx::message::types::AssistantContentBlock::ToolCall(
                         rustx::tools::types::ToolCall {

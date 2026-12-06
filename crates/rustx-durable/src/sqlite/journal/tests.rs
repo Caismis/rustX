@@ -370,6 +370,7 @@ fn resumed_agent_origin_survives_creation_call_compaction() {
     let child = ConversationId::generate();
     let call_message = |message: &str, call: &str, name: &str| {
         MessageBlock::Assistant(AssistantMessageBlock {
+            aborted: false,
             id: MessageId::new(message),
             content: vec![AssistantContentBlock::ToolCall(ToolCall {
                 id: ToolCallId::new(call),
@@ -1478,6 +1479,7 @@ fn event_journal_enforces_dependencies_order_and_terminal_absorption() {
         "missing-assistant",
         Some(attempt_id.clone()),
         RuntimeEvent::AssistantMessageCommitted {
+            aborted: false,
             message_id: MessageId::new("assistant-missing"),
         },
     );
@@ -1495,6 +1497,7 @@ fn event_journal_enforces_dependencies_order_and_terminal_absorption() {
                 "assistant-committed",
                 Some(attempt_id.clone()),
                 RuntimeEvent::AssistantMessageCommitted {
+                    aborted: false,
                     message_id: MessageId::new("assistant-1"),
                 },
             ),
@@ -1800,6 +1803,7 @@ fn issue136_cancellation_phases_survive_durable_reload() {
     let conversation_id = ConversationId::new("conv_d865e314-7198-7c52-8c86-68581b290333");
     let base = user_message("user-issue-136", "Run the tools");
     let assistant = MessageBlock::Assistant(AssistantMessageBlock {
+        aborted: false,
         id: MessageId::new("assistant-issue-136"),
         content: vec![
             AssistantContentBlock::ToolCall(ToolCall {

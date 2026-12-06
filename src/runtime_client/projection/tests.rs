@@ -3439,6 +3439,7 @@ fn streamed_message_state_folds_correctly() {
     assert!(resumed[0].event.facts().iter().any(|fact| matches!(fact, RuntimeClientEvent::BlockContentAdvanced { kind, inline_delta:Some(delta), .. } if kind == "text" && delta == "world")));
     // The canonical commit clears the in-flight repair state.
     let committed = MessageBlock::Assistant(AssistantMessageBlock {
+        aborted: false,
         id: MessageId::new("msg-1"),
         content: vec![AssistantContentBlock::Text(TextBlock {
             text: "hello world".to_owned(),
@@ -3810,6 +3811,7 @@ fn issue136_before_start_commit_preserves_execution_distinction() {
         arguments: serde_json::json!({"value": 1}),
     };
     let assistant = MessageBlock::Assistant(AssistantMessageBlock {
+        aborted: false,
         id: MessageId::new("msg-1"),
         content: vec![AssistantContentBlock::ToolCall(call.clone())],
     });
@@ -3817,6 +3819,7 @@ fn issue136_before_start_commit_preserves_execution_distinction() {
         .append_canonical_with_event(
             &assistant,
             envelope(RuntimeEvent::AssistantMessageCommitted {
+                aborted: false,
                 message_id: assistant.id().clone(),
             }),
         )
@@ -5128,6 +5131,7 @@ fn t06_t14_oversized_transition_is_one_foldable_checkpoint_and_converges() {
     let (mut projection, store) = initialized_source_projection();
     let initial = projection.checkpoint_candidate().unwrap();
     let message = MessageBlock::Assistant(crate::message::types::AssistantMessageBlock {
+        aborted: false,
         id: MessageId::new("large-canonical"),
         content: vec![AssistantContentBlock::Text(
             crate::message::content::TextBlock {
@@ -5224,6 +5228,7 @@ fn t19_atomic_canonical_batch_advances_its_exact_transcript_interval() {
     let messages = (0..73)
         .map(|index| {
             MessageBlock::Assistant(crate::message::types::AssistantMessageBlock {
+                aborted: false,
                 id: MessageId::new(format!("canonical-batch-{index}")),
                 content: Vec::new(),
             })
@@ -5471,6 +5476,7 @@ fn native_running_tool_fixture() -> (
         arguments: serde_json::json!({}),
     };
     let message = MessageBlock::Assistant(AssistantMessageBlock {
+        aborted: false,
         id: MessageId::new("progress-proposal"),
         content: vec![AssistantContentBlock::ToolCall(call.clone())],
     });
@@ -5480,6 +5486,7 @@ fn native_running_tool_fixture() -> (
             source_tool_event(
                 &store,
                 RuntimeEvent::AssistantMessageCommitted {
+                    aborted: false,
                     message_id: message.id().clone(),
                 },
                 "progress-proposal-commit",
@@ -5641,6 +5648,7 @@ fn canonical_cut_waits_for_its_pending_head_even_when_enqueue_has_no_transcript_
         .unwrap();
     let canonical = store
         .append_canonical(&MessageBlock::Assistant(AssistantMessageBlock {
+            aborted: false,
             id: MessageId::new("later-canonical"),
             content: Vec::new(),
         }))
@@ -5684,6 +5692,7 @@ fn t14_t19_complete_canonical_head_survives_an_earlier_delayed_callback() {
         .unwrap();
     let second = store
         .append_canonical(&MessageBlock::Assistant(AssistantMessageBlock {
+            aborted: false,
             id: MessageId::new("second-native-c"),
             content: Vec::new(),
         }))
@@ -5904,6 +5913,7 @@ fn canonical_capture_receipts(
         .unwrap();
     let second = store
         .append_canonical(&MessageBlock::Assistant(AssistantMessageBlock {
+            aborted: false,
             id: MessageId::new("boundary-assistant"),
             content: Vec::new(),
         }))
@@ -5920,6 +5930,7 @@ fn canonical_tool_result_capture_case() -> serde_json::Value {
         arguments: serde_json::json!({}),
     };
     let assistant = MessageBlock::Assistant(AssistantMessageBlock {
+        aborted: false,
         id: MessageId::new("canonical-boundary-proposal"),
         content: vec![AssistantContentBlock::ToolCall(call.clone())],
     });
@@ -6123,6 +6134,7 @@ fn t15_many_small_message_pages_advance_under_both_native_budgets() {
     projection.snapshot.messages = ((0..1000)
         .map(|index| {
             MessageBlock::Assistant(crate::message::types::AssistantMessageBlock {
+                aborted: false,
                 id: MessageId::new(format!("message-{index}")),
                 content: vec![AssistantContentBlock::Text(
                     crate::message::content::TextBlock { text: "x".into() },

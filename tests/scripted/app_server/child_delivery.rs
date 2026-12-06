@@ -209,12 +209,14 @@ fn commit_delivery(
     store
         .append_canonical_with_event(
             &MessageBlock::Assistant(AssistantMessageBlock {
+                aborted: false,
                 id: assistant.clone(),
                 content: vec![AssistantContentBlock::ToolCall(call.clone())],
             }),
             event(
                 "proposal",
                 crate::events::types::RuntimeEvent::AssistantMessageCommitted {
+                    aborted: false,
                     message_id: assistant.clone(),
                 },
             ),

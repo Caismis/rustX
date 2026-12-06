@@ -33,6 +33,7 @@ async fn cancelled_optional_canonical_event_keeps_ledger_surface_transcript_and_
             "new-assistant-commit",
             None,
             RuntimeEvent::AssistantMessageCommitted {
+                aborted: false,
                 message_id: message.id().clone(),
             },
         );

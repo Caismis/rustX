@@ -165,6 +165,7 @@ fn lineage_product_paths_preserve_reused_provider_ids_without_compaction() {
             arguments: serde_json::json!({"command": "pwd"}),
         }));
         MessageBlock::Assistant(AssistantMessageBlock {
+            aborted: false,
             id: MessageId::new(id),
             content,
         })

@@ -355,6 +355,7 @@ mod native_budget_tests {
                 message_ids: vec![MessageId::new("first"), MessageId::new("second")],
             },
             RuntimeEvent::AssistantMessageCommitted {
+                aborted: false,
                 message_id: MessageId::new("message"),
             },
             RuntimeEvent::AttemptCompleted {

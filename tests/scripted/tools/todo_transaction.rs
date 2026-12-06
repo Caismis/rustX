@@ -282,6 +282,7 @@ fn published_result(id: &str, snapshot: &TodoSnapshot) -> MessageBlock {
 
 fn assistant(id: &str, text: &str) -> MessageBlock {
     MessageBlock::Assistant(rustx::message::types::AssistantMessageBlock {
+        aborted: false,
         id: MessageId::new(id),
         content: vec![rustx::message::types::AssistantContentBlock::Text(
             rustx::message::content::TextBlock {
@@ -318,6 +319,7 @@ async fn a_fresh_attach_carries_the_list_even_when_the_result_is_off_the_page() 
     let mut history = vec![
         rustx::message::types::MessageBlock::Assistant(
             rustx::message::types::AssistantMessageBlock {
+                aborted: false,
                 id: rustx::runtime::identity::MessageId::new("assistant"),
                 content: vec![rustx::message::types::AssistantContentBlock::ToolCall(
                     rustx::tools::types::ToolCall {

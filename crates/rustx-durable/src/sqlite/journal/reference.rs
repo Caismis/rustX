@@ -876,7 +876,10 @@ pub fn validate_event_reference_with_requests(
                 ))
             })?;
         }
-        RuntimeEvent::AssistantMessageCommitted { message_id } => {
+        RuntimeEvent::AssistantMessageCommitted {
+            message_id,
+            aborted,
+        } => {
             if !ledger_message_exists(transaction, message_id)? {
                 return Err(ConversationStoreError::InvalidReference(format!(
                     "committed-message event references missing message {message_id}"
@@ -884,10 +887,10 @@ pub fn validate_event_reference_with_requests(
             }
             if !matches!(
                 load_message_tx(transaction, message_id)?,
-                MessageBlock::Assistant(_)
+                MessageBlock::Assistant(ref assistant) if assistant.aborted == *aborted
             ) {
                 return Err(ConversationStoreError::InvalidReference(format!(
-                    "Assistant committed-message event references non-Assistant message {message_id}"
+                    "Assistant committed-message event does not match message {message_id}"
                 )));
             }
         }

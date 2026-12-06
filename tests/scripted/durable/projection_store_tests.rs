@@ -122,6 +122,7 @@ fn compaction_tool_lifecycle_at_cut_never_reads_later_completion() {
     let tool_id = ToolId::new("cut-tool");
     store
         .append_canonical(&MessageBlock::Assistant(AssistantMessageBlock {
+            aborted: false,
             id: MessageId::new("cut-owner"),
             content: vec![AssistantContentBlock::ToolCall(ToolCall {
                 id: call_id.clone(),

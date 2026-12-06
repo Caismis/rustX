@@ -670,12 +670,14 @@ pub fn classification_history_messages() -> Vec<rustx::message::types::MessageBl
             timestamp: None,
         }),
         MessageBlock::Assistant(AssistantMessageBlock {
+            aborted: false,
             id: MessageId::new("classify-assistant"),
             content: vec![AssistantContentBlock::Text(TextBlock {
                 text: "Assistant data".into(),
             })],
         }),
         MessageBlock::Assistant(AssistantMessageBlock {
+            aborted: false,
             id: MessageId::new("classify-proposal"),
             content: vec![AssistantContentBlock::ToolCall(rustx::tools::ToolCall {
                 id: ToolCallId::new("historical-call"),

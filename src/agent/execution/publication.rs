@@ -47,6 +47,7 @@ impl AgentExecution<'_> {
         stop_hooks: Option<&crate::durable::hooks::HookOccurrence>,
     ) -> Result<Option<bool>, CanonicalCommitError> {
         let block = MessageBlock::Assistant(AssistantMessageBlock {
+            aborted: false,
             id: message_id.clone(),
             content,
         });
@@ -384,8 +385,8 @@ impl AgentExecution<'_> {
         }
     }
 
-    /// Discards transient output after a generation ends without acceptance.
-    pub(super) fn discard_publication(&mut self) -> Result<(), RuntimeError> {
+    /// Retains the last committed prefix after a generation ends without acceptance.
+    pub(super) fn abort_publication(&mut self) -> Result<(), RuntimeError> {
         if self.durable_failure.is_none()
             && self
                 .publication
@@ -398,16 +399,27 @@ impl AgentExecution<'_> {
             return Ok(());
         };
         let start = publication.start.clone();
-        if let Err(error) = self.store.discard_publication(&start) {
-            let message = format!("could not discard live publication: {error}");
-            self.record_publication_failure(&message);
-            self.publication_settlement_failed = true;
-            self.logical_step.terminal_commit_state = TerminalCommitState::Blocked;
-            return Err(RuntimeError::DurableStore { message });
-        }
+        let aborted = match self.store.abort_publication(&start, Utc::now()) {
+            Ok(aborted) => aborted,
+            Err(error) => {
+                let message = format!("could not settle interrupted Assistant output: {error}");
+                self.record_publication_failure(&message);
+                self.publication_settlement_failed = true;
+                self.logical_step.terminal_commit_state = TerminalCommitState::Blocked;
+                return Err(RuntimeError::DurableStore { message });
+            }
+        };
         self.publication.take();
         if let Some(observer) = self.observer {
             observer.observe_publication_discarded(&start);
+        }
+        if let Some(aborted) = aborted {
+            let prepared = self
+                .conversation
+                .prepare_owned_commit(aborted.message)
+                .expect("the durable aborted Assistant owns a new message identity");
+            self.install_observed_canonical(prepared, &aborted.receipt);
+            self.record_persisted_event(aborted.event);
         }
         Ok(())
     }
@@ -426,6 +438,7 @@ impl AgentExecution<'_> {
     pub(super) fn canonical_event(block: &MessageBlock) -> Option<RuntimeEvent> {
         match block {
             MessageBlock::Assistant(message) => Some(RuntimeEvent::AssistantMessageCommitted {
+                aborted: message.aborted,
                 message_id: message.id.clone(),
             }),
             MessageBlock::Tool(message) => Some(RuntimeEvent::ToolMessageCommitted {

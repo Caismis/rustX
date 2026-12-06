@@ -178,8 +178,9 @@ fn result_position(
     event: &RuntimeEventEnvelope,
 ) -> Result<Option<u64>, ConversationStoreError> {
     let (rustx_types::events::types::RuntimeEvent::ToolMessageCommitted { message_id, .. }
-    | rustx_types::events::types::RuntimeEvent::AssistantMessageCommitted { message_id }) =
-        &event.event
+    | rustx_types::events::types::RuntimeEvent::AssistantMessageCommitted {
+        message_id, ..
+    }) = &event.event
     else {
         return Ok(None);
     };
@@ -1022,7 +1023,7 @@ fn identity_fields(
             value["tool_call_id"] = identity(tool_call_id.as_str());
             value["tool_id"] = identity(tool_id.as_str());
         }
-        Event::AssistantMessageCommitted { message_id }
+        Event::AssistantMessageCommitted { message_id, .. }
         | Event::ToolMessageCommitted { message_id, .. } => {
             value["message_id"] = identity(message_id.as_str());
         }

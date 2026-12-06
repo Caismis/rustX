@@ -39,6 +39,11 @@ pub enum MessageBlock {
 }
 
 impl MessageBlock {
+    #[must_use]
+    pub const fn is_aborted_assistant(&self) -> bool {
+        matches!(self, Self::Assistant(assistant) if assistant.aborted)
+    }
+
     /// The durable identity of this canonical message.
     ///
     /// Canonical messages are immutable Ledger facts keyed by this identity,
@@ -721,7 +726,10 @@ pub enum UserContentBlock {
 pub struct AssistantMessageBlock {
     /// Durable message identity.
     pub id: MessageId,
-    /// The completed generation content.
+    /// Whether this entry contains an interrupted generation’s committed prefix.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub aborted: bool,
+    /// The retained generation content.
     pub content: Vec<AssistantContentBlock>,
 }
 
@@ -853,6 +861,7 @@ mod tests {
             timestamp: None,
         });
         let assistant = MessageBlock::Assistant(AssistantMessageBlock {
+            aborted: false,
             id: MessageId::new("msg-assistant-1"),
             content: vec![AssistantContentBlock::Text(TextBlock {
                 text: "ok".to_owned(),

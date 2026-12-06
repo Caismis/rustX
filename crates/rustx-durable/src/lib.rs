@@ -130,7 +130,7 @@ pub use store::canonical::{
 pub use store::journal::{EventPage, JournalStore, PrivateAgentAuthority};
 pub use store::observation::ObservationStore;
 pub use store::projection::ProjectionStore;
-pub use store::publication::PublicationStore;
+pub use store::publication::{AbortedPublication, PublicationStore};
 pub use store::request::{
     ContributionEmissionLookup, ContributionEmissionRecord, ModelTurnStartCommit,
     ModelTurnStartCommitDisposition, RequestSnapshotPage, RequestStore, StatusObservationSource,

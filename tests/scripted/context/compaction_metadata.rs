@@ -63,6 +63,7 @@ fn write_call(id: &str, path: &str) -> ToolCall {
 
 fn assistant(id: &str, calls: Vec<ToolCall>) -> MessageBlock {
     MessageBlock::Assistant(AssistantMessageBlock {
+        aborted: false,
         id: MessageId::new(id),
         content: calls
             .into_iter()

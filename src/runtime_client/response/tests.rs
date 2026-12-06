@@ -129,6 +129,7 @@ fn assistant(store: &dyn ConversationStore, attempt: &str, id: &str) {
     store
         .append_canonical_with_event(
             &MessageBlock::Assistant(AssistantMessageBlock {
+                aborted: false,
                 id: MessageId::new(id),
                 content: vec![AssistantContentBlock::Text(TextBlock { text: id.into() })],
             }),
@@ -136,6 +137,7 @@ fn assistant(store: &dyn ConversationStore, attempt: &str, id: &str) {
                 store,
                 attempt,
                 RuntimeEvent::AssistantMessageCommitted {
+                    aborted: false,
                     message_id: MessageId::new(id),
                 },
             ),
@@ -339,6 +341,7 @@ fn conversation_totals_and_clock_are_native_and_independent_of_loaded_rows() {
         store
             .append_canonical_with_event(
                 &MessageBlock::Assistant(AssistantMessageBlock {
+                    aborted: false,
                     id: proposal.clone(),
                     content: vec![AssistantContentBlock::ToolCall(crate::tools::ToolCall {
                         id: call.clone(),
@@ -351,6 +354,7 @@ fn conversation_totals_and_clock_are_native_and_independent_of_loaded_rows() {
                     &store,
                     attempt,
                     RuntimeEvent::AssistantMessageCommitted {
+                        aborted: false,
                         message_id: proposal,
                     },
                 ),
@@ -419,6 +423,7 @@ fn one_attempt_many_requests_has_one_exact_tail_and_missing_buckets_stay_absent(
     store
         .append_canonical_with_event(
             &MessageBlock::Assistant(AssistantMessageBlock {
+                aborted: false,
                 id: MessageId::new("intermediate"),
                 content: vec![AssistantContentBlock::ToolCall(
                     crate::tools::types::ToolCall {
@@ -433,6 +438,7 @@ fn one_attempt_many_requests_has_one_exact_tail_and_missing_buckets_stay_absent(
                 &store,
                 "a",
                 RuntimeEvent::AssistantMessageCommitted {
+                    aborted: false,
                     message_id: MessageId::new("intermediate"),
                 },
             ),
@@ -1013,6 +1019,7 @@ fn process_content(store: &dyn ConversationStore, attempt: &str) {
     store
         .append_canonical_with_event(
             &MessageBlock::Assistant(AssistantMessageBlock {
+                aborted: false,
                 id: id.clone(),
                 content: vec![
                     AssistantContentBlock::Reasoning(ReasoningBlock {
@@ -1027,6 +1034,7 @@ fn process_content(store: &dyn ConversationStore, attempt: &str) {
                 store,
                 attempt,
                 RuntimeEvent::AssistantMessageCommitted {
+                    aborted: false,
                     message_id: id.clone(),
                 },
             ),
@@ -1204,31 +1212,7 @@ fn exact_window_decoration_keeps_attempt_tool_occurrences_and_response_identity(
         &original.entries[0].tool_calls[0],
     );
     let outline = store.conversation_turns(0, 64).unwrap();
-    let frontier = store.presentation_frontier().unwrap();
-    let unrelated = (0..2048)
-        .map(|index| {
-            let id = MessageId::new(format!("unrelated-{index}"));
-            let mut committed = event(
-                &store,
-                "unrelated",
-                RuntimeEvent::AssistantMessageCommitted {
-                    message_id: id.clone(),
-                },
-            );
-            committed.event_id = EventId::new(format!("event-{}", frontier + index + 1));
-            (
-                AssistantMessageBlock {
-                    id: id.clone(),
-                    content: vec![AssistantContentBlock::Text(TextBlock {
-                        text: id.to_string(),
-                    })],
-                },
-                committed,
-            )
-        })
-        .collect::<Vec<_>>();
-    crate::durable::sqlite::canonical::append_assistant_history_fixture(&store, &unrelated)
-        .unwrap();
+    add_unrelated_assistants(&store);
     let old = store
         .read_window_headers(
             &crate::durable::reading::ConversationWindowAt::Older {
@@ -1273,6 +1257,35 @@ fn exact_window_decoration_keeps_attempt_tool_occurrences_and_response_identity(
     );
     assert!(window.statistics.is_none());
     assert!(store.conversation_read_cut().unwrap().journal > outline.cut.journal);
+}
+
+fn add_unrelated_assistants(store: &SqliteConversationStore) {
+    let frontier = store.presentation_frontier().unwrap();
+    let unrelated = (0..2048)
+        .map(|index| {
+            let id = MessageId::new(format!("unrelated-{index}"));
+            let mut committed = event(
+                store,
+                "unrelated",
+                RuntimeEvent::AssistantMessageCommitted {
+                    aborted: false,
+                    message_id: id.clone(),
+                },
+            );
+            committed.event_id = EventId::new(format!("event-{}", frontier + index + 1));
+            (
+                AssistantMessageBlock {
+                    aborted: false,
+                    id: id.clone(),
+                    content: vec![AssistantContentBlock::Text(TextBlock {
+                        text: id.to_string(),
+                    })],
+                },
+                committed,
+            )
+        })
+        .collect::<Vec<_>>();
+    crate::durable::sqlite::canonical::append_assistant_history_fixture(store, &unrelated).unwrap();
 }
 
 #[test]

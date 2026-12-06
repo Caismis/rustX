@@ -73,7 +73,10 @@ Auxiliary capabilities retain their native owners and current documented APIs.
 
 The combined release also carries independent Trace repair with bounded
 refresh progress and retained read-cut ownership. Publication audits have
-been removed from the transcript and checkpoint.
+been removed from the transcript and checkpoint. An interrupted response with
+committed output appears as an Assistant message with `aborted: true`. Its
+uncommitted suffix is discarded, and the aborted entry is excluded from later
+model requests.
 
 ## Agent Plugin management (v87)
 

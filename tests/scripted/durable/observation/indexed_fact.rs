@@ -181,7 +181,10 @@ pub(super) fn unrelated_assistants(store: &SqliteConversationStore, count: u32, 
                 store.conversation_id(),
                 &format!("assistant-{index}"),
                 None,
-                RuntimeEvent::AssistantMessageCommitted { message_id },
+                RuntimeEvent::AssistantMessageCommitted {
+                    message_id,
+                    aborted: false,
+                },
             );
             (assistant, committed)
         })
@@ -206,6 +209,7 @@ mod scale {
                     "assistant",
                     None,
                     RuntimeEvent::AssistantMessageCommitted {
+                        aborted: false,
                         message_id: MessageId::new("target"),
                     },
                 ),
@@ -356,6 +360,7 @@ fn transcript_attempts_seek_only_selected_identities_at_the_finite_cut() {
                     message,
                     Some(AttemptId::new(attempt)),
                     RuntimeEvent::AssistantMessageCommitted {
+                        aborted: false,
                         message_id: MessageId::new(message),
                     },
                 ),
@@ -744,7 +749,10 @@ fn assistant_history_fixture_matches_native_appends_and_rolls_back_invalid_pairs
                 ordinary.conversation_id(),
                 &format!("fixture-event-{index}"),
                 Some(AttemptId::new("owner")),
-                RuntimeEvent::AssistantMessageCommitted { message_id },
+                RuntimeEvent::AssistantMessageCommitted {
+                    message_id,
+                    aborted: false,
+                },
             );
             (message, event)
         })
@@ -787,10 +795,12 @@ fn assistant_history_fixture_matches_native_appends_and_rolls_back_invalid_pairs
         assistant.id = MessageId::new(format!("future-{index}"));
         event.event_id = EventId::new(format!("future-event-{index}"));
         event.event = RuntimeEvent::AssistantMessageCommitted {
+            aborted: false,
             message_id: assistant.id.clone(),
         };
     }
     failed[1].1.event = RuntimeEvent::AssistantMessageCommitted {
+        aborted: false,
         message_id: MessageId::new("wrong"),
     };
     assert!(append_assistant_history_fixture(&bulk, &failed).is_err());
@@ -1384,6 +1394,7 @@ fn inherited_window_membership_is_independent_of_local_finite_execution_cuts() {
                 "local-commit",
                 Some(AttemptId::new("local")),
                 RuntimeEvent::AssistantMessageCommitted {
+                    aborted: false,
                     message_id: MessageId::new("local-answer"),
                 },
             ),

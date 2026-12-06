@@ -300,7 +300,10 @@ pub fn prepare_cached(
                 &mut state,
             )?;
         }
-        RuntimeEvent::AssistantMessageCommitted { message_id } => {
+        RuntimeEvent::AssistantMessageCommitted {
+            message_id,
+            aborted: false,
+        } => {
             state.summary.closing_message_id =
                 (message_id.as_str().len() <= 256).then(|| message_id.clone());
             state.summary.closing_ledger_position = connection

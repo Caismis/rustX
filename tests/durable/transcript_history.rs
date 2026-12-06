@@ -87,6 +87,7 @@ fn tool_call(call_id: &str) -> ToolCall {
 
 fn assistant_with_call(message_id: &str, call: ToolCall) -> MessageBlock {
     MessageBlock::Assistant(AssistantMessageBlock {
+        aborted: false,
         id: MessageId::new(message_id),
         content: vec![AssistantContentBlock::ToolCall(call)],
     })

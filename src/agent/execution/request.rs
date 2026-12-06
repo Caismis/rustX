@@ -1,5 +1,5 @@
 //! Preparation of one actual model request: Context Assembly admission,
-//! pre-step policy, carryover and media freezing, staging, fit validation,
+//! pre-step policy, media freezing, staging, fit validation,
 //! and the frozen Request Snapshot and provider-neutral request. Nothing in
 //! this module commits; the prepared turn becomes durable only through the
 //! start arbitration in the sibling `start` module.
@@ -21,12 +21,9 @@ use crate::context::{
 use crate::conversation::PreparedCanonicalCommit;
 use crate::events::types::AttemptFailure;
 use crate::message::types::MessageBlock;
+use crate::model::ModelInputMessage;
 use crate::model::snapshot::{RequestIdentity, RequestSnapshot};
 use crate::model::types::ModelRequest;
-use crate::model::{
-    CarryoverDetailLevel, ModelInputMessage, RenderedUnresolvedOutputCarryover,
-    RequestOnlyInsertionAnchor,
-};
 use crate::runtime::identity::{MessageId, ToolId, TurnId};
 use crate::runtime::types::RuntimeError;
 use std::sync::Arc;
@@ -92,7 +89,6 @@ pub(super) struct StagedModelTurn {
     identity: RequestIdentity,
     request_id: crate::runtime::identity::RequestId,
     history_cut: crate::durable::projection::RequestHistoryCut,
-    carryover: Option<RenderedUnresolvedOutputCarryover>,
     tool_associations: crate::model::occurrence::FrozenToolAssociations,
     /// The exact provider-neutral request of the staged projection.
     request: ModelRequest,
@@ -102,48 +98,6 @@ pub(super) struct StagedModelTurn {
     retire_continuation: bool,
     /// The deterministic estimate of the exact mixed request input.
     estimated_input: u64,
-}
-
-/// Process-local frozen semantics of the one carryover source admitted by a
-/// logical primary step. The source and full bounded projection are captured
-/// once; actual retries only reuse or monotonically degrade this value.
-#[derive(Clone)]
-pub(super) struct FrozenCarryover {
-    pub(super) full: RenderedUnresolvedOutputCarryover,
-    pub(super) level: CarryoverDetailLevel,
-    pub(super) anchor: Option<RequestOnlyInsertionAnchor>,
-}
-
-impl FrozenCarryover {
-    pub(super) fn admitted(&self) -> Option<RenderedUnresolvedOutputCarryover> {
-        match self.level {
-            CarryoverDetailLevel::Omitted => None,
-            level => Some(self.full.degraded(level)),
-        }
-    }
-
-    pub(super) fn fallbacks(&self) -> Vec<crate::context::engine::CompactionCarryover> {
-        let mut next = self.clone();
-        let mut fallbacks = Vec::new();
-        while next.degrade() {
-            fallbacks.push(crate::context::engine::CompactionCarryover {
-                level: next.level,
-                value: next.admitted(),
-            });
-        }
-        fallbacks
-    }
-
-    pub(super) fn degrade(&mut self) -> bool {
-        let next = match self.level {
-            CarryoverDetailLevel::Full => CarryoverDetailLevel::Reduced,
-            CarryoverDetailLevel::Reduced => CarryoverDetailLevel::MetadataOnly,
-            CarryoverDetailLevel::MetadataOnly => CarryoverDetailLevel::Omitted,
-            CarryoverDetailLevel::Omitted => return false,
-        };
-        self.level = next;
-        true
-    }
 }
 
 fn staged_context_failure(error: &crate::conversation::ConversationError) -> Terminal {
@@ -398,21 +352,6 @@ impl AgentExecution<'_> {
                 staged = self.stage_model_turn(request_ordinal, &staged_context)?;
             }
         }
-        // A carryover is auxiliary continuity data. Degrade it first if that
-        // alone lets the complete request pass the hard admission limit.
-        while staged.estimated_input > hard_input_limit
-            && staged.projection.estimated_input.input_tokens <= hard_input_limit
-        {
-            if !self
-                .logical_step
-                .frozen_carryover
-                .as_mut()
-                .is_some_and(FrozenCarryover::degrade)
-            {
-                break;
-            }
-            staged = self.stage_model_turn(request_ordinal, &staged_context)?;
-        }
         let mut mandatory = staged.estimated_input > hard_input_limit
             || staged.projection.estimated_input.input_tokens > hard_input_limit;
         if mandatory {
@@ -442,8 +381,8 @@ impl AgentExecution<'_> {
             Err(error) => return Err(Self::context_failure_terminal(&error)),
         };
         // Price the complete frozen request as well as the projection's
-        // potentially provider-anchored measurement. Request-only carryover
-        // and protocol feedback are part of this actual input.
+        // potentially provider-anchored measurement. Protocol feedback is
+        // part of this actual input.
         let proactive_limit = self
             .context_runtime
             .engine
@@ -494,34 +433,16 @@ impl AgentExecution<'_> {
                 staged = self.stage_model_turn(request_ordinal, &staged_context)?;
             }
         }
-        // Carryover is auxiliary continuity context. If the canonical
-        // projection is runnable, reduce only this request-only value until
-        // the exact mixed request is runnable, without bypassing hard admission.
-        while staged.estimated_input > hard_input_limit {
-            let canonical_fits = staged.projection.estimated_input.input_tokens <= hard_input_limit;
-            let Some(carryover) = self.logical_step.frozen_carryover.as_mut() else {
-                if canonical_fits {
-                    return Err(Self::context_failure_terminal(&ContextError::new(
-                        ContextErrorKind::CannotFit,
-                        "the staged model turn exceeds the admissible input limit",
-                    )));
-                }
-                return Err(Self::context_failure_terminal(&ContextError::new(
-                    ContextErrorKind::CannotFit,
-                    "the staged model turn still exceeds the admissible input limit after compaction",
-                )));
+        if staged.estimated_input > hard_input_limit {
+            let message = if staged.projection.estimated_input.input_tokens <= hard_input_limit {
+                "the staged model turn exceeds the admissible input limit"
+            } else {
+                "the staged model turn still exceeds the admissible input limit after compaction"
             };
-            if !carryover.degrade() {
-                return Err(Self::context_failure_terminal(&ContextError::new(
-                    ContextErrorKind::CannotFit,
-                    if canonical_fits {
-                        "request-only carryover exhausted its fit degradation ladder"
-                    } else {
-                        "the staged model turn still exceeds the admissible input limit after compaction"
-                    },
-                )));
-            }
-            staged = self.stage_model_turn(request_ordinal, &staged_context)?;
+            return Err(Self::context_failure_terminal(&ContextError::new(
+                ContextErrorKind::CannotFit,
+                message,
+            )));
         }
         if staged.projection.estimated_input.input_tokens > hard_input_limit {
             return Err(Self::context_failure_terminal(&ContextError::new(
@@ -572,24 +493,13 @@ impl AgentExecution<'_> {
                 error.to_string(),
             ))
         })?;
-        let anchor = self
-            .logical_step
-            .frozen_carryover
-            .as_ref()
-            .and_then(|c| c.anchor.as_ref());
-        let carryover = self
-            .logical_step
-            .frozen_carryover
-            .as_ref()
-            .filter(|_| anchor.is_some())
-            .and_then(FrozenCarryover::admitted);
         let (complete, _) = rustx_types::model::selected_input::assemble_selected_model_input(
             &self.request.conversation_id,
             &history.messages,
             &history.input_manifest,
             staged_context,
-            carryover.as_ref(),
-            anchor,
+            None,
+            None,
         )
         .map_err(|e| {
             Self::context_failure_terminal(&ContextError::new(
@@ -632,17 +542,6 @@ impl AgentExecution<'_> {
             ))
         })?;
         let active = &history.messages;
-        let carryover_anchor = self
-            .logical_step
-            .frozen_carryover
-            .as_ref()
-            .and_then(|carryover| carryover.anchor.as_ref());
-        let carryover = self
-            .logical_step
-            .frozen_carryover
-            .as_ref()
-            .filter(|_| carryover_anchor.is_some())
-            .and_then(FrozenCarryover::admitted);
         let sections = self
             .logical_step
             .accepted_context
@@ -678,8 +577,8 @@ impl AgentExecution<'_> {
                 active,
                 &history.input_manifest,
                 staged_context,
-                carryover.as_ref(),
-                carryover_anchor,
+                None,
+                None,
             )
             .map_err(|error| {
                 Self::context_failure_terminal(&ContextError::new(
@@ -753,7 +652,6 @@ impl AgentExecution<'_> {
             identity,
             request_id,
             history_cut: history.cut,
-            carryover,
             tool_associations,
             request,
             input_manifest,
@@ -792,7 +690,7 @@ impl AgentExecution<'_> {
             ))
         })?;
         // The single mandatory adapter-owned semantic admission boundary follows
-        // all compaction/carryover/media transformations, before freeze and start.
+        // all compaction and media transformations, before freeze and start.
         // Ordinary retries bypass finalization and reuse this validated input.
         #[cfg(feature = "issue-387-profile")]
         let adapter_preflight_profile = crate::model::adapter::profile::NativeScope::new(
@@ -842,14 +740,6 @@ impl AgentExecution<'_> {
             .cloned();
         snapshot.history_cut = staged.history_cut;
         snapshot.tool_associations = staged.tool_associations;
-        if let Some(frozen) = &self.logical_step.frozen_carryover {
-            snapshot.unresolved_output_carryover_source =
-                Some(frozen.full.source_stream_id.clone());
-            snapshot.unresolved_output_carryover = staged.carryover;
-            snapshot
-                .unresolved_output_carryover_anchor
-                .clone_from(&frozen.anchor);
-        }
         // Recovery retains the first start's accepted Context receipts.
         snapshot.contributions = self
             .logical_step

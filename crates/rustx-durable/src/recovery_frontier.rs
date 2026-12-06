@@ -492,7 +492,10 @@ impl RecoveryFrontier {
                     };
                 }
             }
-            RuntimeEvent::AssistantMessageCommitted { message_id } => {
+            RuntimeEvent::AssistantMessageCommitted {
+                message_id,
+                aborted: false,
+            } => {
                 // The owning attempt of an unresolved Assistant is read from
                 // its native canonical attribution at recovery; the fold
                 // retains only the latest acceptance per open attempt.

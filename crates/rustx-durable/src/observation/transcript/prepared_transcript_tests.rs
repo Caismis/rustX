@@ -13,6 +13,7 @@ fn entry(cursor: u64, bytes: usize) -> RuntimeClientTranscriptEntry {
         cursor: RuntimeClientTranscriptCursor::new(cursor),
         item: RuntimeClientTranscriptItem::Message {
             message: MessageBlock::Assistant(AssistantMessageBlock {
+                aborted: false,
                 id: MessageId::new(format!("message-{cursor}")),
                 content: vec![AssistantContentBlock::Text(TextBlock {
                     text: "x".repeat(bytes),

@@ -39,6 +39,7 @@ mod tests {
     fn detached_trajectory_reads_physical_occurrence_and_lifecycle_only_as_of_cut() {
         let store = SqliteConversationStore::in_memory(ConversationId::generate()).unwrap();
         let message = MessageBlock::Assistant(AssistantMessageBlock {
+            aborted: false,
             id: MessageId::new("assistant"),
             content: vec![AssistantContentBlock::ToolCall(ToolCall {
                 id: ToolCallId::new("wire"),
@@ -54,6 +55,7 @@ mod tests {
                     &store,
                     "commit",
                     RuntimeEvent::AssistantMessageCommitted {
+                        aborted: false,
                         message_id: message.id().clone(),
                     },
                 ),

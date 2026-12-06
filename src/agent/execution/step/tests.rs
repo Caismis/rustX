@@ -387,6 +387,7 @@ fn expected_trace(adopted: Option<&str>) -> Vec<crate::events::types::RuntimeEve
             generation: None,
         },
         RuntimeEvent::AssistantMessageCommitted {
+            aborted: false,
             message_id: MessageId::new("attempt-1-agent-1"),
         },
         RuntimeEvent::ToolCallRequested {

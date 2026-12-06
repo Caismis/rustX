@@ -319,6 +319,7 @@ fn t08_t14_t19_giant_final_member_identity_is_deferred_until_original_terminal()
                 "member-canonical",
                 Some(attempt.clone()),
                 RuntimeEvent::AssistantMessageCommitted {
+                    aborted: false,
                     message_id: id.clone(),
                 },
             ),
@@ -532,6 +533,7 @@ fn t14_t19_unowned_assistant_journal_has_no_fabricated_member_owner() {
                 "unowned-canonical",
                 None,
                 RuntimeEvent::AssistantMessageCommitted {
+                    aborted: false,
                     message_id: id.clone(),
                 },
             ),
@@ -570,6 +572,7 @@ fn t08_t14_t19_deferred_member_descriptor_preserves_original_fields_and_frozen_p
                 "deferred-member-c",
                 Some(attempt.clone()),
                 RuntimeEvent::AssistantMessageCommitted {
+                    aborted: false,
                     message_id: id.clone(),
                 },
             ),
@@ -1057,6 +1060,7 @@ fn t10_t14_t19_assistant_tool_enrichment_failure_keeps_native_c_and_tool_owner()
                     "derived-native-proposal-commit",
                     Some(attempt.clone()),
                     RuntimeEvent::AssistantMessageCommitted {
+                        aborted: false,
                         message_id: proposal.id().clone(),
                     },
                 ),

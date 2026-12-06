@@ -687,9 +687,9 @@ async fn completed_response_cut_is_shared_by_branch_and_fork_and_distinct_from_r
             store.append_event(event(attempt, RuntimeEvent::AttemptStarted { attempt_id: AttemptId::new(attempt) })).unwrap();
             store.adopt_pending_batch(accepted.sequence, Some(AttemptId::new(attempt))).unwrap();
             crate::runtime_client::response::tests::request(&store, attempt, 0, Some(crate::model::ModelUsage { input_tokens: Some(100), output_tokens: Some(20), total_tokens: Some(120), details: None }));
-            store.append_canonical_with_event(&MessageBlock::Assistant(AssistantMessageBlock { id: MessageId::new(output),
+            store.append_canonical_with_event(&MessageBlock::Assistant(AssistantMessageBlock { aborted: false, id: MessageId::new(output),
                 content: vec![AssistantContentBlock::Text(TextBlock { text: output.into() })] }),
-                event(attempt, RuntimeEvent::AssistantMessageCommitted { message_id: MessageId::new(output) })).unwrap();
+                event(attempt, RuntimeEvent::AssistantMessageCommitted { aborted: false, message_id: MessageId::new(output) })).unwrap();
             store.append_event(event(attempt, RuntimeEvent::AttemptCompleted { attempt_id: AttemptId::new(attempt), finish_reason: ModelFinishReason::Stop })).unwrap();
         }
         let revision = store.message_append_revision(&MessageId::new("assistant-b")).unwrap().unwrap();
@@ -877,6 +877,7 @@ async fn ancestor_lineage_cut_survives_later_turns_on_the_source_version() {
             store
                 .append_canonical_with_event(
                     &MessageBlock::Assistant(AssistantMessageBlock {
+                        aborted: false,
                         id: MessageId::new(output),
                         content: vec![AssistantContentBlock::Text(TextBlock {
                             text: output.into(),
@@ -885,6 +886,7 @@ async fn ancestor_lineage_cut_survives_later_turns_on_the_source_version() {
                     event(
                         attempt,
                         RuntimeEvent::AssistantMessageCommitted {
+                            aborted: false,
                             message_id: MessageId::new(output),
                         },
                     ),

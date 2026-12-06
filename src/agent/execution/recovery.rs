@@ -274,7 +274,7 @@ impl AgentExecution<'_> {
             return Err(self.cancelled_terminal());
         }
         // Retire the abandoned publication before opening another generation.
-        if let Err(error) = self.discard_publication() {
+        if let Err(error) = self.abort_publication() {
             return Err(Terminal::Failed {
                 failure: AttemptFailure::Runtime { error },
             });
@@ -330,7 +330,7 @@ impl AgentExecution<'_> {
         // The abandoned publication is a durable predecessor of this retry.
         // It must settle before compaction, a retry snapshot/start commit, or
         // the second adapter invocation can occur.
-        if let Err(error) = self.discard_publication() {
+        if let Err(error) = self.abort_publication() {
             return Err(Terminal::Failed {
                 failure: AttemptFailure::Runtime { error },
             });
@@ -484,7 +484,7 @@ impl AgentExecution<'_> {
         retry_number: u32,
         retry_delay_ms: u64,
     ) -> Result<(), Terminal> {
-        if let Err(error) = self.discard_publication() {
+        if let Err(error) = self.abort_publication() {
             return Err(Terminal::Failed {
                 failure: AttemptFailure::Runtime { error },
             });

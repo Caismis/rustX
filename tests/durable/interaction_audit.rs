@@ -520,6 +520,7 @@ fn commit_generation_with_request(
         .commit_canonical_publication(
             &start.stream_id,
             &MessageBlock::Assistant(AssistantMessageBlock {
+                aborted: false,
                 id: message_id.clone(),
                 content: vec![AssistantContentBlock::ToolCall(generation.call.clone())],
             }),
@@ -528,7 +529,10 @@ fn commit_generation_with_request(
                     "assistant-committed-{}-{}",
                     generation.attempt, generation.turn
                 ),
-                RuntimeEvent::AssistantMessageCommitted { message_id },
+                RuntimeEvent::AssistantMessageCommitted {
+                    message_id,
+                    aborted: false,
+                },
             ),
         )
         .expect("canonical Assistant");

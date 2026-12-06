@@ -390,6 +390,11 @@ pub fn dependency(
             .into_iter()
             .next()
             .ok_or_else(|| bound("missing immutable body"))?;
+        if body.is_aborted_assistant() {
+            return Err(ConversationStoreError::InvalidReference(
+                "aborted Assistant cannot be selected as model input".into(),
+            ));
+        }
         return Ok(rustx_types::context::checkpoint::CanonicalDependency {
             frontier: LedgerFrontier(position),
             reference: rustx_types::model::projected::CanonicalMessageRef::of(scope, &body),

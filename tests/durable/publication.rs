@@ -232,6 +232,7 @@ fn text(sequence: u64, start: &PublicationStreamStart, suffix: &str) -> Publicat
 
 fn assistant(message_id: &MessageId, body: &str) -> MessageBlock {
     MessageBlock::Assistant(AssistantMessageBlock {
+        aborted: false,
         id: message_id.clone(),
         content: vec![AssistantContentBlock::Text(TextBlock {
             text: body.to_owned(),
@@ -253,6 +254,7 @@ fn assistant_with_tool(message_id: &MessageId, call_id: &ToolCallId) -> MessageB
 
 fn assistant_with_tools(message_id: &MessageId, calls: Vec<ToolCall>) -> MessageBlock {
     MessageBlock::Assistant(AssistantMessageBlock {
+        aborted: false,
         id: message_id.clone(),
         content: calls
             .into_iter()
@@ -419,6 +421,7 @@ fn committed_event(message_id: &MessageId, turn: &str) -> RuntimeEventEnvelope {
         &format!("assistant-committed-{turn}"),
         turn,
         RuntimeEvent::AssistantMessageCommitted {
+            aborted: false,
             message_id: message_id.clone(),
         },
     )
@@ -970,7 +973,9 @@ fn reused_tool_call_id_keeps_publication_ownership_exact() {
     store
         .commit_publication_terminal(&first, &[text(2, &first, "first")])
         .expect("first U");
-    store.discard_publication(&first).expect("first audit");
+    store
+        .abort_publication(&first, fixed_time())
+        .expect("abort first publication");
 
     let second_request = start_request(&store, "2");
     let second = stream_start(&second_request, "2", "msg-2");
@@ -1067,8 +1072,8 @@ fn cold_reopen_classifies_the_old_stream_from_its_frozen_request() {
         vec![old_stream]
     );
 
-    // A new request generation admitted after recovery is a separate stream
-    // and leaves the settled audit untouched.
+    // A new request generation admitted after recovery owns a separate stream
+    // and leaves the recovered aborted entry untouched.
     let store = durable.open();
     let new_request = start_request(&store, "2");
     assert_ne!(new_request, old_request);
@@ -1086,10 +1091,10 @@ fn cold_reopen_classifies_the_old_stream_from_its_frozen_request() {
         )
         .expect("C");
     assert_eq!(store.load_unsettled_publication_streams().unwrap(), []);
-    assert_eq!(
-        store.load_canonical().expect("canonical").len(),
-        1,
-        "only the new generation became conversation history"
+    let history = store.load_canonical().expect("canonical");
+    assert!(
+        matches!(history.as_slice(), [MessageBlock::Assistant(old), MessageBlock::Assistant(new)]
+        if old.aborted && !new.aborted && new.id == new_start.message_id)
     );
 }
 
@@ -1605,7 +1610,7 @@ fn t09_t12_t19_committed_live_prefix_fixed_identity_and_frontier() {
     store.content_read(&latest, 1, 1).unwrap();
     assert_eq!(event_count(&store), facts);
     assert_eq!(store.load_unsettled_publication_streams().unwrap(), streams);
-    store.discard_publication(&start).unwrap();
+    store.abort_publication(&start, fixed_time()).unwrap();
     assert!(
         store.content_read(&reference, 0, 1).is_err(),
         "expired live ref must not redirect"
@@ -1815,6 +1820,7 @@ fn t08_t09_t19_lineage_keeps_original_raw_bytes_after_parent_removal() {
         .commit_canonical_publication(
             &start.stream_id,
             &MessageBlock::Assistant(AssistantMessageBlock {
+                aborted: false,
                 id: start.message_id.clone(),
                 content: vec![AssistantContentBlock::ToolCall(call)],
             }),
@@ -1966,7 +1972,7 @@ fn t08_t12_t19_live_tool_metadata_keeps_exact_components_and_frame_frontiers() {
             &[frame(&start, 1, PublicationPayload::TerminalOnly)],
         )
         .unwrap();
-    store.discard_publication(&start).unwrap();
+    store.abort_publication(&start, fixed_time()).unwrap();
     assert!(store.content_read(&first, 0, 1).is_err());
 }
 
@@ -1983,6 +1989,7 @@ fn t08_t15_t20_request_detail_ranges_are_frozen_allowlisted_and_bounded() {
     let messages: Vec<_> = (0..73)
         .map(|index| {
             MessageBlock::Assistant(AssistantMessageBlock {
+                aborted: false,
                 id: MessageId::new(format!("frozen-context-{index}")),
                 content: vec![AssistantContentBlock::Text(TextBlock {
                     text: body.clone(),
@@ -2667,6 +2674,57 @@ fn publication_row_counts(durable: &Durable) -> [u64; 2] {
         "SELECT (SELECT COUNT(*) FROM documents WHERE kind='live'),(SELECT COUNT(*) FROM document_revisions WHERE kind='live' AND form='append')",
         [], |row| Ok([row.get(0)?,row.get(1)?]),
     ).unwrap()
+}
+
+#[test]
+fn interruption_commits_only_durable_partial_output_and_excludes_it_from_model_input() {
+    let durable = Durable::new();
+    let store = durable.open();
+    store.initialize(&[]).unwrap();
+    let (_, start) = prepared_test_stream(&store, "aborted-prefix");
+    store
+        .stage_publication_frames(&start, &[text(0, &start, "visible prefix")])
+        .unwrap();
+    store
+        .hold_publication_frames(&start, &[text(1, &start, " and held suffix")])
+        .unwrap();
+
+    let aborted = store
+        .abort_publication(&start, fixed_time())
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        aborted.event.event,
+        RuntimeEvent::AssistantMessageCommitted { aborted: true, .. }
+    ));
+    let MessageBlock::Assistant(assistant) = aborted.message else {
+        panic!("expected an Assistant entry")
+    };
+    assert!(assistant.aborted);
+    assert_eq!(
+        assistant.content,
+        vec![AssistantContentBlock::Text(TextBlock {
+            text: "visible prefix".into()
+        })]
+    );
+    drop(store);
+
+    let reopened = durable.open();
+    let header = reopened.message_header(&assistant.id).unwrap().unwrap();
+    assert_eq!(header.kind, "aborted_assistant");
+    assert_eq!(
+        header.display,
+        Some(MessageBlock::Assistant(assistant.clone()))
+    );
+    let page = reopened.load_transcript_page(None, 16).unwrap();
+    assert!(page.entries.iter().any(|entry| matches!(&entry.item,
+        rustx::durable::TranscriptItem::Message { message: MessageBlock::Assistant(stored) } if stored == &assistant
+    )));
+    assert_eq!(reopened.load_unsettled_publication_streams().unwrap(), []);
+    let history = reopened.projected_history().unwrap();
+    assert!(history.messages.iter().all(|message| !matches!(message,
+        rustx::model::ModelInputMessage::Canonical(MessageBlock::Assistant(message)) if message.aborted
+    )));
 }
 
 #[test]

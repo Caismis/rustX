@@ -198,6 +198,7 @@ pub(super) fn inline_originals(unicode: &str, large: &str) -> Vec<MessageBlock> 
         user_message("inline-utf8", unicode),
         user_message("deferred-utf8", large),
         MessageBlock::Assistant(AssistantMessageBlock {
+            aborted: false,
             id: MessageId::new("inline-answer"),
             content: vec![
                 AssistantContentBlock::Text(TextBlock {

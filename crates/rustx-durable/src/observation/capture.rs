@@ -410,6 +410,7 @@ impl Capture {
         let id = &assistant.id;
 
         MessageBlock::Assistant(rustx_types::message::types::AssistantMessageBlock {
+            aborted: assistant.aborted,
             id: assistant.id.clone(),
             content: assistant
                 .content

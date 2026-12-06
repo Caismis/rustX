@@ -93,6 +93,7 @@ export function stepGroups(entries: readonly RuntimeClientTranscriptEntry[], bod
   for (const node of timeline) {
     if ('head' in node) {
       const head = node.head;
+      if (head.message.role === 'assistant' && head.message.aborted) { flush(); continue; }
       const key = head.owner && head.message.role === 'assistant' ? attemptOwnerKey(head.owner) : undefined;
       if (head.independentBefore || !key || owner !== key) flush();
       owner = key; ownerAttempt = head.owner?.attempt_id ?? undefined;
@@ -126,6 +127,7 @@ export function stepGroups(entries: readonly RuntimeClientTranscriptEntry[], bod
     if (independentBefore(entry)) flush();
     const process = entry.turn_process;
     const item = entry.item;
+    if (item.type === 'message' && item.message.role === 'assistant' && item.message.aborted) { flush(); continue; }
     // Interaction audits carry their Attempt but no process membership; they stay
     // inside the settled Attempt whose rows surround them.
     const audit = !process && (item.type === 'interaction_requested' || item.type === 'interaction_settled') && ownerAttempt != null && item.attempt_id === ownerAttempt;

@@ -334,7 +334,7 @@ fn assistant_message_committed_envelope_round_trip() {
     let envelope: RuntimeEventEnvelope =
         serde_json::from_str(&read_fixture("f_assistant_message_committed.json"))
             .expect("parse fixture");
-    let RuntimeEvent::AssistantMessageCommitted { message_id } = &envelope.event else {
+    let RuntimeEvent::AssistantMessageCommitted { message_id, .. } = &envelope.event else {
         panic!("fixture F-commit must deserialize as AssistantMessageCommitted");
     };
     assert_eq!(message_id, &MessageId::new("msg-agent-a-gen-3"));

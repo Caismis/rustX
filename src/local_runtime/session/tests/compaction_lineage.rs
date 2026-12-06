@@ -46,6 +46,7 @@ pub(super) fn todo_result(id: &str, call: &str, subject: &str) -> MessageBlock {
 /// The assistant turn that called `todo`.
 pub(super) fn todo_call(id: &str, call: &str) -> MessageBlock {
     MessageBlock::Assistant(AssistantMessageBlock {
+        aborted: false,
         id: MessageId::new(id),
         content: vec![AssistantContentBlock::ToolCall(ToolCall {
             id: ToolCallId::new(call),

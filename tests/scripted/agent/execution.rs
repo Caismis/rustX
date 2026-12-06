@@ -254,6 +254,7 @@ async fn text_execution_completes_with_exact_trace() {
             generation: None,
         },
         RuntimeEvent::AssistantMessageCommitted {
+            aborted: false,
             message_id: assistant_message_id(1),
         },
         RuntimeEvent::TurnCompleted,
@@ -666,6 +667,7 @@ fn expected_single_tool_trace() -> Vec<RuntimeEvent> {
             generation: None,
         },
         RuntimeEvent::AssistantMessageCommitted {
+            aborted: false,
             message_id: assistant_message_id(1),
         },
         RuntimeEvent::ToolCallRequested {
@@ -712,6 +714,7 @@ fn expected_single_tool_trace() -> Vec<RuntimeEvent> {
             generation: None,
         },
         RuntimeEvent::AssistantMessageCommitted {
+            aborted: false,
             message_id: assistant_message_id(2),
         },
         RuntimeEvent::TurnCompleted,
@@ -893,6 +896,10 @@ fn expected_unknown_tool_trace() -> Vec<RuntimeEvent> {
             usage: None,
             generation: None,
         },
+        RuntimeEvent::AssistantMessageCommitted {
+            message_id: assistant_message_id(1),
+            aborted: true,
+        },
         RuntimeEvent::AttemptFailed {
             attempt_id: AttemptId::new("attempt-1"),
             error: AttemptFailure::Runtime {
@@ -959,10 +966,8 @@ async fn unknown_tool_fails_deterministically() {
         1,
         "no continuation is attempted after an unknown tool"
     );
-    assert_eq!(
-        result.messages().len(),
-        1,
-        "the Assistant tool-call message is never committed: preflight rejects          the structurally unresolvable call before the message commit"
+    assert!(
+        matches!(result.messages(), [MessageBlock::User(_), MessageBlock::Assistant(message)] if message.aborted)
     );
 }
 

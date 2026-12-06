@@ -145,6 +145,7 @@ async fn canonical_assistant_history_uses_output_text() {
             0,
             rustx::model::ModelInputMessage::Canonical(MessageBlock::Assistant(
                 AssistantMessageBlock {
+                    aborted: false,
                     id: MessageId::new("previous"),
                     content,
                 },
@@ -191,6 +192,7 @@ async fn synthesized_assistant_messages_follow_the_schema_and_do_not_relabel_nat
     request.messages.insert(
         0,
         MessageBlock::Assistant(AssistantMessageBlock {
+            aborted: false,
             id: MessageId::new("previous"),
             content: vec![
                 AssistantContentBlock::Text(TextBlock {
@@ -206,6 +208,7 @@ async fn synthesized_assistant_messages_follow_the_schema_and_do_not_relabel_nat
     request.messages.insert(
         1,
         MessageBlock::Assistant(AssistantMessageBlock {
+            aborted: false,
             id: MessageId::new("native"),
             content: vec![
                 AssistantContentBlock::Text(TextBlock {
@@ -909,6 +912,7 @@ async fn stateless_plaintext_reasoning_is_preserved() {
         });
     request.messages.push(
         MessageBlock::Assistant(rustx::message::types::AssistantMessageBlock {
+            aborted: false,
             id: rustx::runtime::identity::MessageId::new("plaintext-output"),
             content: vec![
                 AssistantContentBlock::Reasoning(rustx::message::types::ReasoningBlock {
@@ -957,6 +961,7 @@ async fn stateless_continuation_replays_items_without_duplication() {
         0,
         rustx::model::ModelInputMessage::Canonical(MessageBlock::Assistant(
             rustx::message::types::AssistantMessageBlock {
+                aborted: false,
                 id: rustx::runtime::identity::MessageId::new("msg-prev"),
                 content: vec![AssistantContentBlock::Text(TextBlock {
                     text: "Previous answer.".to_owned(),
@@ -1074,6 +1079,7 @@ async fn stored_continuation_sends_only_tail_context() {
         0,
         rustx::model::ModelInputMessage::Canonical(MessageBlock::Assistant(
             rustx::message::types::AssistantMessageBlock {
+                aborted: false,
                 id: rustx::runtime::identity::MessageId::new("msg-prev"),
                 content: vec![AssistantContentBlock::Text(TextBlock {
                     text: "Old generation.".to_owned(),
@@ -1118,6 +1124,7 @@ async fn continuation_maps_actual_accepted_output_even_when_another_assistant_fo
         0,
         rustx::model::ModelInputMessage::Canonical(MessageBlock::Assistant(
             AssistantMessageBlock {
+                aborted: false,
                 id: MessageId::new("actual-output"),
                 content: vec![AssistantContentBlock::Text(TextBlock {
                     text: "accepted actual output".into(),
@@ -1135,6 +1142,7 @@ async fn continuation_maps_actual_accepted_output_even_when_another_assistant_fo
         1,
         rustx::model::ModelInputMessage::Canonical(MessageBlock::Assistant(
             AssistantMessageBlock {
+                aborted: false,
                 id: MessageId::new("later-history"),
                 content: vec![AssistantContentBlock::Text(TextBlock {
                     text: "independently committed later history".into(),
@@ -1175,6 +1183,7 @@ async fn stored_continuation_rejects_omitted_remote_coverage_and_changed_output(
         .messages
         .push(rustx::model::ModelInputMessage::Canonical(
             MessageBlock::Assistant(AssistantMessageBlock {
+                aborted: false,
                 id: MessageId::new("actual-output"),
                 content: vec![AssistantContentBlock::Text(TextBlock {
                     text: "accepted output".into(),
@@ -1239,6 +1248,7 @@ async fn continuation_without_accepted_native_coverage_is_rejected() {
             0,
             rustx::model::ModelInputMessage::Canonical(MessageBlock::Assistant(
                 rustx::message::types::AssistantMessageBlock {
+                    aborted: false,
                     id: rustx::runtime::identity::MessageId::new("msg-prev"),
                     content: vec![AssistantContentBlock::Text(TextBlock {
                         text: "Old.".to_owned(),
@@ -1387,6 +1397,7 @@ async fn reasoning_without_responses_replay_state_is_readable_history() {
         request.messages.insert(
             0,
             MessageBlock::Assistant(AssistantMessageBlock {
+                aborted: false,
                 id: MessageId::new("msg-reasoning"),
                 content: vec![
                     AssistantContentBlock::Reasoning(ReasoningBlock {
@@ -1437,6 +1448,7 @@ async fn reasoning_with_provider_state_replays_items_verbatim() {
         0,
         rustx::model::ModelInputMessage::Canonical(MessageBlock::Assistant(
             rustx::message::types::AssistantMessageBlock {
+                aborted: false,
                 id: rustx::runtime::identity::MessageId::new("msg-reasoning"),
                 content: vec![AssistantContentBlock::Reasoning(
                     rustx::message::types::ReasoningBlock {
@@ -1503,6 +1515,7 @@ async fn complete_stateless_output_replays_text_and_calls_once_and_rejects_edits
             0,
             rustx::model::ModelInputMessage::Canonical(MessageBlock::Assistant(
                 AssistantMessageBlock {
+                    aborted: false,
                     id: MessageId::new("accepted-output"),
                     content: vec![
                         AssistantContentBlock::Reasoning(rustx::message::types::ReasoningBlock {
@@ -1660,6 +1673,7 @@ async fn continuation_tail_preserves_tool_then_users_order() {
     request.messages = vec![
         rustx::model::ModelInputMessage::Canonical(MessageBlock::Assistant(
             AssistantMessageBlock {
+                aborted: false,
                 id: MessageId::new("msg-boundary"),
                 content: vec![AssistantContentBlock::Text(TextBlock {
                     text: "Old generation.".to_owned(),
@@ -1761,6 +1775,7 @@ async fn continuation_no_tool_tail_preserves_both_users() {
     request.messages = vec![
         rustx::model::ModelInputMessage::Canonical(MessageBlock::Assistant(
             AssistantMessageBlock {
+                aborted: false,
                 id: MessageId::new("msg-boundary"),
                 content: vec![AssistantContentBlock::Text(TextBlock {
                     text: "Old generation.".to_owned(),

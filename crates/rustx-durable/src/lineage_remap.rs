@@ -149,6 +149,7 @@ fn remap_message(
             timestamp: user.timestamp,
         })),
         MessageBlock::Assistant(assistant) => Ok(MessageBlock::Assistant(AssistantMessageBlock {
+            aborted: assistant.aborted,
             id: message_id(&assistant.id)?,
             // Copied calls are history, not newly issued provider invocations.
             // Preserve the provider correlation on both sides of each occurrence.

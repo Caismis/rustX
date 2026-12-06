@@ -517,7 +517,7 @@ async fn rejected_ask_user_feedback_reaches_next_request_before_scripted_correct
             .iter()
             .position(|event| {
                 matches!(
-                    event, RuntimeEvent::AssistantMessageCommitted { message_id }
+                    event, RuntimeEvent::AssistantMessageCommitted { message_id, .. }
                         if *message_id == failed.occurrence.assistant_message_id
                 )
             })

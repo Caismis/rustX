@@ -15,6 +15,7 @@ fn giant_owner_seed(with_turn: bool) -> (crate::durable::LineageSeed, Conversati
     let ids = [MessageId::new("owner-first"), MessageId::new("owner-final")];
     let at = chrono::DateTime::from_timestamp(1_700_000_000, 0).unwrap();
     let first = MessageBlock::Assistant(crate::message::types::AssistantMessageBlock {
+        aborted: false,
         id: ids[0].clone(),
         content: vec![AssistantContentBlock::ToolCall(crate::tools::ToolCall {
             id: ToolCallId::new("inherited-owner-call"),
@@ -24,6 +25,7 @@ fn giant_owner_seed(with_turn: bool) -> (crate::durable::LineageSeed, Conversati
         })],
     });
     let final_message = MessageBlock::Assistant(crate::message::types::AssistantMessageBlock {
+        aborted: false,
         id: ids[1].clone(),
         content: vec![AssistantContentBlock::Text(
             crate::message::content::TextBlock {
@@ -439,6 +441,7 @@ fn t08_t12_t14_t19_cold_local_giant_j_owner_keeps_recorded_terminal_and_original
     assert!(started_host.inner.runtime.is_none());
     read_local_owner(&started_host, &started, &original);
     let message = MessageBlock::Assistant(crate::message::types::AssistantMessageBlock {
+        aborted: false,
         id: MessageId::new("local-giant-owner-result"),
         content: vec![AssistantContentBlock::Text(
             crate::message::content::TextBlock {
@@ -454,6 +457,7 @@ fn t08_t12_t14_t19_cold_local_giant_j_owner_keeps_recorded_terminal_and_original
                 "giant-local-c",
                 &attempt_id,
                 RuntimeEvent::AssistantMessageCommitted {
+                    aborted: false,
                     message_id: message.id().clone(),
                 },
             ),
@@ -561,6 +565,7 @@ fn t08_t14_t19_standalone_trace_keeps_the_attached_constructor_cut_after_later_c
         crate::observation::trace::TraceState::Incomplete
     );
     let message = MessageBlock::Assistant(crate::message::types::AssistantMessageBlock {
+        aborted: false,
         id: MessageId::new("standalone-later-c"),
         content: vec![AssistantContentBlock::Text(
             crate::message::content::TextBlock {
@@ -576,6 +581,7 @@ fn t08_t14_t19_standalone_trace_keeps_the_attached_constructor_cut_after_later_c
                 "standalone-later-j",
                 &attempt,
                 RuntimeEvent::AssistantMessageCommitted {
+                    aborted: false,
                     message_id: message.id().clone(),
                 },
             ),

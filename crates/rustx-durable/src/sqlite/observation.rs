@@ -99,7 +99,15 @@ fn validate_canonical_provenance(
 }
 fn kind(message: &MessageBlock) -> (&'static str, &'static str, usize) {
     match message {
-        MessageBlock::Assistant(value) => ("assistant", "assistant", value.content.len()),
+        MessageBlock::Assistant(value) => (
+            "assistant",
+            if value.aborted {
+                "aborted_assistant"
+            } else {
+                "assistant"
+            },
+            value.content.len(),
+        ),
         MessageBlock::Tool(value) => ("tool", "tool", value.result.content.len()),
         MessageBlock::User(value) => {
             let kind = match &value.kind {
@@ -1625,6 +1633,7 @@ mod tool_owner_work_tests {
                             "owner-work-proposal",
                             Some(attempt.clone()),
                             RuntimeEvent::AssistantMessageCommitted {
+                                aborted: false,
                                 message_id: proposal.id().clone(),
                             },
                         ),

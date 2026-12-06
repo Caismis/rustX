@@ -847,6 +847,7 @@ mod budget_tests {
                 .messages
                 .push(crate::message::types::MessageBlock::Assistant(
                     crate::message::types::AssistantMessageBlock {
+                        aborted: false,
                         id: crate::runtime::identity::MessageId::new(format!("message-{ordinal}")),
                         content: vec![crate::message::types::AssistantContentBlock::Text(
                             crate::message::content::TextBlock {

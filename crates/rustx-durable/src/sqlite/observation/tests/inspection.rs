@@ -72,6 +72,7 @@ pub fn inspection_assistant(
     rustx_types::events::types::ToolObservationOccurrence,
 ) {
     let message = MessageBlock::Assistant(AssistantMessageBlock {
+        aborted: false,
         id: request.provisional_message_id.clone(),
         content: vec![AssistantContentBlock::ToolCall(ToolCall {
             // Identical wire call and ToolId across actual retry generations.
@@ -86,6 +87,7 @@ pub fn inspection_assistant(
         &format!("inspection-assistant-{}", request.identity.retry_number),
         Some(request.identity.attempt_id.clone()),
         RuntimeEvent::AssistantMessageCommitted {
+            aborted: false,
             message_id: request.provisional_message_id.clone(),
         },
     );

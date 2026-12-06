@@ -1,4 +1,4 @@
-//! The durable publication plane: streams, staged frames, terminals, and audits.
+//! The durable publication plane: live checkpoints and Assistant settlement.
 
 use super::request::configuration;
 use super::request::snapshot::ensure_publication_stream_tx;
@@ -7,6 +7,7 @@ use rusqlite::OptionalExtension;
 pub(in crate::sqlite) mod document;
 mod held;
 mod live_content;
+mod partial;
 pub(super) use held::{HeldPublication, retire_committed_prefix};
 
 use super::journal::validate_canonical_event_for_message;
@@ -24,7 +25,7 @@ use rustx_publication::{
 };
 use rustx_types::events::types::{EphemeralObservation, RuntimeEvent, RuntimeEventEnvelope};
 use rustx_types::message::types::MessageBlock;
-use rustx_types::runtime::identity::{ConversationId, PublicationStreamId};
+use rustx_types::runtime::identity::{ConversationId, EventId, PublicationStreamId};
 use std::sync::Arc;
 
 impl PublicationStore for SqliteConversationStore {
@@ -252,32 +253,110 @@ impl PublicationStore for SqliteConversationStore {
         process_death::reach("after:commit_canonical_publication");
         Ok((persisted.event, receipt))
     }
-    fn discard_publication(
+    fn abort_publication(
         &self,
         start: &PublicationStreamStart,
-    ) -> Result<(), ConversationStoreError> {
-        process_death::reach("before:discard_publication");
+        timestamp: chrono::DateTime<chrono::Utc>,
+    ) -> Result<Option<crate::AbortedPublication>, ConversationStoreError> {
+        process_death::reach("before:abort_publication");
         let mut connection = self.lock()?;
-        let transaction = connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
+        let mut validation = append_validation::Batch::begin(&self.conn.append_validation);
+        // Capture only the committed prefix. An ordinary StoreGuard write
+        // also flushes the pending in-memory frames.
+        let transaction = Transaction::new(&mut connection, TransactionBehavior::Immediate)
             .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
         let Some(stream) = document::read(&transaction, &start.stream_id)? else {
-            return Ok(());
+            let mut held = self.conn.held_publication.lock().expect("held publication");
+            if held.as_ref().is_some_and(|live| live.matches(start)) {
+                *held = None;
+            }
+            return Ok(None);
         };
         if &stream.start != start || stream.settlement.is_some() {
             return Err(ConversationStoreError::PublicationViolation(format!(
-                "cannot discard publication {} outside its open generation",
+                "cannot abort publication {} outside its open generation",
                 start.stream_id,
             )));
         }
+        // Workflow protocol output can complete the turn without an Assistant entry.
+        // An already completed turn needs retirement only.
+        let partial =
+            if super::journal::turn_is_complete(&transaction, &start.attempt_id, &start.turn_id)? {
+                None
+            } else {
+                partial::message(
+                    &start.message_id,
+                    document::frames(&transaction, &start.stream_id)?,
+                )
+            };
         document::settle(
             &transaction,
             &start.stream_id,
-            PublicationSettlement::Discarded,
+            PublicationSettlement::Aborted,
         )?;
+        let aborted = if let Some((message, arguments)) = partial {
+            let message = MessageBlock::Assistant(message);
+            super::canonical::ledger::ensure_surface_head(&transaction)?;
+            let cursor = validation.append(&transaction, &message, None)?;
+            for item in &arguments {
+                super::content::index_raw_arguments(&transaction, item)?;
+            }
+            if !arguments.is_empty() {
+                rebind_canonical_display(&transaction, &message, None)?;
+            }
+            let envelope = RuntimeEventEnvelope {
+                event_id: EventId::new(String::new()),
+                sequence: 0,
+                tool_occurrence: None,
+                observation: None,
+                conversation_id: self.conversation_id.clone(),
+                attempt_id: Some(start.attempt_id.clone()),
+                turn_id: Some(start.turn_id.clone()),
+                timestamp,
+                event: RuntimeEvent::AssistantMessageCommitted {
+                    message_id: start.message_id.clone(),
+                    aborted: true,
+                },
+            };
+            let mut event = super::journal::persist_event_tx_deferred(
+                &self.conn.event_guard,
+                &transaction,
+                &self.conversation_id,
+                envelope,
+            )?
+            .event;
+            let mut receipt = super::canonical::canonical_observation_receipt(
+                &transaction,
+                &self.conversation_id,
+                &message,
+                cursor,
+                None,
+            )?;
+            super::canonical::set_canonical_range(
+                &mut receipt,
+                Some((event.sequence, event.sequence)),
+            );
+            event.observation = observation_receipt::canonical(
+                &transaction,
+                &self.conversation_id,
+                &event,
+                Arc::clone(&receipt.observation),
+            )
+            .map(EphemeralObservation::new);
+            Some(crate::AbortedPublication {
+                message,
+                event,
+                receipt,
+            })
+        } else {
+            None
+        };
         transaction
             .commit()
-            .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))
+            .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
+        validation.committed(&connection);
+        process_death::reach("after:abort_publication");
+        Ok(aborted)
     }
 
     fn load_unsettled_publication_streams(
@@ -480,7 +559,7 @@ pub fn validate_canonical_publication_event(
     if !matches!(message, MessageBlock::Assistant(_))
         || !matches!(
             &event.event,
-            RuntimeEvent::AssistantMessageCommitted { message_id }
+            RuntimeEvent::AssistantMessageCommitted { message_id, .. }
                 if message_id == &start.message_id
         )
         || rustx_conversation::message_id_of(message) != start.message_id

@@ -227,7 +227,11 @@ pub fn prepare_event(
             value: counts,
         }));
     }
-    let RuntimeEvent::AssistantMessageCommitted { message_id } = &event.event else {
+    let RuntimeEvent::AssistantMessageCommitted {
+        message_id,
+        aborted,
+    } = &event.event
+    else {
         return Ok(Some(super::append_facts::Captured {
             bytes: encode(&counts)?,
             value: counts,
@@ -254,7 +258,9 @@ pub fn prepare_event(
                 }),
         );
     }
-    member_identity(connection, &event.conversation_id, &mut counts, message_id)?;
+    if !aborted {
+        member_identity(connection, &event.conversation_id, &mut counts, message_id)?;
+    }
     Ok(Some(super::append_facts::Captured {
         bytes: encode(&counts)?,
         value: counts,

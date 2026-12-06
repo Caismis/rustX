@@ -401,7 +401,7 @@ function foldOrdinaryEvent(state: Snapshot, event: Exclude<Event, {type: 'projec
     case 'assistant_message_discarded':
       return attempt?.in_flight && attempt.attempt_id === event.attempt_id
         && attempt.in_flight.message_id === event.message_id && attempt.in_flight.request_id === event.request_id
-        ? {...state,attempt:{...attempt,in_flight:undefined}} : state;
+        ? {...state,attempt:{...attempt,in_flight:undefined,foreground:(attempt.foreground ?? []).filter(tool => tool.message_id !== event.message_id)}} : state;
     // The native owner supplies a complete merged bounded head, including
     // rows exposed when another owner's pending request settles.
     case 'pending_head_changed': return {...state,pending_interactions:event.head};

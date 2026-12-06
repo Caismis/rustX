@@ -225,7 +225,7 @@ fn responses(
         let evidence = attempts.entry(id.clone()).or_default();
         match event.event {
             RuntimeEvent::AttemptStarted { .. } => evidence.started_at = Some(event.timestamp),
-            RuntimeEvent::AssistantMessageCommitted { message_id } => {
+            RuntimeEvent::AssistantMessageCommitted { message_id, .. } => {
                 evidence.members.insert(message_id.clone());
                 evidence.closing = Some(message_id);
             }

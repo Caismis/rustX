@@ -573,6 +573,7 @@ function renderCommitted(
         }
       });
       flushReasoning();
+      if (message.aborted) blocks.push({ kind: "text", key: `${entry.key}:stopped`, text: role.meta("Stopped") });
       return blocks;
     }
 

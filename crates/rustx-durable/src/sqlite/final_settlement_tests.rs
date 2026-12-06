@@ -51,6 +51,7 @@ impl FinalFixture {
         };
 
         let message = MessageBlock::Assistant(rustx_types::message::types::AssistantMessageBlock {
+            aborted: false,
             id: start.message_id.clone(),
             content: vec![rustx_types::message::types::AssistantContentBlock::Text(
                 rustx_types::message::content::TextBlock {
@@ -112,6 +113,7 @@ impl FinalFixture {
             canonical: self.event(
                 "canonical",
                 RuntimeEvent::AssistantMessageCommitted {
+                    aborted: false,
                     message_id: self.start.message_id.clone(),
                 },
             ),
@@ -435,6 +437,7 @@ fn final_tool_frames(fixture: &mut FinalFixture) -> Vec<PublicationFrame> {
         call: call.clone(),
     });
     fixture.message = MessageBlock::Assistant(AssistantMessageBlock {
+        aborted: false,
         id: fixture.start.message_id.clone(),
         content: vec![AssistantContentBlock::ToolCall(call)],
     });

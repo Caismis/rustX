@@ -266,7 +266,7 @@ pub enum PublicationSettlement {
     /// Assistant is the long-term conversation authority.
     Canonical,
     /// The generation closed without a canonical Assistant.
-    Discarded,
+    Aborted,
 }
 
 impl PublicationSettlement {
@@ -275,7 +275,7 @@ impl PublicationSettlement {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Canonical => "canonical",
-            Self::Discarded => "discarded",
+            Self::Aborted => "aborted",
         }
     }
 
@@ -284,7 +284,7 @@ impl PublicationSettlement {
     pub fn parse(value: &str) -> Option<Self> {
         match value {
             "canonical" => Some(Self::Canonical),
-            "discarded" => Some(Self::Discarded),
+            "aborted" => Some(Self::Aborted),
             _ => None,
         }
     }
@@ -353,7 +353,7 @@ mod tests {
     fn settlement_round_trips_through_its_durable_form() {
         for settlement in [
             PublicationSettlement::Canonical,
-            PublicationSettlement::Discarded,
+            PublicationSettlement::Aborted,
         ] {
             assert_eq!(
                 PublicationSettlement::parse(settlement.as_str()),

@@ -309,7 +309,7 @@ fn checkpoint_tool_rows_share_cut_proof_but_keep_each_native_tool_validation() {
             store.conversation_id(),
             &format!("verified-tool-commit-{index}"),
             Some(attempt.clone()),
-            RuntimeEvent::AssistantMessageCommitted { message_id: proposal.id().clone() },
+            RuntimeEvent::AssistantMessageCommitted { aborted: false, message_id: proposal.id().clone() },
         )).unwrap();
     }
     response_complete(&store, &attempt);

@@ -14188,7 +14188,11 @@ export interface AssistantMessageBlock {
    */
   id: string;
   /**
-   * The completed generation content.
+   * Whether this entry contains an interrupted generation’s committed prefix.
+   */
+  aborted?: boolean;
+  /**
+   * The retained generation content.
    */
   content: AssistantContentBlock[];
 }

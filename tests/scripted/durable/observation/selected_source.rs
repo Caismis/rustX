@@ -221,6 +221,7 @@ pub(super) fn selected_delivery_fixture(
     };
     store
         .initialize(&[MessageBlock::Assistant(AssistantMessageBlock {
+            aborted: false,
             id: MessageId::new("selected-file-owner"),
             content: vec![AssistantContentBlock::ToolCall(call.clone())],
         })])

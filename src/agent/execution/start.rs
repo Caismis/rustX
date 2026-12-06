@@ -7,7 +7,6 @@ use std::sync::Arc;
 #[cfg(test)]
 use super::attribution;
 use super::request::{FrozenLogicalInput, PreparedModelTurn};
-use super::step::LogicalModelStepState;
 use super::terminal::Terminal;
 use super::{AgentExecution, DurableFailureKind};
 use crate::agent::cancellation::StartAdjudication;
@@ -240,7 +239,6 @@ impl AgentExecution<'_> {
         self.committed_permission_task_message
             .clone_from(&prepared.snapshot.permission_task_message);
         self.logical_step.last_started_request = Some(prepared.snapshot.identity.clone());
-        self.logical_step.model_step = LogicalModelStepState::Unresolved;
         for (commit, receipt) in prepared
             .context
             .into_iter()

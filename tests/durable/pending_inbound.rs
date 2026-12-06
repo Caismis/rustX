@@ -457,6 +457,7 @@ fn canonical_ledger_preserves_intervening_assistant_and_tool_facts_across_reopen
     // inbound adoptions, appended through the canonical durability seam.
     store
         .append_canonical(&MessageBlock::Assistant(AssistantMessageBlock {
+            aborted: false,
             id: MessageId::new("assistant-1"),
             content: vec![AssistantContentBlock::ToolCall(
                 rustx::tools::types::ToolCall {
@@ -982,6 +983,7 @@ fn recovery_safety_fails_closed_on_incomplete_or_compacted_prefixes() {
         })
     };
     let assistant = MessageBlock::Assistant(AssistantMessageBlock {
+        aborted: false,
         id: MessageId::new("assistant-1"),
         content: vec![AssistantContentBlock::ToolCall(
             rustx::tools::types::ToolCall {

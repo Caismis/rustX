@@ -31,6 +31,7 @@ fn snapshot_transcript_excludes_later_tool_results() {
         arguments: serde_json::json!({}),
     };
     let owner = MessageBlock::Assistant(AssistantMessageBlock {
+        aborted: false,
         id: MessageId::new("a"),
         content: vec![
             AssistantContentBlock::Text(TextBlock {
@@ -88,6 +89,7 @@ fn canonical_tool_results_validate_exact_ownership_and_roll_back() {
         arguments: serde_json::json!({}),
     };
     let owner = MessageBlock::Assistant(AssistantMessageBlock {
+        aborted: false,
         id: MessageId::new("a"),
         content: vec![
             AssistantContentBlock::Text(TextBlock {
@@ -154,6 +156,7 @@ fn canonical_tool_results_validate_exact_ownership_and_roll_back() {
     );
     // Reusing one result MessageId for a second exact occurrence is also invalid.
     let second = MessageBlock::Assistant(AssistantMessageBlock {
+        aborted: false,
         id: MessageId::new("b"),
         content: vec![AssistantContentBlock::ToolCall(ToolCall {
             id: valid.tool_call_id.clone(),
@@ -211,6 +214,7 @@ fn transcript_tool_lineage_seed_keeps_retired_reused_call_occurrences() {
     };
     let assistant = |id| {
         MessageBlock::Assistant(AssistantMessageBlock {
+            aborted: false,
             id: MessageId::new(id),
             content: vec![AssistantContentBlock::ToolCall(call.clone())],
         })
@@ -299,6 +303,7 @@ fn agent_transcript_tools_resolve_native_results_across_page_boundaries() {
     });
     store
         .append_canonical(&MessageBlock::Assistant(AssistantMessageBlock {
+            aborted: false,
             id: MessageId::new("assistant"),
             content: calls
                 .iter()

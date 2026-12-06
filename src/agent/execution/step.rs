@@ -5,7 +5,7 @@
 
 use super::recovery::SemanticGenerationRecovery;
 use super::recovery::{SemanticGenerationAnomaly, transient_retry_delay_ms};
-use super::request::{FrozenCarryover, FrozenLogicalInput};
+use super::request::FrozenLogicalInput;
 use super::stream::{ModelInvocation, StreamTerminal};
 use super::terminal::{Terminal, TerminalCommitState};
 use super::{
@@ -23,13 +23,6 @@ use crate::model::snapshot::RequestIdentity;
 use crate::runtime::identity::MessageId;
 use crate::runtime::inbound::{FreshInboundTurn, InitialTurnTrigger};
 use crate::runtime::types::RuntimeError;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum LogicalModelStepState {
-    NotStarted,
-    Unresolved,
-    CanonicalAccepted,
-}
 
 /// The working set of one logical primary step: everything that is reset
 /// together when the next logical step begins and reused by every actual
@@ -60,22 +53,14 @@ pub(super) struct LogicalStep {
     /// step. It is retained across every actual-request retry and discarded
     /// only when the next logical step begins.
     pub(super) accepted_context: Option<AcceptedContext>,
-    /// The one publication-audit carryover frozen for the current logical
-    /// primary step. It is never reloaded for a retry.
-    pub(super) frozen_carryover: Option<FrozenCarryover>,
     /// Latest authorized immutable semantic version of the current logical generation.
     pub(super) current_input: Option<Box<FrozenLogicalInput>>,
     /// The current logical generation's accepted Context identities, exactly once.
     pub(super) context_ids: Vec<MessageId>,
     /// The last request identity that durably crossed model start in the
-    /// current logical step. It is the input to the shared live/recovery
-    /// carryover selector.
+    /// current logical step. It identifies the owner of provider feedback.
     pub(super) last_started_request: Option<RequestIdentity>,
-    /// Whether the current logical step has started model execution without
-    /// reaching canonical Assistant acceptance yet.
-    pub(super) model_step: LogicalModelStepState,
-    /// A terminal cannot be recorded until publication evidence and the
-    /// carryover source-selection decision are durably ready.
+    /// A terminal can only be recorded after any active publication settles.
     pub(super) terminal_commit_state: TerminalCommitState,
 }
 
@@ -88,11 +73,9 @@ impl LogicalStep {
             deferred_compaction: None,
             semantic_recovery: SemanticGenerationRecovery::default(),
             accepted_context: None,
-            frozen_carryover: None,
             current_input: None,
             context_ids: Vec::new(),
             last_started_request: None,
-            model_step: LogicalModelStepState::NotStarted,
             terminal_commit_state: TerminalCommitState::Ready,
         }
     }
@@ -342,7 +325,7 @@ impl<'a> AgentExecution<'a> {
     async fn run_turn(&mut self, attempt: Option<RuntimeEventEnvelope>) -> Option<Terminal> {
         let terminal = Box::pin(self.run_turn_body(attempt)).await;
         if !self.publication_settlement_failed
-            && let Err(error) = self.discard_publication()
+            && let Err(error) = self.abort_publication()
         {
             self.logical_step.terminal_commit_state = TerminalCommitState::Blocked;
             return Some(Terminal::Failed {
@@ -362,7 +345,7 @@ impl<'a> AgentExecution<'a> {
         // post-compaction retry — consumes the one shared request ordinal
         // below. Retries never re-enter dynamic context admission.
         // The semantic corrective-generation budget, any unresolved corrective
-        // hint, the frozen carryover and input, and the terminal readiness of
+        // hint, the frozen input, and the terminal readiness of
         // the step that just ended are all replaced here, so none of them may
         // cross this boundary.
         self.logical_step = LogicalStep::begin(self.workflow_output_feedback.take());
@@ -718,7 +701,6 @@ impl<'a> AgentExecution<'a> {
                 match workflow_output.submit(protocol_calls[0].arguments.clone()) {
                     crate::runtime::workflow::WorkflowOutputSubmission::Committed => {
                         self.retire_continuation();
-                        self.logical_step.model_step = LogicalModelStepState::CanonicalAccepted;
                         self.logical_step.current_input = None;
                         if let Err(error) = self.state.tools_finished() {
                             return Some(Terminal::Failed {
@@ -818,9 +800,6 @@ impl<'a> AgentExecution<'a> {
                 ));
             }
         };
-        // C succeeded: the logical model step is no longer unresolved, even
-        // if a later tool/result phase causes the attempt itself to fail.
-        self.logical_step.model_step = LogicalModelStepState::CanonicalAccepted;
         self.compaction_control.accepted_step();
         let input = self.logical_step.current_input.take();
         self.continuation_source = if self.pending_continuation.is_some() {
@@ -923,7 +902,6 @@ impl<'a> AgentExecution<'a> {
             2048,
         ));
         self.retire_continuation();
-        self.logical_step.model_step = LogicalModelStepState::CanonicalAccepted;
         self.logical_step.current_input = None;
         if had_tool_calls {
             let _ = self.state.tools_finished();

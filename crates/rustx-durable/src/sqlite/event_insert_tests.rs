@@ -107,6 +107,7 @@ fn prepared_readonly_domains_avoid_savepoints_and_preserve_isolated_read_failure
                 "readonly-message-committed",
                 Some(attempt.clone()),
                 RuntimeEvent::AssistantMessageCommitted {
+                    aborted: false,
                     message_id: message.id().clone(),
                 },
             );

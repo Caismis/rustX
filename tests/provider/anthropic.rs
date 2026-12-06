@@ -1284,6 +1284,7 @@ async fn previous_thinking_replays_from_opaque_state() {
         0,
         rustx::model::ModelInputMessage::Canonical(rustx::message::types::MessageBlock::Assistant(
             rustx::message::types::AssistantMessageBlock {
+                aborted: false,
                 id: rustx::runtime::identity::MessageId::new("msg-prev"),
                 content: vec![rustx::message::types::AssistantContentBlock::Reasoning(
                     rustx::message::types::ReasoningBlock {
@@ -1324,6 +1325,7 @@ async fn stateless_previous_thinking_fails_explicitly() {
         0,
         rustx::model::ModelInputMessage::Canonical(rustx::message::types::MessageBlock::Assistant(
             rustx::message::types::AssistantMessageBlock {
+                aborted: false,
                 id: rustx::runtime::identity::MessageId::new("msg-prev"),
                 content: vec![rustx::message::types::AssistantContentBlock::Reasoning(
                     rustx::message::types::ReasoningBlock {
@@ -1417,6 +1419,7 @@ async fn continuation_contradiction_with_boundary_is_rejected() {
         0,
         rustx::model::ModelInputMessage::Canonical(rustx::message::types::MessageBlock::Assistant(
             rustx::message::types::AssistantMessageBlock {
+                aborted: false,
                 id: rustx::runtime::identity::MessageId::new("msg-prev"),
                 content: vec![rustx::message::types::AssistantContentBlock::Reasoning(
                     rustx::message::types::ReasoningBlock {
@@ -1462,6 +1465,7 @@ async fn incomplete_or_changed_native_thinking_never_dispatches() {
             0,
             rustx::model::ModelInputMessage::Canonical(MessageBlock::Assistant(
                 AssistantMessageBlock {
+                    aborted: false,
                     id: MessageId::new("accepted-thinking"),
                     content: vec![AssistantContentBlock::Reasoning(ReasoningBlock {
                         origin: request.invocation.replay_origin(),
@@ -1560,6 +1564,7 @@ async fn redacted_thinking_replays_losslessly() {
         0,
         rustx::model::ModelInputMessage::Canonical(rustx::message::types::MessageBlock::Assistant(
             rustx::message::types::AssistantMessageBlock {
+                aborted: false,
                 id: rustx::runtime::identity::MessageId::new("msg-redacted"),
                 content: vec![rustx::message::types::AssistantContentBlock::Reasoning(
                     rustx::message::types::ReasoningBlock {
@@ -1752,6 +1757,7 @@ async fn unsigned_thinking_round_trips_without_fabricating_a_signature() {
         request.messages.insert(
             0,
             MessageBlock::Assistant(rustx::message::types::AssistantMessageBlock {
+                aborted: false,
                 id: rustx::runtime::identity::MessageId::new("unsigned-thinking"),
                 content: vec![rustx::message::types::AssistantContentBlock::Reasoning(
                     rustx::message::types::ReasoningBlock {
@@ -1819,6 +1825,7 @@ async fn tool_then_consecutive_inbound_users_translate_in_order() {
     request.messages = vec![
         rustx::model::ModelInputMessage::Canonical(MessageBlock::Assistant(
             AssistantMessageBlock {
+                aborted: false,
                 id: MessageId::new("msg-a1"),
                 content: vec![rustx::message::types::AssistantContentBlock::ToolCall(
                     rustx::tools::types::ToolCall {

@@ -1290,7 +1290,7 @@ impl RecoveryPlan {
         // attempt terminal is committed, so a crash inside the remaining
         // reconciliation still leaves a state the next startup classifies
         // exactly as truthfully.
-        self.discard_publications(store, &mut committed)?;
+        self.abort_publications(store, clock, &mut committed)?;
         self.repair_tool_turns(store, clock, &mut committed)?;
         crate::process_death::reach("after:repair_tool_turns");
         self.settle_interrupted_attempt(store, clock, &mut committed)?;
@@ -1311,13 +1311,14 @@ impl RecoveryPlan {
         })
     }
 
-    fn discard_publications(
+    fn abort_publications(
         &self,
         store: &dyn ConversationStore,
+        clock: &dyn RuntimeClock,
         committed: &mut RecoveryReconciliation,
     ) -> Result<(), RecoveryError> {
         for start in &self.publications {
-            store.discard_publication(start)?;
+            store.abort_publication(start, clock.now())?;
             committed
                 .discarded_publications
                 .push(start.stream_id.clone());
@@ -1923,7 +1924,7 @@ mod tests {
         let mut owners: BTreeMap<MessageId, AttemptId> = BTreeMap::new();
         let mut frontier = RecoveryFrontier::default();
         for envelope in &events {
-            if let (Some(attempt), RuntimeEvent::AssistantMessageCommitted { message_id }) =
+            if let (Some(attempt), RuntimeEvent::AssistantMessageCommitted { message_id, .. }) =
                 (&envelope.attempt_id, &envelope.event)
             {
                 owners.insert(message_id.clone(), attempt.clone());
@@ -2516,6 +2517,7 @@ mod tests {
         let mut evidence = base_evidence();
         evidence.active = vec![rustx_types::message::types::MessageBlock::Assistant(
             rustx_types::message::types::AssistantMessageBlock {
+                aborted: false,
                 id: assistant_id.clone(),
                 content: Vec::new(),
             },
@@ -2527,6 +2529,7 @@ mod tests {
                 started(a.clone()),
                 envelope(
                     RuntimeEvent::AssistantMessageCommitted {
+                        aborted: false,
                         message_id: assistant_id.clone(),
                     },
                     Some(a.clone()),

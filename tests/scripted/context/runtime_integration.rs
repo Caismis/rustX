@@ -1004,6 +1004,7 @@ async fn proactive_compaction_before_the_next_turn() {
             generation: None,
         },
         RuntimeEvent::AssistantMessageCommitted {
+            aborted: false,
             message_id: assistant_message_id(1),
         },
         RuntimeEvent::ToolCallRequested {
@@ -1052,6 +1053,7 @@ async fn proactive_compaction_before_the_next_turn() {
             generation: None,
         },
         RuntimeEvent::AssistantMessageCommitted {
+            aborted: false,
             message_id: assistant_message_id(2),
         },
         RuntimeEvent::TurnCompleted,
@@ -1352,6 +1354,7 @@ async fn overflow_compact_and_retry_succeeds() {
             generation: None,
         },
         RuntimeEvent::AssistantMessageCommitted {
+            aborted: false,
             message_id: retry_message_id(1),
         },
         RuntimeEvent::TurnCompleted,
@@ -4821,6 +4824,7 @@ async fn mandatory_adapter_preflight_rejects_native_history_without_continuation
         let history = vec![
             user("M1", "history"),
             MessageBlock::Assistant(AssistantMessageBlock {
+                aborted: false,
                 id: MessageId::new("M2"),
                 content: vec![AssistantContentBlock::Reasoning(ReasoningBlock {
                     origin: selected_model.primary().invocation_config().replay_origin(),
@@ -4953,6 +4957,7 @@ async fn mandatory_preflight_rejects_retained_native_history_after_successful_co
         user("M1", "old"),
         user("M2", "middle"),
         MessageBlock::Assistant(AssistantMessageBlock {
+            aborted: false,
             id: MessageId::new("M3"),
             content: vec![AssistantContentBlock::Reasoning(ReasoningBlock {
                 origin: selected_model.primary().invocation_config().replay_origin(),

@@ -474,6 +474,9 @@ pub enum RuntimeEvent {
     AssistantMessageCommitted {
         /// Identity of the committed message block.
         message_id: MessageId,
+        /// Whether the message is an interrupted generation’s committed prefix.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        aborted: bool,
     },
 
     /// A canonical model tool call entered authorization. This records the
@@ -1580,6 +1583,7 @@ mod tests {
             },
             RuntimeEvent::TurnStarted,
             RuntimeEvent::AssistantMessageCommitted {
+                aborted: false,
                 message_id: crate::runtime::identity::MessageId::new("msg-1"),
             },
             RuntimeEvent::CompactionCompleted {

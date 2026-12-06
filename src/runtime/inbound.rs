@@ -1410,6 +1410,7 @@ mod tests {
         let history = vec![
             MessageBlock::User(human("m-u0", "start")),
             MessageBlock::Assistant(AssistantMessageBlock {
+                aborted: false,
                 id: MessageId::new("m-agent-1"),
                 content: vec![AssistantContentBlock::Text(
                     crate::message::content::TextBlock {

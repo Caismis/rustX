@@ -229,7 +229,7 @@ impl RuntimeClientProjection {
         header: &crate::durable::observation::MessageHeader,
         events: &mut Vec<RuntimeClientEvent>,
     ) {
-        if header.role == "assistant" {
+        if header.kind == "assistant" {
             if let Some(locator) = header.locator.clone() {
                 self.canonical_foreground =
                     Some(crate::observation::cut::CanonicalForegroundReadCut {

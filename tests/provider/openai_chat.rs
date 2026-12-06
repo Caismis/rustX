@@ -1385,6 +1385,7 @@ async fn tool_then_consecutive_inbound_users_translate_in_order() {
     request.messages = vec![
         rustx::model::ModelInputMessage::Canonical(MessageBlock::Assistant(
             AssistantMessageBlock {
+                aborted: false,
                 id: MessageId::new("msg-a1"),
                 content: vec![rustx::message::types::AssistantContentBlock::ToolCall(
                     rustx::tools::types::ToolCall {

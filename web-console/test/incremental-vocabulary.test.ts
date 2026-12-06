@@ -82,7 +82,6 @@ it('every Session event variant has an explicit transition or documented domain 
   apply({ type: 'tool_execution_started', occurrence:{locator:{type:'by_message_id',message_id:'unaccepted'},block_index:0}, attempt_id, tool_call_id: 'exact', tool_id: 'bash' });
   apply({ type: 'tool_execution_progress', occurrence:{locator:{type:'by_message_id',message_id:'unaccepted'},block_index:0}, attempt_id, tool_call_id: 'exact', tool_id: 'bash', progress: { completed: 1, total: 2 } });
   expect(state.attempt?.foreground?.at(-1)?.state).toMatchObject({ type: 'running', progress: { completed: 1, total: 2 } });
-  apply({ type: 'assistant_message_discarded', attempt_id, message_id: 'unaccepted', request_id: 'r' }); expect(state.attempt?.in_flight).toBeUndefined();
   apply({ type: 'runtime_durability_failed', operation: 'commit', diagnostic: 'failure' }); expect(state.durability_failure).toEqual({ operation: 'commit', diagnostic: 'failure' });
   apply({ type: 'configuration_applied', transcript_cursor: '11', item: { event_id: 'evt', timestamp: audit.timestamp, change: { reason: 'source', previous_binding_revision: '1', binding_revision: '2', domains: ['tools'], tools: { added: { names: ['fetch'], total: 1 }, removed: { names: [], total: 0 }, changed: { names: [], total: 0 } }, skills: { added: { names: [], total: 0 }, removed: { names: [], total: 0 }, changed: { names: [], total: 0 } }, instructions_bytes: '0', catalog_bytes: '0' }, instructions: { conversation_id: 'conv', source: { type: 'configuration_instructions', journal_sequence: 11 }, representation: 'utf8_text', content_revision: 1, readable_end: 0 }, catalog: { conversation_id: 'conv', source: { type: 'configuration_catalog', journal_sequence: 11 }, representation: 'utf8_text', content_revision: 1, readable_end: 0 } } });
   apply({type:'projection_transition',events:[{type:'trace_changed'}],metadata:{read_cut:checkpoint(state).read_cut,content:[],collections:[]}});
@@ -93,9 +92,13 @@ it('every Session event variant has an explicit transition or documented domain 
   expect(state.attempt?.foreground?.at(-1)?.committed_result?.content?.[0]).toEqual({type:'text',text:'canonical body'});
   expect(state.attempt?.foreground?.at(-1)?.state.type).toBe('running');
   apply({type:'assistant_message_started',attempt_id,message_id:'expired-live',request_id:'r1'});
+  apply({type:'tool_call_started',position:0,foreground_position:0,attempt_id,message_id:'expired-live',block_index:0,call:{id:'unused',tool_id:'bash',name:'bash'}});
   apply({type:'block_content_advanced',position:32,attempt_id,message_id:'expired-live',block_index:0,kind:'text',base_length:'0',end_length:'0',content_revision:'1',content_ref:{conversation_id:state.conversation_id,source:{type:'live_publication_prefix',component:'payload',stream_id:'expired-stream',message_id:'expired-live',attempt_id,turn_id:'t',publication_request_id:'r',block_index:0},representation:'utf8_text',content_revision:1,readable_end:0}});
   const descriptor={locator:{type:'by_ledger_position' as const,position:10},role:'assistant',kind:'message',block_count:'1',tool_call_count:'0',tool_calls:[],content:[],collections:[]};
   apply({type:'message_descriptor_committed',descriptor,head:[descriptor]});expect(state.message_descriptors).toEqual([descriptor]);
+  apply({type:'assistant_message_discarded',attempt_id,message_id:'expired-live',request_id:'r1'});
+  expect(state.attempt?.in_flight).toBeUndefined();
+  expect(state.attempt?.foreground).toEqual([]);
   apply({type:'collection_changed',domain:'agents',cut:{generation:'1',total:0}});
   apply({ type: 'runtime_shutdown' }); expect(state.shutting_down).toBe(true);
   apply({type:'checkpoint_advanced',transition:'literal-base',checkpoint:checkpoint(state,'0')});

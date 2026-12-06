@@ -291,6 +291,7 @@ pub fn index_canonical(
 ) -> Result<(), ConversationStoreError> {
     let (attachments, truncated) = artifacts(message);
     let mut summary = TraceCanonicalSummary {
+        aborted: message.is_aborted_assistant(),
         source: if let MessageBlock::User(user) = message {
             Some(user.source.clone())
         } else {

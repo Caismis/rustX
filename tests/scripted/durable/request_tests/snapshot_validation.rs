@@ -278,11 +278,12 @@ fn t14_t19_t20_publication_reuses_validation_and_discard_needs_no_snapshot() {
         assert_eq!(take_snapshot_work(), (2, 2 * bytes));
         assert_eq!(take_configuration_decodes(), 1);
         if discard {
-            store.discard_publication(&start).unwrap();
+            store.abort_publication(&start, Utc::now()).unwrap();
             assert_eq!(take_snapshot_work(), (0, 0));
             assert_eq!(take_configuration_decodes(), 0);
         } else {
             let message = MessageBlock::Assistant(AssistantMessageBlock {
+                aborted: false,
                 id: start.message_id.clone(),
                 content: vec![AssistantContentBlock::Text(TextBlock {
                     text: "original released output".into(),
@@ -293,6 +294,7 @@ fn t14_t19_t20_publication_reuses_validation_and_discard_needs_no_snapshot() {
                 "canonical-reuse",
                 Some(start.attempt_id.clone()),
                 RuntimeEvent::AssistantMessageCommitted {
+                    aborted: false,
                     message_id: start.message_id.clone(),
                 },
             );

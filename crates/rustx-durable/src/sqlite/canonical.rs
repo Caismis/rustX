@@ -201,7 +201,7 @@ fn verified_assistant_commit(
             .as_ref()
             .map(rustx_types::runtime::identity::AttemptId::as_str)
             != owner
-        || !matches!(&event.event, rustx_types::events::types::RuntimeEvent::AssistantMessageCommitted { message_id } if message_id == assistant)
+        || !matches!(&event.event, rustx_types::events::types::RuntimeEvent::AssistantMessageCommitted { message_id, .. } if message_id == assistant)
     {
         return Err(ConversationStoreError::InvalidReference(
             "native ToolResult owner disagrees with Journal".into(),

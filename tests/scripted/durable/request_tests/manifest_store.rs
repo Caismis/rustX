@@ -283,6 +283,7 @@ pub(super) fn selected_tool_batch(id: &str) -> [MessageBlock; 2] {
         arguments: serde_json::json!({"value":id}),
     };
     let assistant = MessageBlock::Assistant(AssistantMessageBlock {
+        aborted: false,
         id: MessageId::new(format!("selected-call-{id}")),
         content: vec![AssistantContentBlock::ToolCall(call.clone())],
     });

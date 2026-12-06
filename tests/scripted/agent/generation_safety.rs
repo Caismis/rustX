@@ -534,8 +534,15 @@ async fn reasoning_degeneration_is_attributed_to_the_reasoning_channel() {
         panic!("expected a degeneration fact");
     };
     assert_eq!(channel, GenerationChannel::Reasoning);
-    assert_eq!(assistant_texts(&audit), vec!["answered without looping"]);
-    assert!(!canonical_text(&audit).contains(LOOP_UNIT));
+    assert!(matches!(
+        audit.messages(),
+        [MessageBlock::User(_), MessageBlock::Assistant(partial), MessageBlock::Assistant(answer)]
+            if partial.aborted && !answer.aborted
+    ));
+    assert_eq!(assistant_texts(&audit)[1], "answered without looping");
+    assert!(!model.requests()[1].messages.iter().any(|message| matches!(message,
+        rustx::model::ModelInputMessage::Canonical(message) if message.is_aborted_assistant()
+    )));
 }
 
 /// Degeneration is recognized from repetition evidence alone, long before any

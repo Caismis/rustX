@@ -566,6 +566,7 @@ async fn archive_request_projection_excludes_infrastructure_and_preserves_author
     };
     store
         .append_canonical(&MessageBlock::Assistant(AssistantMessageBlock {
+            aborted: false,
             id: MessageId::new("reasoning"),
             content: vec![AssistantContentBlock::Reasoning(ReasoningBlock {
                 origin: None,
@@ -623,6 +624,7 @@ async fn archive_request_projection_excludes_infrastructure_and_preserves_author
         .commit_model_turn_start(&[], &prior, Utc::now())
         .unwrap();
     let output = MessageBlock::Assistant(AssistantMessageBlock {
+        aborted: false,
         id: prior.provisional_message_id.clone(),
         content: vec![AssistantContentBlock::Reasoning(ReasoningBlock {
             origin: None,
@@ -1139,6 +1141,7 @@ async fn inherited_turn_archive(member: bool) {
         store
             .append_canonical_with_event(
                 &MessageBlock::Assistant(AssistantMessageBlock {
+                    aborted: false,
                     id: MessageId::new("retained"),
                     content: vec![AssistantContentBlock::Text(TextBlock {
                         text: "retained at the cut".into(),
@@ -1146,6 +1149,7 @@ async fn inherited_turn_archive(member: bool) {
                 }),
                 event(
                     RuntimeEvent::AssistantMessageCommitted {
+                        aborted: false,
                         message_id: MessageId::new("retained"),
                     },
                     started_at,
@@ -1306,6 +1310,7 @@ async fn lossy_archive_reports_missing_old_encrypted_input_without_invalidating_
         append_history(&catalog, &[user("old-user", "historical input")]);
     let store = store_for(&catalog, &session, &conversation);
     store.append_canonical(&MessageBlock::Assistant(AssistantMessageBlock {
+        aborted: false,
         id: MessageId::new("old-native"),
         content: vec![AssistantContentBlock::Reasoning(crate::message::types::ReasoningBlock {
             origin: None,

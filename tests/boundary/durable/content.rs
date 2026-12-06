@@ -52,6 +52,7 @@ fn t08_t20_content_range_reads_touch_at_most_two_finite_sqlite_rows() {
         let store = SqliteConversationStore::open(conversation.clone(), &path).unwrap();
         store
             .initialize(&[MessageBlock::Assistant(AssistantMessageBlock {
+                aborted: false,
                 id: message_id.clone(),
                 content: vec![AssistantContentBlock::Text(TextBlock { text: bytes })],
             })])
@@ -129,6 +130,7 @@ fn t15_t20_message_and_transcript_headers_advance_without_source_body_reads() {
     let messages: Vec<_> = (0..73)
         .map(|index| {
             MessageBlock::Assistant(AssistantMessageBlock {
+                aborted: false,
                 id: MessageId::new(format!("header-{index}")),
                 content: vec![AssistantContentBlock::Text(TextBlock {
                     text: if index == 72 {
@@ -287,6 +289,7 @@ fn t08_t15_tool_result_headers_never_deserialize_historical_result_json() {
     let tool_id = ToolId::new("native-tool");
     let messages = vec![
         MessageBlock::Assistant(AssistantMessageBlock {
+            aborted: false,
             id: assistant_id.clone(),
             content: vec![AssistantContentBlock::ToolCall(ToolCall {
                 id: call_id.clone(),
@@ -405,6 +408,7 @@ fn t15_t19_canonical_block_pages_advance_and_binary_does_not_alias_artifacts() {
     let store = SqliteConversationStore::open(conversation.clone(), &path).unwrap();
     store
         .initialize(&[MessageBlock::Assistant(AssistantMessageBlock {
+            aborted: false,
             id: id.clone(),
             content,
         })])
@@ -821,6 +825,7 @@ fn t08_t12_t15_canonical_metadata_components_are_independent_bounded_sources() {
         store
             .initialize(&[
                 MessageBlock::Assistant(AssistantMessageBlock {
+                    aborted: false,
                     id: assistant_id.clone(),
                     content: vec![
                         AssistantContentBlock::ToolCall(call.clone()),
@@ -1455,6 +1460,7 @@ fn todo_source_messages(description: &str) -> Vec<MessageBlock> {
     snapshot.validate().unwrap();
     vec![
         MessageBlock::Assistant(AssistantMessageBlock {
+            aborted: false,
             id: assistant.clone(),
             content: vec![AssistantContentBlock::ToolCall(ToolCall {
                 id: call.clone(),
@@ -1666,6 +1672,7 @@ fn t08_t12_t15_t20_giant_canonical_identity_uses_finite_native_ledger_locator() 
     let store = SqliteConversationStore::open(conversation.clone(), &path).unwrap();
     store
         .initialize(&[MessageBlock::Assistant(AssistantMessageBlock {
+            aborted: false,
             id: id.clone(),
             content: vec![AssistantContentBlock::Text(TextBlock {
                 text: text.clone(),
@@ -1880,6 +1887,7 @@ fn t08_t12_canonical_locator_namespaces_preserve_literal_ids_and_full_inline_id_
     let exact_id = "i".repeat(256);
     let message = |id: &str, text: &str| {
         MessageBlock::Assistant(AssistantMessageBlock {
+            aborted: false,
             id: MessageId::new(id),
             content: vec![AssistantContentBlock::Text(TextBlock { text: text.into() })],
         })
@@ -1934,6 +1942,7 @@ fn t08_t14_t15_many_blocks_keep_original_metadata_and_advancing_frontiers() {
     ))
     .unwrap();
     let message = MessageBlock::Assistant(AssistantMessageBlock {
+        aborted: false,
         id: MessageId::new("many-blocks"),
         content: (0..73)
             .map(|index| {
@@ -2075,6 +2084,7 @@ fn t08_t14_t15_tool_observation_headers_preserve_c_j_distinctions_without_body_r
                 &conversation,
                 "accepted",
                 RuntimeEvent::AssistantMessageCommitted {
+                    aborted: false,
                     message_id: assistant.id.clone(),
                 },
             ),
@@ -2441,6 +2451,7 @@ fn t12_t14_t19_source_cut_provenance_rejects_old_journal_with_new_canonical_fron
                 &conversation,
                 "owned",
                 RuntimeEvent::AssistantMessageCommitted {
+                    aborted: false,
                     message_id: assistant.id.clone(),
                 },
             ),
@@ -2483,6 +2494,7 @@ fn t12_t14_t19_source_cut_provenance_rejects_old_journal_with_new_canonical_fron
         &conversation,
         "later-owned",
         RuntimeEvent::AssistantMessageCommitted {
+            aborted: false,
             message_id: assistant.id.clone(),
         },
     );
@@ -2547,6 +2559,7 @@ fn t08_t15_t20_missing_middle_descriptor_never_skips_native_history() {
     let messages = (0..3)
         .map(|index| {
             MessageBlock::Assistant(AssistantMessageBlock {
+                aborted: false,
                 id: MessageId::new(format!("middle-{index}")),
                 content: vec![AssistantContentBlock::Text(TextBlock {
                     text: format!("body-{index}"),
@@ -2682,6 +2695,7 @@ fn t14_t19_complete_canonical_replacement_carries_earlier_native_effects() {
         .unwrap();
     let unavailable = store
         .append_canonical(&MessageBlock::Assistant(AssistantMessageBlock {
+            aborted: false,
             id: MessageId::new("after-auxiliary-failure"),
             content: Vec::new(),
         }))
@@ -2746,6 +2760,7 @@ fn canonical_complete_tail(index: u32, time: chrono::DateTime<chrono::Utc>) -> M
         return user;
     }
     MessageBlock::Assistant(AssistantMessageBlock {
+        aborted: false,
         id,
         content: vec![AssistantContentBlock::Text(TextBlock {
             text: "later native C".into(),
@@ -2810,6 +2825,7 @@ fn t08_t14_t19_response_decoration_keeps_one_frozen_native_journal_cut() {
                 &conversation,
                 "response-cut-c",
                 RuntimeEvent::AssistantMessageCommitted {
+                    aborted: false,
                     message_id: assistant.id.clone(),
                 },
             ),

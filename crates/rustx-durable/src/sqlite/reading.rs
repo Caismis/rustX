@@ -874,7 +874,7 @@ pub fn lineage_turns(
                 "turn fact",
             )?;
             match event.event {
-                RuntimeEvent::AssistantMessageCommitted { message_id } => {
+                RuntimeEvent::AssistantMessageCommitted { message_id, .. } => {
                     turn.process_message_ids.push(message_id);
                 }
                 RuntimeEvent::AttemptCompleted { .. } => {

@@ -3617,6 +3617,7 @@ fn auxiliary_history_excludes_the_incomplete_tool_batch_at_the_exact_cached_or_c
             store.projected_history().unwrap();
         }
         let call = MessageBlock::Assistant(AssistantMessageBlock {
+            aborted: false,
             id: MessageId::new("pending-assistant"),
             content: ["completed-call", "pending-call"]
                 .into_iter()
@@ -3894,6 +3895,7 @@ fn recovery_result_ownership_uses_exact_primary_evidence_at_the_fact_cut() {
         arguments: serde_json::json!({}),
     };
     let assistant = MessageBlock::Assistant(AssistantMessageBlock {
+        aborted: false,
         id: MessageId::new("owner-assistant"),
         content: vec![AssistantContentBlock::ToolCall(call.clone())],
     });
@@ -3940,6 +3942,7 @@ fn recovery_result_ownership_uses_exact_primary_evidence_at_the_fact_cut() {
         .append_canonical_with_event(
             &assistant,
             envelope(RuntimeEvent::AssistantMessageCommitted {
+                aborted: false,
                 message_id: assistant.id().clone(),
             }),
         )
@@ -4101,6 +4104,7 @@ fn recovery_leases_an_oversized_unsettled_assistant_without_compaction_policy() 
     use rustx_types::runtime::identity::{ToolCallId, ToolId};
     let store = store();
     let assistant = MessageBlock::Assistant(AssistantMessageBlock {
+        aborted: false,
         id: MessageId::new("oversized-unsettled"),
         content: vec![
             AssistantContentBlock::Text(rustx_types::message::content::TextBlock {

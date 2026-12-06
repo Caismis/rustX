@@ -1398,7 +1398,9 @@ fn append_history_delta(
             return Err(invalid("historical Tail materialization exceeds bound"));
         }
         for (position, message) in page.rows {
-            append_history_message(scope, history, &mut pending, bodies, message)?;
+            if !message.is_aborted_assistant() {
+                append_history_message(scope, history, &mut pending, bodies, message)?;
+            }
             after = LedgerFrontier(position);
         }
     }
@@ -1543,6 +1545,10 @@ fn compile_history_with_bodies(
             return Err(invalid("historical Tail materialization exceeds bound"));
         }
         for (position, message) in page.rows {
+            if message.is_aborted_assistant() {
+                after = LedgerFrontier(position);
+                continue;
+            }
             let index = u32::try_from(messages.len())
                 .map_err(|_| invalid("request occurrence overflow"))?;
             match &message {

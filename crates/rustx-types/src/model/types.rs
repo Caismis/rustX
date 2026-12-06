@@ -578,6 +578,7 @@ mod continuation_work_tests {
             opaque: serde_json::json!({"type":"redacted_thinking","data":"a".repeat(8192)}).into(),
         });
         let output = MessageBlock::Assistant(AssistantMessageBlock {
+            aborted: false,
             id: MessageId::new("accepted"),
             content: vec![AssistantContentBlock::Reasoning(ReasoningBlock {
                 origin: None,
@@ -653,6 +654,7 @@ mod continuation_work_tests {
             opaque: serde_json::json!({"type":"redacted_thinking","data":"a".repeat(8192)}).into(),
         });
         let output = MessageBlock::Assistant(AssistantMessageBlock {
+            aborted: false,
             id: MessageId::new("accepted"),
             content: vec![AssistantContentBlock::Reasoning(ReasoningBlock {
                 origin: None,
@@ -743,6 +745,7 @@ mod continuation_work_tests {
             opaque: serde_json::json!({"type":"redacted_thinking","data":"a".repeat(64)}).into(),
         });
         let output = MessageBlock::Assistant(AssistantMessageBlock {
+            aborted: false,
             id: MessageId::new("accepted"),
             content: vec![AssistantContentBlock::Reasoning(ReasoningBlock {
                 origin: None,

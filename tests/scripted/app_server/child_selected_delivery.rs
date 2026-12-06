@@ -20,6 +20,7 @@ fn giant_selected_delivery(
     child
         .store
         .append_canonical(&MessageBlock::Assistant(AssistantMessageBlock {
+            aborted: false,
             id: proposal.clone(),
             content: vec![AssistantContentBlock::ToolCall(call.clone())],
         }))

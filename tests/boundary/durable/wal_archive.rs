@@ -14,6 +14,7 @@ use tokio_util::sync::CancellationToken;
 
 fn message(id: &str) -> MessageBlock {
     MessageBlock::Assistant(AssistantMessageBlock {
+        aborted: false,
         id: MessageId::new(id),
         content: vec![AssistantContentBlock::Text(TextBlock { text: id.into() })],
     })

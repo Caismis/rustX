@@ -52,6 +52,7 @@ fn member_messages() -> [MessageBlock; 2] {
     assert!(closing.len() > 1_048_576);
     [
         MessageBlock::Assistant(crate::message::types::AssistantMessageBlock {
+            aborted: false,
             id: MessageId::new(intermediate),
             content: vec![AssistantContentBlock::ToolCall(crate::tools::ToolCall {
                 id: ToolCallId::new("host-member-call"),
@@ -61,6 +62,7 @@ fn member_messages() -> [MessageBlock; 2] {
             })],
         }),
         MessageBlock::Assistant(crate::message::types::AssistantMessageBlock {
+            aborted: false,
             id: MessageId::new(closing),
             content: vec![AssistantContentBlock::Text(
                 crate::message::content::TextBlock {
@@ -227,6 +229,7 @@ async fn native_member_fixture() -> NativeMemberFixture {
                     store.as_ref(),
                     &attempt,
                     RuntimeEvent::AssistantMessageCommitted {
+                        aborted: false,
                         message_id: message.id().clone(),
                     },
                 ),

@@ -846,6 +846,7 @@ fn durable_history_fixture() -> DurableHistoryFixture {
         arguments: serde_json::json!({"arguments":{"path": "README.md"}}),
     };
     let assistant = MessageBlock::Assistant(AssistantMessageBlock {
+        aborted: false,
         id: MessageId::new("child-assistant"),
         content: vec![
             AssistantContentBlock::Text(TextBlock {
@@ -915,6 +916,7 @@ fn append_durable_history(
                 "child-assistant-committed",
                 &attempt_id,
                 RuntimeEvent::AssistantMessageCommitted {
+                    aborted: false,
                     message_id: assistant.id().clone(),
                 },
             ),

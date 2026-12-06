@@ -64,6 +64,7 @@ fn history_request(protocol: ModelProtocol, model: &str) -> ModelRequest {
             timestamp: None,
         }),
         MessageBlock::Assistant(AssistantMessageBlock {
+            aborted: false,
             id: MessageId::new("msg-a1"),
             content: vec![
                 AssistantContentBlock::Text(TextBlock {
@@ -186,6 +187,7 @@ async fn chat_replays_previous_reasoning() {
     request.messages.insert(
         2,
         ModelInputMessage::Canonical(MessageBlock::Assistant(AssistantMessageBlock {
+            aborted: false,
             id: MessageId::new("msg-r"),
             content: vec![AssistantContentBlock::Reasoning(
                 rustx::message::types::ReasoningBlock {
@@ -252,6 +254,7 @@ async fn chat_reasoning_replay_defaults_and_overrides_reach_the_wire() {
         request.messages.insert(
             assistant_index,
             ModelInputMessage::Canonical(MessageBlock::Assistant(AssistantMessageBlock {
+                aborted: false,
                 id: MessageId::new(format!("msg-r-{attempt}")),
                 content: vec![AssistantContentBlock::Reasoning(
                     rustx::message::types::ReasoningBlock {
@@ -295,6 +298,7 @@ async fn chat_omit_ignores_unavailable_reasoning() {
     request.messages.insert(
         2,
         ModelInputMessage::Canonical(MessageBlock::Assistant(AssistantMessageBlock {
+            aborted: false,
             id: MessageId::new("msg-r-omit-unavailable"),
             content: vec![
                 AssistantContentBlock::Reasoning(rustx::message::types::ReasoningBlock {
@@ -347,6 +351,7 @@ async fn chat_omit_ignores_multiple_reasoning_blocks() {
     request.messages.insert(
         2,
         ModelInputMessage::Canonical(MessageBlock::Assistant(AssistantMessageBlock {
+            aborted: false,
             id: MessageId::new("msg-r-omit-multiple"),
             content: vec![
                 AssistantContentBlock::Reasoning(rustx::message::types::ReasoningBlock {
@@ -418,6 +423,7 @@ async fn chat_replay_concatenates_plaintext_and_skips_opaque_blocks() {
         request.messages.insert(
             2,
             ModelInputMessage::Canonical(MessageBlock::Assistant(AssistantMessageBlock {
+                aborted: false,
                 id: MessageId::new(format!("msg-r-multiple-{attempt}")),
                 content: [Some("first"), None, Some(""), Some("second")]
                     .into_iter()
@@ -653,6 +659,7 @@ async fn anthropic_resolved_user_image_and_unsupported_placements() {
     let mut assistant = request.clone();
     assistant.messages[0] =
         ModelInputMessage::Canonical(MessageBlock::Assistant(AssistantMessageBlock {
+            aborted: false,
             id: MessageId::new("assistant-image"),
             content: vec![AssistantContentBlock::Image(ImageReference {
                 artifact_id: ArtifactId::new("artifact-img-1"),

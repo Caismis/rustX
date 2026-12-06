@@ -238,6 +238,8 @@ pub struct TraceRequestPredecessorHeader {
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TraceCanonicalSummary {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub aborted: bool,
     pub source: Option<rustx_types::message::types::UserSource>,
     pub ordinary_input: bool,
     pub context_kind: Option<crate::observation::trace::TraceContextKind>,

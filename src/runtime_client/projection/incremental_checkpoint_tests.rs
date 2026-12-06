@@ -313,6 +313,7 @@ fn incremental_transcript_row_ownership_keeps_opaque_json_encoding_exact() {
     let mut original = transcript_capture_seed();
     let argument = |value| crate::observation::transcript::RuntimeClientTranscriptItem::Message {
         message: MessageBlock::Assistant(AssistantMessageBlock {
+            aborted: false,
             id: MessageId::new("transcript-call"),
             content: vec![AssistantContentBlock::ToolCall(
                 crate::tools::types::ToolCall {

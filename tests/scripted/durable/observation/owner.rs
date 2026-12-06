@@ -97,6 +97,7 @@ fn t08_t12_t14_t19_giant_local_owner_keeps_one_original_j_selector_at_every_cut(
                 "owner-c",
                 Some(attempt.clone()),
                 RuntimeEvent::AssistantMessageCommitted {
+                    aborted: false,
                     message_id: MessageId::new("owner-final"),
                 },
             ),

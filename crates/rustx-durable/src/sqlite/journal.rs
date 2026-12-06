@@ -41,7 +41,7 @@ use rusqlite::{Transaction, TransactionBehavior, params};
 use rustx_types::events::interaction::InteractionSubject;
 use rustx_types::events::types::{EphemeralObservation, RuntimeEvent, RuntimeEventEnvelope};
 use rustx_types::message::types::{MessageBlock, UserMessageBlock};
-use rustx_types::runtime::identity::{ConversationId, EventId, MessageId};
+use rustx_types::runtime::identity::{AttemptId, ConversationId, EventId, MessageId, TurnId};
 use std::sync::Arc;
 #[cfg(any(test, feature = "test-hooks"))]
 use std::sync::atomic::Ordering;
@@ -940,13 +940,14 @@ fn persist_event_isolated(
         .transpose()?
         .flatten();
     let statistics_available = !statistics_required || aggregate_facts.is_some();
-    if let RuntimeEvent::AssistantMessageCommitted { message_id } = &event.event {
+    if let RuntimeEvent::AssistantMessageCommitted { message_id, .. } = &event.event {
         transaction.execute_cached("UPDATE canonical_tool_calls SET attempt_id=?1,commit_sequence=?2 WHERE assistant_message_id=?3",params![event.attempt_id.as_ref().map(rustx_types::runtime::identity::AttemptId::as_str),sequence,message_id.as_str()]).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
     }
 
     // Publish only native canonical ownership resolved in this append transaction.
-    let assistant_available = if let RuntimeEvent::AssistantMessageCommitted { message_id } =
-        &event.event
+    let assistant_available = if let RuntimeEvent::AssistantMessageCommitted {
+        message_id, ..
+    } = &event.event
     {
         optional_display_layout(transaction, || {
             transaction.execute_cached("UPDATE events SET observation_assistant_ledger=(SELECT position FROM message_ledger WHERE message_id=?2) WHERE sequence=?1",params![sequence,message_id.as_str()]).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
@@ -1727,11 +1728,12 @@ pub fn validate_canonical_event_for_message(
     let message_id = rustx_conversation::message_id_of(message);
     match (message, event) {
         (
-            MessageBlock::Assistant(_),
+            MessageBlock::Assistant(assistant),
             RuntimeEvent::AssistantMessageCommitted {
+                aborted,
                 message_id: event_id,
             },
-        ) if event_id == &message_id => Ok(()),
+        ) if event_id == &message_id && *aborted == assistant.aborted => Ok(()),
         (
             MessageBlock::Tool(tool),
             RuntimeEvent::ToolMessageCommitted {
@@ -1903,6 +1905,18 @@ pub fn lifecycle_keys(event: &RuntimeEventEnvelope) -> Vec<(String, bool)> {
         ));
     }
     keys
+}
+
+pub(super) fn turn_is_complete(
+    transaction: &Transaction<'_>,
+    attempt: &AttemptId,
+    turn: &TurnId,
+) -> Result<bool, ConversationStoreError> {
+    transaction.query_row_cached(
+        "SELECT EXISTS(SELECT 1 FROM lifecycle_state WHERE lifecycle_key=?1 AND terminal_sequence IS NOT NULL)",
+        [format!("turn:{attempt}:{turn}")],
+        |row| row.get(0),
+    ).map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))
 }
 
 #[must_use]

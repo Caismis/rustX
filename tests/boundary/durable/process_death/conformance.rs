@@ -33,7 +33,12 @@ fn has_p(durable: &Durable) -> bool {
 
 /// Whether the durable authority holds the canonical Assistant acceptance C.
 fn has_c(durable: &Durable) -> bool {
-    durable.has_event(|event| matches!(event, RuntimeEvent::AssistantMessageCommitted { .. }))
+    durable.has_event(|event| {
+        matches!(
+            event,
+            RuntimeEvent::AssistantMessageCommitted { aborted: false, .. }
+        )
+    })
 }
 
 /// Whether any durable tool execution ever started.
@@ -998,11 +1003,8 @@ fn kill_before_settlement_loses_only_the_held_prefix() {
 #[test]
 fn structural_finish_failure_is_incomplete_without_p() {
     let lab = Lab::new();
-    let mut process = lab.spawn(
-        child::STRUCTURAL_FAILURE,
-        Some("before:discard_publication"),
-    );
-    process.wait_reached("before:discard_publication");
+    let mut process = lab.spawn(child::STRUCTURAL_FAILURE, Some("before:abort_publication"));
+    process.wait_reached("before:abort_publication");
     process.sigkill();
 
     let durable = lab.durable();
@@ -1075,13 +1077,11 @@ fn u_committed_and_c_missing_is_unaccepted() {
     let report = durable.recover();
     assert_eq!(report.reconciliation().discarded_publications.len(), 1);
     assert_eq!(durable.unsettled_publications(), []);
-    assert!(
-        !durable
-            .canonical()
-            .iter()
-            .any(|message| matches!(message, MessageBlock::Assistant(_))),
-        "an Unaccepted audit never becomes a canonical Assistant"
-    );
+    assert!(durable.transcript().iter().any(|entry| matches!(
+        &entry.item,
+        TranscriptItem::Message { message: MessageBlock::Assistant(message) } if message.aborted
+    )));
+    assert!(!has_c(&durable) && !has_tool_start(&durable));
 }
 
 /// A terminal-only turn commits provider outcome, frames, canonical acceptance
@@ -2856,7 +2856,7 @@ fn a_reopened_runtime_never_readopts_a_dead_subagent() {
 // ---------------------------------------------------------------------------
 
 /// After a real process death the derived transcript still pages canonical
-/// history, the interaction audit, the publication audit, and history retired
+/// history, the interaction audit, the interrupted Assistant, and history retired
 /// from the current Surface by compaction.
 #[test]
 fn the_transcript_pages_every_durable_owner_after_process_death() {

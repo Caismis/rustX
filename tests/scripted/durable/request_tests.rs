@@ -315,6 +315,7 @@ fn all_four_projection_tool_pairings_start_exact_requests_without_recovery_execu
         arguments: serde_json::json!({}),
     };
     let assistant = MessageBlock::Assistant(AssistantMessageBlock {
+        aborted: false,
         id: MessageId::new("physical-assistant"),
         content: vec![AssistantContentBlock::ToolCall(call.clone())],
     });
@@ -1887,6 +1888,7 @@ fn incomplete_historical_snapshot_does_not_block_independently_complete_current_
     let id = ConversationId::generate();
     let store = SqliteConversationStore::open(id.clone(), &path).unwrap();
     let reasoning = MessageBlock::Assistant(AssistantMessageBlock {
+        aborted: false,
         id: MessageId::new("old-native"),
         content: vec![AssistantContentBlock::Reasoning(
             rustx_types::message::types::ReasoningBlock {

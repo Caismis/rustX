@@ -43,6 +43,7 @@ pub(crate) fn append(request: &mut ModelRequest, turn: usize, tool: bool, repeat
         });
         request.messages.push(
             MessageBlock::Assistant(AssistantMessageBlock {
+                aborted: false,
                 id: assistant.clone(),
                 content: vec![AssistantContentBlock::ToolCall(ToolCall {
                     id: id.clone(),
@@ -67,6 +68,7 @@ pub(crate) fn append(request: &mut ModelRequest, turn: usize, tool: bool, repeat
     }
     request.messages.push(
         MessageBlock::Assistant(AssistantMessageBlock {
+            aborted: false,
             id: MessageId::new(format!("reply-{turn:08}")),
             content: vec![AssistantContentBlock::Text(crate::message::TextBlock {
                 text: "ok".into(),
@@ -313,7 +315,7 @@ fn responses_new_native_ids_relabel_only_the_conflicting_old_message() {
     request.invocation.protocol = ModelProtocol::OpenAiResponses;
     append(&mut request, 0, false, false);
     prepared(&request);
-    request.messages.push(MessageBlock::Assistant(AssistantMessageBlock {id:MessageId::new("native"),content:vec![AssistantContentBlock::Reasoning(ReasoningBlock {origin:request.invocation.replay_origin(),text:None,provider_state:Some(ProviderContinuationState::OpenAiResponses(OpenAiResponsesContinuation::Stateless {items:vec![serde_json::json!({"type":"reasoning","id":"msg_rustx_1","encrypted_content":"opaque"})].into()}))})]}).into());
+    request.messages.push(MessageBlock::Assistant(AssistantMessageBlock {aborted: false,id:MessageId::new("native"),content:vec![AssistantContentBlock::Reasoning(ReasoningBlock {origin:request.invocation.replay_origin(),text:None,provider_state:Some(ProviderContinuationState::OpenAiResponses(OpenAiResponsesContinuation::Stateless {items:vec![serde_json::json!({"type":"reasoning","id":"msg_rustx_1","encrypted_content":"opaque"})].into()}))})]}).into());
     super::take_work();
     let body = prepared(&request);
     let work = super::take_work();
@@ -338,6 +340,7 @@ fn anthropic_tool_groups_span_requests_and_empty_assistants_end_groups() {
     assert_eq!(body, oracle(&request));
     request.messages.push(
         MessageBlock::Assistant(AssistantMessageBlock {
+            aborted: false,
             id: MessageId::new("empty"),
             content: vec![],
         })

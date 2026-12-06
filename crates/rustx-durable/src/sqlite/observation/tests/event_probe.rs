@@ -231,6 +231,7 @@ fn nonfinite_progress_keeps_its_exact_overlay_instead_of_typed_reconstruction() 
                 "nonfinite-proposal",
                 Some(attempt.clone()),
                 RuntimeEvent::AssistantMessageCommitted {
+                    aborted: false,
                     message_id: proposal.id().clone(),
                 },
             ),
@@ -324,6 +325,7 @@ fn t08_t14_t19_event_probe_pruning_preserves_original_progress_sources_and_large
                     "probe-proposal",
                     Some(attempt.clone()),
                     RuntimeEvent::AssistantMessageCommitted {
+                        aborted: false,
                         message_id: proposal.id().clone(),
                     },
                 ),
@@ -1024,6 +1026,7 @@ fn inline_journal_sources_preserve_opaque_numbers_aliases_and_paginated_previews
                 "inline-opaque-proposal",
                 Some(attempt.clone()),
                 RuntimeEvent::AssistantMessageCommitted {
+                    aborted: false,
                     message_id: proposal.id().clone(),
                 },
             ),
