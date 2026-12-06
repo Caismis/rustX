@@ -8,17 +8,53 @@ use serde_json::Value;
 use super::{
     Connection, ConversationStoreError, FrozenMessages, HEADER_PAGE_MAX, ObservationValueChunk,
     OptionalExtension, RequestObservationField, RequestObservationHeader, RequestObservationPage,
-    field_path, params, storage, validate_start,
+    field_path, params, sqlite_error, storage, validate_start,
 };
 use crate::observation::{RequestObservationKey, cut::CollectionFrontier};
 use crate::read_layout::{ObservationReadError, SeekableObservationSource};
 use crate::sqlite::{request::snapshot, statements::FixedStatements};
 
-pub(super) struct RequestRead {
+#[cfg(test)]
+thread_local! {
+    static BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+pub(in crate::sqlite) struct RequestRead {
     request: RequestId,
     sequence: u64,
     source: SeekableObservationSource,
     message_headers: Vec<Vec<u8>>,
+}
+
+#[derive(Default)]
+pub(in crate::sqlite) struct RequestReadCache {
+    latest: Option<((u64, u64), RequestRead)>,
+}
+
+impl RequestReadCache {
+    pub(in crate::sqlite) fn get(
+        &mut self,
+        connection: &Connection,
+        sequence: u64,
+        through: u64,
+    ) -> Result<&RequestRead, ConversationStoreError> {
+        validate_start(connection, sequence, through)?;
+        // The start position identifies the immutable request within this store.
+        // Discard the cached source after either connection modifies the database.
+        let data_version: u64 = connection
+            .query_row_cached("PRAGMA data_version", [], |row| row.get(0))
+            .map_err(|error| sqlite_error(&error, error.to_string()))?;
+        let version = (data_version, connection.total_changes());
+        let latest = &mut self.latest;
+        if !latest
+            .as_ref()
+            .is_some_and(|(seen, request)| *seen == version && request.sequence == sequence)
+        {
+            *latest = None;
+            *latest = Some((version, RequestRead::build(connection, sequence)?));
+        }
+        Ok(&latest.as_ref().expect("cached request layout").1)
+    }
 }
 
 fn field_error(error: ObservationReadError) -> ConversationStoreError {
@@ -26,17 +62,23 @@ fn field_error(error: ObservationReadError) -> ConversationStoreError {
         ObservationReadError::InvalidRequest(message) => {
             ConversationStoreError::InvalidReference(message.into())
         }
+        ObservationReadError::InvalidRange(_) => ConversationStoreError::InvalidContentRange,
         ObservationReadError::Unavailable(message) => storage(message),
     }
 }
 
 impl RequestRead {
+    #[cfg(feature = "test-hooks")]
     pub(super) fn load(
         connection: &Connection,
         sequence: u64,
         through: u64,
     ) -> Result<Self, ConversationStoreError> {
         validate_start(connection, sequence, through)?;
+        Self::build(connection, sequence)
+    }
+
+    fn build(connection: &Connection, sequence: u64) -> Result<Self, ConversationStoreError> {
         let (request, scope): (String, String) = connection
             .query_row_cached(
                 "SELECT key,scope FROM document_revisions WHERE kind='request' AND position=?1
@@ -67,6 +109,8 @@ impl RequestRead {
                 capture_header: &capture,
             },
         );
+        #[cfg(test)]
+        BUILDS.with(|builds| builds.set(builds.get() + 1));
         let source = SeekableObservationSource::new(&detail).map_err(storage)?;
         Ok(Self {
             request,
@@ -76,7 +120,9 @@ impl RequestRead {
         })
     }
 
-    pub(super) fn header(&self) -> Result<RequestObservationHeader, ConversationStoreError> {
+    pub(in crate::sqlite) fn header(
+        &self,
+    ) -> Result<RequestObservationHeader, ConversationStoreError> {
         let field = self.field(&[])?;
         let count = self.message_headers.len() as u64;
         Ok(RequestObservationHeader {
@@ -97,7 +143,7 @@ impl RequestRead {
         })
     }
 
-    pub(super) fn field(
+    pub(in crate::sqlite) fn field(
         &self,
         path: &[String],
     ) -> Result<RequestObservationField, ConversationStoreError> {
@@ -149,7 +195,7 @@ impl RequestRead {
         })
     }
 
-    pub(super) fn page(
+    pub(in crate::sqlite) fn page(
         &self,
         path: &[String],
         offset: u64,
@@ -185,7 +231,7 @@ impl RequestRead {
         })
     }
 
-    pub(super) fn read(
+    pub(in crate::sqlite) fn read(
         &self,
         path: &[String],
         offset: u64,
@@ -220,4 +266,60 @@ fn message_metadata<T: serde::de::DeserializeOwned + schemars::JsonSchema>(
         .transpose()
         .map(Option::unwrap_or_default)
         .map_err(|error| storage(error.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::BUILDS;
+    use crate::sqlite::SqliteConversationStore;
+    use crate::sqlite::observation::tests::inspection::inspection_request;
+    use crate::sqlite::test_support::store;
+    use crate::{CanonicalStore, ConversationStoreError, ObservationStore};
+
+    fn frozen_request() -> (SqliteConversationStore, u64) {
+        let store = store();
+        store.initialize(&[]).unwrap();
+        let (_, start) = inspection_request(&store, 0, "original native schema");
+        (store, start)
+    }
+
+    #[test]
+    fn request_inspection_reuses_one_layout_across_header_page_and_ranges() {
+        let (store, start) = frozen_request();
+        BUILDS.with(|builds| builds.set(0));
+        let header = store.request_summary_header_at(start, start).unwrap();
+        let page = store
+            .request_field_page_at(start, start, &[], 0, 1)
+            .unwrap();
+        assert!(!page.fields.is_empty());
+        let mut bytes = Vec::new();
+        for offset in [0, 8, 16, 24] {
+            let chunk = store
+                .request_value_read_at(start, start, &[], offset, 8)
+                .unwrap();
+            bytes.extend(chunk.bytes);
+            assert_eq!(chunk.readable_end, header.encoded_bytes);
+        }
+        assert_eq!(bytes.len(), 32);
+        let builds = BUILDS.with(std::cell::Cell::get);
+        println!("request inspection layout rebuilds for header, page and four ranges: {builds}");
+        assert_eq!(builds, 1);
+    }
+
+    #[test]
+    fn request_inspection_reports_offsets_beyond_byte_and_page_frontiers_as_invalid_ranges() {
+        let (store, start) = frozen_request();
+        let header = store.request_summary_header_at(start, start).unwrap();
+        let byte_error = store
+            .request_value_read_at(start, start, &[], header.encoded_bytes + 1, 16)
+            .unwrap_err();
+        let page_error = store
+            .request_field_page_at(start, start, &[], header.children_total + 1, 1)
+            .unwrap_err();
+        assert!(
+            matches!(byte_error, ConversationStoreError::InvalidContentRange)
+                && matches!(page_error, ConversationStoreError::InvalidContentRange),
+            "byte error: {byte_error:?}; page error: {page_error:?}"
+        );
+    }
 }

@@ -242,6 +242,7 @@ pub struct ConnectionOwner {
     pub history_cache: Arc<history_cache::Owner>,
     append_validation: Arc<append_validation::Owner>,
     response: Arc<observation_response::Owner>,
+    request_read: Mutex<observation_request::RequestReadCache>,
     pub event_guard: event_insert::Guard,
     /// Main-database writes since the current transaction/lease boundary.
     /// Read-only ROLLBACK must not invalidate committed immutable evidence.

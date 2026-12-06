@@ -993,6 +993,7 @@ impl SqliteConversationStore {
                 history_cache,
                 append_validation,
                 response,
+                request_read: Mutex::default(),
                 event_guard,
                 transaction_writes,
                 wake: Condvar::new(),

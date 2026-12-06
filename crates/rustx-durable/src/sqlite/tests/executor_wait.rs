@@ -87,6 +87,7 @@ fn a_connection_wait_does_not_park_its_tokio_worker() {
         history_cache: history_cache::Owner::uninstalled(),
         append_validation: append_validation::Owner::uninstalled(),
         response: observation_response::Owner::uninstalled(),
+        request_read: Mutex::default(),
         event_guard: event_insert::Guard::uninstalled(),
         transaction_writes: Arc::new(AtomicBool::new(false)),
         available: Mutex::new(ConnectionSlot::new(Connection::open_in_memory().unwrap())),

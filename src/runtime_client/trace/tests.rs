@@ -773,6 +773,88 @@ fn tool_detail_joins_arguments_schema_and_result_from_exact_authorities() {
     );
 }
 
+/// Frozen request input and the committed output have independent sources.
+#[test]
+fn damaged_request_inspection_preserves_assistant_tool_and_original_argument_bytes() {
+    use base64::Engine as _;
+    use rustx_types::observation::content::ContentRepresentation;
+
+    let store = store("conv_5c27f0d1-93af-7a24-8e01-39d4cb3f1a22");
+    start(&store);
+    let frozen = request(&store, 0);
+    let raw = b" { \"arguments\": { \"timeout\": 30.00, \"command\": \"ls\" } } \n";
+    let mut call = bash_call("call-inspect-damaged-request");
+    call.arguments = serde_json::from_slice(raw).unwrap();
+    propose_tool_call(&store, frozen.provisional_message_id.as_str(), &call, 4);
+    completion(&store, &frozen, None, None, 4);
+    append(
+        &store,
+        E::ToolExecutionStarted {
+            tool_call_id: call.id.clone(),
+            tool_id: call.tool_id,
+        },
+        5,
+    );
+    let through = store.presentation_frontier().unwrap();
+    assert!(
+        store
+            .request_summary_header(&frozen.request_id, through)
+            .is_ok()
+    );
+    {
+        let connection = store.conn.lock().unwrap();
+        crate::durable::sqlite::content::index_raw_arguments(
+            &connection,
+            &crate::durable::CanonicalRawToolArguments {
+                message_id: frozen.provisional_message_id.clone(),
+                block_index: ContentBlockIndex::new(0),
+                bytes: raw.to_vec(),
+            },
+        )
+        .unwrap();
+        connection
+            .execute(
+                "UPDATE document_revisions SET content=json_set(content,'$.input',0) WHERE kind='request' AND key=?1",
+                [frozen.request_id.as_str()],
+            )
+            .unwrap();
+    }
+    assert!(
+        store
+            .request_summary_header(&frozen.request_id, through)
+            .is_err()
+    );
+    let projected = page(&store);
+    let assistant = record_of(&projected, TraceKind::Assistant);
+    assert_eq!(
+        assistant.message_id.as_ref(),
+        Some(&frozen.provisional_message_id)
+    );
+    assert_eq!(assistant.calls[0].call_id.as_ref(), Some(&call.id));
+    let tool = record_of(&projected, TraceKind::Tool);
+    let tool = tool.tool.as_ref().unwrap();
+    assert_eq!(tool.call_id.as_ref(), Some(&call.id));
+    let reference = tool
+        .fields
+        .iter()
+        .find_map(|field| match field {
+            TraceFieldSource::Content {
+                field: TraceFieldKind::Arguments,
+                binding,
+            } => Some(&binding.content_ref),
+            _ => None,
+        })
+        .expect("Tool row exposes the original arguments");
+    assert_eq!(reference.representation, ContentRepresentation::RawJsonUtf8);
+    let chunk = store.content_read(reference, 0, 65_536).unwrap();
+    assert_eq!(
+        base64::engine::general_purpose::STANDARD
+            .decode(chunk.data_base64)
+            .unwrap(),
+        raw
+    );
+}
+
 /// A proposed call is not a started execution and never acquires a result.
 #[test]
 fn a_proposed_tool_call_does_not_imply_started_execution() {

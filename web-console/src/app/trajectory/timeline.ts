@@ -163,7 +163,7 @@ export function trajectoryTimeline(tx: Translate,
     for (const record of records) {
       if (record.kind === 'attempt' || record.kind === 'step' || record.kind === 'assistant') continue;
       const timing = timingOf(record);
-      for (const item of inputs.filter(item => item.owner_record_id === record.id && !initial.includes(item))) spans.push(inputSpan(item, spans.length));
+      for (const item of inputs.filter(item => (item.type === 'SystemPromptCell' ? item.anchor?.id ?? item.owner_record_id : item.owner_record_id) === record.id && !initial.includes(item))) spans.push(inputSpan(item, spans.length));
       spans.push({
         id: record.id, displayKey: displayKey(record.id),
         kind: record.kind,
@@ -203,7 +203,7 @@ export function trajectoryTimeline(tx: Translate,
     });
   }
   for (const item of inputs) {
-    const at = timingOf(item.record).startedAt;
+    const at = timingOf(item.type === 'SystemPromptCell' ? item.anchor ?? item.record : item.record).startedAt;
     if (at !== undefined) spans.push(inputSpan(item, at));
   }
   if (spans.length === 0) return null;

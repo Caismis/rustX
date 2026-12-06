@@ -65,6 +65,7 @@ pub struct FieldMetadata<'a> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ObservationReadError {
     InvalidRequest(&'static str),
+    InvalidRange(&'static str),
     Unavailable(&'static str),
 }
 impl From<&'static str> for ObservationReadError {
@@ -74,7 +75,9 @@ impl From<&'static str> for ObservationReadError {
 }
 impl std::fmt::Display for ObservationReadError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let (Self::InvalidRequest(message) | Self::Unavailable(message)) = self;
+        let (Self::InvalidRequest(message)
+        | Self::InvalidRange(message)
+        | Self::Unavailable(message)) = self;
         formatter.write_str(message)
     }
 }
@@ -916,7 +919,7 @@ impl SeekableObservationSource {
         let index = self.layout.index_reader()?;
         let parent = index.node(id)?;
         if offset > parent.children {
-            return Err(ObservationReadError::InvalidRequest(
+            return Err(ObservationReadError::InvalidRange(
                 "field offset exceeds frontier",
             ));
         }
@@ -1028,7 +1031,7 @@ impl SeekableObservationSource {
         #[cfg(any(test, feature = "test-hooks"))]
         READ_WORK.with(|work| work.set((0, 0)));
         if max_bytes == 0 || max_bytes > 65_536 || offset > SAFE {
-            return Err(ObservationReadError::InvalidRequest(
+            return Err(ObservationReadError::InvalidRange(
                 "invalid pending byte range",
             ));
         }
@@ -1045,7 +1048,7 @@ impl SeekableObservationSource {
         };
         let readable_end = end - start;
         if offset > readable_end {
-            return Err(ObservationReadError::InvalidRequest(
+            return Err(ObservationReadError::InvalidRange(
                 "pending byte range exceeds frontier",
             ));
         }
@@ -1960,7 +1963,6 @@ mod tests {
             let mut source = SeekableObservationSource::new(&native).unwrap();
             for error in [
                 source.page(&["absent".into()], 0, 32).unwrap_err(),
-                source.read(&["title".into()], 100, 1).unwrap_err(),
                 source.read(&["@bad".into()], 0, 1).unwrap_err(),
                 source.page(&[], 0, 33).unwrap_err(),
             ] {
@@ -1969,6 +1971,10 @@ mod tests {
                     "{error:?}"
                 );
             }
+            assert!(matches!(
+                source.read(&["title".into()], 100, 1),
+                Err(ObservationReadError::InvalidRange(_))
+            ));
             assert!(
                 source
                     .value(&["opaque".into(), "wide".into()])

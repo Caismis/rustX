@@ -998,7 +998,8 @@ impl RuntimeClientError {
         error: rustx_durable::read_layout::ObservationReadError,
     ) -> Self {
         match error {
-            rustx_durable::read_layout::ObservationReadError::InvalidRequest(message) => {
+            rustx_durable::read_layout::ObservationReadError::InvalidRequest(message)
+            | rustx_durable::read_layout::ObservationReadError::InvalidRange(message) => {
                 Self::InvalidRequest {
                     message: message.into(),
                 }

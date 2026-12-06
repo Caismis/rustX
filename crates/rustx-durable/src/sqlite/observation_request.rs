@@ -8,7 +8,7 @@ use crate::sqlite::statements::FixedStatements;
 use rustx_types::runtime::identity::RequestId;
 use std::io::Write;
 mod frozen_read;
-use frozen_read::RequestRead;
+pub(super) use frozen_read::{RequestRead, RequestReadCache};
 mod input;
 pub mod provenance;
 pub mod state_preview;
@@ -303,7 +303,7 @@ impl serde::Serialize for FrozenMessages<'_> {
     }
 }
 
-fn started(
+pub(super) fn started(
     connection: &Connection,
     request: &RequestId,
     through: u64,
@@ -399,20 +399,7 @@ pub fn validate_start(
         ))
     }
 }
-pub fn header_at(
-    connection: &Connection,
-    sequence: u64,
-    through: u64,
-) -> Result<RequestObservationHeader, ConversationStoreError> {
-    RequestRead::load(connection, sequence, through)?.header()
-}
-pub fn header(
-    connection: &Connection,
-    request: &RequestId,
-    through: u64,
-) -> Result<RequestObservationHeader, ConversationStoreError> {
-    header_at(connection, started(connection, request, through)?, through)
-}
+#[cfg(feature = "test-hooks")]
 pub fn page_at(
     connection: &Connection,
     sequence: u64,
@@ -422,23 +409,6 @@ pub fn page_at(
     limit: usize,
 ) -> Result<RequestObservationPage, ConversationStoreError> {
     RequestRead::load(connection, sequence, through)?.page(path, offset, limit)
-}
-pub fn page(
-    connection: &Connection,
-    request: &RequestId,
-    through: u64,
-    path: &[String],
-    offset: u64,
-    limit: usize,
-) -> Result<RequestObservationPage, ConversationStoreError> {
-    page_at(
-        connection,
-        started(connection, request, through)?,
-        through,
-        path,
-        offset,
-        limit,
-    )
 }
 // The CASE branches must reject malformed cells before rusqlite allocates them.
 // NULL is legal only for an absent key; integer 0 deliberately fails BLOB decode.
@@ -518,6 +488,7 @@ pub fn page_from(
         next_offset: (next < total).then_some(next),
     })
 }
+#[cfg(feature = "test-hooks")]
 pub fn read_at(
     connection: &Connection,
     sequence: u64,
@@ -527,23 +498,6 @@ pub fn read_at(
     max_bytes: u32,
 ) -> Result<ObservationValueChunk, ConversationStoreError> {
     RequestRead::load(connection, sequence, through)?.read(path, offset, max_bytes)
-}
-pub fn read(
-    connection: &Connection,
-    request: &RequestId,
-    through: u64,
-    path: &[String],
-    offset: u64,
-    max_bytes: u32,
-) -> Result<ObservationValueChunk, ConversationStoreError> {
-    read_at(
-        connection,
-        started(connection, request, through)?,
-        through,
-        path,
-        offset,
-        max_bytes,
-    )
 }
 pub fn read_from(
     connection: &Connection,
@@ -587,6 +541,7 @@ pub fn read_from(
     })
 }
 
+#[cfg(feature = "test-hooks")]
 pub fn field_header_at(
     connection: &Connection,
     sequence: u64,
@@ -594,19 +549,6 @@ pub fn field_header_at(
     path: &[String],
 ) -> Result<RequestObservationField, ConversationStoreError> {
     RequestRead::load(connection, sequence, through)?.field(path)
-}
-pub fn field_header(
-    connection: &Connection,
-    request: &RequestId,
-    through: u64,
-    path: &[String],
-) -> Result<RequestObservationField, ConversationStoreError> {
-    field_header_at(
-        connection,
-        started(connection, request, through)?,
-        through,
-        path,
-    )
 }
 fn typed_value<T: serde::Serialize + schemars::JsonSchema>(
     value: &T,
