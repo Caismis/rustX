@@ -40,3 +40,5 @@ time	unit	decision_or_result	evidence
 2026-12-07T01:50	L4-21..23	server trajectory search (v88), live partial + tool result watch, observation_block_headers gone; suite green; text 3/83,648 tool 6/191,920 busy 8/189,776	c48717d3a
 2026-12-07T01:50	L4-24..26	deferred after Phase E: production history not yet in entries	chat
 2026-12-07T01:50	review-phase-b	fix 1-4	chat
+2026-12-07T04:00	Phase B fixes + L4-27/28	stop/provider-error keep partial (pi parity), stopped controls, live results 1000 like deepseek; canonical_tool_calls and surface_ops gone; suite green; text 3/84,720 tool 6/185,488 busy 8/190,848	92125208b
+2026-12-07T04:00	Phase E blocked	message_ledger move (L4-29) and journal position model (L4-32) need a design: wire events gap-free vs shared allocator; L4-29 draft duplicated bodies. Design pass before more slices.	chat
